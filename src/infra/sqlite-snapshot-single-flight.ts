@@ -5,10 +5,8 @@ import {
   type RetainedOperation,
 } from "@openclaw/worker-runtime/lifecycle";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import {
-  retainSnapshotWork,
-  SqliteSnapshotCleanupError,
-} from "./sqlite-readonly-location-cleanup.js";
+import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
+import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import type {
   PreparedSqliteReadOnlyLocation,
   RetainedPreparedSqliteReadOnlyLocation,
@@ -33,8 +31,6 @@ type SnapshotFlight = {
   closeProducer(): RetainedOperation<void>;
 };
 type SnapshotLifecycle = {
-  trackProducer?: (producer: Promise<PreparedSqliteReadOnlyLocation>) => void;
-  /** Shared bytes must belong to the same source lifetime. */
   scope?: object;
 };
 
@@ -153,8 +149,6 @@ function releaseSnapshot(
   flight: SnapshotFlight,
   base: PreparedSnapshot,
 ): RetainedOperation<boolean> {
-  // Strict bases throw with their cause. A best-effort refusal has already warned and left
-  // the bytes with the cleanup registry, so the producer stays open and the read succeeds.
   return flatMapRetainedOperation(base.startCleanup(), (removed) =>
     removed ? mapRetainedOperation(flight.closeProducer(), () => true) : completed(false),
   );
@@ -177,6 +171,7 @@ function leaseFlight(flight: SnapshotFlight, base: PreparedSnapshot): PreparedSn
   return {
     location: base.location,
     cleanupRoot: base.cleanupRoot,
+    privateFamily: base.privateFamily,
     cleanup() {
       if (released) {
         const outcome = cleanup?.read();
@@ -222,7 +217,6 @@ function startSnapshotFlight(
   }
   const selected = flight;
   selected.references++;
-  lifecycle?.trackProducer?.(selected.settled.result);
   let closed = false;
   let withdrew = false;
   let closing: RetainedOperation<void> | undefined;
@@ -240,11 +234,9 @@ function startSnapshotFlight(
         if (flights.get(key) === selected) {
           flights.delete(key);
         }
-        if (!lifecycle?.trackProducer) {
-          selected.settled.service();
-          if (selected.settled.read().status === "pending") {
-            return;
-          }
+        selected.settled.service();
+        if (selected.settled.read().status === "pending") {
+          return;
         }
       }
       retained.reject(signal?.reason ?? new Error("SQLite snapshot preparation closed"));
@@ -279,7 +271,6 @@ function startSnapshotFlight(
       closing ??=
         outcome.status === "fulfilled"
           ? mapRetainedOperation(outcome.value.startCleanup(), (removed) => {
-              // Closing discharges producer custody, which a retained cleanup refusal never did.
               if (!removed) {
                 throw new SqliteSnapshotCleanupError(
                   "SQLite snapshot lease cleanup did not complete",
@@ -294,7 +285,6 @@ function startSnapshotFlight(
   };
 }
 
-/** Promise-only producers remain on their existing awaited path, never a sync bridge. */
 function startAwaitedSnapshotWork<T>(produce: () => Promise<T>): RetainedOperation<T> {
   const retained = createRetainedOperation<T>(() => {});
   void Promise.resolve().then(produce).then(retained.resolve, retained.reject);

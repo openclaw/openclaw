@@ -8,13 +8,9 @@ import { assertSecretStoreValue } from "./store/secret-store-validation.js";
 import { readSelectedSecretStoreEntries } from "./store/secret-store.js";
 
 export type JobSecretEgress = {
-  /** Only opaque sentinels; safe to pass to the remote job. */
   remoteEnv: Readonly<Record<string, string>>;
-  /** Authenticated upstream proxy environment, for the credential-owning host only. */
   hostEnv: Readonly<Record<string, string>>;
-  /** Public trust bundle contents, suitable for a remote CA file. */
   caBundle: string;
-  /** Synchronously fences access before process termination or bridge cleanup. */
   revoke: () => void;
 };
 
@@ -26,7 +22,6 @@ function assertJobEnvName(name: string): void {
   }
 }
 
-/** One owner for standalone jobs' proxy, grants, cancellation, and CA cleanup. */
 export async function withJobSecretEgress<T>(
   params: { secrets: readonly JobSecret[]; signal?: AbortSignal; allowedHosts?: readonly string[] },
   run: (egress: JobSecretEgress) => Promise<T>,
@@ -66,13 +61,10 @@ export async function withJobSecretEgress<T>(
 }
 
 export type SetupSecretEgressOptions = {
-  /** Explicit environment-name to shared-store SecretRef selection. */
   secrets: Readonly<Record<string, SecretRef>>;
-  /** Job owner closes this authority before terminating its process. */
   signal: AbortSignal;
 };
 
-/** Reads only selected protected store rows and binds their destination policy to one job. */
 export async function withSetupSecretEgress<T>(
   params: SetupSecretEgressOptions,
   run: (egress: JobSecretEgress) => Promise<T>,

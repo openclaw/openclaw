@@ -1,6 +1,12 @@
 import { listen } from "../lib/reactive/listener.ts";
 import type { Overlay, OverlayOptions } from "./overlay-types.ts";
 
+declare global {
+  interface Document {
+    openClawModalLayers?: Set<HTMLElement>;
+  }
+}
+
 type OverlayRoot = Document | ShadowRoot;
 type RegisteredOverlay = {
   options: OverlayOptions;
@@ -20,6 +26,30 @@ export type OverlayRegistry = {
   events?: ReturnType<typeof createRegistryEvents>;
 };
 const registries = new WeakMap<Document, OverlayRegistry>();
+const modalSurfaces = new Set<HTMLElement>();
+
+export function registerModalSurface(surface: HTMLElement): () => void {
+  modalSurfaces.add(surface);
+  return () => modalSurfaces.delete(surface);
+}
+
+export function hasModalSurface(doc: Document): boolean {
+  if (doc.openClawModalLayers?.size) {
+    return true;
+  }
+  for (const surface of modalSurfaces) {
+    if (
+      surface.ownerDocument === doc &&
+      surface.isConnected &&
+      surface.matches("dialog[open], [aria-modal='true']")
+    ) {
+      return true;
+    }
+  }
+  return [...(registries.get(doc)?.members.keys() ?? [])].some(
+    (overlay) => overlay.open && overlay.surface.getAttribute("aria-modal") === "true",
+  );
+}
 
 export function containsComposed(container: Element | undefined, target: Node | null): boolean {
   if (!container) {
@@ -56,7 +86,6 @@ export function registryFor(doc: Document): OverlayRegistry {
   return registry;
 }
 
-/** Legacy callers can discover the same lifecycle tree from their actual anchor. */
 export function findOverlayParent(anchor: Element): Overlay | undefined {
   let parent: Overlay | undefined;
   for (const overlay of registryFor(anchor.ownerDocument).members.keys()) {
@@ -95,7 +124,6 @@ export function prepareClosures(owners: readonly Overlay[]): (() => boolean) | n
     }
     commits.push(commit);
   }
-  // Hide listeners may veto; mutating the overlay tree inside one is best effort.
   return () => commits.every((commit) => commit());
 }
 
@@ -194,6 +222,7 @@ function createRegistryEvents(registry: OverlayRegistry) {
     started?: Press;
     target: Node | null;
     pointerId: number;
+    touch: boolean;
     frame?: number;
     finished: boolean;
   };
@@ -205,6 +234,8 @@ function createRegistryEvents(registry: OverlayRegistry) {
     delivered: boolean;
   };
   let press: Press | undefined;
+  let lastRelease: Release | undefined;
+  let stopAbsorbingClick: (() => void) | undefined;
   const starts = new WeakMap<Event, Press>();
   const releases = new WeakMap<Event, Release>();
   const pending = new Set<Release>();
@@ -291,6 +322,7 @@ function createRegistryEvents(registry: OverlayRegistry) {
       return options?.dismissOutsidePointer !== false && !entry.contains(target);
     });
   const keydown = (event: KeyboardEvent) => {
+    lastRelease = undefined;
     if (keys.has(event)) {
       return;
     }
@@ -300,15 +332,37 @@ function createRegistryEvents(registry: OverlayRegistry) {
       registry.stack.at(-1)?.keydown(event);
     }
   };
+  const absorbNextClick = () => {
+    const { document } = registry;
+    stopAbsorbingClick?.();
+    const stops = [
+      listen(
+        document,
+        "click",
+        (event: MouseEvent) => {
+          if (event.detail > 0) {
+            stopAbsorbingClick?.();
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        },
+        true,
+      ),
+      listen(document, "pointerdown", () => stopAbsorbingClick?.(), true),
+    ];
+    stopAbsorbingClick = () => {
+      stops.forEach((stop) => stop());
+      stopAbsorbingClick = undefined;
+    };
+  };
   const pointerdown = (event: PointerEvent) => {
+    lastRelease = undefined;
     let started = starts.get(event);
     if (!started) {
       reconcileNative(registry);
       started = { revision: 0, pointerId: event.pointerId };
       starts.set(event, started);
     }
-    // Capture runs from document to the innermost registered root. Each root
-    // refines the same gesture before closed-shadow retargeting hides its target.
     started.branch = outsidePointerBranch(captureInteraction(event));
     started.revision = started.branch?.revision ?? 0;
     press = started;
@@ -323,6 +377,7 @@ function createRegistryEvents(registry: OverlayRegistry) {
       registry.document.defaultView?.cancelAnimationFrame(released.frame);
     }
     const started = released.started;
+    released.started = undefined;
     if (press === started) {
       press = undefined;
     }
@@ -332,17 +387,25 @@ function createRegistryEvents(registry: OverlayRegistry) {
     const branch = started.branch;
     if (branch?.open && branch.revision === started.revision && !branch.contains(released.target)) {
       branch.request(false);
+      if (released.touch) {
+        absorbNextClick();
+      }
     }
   };
   const pointerupCapture = (event: PointerEvent) => {
     let release = releases.get(event);
     if (!release) {
-      release = { started: press, target: null, pointerId: event.pointerId, finished: false };
+      release = {
+        started: press,
+        target: null,
+        pointerId: event.pointerId,
+        touch: event.pointerType === "touch",
+        finished: false,
+      };
       releases.set(event, release);
+      lastRelease = release;
       const released = release;
       pending.add(release);
-      // A stopped event never reaches root bubble listeners. Keep capture
-      // dismissal, but wait until its closed-shadow targets have been sampled.
       release.frame = registry.document.defaultView?.requestAnimationFrame(() =>
         finishRelease(released),
       );
@@ -361,6 +424,15 @@ function createRegistryEvents(registry: OverlayRegistry) {
       press = undefined;
     }
   };
+  const releasedFocusFallback = (event: FocusEvent): Node | null => {
+    const released = lastRelease?.target ?? null;
+    lastRelease = undefined;
+    const focused = eventNode(event);
+    const view = registry.document.defaultView;
+    return view && focused instanceof view.Element && containsComposed(focused, released)
+      ? released
+      : null;
+  };
   const focusin = (event: FocusEvent) => {
     interactionBubble(event);
     if (focuses.has(event)) {
@@ -370,11 +442,13 @@ function createRegistryEvents(registry: OverlayRegistry) {
     if (press) {
       return;
     }
+    const fallback = releasedFocusFallback(event);
     reconcileNative(registry);
     const branch = registry.stack.find(
       (entry) =>
         registry.members.get(entry)?.options.dismissOutsideFocus !== false &&
-        !entry.containsFocus(),
+        !entry.containsFocus() &&
+        !(fallback && entry.contains(fallback)),
     );
     if (!branch) {
       return;

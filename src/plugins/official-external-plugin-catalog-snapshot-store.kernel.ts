@@ -1,4 +1,3 @@
-/** Connection-bound hosted catalog snapshot SQL and monotonicity checks. */
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -90,11 +89,11 @@ function readMonotonicStateFromBody(body: string): StoredHostedCatalogMonotonicS
 }
 
 function assertSignedSnapshotWriteIsMonotonic(params: {
-  candidate: HostedOfficialExternalPluginCatalogSnapshotMonotonicState | undefined;
+  candidate: HostedOfficialExternalPluginCatalogSnapshotMonotonicState;
   candidateBody: string;
   current: HostedCatalogSnapshotRow | undefined;
 }): void {
-  if (params.candidate?.mode !== "signed-feed" || params.current?.trust_mode !== "signed") {
+  if (params.current?.trust_mode !== "signed") {
     return;
   }
   const current = readMonotonicStateFromBody(params.current.body);
@@ -182,7 +181,6 @@ export function readHostedCatalogSnapshotInDatabase(
   return rowToSnapshot(readHostedCatalogSnapshotRow(db, url));
 }
 
-/** Signed feeds keep their current-row check and upsert in the caller's transaction. */
 export function writeHostedCatalogSnapshotInDatabase(
   db: EngineConnection,
   snapshot: HostedOfficialExternalPluginCatalogSnapshot,

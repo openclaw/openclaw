@@ -3,12 +3,16 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { sharedVitestExcludePatterns } from "../../test/vitest/vitest.pattern-file.ts";
+import {
+  matchesVitestGlob,
+  sharedVitestExcludePatterns,
+  vitestE2eTestGlob,
+} from "../../test/vitest/vitest.pattern-file.ts";
 import {
   controlUiE2eTestGlobs,
   controlUiTestGlobs,
   isControlUiSourcePath,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { listTrackedTestPlanFiles } from "../lib/extension-test-plan.mts";
 import {
@@ -100,16 +104,16 @@ export function createCrabboxGatePlan({
     if (!inventory) {
       const files = listTrackedTestPlanFiles(cwd, [
         ...(e2e ? controlUiE2eTestGlobs : controlUiTestGlobs).map((pattern) => `:(glob)${pattern}`),
-        ...(e2e ? uiE2eRealGatewayTestFiles : []),
+        ...(e2e ? getUiE2eRealGatewayTestFiles(cwd) : []),
       ]);
       if (!files) {
         throw new Error(`Crabbox gate cannot inventory Control UI tests for ${target}`);
       }
       const exclude = sharedVitestExcludePatterns.filter(
-        (pattern) => !e2e || pattern !== "**/*.e2e.test.ts",
+        (pattern) => !e2e || pattern !== vitestE2eTestGlob,
       );
       inventory = files.filter(
-        (file) => !exclude.some((pattern) => path.matchesGlob(file, pattern)),
+        (file) => !exclude.some((pattern) => matchesVitestGlob(file, pattern)),
       );
       uiInventories.set(e2e, inventory);
     }

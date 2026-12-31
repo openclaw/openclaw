@@ -8,6 +8,8 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, vi } from "vitest";
 import { createCodexAppServerAgentHarness } from "../../harness.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
@@ -39,7 +41,6 @@ const transport = vi.hoisted(() => ({
     requestKind: string;
     threadId: string;
     turnId: string;
-    hasCompactionTrigger: boolean;
   }>,
 }));
 
@@ -56,12 +57,8 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
       const metadata: unknown = JSON.parse(headers.get("x-codex-turn-metadata") ?? "{}");
       assert(isJsonObject(body) && isJsonObject(metadata));
       expect(body.model).toBe(MODEL);
-      expect(metadata.request_kind).toBe(transport.phase);
-      assert(
-        typeof metadata.request_kind === "string" &&
-          typeof metadata.thread_id === "string" &&
-          typeof metadata.turn_id === "string",
-      );
+      assert(metadata.request_kind === transport.phase, "Expected the current request phase");
+      assert(typeof metadata.thread_id === "string" && typeof metadata.turn_id === "string");
       assert(transport.requests.length < 2, "Unexpected additional native model request");
       const compaction = metadata.request_kind === "compaction";
       const hasCompactionTrigger =
@@ -73,7 +70,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
         requestKind: metadata.request_kind,
         threadId: metadata.thread_id,
         turnId: metadata.turn_id,
-        hasCompactionTrigger,
       });
       const id = `synthetic-compaction-${transport.requests.length}`;
       const item = compaction
@@ -109,8 +105,6 @@ setupRunAttemptTestHooks();
 
 const MODEL = "gpt-5.6-luna";
 
-// Core harness/model selection and shared-client pool selection remain fixture inputs.
-// Native protocol, production host admission, source authority, and compaction are real.
 it(
   "compacts with a fresh host source after the setup host closes",
   { timeout: 150_000 },
@@ -151,7 +145,6 @@ it(
           "[feedback]",
           "enabled=false",
           "[model_providers.compaction-fixture]",
-          // Native provider identity selects Responses V2 compaction.
           'name="OpenAI"',
           'base_url="https://api.openai.com/v1"',
           'wire_api="responses"',
@@ -182,7 +175,6 @@ it(
             ...options,
             startOptions: {
               ...startOptions,
-              // User-scoped homes prefer an installed desktop app; prove the pinned package.
               managedCommandOrder: "package-only",
               transport: "stdio",
               args: startOptions.args ?? ["app-server"],
@@ -213,6 +205,12 @@ it(
         runId: "native-compaction-setup",
         prompt: "Reply with only COMPACT_READY. Do not use tools.",
       });
+      params.sessionTarget = {
+        agentId: "main",
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        storePath: resolveStorePath(undefined, { agentId: "main" }),
+      };
       params.agentDir = path.join(tempDir, "agent");
       params.modelId = MODEL;
       params.model = { ...params.model, id: MODEL, name: MODEL };
@@ -291,6 +289,32 @@ it(
       };
       const compacted = await harness.compact(compactParams);
       expect(compacted).toMatchObject({ ok: true, compacted: true });
+      const tokensAfter = compacted?.result?.tokensAfter;
+      expect(tokensAfter).toBeGreaterThan(0);
+      const target = params.sessionTarget;
+      assert(target?.sessionId && target.sessionKey && target.storePath);
+      const activities = (
+        await readSessionTranscriptEvents({
+          agentId: target.agentId,
+          sessionId: target.sessionId,
+          sessionKey: target.sessionKey,
+          storePath: target.storePath,
+        })
+      ).flatMap((event) =>
+        isJsonObject(event) &&
+        isJsonObject(event.message) &&
+        event.message.customType === "openclaw.context-compaction"
+          ? [event.message]
+          : [],
+      );
+      expect(activities).toHaveLength(1);
+      expect(activities[0]).toMatchObject({
+        provider: params.provider,
+        model: MODEL,
+        usage: {
+          contextUsage: { state: "available", promptTokens: tokensAfter, totalTokens: tokensAfter },
+        },
+      });
       expect(transport.requests.map((request) => request.requestKind)).toEqual([
         "turn",
         "compaction",

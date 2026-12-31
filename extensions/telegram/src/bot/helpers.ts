@@ -17,20 +17,29 @@ import {
   resolveTelegramEffectiveDmPolicy,
   type NormalizedAllowFrom,
 } from "../bot-access.js";
-import type { TelegramThreadSpec } from "../thread-spec.js";
+import { getTelegramAdoptedDmThreadId, isTelegramDmTopicMessage } from "../dm-topic-adopt.js";
+import type { TelegramGroupConfigResolver } from "../group-config-helpers.js";
+import {
+  buildTelegramThreadParams,
+  TELEGRAM_GENERAL_TOPIC_ID,
+  type TelegramThreadSpec,
+} from "../thread-spec.js";
 import { buildTelegramConversationId } from "../topic-conversation.js";
 import {
   buildSenderLabel,
   buildSenderName,
   extractTelegramLocation,
   getTelegramTextParts,
+  isTelegramSharedCard,
   hasBotMention,
   isBinaryContent,
   joinTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramNonTextBody,
+  isCaptionlessTelegramAudio,
   resolveTelegramPrimaryMedia,
-  resolveTelegramRichMessageBody,
+  resolveTelegramQuoteText,
+  resolveTelegramRichMessagePlaceholder,
   resolveTelegramTextContent,
   type TelegramForwardedContext,
   type TelegramMediaKind,
@@ -44,6 +53,8 @@ export { normalizeTelegramReplyToMessageId as resolveTelegramReplyId } from "../
 export type { TelegramForwardedContext, TelegramTextEntity } from "./body-helpers.js";
 export type { TelegramThreadSpec } from "../thread-spec.js";
 export {
+  buildTelegramThreadParams,
+  TELEGRAM_GENERAL_TOPIC_ID,
   buildSenderLabel,
   buildSenderName,
   extractTelegramLocation,
@@ -52,10 +63,10 @@ export {
   isBinaryContent,
   joinTelegramTextParts,
   normalizeForwardedContext,
+  isCaptionlessTelegramAudio,
   resolveTelegramPrimaryMedia,
 };
 
-export const TELEGRAM_GENERAL_TOPIC_ID = 1;
 const TELEGRAM_FORUM_FLAG_CACHE_MAX_CHATS = 1024;
 const TELEGRAM_FORUM_FLAG_CACHE_TTL_MS = 10 * 60_000;
 const telegramForumFlagByChatId = new Map<string, { expiresAtMs: number; isForum: boolean }>();
@@ -69,17 +80,13 @@ function cacheTelegramForumFlag(chatId: string | number, isForum: boolean, nowMs
   pruneMapToMaxSize(telegramForumFlagByChatId, TELEGRAM_FORUM_FLAG_CACHE_MAX_CHATS);
 }
 
-export function getCachedTelegramForumFlag(
-  chatId: string | number,
-  nowMs?: number,
-): boolean | undefined {
+export function getCachedTelegramForumFlag(chatId: string | number): boolean | undefined {
   const cacheKey = String(chatId);
   const cached = telegramForumFlagByChatId.get(cacheKey);
   if (!cached) {
     return undefined;
   }
-  const effectiveNow = nowMs ?? Date.now();
-  if (cached.expiresAtMs <= effectiveNow) {
+  if (cached.expiresAtMs <= Date.now()) {
     return undefined;
   }
   return cached.isForum;
@@ -89,16 +96,15 @@ function hadUnsafeTelegramText(raw: unknown, sanitized: string): boolean {
   return typeof raw === "string" && raw.trim().length > 0 && sanitized.trim().length === 0;
 }
 
-type TelegramThreadParams = {
-  direct_messages_topic_id?: number;
-  message_thread_id?: number;
-};
-
 export function shouldUseTelegramDmThreadSession(params: {
   dmThreadId?: number;
   botHasTopicsEnabled?: boolean;
 }): boolean {
   return params.dmThreadId != null && params.botHasTopicsEnabled === true;
+}
+
+export function usesTelegramDmTopics(message: Message, me: unknown): boolean {
+  return isTelegramDmTopicMessage(message) || resolveTelegramBotHasTopicsEnabled(me);
 }
 
 export function resolveTelegramBotHasTopicsEnabled(me: unknown): boolean {
@@ -165,7 +171,6 @@ export async function resolveTelegramForumFlag(params: {
   }
 }
 
-// Preserve recovered forum metadata so downstream handlers do not need to re-query getChat.
 export function withResolvedTelegramForumFlag<T extends { chat: object }>(
   message: T,
   isForum: boolean,
@@ -195,19 +200,9 @@ export async function resolveTelegramGroupAllowFromContext(params: {
   messageThreadId?: number | null;
   threadSpec?: TelegramThreadSpec;
   groupAllowFrom?: Array<string | number>;
-  // Set when the caller has already authorized the sender by some other config
-  // path (e.g. commands.allowFrom) and the pairing-store outcome cannot change
-  // the decision. Lets command auth survive transient store I/O failures.
   skipPairingStoreRead?: boolean;
   readChannelAllowFromStore?: typeof readChannelAllowFromStore;
-  resolveTelegramGroupConfig: (
-    chatId: string | number,
-    messageThreadId: number | undefined,
-    cfg: OpenClawConfig,
-  ) => {
-    groupConfig?: TelegramGroupConfig | TelegramDirectConfig;
-    topicConfig?: TelegramTopicConfig;
-  };
+  resolveTelegramGroupConfig: TelegramGroupConfigResolver;
 }): Promise<{
   threadSpec: TelegramThreadSpec;
   resolvedThreadId?: number;
@@ -277,8 +272,6 @@ export async function resolveTelegramGroupAllowFromContext(params: {
     accountId,
     senderId: params.senderId,
   });
-  // Group sender access must remain explicit (groupAllowFrom/per-group allowFrom only).
-  // DM pairing store entries are not a group authorization source.
   const effectiveGroupAllow = normalizeAllowFrom(expandedGroupAllowFrom);
   const hasGroupAllowOverride = groupAllowOverride !== undefined;
   return {
@@ -303,7 +296,6 @@ export class TelegramPairingStoreReadError extends Error {
   }
 }
 
-// Reply threads in non-forum groups must not create separate sessions.
 export function resolveTelegramForumThreadId(params: {
   isForum?: boolean;
   messageThreadId?: number | null;
@@ -337,6 +329,10 @@ export function resolveTelegramMessageThreadSpec(
     const id = parseStrictPositiveInteger(message.direct_messages_topic?.topic_id);
     return id === undefined ? { scope: "none" } : { id, scope: "direct-messages" };
   }
+  const adoptedDmThreadId = getTelegramAdoptedDmThreadId(message);
+  if (adoptedDmThreadId !== undefined) {
+    return { id: adoptedDmThreadId, scope: "dm" };
+  }
   const isGroup = message.chat.type === "group" || message.chat.type === "supergroup";
   return resolveTelegramThreadSpec({
     isGroup,
@@ -351,39 +347,6 @@ export function resolveTelegramMessageThreadSpec(
   });
 }
 
-export function buildTelegramThreadParams(
-  thread?: TelegramThreadSpec | null,
-): TelegramThreadParams | undefined {
-  if (thread?.id == null) {
-    return undefined;
-  }
-  const normalized = Math.trunc(thread.id);
-
-  if (!Number.isFinite(normalized)) {
-    return undefined;
-  }
-
-  if (thread.scope === "dm") {
-    return normalized > 0 ? { message_thread_id: normalized } : undefined;
-  }
-
-  if (thread.scope === "direct-messages") {
-    return normalized > 0 ? { direct_messages_topic_id: normalized } : undefined;
-  }
-
-  if (thread.scope === "none") {
-    return undefined;
-  }
-
-  // Telegram rejects message_thread_id=1 for General forum topic
-  if (normalized === TELEGRAM_GENERAL_TOPIC_ID) {
-    return undefined;
-  }
-
-  return { message_thread_id: normalized };
-}
-
-// Generic reply plumbing may omit threadId, so keep sendable topic IDs in-band.
 export function buildTelegramRoutingTarget(
   chatId: number | string,
   thread?: TelegramThreadSpec | null,
@@ -398,7 +361,6 @@ export function buildTelegramRoutingTarget(
     : base;
 }
 
-// Bot-private thread IDs remain metadata-only for queued follow-up routing.
 export function buildTelegramInboundOriginTarget(
   chatId: number | string,
   thread?: TelegramThreadSpec | null,
@@ -409,7 +371,6 @@ export function buildTelegramInboundOriginTarget(
   return buildTelegramRoutingTarget(chatId, thread);
 }
 
-// Unlike sends, typing in General topic needs message_thread_id=1 to appear.
 export function buildTypingThreadParams(messageThreadId?: number) {
   if (messageThreadId == null) {
     return undefined;
@@ -441,7 +402,6 @@ export function isTelegramCommandsAllowFromConfigured(cfg: OpenClawConfig): bool
   );
 }
 
-// Topic routes inherit bindings from the base group when no exact topic binding matches.
 export function buildTelegramParentPeer(params: {
   isGroup: boolean;
   resolvedThreadId?: number;
@@ -474,7 +434,6 @@ export type TelegramReplyTarget = {
   quoteText?: string;
   quotePosition?: number;
   quoteEntities?: TelegramTextEntity[];
-  /** Forward context if the reply target was itself a forwarded message (issue #9619). */
   forwardedFrom?: TelegramForwardedContext;
   quoteSourceText?: string;
   quoteSourceEntities?: TelegramTextEntity[];
@@ -485,7 +444,7 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
   const externalReply = (msg as Message & { external_reply?: Message }).external_reply;
   const quote =
     msg.quote ?? (externalReply as (Message & { quote?: Message["quote"] }) | undefined)?.quote;
-  const rawQuoteText = quote?.text;
+  const rawQuoteText = resolveTelegramQuoteText(quote);
   const quoteText = resolveTelegramTextContent(rawQuoteText);
   let body = quoteText.trim();
   const kind: TelegramReplyTarget["kind"] = body ? "quote" : "reply";
@@ -508,7 +467,8 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
   const safeReplyText = replyTextParts?.text ?? "";
   let filteredReplyText = false;
   if (!body && replyLike) {
-    const replyBody = safeReplyText.trim() || resolveTelegramRichMessageBody(replyLike) || "";
+    const replyBody =
+      safeReplyText.trim() || resolveTelegramRichMessagePlaceholder(replyLike) || "";
     filteredReplyText = hadUnsafeTelegramText(rawReplyText, replyBody);
     body = replyBody;
     if (!body) {
@@ -546,7 +506,8 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
     quotePosition,
     quoteEntities,
     forwardedFrom,
-    quoteSourceText: replyTextParts?.text || undefined,
+    quoteSourceText:
+      replyLike && isTelegramSharedCard(replyLike) ? undefined : replyTextParts?.text || undefined,
     quoteSourceEntities: replyTextParts?.entities,
   };
 }

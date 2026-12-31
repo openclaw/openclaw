@@ -1,4 +1,3 @@
-/** Store binding for ACP session metadata: resolves which session-store row owns a key. */
 import {
   AgentSelectionRequiredError,
   listAgentIds,
@@ -18,7 +17,6 @@ import { rethrowIncognitoSessionError } from "../../state/incognito-session-erro
 
 export type { AcpSessionStoreEntry } from "./session-meta-read.types.js";
 
-/** Resolves the session store path that owns an ACP session key. */
 export function resolveSessionStorePathForAcp(params: {
   sessionKey: string;
   agentId?: string;
@@ -89,7 +87,6 @@ export function resolveSessionStorePathForAcp(params: {
   };
 }
 
-/** Reads the canonical session binding while retaining ACP's logical key. */
 export function readSessionEntryFromStore(params: {
   sessionKey: string;
   agentId?: string;

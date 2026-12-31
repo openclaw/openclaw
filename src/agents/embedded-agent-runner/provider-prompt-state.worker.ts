@@ -1,21 +1,34 @@
+import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { serveWorkerTasks } from "../../infra/worker-task-server.js";
 import { fingerprintMessage } from "./prompt-cache-history.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import type { PromptPreparationTask, PromptPreparationResult } from "./provider-prompt-state.js";
 
-serveWorkerTasks<PromptPreparationResult>(
-  (input) => {
-    // SAFETY: The prompt preparation pool is the only sender of this task union.
-    const task = input as PromptPreparationTask;
-    return "history" in task
-      ? {
-          kind: "history",
-          fingerprints: task.history.map((message) => {
-            const { stringBlock: _stringBlock, ...fingerprint } = fingerprintMessage(message);
-            return fingerprint;
-          }),
+serveWorkerTasks<PromptPreparationResult, PromptPreparationTask>(
+  (task) => {
+    if (!("history" in task)) {
+      return { kind: "provider", prompt: prepareProviderPrompt(task) };
+    }
+    const { history, textSources } = task;
+    return {
+      kind: "history",
+      fingerprints: history.map((message) => {
+        const { stringBlock: _stringBlock, ...fingerprint } = fingerprintMessage(message);
+        return fingerprint;
+      }),
+      textTokens: textSources?.map((source) => {
+        if (typeof source === "string") {
+          return estimateStringTokenPressure(source);
         }
-      : { kind: "provider", prompt: prepareProviderPrompt(task) };
+        const content = history[source.messageIndex]?.content;
+        if (!("blockIndex" in source)) {
+          return typeof content === "string" ? estimateStringTokenPressure(content) : undefined;
+        }
+        const block = Array.isArray(content) ? content[source.blockIndex] : undefined;
+        const text: unknown = block && Reflect.get(block, source.field);
+        return typeof text === "string" ? estimateStringTokenPressure(text) : undefined;
+      }),
+    };
   },
   {
     transferList: (result) =>

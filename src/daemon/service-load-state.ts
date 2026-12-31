@@ -3,6 +3,7 @@ import {
   ServiceInspectionError,
 } from "./service-inspection-error.js";
 import type {
+  GatewayService,
   GatewayServiceEnvArgs,
   GatewayServiceLoadState,
   GatewayServiceLoadStateReader,
@@ -22,4 +23,11 @@ export async function readGatewayServiceLoadState(
       ...(error instanceof ServiceInspectionError ? { inspectionReason: error.reason } : {}),
     };
   }
+}
+
+export async function isGatewayServiceInstalled(
+  service: Pick<GatewayService, "isLoaded" | "hasInstalledDefinition">,
+  args: GatewayServiceEnvArgs,
+): Promise<boolean> {
+  return (await service.isLoaded(args)) || (await service.hasInstalledDefinition?.(args)) === true;
 }

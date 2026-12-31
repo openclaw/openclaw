@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { Blob as RuntimeBlob } from "node:buffer";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +9,10 @@ import { createImageLightboxGallery } from "../../../components/image-lightbox-g
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
+import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { MessageGroup } from "./chat-message-group-view.tsx";
+import { loadGalleryImage } from "./chat-message-image-open.runtime.ts";
+import { readImageOriginalBlob } from "./chat-message-image-open.ts";
 import { MessageImages, type MessageImagesProps } from "./chat-message-images-solid.tsx";
 import {
   imageResponse,
@@ -17,7 +21,7 @@ import {
   ticketResponse,
 } from "./chat-message-media.test-helpers.ts";
 import {
-  releaseChatMediaResourceSubscriber,
+  releaseChatMediaResourceOwner,
   type ImageBlock,
   type ImageRenderOptions,
 } from "./chat-message-media.ts";
@@ -29,13 +33,13 @@ import {
 } from "./chat-message.test-support.ts";
 
 let container: HTMLDivElement;
-let onRequestUpdate: () => void;
+let onMediaChange: () => void;
 let imageView: ReturnType<typeof mountSolid<MessageImagesProps>> | undefined;
 
 beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
-  onRequestUpdate = vi.fn();
+  onMediaChange = vi.fn();
   vi.stubGlobal("devicePixelRatio", 1);
   vi.stubGlobal("innerWidth", 390);
   vi.stubGlobal("innerHeight", 844);
@@ -44,7 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanupSolid();
-  releaseChatMediaResourceSubscriber(onRequestUpdate);
+  releaseChatMediaResourceOwner(onMediaChange);
   container.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -95,7 +99,6 @@ function createGallery() {
     get controller() {
       return controller;
     },
-    close: () => close(),
     onOpenImage: vi.fn((item: ImageLightboxItem) => {
       opened?.release?.();
       opened = item;
@@ -114,6 +117,40 @@ function createGallery() {
 }
 
 describe("message image gallery loading", () => {
+  it.each([false, true])("reads full original bytes for managed=%s images", async (managed) => {
+    const source = managed ? managedSource() : "https://images.example.test/original.png";
+    stubObjectUrls();
+    const fetchImage = vi.fn(async () => imageResponse());
+    vi.stubGlobal("fetch", fetchImage);
+
+    const blob = await readImageOriginalBlob(
+      { url: source, mimeType: "image/png" },
+      { mediaOwner: onMediaChange },
+    );
+
+    expect(blob.type).toBe("image/png");
+    expect(await blob.text()).toBe("png");
+    expect(fetchImage).toHaveBeenCalledOnce();
+    expect(fetchImage.mock.calls[0]).toEqual([
+      source,
+      expect.objectContaining(
+        managed
+          ? { method: "GET", credentials: "same-origin", signal: expect.any(AbortSignal) }
+          : { credentials: "same-origin", referrerPolicy: "no-referrer" },
+      ),
+    ]);
+  });
+
+  it("rejects an unsuccessful original image download", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
+    );
+    await expect(
+      readImageOriginalBlob({ url: "https://images.example.test/unavailable.png" }),
+    ).rejects.toThrow("Image download failed");
+  });
+
   it("renders canonical inbound transcript images through the authenticated media route", async () => {
     const source = `media://inbound/${crypto.randomUUID()}.png`;
     const filename = "café 雪 🦞.png";
@@ -135,7 +172,7 @@ describe("message image gallery loading", () => {
         showReasoning: true,
         resourceBasePath: "/openclaw",
         assistantAttachmentAuthToken: "test-auth-token",
-        onRequestUpdate,
+        mediaOwner: onMediaChange,
         onOpenImage,
       }),
     );
@@ -144,9 +181,9 @@ describe("message image gallery loading", () => {
     const expectedSrc = `/openclaw/__openclaw__/assistant-media?source=${encodeURIComponent(source)}&mediaTicket=ticket-inbound&${new URLSearchParams({ filename })}`;
     expect(
       container.querySelector<HTMLImageElement>(".chat-message-image")?.getAttribute("src"),
-    ).toBe(`${expectedSrc}&variant=thumbnail&width=480&v=4`);
+    ).toBe(`${expectedSrc}&variant=thumbnail&width=480&v=5`);
     expect(container.querySelector(".chat-message-image")?.getAttribute("srcset")).toBe(
-      `${expectedSrc}&variant=thumbnail&width=480&v=4 1x, ${expectedSrc}&variant=thumbnail&width=960&v=4 2x`,
+      `${expectedSrc}&variant=thumbnail&width=480&v=5 1x, ${expectedSrc}&variant=thumbnail&width=960&v=5 2x`,
     );
     const tile = container.querySelector<HTMLButtonElement>(".chat-message-image-button");
     expect(tile).not.toBeNull();
@@ -156,7 +193,7 @@ describe("message image gallery loading", () => {
     await opened.promise;
     expect(onOpenImage).toHaveBeenCalledWith(
       expect.objectContaining({
-        src: new URL(`${expectedSrc}&variant=thumbnail&width=480&v=4`, window.location.href).href,
+        src: new URL(`${expectedSrc}&variant=thumbnail&width=480&v=5`, window.location.href).href,
         title: filename,
       }),
     );
@@ -172,7 +209,7 @@ describe("message image gallery loading", () => {
       await whenImageAppears(() =>
         renderImages([{ url: source, mimeType: "image/" + extension }], {
           onOpenImage,
-          onRequestUpdate,
+          mediaOwner: onMediaChange,
         }),
       );
       const image = container.querySelector<HTMLImageElement>("img")!;
@@ -208,7 +245,7 @@ describe("message image gallery loading", () => {
             { url: "data:image/png;base64,cG5n", alt: "First image" },
             { url: source, alt: "Managed neighbor", fileName: "neighbor.png" },
           ],
-          { onOpenImage, onRequestUpdate },
+          { onOpenImage, mediaOwner: onMediaChange },
         );
         await vi.advanceTimersByTimeAsync(0);
         const tiles = container.querySelectorAll<HTMLButtonElement>(".chat-message-image-button");
@@ -216,7 +253,7 @@ describe("message image gallery loading", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(fetchDisplay).not.toHaveBeenCalled();
         expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-          source.replace(/\/full$/u, "/thumbnail?v=4&width=480"),
+          source.replace(/\/full$/u, "/thumbnail?v=5&width=480"),
         ]);
         expect(await gallery.controller.move(1)).toBe(false);
         expect(fetchDisplay).toHaveBeenCalledOnce();
@@ -235,9 +272,116 @@ describe("message image gallery loading", () => {
         expect(gallery.controller.peek().current?.title).toBe("Managed neighbor");
         expect(gallery.controller.peek().current?.src).toBe(`${blobPrefix}-1`);
         expect(gallery.controller.peek().failed).toBe(false);
-        expect(fetch.mock.calls.every(([url]) => url.includes("/thumbnail?v=4&width="))).toBe(true);
+        expect(fetch.mock.calls.every(([url]) => url.includes("/thumbnail?v=5&width="))).toBe(true);
       } finally {
         dispose();
+      }
+    },
+  );
+
+  it("reuses a completed inline thumbnail at the same viewer width", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("devicePixelRatio", 1.5);
+    vi.stubGlobal("innerWidth", 640);
+    vi.stubGlobal("innerHeight", 480);
+    stubImageDecoding("blob:completed-preview", async () => {});
+    const fetchImage = vi.fn(async () => imageResponse());
+    vi.stubGlobal("fetch", fetchImage);
+    const gallery = createGallery();
+    try {
+      renderImages([{ url: managedSource(), alt: "Managed image" }], {
+        onOpenImage: gallery.onOpenImage,
+        mediaOwner: onMediaChange,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const inline = container.querySelector<HTMLImageElement>("img")!;
+      expect(inline.src).toBe("blob:completed-preview-0");
+      container.querySelector<HTMLButtonElement>(".chat-message-image-button")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(gallery.controller.peek().current?.src).toBe(inline.src);
+      expect(fetchImage).toHaveBeenCalledOnce();
+    } finally {
+      gallery.dispose();
+    }
+  });
+
+  it.each([true, false])(
+    "keeps inline previews separate from late original reuse with inline first=%s",
+    async (inlineFirst) => {
+      vi.useFakeTimers();
+      vi.stubGlobal("devicePixelRatio", 1.5);
+      vi.stubGlobal("innerWidth", 640);
+      vi.stubGlobal("innerHeight", 480);
+      const artifactId = crypto.randomUUID();
+      const source = managedSource(artifactId);
+      const image: ImageBlock = {
+        url: source,
+        artifactId,
+        alt: "Managed neighbor",
+      };
+      const metadata = createDeferred<{ url: string }>();
+      let thumbnailStarted = false;
+      const blobs = new Map<string, Blob | MediaSource>();
+      stubImageDecoding("blob:shared-preview", async () => {});
+      stubObjectUrls((blob) => {
+        const url = `blob:shared-preview-${blobs.size}`;
+        blobs.set(url, blob);
+        return url;
+      });
+      const fetchImage = vi.fn(
+        async (url: string) =>
+          new Response(url === source ? "original" : "preview", {
+            headers: { "Content-Type": "image/png" },
+          }),
+      );
+      vi.stubGlobal("fetch", fetchImage);
+      const options: ImageRenderOptions = {
+        mediaOwner: onMediaChange,
+        resolveArtifactDownload: async ({ variant }) => {
+          if (variant === "full") {
+            return { url: source };
+          }
+          thumbnailStarted = true;
+          return metadata.promise;
+        },
+      };
+      const bytesAt = async (src: string | undefined) => {
+        const url = expectDefined(src, "gallery image URL");
+        const blob = expectDefined(blobs.get(url), "retained image Blob");
+        // Node and Bun can return blobs from either the jsdom or runtime constructor.
+        if (!(blob instanceof Blob) && !(blob instanceof RuntimeBlob)) {
+          throw new Error("Expected a retained image Blob");
+        }
+        return blob.text();
+      };
+      let displayed: ImageLightboxItem | null | undefined;
+      try {
+        if (inlineFirst) {
+          renderImages([image], options);
+          await waitForSolid(() => expect(thumbnailStarted).toBe(true));
+        }
+        const display = loadGalleryImage(image, options, true);
+        if (!inlineFirst) {
+          await waitForSolid(() => expect(thumbnailStarted).toBe(true));
+          renderImages([image], options);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(await (await readImageOriginalBlob(image, options)).text()).toBe("original");
+        metadata.resolve({ url: source });
+        displayed = await display;
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(await bytesAt(displayed?.src)).toBe("original");
+        const inline = container.querySelector<HTMLImageElement>('img[alt="Managed neighbor"]');
+        expect(await bytesAt(inline?.src)).toBe("preview");
+        expect(fetchImage.mock.calls.map(([url]) => url)).toEqual([
+          source,
+          source.replace(/\/full$/u, "/thumbnail?v=5&width=960"),
+        ]);
+      } finally {
+        metadata.resolve({ url: source });
+        displayed?.release?.();
       }
     },
   );
@@ -255,7 +399,12 @@ describe("message image gallery loading", () => {
           { url: "data:image/png;base64,cG5n", alt: "First image" },
           { url: localSource, fileName: "Local neighbor.png" },
         ],
-        { onOpenImage, onRequestUpdate, sessionKey: "main", resourceBasePath: "/openclaw" },
+        {
+          onOpenImage,
+          mediaOwner: onMediaChange,
+          sessionKey: "main",
+          resourceBasePath: "/openclaw",
+        },
       );
       container.querySelector<HTMLButtonElement>(".chat-message-image-button")!.click();
       const opened = onOpenImage.mock.calls[0]?.[0];
@@ -275,7 +424,7 @@ describe("message image gallery loading", () => {
 
       if (removeOwner) {
         imageView?.dispose();
-        releaseChatMediaResourceSubscriber(onRequestUpdate);
+        releaseChatMediaResourceOwner(onMediaChange);
       }
       metadata.resolve(ticketResponse("gallery-neighbor-ticket"));
       const result = await neighbor;
@@ -315,48 +464,107 @@ function renderMessage(
 }
 
 describe("message attachment image gallery projection", () => {
-  it.each([
-    {
-      format: "MEDIA directives",
-      content:
-        "Introduction\n\n**Before**\nMEDIA:https://example.com/before.png\n\n**After**\nMEDIA:https://example.com/after.png\n\nClosing paragraph",
-    },
-    {
-      format: "mixed image blocks and document-shaped images",
-      content: [
-        { type: "text", text: "Introduction\n\n**Before**" },
-        { type: "image", url: "https://example.com/before.png" },
-        { type: "text", text: "**After**" },
-        createAttachmentBlock(
-          "https://example.com/after.png",
-          "document",
-          "after.png",
-          "application/octet-stream; charset=binary",
-        ),
-        { type: "text", text: "Closing paragraph" },
-      ],
-    },
-  ])(
-    "keeps assistant $format in order and in one image gallery without persisted mirrors",
-    async ({ content }) => {
+  it.each([0, 40_001])(
+    "opens recovered Markdown images with %i characters of padding",
+    async (length) => {
+      const src = "https://example.com/preview.png";
+      const markdown = "x".repeat(length) + "\n\n![Preview](" + src + ")";
       const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+      renderMessage(
+        createAssistantMessage("Loading preview", {
+          __openclaw: { id: "recovered-image", seq: 1, truncated: true },
+        }),
+        "assistant",
+        {
+          onOpenImage,
+          sessionKey: "agent:main:main",
+          loadFullAssistantMessage: async () => null,
+          getAssistantMessageExpansion: () => ({
+            status: "loaded",
+            markdown,
+            message: length ? createAssistantMessage(markdown) : undefined,
+            revision: 1,
+          }),
+          onToggleAssistantMessageExpanded: vi.fn(),
+        },
+      );
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(container.querySelector(".chat-text img")?.getAttribute("src")).toBe(src),
+      );
+      container.querySelector<HTMLImageElement>(".chat-text img")?.click();
+      expect(onOpenImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ src }));
+    },
+  );
+
+  it.each(
+    [
+      {
+        format: "MEDIA directives",
+        content:
+          "Introduction\n\n**Before**\nMEDIA:https://example.com/before.png\n\n**After**\nMEDIA:https://example.com/after.png\n\nClosing paragraph",
+      },
+      {
+        format: "mixed image blocks and document-shaped images",
+        content: [
+          { type: "text", text: "Introduction\n\n**Before**" },
+          { type: "image", url: "https://example.com/before.png" },
+          { type: "text", text: "**After**" },
+          createAttachmentBlock(
+            "https://example.com/after.png",
+            "document",
+            "after.png",
+            "application/octet-stream; charset=binary",
+          ),
+          { type: "text", text: "Closing paragraph" },
+        ],
+      },
+    ].flatMap((fixture) =>
+      [false, true].map((cachedDimensions) => Object.assign({}, fixture, { cachedDimensions })),
+    ),
+  )(
+    "keeps assistant $format in one gallery with cached dimensions=$cachedDimensions",
+    async ({ content, cachedDimensions }) => {
+      const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+      const images = Object.fromEntries(
+        ["before", "after"].map((name) => [
+          JSON.stringify([null, `https://example.com/${name}.png`, 480]),
+          { width: 480, height: 240, rendition: 480 as const },
+        ]),
+      );
       renderMessage(
         createAssistantMessage(content, {
           timestamp: 1000,
+          __openclaw: { id: "cached-gallery" },
         }),
         "assistant",
-        { onOpenImage },
+        {
+          onOpenImage,
+          displayFacts: cachedDimensions
+            ? {
+                forRow: (id) =>
+                  id === "cached-gallery"
+                    ? {
+                        read: () => ({ scope: "cached-gallery", facts: { images } }),
+                        write: vi.fn(),
+                      }
+                    : undefined,
+              }
+            : undefined,
+        },
       );
 
-      expect(
-        Array.from(
-          container.querySelectorAll(".chat-text strong, .chat-message-image"),
-          (element) =>
-            element instanceof HTMLImageElement
-              ? new URL(element.src).pathname
-              : element.textContent?.replace(/\s+/g, " ").trim(),
-        ),
-      ).toEqual(["Before", "/before.png", "After", "/after.png"]);
+      await waitForSolid(() =>
+        expect(
+          Array.from(
+            container.querySelectorAll(".chat-text strong, .chat-message-image"),
+            (element) =>
+              element instanceof HTMLImageElement
+                ? new URL(element.src).pathname
+                : element.textContent?.replace(/\s+/g, " ").trim(),
+          ),
+        ).toEqual(["Before", "/before.png", "After", "/after.png"]),
+      );
       const text = container.querySelector(".chat-text")?.textContent?.trim() ?? "";
       expect(text.startsWith("Introduction")).toBe(true);
       expect(text.endsWith("Closing paragraph")).toBe(true);
@@ -365,7 +573,6 @@ describe("message attachment image gallery projection", () => {
         tile.click();
         const opened = onOpenImage.mock.calls.at(-1)?.[0];
         expect(opened?.gallery?.index).toBe(index);
-        expect(opened?.gallery?.items).toHaveLength(2);
         const gallery = expectDefined(opened?.gallery, "message image gallery");
         const neighbors = await Promise.all(gallery.items.map((load) => load()));
         expect(neighbors.map((image) => image?.src)).toEqual([
@@ -410,15 +617,78 @@ describe("message attachment image gallery projection", () => {
       }),
       index: 0,
     },
-  ])("projects $name into the gallery", ({ message, index }) => {
+  ])("projects $name into the gallery", async ({ message, index }) => {
     const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
     renderMessage(message, "assistant", { onOpenImage });
+    await waitForSolid(() =>
+      expect(container.querySelectorAll(".chat-message-image-button")).toHaveLength(2),
+    );
+    await waitForSolid(() =>
+      expect(container.querySelectorAll(".chat-message-image")).toHaveLength(2),
+    );
     const tiles = container.querySelectorAll<HTMLButtonElement>(".chat-message-image-button");
-    expect(tiles).toHaveLength(2);
     tiles[index]?.click();
     expect(onOpenImage.mock.calls[0]?.[0].gallery).toMatchObject({
       index,
       items: [expect.any(Function), expect.any(Function)],
     });
+  });
+  it("follows transcript tile order across the opened turn", async () => {
+    const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+    const first = createAssistantMessage(
+      [
+        { type: "text", text: "Introduction" },
+        { type: "image", url: "https://example.com/inline.png" },
+      ],
+      {
+        __openclaw: {
+          id: "turn-first",
+          media: [{ path: "https://example.com/supplemental.png", contentType: "image/png" }],
+        },
+      },
+    );
+    const last = createAssistantMessage([{ type: "image", url: "https://example.com/last.png" }], {
+      __openclaw: { id: "turn-last" },
+    });
+    const turn = [
+      { key: "first", message: first },
+      { key: "last", message: last },
+    ];
+    mountSolid(
+      MessageGroup,
+      {
+        group: createMessageGroup(first, "assistant", {
+          messages: [{ key: "first", message: first }],
+        }),
+        options: {
+          showReasoning: false,
+          showToolCalls: false,
+          assistantName: "OpenClaw",
+          assistantAvatar: null,
+          getThreadMediaMessages: (key) => (key === "first" ? turn : undefined),
+          onOpenImage,
+        },
+      },
+      container,
+    );
+    const rendered = () =>
+      Array.from(
+        container.querySelectorAll<HTMLImageElement>(".chat-message-image"),
+        (image) => new URL(image.src).pathname,
+      );
+    await waitForSolid(() => expect(rendered()).toEqual(["/supplemental.png", "/inline.png"]));
+    const tiles = container.querySelectorAll<HTMLButtonElement>(".chat-message-image-button");
+    for (const [index, tile] of tiles.entries()) {
+      tile.click();
+      const gallery = expectDefined(onOpenImage.mock.calls.at(-1)?.[0].gallery, "turn gallery");
+      expect(gallery.index).toBe(index);
+      const items = await Promise.all(gallery.items.map((load) => load()));
+      expect(items.map((item) => item && new URL(item.src).pathname)).toEqual([
+        "/supplemental.png",
+        "/inline.png",
+        "/last.png",
+      ]);
+      items.forEach((item) => item?.release?.());
+    }
   });
 });

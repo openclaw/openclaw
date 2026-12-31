@@ -71,7 +71,6 @@ function committedSourceFixture(files: Record<string, string | null>) {
     }
   }
   const git = (...args: string[]) =>
-    // Corruption controls own loose objects; automatic packing would move the target first.
     execFileSync(
       "git",
       [
@@ -94,6 +93,28 @@ function committedSourceFixture(files: Record<string, string | null>) {
     return git("rev-parse", "HEAD");
   };
   return { root, git, commit, sha: commit() };
+}
+
+function replaceSourceTree(source: Source, content: Buffer) {
+  const objectFile = path.join(source.root, "fixture-tree");
+  writeFileSync(objectFile, content);
+  const tree = source.git("hash-object", "-w", "--literally", "-t", "tree", objectFile);
+  writeFileSync(
+    objectFile,
+    source.git("cat-file", "commit", source.sha).replace(/^tree [0-9a-f]{40}/u, `tree ${tree}`) +
+      "\n",
+  );
+  source.sha = source.git("hash-object", "-w", "-t", "commit", objectFile);
+  source.git("update-ref", "HEAD", source.sha);
+}
+
+function treeEntry(mode: string, name: string | Buffer, oid: string) {
+  return Buffer.concat([
+    Buffer.from(`${mode} `),
+    Buffer.from(name),
+    Buffer.from([0]),
+    Buffer.from(oid, "hex"),
+  ]);
 }
 
 const typedFiles = [
@@ -191,12 +212,51 @@ it.each([
 });
 
 it.each([
-  { consumer: "openai-chat-tools", supported: false, authorized: false },
-  { consumer: "openai-chat-tools", supported: false, authorized: true },
-  { consumer: "openai-chat-tools", supported: true, authorized: true },
+  {
+    consumer: "openai-chat-tools",
+    supported: false,
+    authorized: false,
+    legacy: false,
+    bounded: false,
+  },
+  {
+    consumer: "openai-chat-tools",
+    supported: false,
+    authorized: true,
+    legacy: false,
+    bounded: false,
+  },
+  {
+    consumer: "openai-chat-tools",
+    supported: true,
+    authorized: true,
+    legacy: false,
+    bounded: false,
+  },
+  {
+    consumer: "openai-chat-tools",
+    supported: true,
+    authorized: true,
+    legacy: true,
+    bounded: false,
+  },
+  {
+    consumer: "openai-chat-tools",
+    supported: true,
+    authorized: true,
+    legacy: false,
+    bounded: true,
+  },
+  {
+    consumer: "session-runtime-context",
+    supported: true,
+    authorized: true,
+    legacy: false,
+    bounded: true,
+  },
 ])(
-  "derives $consumer cold mode (supported=$supported, authorized=$authorized)",
-  ({ consumer, supported, authorized }) => {
+  "derives $consumer cold mode (supported=$supported, authorized=$authorized, legacy=$legacy, bounded=$bounded)",
+  ({ consumer, supported, authorized, legacy, bounded }) => {
     const source = committedSourceFixture({
       "package.json": '{"type":"module","version":"2026.9.4"}',
       [runtimePath]:
@@ -204,10 +264,17 @@ it.each([
       "src/config/zod-schema.session.ts":
         "export const SessionSchema = z.object({ maintenance: z.object({ pruneAfter: PositiveDurationSchema.optional() }) });",
       "src/config/zod-schema.session-config.ts": supported ? "coldStorage: z.object({})" : null,
+      "src/config/sessions/session-cold-storage-worker.ts": supported
+        ? legacy
+          ? 'db.deleteFrom("transcript_events").where("session_id", "=", sessionId)'
+          : bounded
+            ? "return retainSessionColdNavigationInTransaction(\n  database,\n  input.sessionId,\n  input.afterSeq,\n  input.maxRows,\n);"
+            : "retainSessionColdNavigationInTransaction(database, sessionId)"
+        : null,
     });
     const { result, args } = runConsumer(source, consumer, { authorized, dockerStatus: 0 });
     expect(result.status, result.stderr).toBe(0);
-    const mode = authorized && !supported ? "unsupported" : "required";
+    const mode = authorized && !supported ? "unsupported" : legacy ? "legacy" : "required";
     expect(args).toContain(`OPENCLAW_FROZEN_TARGET_SESSION_COLD_STORAGE_MODE=${mode}`);
     const configPath = path.join(source.root, "config.json");
     const configResult = spawnSync(
@@ -230,7 +297,7 @@ it.each([
     expect(configResult.status, configResult.stderr).toBe(0);
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     expect(config.session).toEqual(
-      mode === "required"
+      mode !== "unsupported"
         ? {
             maintenance: {
               mode: "warn",
@@ -246,6 +313,17 @@ it.each([
     expect(config.tools).toEqual({ allow: ["get_weather"] });
   },
 );
+
+it("refuses an unrecognized frozen cold writer before Docker", () => {
+  const source = committedSourceFixture({
+    "src/config/zod-schema.session-config.ts": "coldStorage: z.object({})",
+    "src/config/sessions/session-cold-storage-worker.ts": "unknown archive writer",
+  });
+  const { result, args } = runConsumer(source, "openai-chat-tools", { dockerStatus: 0 });
+  expect(result.status, result.stderr).toBe(2);
+  expect(result.stderr).toContain("unable to resolve frozen cold transcript archival contract");
+  expect(args).toEqual([]);
+});
 
 it("rejects an unreadable typed companion before Docker", () => {
   const relative = typedFiles[0]!;
@@ -267,7 +345,7 @@ function invoke(source: Source, command: string, env: NodeJS.ProcessEnv = {}) {
   );
 }
 
-it("preserves real read-failure injection under inherited automatic Git maintenance", () => {
+it("reads only committed source and preserves read failures under inherited Git maintenance", () => {
   const config = { "gc.auto": "1", "gc.autoDetach": "false", "maintenance.strategy": "gc" };
   vi.stubEnv("GIT_CONFIG_COUNT", String(Object.keys(config).length));
   for (const [index, [key, value]] of Object.entries(config).entries()) {
@@ -276,32 +354,21 @@ it("preserves real read-failure injection under inherited automatic Git maintena
   }
   try {
     const source = committedSourceFixture({
-      [metadata]: "unavailable source bytes",
-      // Git samples directory 17/ for its loose-object auto-GC threshold.
+      [metadata]: "selected committed text\n",
       "gc-sample-a": "gc sample 376\n",
       "gc-sample-b": "gc sample 568\n",
       "gc-sample-c": "gc sample 675\n",
     });
-    removeObject(source, `${source.sha}:${metadata}`);
+    writeFileSync(path.join(source.root, metadata), "dirty worktree decoy\n");
     const reader = createFrozenTargetSource(source.root, source.sha);
+    expect(reader.readText(metadata)).toBe("selected committed text\n");
+    expect(reader.readText("scripts/absent.ts")).toBeNull();
+    removeObject(source, `${source.sha}:${metadata}`);
     expect(() => reader.readText(metadata)).toThrow("unable to read selected source");
+    expect(() => createFrozenTargetSource(source.root, source.sha).readText(metadata)).toThrow();
   } finally {
     vi.unstubAllEnvs();
   }
-});
-
-it("reads committed text through the imported API and distinguishes absent from unreadable blobs", () => {
-  const committedText = "selected committed text\n";
-  const source = committedSourceFixture({ [metadata]: committedText });
-  writeFileSync(path.join(source.root, metadata), "dirty worktree decoy\n");
-  const reader = createFrozenTargetSource(source.root, source.sha);
-  expect(reader.readText(metadata)).toBe(committedText);
-  expect(reader.readText("scripts/absent.ts")).toBeNull();
-
-  removeObject(source, `${source.sha}:${metadata}`);
-  expect(() => reader.readText(metadata)).toThrow();
-  const freshReader = createFrozenTargetSource(source.root, source.sha);
-  expect(() => freshReader.readText(metadata)).toThrow();
 });
 
 it.each(["tree", "blob"] as const)(
@@ -331,9 +398,115 @@ it.each(["tree", "blob"] as const)(
       `${source.git("cat-file", "commit", source.sha).replace(/^tree [0-9a-f]{40}/u, `tree ${tree}`)}\n`,
     );
     source.git("update-ref", "HEAD", commit);
-    // Typed cat-file accepts these conversions; source identity must still reject them.
     expect(source.git("cat-file", type, wrongOid).length).toBeGreaterThan(0);
     expect(() => createFrozenTargetSource(source.root, commit).readText("contract.txt")).toThrow();
+  },
+);
+
+it("reads raw tree names and normalizes Git modes without changing source identities", () => {
+  const source = committedSourceFixture({ "contract.txt": "contract", "dir/nested": "nested" });
+  const blob = source.git("rev-parse", `${source.sha}:contract.txt`);
+  const nested = source.git("rev-parse", `${source.sha}:dir/nested`);
+  const directory = source.git("rev-parse", `${source.sha}:dir`);
+  const names = ["plain", "executable", "wrapped", "\ufefftab\tline\n"];
+  replaceSourceTree(
+    source,
+    Buffer.concat([
+      ...names.map((name, index) =>
+        treeEntry(["100664", "100744", "300664", "100644"][index]!, name, blob),
+      ),
+      treeEntry("40077", "dir", directory),
+      treeEntry("0", "unknown", blob),
+    ]),
+  );
+  const reader = createFrozenTargetSource(source.root, source.sha);
+  for (const name of names) {
+    expect(reader.readText(name)).toBe("contract");
+  }
+  expect(reader.readDirectory("dir")).toEqual(["dir/nested"]);
+  expect(reader.readText("dir/nested")).toBe("nested");
+  expect(() => reader.readText("unknown")).toThrow("regular committed file");
+  expect(reader.blobIdentities()).toEqual(
+    [
+      ...names.map((name) => ({ path: name, oid: blob })),
+      { path: "dir/nested", oid: nested },
+    ].toSorted((left, right) => left.path.localeCompare(right.path)),
+  );
+});
+
+it.each([
+  "truncated oid",
+  "missing terminator",
+  "invalid utf8",
+  "duplicate name",
+  "unsafe name",
+  "invalid mode",
+])("rejects raw tree entries with %s", (failure) => {
+  const source = committedSourceFixture({ "contract.txt": "contract" });
+  const oid = source.git("rev-parse", `${source.sha}:contract.txt`);
+  const entry = treeEntry("100644", "contract.txt", oid);
+  const content =
+    failure === "truncated oid"
+      ? entry.subarray(0, -1)
+      : failure === "missing terminator"
+        ? Buffer.from("100644 contract.txt")
+        : failure === "invalid utf8"
+          ? treeEntry("100644", Buffer.from([255]), oid)
+          : failure === "duplicate name"
+            ? Buffer.concat([entry, entry])
+            : failure === "unsafe name"
+              ? treeEntry("100644", "nested/file", oid)
+              : treeEntry("invalid", "contract.txt", oid);
+  replaceSourceTree(source, content);
+  expect(() => createFrozenTargetSource(source.root, source.sha)).toThrow();
+});
+
+it("preserves the rendered tree byte limit when decoding verified objects", () => {
+  const source = committedSourceFixture({ "contract.txt": "contract" });
+  const oid = source.git("rev-parse", `${source.sha}:contract.txt`);
+  const name = "a".repeat(16 * 1024 * 1024 - 54);
+  replaceSourceTree(source, treeEntry("100644", name, oid));
+  expect(createFrozenTargetSource(source.root, source.sha).readText("absent")).toBeNull();
+  replaceSourceTree(source, treeEntry("100644", `${name}a`, oid));
+  expect(() => createFrozenTargetSource(source.root, source.sha)).toThrow(
+    "unable to read selected source",
+  );
+});
+
+it.each([
+  [
+    'replaceUninstallMarker: !params.templateManaged && params.request.mode !== "update",',
+    true,
+    "explicit",
+  ],
+  ["replaceUninstallMarker: !params.templateManaged,", true, "direct"],
+  ["", true, "explicit"],
+  ["", false, "direct"],
+] as const)(
+  "selects forced reinstall from policy %s and historical expectation %s",
+  (policy, historical, mode) => {
+    const source = committedSourceFixture({
+      [pluginAssertionsPath]:
+        "function assertPluginTgzRemoved() {}\nfunction assertPluginUninstallConfigState() {}" +
+        (historical
+          ? "\nreinstalled npm plugin must remain disabled until explicitly enabled"
+          : ""),
+      "src/plugins/management-mutations.ts": policy,
+    });
+    const result = invoke(
+      source,
+      `
+    openclaw_resolve_frozen_plugin_harness_capabilities "$2"
+    DOCKER_ENV_ARGS=()
+    openclaw_append_frozen_plugin_harness_docker_env
+    echo "$OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE:$OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE"
+    echo "\${DOCKER_ENV_ARGS[*]}"
+  `,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(
+      `current:${mode}\n${mode === "explicit" ? "-e OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE=explicit" : ""}\n`,
+    );
   },
 );
 
@@ -597,7 +770,7 @@ it("keeps host-only generated registry state out of the container copy", () => {
     `db.prepare("DELETE FROM config_machine_state WHERE state_key = ?").run("plugins.installedIndex");`,
     "PRAGMA secure_delete = ON",
     "VACUUM",
-    "host-absolute paths",
+    'openclaw_live_scrub_staged_plugin_index "$dest_dir"',
   ]) {
     expect(script).toContain(fragment);
   }

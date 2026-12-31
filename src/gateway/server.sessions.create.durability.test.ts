@@ -1,158 +1,78 @@
 import { once } from "node:events";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, expect, test, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import type { AgentCommandGatewayIngressOpts } from "../agents/command/types.js";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { loadPersistedPluginModelCatalogs } from "../agents/plugin-model-catalog-execution.js";
+import { preparePluginModelCatalogSave } from "../agents/plugin-model-catalog-save.js";
 import {
-  recoverRestartAbortedMainSessions,
-  markStartupOrphanedMainSessionsForRecovery,
-} from "../agents/main-session-recovery/main-session-restart-recovery.js";
-import { managedWorktrees } from "../agents/worktrees/service.js";
-import { getRuntimeConfig } from "../config/io.js";
+  encodePluginModelCatalogRelativePath,
+  PLUGIN_MODEL_CATALOG_GENERATED_BY,
+  replacePersistedPluginModelCatalogs,
+} from "../agents/plugin-model-catalog.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import * as sessionInputActors from "../config/sessions/session-input-actor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { recordSessionParticipantInWorker } from "../config/sessions/session-sharing-store.async.js";
-import { clearAgentRunContext } from "../infra/agent-run-registry.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { readLoggingConfig } from "../logging/config.js";
 import { applyLoggingConfig } from "../logging/logger.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
-import { getSessionWorkAdmissionRelease } from "../sessions/session-lifecycle-admission.js";
-import { onSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
+import {
+  getRpcSource,
+  requestRpcSourceCancellation,
+} from "../sessions/session-controller.rpc-sources.js";
 import { runOutsideStoreWriterContext } from "../shared/store-writer-queue.js";
-import { invalidateGatewayDeviceRevocation } from "./device-revocation.js";
 import type { StartChatDispatchParams } from "./server-methods/chat-send-agent-dispatch.types.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
-import { createGitWorkspace } from "./server.sessions.create.projects.test-support.js";
+import { initializeRepository } from "./server.sessions.create.projects.test-support.js";
 import {
   chatSendOwner,
   dashboardTitleScheduleMocks,
   setupSessionCreateTestHarness,
 } from "./server.sessions.create.test-support.js";
-import { agentCommandMock, rpcReq, testState } from "./test-helpers.js";
+import { rpcReq } from "./test-helpers.js";
+import { sessionHookMocks } from "./test/server-sessions.test-helpers.js";
 
 const dispatch = vi.hoisted(() => ({ start: vi.fn<(params: StartChatDispatchParams) => void>() }));
 const turnBoundary = vi.hoisted(() => ({
-  committing: false,
-  afterPrepare: undefined as (() => void) | undefined,
+  beforeTransaction: undefined as (() => void) | undefined,
+  afterPrepare: undefined as (() => void | Promise<void>) | undefined,
   afterCommit: undefined as (() => void) | undefined,
 }));
-const chatDiagnostics = vi.hoisted(() => ({
-  current: undefined as
-    | {
-        started: number;
-        requests: number;
-        scopes: number;
-        acknowledgements: number;
-        dropped: number;
-        events: Array<{
-          request: number;
-          scope?: number;
-          event: string;
-          phase?: string;
-          elapsedMs: number;
-        }>;
-      }
-    | undefined,
-}));
-vi.mock("./server-methods/chat-send-diagnostics.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./server-methods/chat-send-diagnostics.js")>();
-  return {
-    ...actual,
-    startChatSendDiagnostics: (...args: Parameters<typeof actual.startChatSendDiagnostics>) => {
-      const real = actual.startChatSendDiagnostics(...args);
-      const recorder = chatDiagnostics.current;
-      if (!recorder) {
-        return real;
-      }
-      const request = ++recorder.requests;
-      const phases = new Set([
-        "authority",
-        "admission",
-        "preparation",
-        "attachments",
-        "replyContext",
-        "authoring",
-        "persist",
-        "runAdmission",
-        "replyInitialization",
-        "snapshot",
-        "worktree",
-        "effects",
-        "response",
-        "dispatch",
-      ]);
-      const record = (event: string, scope?: number, phase?: string) => {
-        if (recorder !== chatDiagnostics.current) {
-          return;
-        }
-        if (recorder.events.length === 64) {
-          recorder.events.shift();
-          recorder.dropped += 1;
-        }
-        recorder.events.push({
-          request,
-          scope,
-          event,
-          phase: phase === undefined ? undefined : phases.has(phase) ? phase : "detail",
-          elapsedMs: Math.round(performance.now() - recorder.started),
-        });
-      };
-      record("start");
-      return {
-        ...real,
-        // observeSpan keeps its original closure; this records only the public
-        // request/scope calls and never substitutes their ownership or timing.
-        scope: (...scopeArgs: Parameters<typeof real.scope>) => {
-          const owned = real.scope(...scopeArgs);
-          if (!owned) {
-            return owned;
-          }
-          const scope = ++recorder.scopes;
-          record("scope", scope, scopeArgs[0]);
-          return {
-            ...owned,
-            mark: (...markArgs: Parameters<typeof owned.mark>) => {
-              record("mark", scope, markArgs[0]);
-              return owned.mark(...markArgs);
-            },
-            finish: () => {
-              record("finish", scope);
-              return owned.finish();
-            },
-            [Symbol.dispose]: () => {
-              record("dispose", scope);
-              return owned[Symbol.dispose]();
-            },
-          };
-        },
-        acknowledge: (...ackArgs: Parameters<typeof real.acknowledge>) => {
-          recorder.acknowledgements += 1;
-          record("acknowledge");
-          return real.acknowledge(...ackArgs);
-        },
-      };
-    },
-  };
-});
 vi.mock("../state/openclaw-agent-execution.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/openclaw-agent-execution.js")>();
   return {
     ...actual,
-    captureOpenClawAgentDatabaseExecution: (
-      ...args: Parameters<typeof actual.captureOpenClawAgentDatabaseExecution>
-    ): ReturnType<typeof actual.captureOpenClawAgentDatabaseExecution> => {
-      const owner = actual.captureOpenClawAgentDatabaseExecution(...args);
+    captureOpenClawAgentDatabaseExecutionAsync: async (
+      ...args: Parameters<typeof actual.captureOpenClawAgentDatabaseExecutionAsync>
+    ): ReturnType<typeof actual.captureOpenClawAgentDatabaseExecutionAsync> => {
+      const owner = await actual.captureOpenClawAgentDatabaseExecutionAsync(...args);
       return {
         ...owner,
         get fileIdentity() {
           return owner.fileIdentity;
         },
-        runExisting: (source, operation, options) =>
-          owner.runExisting(
-            source,
+        runExisting: (source, operation, options) => {
+          // Other workers may write while the turn is pending; refuse only this source.
+          let committingTurn = false;
+          return owner.runExisting(
+            {
+              ...source,
+              createAdmission: (binding) =>
+                source.createAdmission({
+                  ...binding,
+                  authorize(request) {
+                    binding.authorize(request);
+                    if (committingTurn && request.stage === "transaction") {
+                      turnBoundary.beforeTransaction?.();
+                    }
+                  },
+                }),
+            },
             (worker) =>
               operation({
                 execute: async (command, commandOptions) => {
@@ -163,27 +83,23 @@ vi.mock("../state/openclaw-agent-execution.js", async (importOriginal) => {
                     command.input !== null &&
                     "turn" in command.input &&
                     command.input.turn !== undefined;
-                  if (committing) {
-                    turnBoundary.committing = true;
+                  if (!committing) {
+                    return worker.execute(command, commandOptions);
                   }
+                  committingTurn = true;
                   try {
-                    if (committing) {
-                      turnBoundary.afterPrepare?.();
-                    }
+                    await turnBoundary.afterPrepare?.();
                     const result = await worker.execute(command, commandOptions);
-                    if (committing) {
-                      turnBoundary.afterCommit?.();
-                    }
+                    turnBoundary.afterCommit?.();
                     return result;
                   } finally {
-                    if (committing) {
-                      turnBoundary.committing = false;
-                    }
+                    committingTurn = false;
                   }
                 },
               }),
             options,
-          ),
+          );
+        },
       };
     },
   };
@@ -192,20 +108,152 @@ vi.mock("./server-methods/chat-send-agent-dispatch.js", async (importOriginal) =
   ...(await importOriginal<typeof import("./server-methods/chat-send-agent-dispatch.js")>()),
   startChatDispatch: dispatch.start,
 }));
-let workspace: string;
-const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness(async (makeTempDir) => {
-  workspace = await createGitWorkspace(makeTempDir("openclaw-initial-turn-durability-"));
+const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
+
+beforeEach(() => {
+  dispatch.start.mockClear();
 });
 
 afterEach(() => {
-  chatDiagnostics.current = undefined;
-  turnBoundary.committing = false;
+  turnBoundary.beforeTransaction = undefined;
   turnBoundary.afterPrepare = undefined;
   turnBoundary.afterCommit = undefined;
   vi.restoreAllMocks();
 });
 
+function releaseDispatches() {
+  for (const [turn] of dispatch.start.mock.calls) {
+    turn.admission.cleanupAdmittedRun();
+    clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
+  }
+}
+
+async function drainDispatches(storePath: string, identities: string[]) {
+  const released = captureSessionControllerSettlement({ scope: storePath, identities });
+  releaseDispatches();
+  await released;
+}
+
+async function matchingTranscript(scope: Parameters<typeof loadTranscriptEvents>[0], text: string) {
+  return (await loadTranscriptEvents(scope)).filter((event) =>
+    JSON.stringify(event).includes(text),
+  );
+}
+
+async function accepted<T extends Record<string, unknown>>(
+  request: ReturnType<typeof rpcReq<T>>,
+  payload: Partial<T> = {},
+) {
+  const reply = await request;
+  expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, payload });
+  return expectDefined(reply.payload, "successful RPC payload");
+}
+
+function captureInitial(key: string) {
+  let initial: GatewayRequestHandlerOptions | undefined;
+  const send = chatSendOwner.handleDirectExternalChatSend;
+  const intercept = vi
+    .spyOn(chatSendOwner, "handleDirectExternalChatSend")
+    .mockImplementation(async (options) => {
+      if (options.params.sessionKey === key) {
+        initial = options;
+      }
+      await send(options);
+    });
+  return {
+    get options() {
+      return expectDefined(initial, "initial request");
+    },
+    get runId() {
+      return String(this.options.params.idempotencyKey);
+    },
+    restore: () => intercept.mockRestore(),
+  };
+}
+
+async function inputFixture(key: string, options?: Parameters<typeof openClient>[0]) {
+  const { storePath } = await createSessionStoreDir();
+  const connection = await openClient(options);
+  const target = { agentId: "main", sessionKey: key, storePath };
+  const send = (message: string, idempotencyKey: string) =>
+    rpcReq<{ status: string }>(connection.ws, "chat.send", {
+      sessionKey: key,
+      message,
+      idempotencyKey,
+    });
+  return Object.assign(connection, {
+    storePath,
+    key,
+    target,
+    create: (params: Record<string, unknown> = {}, runStarted?: boolean) =>
+      accepted(
+        rpcReq<{ sessionId: string; runStarted: boolean }>(connection.ws, "sessions.create", {
+          agentId: "main",
+          key,
+          ...params,
+        }),
+        runStarted === undefined ? {} : { runStarted },
+      ),
+    send,
+    retry: (message: string, runId: string) =>
+      accepted(send(message, runId), { status: "started" }),
+    history: () =>
+      rpcReq<{
+        messages: unknown[];
+        pendingInputs: { items: Array<{ state: string; message: unknown }> };
+      }>(connection.ws, "chat.history", { sessionKey: key }),
+    read: () => expectDefined(loadSessionEntry(target), "persisted session"),
+    settlement: () => captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
+    drain: () => drainDispatches(storePath, [key]),
+  });
+}
+
+async function expectUncommittedInput(
+  target: { agentId: string; sessionKey: string; storePath: string },
+  entry: NonNullable<ReturnType<typeof loadSessionEntry>>,
+) {
+  const scope = { ...target, sessionId: entry.sessionId };
+  expect(await listSessionPendingInputs(scope)).toEqual({ items: [], total: 0 });
+  expect(await loadTranscriptEvents(scope)).toEqual([
+    expect.objectContaining({ type: "session", id: entry.sessionId }),
+  ]);
+  return scope;
+}
+
+test.for(["running", "preparing"] as const)(
+  "queues a later message while the first is %s",
+  async (state) => {
+    const fixture = await inputFixture(`agent:main:dashboard:active-create-${state}`);
+    const runId = `original-writer-${state}`;
+    try {
+      const { sessionId } = await fixture.create();
+      await accepted(fixture.send("First message", runId), { status: "started" });
+      expect(fixture.read().activeWriterRunId).toBe(runId);
+      if (state === "running") {
+        registerAgentRunContext(runId, {
+          ...fixture.target,
+          sessionId,
+          projectSessionActive: true,
+        });
+        await fixture.create({ message: "Follow up" }, true);
+      } else {
+        await accepted(fixture.send("Follow up", "follow-up"), { status: "started" });
+      }
+      expect(fixture.read().activeWriterRunId).toBe(runId);
+      const scope = { ...fixture.target, sessionId };
+      expect(await listSessionPendingInputs(scope)).toMatchObject({
+        items: [{ state: "queued", message: { content: "Follow up" } }],
+      });
+      expect(await matchingTranscript(scope, "Follow up")).toEqual([]);
+    } finally {
+      await fixture.drain();
+      fixture.ws.close();
+    }
+  },
+);
+
 test("persists and dispatches concurrent Gateway inputs while participant writes queue", async () => {
+  dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
   const { storePath } = await createSessionStoreDir();
   const { ws } = await openClient();
   const inputs = Array.from({ length: 2 }, (_, index) => ({
@@ -239,15 +287,12 @@ test("persists and dispatches concurrent Gateway inputs while participant writes
         await recordParticipant(1);
         intervenedInputs.add(input.actor.target.sessionKey);
         const pending = accept(...command);
-        // This independent writer must wait behind the complete input admission.
         competingWrites.push(runOutsideStoreWriterContext(() => recordParticipant(2)));
         return pending;
       });
     }
     return input;
   });
-  dispatch.start.mockClear();
-  dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
   try {
     const created = await Promise.all(
       inputs.map((params) =>
@@ -264,446 +309,182 @@ test("persists and dispatches concurrent Gateway inputs while participant writes
         sessionId: expectDefined(response.payload?.sessionId, "created session ID"),
         storePath,
       };
-      expect(
-        (await loadTranscriptEvents(scope)).filter((event) =>
-          JSON.stringify(event).includes(input.message),
-        ),
-      ).toHaveLength(1);
+      expect(await matchingTranscript(scope, input.message)).toHaveLength(1);
     }
     expect(intervenedInputs).toEqual(new Set(inputs.map((input) => input.key)));
     expect(dispatch.start).toHaveBeenCalledTimes(inputs.length);
   } finally {
     await Promise.all(competingWrites);
-    const released = getSessionWorkAdmissionRelease({
-      scope: storePath,
-      identities: inputs.map((input) => input.key),
-    });
-    for (const [turn] of dispatch.start.mock.calls) {
-      turn.replyAdmissionTicket?.release();
-      turn.admission.cleanupAdmittedRun();
-      clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
-    }
-    await released;
+    await drainDispatches(
+      storePath,
+      inputs.map((input) => input.key),
+    );
     ws.close();
   }
 });
 
 test.for([
-  "before-input",
-  "after-preparation",
   "transaction-refused",
   "commit-refused",
   "revoked-after-preparation",
-  "permission-revoked-at-commit",
-] as const)(
-  "keeps only the created session when fresh input fails at %s",
-  async (fault, { signal }) => {
-    const { storePath } = await createSessionStoreDir();
-    let { ws } = await openClient();
-    const key = `agent:main:dashboard:initial-failure-${fault}`;
-    const message = "Only retain this initial input after its restart claim commits.";
-    const target = { agentId: "main", sessionKey: key, storePath };
-    const failure = new Error(`initial input ${fault}`);
-    let initial: GatewayRequestHandlerOptions | undefined;
-    const initialSettled = createDeferred();
-    const hit = vi.fn();
-    const send = chatSendOwner.handleDirectExternalChatSend;
-    const intercept = vi
-      .spyOn(chatSendOwner, "handleDirectExternalChatSend")
-      .mockImplementation(async (options) => {
-        if (options.params.sessionKey === key) {
-          initial = options;
-          if (fault === "before-input") {
-            hit();
-            throw failure;
-          }
-        }
-        try {
-          await send(options);
-        } finally {
-          if (options.params.sessionKey === key) {
-            initialSettled.resolve();
-          }
-        }
-      });
-    const refuse = probe.admission(workerAdmission, (request, grant, callback) => {
-      if (
-        fault === "permission-revoked-at-commit" &&
-        turnBoundary.committing &&
-        request.stage === "commit"
-      ) {
-        hit();
-        const options = expectDefined(initial, "initial request");
-        invalidateGatewayDeviceRevocation(
-          options.context,
-          expectDefined(options.client?.connect.device?.id, "authenticated device"),
-          "operator",
-        );
-      }
-      if (
-        turnBoundary.committing &&
-        ((fault === "transaction-refused" && request.stage === "transaction") ||
-          (fault === "commit-refused" && request.stage === "commit"))
-      ) {
-        hit();
-        throw failure;
-      }
-      callback(request, grant);
-    });
-    if (fault === "after-preparation" || fault === "revoked-after-preparation") {
-      turnBoundary.afterPrepare = () => {
-        turnBoundary.afterPrepare = undefined;
-        hit();
-        if (fault === "after-preparation") {
-          throw failure;
-        }
-        const options = expectDefined(initial, "initial request");
-        const runId = String(options.params.idempotencyKey);
-        const run = expectDefined(options.context.chatAbortControllers.get(runId), "admitted run");
-        run.abortStopReason = "restart";
-        run.controller.abort(failure);
-      };
-    }
-    dispatch.start.mockClear();
-    dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
-    try {
-      const params = { agentId: "main", key, message };
-      let created:
-        | { ok: boolean; payload?: { sessionId: string; runStarted: boolean } | null }
-        | undefined;
-      if (fault === "permission-revoked-at-commit") {
-        // Revocation suppresses this request's wire response. Join its real handler
-        // and native settlement instead of waiting for an intentionally absent ACK.
-        const responses: unknown[] = [];
-        const requestId = "revoked-create";
-        const onMessage = (raw: unknown) => responses.push(JSON.parse(String(raw)));
-        ws.on("message", onMessage);
-        try {
-          ws.send(
-            JSON.stringify({ type: "req", id: requestId, method: "sessions.create", params }),
-          );
-          await withinTest(initialSettled.promise, signal);
-          await getSessionWorkAdmissionRelease({ scope: storePath, identities: [key] });
-          const closed = once(ws, "close");
-          ws.close();
-          await withinTest(closed, signal);
-          expect(responses).not.toContainEqual(
-            expect.objectContaining({
-              type: "res",
-              id: requestId,
-              ok: true,
-              payload: expect.objectContaining({ runStarted: true }),
-            }),
-          );
-        } finally {
-          ws.off("message", onMessage);
-        }
-        ({ ws } = await openClient());
-      } else {
-        created = await rpcReq<{ sessionId: string; runStarted: boolean }>(
-          ws,
-          "sessions.create",
-          params,
-        );
-        expect(created.ok, JSON.stringify(created)).toBe(true);
-        expect(created.payload?.runStarted).toBe(false);
-      }
-      expect(hit).toHaveBeenCalledOnce();
-      expect(dispatch.start).not.toHaveBeenCalled();
-      const before = expectDefined(loadSessionEntry(target), "committed session creation");
-      if (created?.payload) {
-        expect(before.sessionId).toBe(created.payload.sessionId);
-      }
-      expect(before.restartRecoveryDeliveryRunId).toBeUndefined();
-      expect(before.restartRecoveryDeliverySourceRunId).toBeUndefined();
-      const scope = { ...target, sessionId: before.sessionId };
-      expect(await listSessionPendingInputs(scope)).toEqual({ items: [], total: 0 });
-      expect(await loadTranscriptEvents(scope)).toEqual([
-        expect.objectContaining({ type: "session", id: before.sessionId }),
-      ]);
-      const described = await rpcReq<{ sessionId: string }>(ws, "sessions.describe", {
-        key,
-        agentId: "main",
-      });
-      expect(described.ok, JSON.stringify(described)).toBe(true);
-
-      // Same source identity remains retryable: no ACK transferred custody before the failure.
-      refuse.mockRestore();
-      intercept.mockRestore();
-      const runId = String(expectDefined(initial, "initial request").params.idempotencyKey);
-      const retry = await rpcReq<{ status: string }>(ws, "chat.send", {
-        sessionKey: key,
-        message,
-        idempotencyKey: runId,
-      });
-      expect(retry.ok, JSON.stringify(retry)).toBe(true);
-      expect(retry.payload?.status).toBe("started");
-      expect(loadSessionEntry(target)).toMatchObject({
-        restartRecoveryDeliveryRunId: runId,
-        restartRecoveryDeliverySourceRunId: runId,
-      });
-      expect(
-        (await loadTranscriptEvents(scope)).filter((event) =>
-          JSON.stringify(event).includes(message),
-        ),
-      ).toHaveLength(1);
-      expect(dispatch.start).toHaveBeenCalledOnce();
-    } finally {
-      turnBoundary.afterPrepare = undefined;
-      refuse.mockRestore();
-      intercept.mockRestore();
-      const released = getSessionWorkAdmissionRelease({ scope: storePath, identities: [key] });
-      for (const [turn] of dispatch.start.mock.calls) {
-        turn.replyAdmissionTicket?.release();
-        turn.admission.cleanupAdmittedRun();
-        clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
-      }
-      await released;
-      ws.close();
-    }
-  },
-);
-
-test.for(["lost-worker-response", "restart-before-ack"] as const)(
-  "retains exactly one recoverable initial turn after %s",
-  async (fault) => {
-    const { storePath } = await createSessionStoreDir();
-    const { ws } = await openClient();
-    const key = `agent:main:dashboard:initial-committed-${fault}`;
-    const message = "Recover this committed initial input exactly once.";
-    const target = { agentId: "main", sessionKey: key, storePath };
-    let initial: GatewayRequestHandlerOptions | undefined;
-    const send = chatSendOwner.handleDirectExternalChatSend;
-    const intercept = vi
-      .spyOn(chatSendOwner, "handleDirectExternalChatSend")
-      .mockImplementation(async (options) => {
-        if (options.params.sessionKey === key) {
-          initial = options;
-        }
-        await send(options);
-      });
-    const hit = vi.fn();
-    const stop = onSessionTranscriptUpdate((update) => {
-      if (
-        fault !== "restart-before-ack" ||
-        update.target.sessionKey !== key ||
-        hit.mock.calls.length
-      ) {
-        return;
-      }
-      const options = expectDefined(initial, "initial request");
-      const runId = String(options.params.idempotencyKey);
-      const entry = loadSessionEntry(target);
-      if (entry?.restartRecoveryDeliveryRunId !== runId) {
-        return;
-      }
-      hit();
-      const run = expectDefined(options.context.chatAbortControllers.get(runId), "committed run");
-      run.abortStopReason = "restart";
-      run.controller.abort();
-    });
-    if (fault === "lost-worker-response") {
-      turnBoundary.afterCommit = () => {
-        turnBoundary.afterCommit = undefined;
-        hit();
-        throw new Error("Native turn committed but its command response was lost");
-      };
-    }
-    dispatch.start.mockClear();
-    dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
-    agentCommandMock.mockImplementation(async (raw) => {
-      const options = raw as AgentCommandGatewayIngressOpts;
-      await options.userTurnTranscriptRecorder?.persistApproved();
-    });
-    try {
-      const created = await rpcReq<{ sessionId: string; runStarted: boolean }>(
-        ws,
-        "sessions.create",
-        {
-          agentId: "main",
-          key,
-          message,
-        },
-      );
-      expect(created.ok, JSON.stringify(created)).toBe(true);
-      expect(created.payload?.runStarted).toBe(fault === "lost-worker-response");
-      expect(hit).toHaveBeenCalledOnce();
-      const options = expectDefined(initial, "initial request");
-      const runId = String(options.params.idempotencyKey);
-      const before = expectDefined(loadSessionEntry(target), "committed initial turn");
-      expect(before).toMatchObject({
-        sessionId: created.payload?.sessionId,
-        restartRecoveryDeliveryRunId: runId,
-        restartRecoveryDeliverySourceRunId: runId,
-      });
-      const scope = { ...target, sessionId: before.sessionId };
-      expect(await listSessionPendingInputs(scope)).toEqual({ items: [], total: 0 });
-      const released = getSessionWorkAdmissionRelease({ scope: storePath, identities: [key] });
-      for (const [turn] of dispatch.start.mock.calls) {
-        turn.replyAdmissionTicket?.release();
-        turn.admission.cleanupAdmittedRun();
-        clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
-      }
-      await released;
-      const cfg = getRuntimeConfig();
-      await markStartupOrphanedMainSessionsForRecovery({ cfg });
-      const recover = () =>
-        recoverRestartAbortedMainSessions({
-          cfg,
-          gatewayRuntime: expectDefined(options.context.recoveryRuntime, "Gateway recovery owner"),
-        });
-      if (fault === "restart-before-ack") {
-        // An unadopted turn is retryable, not automatic execution authority.
-        expect(await recover()).toMatchObject({ settled: 0, failed: 0 });
-        expect(agentCommandMock).not.toHaveBeenCalled();
-        options.context.dedupe.delete(`chat:${runId}`);
-        const retried = await rpcReq<{ status: string }>(ws, "chat.send", {
-          sessionKey: key,
-          message,
-          idempotencyKey: runId,
-        });
-        expect(retried.ok, JSON.stringify(retried)).toBe(true);
-        expect(retried.payload?.status).toBe("started");
-        expect(dispatch.start).toHaveBeenCalledOnce();
-        const retriedRelease = getSessionWorkAdmissionRelease({
-          scope: storePath,
-          identities: [key],
-        });
-        const [turn] = dispatch.start.mock.calls[0]!;
-        turn.replyAdmissionTicket?.release();
-        turn.admission.cleanupAdmittedRun();
-        clearAgentRunContext(runId, turn.admission.lifecycleGeneration);
-        await retriedRelease;
-        await markStartupOrphanedMainSessionsForRecovery({ cfg });
-      }
-      const recovered = await recover();
-      expect(recovered).toMatchObject({ settled: 1, failed: 0 });
-      expect(agentCommandMock).toHaveBeenCalledOnce();
-      expect(
-        (await loadTranscriptEvents(scope)).filter((event) =>
-          JSON.stringify(event).includes(message),
-        ),
-      ).toHaveLength(1);
-      const retry = await rpcReq<{ status: string }>(ws, "chat.send", {
-        sessionKey: key,
-        message,
-        idempotencyKey: runId,
-      });
-      expect(retry.ok, JSON.stringify(retry)).toBe(true);
-      expect(retry.payload?.status).toBe("ok");
-      expect(agentCommandMock).toHaveBeenCalledOnce();
-      expect(
-        (await loadTranscriptEvents(scope)).filter((event) =>
-          JSON.stringify(event).includes(message),
-        ),
-      ).toHaveLength(1);
-    } finally {
-      turnBoundary.afterCommit = undefined;
-      stop();
-      intercept.mockRestore();
-      for (const [turn] of dispatch.start.mock.calls) {
-        turn.replyAdmissionTicket?.release();
-        turn.admission.cleanupAdmittedRun();
-        clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
-      }
-      ws.close();
-    }
-  },
-);
-
-test("retries idle chat input after its atomic commit is refused", async () => {
-  const { storePath } = await createSessionStoreDir();
-  const { ws } = await openClient();
-  const key = "agent:main:dashboard:idle-commit-retry";
-  const message = "Idle input retries its original bytes.";
-  const runId = "idle-commit-retry";
-  const target = { agentId: "main", sessionKey: key, storePath };
-  dispatch.start.mockClear();
+  "idle-commit-refused",
+] as const)("keeps only the created session when input fails at %s", async (fault) => {
   dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
-  const refused = vi.fn();
+  const fixture = await inputFixture(`agent:main:dashboard:initial-failure-${fault}`);
+  const { key, target, ws } = fixture;
+  const message = "Only retain this initial input after its admission commits.";
+  const failure = new Error(`initial input ${fault}`);
+  const hit = vi.fn();
+  const catalogAgentDir = path.join(path.dirname(fixture.storePath), "unrelated-catalog-agent");
+  const catalog = {
+    pluginId: "durability-test",
+    contents: JSON.stringify({
+      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+      providers: {
+        fixture: {
+          baseUrl: "https://fixture.example/v1",
+          api: "openai-completions",
+          models: [],
+        },
+      },
+    }),
+  };
+  if (fault === "idle-commit-refused" || fault === "transaction-refused") {
+    await replacePersistedPluginModelCatalogs({
+      agentDir: catalogAgentDir,
+      pluginCatalogWrites: {
+        [encodePluginModelCatalogRelativePath(catalog.pluginId)]: JSON.stringify({
+          generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+          providers: {},
+        }),
+      },
+    });
+    const saveCatalog = await preparePluginModelCatalogSave(catalogAgentDir, process.env);
+    turnBoundary.afterPrepare = async () => {
+      turnBoundary.afterPrepare = undefined;
+      await saveCatalog([catalog]);
+    };
+  }
+  const initial = captureInitial(key);
   const refuse = probe.admission(workerAdmission, (request, grant, callback) => {
-    if (turnBoundary.committing && request.stage === "commit") {
-      refused();
-      throw new Error("Idle transcript commit refused");
+    const facts = isRecord(request.facts) ? request.facts.publication : undefined;
+    const committingInput =
+      isRecord(facts) &&
+      facts.kind === "session-actor-admission" &&
+      isRecord(facts.snapshot) &&
+      isRecord(facts.snapshot.target) &&
+      facts.snapshot.target.sessionKey === key;
+    if (
+      committingInput &&
+      (fault === "commit-refused" || fault === "idle-commit-refused") &&
+      request.stage === "commit"
+    ) {
+      hit();
+      throw failure;
     }
     callback(request, grant);
   });
+  if (fault === "transaction-refused") {
+    turnBoundary.beforeTransaction = () => {
+      hit();
+      throw failure;
+    };
+  }
+  if (fault === "revoked-after-preparation") {
+    turnBoundary.afterPrepare = () => {
+      turnBoundary.afterPrepare = undefined;
+      hit();
+      const run = expectDefined(getRpcSource(initial.runId), "admitted run");
+      run.adapter.abortStopReason = "restart";
+      requestRpcSourceCancellation(run, failure);
+    };
+  }
   try {
-    const created = await rpcReq<{ sessionId: string }>(ws, "sessions.create", {
-      agentId: "main",
-      key,
-    });
-    expect(created.ok, JSON.stringify(created)).toBe(true);
-    const sent = await rpcReq(ws, "chat.send", { sessionKey: key, message, idempotencyKey: runId });
-    expect(sent.ok).toBe(false);
-    await getSessionWorkAdmissionRelease({ scope: storePath, identities: [key] });
-    expect(refused).toHaveBeenCalledOnce();
+    let created: Awaited<ReturnType<typeof fixture.create>> | undefined;
+    if (fault === "idle-commit-refused") {
+      created = await fixture.create();
+      expect((await fixture.send(message, fault)).ok).toBe(false);
+      await fixture.settlement();
+    } else {
+      created = await fixture.create({ message }, false);
+    }
+    expect(hit).toHaveBeenCalledOnce();
+    if (fault === "idle-commit-refused" || fault === "transaction-refused") {
+      const catalogs = await loadPersistedPluginModelCatalogs(catalogAgentDir);
+      expect(catalogs).toEqual([catalog]);
+    }
     expect(dispatch.start).not.toHaveBeenCalled();
-    const entry = expectDefined(loadSessionEntry(target), "idle session");
-    expect(entry.restartRecoveryDeliveryRunId).toBeUndefined();
-    expect(entry.restartRecoveryDeliverySourceRunId).toBeUndefined();
-    const scope = { ...target, sessionId: entry.sessionId };
-    expect(await listSessionPendingInputs(scope)).toEqual({ items: [], total: 0 });
-    expect(await loadTranscriptEvents(scope)).toEqual([
-      expect.objectContaining({ type: "session", id: entry.sessionId }),
-    ]);
+    const before = fixture.read();
+    if (created) {
+      expect(before.sessionId).toBe(created.sessionId);
+    }
+    const scope = await expectUncommittedInput(target, before);
+    const described = await rpcReq<{ sessionId: string }>(ws, "sessions.describe", {
+      key,
+      agentId: "main",
+    });
+    expect(described.ok, JSON.stringify(described)).toBe(true);
 
+    turnBoundary.beforeTransaction = undefined;
     refuse.mockRestore();
-    const retried = await rpcReq<{ status: string }>(ws, "chat.send", {
-      sessionKey: key,
-      message,
-      idempotencyKey: runId,
-    });
-    expect(retried.ok, JSON.stringify(retried)).toBe(true);
-    expect(retried.payload?.status).toBe("started");
-    expect(loadSessionEntry(target)).toMatchObject({
-      sessionId: entry.sessionId,
-      restartRecoveryDeliveryRunId: runId,
-      restartRecoveryDeliverySourceRunId: runId,
-    });
-    expect(await listSessionPendingInputs(scope)).toEqual({ items: [], total: 0 });
-    expect(
-      (await loadTranscriptEvents(scope)).filter((event) =>
-        JSON.stringify(event).includes(message),
-      ),
-    ).toMatchObject([
-      { message: { role: "user", content: message, idempotencyKey: `${runId}:user` } },
-    ]);
+    initial.restore();
+    const runId = fault === "idle-commit-refused" ? fault : initial.runId;
+    await fixture.retry(message, runId);
+    expect(fixture.read().sessionId).toBe(before.sessionId);
+    expect(await matchingTranscript(scope, message)).toHaveLength(1);
+    if (fault === "idle-commit-refused") {
+      expect(await listSessionPendingInputs(scope)).toEqual({ items: [], total: 0 });
+      expect(await matchingTranscript(scope, message)).toMatchObject([
+        { message: { role: "user", content: message, idempotencyKey: `${runId}:user` } },
+      ]);
+    }
     expect(dispatch.start).toHaveBeenCalledOnce();
   } finally {
+    turnBoundary.beforeTransaction = undefined;
+    turnBoundary.afterPrepare = undefined;
     refuse.mockRestore();
-    const released = getSessionWorkAdmissionRelease({ scope: storePath, identities: [key] });
-    for (const [turn] of dispatch.start.mock.calls) {
-      turn.replyAdmissionTicket?.release();
-      turn.admission.cleanupAdmittedRun();
-      clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
-    }
-    await released;
+    initial.restore();
+    await fixture.drain();
+    ws.close();
+  }
+});
+
+test("dispatches a committed initial turn once when its worker response is lost", async () => {
+  const fixture = await inputFixture("agent:main:dashboard:initial-committed-lost-worker-response");
+  const { storePath, ws, key, target } = fixture;
+  const message = "Dispatch this committed initial input exactly once.";
+  const hit = vi.fn();
+  turnBoundary.afterCommit = () => {
+    turnBoundary.afterCommit = undefined;
+    hit();
+    throw new Error("Native turn committed but its command response was lost");
+  };
+  dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
+  try {
+    const created = await fixture.create({ message }, true);
+    expect(hit).toHaveBeenCalledOnce();
+    const before = fixture.read();
+    expect(before.sessionId).toBe(created.sessionId);
+    const scope = { ...target, sessionId: before.sessionId };
+    expect(await listSessionPendingInputs(scope)).toEqual({ items: [], total: 0 });
+    expect(await matchingTranscript(scope, message)).toHaveLength(1);
+    expect(dispatch.start).toHaveBeenCalledOnce();
+  } finally {
+    turnBoundary.afterCommit = undefined;
+    await drainDispatches(storePath, [key]);
     ws.close();
   }
 });
 
 test("dispatches the original bytes of a committed initial input", async () => {
-  const { storePath } = await createSessionStoreDir();
-  const { ws } = await openClient();
-  const key = "agent:main:dashboard:initial-redaction";
+  dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
+  const fixture = await inputFixture("agent:main:dashboard:initial-redaction");
+  const { ws } = fixture;
   const message = "Check initial-secret before execution.";
   const previousLogging = readLoggingConfig();
-  dispatch.start.mockClear();
-  dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
   applyLoggingConfig({ redactPatterns: ["initial-secret"] });
   try {
-    const created = await rpcReq<{ sessionId: string; runStarted: boolean }>(
-      ws,
-      "sessions.create",
-      {
-        agentId: "main",
-        key,
-        message,
-      },
-    );
-    expect(created.ok, JSON.stringify(created)).toBe(true);
-    expect(created.payload?.runStarted).toBe(true);
+    await fixture.create({ message }, true);
     const turn = expectDefined(dispatch.start.mock.calls[0]?.[0], "admitted initial dispatch");
     const persisted = expectDefined(
       turn.userTurn.recorder.getPersistedMessage?.(),
@@ -716,173 +497,334 @@ test("dispatches the original bytes of a committed initial input", async () => {
       BodyForCommands: persisted.content,
       RawBody: persisted.content,
     });
-    const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", { sessionKey: key });
+    const history = await fixture.history();
     expect(history.ok, JSON.stringify(history)).toBe(true);
     expect(JSON.stringify(history.payload?.messages)).toContain("initial-secret");
     expect(JSON.stringify(history.payload?.messages)).toContain(JSON.stringify(persisted.content));
   } finally {
-    const released = getSessionWorkAdmissionRelease({ scope: storePath, identities: [key] });
-    for (const [turn] of dispatch.start.mock.calls) {
-      turn.replyAdmissionTicket?.release();
-      turn.admission.cleanupAdmittedRun();
-      clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
-    }
-    await released;
+    await fixture.drain();
     applyLoggingConfig(previousLogging);
     ws.close();
   }
 });
 
-test.for([
-  { id: "openclaw-control-ui", mode: "webchat", worktree: true },
-  { id: "openclaw-control-ui", mode: "webchat", worktree: false },
-  { id: "cli", mode: "cli", worktree: true },
-  { id: "cli", mode: "cli", worktree: false },
-] as const)(
-  "recovers an acknowledged $id first turn (worktree=$worktree) before dispatch",
-  async ({ id, mode, worktree }) => {
-    testState.agentConfig = { workspace };
-    testState.gatewayControlUi = { allowedOrigins: ["http://localhost"] };
-    const { storePath } = await createSessionStoreDir();
-    const { ws } = await openClient({
-      client: { id, mode, platform: "test", version: "1.0.0" },
-      browserOrigin: mode === "webchat" ? "http://localhost" : undefined,
-    });
-    const key = `agent:main:dashboard:durable-${id}-${worktree}`;
-    const message = "Reply with exactly: retained first message.";
-    dispatch.start.mockClear();
-    agentCommandMock.mockImplementation(async (raw) => {
-      const options = raw as AgentCommandGatewayIngressOpts;
-      expect(options.pinnedWidgetAuthoring).toBe(mode === "webchat" ? true : undefined);
-      const entry = expectDefined(
-        loadSessionEntry({ agentId: "main", sessionKey: key, storePath }),
-        "session at execution",
+test("recovers a create after the original connection closes during profile preparation", async ({
+  signal,
+}) => {
+  dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
+  const params = {
+    agentId: "main",
+    idempotencyKey: "reconnect-once",
+    message: "Synthetic reconnect request",
+  };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const access = await import("./server-methods/users-model-account-access.js");
+  const profiles = await import("../state/user-channel-identity-operations.js");
+  const prepare = access.prepareSessionModelAccountAccess;
+  const read = profiles.prepareUserProfileRolePolicyAuthority;
+  vi.spyOn(access, "prepareSessionModelAccountAccess").mockImplementationOnce(
+    async (options, model) => {
+      const connection = expectDefined(options.client?.connectionSignal, "connected client");
+      connection.addEventListener("abort", () => closed.resolve(), { once: true });
+      vi.spyOn(profiles, "prepareUserProfileRolePolicyAuthority").mockImplementationOnce(
+        async (...args) => {
+          const identity = await read(...args);
+          entered.resolve();
+          await resume.promise;
+          return identity;
+        },
       );
-      expect(entry.pendingWorktree).toBeUndefined();
-      if (worktree) {
-        expect(entry.worktree?.id).toBeDefined();
-        expect(entry.spawnedCwd).not.toBe(workspace);
-      }
-      await options.userTurnTranscriptRecorder?.persistApproved();
-    });
-    let captured: StartChatDispatchParams | undefined;
+      return prepare(options, model);
+    },
+  );
+  const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+  let next: typeof ws | undefined;
+  let keys: string[] = [];
+  try {
+    await Promise.race([
+      entered.promise,
+      first.then((r) => {
+        throw new Error(`missed profile gate ${r?.ok} ${r?.error?.code}`);
+      }),
+    ]);
+    ws.close();
+    await closed.promise;
+    const retry = await openClient();
+    next = retry.ws;
+    const send = () =>
+      rpcReq<{ key: string; sessionId: string; runStarted: boolean }>(
+        retry.ws,
+        "sessions.create",
+        params,
+        signal,
+      );
+    const both = Promise.all([send(), send()]);
+    const conflict = await rpcReq(
+      retry.ws,
+      "sessions.create",
+      { ...params, message: "Different intent" },
+      signal,
+    );
+    expect(conflict.error?.code).toBe("INVALID_REQUEST");
+    const reduced = await openClient({ scopes: ["operator.write"] });
+    const downgraded = await rpcReq(reduced.ws, "sessions.create", params, signal);
+    reduced.ws.close();
+    expect(downgraded.error?.code).toBe("FORBIDDEN");
+    resume.resolve();
+    const replies = await both;
+    keys = [...new Set(replies.flatMap((r) => (r.payload?.key ? [r.payload.key] : [])))];
+    const rows = await accepted(
+      rpcReq<{ sessions: { key: string }[] }>(retry.ws, "sessions.list", {}),
+    );
+    const created = rows.sessions.filter((s) => s.key.includes(":dashboard:"));
+    let messages = 0;
+    for (const { key: sessionKey } of created) {
+      const target = { agentId: "main", storePath, sessionKey };
+      const { sessionId } = expectDefined(loadSessionEntry(target), "persisted session");
+      messages += (await matchingTranscript({ ...target, sessionId }, params.message)).length;
+    }
+    expect(replies.map((r) => r.ok)).toEqual([true, true]);
+    expect(keys).toHaveLength(1);
+    expect(created).toHaveLength(1);
+    expect(messages).toBe(1);
+    expect(dispatch.start).toHaveBeenCalledOnce();
+    expect((await rpcReq(next, "chat.history", { sessionKey: keys[0] })).ok).toBe(true);
+  } finally {
+    resume.resolve();
+    ws.close();
+    next?.close();
+    if (keys.length) {
+      await drainDispatches(storePath, keys);
+    }
+  }
+});
+
+test.for([
+  { stage: "worktree validation", worktreeBaseRef: undefined },
+  { stage: "local base lookup", worktreeBaseRef: "feature" },
+])(
+  "recovers a create after the original connection closes during $stage",
+  async ({ worktreeBaseRef }, { signal }) => {
+    const { dir } = await createSessionStoreDir();
+    const repo = await initializeRepository(dir, "validate-once");
+    const params = {
+      agentId: "main",
+      cwd: repo,
+      idempotencyKey: `validate-${worktreeBaseRef ?? "checkout"}`,
+      worktree: true,
+      worktreeBaseRef,
+      worktreeName: "validate-once",
+    };
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const git = await import("../agents/worktrees/git.js");
+    const { insideGitCheckout, runGit } = git;
+    if (worktreeBaseRef) {
+      await git.requireGit(repo, ["branch", worktreeBaseRef]);
+      vi.spyOn(git, "runGit").mockImplementation(async (...args) => {
+        const result = await runGit(...args);
+        if (args[1].includes(`${worktreeBaseRef}^{commit}`)) {
+          entered.resolve();
+          await resume.promise;
+        }
+        return result;
+      });
+    } else {
+      vi.spyOn(git, "insideGitCheckout").mockImplementationOnce(async (start) => {
+        const inside = await insideGitCheckout(start);
+        entered.resolve();
+        await resume.promise;
+        return inside;
+      });
+    }
+    const { ws } = await openClient();
+    const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+    let next: typeof ws | undefined;
     try {
-      const created = await rpcReq<{
-        key: string;
-        sessionId: string;
-        runId: string;
-        runStarted: boolean;
-      }>(ws, "sessions.create", {
-        agentId: "main",
-        key,
-        cwd: workspace,
-        worktree,
-        worktreeName: worktree ? `durability-${id}` : undefined,
-        message,
-      });
-      expect(created.ok, JSON.stringify(created)).toBe(true);
-      expect(created.payload?.runStarted).toBe(true);
-      captured = expectDefined(dispatch.start.mock.calls[0]?.[0], "accepted dispatch");
-      const target = { agentId: "main", sessionKey: key, storePath };
-      const before = expectDefined(loadSessionEntry(target), "created session");
-      expect(before.pendingWorktree !== undefined).toBe(worktree);
-      const followup = "Also retain this queued follow-up.";
-      if (worktree) {
-        const recorder = {
-          started: performance.now(),
-          requests: 0,
-          scopes: 0,
-          acknowledgements: 0,
-          dropped: 0,
-          events: [],
-        };
-        chatDiagnostics.current = recorder;
-        const sent = await rpcReq(ws, "chat.send", {
-          sessionKey: key,
-          message: followup,
-          idempotencyKey: `followup-${id}`,
-        })
-          .catch((error: unknown) => {
-            process.stderr.write(
-              `[chat-send-phase] ${JSON.stringify({
-                ...recorder,
-                started: undefined,
-                elapsedMs: Math.round(performance.now() - recorder.started),
-                dispatches: dispatch.start.mock.calls.length,
-                activeRoots: getActiveGatewayRootWorkCount({ excludeCurrent: true }),
-              })}\n`,
-            );
-            throw error;
-          })
-          .finally(() => {
-            chatDiagnostics.current = undefined;
-          });
-        expect(sent.ok, JSON.stringify(sent)).toBe(true);
-        const pending = await rpcReq<{ pendingInputs: { items: unknown[] } }>(ws, "chat.history", {
-          sessionKey: key,
-        });
-        expect(JSON.stringify(pending.payload?.pendingInputs.items)).toContain(followup);
-      }
-      // Drop process-only dispatches; do not run their terminal/error persistence.
-      const released = getSessionWorkAdmissionRelease({ scope: storePath, identities: [key] });
-      for (const [turn] of dispatch.start.mock.calls) {
-        turn.replyAdmissionTicket?.release();
-        turn.admission.cleanupAdmittedRun();
-        clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
-      }
-      await released;
-      const cfg = getRuntimeConfig();
-      await markStartupOrphanedMainSessionsForRecovery({ cfg });
-      const recovery = await recoverRestartAbortedMainSessions({
-        cfg,
-        gatewayRuntime: expectDefined(captured.context.recoveryRuntime, "Gateway recovery owner"),
-      });
-      expect(
-        recovery,
-        JSON.stringify({
-          entry: loadSessionEntry(target),
-          outcomes: [...captured.context.dedupe.values()],
+      await Promise.race([
+        entered.promise,
+        first.then((reply) => {
+          throw new Error(`missed worktree validation: ${JSON.stringify(reply?.error)}`);
         }),
-      ).toMatchObject({
-        settled: 1,
-        failed: 0,
-      });
-      expect(agentCommandMock).toHaveBeenCalledOnce();
-      const after = expectDefined(loadSessionEntry(target), "recovered session");
-      expect(after.pendingWorktree).toBeUndefined();
-      expect(after.sessionId).toBe(created.payload?.sessionId);
-      const transcript = await loadTranscriptEvents({ ...target, sessionId: after.sessionId });
-      expect(transcript.filter((event) => JSON.stringify(event).includes(message))).toHaveLength(1);
-      const history = await rpcReq<{
-        messages: unknown[];
-        pendingInputs: { items: Array<{ state: string; message: unknown }> };
-      }>(ws, "chat.history", {
-        sessionKey: key,
-      });
-      expect(history.ok, JSON.stringify(history)).toBe(true);
-      expect(JSON.stringify(history.payload?.messages)).toContain(message);
-      if (worktree) {
-        expect(history.payload?.pendingInputs.items).toMatchObject([{ state: "interrupted" }]);
-        expect(JSON.stringify(history.payload?.pendingInputs.items)).toContain(followup);
-        expect(JSON.stringify(history.payload?.messages)).not.toContain(followup);
+      ]);
+      const closed = once(ws, "close");
+      ws.close();
+      await closed;
+      next = (await openClient()).ws;
+      const retry = accepted(rpcReq<{ key: string }>(next, "sessions.create", params, signal));
+      const conflict = await rpcReq(
+        next,
+        "sessions.create",
+        { ...params, worktreeName: "different" },
+        signal,
+      );
+      expect(conflict.error?.code).toBe("INVALID_REQUEST");
+      resume.resolve();
+
+      const { key } = await retry;
+      const { sessions } = await accepted(
+        rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+      );
+      const created = sessions.filter((session) => session.key.includes(":dashboard:"));
+      expect(created.map((session) => session.key)).toEqual([key]);
+    } finally {
+      resume.resolve();
+      await first;
+      ws.close();
+      next?.close();
+    }
+  },
+);
+
+test("recovers a create after the original connection closes when no parent hook runs", async ({
+  signal,
+}) => {
+  const fixture = await inputFixture("agent:main:hook-parent");
+  await fixture.create();
+  sessionHookMocks.hasInternalHookListeners.mockReturnValue(false);
+  const params = {
+    agentId: "main",
+    parentSessionKey: fixture.key,
+    emitCommandHooks: true,
+    idempotencyKey: "hook-once",
+  };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const targets = await import("./session-create-target.js");
+  const read = targets.readSessionCreateTarget;
+  vi.spyOn(targets, "readSessionCreateTarget").mockImplementationOnce(async (...args) => {
+    const target = await read(...args);
+    entered.resolve();
+    await resume.promise;
+    return target;
+  });
+  const first = rpcReq(fixture.ws, "sessions.create", params, signal).catch(() => undefined);
+  let next: typeof fixture.ws | undefined;
+  try {
+    await Promise.race([
+      entered.promise,
+      first.then((reply) => {
+        throw new Error(`missed target read: ${JSON.stringify(reply?.error)}`);
+      }),
+    ]);
+    const closed = once(fixture.ws, "close");
+    fixture.ws.close();
+    await closed;
+    next = (await openClient()).ws;
+    const retry = accepted(rpcReq<{ key: string }>(next, "sessions.create", params, signal));
+    const conflict = await rpcReq(
+      next,
+      "sessions.create",
+      { ...params, emitCommandHooks: false },
+      signal,
+    );
+    expect(conflict.error?.code).toBe("INVALID_REQUEST");
+    resume.resolve();
+
+    const { key } = await retry;
+    const { sessions } = await accepted(
+      rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+    );
+    const created = sessions.filter((session) => session.key.includes(":dashboard:"));
+    expect(created.map((session) => session.key)).toEqual([key]);
+  } finally {
+    resume.resolve();
+    await first;
+    fixture.ws.close();
+    next?.close();
+  }
+});
+
+test.for([
+  { outcome: "succeeds", exitCode: 0, retryAfterFailure: false },
+  { outcome: "fails", exitCode: 1, retryAfterFailure: false },
+  { outcome: "has already failed", exitCode: 1, retryAfterFailure: true },
+])(
+  "does not repeat worktree setup that $outcome after the original connection closes",
+  async ({ outcome, exitCode, retryAfterFailure }, { signal }) => {
+    const { dir } = await createSessionStoreDir();
+    const repo = await initializeRepository(dir, "setup-once");
+    const runs = path.join(dir, "setup-runs");
+    const release = path.join(dir, "setup-release");
+    const setup = path.join(repo, ".openclaw", "worktree-setup.sh");
+    await fs.mkdir(path.dirname(setup));
+    await fs.writeFile(
+      setup,
+      `#!/bin/sh\necho run >> "${runs}"\nwhile [ ! -e "${release}" ]; do sleep 0.05; done\nexit ${exitCode}\n`,
+      { mode: 0o755 },
+    );
+    const connection = {
+      client: { id: "cli", version: "1.0.0", platform: "test", mode: "cli" },
+      scopes: ["operator.admin"],
+    } satisfies Parameters<typeof openClient>[0];
+    const params = {
+      agentId: "main",
+      cwd: repo,
+      idempotencyKey: `setup-${outcome}`,
+      worktree: true,
+      worktreeName: "setup-once",
+    };
+    const service = await import("./session-create-service.js");
+    const create = service.createGatewaySession;
+    const settled = Promise.withResolvers<void>();
+    vi.spyOn(service, "createGatewaySession").mockImplementationOnce(async (request) => {
+      try {
+        return await create(request);
+      } finally {
+        settled.resolve();
+      }
+    });
+    const { ws } = await openClient(connection);
+    const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+    let next: typeof ws | undefined;
+    try {
+      await Promise.race([
+        vi.waitFor(async () => expect(await fs.readFile(runs, "utf8")).toBe("run\n"), 20_000),
+        first.then((reply) => {
+          throw new Error(`setup did not start: ${JSON.stringify(reply?.error)}`);
+        }),
+      ]);
+      const closed = once(ws, "close");
+      ws.close();
+      await closed;
+      if (retryAfterFailure) {
+        await fs.writeFile(release, "");
+        await settled.promise;
+      }
+      next = (await openClient(connection)).ws;
+      const retry = rpcReq<{ key: string }>(next, "sessions.create", params, signal);
+      const conflict = await rpcReq(
+        next,
+        "sessions.create",
+        { ...params, worktreeName: "different" },
+        signal,
+      );
+      expect(conflict.error?.code).toBe("INVALID_REQUEST");
+      await fs.writeFile(release, "");
+
+      const reply = await retry;
+      const { sessions } = await accepted(
+        rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+      );
+      const created = sessions.filter(({ key }) => key.includes(":dashboard:"));
+      expect(await fs.readFile(runs, "utf8")).toBe("run\n");
+      if (exitCode === 0) {
+        expect(reply).toMatchObject({ ok: true, payload: { key: expect.any(String) } });
+        expect(created.map(({ key }) => key)).toEqual([reply.payload?.key]);
+      } else {
+        expect(reply.ok).toBe(false);
+        expect(reply.error?.message).toContain("worktree setup failed");
+        expect(created).toEqual([]);
       }
     } finally {
-      chatDiagnostics.current = undefined;
-      for (const [turn] of dispatch.start.mock.calls) {
-        turn.replyAdmissionTicket?.release();
-        turn.admission.cleanupAdmittedRun();
-        clearAgentRunContext(turn.session.clientRunId, turn.admission.lifecycleGeneration);
-      }
+      await fs.writeFile(release, "");
+      await first;
       ws.close();
-      const owned = await managedWorktrees.findLiveByOwner("session", key);
-      if (owned) {
-        await managedWorktrees.remove({
-          id: owned.id,
-          reason: "test-cleanup",
-          allowSnapshotLoss: true,
-        });
-      }
-      testState.agentConfig = undefined;
+      next?.close();
     }
   },
 );

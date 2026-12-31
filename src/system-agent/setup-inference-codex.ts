@@ -16,7 +16,7 @@ import {
 } from "../plugins/installed-plugin-index-install-owner.js";
 import { isTrustedOfficialPluginInstallRecord } from "../plugins/official-external-install-records.js";
 import { getOfficialExternalPluginCatalogEntry } from "../plugins/official-external-plugin-catalog.js";
-import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
+import { withPluginLifecycleLeaseAsync } from "../plugins/plugin-lifecycle-lease.js";
 import { resolveManifestProviderAuthChoices } from "../plugins/provider-auth-choices.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
@@ -63,7 +63,7 @@ type PrepareCodexRuntimeParams = {
   automaticSetup?: true;
   modelRef?: string;
   agentId?: string;
-  ensureCodex: typeof import("../commands/codex-runtime-plugin-install.js").ensureCodexRuntimePluginForModelSelection;
+  ensureCodex: typeof import("../commands/runtime-plugin-install.js").ensureCodexRuntimePluginForModelSelection;
 };
 
 async function prepareCodexRuntimePlugin(
@@ -159,7 +159,6 @@ async function prepareCodexRuntimePlugin(
   return { config: normalizePluginTargetConfig(ensured.cfg, "codex") };
 }
 
-/** Prepare the official runtime without starting an interactive provider login. */
 export async function prepareAutomaticSetupCodex(params: {
   cfg: OpenClawConfig;
   runtime: RuntimeEnv;
@@ -169,15 +168,14 @@ export async function prepareAutomaticSetupCodex(params: {
   signal?: AbortSignal;
 }): Promise<{ ok: true; config: OpenClawConfig } | StageFailure> {
   const leaseOptions = { signal: params.signal, assertCurrent: params.beforePersistentApply };
-  return await withPluginLifecycleLease(leaseOptions, async () => {
+  return await withPluginLifecycleLeaseAsync(leaseOptions, async () => {
     const { ensureCodexRuntimePluginForSupervision } =
-      await import("../commands/codex-runtime-plugin-install.js");
+      await import("../commands/runtime-plugin-install.js");
     const prepared = await prepareCodexRuntimePlugin({
       ...params,
       automaticSetup: true,
       ensureCodex: ensureCodexRuntimePluginForSupervision,
     });
-    // A new ChatGPT sign-in stays isolated from the native Codex login.
     return "error" in prepared
       ? prepared
       : { ok: true, config: withCodexHomeScope(prepared.config, "agent") };
@@ -190,9 +188,9 @@ export async function stageCodexCandidate(
 ): Promise<StagedCandidate | StageFailure> {
   const beforePersistentApply = () => throwIfSetupInferenceCancelled(ctx.params);
   const leaseOptions = { signal: ctx.params.signal, assertCurrent: beforePersistentApply };
-  return await withPluginLifecycleLease(leaseOptions, async () => {
+  return await withPluginLifecycleLeaseAsync(leaseOptions, async () => {
     const { ensureCodexRuntimePluginForModelSelection: ensureCodex } =
-      await import("../commands/codex-runtime-plugin-install.js");
+      await import("../commands/runtime-plugin-install.js");
     const prepared = await prepareCodexRuntimePlugin({
       cfg: ctx.cfg,
       runtime: ctx.params.runtime,
@@ -208,7 +206,6 @@ export async function stageCodexCandidate(
     if ("error" in prepared) {
       return prepared;
     }
-    // Codex alone owns rotation of the native login; never import its OAuth tokens.
     const config = ctx.params.automaticSetup
       ? withCodexHomeScope(prepared.config, "user")
       : prepared.config;
@@ -240,9 +237,8 @@ export async function stageCodexCandidate(
     if (existingProfileId) {
       return { ...candidate, authProfileId: existingProfileId };
     }
-    // The normal auth owner checks configured/env keys without native discovery or refresh.
     try {
-      const auth = await (ctx.deps.resolveApiKeyForProvider ?? resolveApiKeyForProviderCore)({
+      const auth = await resolveApiKeyForProviderCore({
         cfg: config,
         store,
         provider: "openai",
@@ -266,9 +262,7 @@ export async function stageCodexCandidate(
       allowKeychainPrompt: true,
     });
     if (!credential) {
-      const choices = (
-        ctx.deps.resolveManifestProviderAuthChoices ?? resolveManifestProviderAuthChoices
-      )({
+      const choices = resolveManifestProviderAuthChoices({
         config,
         workspaceDir: ctx.workspace,
         includeUntrustedWorkspacePlugins: false,
@@ -296,6 +290,7 @@ export async function stageCodexCandidate(
       profile: { profileId: "openai:codex-cli-api-key", credential },
       config,
       baseConfig: ctx.cfg,
+      sourceConfig: ctx.snapshot.sourceConfig,
       modelRef,
       pluginId: "codex",
       agentRuntimeId: "codex",

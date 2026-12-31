@@ -10,9 +10,11 @@ import {
   resolveKnownAnthropicModelRef,
 } from "./claude-model-refs.js";
 import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_PROFILE_ID } from "./cli-constants.js";
+import { ANTHROPIC_API_KEY_CACHE_RETENTION } from "./model-profiles/api-key-cache.generated.js";
 
 const ANTHROPIC_PROVIDER_API = "anthropic-messages";
 const ANTHROPIC_API_KEY_DEFAULT_ALLOWLIST_REFS = [
+  "anthropic/claude-sonnet-5-6",
   "anthropic/claude-sonnet-5-5",
   "anthropic/claude-sonnet-5",
   "anthropic/claude-sonnet-4-6",
@@ -220,17 +222,12 @@ export function applyAnthropicConfigDefaults(params: {
     mutated = true;
   }
 
-  if (defaults.heartbeat?.every === undefined) {
-    nextDefaults.heartbeat = {
-      ...defaults.heartbeat,
-      every: authMode === "oauth" ? "1h" : "30m",
-    };
-    mutated = true;
-  }
-
   const nextModels = { ...defaults.models };
   let modelsMutated = false;
   if (authMode === "api_key") {
+    // Seed params before request preparation so an explicit value still wins and
+    // the environment only supplies retention when the params stay absent.
+    const cacheRetention = ANTHROPIC_API_KEY_CACHE_RETENTION;
     const primary = resolveKnownAnthropicModelRef(resolveAgentModelPrimaryValue(defaults.model));
     const parsedPrimary = primary ? parseAnthropicModelRef(primary) : null;
     const refs = [
@@ -250,7 +247,7 @@ export function applyAnthropicConfigDefaults(params: {
       }
       nextModels[key] = {
         ...current,
-        params: { ...paramsValue, cacheRetention: "short" },
+        params: { ...paramsValue, cacheRetention },
       };
       modelsMutated = true;
     }
@@ -263,7 +260,7 @@ export function applyAnthropicConfigDefaults(params: {
         if (ref in nextModels) {
           continue;
         }
-        nextModels[ref] = { params: { cacheRetention: "short" } };
+        nextModels[ref] = { params: { cacheRetention } };
         modelsMutated = true;
       }
     }
@@ -277,7 +274,7 @@ export function applyAnthropicConfigDefaults(params: {
     for (const ref of runtimeRefs) {
       const current = nextModels[ref];
       const updated = modelEntryWithClaudeCliRuntime(current);
-      if (JSON.stringify(updated) === JSON.stringify(current ?? {})) {
+      if (updated === current) {
         continue;
       }
       nextModels[ref] = updated;
@@ -300,4 +297,12 @@ export function applyAnthropicConfigDefaults(params: {
       defaults: nextDefaults,
     },
   };
+}
+
+export function resolveAnthropicProactiveCadenceMs(params: {
+  config: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+}): number | undefined {
+  const authMode = resolveAnthropicDefaultAuthMode(params.config, params.env);
+  return authMode === "oauth" ? 3_600_000 : authMode === "api_key" ? 1_800_000 : undefined;
 }

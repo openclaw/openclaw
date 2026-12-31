@@ -20,7 +20,6 @@ export function readMcpAppSettings(value: unknown): McpAppSettings {
 }
 export function readMcpAppSettingsCapability(capabilities: unknown) {
   const record = asOptionalRecord(capabilities);
-  // MCP 2025-11-25 and earlier also allow the experimental capability placement.
   const value =
     asOptionalRecord(record?.extensions)?.["openai/settings"] ??
     asOptionalRecord(record?.experimental)?.["openai/settings"];
@@ -31,7 +30,6 @@ export function readMcpAppIcons(value: unknown) {
   const parsed = z.array(mcpAppIconSchema).max(16).safeParse(value);
   return parsed.success && parsed.data.length ? parsed.data : undefined;
 }
-/** Decode advertised metadata without conferring visibility or execution authority. */
 export function readMcpAppToolExtensions(tool: {
   _meta?: unknown;
   icons?: unknown;

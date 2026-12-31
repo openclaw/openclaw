@@ -1,13 +1,15 @@
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import type {
   DB as OpenClawAgentKyselyDatabase,
   SessionReactions,
 } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { StoredMessageReactionSummary } from "./session-reaction-store.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function reactionDb(database: Pick<OpenClawAgentDatabase, "db">) {
-  return getNodeSqliteKysely<
+  return getTranscriptKysely<
     Pick<OpenClawAgentKyselyDatabase, "session_reactions" | "transcript_event_identities">
   >(database.db);
 }
@@ -49,18 +51,10 @@ export function listSessionReactionsInDatabase(
   sessionKey: string,
   params: { sessionId: string },
 ): Record<string, StoredMessageReactionSummary[]> {
-  const messages = new Map<string, SessionReactions[]>();
-  for (const row of executeSqliteQuerySync(
-    database.db,
-    reactionRows(database, sessionKey, params.sessionId),
-  ).rows) {
-    const rows = messages.get(row.message_id);
-    if (rows) {
-      rows.push(row);
-    } else {
-      messages.set(row.message_id, [row]);
-    }
-  }
+  const messages = groupRecords(
+    executeSqliteQuerySync(database.db, reactionRows(database, sessionKey, params.sessionId)).rows,
+    (row) => row.message_id,
+  );
   return Object.fromEntries(
     [...messages].map(([messageId, rows]) => [messageId, summarizeReactions(rows)]),
   );

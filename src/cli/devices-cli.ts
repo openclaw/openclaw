@@ -1,4 +1,3 @@
-// Commander registration for device pairing and auth-token commands.
 import { Option, type Command } from "commander";
 import { createLazyRuntimeMethodBinder } from "../shared/lazy-runtime.js";
 import { isDevicesMachineOutput } from "./devices-output-mode.js";
@@ -7,7 +6,6 @@ import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 const DEFAULT_DEVICES_TIMEOUT_MS = 10_000;
 
-// Keep device-pairing crypto/table dependencies out of root help startup.
 const deviceAction = createLazyRuntimeMethodBinder(() => import("./devices-cli.runtime.js"));
 const joinAction = createLazyRuntimeMethodBinder(() => import("./devices-cli-join.js"));
 

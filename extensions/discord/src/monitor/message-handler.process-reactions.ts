@@ -3,25 +3,14 @@ import {
   createStatusReactionController,
   logAckFailure,
   shouldAckReaction as shouldAckReactionGate,
-  type StatusReactionController,
+  type StatusReactionAdapter,
 } from "openclaw/plugin-sdk/channel-feedback";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { createDiscordRestClient } from "../client.js";
-import { resolveDiscordTargetChannelId } from "../send.shared.js";
-import { resolveDiscordChannelId } from "../targets.js";
-import {
-  createDiscordAckReactionAdapter,
-  createDiscordAckReactionContext,
-  queueInitialDiscordAckReaction,
-} from "./ack-reactions.js";
-import type { DiscordMessagePreflightContext } from "./message-handler.preflight.js";
-
-type ToolStartPayload = {
-  name?: string;
-  phase?: string;
-  args?: Record<string, unknown>;
-};
+import { createDiscordRestClient, createDiscordRuntimeAccountContext } from "../client.js";
+import type { trackAddedDiscordReaction } from "../internal/reaction-tracking.js";
+import { reactMessageDiscord, removeReactionDiscord } from "../send.js";
+import { normalizeReactionEmoji } from "../send.shared.js";
+import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 
 export function createDiscordMessageReactionRuntime(params: {
   ctx: DiscordMessagePreflightContext;
@@ -69,17 +58,23 @@ export function createDiscordMessageReactionRuntime(params: {
     (!params.sourceRepliesAreToolOnly || statusReactionsExplicitlyEnabled);
   const feedbackRest = createDiscordRestClient({ cfg, token, accountId }).rest;
   const deliveryRest = createDiscordRestClient({ cfg, token, accountId }).rest;
-  const ackReactionContext = createDiscordAckReactionContext({
+  const ackReactionContext = {
     rest: feedbackRest,
-    cfg,
-    accountId,
+    ...createDiscordRuntimeAccountContext({ cfg, accountId }),
+  };
+  const sourceTarget = `${messageChannelId}/${message.id}`;
+  let sourceHasReaction = false;
+  const createReactionAdapter = (channelId: string, messageId: string): StatusReactionAdapter => ({
+    setReaction: async (emoji) => {
+      await reactMessageDiscord(channelId, messageId, emoji, ackReactionContext);
+      sourceHasReaction ||= `${channelId}/${messageId}` === sourceTarget;
+    },
+    removeReaction: async (emoji) => {
+      await removeReactionDiscord(channelId, messageId, emoji, ackReactionContext);
+    },
   });
-  const discordAdapter = createDiscordAckReactionAdapter({
-    channelId: messageChannelId,
-    messageId: message.id,
-    reactionContext: ackReactionContext,
-  });
-  let statusReactionTarget = `${messageChannelId}/${message.id}`;
+  const discordAdapter = createReactionAdapter(messageChannelId, message.id);
+  let statusReactionTarget = sourceTarget;
   let statusReactionsActive = statusReactionsEnabled;
   const logReactionFailure = (target: string, error: unknown) =>
     logAckFailure({ log: logVerbose, channel: "discord", target, error });
@@ -95,120 +90,100 @@ export function createDiscordMessageReactionRuntime(params: {
       presentation: "acknowledgement",
       onError: (err) => logReactionFailure(statusReactionTarget, err),
     });
-  let statusReactions: StatusReactionController = createController(
-    statusReactionsEnabled,
-    discordAdapter,
-    ackReaction,
-  );
+  let statusReactions = createController(statusReactionsEnabled, discordAdapter, ackReaction);
 
-  const resolveTrackedReactionChannelId = async (
-    args: Record<string, unknown>,
-  ): Promise<string> => {
-    const target =
-      normalizeOptionalString(args.channelId) ??
-      normalizeOptionalString(args.channel_id) ??
-      normalizeOptionalString(args.to);
-    if (!target) {
-      return messageChannelId;
-    }
-    try {
-      return resolveDiscordChannelId(target);
-    } catch {
-      return (
-        await resolveDiscordTargetChannelId(target, {
-          cfg,
-          token,
-          accountId,
-        })
-      ).channelId;
-    }
-  };
-
-  const maybeBindToToolReaction = async (payload: ToolStartPayload) => {
+  let statusInitialEmoji = ackReaction;
+  const bindTrackedReaction = (target: Parameters<typeof trackAddedDiscordReaction>[0]) => {
     if (
       params.sourceRepliesAreToolOnly ||
       cfg.messages?.statusReactions?.enabled === false ||
-      payload.phase !== "start" ||
-      payload.name !== "message" ||
-      !payload.args
+      target.accountId !== accountId
     ) {
       return;
     }
-    const args = payload.args;
-    if (normalizeOptionalString(args.action)?.toLowerCase() !== "react") {
+    const { channelId: trackedChannelId, messageId: trackedMessageId, emoji } = target;
+    const nextTarget = `${trackedChannelId}/${trackedMessageId}`;
+    sourceHasReaction ||= nextTarget === sourceTarget;
+    if (
+      statusReactionsActive &&
+      statusReactionTarget === nextTarget &&
+      normalizeReactionEmoji(statusInitialEmoji) === normalizeReactionEmoji(emoji)
+    ) {
+      statusReactions.adoptInitial();
       return;
     }
-    const shouldTrack = args.trackToolCalls === true || args.track_tool_calls === true;
-    if (!shouldTrack) {
-      return;
-    }
-    const emoji = normalizeOptionalString(args.emoji);
-    if (!emoji || args.remove === true) {
-      return;
-    }
-    const trackedMessageId =
-      normalizeOptionalString(args.messageId) ??
-      normalizeOptionalString(args.message_id) ??
-      message.id;
-    let trackedChannelId: string;
-    try {
-      trackedChannelId = await resolveTrackedReactionChannelId(args);
-    } catch (err) {
-      logReactionFailure(
-        `${normalizeOptionalString(args.to) ?? normalizeOptionalString(args.channelId) ?? messageChannelId}/${trackedMessageId}`,
-        err,
-      );
-      return;
-    }
-    statusReactionTarget = `${trackedChannelId}/${trackedMessageId}`;
+    statusReactionTarget = nextTarget;
+    statusInitialEmoji = emoji;
     if (statusReactionsActive) {
       void statusReactions.clear();
     }
     statusReactions = createController(
       true,
-      createDiscordAckReactionAdapter({
-        channelId: trackedChannelId,
-        messageId: trackedMessageId,
-        reactionContext: ackReactionContext,
-      }),
+      createReactionAdapter(trackedChannelId, trackedMessageId),
       emoji,
     );
+    statusReactions.adoptInitial();
     statusReactionsActive = true;
-    void statusReactions.setQueued();
   };
 
   let initialAckReactionQueued = false;
+  let reactionsSettled = Promise.resolve();
   const queueInitialAckReactionAfterRecord = () => {
     if (initialAckReactionQueued) {
       return;
     }
     initialAckReactionQueued = true;
-    queueInitialDiscordAckReaction({
-      enabled: statusReactionsEnabled,
-      shouldSendAckReaction,
-      ackReaction,
-      statusReactions,
-      reactionAdapter: discordAdapter,
-      target: `${messageChannelId}/${message.id}`,
-    });
+    if (statusReactionsEnabled) {
+      void statusReactions.setQueued();
+      return;
+    }
+    if (shouldSendAckReaction && ackReaction) {
+      reactionsSettled = discordAdapter.setReaction(ackReaction).catch((err: unknown) => {
+        logReactionFailure(sourceTarget, err);
+      });
+    }
+  };
+
+  const showJoinedReaction = async () => {
+    if (
+      params.isRoomEvent ||
+      params.sourceRepliesAreToolOnly ||
+      ackReactionScope !== "group-mentions" ||
+      !ackReaction
+    ) {
+      return;
+    }
+    await reactionsSettled;
+    if (sourceHasReaction) {
+      return;
+    }
+    try {
+      await discordAdapter.setReaction("👍");
+    } catch (err) {
+      logVerbose(`discord joined reaction failed target=${sourceTarget}: ${String(err)}`);
+    }
   };
 
   const finish = async (result: {
     dispatchAborted: boolean;
     dispatchError: boolean;
     finalDeliveryFailed: boolean;
+    joinedActiveRun: boolean;
   }) => {
-    if (!statusReactionsActive) {
-      return;
-    }
-    if (!result.dispatchAborted) {
-      if (result.dispatchError || result.finalDeliveryFailed) {
-        await statusReactions.setError();
-      } else {
-        await statusReactions.setDone();
+    const failed = result.dispatchError || result.finalDeliveryFailed;
+    if (statusReactionsActive) {
+      if (!result.dispatchAborted) {
+        if (failed) {
+          await statusReactions.setError();
+        } else {
+          await statusReactions.setDone();
+        }
       }
+      reactionsSettled = statusReactions.restoreInitial();
     }
-    void statusReactions.restoreInitial();
+    if (result.joinedActiveRun && !result.dispatchAborted && !failed) {
+      void showJoinedReaction();
+    }
   };
 
   return {
@@ -219,7 +194,7 @@ export function createDiscordMessageReactionRuntime(params: {
     get controller() {
       return statusReactions;
     },
-    maybeBindToToolReaction,
+    bindTrackedReaction,
     queueInitialAckReactionAfterRecord,
     finish,
   };

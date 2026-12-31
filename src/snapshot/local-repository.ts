@@ -26,6 +26,7 @@ import {
   ensureAbsoluteDirectory,
   isPathInside,
 } from "../infra/fs-safe.js";
+import { findGitRoot } from "../infra/git-root.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
@@ -36,6 +37,8 @@ import {
 } from "../infra/sqlite-private-directory.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import {
   capturePostgresBackup,
   readBackupEngine,
@@ -441,8 +444,6 @@ class LocalSqliteSnapshotProvider {
         `SQLite restore parent changed after durable creation: ${trustedRestoreParentPath}`,
       );
     }
-    // Existing databases need a crash-recoverable main/WAL/SHM swap protocol.
-    // This path is deliberately fresh-only and refuses every preexisting sidecar.
     await assertFreshRestoreTarget(trustedTargetPath);
 
     return await withPrivateSqliteStagingDirectory({
@@ -493,23 +494,27 @@ class LocalSqliteSnapshotProvider {
     }
     assertDirectory(repositoryStat, this.#repositoryPath, "SQLite snapshot repository");
 
+    if (findGitRoot(this.#repositoryPath, { maxDepth: 1 })) {
+      throw new Error(
+        `Git backup repository is not a SQLite snapshot repository: ${this.#repositoryPath}. Use \`openclaw backup git log --repository <path>\` instead.`,
+      );
+    }
+
     const entries = await fs.readdir(this.#repositoryPath, { withFileTypes: true });
     const snapshots: SnapshotSummary[] = [];
     for (const entry of entries) {
+      const snapshotPath = path.join(this.#repositoryPath, entry.name);
       if (entry.name.startsWith(".tmp-")) {
         if (entry.isSymbolicLink() || !entry.isDirectory()) {
           throw new Error(
-            `SQLite snapshot repository contains unsafe staging entry: ${path.join(this.#repositoryPath, entry.name)}`,
+            `SQLite snapshot repository contains unsafe staging entry: ${snapshotPath}`,
           );
         }
         continue;
       }
       if (entry.isSymbolicLink() || !entry.isDirectory()) {
-        throw new Error(
-          `SQLite snapshot repository contains unexpected entry: ${path.join(this.#repositoryPath, entry.name)}`,
-        );
+        throw new Error(`SQLite snapshot repository contains unexpected entry: ${snapshotPath}`);
       }
-      const snapshotPath = path.join(this.#repositoryPath, entry.name);
       const snapshotState = await classifySnapshotDirectory(snapshotPath);
       if (snapshotState === "incomplete") {
         continue;
@@ -710,8 +715,6 @@ async function ensurePrivateDirectory(directoryPath: string, scopeLabel: string)
     expectedExistingIdentity = await lstatIfExists(directoryPath);
     if (expectedExistingIdentity) {
       assertDirectory(expectedExistingIdentity, directoryPath, scopeLabel);
-      // Repair only after ownership and ancestors prove another user cannot
-      // redirect chmod, then bind the durability pin to that exact directory.
       const realPath = await assertTrustedStagingRoot(expectedExistingIdentity, directoryPath, {
         allowModeRepair: true,
       });
@@ -939,7 +942,6 @@ async function commitPendingSnapshot(
     requireDirectorySync(await snapshotDirectory.sync(), scopeLabel);
   }
 
-  // A creator and a recovery reader can commit the same verified payloads.
   const pendingPath = path.join(snapshotPath, SNAPSHOT_PENDING_FILENAME);
   const pendingIdentity = readPendingSnapshotIdentity(pendingPath);
   if (pendingIdentity) {
@@ -1096,14 +1098,23 @@ async function withPrivateSqliteStagingDirectory<T>(options: {
   return outcome.value;
 }
 
-/** Create or strictly admit a Git repository through the local snapshot root trust policy. */
-export async function ensurePrivateSnapshotRepositoryRoot(rootPath: string): Promise<string> {
-  const stat = await lstatIfExists(rootPath);
-  if (stat) {
-    return await assertTrustedStagingRoot(stat, rootPath);
-  }
+export async function ensurePrivateSnapshotRepositoryRoot(
+  rootPath: string,
+  admit?: () => Promise<void>,
+): Promise<string> {
+  const identity =
+    (await lstatIfExists(rootPath)) ??
+    (await ensurePrivateDirectory(rootPath, "Git backup repository")).exactIdentity;
+  await assertTrustedStagingRoot(identity, rootPath);
+  await admit?.();
   const receipt = await ensurePrivateDirectory(rootPath, "Git backup repository");
-  return await assertTrustedStagingRoot(receipt.exactIdentity, rootPath);
+  const trustedRootPath = await assertTrustedStagingRoot(receipt.exactIdentity, rootPath);
+  if (process.platform !== "win32" && ((await fs.stat(trustedRootPath)).mode & 0o077) !== 0) {
+    createSubsystemLogger("backup").warn(
+      `Backup repository is still accessible to other users because its filesystem ignored chmod: ${trustedRootPath}. Run chmod 700 ${shellEscape(trustedRootPath)} or move it to storage that supports owner-only permissions.`,
+    );
+  }
+  return trustedRootPath;
 }
 
 async function removePublishedSnapshotDirectoryIfOwned(
@@ -1138,4 +1149,3 @@ async function removePublishedSnapshotDirectoryIfOwned(
   await fs.rmdir(directoryPath);
   return true;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

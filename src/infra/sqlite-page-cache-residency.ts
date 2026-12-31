@@ -4,13 +4,11 @@ import { samplePageCacheResidency } from "@openclaw/proc-safe/diagnostics";
 export type SqlitePageCacheResidency = {
   scope: "file-sample";
   sampledPages: number;
-  residentPages: number;
   residentRatio: number;
   pageSize: number;
   sizeBytes: number;
 };
 
-/** Worker-only, bounded file residency sample; it does not identify SQLite's logical hot set. */
 export function readSqlitePageCacheResidency(
   pathname: string,
 ): SqlitePageCacheResidency | undefined {
@@ -29,7 +27,6 @@ export function readSqlitePageCacheResidency(
     return {
       scope: "file-sample",
       sampledPages,
-      residentPages,
       residentRatio: sampledPages === 0 ? 1 : residentPages / sampledPages,
       pageSize,
       sizeBytes: stat.size,

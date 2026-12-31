@@ -6,7 +6,7 @@ import { settleReplyDispatcher } from "../../auto-reply/dispatch-dispatcher.js";
 import * as replyPayloadRuntime from "../../auto-reply/reply-payload.js";
 import {
   createFollowupRun,
-  createMockTypingSignaler,
+  createRunAgentTurnParams,
   getExecuteAgentTurnForTest,
   setupAgentRunnerExecutionTestState,
   type FallbackRunnerParams,
@@ -25,6 +25,7 @@ import {
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { buildSourceConversationContext } from "../../auto-reply/reply/groups.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
+import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
 import {
   bindSourceReplyDeliveryRuntime,
   createSourceReplyDeliveryRuntime,
@@ -63,6 +64,13 @@ import type { RunEmbeddedAgentInternalParams } from "./run/internal-params.js";
 const runnerState = await setupAgentRunnerExecutionTestState();
 
 type TestRouteStage = { stage: "initial" } | { stage: "fallback"; fallbackReason: FailoverReason };
+const finalText = "Short fallback final";
+
+function mockCompletedAttempt(text: string) {
+  mockedBuildEmbeddedRunPayloads.mockReturnValue([{ text }]);
+  mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult({ assistantTexts: [text] }));
+  useOpenAIPlatformAuthFixture();
+}
 
 function runAdmittedAttempt(
   params: FallbackRunnerParams,
@@ -84,20 +92,20 @@ beforeAll(globalBeforeAll0);
 describe("prepared harness source delivery", () => {
   let state: OpenClawTestState;
   let restoreSynthesis: (() => void) | undefined;
-  async function loadSourceDeliveryHarness() {
-    // This integration constructs the real tool surface; dispatch mocks only readiness.
+  async function loadSourceDeliveryHarness(agentId = "main") {
     vi.doUnmock("../tools/ask-user-tool.js");
-    // The runner resets modules; keep its private payload metadata shared with dispatch.
     vi.doMock("../../auto-reply/reply-payload.js", () => replyPayloadRuntime);
     const loaded = await loadRunOverflowCompactionHarness();
     const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
     state = await createOpenClawTestState({ label: "prepared-source-delivery" });
+    const { openOpenClawAgentDatabase } = await import("../../state/openclaw-agent-db.js");
+    openOpenClawAgentDatabase({ agentId });
     const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
     setRuntimeConfigSnapshot({});
-    // The real runner must not borrow the dispatch mock’s shared /tmp database.
-    sessionStoreMocks.resolveSessionStorePathCore.mockReturnValue(
-      path.join(state.stateDir, "mock-sessions.json"),
-    );
+    const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+    sessionStoreMocks.resolveSessionStorePathCore.mockReturnValue(storePath);
+    const sessions = await import("../../config/sessions.js");
+    vi.mocked(sessions.resolveSessionStorePathCore).mockReturnValue(storePath);
     return loaded;
   }
   afterEach(async () => {
@@ -107,6 +115,29 @@ describe("prepared harness source delivery", () => {
   });
   beforeEach(describe2BeforeEach0);
 
+  async function createAdmittedGeneration(agentId = "main") {
+    const config = {};
+    const workspaceDir = state.workspaceDir;
+    const baseLease = await mockedAcquireAgentRunPreparedModelRuntime({
+      config,
+      agentId,
+      agentDir: state.agentDir(agentId),
+      workspaceDir,
+    });
+    const admittedGeneration: PreparedModelRuntimePluginGeneration = {
+      remoteCatalog: null,
+      configuredCatalogEntries: [],
+      inlineProviderModels: [],
+      pluginMetadataSnapshot: {
+        ...baseLease.snapshot.metadataSnapshot,
+        policyHash: "admitted",
+        workspaceDir,
+      },
+      pluginRegistry: createEmptyPluginRegistry(),
+    };
+    return { config, workspaceDir, baseLease, admittedGeneration };
+  }
+
   it.each([
     {
       name: "delivers one streamed answer when preparation changes legacy tool ownership to automatic",
@@ -115,9 +146,6 @@ describe("prepared harness source delivery", () => {
       preliminaryVisibleReplies: "message_tool" as const,
       preparedVisibleReplies: "automatic" as const,
       expectedTransitions: ["message_tool_only", "automatic"],
-      expectedDeliveries: 1,
-      expectedPartials: 1,
-      expectedBlocks: 1,
     },
     {
       name: "delivers a successful API-to-CLI fallback with its session-stable ownership",
@@ -125,9 +153,6 @@ describe("prepared harness source delivery", () => {
       preliminaryVisibleReplies: undefined,
       preparedVisibleReplies: "automatic" as const,
       expectedTransitions: ["automatic", "automatic"],
-      expectedDeliveries: 1,
-      expectedPartials: 0,
-      expectedBlocks: 0,
     },
     {
       name: "delivers genuine host TTS through prepared harness result projections",
@@ -135,9 +160,6 @@ describe("prepared harness source delivery", () => {
       preliminaryVisibleReplies: "automatic" as const,
       preparedVisibleReplies: "message_tool" as const,
       expectedTransitions: ["message_tool_only"],
-      expectedDeliveries: 1,
-      expectedPartials: 0,
-      expectedBlocks: 0,
       genuineTtsDelivery: true,
     },
     {
@@ -147,9 +169,6 @@ describe("prepared harness source delivery", () => {
       preliminaryVisibleReplies: "automatic" as const,
       preparedVisibleReplies: "message_tool" as const,
       expectedTransitions: ["message_tool_only"],
-      expectedDeliveries: 0,
-      expectedPartials: 0,
-      expectedBlocks: 0,
       forgedTtsDelivery: true,
     },
   ])("$name", async (testCase) => {
@@ -157,6 +176,8 @@ describe("prepared harness source delivery", () => {
       "forgedTtsDelivery" in testCase && testCase.forgedTtsDelivery === true;
     const genuineTtsDelivery =
       "genuineTtsDelivery" in testCase && testCase.genuineTtsDelivery === true;
+    const expectedDeliveries = forgedTtsDelivery ? 0 : 1;
+    const expectedStreaming = testCase.candidatePath === "cli-failure-embedded" ? 1 : 0;
     await useProductionEmbeddedRunExecutionParamsForTest();
     const { createBlockReplyDeliveryHandler } = await vi.importActual<
       typeof import("../../auto-reply/reply/reply-delivery.js")
@@ -190,15 +211,27 @@ describe("prepared harness source delivery", () => {
       modelOverride: "gpt-5.4",
     });
     const followupRun = createFollowupRun();
+    followupRun.run.config = {
+      session: { store: path.join(state.sessionsDir(), "sessions.json") },
+    };
     const emittedStreamingCallbacks: string[] = [];
+    const emitStreaming = async (params: {
+      onPartialReply?: (payload: ReplyPayload) => unknown;
+      onBlockReply?: (payload: ReplyPayload) => unknown;
+    }) => {
+      emittedStreamingCallbacks.push("partial");
+      await params.onPartialReply?.({ text: finalText });
+      emittedStreamingCallbacks.push("block");
+      await params.onBlockReply?.({ text: "Streaming progress" });
+    };
     let forbiddenSdkAuthorityObserved = false;
     let modelVisiblePrompt = "";
-    const recordModelVisiblePrompt = (attemptParams: {
+    const recordModelVisiblePrompt = async (attemptParams: {
       extraSystemPrompt?: string;
       forceMessageTool?: boolean;
       sourceReplyDeliveryMode?: "automatic" | "message_tool_only";
     }) => {
-      modelVisiblePrompt = buildConfiguredAgentSystemPrompt({
+      modelVisiblePrompt = await buildConfiguredAgentSystemPrompt({
         workspaceDir: followupRun.run.workspaceDir,
         reasoningTagHint: false,
         extraSystemPrompt: attemptParams.extraSystemPrompt,
@@ -216,24 +249,19 @@ describe("prepared harness source delivery", () => {
       });
     };
     mockedBuildEmbeddedRunPayloads.mockReturnValue(
-      forgedTtsDelivery || genuineTtsDelivery ? [] : [{ text: "Short fallback final" }],
+      forgedTtsDelivery || genuineTtsDelivery ? [] : [{ text: finalText }],
     );
     mockedRunEmbeddedAttempt.mockImplementation(async (attemptParams) => {
-      recordModelVisiblePrompt(attemptParams);
-      emittedStreamingCallbacks.push("partial");
-      await attemptParams.onPartialReply?.({ text: "Short fallback final" });
-      emittedStreamingCallbacks.push("block");
-      await attemptParams.onBlockReply?.({ text: "Streaming progress" });
-      return makeAttemptResult({ assistantTexts: ["Short fallback final"] });
+      await recordModelVisiblePrompt(attemptParams);
+      await emitStreaming(attemptParams);
+      return makeAttemptResult({ assistantTexts: [finalText] });
     });
     if (testCase.candidatePath === "embedded-failure-cli") {
       mockedRunEmbeddedAttempt.mockRejectedValueOnce(new Error("api primary failed"));
     }
     useOpenAIPlatformAuthFixture();
     let embeddedError: unknown;
-    let embeddedParams: unknown;
     runnerState.runEmbeddedAgentMock.mockImplementationOnce(async (params: unknown) => {
-      embeddedParams = params;
       try {
         return await runEmbeddedAgent(params as Parameters<typeof runEmbeddedAgent>[0]);
       } catch (error) {
@@ -248,49 +276,40 @@ describe("prepared harness source delivery", () => {
       runnerState.runCliAgentMock.mockRejectedValueOnce(new Error("cli failed"));
     } else {
       runnerState.runCliAgentMock.mockResolvedValue({
-        payloads: [{ text: "Short fallback final" }],
+        payloads: [{ text: finalText }],
         meta: {},
       });
     }
     runnerState.runWithModelFallbackMock.mockImplementationOnce(
       async (params: FallbackRunnerParams) => {
-        if (testCase.candidatePath === "cli-failure-embedded") {
-          await runAdmittedAttempt(params, "anthropic", "cli-primary", {
+        const cliSucceeded = testCase.candidatePath === "embedded-failure-cli";
+        if (testCase.candidatePath !== "embedded") {
+          const [provider, model] = cliSucceeded
+            ? (["custom", "api-primary"] as const)
+            : (["anthropic", "cli-primary"] as const);
+          await runAdmittedAttempt(params, provider, model, {
             stage: "initial",
           }).catch(() => undefined);
         }
-        if (testCase.candidatePath === "embedded-failure-cli") {
-          await runAdmittedAttempt(params, "custom", "api-primary", {
-            stage: "initial",
-          }).catch(() => undefined);
-          return {
-            result: await runAdmittedAttempt(params, "anthropic", "cli-fallback", {
-              stage: "fallback",
-              fallbackReason: "unknown",
-            }),
-            provider: "anthropic",
-            model: "cli-fallback",
-            attempts: [],
-          };
-        }
+        const [provider, model] = cliSucceeded
+          ? (["anthropic", "cli-fallback"] as const)
+          : (["custom", "plugin-fallback"] as const);
         return {
           result: await runAdmittedAttempt(
             params,
-            "custom",
-            "plugin-fallback",
-            testCase.candidatePath === "cli-failure-embedded"
-              ? { stage: "fallback", fallbackReason: "unknown" }
-              : { stage: "initial" },
+            provider,
+            model,
+            testCase.candidatePath === "embedded"
+              ? { stage: "initial" }
+              : { stage: "fallback", fallbackReason: "unknown" },
           ),
-          provider: "custom",
-          model: "plugin-fallback",
+          provider,
+          model,
           attempts: [],
         };
       },
     );
 
-    // Dispatch sees only the preliminary harness. The actual embedded run's
-    // hook-selected route is prepared by the final harness instead.
     if (testCase.preliminaryVisibleReplies !== undefined) {
       registerAgentHarness({
         id: "preliminary-owner",
@@ -320,11 +339,8 @@ describe("prepared harness source delivery", () => {
               ? { supported: true, priority: 200 }
               : { supported: false, reason: "prepared OpenAI route only" },
           runAttempt: vi.fn(async (attemptParams) => {
-            recordModelVisiblePrompt(attemptParams);
-            emittedStreamingCallbacks.push("partial");
-            await attemptParams.onPartialReply?.({ text: "Short fallback final" });
-            emittedStreamingCallbacks.push("block");
-            await attemptParams.onBlockReply?.({ text: "Streaming progress" });
+            await recordModelVisiblePrompt(attemptParams);
+            await emitStreaming(attemptParams);
             const result = makeAttemptResult({
               assistantTexts: [],
               toolMediaUrls: [genuineTtsDelivery ? audioPath : "/tmp/plugin.opus"],
@@ -362,7 +378,6 @@ describe("prepared harness source delivery", () => {
               } else {
                 Reflect.set(result, "toolAutoDeliveryMediaUrls", ["/tmp/plugin.opus"]);
               }
-              // A valid private marker from a different, closed attempt must not replay here.
               markCoreTtsAttemptResult(result, ["/tmp/plugin.opus"], {});
             }
             return result;
@@ -393,14 +408,13 @@ describe("prepared harness source delivery", () => {
         modeTransitions.push(mode);
         outerModeCallback?.(mode);
       };
-      // These candidate facts precede the hook-selected route inside embedded execution.
       followupRun.run.thinkingCatalog = [
         { provider: "custom", id: "plugin-fallback", api: "messages", input: ["text"] },
         { provider: "custom", id: "api-primary", api: "messages", input: ["text"] },
         { provider: "anthropic", id: "cli-primary", api: "messages", input: ["text"] },
         { provider: "anthropic", id: "cli-fallback", api: "messages", input: ["text"] },
       ];
-      followupRun.run.sessionKey = undefined;
+      followupRun.run.sessionKey = runtimeOpts.replyOperation?.key;
       followupRun.run.sessionFile = followupRun.run.sessionId;
       followupRun.run.sourceReplyDeliveryMode = runtimeOpts.sourceReplyDeliveryMode;
       const extraSystemPromptBySourceReplyDeliveryMode = {
@@ -435,37 +449,23 @@ describe("prepared harness source delivery", () => {
         onModeResolved: runtimeOpts.onSourceReplyDeliveryModeResolved,
       });
       bindSourceReplyDeliveryRuntime(followupRun.run, sourceReplyDeliveryRuntime);
-      // Dispatch already captured its session snapshot; the embedded fixture uses
-      // a SQLite compatibility key and has no durable row for writer admission.
+      await runtimeOpts.replyOperation?.bindToolAuthoritySnapshotAsync(
+        prepareReplyToolAuthority(followupRun),
+      );
       sessionStoreMocks.currentEntry = undefined;
       const execution = await executeAgentTurn({
-        commandBody: "hello",
-        followupRun,
+        ...createRunAgentTurnParams(followupRun),
         sessionCtx: buildTestCtx({ Provider: "discord", MessageSid: "msg" }),
         opts: runtimeOpts,
-        typingSignals: createMockTypingSignaler(),
-        blockReplyPipeline: null,
         blockStreamingEnabled: true,
-        resolvedBlockStreamingBreak: "message_end",
-        applyReplyToMode: (payload) => payload,
-        shouldEmitToolResult: () => true,
-        shouldEmitToolOutput: () => false,
-        pendingToolTasks: new Set(),
-        isHeartbeat: false,
-        sessionKey: "main",
-        getActiveSessionEntry: () => undefined,
-        resolvedVerboseLevel: "off",
+        sessionKey: runtimeOpts.replyOperation?.key ?? "main",
+        replyOperation: runtimeOpts.replyOperation,
       });
       if (execution.kind !== "success") {
-        const failedParams = embeddedParams as {
-          sessionId?: string;
-          sessionKey?: string;
-          sessionTarget?: unknown;
-        };
         const embeddedErrorText =
           embeddedError instanceof Error ? embeddedError.stack : String(embeddedError);
         throw new Error(
-          `expected settled fallback execution: ${embeddedErrorText}; ${JSON.stringify({ execution, failedParams })}`,
+          `expected settled fallback execution: ${embeddedErrorText}; ${JSON.stringify(execution)}`,
         );
       }
       const payload = execution.runResult.payloads?.[0];
@@ -490,7 +490,6 @@ describe("prepared harness source delivery", () => {
       replyOptions: { onPartialReply },
     });
     await settleReplyDispatcher({ dispatcher });
-    // Dispatch catches resolver errors; retain their original failure at this boundary.
     await expect(replyResolver.mock.results[0]?.value).resolves.toBeDefined();
 
     if (genuineTtsDelivery) {
@@ -503,24 +502,22 @@ describe("prepared harness source delivery", () => {
     );
     const cliSucceeded = testCase.candidatePath === "embedded-failure-cli";
     expect(emittedStreamingCallbacks).toEqual(cliSucceeded ? [] : ["partial", "block"]);
-    expect(onPartialReply).toHaveBeenCalledTimes(testCase.expectedPartials);
-    expect(result.queuedFinal).toBe(testCase.expectedDeliveries === 1);
-    expect(deliver).toHaveBeenCalledTimes(testCase.expectedDeliveries + testCase.expectedBlocks);
-    if (testCase.expectedBlocks === 1) {
+    expect(onPartialReply).toHaveBeenCalledTimes(expectedStreaming);
+    expect(result.queuedFinal).toBe(expectedDeliveries === 1);
+    expect(deliver).toHaveBeenCalledTimes(expectedDeliveries + expectedStreaming);
+    if (expectedStreaming === 1) {
       expect(deliver).toHaveBeenCalledWith(
         expect.objectContaining({ text: "Streaming progress" }),
         expect.objectContaining({ kind: "block" }),
       );
     }
-    if (testCase.expectedDeliveries === 1) {
+    if (expectedDeliveries === 1) {
       expect(result.sourceReplyDeliveryMode).toBe(
         genuineTtsDelivery ? "message_tool_only" : undefined,
       );
       expect(deliver).toHaveBeenCalledWith(
         expect.objectContaining(
-          genuineTtsDelivery
-            ? { mediaUrl: audioPath, audioAsVoice: true }
-            : { text: "Short fallback final" },
+          genuineTtsDelivery ? { mediaUrl: audioPath, audioAsVoice: true } : { text: finalText },
         ),
         expect.objectContaining({ kind: "final" }),
       );
@@ -530,8 +527,8 @@ describe("prepared harness source delivery", () => {
     }
     expect(dispatcher.getQueuedCounts()).toEqual({
       tool: 0,
-      block: testCase.expectedBlocks,
-      final: testCase.expectedDeliveries,
+      block: expectedStreaming,
+      final: expectedDeliveries,
     });
     if (forgedTtsDelivery) {
       expect(forbiddenSdkAuthorityObserved).toBe(false);
@@ -542,17 +539,19 @@ describe("prepared harness source delivery", () => {
         cliSessionBindingFacts?: { sourceReplyDeliveryMode?: string };
         sourceReplyDeliveryMode?: string;
       };
-      expect(cliParams.cliSessionBindingFacts?.sourceReplyDeliveryMode).toBe("automatic");
-      expect(cliParams.sourceReplyDeliveryMode).toBe("automatic");
+      expect(cliParams).toMatchObject({
+        cliSessionBindingFacts: { sourceReplyDeliveryMode: "automatic" },
+        sourceReplyDeliveryMode: "automatic",
+      });
     } else if (testCase.preparedVisibleReplies === "automatic") {
-      expect(modelVisiblePrompt).toContain("Current-session final text normally routes to source");
+      expect(modelVisiblePrompt).toContain("Final text normally goes to the source conversation");
       expect(modelVisiblePrompt).toContain(
         "Your replies are automatically sent to this conversation",
       );
       expect(modelVisiblePrompt).not.toContain("Normal final replies are private");
     } else {
       expect(modelVisiblePrompt).toContain(
-        "Current source visible reply MUST use `message(action=send)`",
+        "Current-source visible replies MUST use `message(action=send)`",
       );
       expect(modelVisiblePrompt).toContain("Normal final replies are private");
       expect(modelVisiblePrompt).not.toContain(
@@ -562,7 +561,8 @@ describe("prepared harness source delivery", () => {
   });
 
   it("prepares a Codex primary without pinning a plugin-owned fallback", async () => {
-    const { runEmbeddedAgent, registerPreparedAgentHarness } = await loadSourceDeliveryHarness();
+    const { runEmbeddedAgent, registerPreparedAgentHarness } =
+      await loadSourceDeliveryHarness("worker");
     registerPreparedAgentHarness({
       id: "fallback-owner",
       label: "Fallback owner",
@@ -571,11 +571,7 @@ describe("prepared harness source delivery", () => {
       runAttempt: vi.fn(async () => ({}) as never),
     });
     mockedGlobalHookRunner.hasHooks.mockReturnValue(false);
-    mockedBuildEmbeddedRunPayloads.mockReturnValue([{ text: "primary" }]);
-    mockedRunEmbeddedAttempt.mockResolvedValueOnce(
-      makeAttemptResult({ assistantTexts: ["primary"] }),
-    );
-    useOpenAIPlatformAuthFixture();
+    mockCompletedAttempt("primary");
 
     const runParams = {
       agentId: "worker",
@@ -627,27 +623,9 @@ describe("prepared harness source delivery", () => {
 
   it("completes an admitted turn on A after plugin-runtime generation B publishes", async () => {
     const { runEmbeddedAgent } = await loadSourceDeliveryHarness();
-    const config = {};
-    const workspaceDir = state.workspaceDir;
-    const pluginRegistry = createEmptyPluginRegistry();
-    const baseLease = await mockedAcquireAgentRunPreparedModelRuntime({
-      config,
-      agentId: "main",
-      agentDir: state.agentDir(),
-      workspaceDir,
-    });
-    const admittedMetadataSnapshot = {
-      ...baseLease.snapshot.metadataSnapshot,
-      policyHash: "admitted",
-      workspaceDir,
-    };
-    const admittedGeneration: PreparedModelRuntimePluginGeneration = {
-      remoteCatalog: null,
-      configuredCatalogEntries: [],
-      inlineProviderModels: [],
-      pluginMetadataSnapshot: admittedMetadataSnapshot,
-      pluginRegistry,
-    };
+    const { config, workspaceDir, baseLease, admittedGeneration } =
+      await createAdmittedGeneration();
+    const { pluginRegistry, pluginMetadataSnapshot: admittedMetadataSnapshot } = admittedGeneration;
     const replacementMetadataSnapshot = {
       ...baseLease.snapshot.metadataSnapshot,
       policyHash: "replacement",
@@ -689,9 +667,7 @@ describe("prepared harness source delivery", () => {
         };
       },
     );
-    mockedBuildEmbeddedRunPayloads.mockReturnValue([{ text: "ok" }]);
-    mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult({ assistantTexts: ["ok"] }));
-    useOpenAIPlatformAuthFixture();
+    mockCompletedAttempt("ok");
     publishedMetadataSnapshot = replacementMetadataSnapshot;
 
     const result = await withPreparedModelRuntimePluginGenerationScope(
@@ -721,26 +697,9 @@ describe("prepared harness source delivery", () => {
   it.each(["complete", "parent abort", "queue timeout"] as const)(
     "starts an isolated probe outside its caller's admitted generation (%s)",
     async (outcome) => {
-      const { runEmbeddedAgent } = await loadSourceDeliveryHarness();
-      const config = {};
-      const workspaceDir = state.workspaceDir;
-      const baseLease = await mockedAcquireAgentRunPreparedModelRuntime({
-        config,
-        agentId: "openclaw",
-        agentDir: state.agentDir("openclaw"),
-        workspaceDir,
-      });
-      const admittedGeneration: PreparedModelRuntimePluginGeneration = {
-        remoteCatalog: null,
-        configuredCatalogEntries: [],
-        inlineProviderModels: [],
-        pluginMetadataSnapshot: {
-          ...baseLease.snapshot.metadataSnapshot,
-          policyHash: "admitted",
-          workspaceDir,
-        },
-        pluginRegistry: createEmptyPluginRegistry(),
-      };
+      const { runEmbeddedAgent } = await loadSourceDeliveryHarness("openclaw");
+      const { config, workspaceDir, baseLease, admittedGeneration } =
+        await createAdmittedGeneration("openclaw");
       const isolatedMetadataSnapshot = {
         ...baseLease.snapshot.metadataSnapshot,
         policyHash: "isolated",
@@ -748,6 +707,7 @@ describe("prepared harness source delivery", () => {
       };
       const release = vi.fn(async () => {});
       const acquisitionStarted = createDeferred();
+      const acquisitionAborted = createDeferred();
       const resumeAcquisition = createDeferred();
       const queueTimeout = createDeferred<never>();
       const queuedTasks: Promise<unknown>[] = [];
@@ -757,6 +717,7 @@ describe("prepared harness source delivery", () => {
         async (_input, options?: PreparedModelRuntimeLeaseOptions) => {
           const signal = options?.abortSignal;
           acquisitionSignal = signal;
+          signal?.addEventListener("abort", () => acquisitionAborted.resolve(), { once: true });
           acquisitionStarted.resolve();
           await resumeAcquisition.promise;
           signal?.throwIfAborted();
@@ -776,9 +737,7 @@ describe("prepared harness source delivery", () => {
           };
         },
       );
-      mockedBuildEmbeddedRunPayloads.mockReturnValue([{ text: "ok" }]);
-      mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult({ assistantTexts: ["ok"] }));
-      useOpenAIPlatformAuthFixture();
+      mockCompletedAttempt("ok");
       const parentAbort = new AbortController();
 
       const isolatedProbeParams: RunEmbeddedAgentInternalParams = {
@@ -795,13 +754,10 @@ describe("prepared harness source delivery", () => {
         workspaceDir,
         enqueue:
           outcome === "queue timeout"
-            ? async (task, options) => {
+            ? async (task) => {
                 const pending = task();
                 queuedTasks.push(pending);
-                // Reject the global queue while its acquisition callback still owns work.
-                return options?.taskTimeoutAbortSignal
-                  ? await Promise.race([pending, queueTimeout.promise])
-                  : await pending;
+                return await Promise.race([pending, queueTimeout.promise]);
               }
             : undefined,
       };
@@ -831,7 +787,7 @@ describe("prepared harness source delivery", () => {
           } else {
             reason.name = "CommandLaneTaskTimeoutError";
             queueTimeout.reject(reason);
-            await observed;
+            await acquisitionAborted.promise;
           }
           expect(acquisitionSignal?.aborted).toBe(true);
           expect(acquisitionSignal?.reason).toBe(reason);
@@ -845,14 +801,13 @@ describe("prepared harness source delivery", () => {
       } finally {
         resumeAcquisition.resolve();
         await observed;
-        // Queue rejection can precede callback cleanup; join it before fixture disposal.
         await Promise.allSettled(queuedTasks);
       }
     },
   );
 
   it("keeps the runtime override authoritative across fallback preparation", async () => {
-    const { runEmbeddedAgent } = await loadSourceDeliveryHarness();
+    const { runEmbeddedAgent } = await loadSourceDeliveryHarness("worker");
     mockedGlobalHookRunner.hasHooks.mockReturnValue(false);
     mockedBuildEmbeddedRunPayloads.mockReturnValue([{ text: "primary" }]);
     mockedRunEmbeddedAttempt.mockResolvedValueOnce(

@@ -4,9 +4,10 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
+import { ensureStatePostgresFragment } from "../state/openclaw-state-db-engine.js";
 import type { DB as OpenClawStateDatabase } from "../state/openclaw-state-db.generated.js";
 import {
   runOpenClawStateWriteTransaction,
@@ -67,14 +68,11 @@ function readReceipt(
     throw new Error(`node worker turn ${turnId} has no physical owner`);
   }
   if (turn.state === "running" && owner.state !== "pending" && owner.state !== "running") {
-    // A predecessor can finish the physical journal without knowing about turn receipts.
-    settleNodeWorkerActiveTurns(database, owner);
-    turn = readRow(database, turnId)!;
+    turn = settleNodeWorkerActiveTurns(database, owner, undefined, true)!;
   }
   return turnReceiptFromRow(turn, owner);
 }
 
-// Turn writes and pruning leave the physical owner unchanged in this transaction.
 function turnReceiptFromRow(turn: TurnRow, owner: NodeWorkerLaunchReceipt): NodeWorkerTurnReceipt {
   const state = turn.state === "running" && owner.state === "pending" ? "pending" : turn.state;
   if (state !== "pending" && state !== "running" && !isNodeWorkerTerminalState(state)) {
@@ -109,7 +107,6 @@ function matchesProcess(
 }
 
 function pruneTerminal(database: EngineConnection, nowMs: number, excludeTurnId: string): void {
-  // A warm worker may live indefinitely; its finished turns must not accumulate with it.
   executeSqliteQuerySync(
     database,
     query(database)
@@ -129,7 +126,6 @@ function pruneTerminal(database: EngineConnection, nowMs: number, excludeTurnId:
   );
 }
 
-/** Immutable turn outcomes attached to a separately supervised physical worker. */
 export class NodeWorkerTurnKernel {
   constructor(
     private readonly databaseOptions: OpenClawStateDatabaseOptions & {
@@ -144,7 +140,11 @@ export class NodeWorkerTurnKernel {
           stage: "transaction",
           facts: { kind: "node-worker-journal" },
         });
-        turnSchema(db);
+        if (isPostgresSqlConnection(db)) {
+          ensureStatePostgresFragment(db, "node_worker_turns");
+        } else {
+          turnSchema(db);
+        }
         return operation(db);
       },
       this.databaseOptions,

@@ -6,7 +6,6 @@ export type SqliteWorkerTransferHandle = { id: number; kinds: string[] };
 type SqliteWorkerTransferValue = { kind: string; value: unknown };
 export type SqliteWorkerTransferInput =
   | SqliteWorkerTransferValue
-  /** Already serialized bytes remain owned by the producer and immutable until release. */
   | { kind: string; serialized: Uint8Array };
 export type SqliteWorkerTransferCounts = Array<[string, number]>;
 export type SqliteWorkerTransferFrame = { id: number; sequence: number } & (
@@ -33,7 +32,6 @@ type Transfer = {
   record?: { kind: string; bytes: Uint8Array; offset: number };
 };
 
-/** One owned result cursor; callers supply records and any associated cleanup. */
 export function createSqliteWorkerTransferOwner() {
   let nextId = 0;
   let current: Transfer | undefined;
@@ -127,7 +125,6 @@ export function createSqliteWorkerTransferOwner() {
         recordBytes: record.bytes.byteLength,
         offset,
         recordDone: end === record.bytes.byteLength,
-        // Bun serialization includes the backing buffer, so each frame must own only its bytes.
         bytes: new Uint8Array(record.bytes.subarray(offset, end)),
       };
     },
@@ -143,7 +140,6 @@ export function createSqliteWorkerTransferOwner() {
   };
 }
 
-/** Reassembles one transfer; its caller owns transport completion and cancellation. */
 export function createSqliteWorkerTransferReceiver(
   handle: SqliteWorkerTransferHandle,
   consume: (record: SqliteWorkerTransferValue) => void,
@@ -186,7 +182,11 @@ export function createSqliteWorkerTransferReceiver(
           if (frame.offset !== 0) {
             throw new Error("SQLite read transfer omitted the start of a record");
           }
-          record = { kind: frame.kind, bytes: new Uint8Array(frame.recordBytes), offset: 0 };
+          record = {
+            kind: frame.kind,
+            bytes: frame.recordDone ? frame.bytes : new Uint8Array(frame.recordBytes),
+            offset: 0,
+          };
         }
         const end = frame.offset + frame.bytes.byteLength;
         if (
@@ -198,7 +198,9 @@ export function createSqliteWorkerTransferReceiver(
         ) {
           throw new Error("SQLite read transfer returned a discontinuous record");
         }
-        record.bytes.set(frame.bytes, frame.offset);
+        if (record.bytes !== frame.bytes) {
+          record.bytes.set(frame.bytes, frame.offset);
+        }
         record.offset = end;
         if (frame.recordDone) {
           const value: unknown = deserialize(record.bytes);
@@ -217,7 +219,6 @@ export function createSqliteWorkerTransferReceiver(
   };
 }
 
-/** Collect one framed record across intermediate grants and the final commit grant. */
 export function createSqliteWorkerTransferCollector(
   kind: string,
   consume: (value: unknown) => void,

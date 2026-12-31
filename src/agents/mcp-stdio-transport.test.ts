@@ -1,19 +1,21 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { once } from "node:events";
-// MCP framing and disposal preserve the spawn owner's independent cleanup receipt.
 import fs from "node:fs/promises";
+import path from "node:path";
 import type { PassThrough } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { EmptyResultSchema, JSONRPCRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Client, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
+import { EmptyResultSchema, JSONRPCRequestSchema } from "@modelcontextprotocol/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import * as loggingConfig from "../logging/config.js";
 import { OwnedStdioCleanupError, type OwnedStdioProcess } from "../process/owned-stdio.js";
 import {
   connectMcpClient,
   disposeMcpClient,
-  McpClientConnectTimeoutError,
+  ensureMcpSessionConnected,
 } from "./mcp-client-lifecycle.js";
+import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
 import {
   createStdioProcessFixture,
@@ -21,17 +23,16 @@ import {
   waitForStdioCleanup,
   writeRpc,
 } from "./mcp-stdio.test-support.js";
+import { observeNativeMcpProbe } from "./native-mcp-connect.js";
 import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
 const closeMock = vi.hoisted(() => vi.fn());
 vi.mock("../process/owned-stdio.js", async (importOriginal) => {
-  const { OwnedStdioCleanupError: CleanupError } =
-    await importOriginal<typeof import("../process/owned-stdio.js")>();
   return {
+    ...(await importOriginal<typeof import("../process/owned-stdio.js")>()),
     createOwnedStdioProcess: spawnMock,
     closeOwnedStdioProcess: closeMock,
-    OwnedStdioCleanupError: CleanupError,
   };
 });
 
@@ -57,6 +58,10 @@ async function startedFixture(params: Partial<TransportParams> = {}) {
   const fixture = createFixture(params);
   await fixture.transport.start();
   return fixture;
+}
+
+function launchHint(transport: OpenClawStdioClientTransport, error: Error) {
+  return transport.launchFailureHint(error, redactMcpDiagnosticError(error));
 }
 
 function readRequest(stdin: PassThrough) {
@@ -85,6 +90,126 @@ afterEach(async () => {
 });
 
 describe("OpenClawStdioClientTransport", () => {
+  it.each(["ENOENT", "EACCES", "ENOTDIR"])(
+    "keeps the original spawn error and a bounded launcher hint for %s",
+    async (code) => {
+      const command = path.join("private-directory", "launcher");
+      const transport = createTransport({
+        command,
+        args: ["private-argument"],
+        cwd: "private-cwd",
+      });
+      const error = Object.assign(new Error("private error text"), {
+        code,
+        path: command,
+        syscall: `spawn ${command}`,
+      });
+      spawnMock.mockRejectedValueOnce(error);
+      await expect(transport.start()).rejects.toBe(error);
+      const hint = launchHint(transport, error);
+      expect(hint).toContain('"launcher"');
+      expect(hint).toContain(code);
+      expect(hint).toContain("working directory");
+      expect(hint).not.toContain("private");
+      expect(launchHint(transport, new Error("handshake failed"))).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { label: "basename", pattern: "^example-private-tool$" },
+    { label: "full command", pattern: "^private-directory.example-private-tool$" },
+    { label: "spawn diagnostic", pattern: "spawn private-directory.example-private-tool" },
+  ])("omits the launcher when the $label is redacted", ({ pattern }) => {
+    const command = path.join("private-directory", "example-private-tool");
+    vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({ redactPatterns: [pattern] });
+    const hint = launchHint(
+      createTransport({ command }),
+      Object.assign(new Error(`spawn ${command} EACCES`), {
+        path: command,
+        syscall: "spawn",
+        code: "EACCES",
+      }),
+    );
+    expect(hint).toContain("Stdio launcher could not start (EACCES)");
+    expect(hint).toContain("working directory");
+  });
+
+  it("does not report a data directory failure as a missing launcher", async () => {
+    const error = Object.assign(new Error("unavailable"), { code: "EACCES" });
+    vi.spyOn(fs, "mkdir").mockRejectedValueOnce(error);
+    const transport = createTransport({ prepareDataDir: "/owned-plugin-data" });
+    await expect(transport.start()).rejects.toThrow("unable to prepare PLUGIN_DATA");
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(launchHint(transport, error)).toBeUndefined();
+  });
+
+  it.each(["startup", "reply", "close"] as const)(
+    "reports an early shell exit only before output or close (%s)",
+    async (mode) => {
+      const fixture = await startedFixture({ command: "example" });
+      const { transport } = fixture;
+      const probe = observeNativeMcpProbe(transport);
+      const failed = new SdkError(SdkErrorCode.EraNegotiationFailed, "discovery closed");
+      if (mode === "reply") {
+        writeRpc(fixture.stdout, { jsonrpc: "2.0", id: 1, result: {} });
+      } else if (mode === "close") {
+        void transport.close();
+      }
+      fixture.root.resolve({ code: 127, signal: null });
+      fixture.extinction.resolve();
+      await fixture.child.wait();
+      const hint = launchHint(transport, failed);
+      if (mode === "startup") {
+        expect(hint).toContain('Stdio launcher "example" exited with code 127');
+        vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
+          redactPatterns: ["discovery closed"],
+        });
+        expect(launchHint(transport, failed)).toContain("Stdio launcher exited with code 127");
+        expect(hint).not.toContain("not found");
+        expect(probe.canRestartLegacy(failed)).toBe(true);
+      } else {
+        expect(hint).toBeUndefined();
+      }
+      expect(launchHint(transport, new Error("unrelated"))).toBeUndefined();
+      probe.detach();
+      await transport.close();
+    },
+  );
+
+  it.each(["exit", "error", "send", "close", "detached"] as const)(
+    "keeps legacy probe eligibility and SDK callbacks through %s",
+    async (mode) => {
+      const fixture = await startedFixture();
+      const { transport, onerror, onexit } = fixture;
+      const probe = observeNativeMcpProbe(transport);
+      const failure = new Error("probe I/O failed");
+      const negotiationError = new SdkError(SdkErrorCode.EraNegotiationFailed, "probe failed");
+      if (mode === "detached") {
+        probe.detach();
+      } else if (mode === "error") {
+        fixture.emitError(failure);
+        expect(onerror).toHaveBeenCalledExactlyOnceWith(failure);
+      } else if (mode === "send") {
+        rejectStdioWrites(fixture.stdin, failure, "callback");
+        await expect(transport.send({ jsonrpc: "2.0", id: 1, method: "ping" })).rejects.toBe(
+          failure,
+        );
+      } else if (mode === "close") {
+        void transport.close();
+      }
+      fixture.root.resolve({ code: 23, signal: null });
+      await Promise.resolve();
+      expect(onexit).toHaveBeenCalledExactlyOnceWith({ code: 23, signal: null });
+      expect(probe.canRestartLegacy(negotiationError)).toBe(mode === "exit");
+      probe.detach();
+      fixture.emitError(failure);
+      expect(onerror).toHaveBeenLastCalledWith(failure);
+      expect(probe.canRestartLegacy(negotiationError)).toBe(mode === "exit");
+      fixture.extinction.resolve();
+      await transport.close();
+    },
+  );
+
   it("binds an exact environment without importing MCP default variables", async () => {
     await startedFixture({
       exactEnv: true,
@@ -135,10 +260,27 @@ describe("OpenClawStdioClientTransport", () => {
     expect(closed).toHaveBeenCalledOnce();
   });
 
-  it("does not infer plugin data directory ownership from server environment", async () => {
-    const mkdir = vi.spyOn(fs, "mkdir").mockResolvedValue(undefined);
-    await startedFixture({ env: { PLUGIN_ROOT: "/plugin", PLUGIN_DATA: "/user-owned-file" } });
-    expect(mkdir).not.toHaveBeenCalled();
+  it("gracefully closes an admitted startup without aborting its cleanup owner", async () => {
+    const fixture = createFixture();
+    const admitted = createDeferred<AbortSignal>();
+    const starting = createDeferred<OwnedStdioProcess>();
+    spawnMock.mockImplementationOnce(({ abortSignal }: { abortSignal: AbortSignal }) => {
+      admitted.resolve(abortSignal);
+      return starting.promise;
+    });
+    const started = fixture.transport.start();
+    const signal = await admitted.promise;
+    const closing = fixture.transport.close();
+    try {
+      expect(signal.aborted).toBe(false);
+      expect(closeMock).not.toHaveBeenCalled();
+    } finally {
+      starting.resolve(fixture.child);
+      await started;
+      fixture.cleanup();
+      await closing;
+    }
+    expect(closeMock).toHaveBeenCalledExactlyOnceWith(fixture.child, { force: false });
   });
 
   it("forceClose retires startup while its owned data directory is being prepared", async () => {
@@ -229,15 +371,33 @@ describe("OpenClawStdioClientTransport", () => {
       await cleanupScope.run(async () => {
         const controller = new AbortController();
         const initializeWritten = once(fixture.stdin, "readable");
-        const connecting = connectMcpClient({
-          client,
-          transport,
-          timeoutMs: trigger === "timed-out" ? 50 : 5_000,
-          signal: controller.signal,
-        });
+        const connecting =
+          trigger === "timed-out"
+            ? ensureMcpSessionConnected(
+                {
+                  client,
+                  transport,
+                  serverName: "doctor-mcp-proof",
+                  retiring: false,
+                  connected: false,
+                },
+                50,
+              )
+            : connectMcpClient({
+                client,
+                transport,
+                timeoutMs: 5_000,
+                signal: controller.signal,
+              });
         const rejected =
           trigger === "timed-out"
-            ? expect(connecting).rejects.toBeInstanceOf(McpClientConnectTimeoutError)
+            ? expect(connecting).rejects.toMatchObject({
+                message:
+                  'MCP server "doctor-mcp-proof" timed out: did not complete initialize within 0.05s',
+                cause: expect.objectContaining({
+                  message: "MCP server connection timed out after 50ms",
+                }),
+              })
             : expect(connecting).rejects.toThrow("fixture initialization failed");
         await initializeWritten;
         const initialize = readRequest(fixture.stdin);
@@ -255,7 +415,6 @@ describe("OpenClawStdioClientTransport", () => {
         fixture.root.resolve({ code: 1, signal: null });
         fixture.extinction.reject(failure);
         await rejected;
-        // Let the SDK's discarded close promise settle before explicit disposal.
         await nextTurn();
         const onCleanupError = vi.fn();
         await expect(
@@ -368,20 +527,20 @@ describe("OpenClawStdioClientTransport", () => {
   });
 
   it("forwards owner stream errors and retains stderr diagnostics", async () => {
-    const fixture = createFixture({ stderr: "pipe" });
+    const fixture = createFixture();
     const { transport, onerror } = fixture;
     await transport.start();
     const failure = new Error("simulated pipe failure");
     fixture.emitError(failure);
     fixture.stderr.write("server diagnostic");
     expect(onerror).toHaveBeenCalledWith(failure);
-    expect(transport.stderr?.read()?.toString()).toBe("server diagnostic");
+    expect(transport.stderr.read()?.toString()).toBe("server diagnostic");
   });
 
   it("backpressures unread stderr and delivers every byte when the reader resumes", async () => {
-    const fixture = await startedFixture({ stderr: "pipe" });
+    const fixture = await startedFixture();
     const { transport } = fixture;
-    const destination = transport.stderr!;
+    const destination = transport.stderr;
     const chunk = Buffer.alloc(16 * 1024, 0xad);
     let completed = false;
     const writing = (async () => {
@@ -413,6 +572,18 @@ describe("OpenClawStdioClientTransport", () => {
     fixture.stdout.write('invalid\n{"jsonrpc":"2.0","id":1,"result":{}}\n');
     expect(onerror).toHaveBeenCalledOnce();
     expect(onmessage).toHaveBeenCalledExactlyOnceWith({ jsonrpc: "2.0", id: 1, result: {} });
+  });
+
+  it("accepts string response ids in the generic transport", async () => {
+    const { transport, stdout, onerror, onmessage } = createFixture();
+    await transport.start();
+    stdout.write('{"jsonrpc":"2.0","id":"peer-request","result":{}}\n');
+    expect(onerror).not.toHaveBeenCalled();
+    expect(onmessage).toHaveBeenCalledExactlyOnceWith({
+      jsonrpc: "2.0",
+      id: "peer-request",
+      result: {},
+    });
   });
 
   it("reports an oversized stdout frame without an unhandled error crash", async () => {

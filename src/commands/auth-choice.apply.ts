@@ -1,4 +1,3 @@
-// Applies an onboarding auth choice through provider setup flows and legacy normalization.
 import { formatCliCommand } from "../cli/command-format.js";
 import { prepareAuthChoiceLoadedPluginProvider } from "../plugins/provider-auth-choice.js";
 import type {
@@ -7,7 +6,6 @@ import type {
   PreparedAuthChoiceResult,
 } from "./auth-choice.apply.types.js";
 
-/** Prepare a selected auth choice without writing its returned provider profiles. */
 export async function prepareAuthChoice(
   params: ApplyAuthChoiceParams,
 ): Promise<PreparedAuthChoiceResult> {
@@ -79,7 +77,6 @@ export async function prepareAuthChoice(
   };
 }
 
-/** Apply a selected auth choice, returning the mutated config or retry/model override signals. */
 export async function applyAuthChoice(
   params: ApplyAuthChoiceParams,
 ): Promise<ApplyAuthChoiceResult> {

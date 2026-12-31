@@ -11,13 +11,16 @@ export class LazyHovercardBootstrap<TElement extends HTMLElement> {
     private readonly params: {
       tag: string;
       load: () => Promise<CustomElementConstructor>;
-      onDefined?: () => void;
     },
   ) {}
 
   install(activate: (event: Event, trigger: HovercardBootstrapTrigger) => Promise<void>): void {
     if (!customElements.get(this.params.tag)) {
-      this.stopListeners = installHovercardBootstrapListeners(activate);
+      const stop = [
+        listen(document, "pointerover", (event) => void activate(event, "pointer"), true),
+        listen(document, "focusin", (event) => void activate(event, "focus"), true),
+      ];
+      this.stopListeners = () => stop.forEach((remove) => remove());
     }
   }
 
@@ -36,25 +39,13 @@ export class LazyHovercardBootstrap<TElement extends HTMLElement> {
   async define(): Promise<void> {
     await ensureCustomElementDefined(this.params.tag, async () => {
       const provider = await this.params.load();
-      // Another loader may register the tag while this import is pending.
       if (!customElements.get(this.params.tag)) {
         customElements.define(this.params.tag, provider);
       }
     });
     this.stopListeners?.();
     this.stopListeners = null;
-    this.params.onDefined?.();
   }
-}
-
-function installHovercardBootstrapListeners(
-  activate: (event: Event, trigger: HovercardBootstrapTrigger) => Promise<void>,
-): () => void {
-  const stop = [
-    listen(document, "pointerover", (event) => void activate(event, "pointer"), true),
-    listen(document, "focusin", (event) => void activate(event, "focus"), true),
-  ];
-  return () => stop.forEach((remove) => remove());
 }
 
 export function hovercardBootstrapIntentActive(

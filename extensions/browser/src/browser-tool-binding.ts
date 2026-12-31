@@ -9,7 +9,6 @@ type BrowserTabToolBinding = {
   targetId: string;
 };
 
-/** Validate the plugin-owned run binding before any browser route is resolved. */
 export function parseBrowserTabToolBinding(value: unknown): BrowserTabToolBinding {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("invalid browser run binding: browser tool binding must be an object");
@@ -45,26 +44,6 @@ export function parseBrowserTabToolBinding(value: unknown): BrowserTabToolBindin
   };
 }
 
-export const BROWSER_TAB_BOUND_ACTIONS = [
-  "act",
-  "close",
-  "console",
-  "requests",
-  "errors",
-  "text",
-  "emulate",
-  "dialog",
-  "download",
-  "focus",
-  "navigate",
-  "pdf",
-  "screenshot",
-  "snapshot",
-  "tabs",
-  "upload",
-  "waitfordownload",
-] as const;
-
 function bindTargetId(record: Record<string, unknown>, targetId: string): Record<string, unknown> {
   const requestedTargetId = normalizeOptionalString(record.targetId);
   if (requestedTargetId && requestedTargetId !== targetId) {
@@ -80,7 +59,6 @@ function bindTargetId(record: Record<string, unknown>, targetId: string): Record
   return { ...record, targetId, ...(actions ? { actions } : {}) };
 }
 
-/** Pin model-supplied browser arguments to the trusted tab route for this run. */
 export function applyBrowserTabToolBinding(
   input: Record<string, unknown>,
   binding: BrowserTabToolBinding,

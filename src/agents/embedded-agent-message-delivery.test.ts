@@ -1,13 +1,67 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
+import {
+  hasUnansweredSteeredUserInput,
+  noteReplyOperationSourceReply,
+  noteReplyOperationSteeredUserInput,
+} from "../sessions/reply-operation-steered-input.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
   projectEmbeddedMessageDeliveryFact,
   projectPluginMessageDeliveryFact,
   readEmbeddedMessageDeliveryFact,
+  recordSourceReplySettlement,
 } from "./embedded-agent-message-delivery.js";
 
+it("keeps a steer unanswered after progress-only delivery", () => {
+  const markSourceReplyDelivered = vi.fn(() => noteReplyOperationSourceReply(operation));
+  const operation = {
+    markSourceReplyDelivered,
+  } as unknown as ReplyOperation;
+  noteReplyOperationSteeredUserInput(operation);
+  const result = {
+    kind: "send",
+    channel: "telegram",
+    action: "send",
+    to: "chat",
+    handledBy: "plugin",
+    payload: {},
+    toolResult: { content: [], details: {} },
+    dryRun: false,
+  } satisfies MessageActionResult;
+  const settlement = {
+    result,
+    delivery: { status: "settled" as const, partialDelivery: false, createdThreadIds: [] },
+    currentSourceReply: true,
+    operation,
+    progress: undefined,
+  };
+
+  recordSourceReplySettlement({ ...settlement, final: false });
+  expect(hasUnansweredSteeredUserInput(operation)).toBe(true);
+  expect(markSourceReplyDelivered).not.toHaveBeenCalled();
+
+  recordSourceReplySettlement({ ...settlement, final: true });
+  expect(hasUnansweredSteeredUserInput(operation)).toBe(false);
+  expect(markSourceReplyDelivered).toHaveBeenCalledOnce();
+});
+
 describe("projectEmbeddedMessageDeliveryFact", () => {
+  it.each([
+    ["nonarray", "thread", undefined],
+    ["mixed", ["thread", 1], undefined],
+    ["sparse", Object.assign([], { length: 1 }), undefined],
+    ["raw strings", ["", " thread ", "thread", "thread"], ["", " thread ", "thread", "thread"]],
+  ])("validates the complete delivery thread list: %s", (_label, createdThreadIds, expected) => {
+    const fact = readEmbeddedMessageDeliveryFact({
+      status: "settled",
+      partialDelivery: false,
+      createdThreadIds,
+    });
+    expect(fact?.createdThreadIds).toEqual(expected);
+  });
+
   it.each([
     [{ dryRun: true, sentBeforeError: true }, "dryRun", false],
     [{ sentBeforeError: true, messageId: "suppressed" }, "settled", true],

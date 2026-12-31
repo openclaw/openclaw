@@ -22,8 +22,6 @@ function moduleIdentity(spec: TestSpecification) {
   };
 }
 
-// Native Istanbul reporter destinations (istanbul-reports/lib/*/index.js).
-// Tuple options/custom reporters can select their own paths and need a separate contract.
 const coverageFiles: Record<string, string[]> = {
   text: [],
   "text-summary": [],
@@ -57,7 +55,6 @@ export type VitestReportCapture = {
 
 const sorted = (values: unknown[]) => values.map((value) => JSON.stringify(value)).toSorted();
 
-/** Observe native loading and replay; never replace reporters or reconstruct native tasks. */
 export default class VitestReportCaptureReporter implements Reporter {
   private output = "";
   private capture!: VitestReportCapture;
@@ -80,7 +77,6 @@ export default class VitestReportCaptureReporter implements Reporter {
         );
       }
     }
-    // Wholly empty blob replay uses the merge config's default project only as a host.
     const loadedProjects =
       this.expected.length && this.expected.every((capture) => capture.projects.length === 0)
         ? []
@@ -141,7 +137,6 @@ export default class VitestReportCaptureReporter implements Reporter {
   }
 
   onTestRunEnd(modules: readonly TestModule[], errors: readonly unknown[], reason: string) {
-    // Match native BlobReporter: empty runs have no module owners to replay.
     this.capture.projects = [...new Set(modules.map((module) => module.project))].map(
       projectIdentity,
     );
@@ -150,7 +145,6 @@ export default class VitestReportCaptureReporter implements Reporter {
       reason,
       unhandledErrors: errors.length,
       failedModules: modules.filter((module) => !module.ok()).length,
-      // Native JSON keeps only the first file error and omits nested suite errors.
       suiteErrors: modules
         .flatMap((module) => [module, ...module.children.allSuites()])
         .reduce((count, suite) => count + suite.errors().length, 0),

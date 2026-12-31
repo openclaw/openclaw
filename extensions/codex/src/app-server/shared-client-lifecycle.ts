@@ -1,4 +1,4 @@
-/** Client ownership and synchronous retirement, independent of startup/auth execution. */
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -6,17 +6,15 @@ import type { CodexAppServerStartOptions } from "./config-contracts.js";
 import type { CodexDesktopGeneration } from "./desktop-generation-owner.js";
 
 export type SharedCodexAppServerClientEntry = {
-  /** Moves only through rekeySharedClientEntry. */
   key: string;
   client?: CodexAppServerClient;
   startup?: SharedCodexAppServerClientStartup;
   ready: boolean;
   activeLeases: number;
-  // Anonymous releases cannot consume explicit native-subagent retains.
   anonymousLeases: number;
   pendingAcquires: number;
+  privateAcquireGuards?: Set<() => void>;
   closeWhenIdle: boolean;
-  closeError?: Error;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasOwnedThreads?: () => boolean;
   onStartedClientCallbacks: Set<(client: CodexAppServerClient) => void>;
@@ -60,14 +58,12 @@ export function isSharedCodexFallbackJoinError(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "CODEX_SHARED_FALLBACK_JOIN";
 }
 
-/**
- * Moves a current entry to the fallback key. False means the caller must
- * re-acquire instead of starting a second client under an already-owned key.
- */
 export function rekeySharedClientEntry(
   entry: SharedCodexAppServerClientEntry,
-  key: string,
+  keyFor: (options: CodexAppServerStartOptions) => string,
+  fallback: CodexAppServerStartOptions,
 ): boolean {
+  const key = keyFor(fallback);
   const state = getSharedCodexAppServerClientState();
   if (state.clients.get(entry.key) !== entry) {
     return false;
@@ -82,7 +78,10 @@ export function rekeySharedClientEntry(
   return true;
 }
 
-export function closeSharedClientEntryIfUnclaimed(entry: SharedCodexAppServerClientEntry): boolean {
+function closeSharedClientEntryIfUnclaimed(
+  entry: SharedCodexAppServerClientEntry,
+  options?: Parameters<CodexAppServerClient["close"]>[0],
+): boolean {
   if (entry.activeLeases > 0 || entry.pendingAcquires > 0) {
     return false;
   }
@@ -92,8 +91,21 @@ export function closeSharedClientEntryIfUnclaimed(entry: SharedCodexAppServerCli
   }
   state.clients.delete(entry.key);
   cancelSharedClientIdleRetirement(entry);
-  entry.client?.close();
+  entry.client?.close(options);
   return Boolean(entry.client);
+}
+
+export function clearSharedCodexAppServerClientIfCurrentAndUnclaimed(
+  client: CodexAppServerClient | undefined,
+  options?: Parameters<CodexAppServerClient["close"]>[0],
+): { found: boolean; closed: boolean; activeLeases: number; pendingAcquires: number } {
+  const entry = getCurrentSharedClientEntry(client);
+  return {
+    found: entry !== undefined,
+    closed: entry ? closeSharedClientEntryIfUnclaimed(entry, options) : false,
+    activeLeases: entry?.activeLeases ?? 0,
+    pendingAcquires: entry?.pendingAcquires ?? 0,
+  };
 }
 
 export type CodexAppServerStartupLifetime = {
@@ -134,7 +146,6 @@ export function ownCodexStartup<T>(
   return operation;
 }
 
-// Share same-build module copies without adopting an older in-process plugin's clients.
 export const getSharedCodexAppServerClientState = defineCodexBuildState(
   "openclaw.codexAppServerClientState",
   (): SharedCodexAppServerClientState => ({
@@ -146,6 +157,14 @@ export const getSharedCodexAppServerClientState = defineCodexBuildState(
     startMetadata: new WeakMap(),
   }),
 );
+
+export function trackIsolatedCodexAppServerClient(client: CodexAppServerClient): void {
+  const state = getSharedCodexAppServerClientState();
+  state.isolatedClients.add(client);
+  client.addTransportExitHandler((exitedClient) => {
+    state.isolatedClients.delete(exitedClient);
+  });
+}
 
 export function hasActiveSharedCodexAppServerWork(): boolean {
   const state = getSharedCodexAppServerClientState();
@@ -176,18 +195,8 @@ export function getCurrentSharedClientEntry(
     : undefined;
 }
 
-/**
- * Retires a matching shared client. Default is graceful: detach from the map
- * (future acquisitions get a fresh client) and close once leases drain.
- * `failActiveLeases` is for suspect clients only (timed-out turns): it closes
- * the physical connection immediately so co-leased attempts hit the normal
- * client-closed retry path, and pending acquires reject instead of leasing
- * the poisoned process. Routine cleanup must NOT use it — it would abort
- * healthy sibling turns on a working client.
- */
 export function retireSharedCodexAppServerClientIfCurrent(
   client: CodexAppServerClient | undefined,
-  opts?: { failActiveLeases?: boolean },
 ): { activeLeases: number; closed: boolean } | undefined {
   if (!client) {
     return undefined;
@@ -195,7 +204,7 @@ export function retireSharedCodexAppServerClientIfCurrent(
   const state = getSharedCodexAppServerClientState();
   const currentEntry = getCurrentSharedClientEntry(client);
   const entry = currentEntry ?? state.entriesByClient.get(client);
-  if (!entry || (entry.client !== client && !entry.closeError)) {
+  if (!entry || entry.client !== client) {
     return undefined;
   }
   cancelSharedClientIdleRetirement(entry);
@@ -203,22 +212,12 @@ export function retireSharedCodexAppServerClientIfCurrent(
     state.clients.delete(entry.key);
     entry.closeWhenIdle = true;
   }
-  // Detached entries still own explicit native-subagent retains and remember
-  // forced closure after the physical client has been cleared.
-  if (opts?.failActiveLeases && (currentEntry || !entry.closeError)) {
-    entry.closeError = new Error("codex app-server client is closed");
-    return {
-      activeLeases: entry.activeLeases,
-      closed: closeRetiredSharedClientEntry(entry),
-    };
-  }
   return {
     activeLeases: entry.activeLeases,
     closed: currentEntry ? closeRetiredSharedClientEntryIfIdle(entry) : false,
   };
 }
 
-/** Gracefully retires exact clients attached to an older desktop generation. */
 export function retireSharedCodexAppServerClientsBeforeDesktopGeneration(
   generation: CodexDesktopGeneration,
 ): void {
@@ -260,7 +259,6 @@ function closeRetiredSharedClientEntry(entry: SharedCodexAppServerClientEntry): 
   return true;
 }
 
-/** Exit registration also observes transports that have already terminated. */
 export function waitForCodexAppServerClientExit(client: CodexAppServerClient): Promise<void> {
   const metadata = getSharedCodexAppServerClientState().startMetadata.get(client);
   const exited =
@@ -274,13 +272,11 @@ export function waitForCodexAppServerClientExit(client: CodexAppServerClient): P
   return exited;
 }
 
-/** Acquire the recorded owner atomically, or join its exit before a replacement writes. */
 export async function retainSharedCodexAppServerClientByInstanceId(
   clientId: string | undefined,
   options?: {
     signal?: AbortSignal;
-    createAbortError?: (signal: AbortSignal) => Error;
-    waitForExit?: boolean;
+    waitForExit?: boolean | ((exit: Promise<void>, client: CodexAppServerClient) => Promise<void>);
   },
 ) {
   const id = clientId?.trim();
@@ -293,24 +289,21 @@ export async function retainSharedCodexAppServerClientByInstanceId(
       continue;
     }
     const entry = state.entriesByClient.get(client);
-    if (entry?.client !== client || entry.closeError || client.getCloseError()) {
-      // Stop must reach the parent while the transport owner finishes shutdown.
-      // Replacement writers keep joining physical exit before acquiring ownership.
+    if (entry?.client !== client || client.getCloseError()) {
       if (options?.waitForExit === false && client.getCloseError()) {
         return undefined;
       }
-      // Cancellation ends only this waiter; discovery still fences later writers.
-      await racePromiseWithAbortSignal(
-        waitForCodexAppServerClientExit(client),
-        options?.signal,
-        options?.createAbortError,
-      );
+      const exit = waitForCodexAppServerClientExit(client);
+      if (typeof options?.waitForExit === "function") {
+        await options.waitForExit(exit, client);
+      } else {
+        await racePromiseWithAbortSignal(exit, options?.signal);
+      }
       return undefined;
     }
     const release = retainSharedClientEntry(entry);
     return {
       client,
-      // Only writer handoffs should wait for a still-usable retired owner.
       release: (waitForRetirement = false) => {
         release();
         return options?.waitForExit !== false &&
@@ -323,7 +316,6 @@ export async function retainSharedCodexAppServerClientByInstanceId(
   return undefined;
 }
 
-// Keep minute-scale discovery and background work warm without retaining unused homes forever.
 const CODEX_APP_SERVER_CLIENT_IDLE_GRACE_MS = 5 * 60_000;
 
 function cancelSharedClientIdleRetirement(entry: SharedCodexAppServerClientEntry): void {
@@ -350,12 +342,14 @@ function scheduleSharedClientIdleRetirement(entry: SharedCodexAppServerClientEnt
   ) {
     return;
   }
-  entry.idleTimer = setTimeout(() => {
-    entry.idleTimer = undefined;
-    if (entry.activeLeases === 0 && entry.pendingAcquires === 0 && !entry.hasOwnedThreads?.()) {
-      retireSharedCodexAppServerClientIfCurrent(entry.client);
-    }
-  }, CODEX_APP_SERVER_CLIENT_IDLE_GRACE_MS);
+  entry.idleTimer = runInDetachedAsyncContext(() =>
+    setTimeout(() => {
+      entry.idleTimer = undefined;
+      if (entry.activeLeases === 0 && entry.pendingAcquires === 0 && !entry.hasOwnedThreads?.()) {
+        retireSharedCodexAppServerClientIfCurrent(entry.client);
+      }
+    }, CODEX_APP_SERVER_CLIENT_IDLE_GRACE_MS),
+  );
   entry.idleTimer.unref?.();
 }
 

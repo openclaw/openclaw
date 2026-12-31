@@ -4,6 +4,7 @@ import type {
   SearchSchema,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
+  DatabaseSearchCapabilityUnavailableError,
   isPostgresSqlConnection,
   MEMORY_INDEX_DERIVED_TABLES,
   MEMORY_INDEX_STATE_TABLE,
@@ -17,16 +18,20 @@ import {
   readSqliteDatabaseWriteRevision,
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { advanceMemoryIndexRevision } from "../memory-index-revision.worker.js";
 import { hasMemorySessionTombstone } from "../memory-session-tombstones.js";
 import { MemoryIndexRevisionConflictError } from "./manager-db-kernel.js";
+import { retirePublishedMemoryEmbeddingCacheRows } from "./manager-embedding-cache-retire.js";
 import {
   clearMemoryEmbeddingCacheIdentities,
   countMemoryEmbeddingCache,
   pruneMemoryEmbeddingCache,
   upsertMemoryEmbeddingCache,
+  type MemoryEmbeddingCacheSize,
 } from "./manager-embedding-cache.js";
 import {
   upgradeMemoryIndexProviderKey,
+  writeMemoryEmbeddingRefusal,
   writeMemoryIndexMetadata,
 } from "./manager-index-metadata.js";
 import { readMemoryIndex } from "./manager-index-read.js";
@@ -45,7 +50,7 @@ import {
   type MemorySourceIndexHeader,
   type MemorySourceIndexRow,
 } from "./manager-source-index-kernel.js";
-import { refreshMemorySessionSourceState } from "./manager-source-state.js";
+import { refreshMemorySourceState, restoreMemoryFileProvenance } from "./manager-source-state.js";
 import { markMemoryVectorIndexClean } from "./manager-vector-rebuild-state.js";
 
 type StagingState = {
@@ -60,14 +65,19 @@ type StagingState = {
   metadata: MemoryIndexMeta | undefined;
 };
 const reindexStages = new WeakMap<EngineConnection, Map<string, StagingState>>();
-const embeddingCacheSizes = new WeakMap<EngineConnection, { size: number; token: string }>();
+const embeddingCacheSizes = new WeakMap<
+  EngineConnection,
+  MemoryEmbeddingCacheSize & { token: string }
+>();
 
-/** A connection-local spool bounds transfer memory and disappears with its owning worker. */
 export function bindPostgresMemoryPublication(
   context: {
     database: EngineConnection;
     admit(stage: "transaction" | "commit"): void;
-    admitSearchExtensions?: (definitions: Readonly<Record<string, SearchSchema>>) => void;
+    admitSearchExtensions?: (
+      definitions: Readonly<Record<string, SearchSchema>>,
+      options?: { rebuild: true },
+    ) => void;
   },
   stageId?: string,
 ) {
@@ -98,19 +108,21 @@ export function bindPostgresMemoryPublication(
   if (stageId && stages.has(stageId)) {
     restore(stages.get(stageId)!);
   }
-  let cacheSize: number | undefined;
-  const readCacheSize = () => (cacheSize ??= countMemoryEmbeddingCache(db));
-  const retainCacheSize = (size: number | undefined, expectedRevision: number | undefined) => {
+  let cacheSize: MemoryEmbeddingCacheSize | undefined;
+  const readCacheSize = () => (cacheSize ??= { size: countMemoryEmbeddingCache(db), exact: true });
+  const retainCacheSize = (
+    size: MemoryEmbeddingCacheSize | undefined,
+    expectedRevision: number | undefined,
+  ) => {
     if (size === undefined || expectedRevision === undefined) {
       embeddingCacheSizes.delete(db);
       return;
     }
     const token = readSqliteDatabaseScopedWriteToken(db, MEMORY_EMBEDDING_CACHE_WRITE_SCOPE);
-    // Read the token before checking the revision so a later writer cannot certify this count.
     if (token === undefined || readSqliteDatabaseWriteRevision(db) !== expectedRevision) {
       embeddingCacheSizes.delete(db);
     } else {
-      embeddingCacheSizes.set(db, { size, token });
+      embeddingCacheSizes.set(db, { ...size, token });
     }
   };
   const write = <T>(
@@ -122,18 +134,17 @@ export function bindPostgresMemoryPublication(
     const previousFacts = rebuilding && { ...rebuilding };
     const previousMetadata = metadata;
     const previousCreated = created;
-    let previousCacheSize: number | undefined;
+    let previousCacheSize: MemoryEmbeddingCacheSize | undefined;
     let cacheRevision: number | undefined;
     try {
       const value = db.runTransaction(
         () => {
           context.admit("transaction");
           entered = true;
-          // Another owner may commit while this transaction waits for the store's writer lock.
           cacheRevision = readSqliteDatabaseWriteRevision(db);
           const retained = embeddingCacheSizes.get(db);
           const token = readSqliteDatabaseScopedWriteToken(db, MEMORY_EMBEDDING_CACHE_WRITE_SCOPE);
-          cacheSize = retained?.token === token ? retained?.size : undefined;
+          cacheSize = retained?.token === token ? retained : undefined;
           previousCacheSize = cacheSize;
           return run();
         },
@@ -156,6 +167,9 @@ export function bindPostgresMemoryPublication(
         created = previousCreated;
         cacheSize = previousCacheSize;
       }
+      if (error instanceof DatabaseSearchCapabilityUnavailableError) {
+        throw Object.assign(error, { entered, committed });
+      }
       return {
         ok: false,
         entered,
@@ -166,13 +180,23 @@ export function bindPostgresMemoryPublication(
         },
       };
     } finally {
-      // A PG commit advances the broad receipt once. Any other advance invalidates our snapshot.
       retainCacheSize(
         cacheSize,
         cacheRevision === undefined ? undefined : (cacheRevision + Number(committed)) | 0,
       );
     }
   };
+  const writeChangedIndex = (run: () => boolean): MemoryPublicationResult<boolean> =>
+    write(
+      () => {
+        const changed = run();
+        if (changed) {
+          advanceMemoryIndexRevision(db);
+        }
+        return changed;
+      },
+      { publishFacts: true },
+    );
   const ensureSpool = () => {
     if (created) {
       return;
@@ -189,7 +213,7 @@ export function bindPostgresMemoryPublication(
     const commits = Number(!db.isTransaction);
     db.exec(`DROP TABLE ${name}`);
     retainCacheSize(
-      retained?.token === token ? retained?.size : undefined,
+      retained?.token === token ? retained : undefined,
       revision === undefined ? undefined : (revision + commits) | 0,
     );
   };
@@ -205,7 +229,6 @@ export function bindPostgresMemoryPublication(
         JSON.stringify(source),
       );
     }
-    // Transfer batches cap bytes at 512 KiB; also bound the three binds per row to PostgreSQL's limit.
     const maxRows = Math.floor(65_535 / 3);
     for (let offset = 0; offset < fragments.length; offset += maxRows) {
       const batch = fragments.slice(offset, offset + maxRows);
@@ -276,42 +299,26 @@ export function bindPostgresMemoryPublication(
         );
     rebuilding!.hasIndexedChunks ||= hasRows;
     rebuilding!.hasSemanticChunks ||= hasRows && source.model !== "fts-only";
+    rebuilding!.hasIndexedSessions ||= hasRows && source.source === "sessions";
   };
   const execute: Parameters<
     typeof bindSqliteWorkerDatabase<MemoryPublicationOperations>
   >[1]["execute"] = (command) => {
     if (command.type === "database.reset") {
-      return write(
-        () => {
-          const query = getNodeSqliteKysely<
-            Record<(typeof MEMORY_INDEX_DERIVED_TABLES)[number], unknown> & {
-              memory_index_state: { id: number; revision: number };
-            }
-          >(db);
-          let changed = false;
-          // Admitted facts include optional vector projections; generated text columns
-          // disappear with their source rows while the index definitions stay admitted.
-          for (const table of MEMORY_INDEX_DERIVED_TABLES) {
-            if (table === MEMORY_INDEX_STATE_TABLE || !tableExists(db, table)) {
-              continue;
-            }
-            const result = executeSqliteQuerySync(db, query.deleteFrom(table));
-            changed ||= (result.numAffectedRows ?? 0n) > 0n;
+      return writeChangedIndex(() => {
+        const query =
+          getNodeSqliteKysely<Record<(typeof MEMORY_INDEX_DERIVED_TABLES)[number], unknown>>(db);
+        let changed = false;
+        for (const table of MEMORY_INDEX_DERIVED_TABLES) {
+          if (table === MEMORY_INDEX_STATE_TABLE || !tableExists(db, table)) {
+            continue;
           }
-          cacheSize = 0;
-          if (changed) {
-            executeSqliteQuerySync(
-              db,
-              query
-                .updateTable(MEMORY_INDEX_STATE_TABLE)
-                .set((eb) => ({ revision: eb("revision", "+", 1) }))
-                .where("id", "=", 1),
-            );
-          }
-          return changed;
-        },
-        { publishFacts: true },
-      );
+          const result = executeSqliteQuerySync(db, query.deleteFrom(table));
+          changed ||= (result.numAffectedRows ?? 0n) > 0n;
+        }
+        cacheSize = { size: 0, exact: true };
+        return changed;
+      });
     }
     if (stageId && !stages.has(stageId) && command.type !== "database.stage.start") {
       throw new Error("Memory reindex connection was lost; retry the full reindex.");
@@ -338,9 +345,10 @@ export function bindPostgresMemoryPublication(
     }
     if (command.type === "schema.admit") {
       if (command.input.ftsEnabled) {
-        admitSearch({
-          "memory.text": memoryTextSearchSchema(command.input.ftsTokenizer ?? "unicode61"),
-        });
+        admitSearch(
+          { "memory.text": memoryTextSearchSchema(command.input.ftsTokenizer ?? "unicode61") },
+          { rebuild: true },
+        );
       }
       const facts = rebuilding ?? readMemoryDatabaseFacts(db);
       return {
@@ -359,9 +367,10 @@ export function bindPostgresMemoryPublication(
       };
     }
     if (command.type === "vector.ensure") {
-      admitSearch({ "memory.vector": memoryVectorSearchSchema(command.input.dimensions) });
       if (rebuilding) {
         rebuilding.hasVectorTable = true;
+      } else {
+        admitSearch({ "memory.vector": memoryVectorSearchSchema(command.input.dimensions) });
       }
       return { ok: true, value: undefined, facts: rebuilding ?? readMemoryDatabaseFacts(db) };
     }
@@ -385,6 +394,7 @@ export function bindPostgresMemoryPublication(
             serialized: null,
             hasIndexedChunks: false,
             hasSemanticChunks: false,
+            hasIndexedSessions: false,
             invalidatedSources: [],
             vectorState: { state: "empty" },
           };
@@ -403,32 +413,45 @@ export function bindPostgresMemoryPublication(
               "Memory index changed while full reindex was building; retry the full reindex.",
             );
           }
-          db.exec("DELETE FROM memory_index_chunks; DELETE FROM memory_index_sources");
-          const rows = records("reindex");
-          let next = rows.next();
-          while (!next.done) {
-            if (typeof next.value.header !== "string") {
-              throw new Error("Memory reindex source header is missing");
-            }
-            // SAFETY: Only stageSource writes headers into the reindex lane.
-            const source = JSON.parse(next.value.header) as MemorySourceIndexHeader;
-            checkSource(source);
-            next = rows.next();
-            function* fragments() {
-              while (!next.done && next.value.header === null) {
-                yield next.value;
-                next = rows.next();
-              }
-            }
-            new MemorySourceIndexKernel(db, {
-              vector: { enabled: true, available: true },
-              fts: { enabled: true, available: true },
-            }).replaceRows(source, decode<MemorySourceIndexRow>(fragments()));
+          const filter = command.input.preserveSessions ? " WHERE source = 'memory'" : "";
+          db.exec(
+            `DELETE FROM memory_index_chunks${filter}; DELETE FROM memory_index_sources${filter}`,
+          );
+          if (rebuilding.hasVectorTable && metadata.vectorDims) {
+            admitSearch(
+              { "memory.vector": memoryVectorSearchSchema(metadata.vectorDims) },
+              { rebuild: true },
+            );
           }
+          function* sources() {
+            const rows = records("reindex");
+            let next = rows.next();
+            while (!next.done) {
+              if (typeof next.value.header !== "string") {
+                throw new Error("Memory reindex source header is missing");
+              }
+              // SAFETY: Only stageSource writes headers into the reindex lane.
+              const source = JSON.parse(next.value.header) as MemorySourceIndexHeader;
+              checkSource(source);
+              next = rows.next();
+              function* fragments() {
+                while (!next.done && next.value.header === null) {
+                  yield next.value;
+                  next = rows.next();
+                }
+              }
+              yield { header: source, rows: decode<MemorySourceIndexRow>(fragments()) };
+            }
+          }
+          new MemorySourceIndexKernel(db, {
+            vector: { enabled: true, available: true },
+            fts: { enabled: true, available: true },
+          }).replaceGroup(sources());
           writeMemoryIndexMetadata(db, metadata);
           if (command.input.vectorIndexComplete) {
             markMemoryVectorIndexClean(db);
           }
+          advanceMemoryIndexRevision(db);
           rebuilding = undefined;
         },
         { publishFacts: true },
@@ -443,7 +466,7 @@ export function bindPostgresMemoryPublication(
     if (command.type === "source.hash") {
       return rebuilding ? undefined : readMemoryIndex(db, command).value;
     }
-    if (command.type === "cache.read" || command.type === "session.current") {
+    if (command.type === "cache.read") {
       return readMemoryIndex(db, command).value;
     }
     if (command.type === "stage.start" || command.type === "cache.stage.start") {
@@ -501,36 +524,68 @@ export function bindPostgresMemoryPublication(
         { publishFacts: true },
       );
     }
-    if (command.type === "source.refresh") {
-      return rebuilding
-        ? { ok: true, value: false }
-        : write(() => refreshMemorySessionSourceState(db, command.input), { publishFacts: true });
+    if (command.type === "index.writeEmbeddingRefusal") {
+      return write(
+        () => {
+          writeMemoryEmbeddingRefusal(db, command.input);
+          if (rebuilding) {
+            rebuilding.embeddingRefusal = command.input;
+          }
+        },
+        { publishFacts: true },
+      );
     }
-    if (command.type === "source.delete") {
+    if (
+      command.type === "source.refresh" ||
+      command.type === "source.restoreFileProvenance" ||
+      command.type === "source.delete"
+    ) {
       return rebuilding
         ? { ok: true, value: false }
-        : write(
-            () =>
-              new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(command.input),
-            { publishFacts: true },
+        : writeChangedIndex(() =>
+            command.type === "source.refresh"
+              ? refreshMemorySourceState(db, command.input)
+              : command.type === "source.restoreFileProvenance"
+                ? restoreMemoryFileProvenance(db, command.input)
+                : new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(
+                    command.input,
+                  ),
           );
     }
     if (command.type === "cache.clear") {
       return write(() => {
         const removed = clearMemoryEmbeddingCacheIdentities(db, command.input.identities);
         if (cacheSize !== undefined) {
-          cacheSize -= removed;
+          cacheSize = { ...cacheSize, size: cacheSize.size - removed };
         }
         return true;
+      });
+    }
+    if (command.type === "cache.retire") {
+      return write(() => {
+        const page = retirePublishedMemoryEmbeddingCacheRows(db, command.input);
+        if (cacheSize !== undefined) {
+          cacheSize = { ...cacheSize, size: cacheSize.size - page.removed };
+        }
+        return page.next ?? null;
       });
     }
     if (command.type === "cache.prune") {
       return write(() => {
         const size = readCacheSize();
-        if (size <= command.input.maxEntries) {
+        if (size.size <= command.input.maxEntries) {
+          if (command.input.recount) {
+            cacheSize = { size: countMemoryEmbeddingCache(db), exact: true };
+            return cacheSize.size > command.input.maxEntries;
+          }
           return false;
         }
-        cacheSize = pruneMemoryEmbeddingCache(db, size, command.input.maxEntries);
+        cacheSize = pruneMemoryEmbeddingCache(
+          db,
+          size,
+          command.input.maxEntries,
+          command.input.unreferencedFirst,
+        );
         return true;
       });
     }
@@ -564,11 +619,9 @@ export function bindPostgresMemoryPublication(
         const nextSize = upsertMemoryEmbeddingCache({
           ...cacheHeader,
           db,
-          cacheSize: bounded ? readCacheSize() : 0,
+          cacheSize: bounded ? readCacheSize() : { size: 0, exact: false },
           entries,
         });
-        // Bounded upserts retain an upper bound; the helper counts before capacity can be exceeded.
-        // Unbounded writes started from zero, so invalidate instead of retaining a partial count.
         cacheSize = bounded ? nextSize : undefined;
         return true;
       });
@@ -581,19 +634,28 @@ export function bindPostgresMemoryPublication(
             : command.type === "source.replace.inline"
               ? [command.input]
               : [{ header: header as MemorySourceIndexHeader, fragments: undefined }]; // SAFETY: Paired source stage.start header.
-        for (const source of sources) {
-          if (!source.header) {
-            throw new Error("Memory source staging was not started");
+        function* replacements() {
+          for (const source of sources) {
+            if (!source.header) {
+              throw new Error("Memory source staging was not started");
+            }
+            if (command.type === "source.replace") {
+              source.header.verifiedFile = command.input.verifiedFile;
+            }
+            if (rebuilding) {
+              stageSource(source.header, source.fragments);
+            } else {
+              checkSource(source.header);
+              yield {
+                header: source.header,
+                rows: decode<MemorySourceIndexRow>(source.fragments ?? records("source")),
+              };
+            }
           }
-          if (rebuilding) {
-            stageSource(source.header, source.fragments);
-          } else {
-            checkSource(source.header);
-            new MemorySourceIndexKernel(db, command.input.state).replaceRows(
-              source.header,
-              decode<MemorySourceIndexRow>(source.fragments ?? records("source")),
-            );
-          }
+        }
+        new MemorySourceIndexKernel(db, command.input.state).replaceGroup(replacements());
+        if (!rebuilding) {
+          advanceMemoryIndexRevision(db);
         }
         return true;
       },

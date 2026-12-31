@@ -1,8 +1,6 @@
-/** Backend failover helpers for ACP session initialization and turn execution. */
 import type { AcpRuntimeErrorCode } from "../runtime/errors.js";
 import { normalizeText } from "./runtime-options.js";
 
-/** Captured backend attempt state used to decide whether failover is safe. */
 export type BackendAttempt = {
   backend: string;
   error: string;
@@ -11,7 +9,6 @@ export type BackendAttempt = {
   sawOutput: boolean;
 };
 
-/** Builds the deduped backend order from configured primary, resolved primary, and fallbacks. */
 export function resolveBackendCandidatePlan(params: {
   configuredPrimaryBackend?: string;
   resolvedPrimaryBackend?: string;
@@ -31,7 +28,6 @@ export function resolveBackendCandidatePlan(params: {
   };
 }
 
-/** Returns true for early transient backend errors where trying another backend is safe. */
 export function isFailoverWorthyBackendError(attempt: BackendAttempt): boolean {
   return (
     !attempt.promptStarted &&

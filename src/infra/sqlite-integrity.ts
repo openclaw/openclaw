@@ -2,22 +2,26 @@ import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { recordSqliteDatabaseIntegrity } from "./sqlite-database-admission.js";
 import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
+import {
+  consumeSqliteMaintenanceIntegrity,
+  type SqliteIntegrityCheckOptions,
+} from "./sqlite-maintenance-integrity.js";
 import { readSqliteSchemaObjects } from "./sqlite-schema-admission.js";
+import { readSqlitePageHeader } from "./sqlite-schema-catalog.js";
+import { findSqlClosingParenthesis, normalizeSchemaSql } from "./sqlite-schema-sql.js";
+import { getMaintenanceSqliteTableChecks } from "./sqlite-table-integrity-cache.js";
+
+export type { SqliteIntegrityCheckOptions } from "./sqlite-maintenance-integrity.js";
 
 type SqliteIntegrityChecks = {
   integrityCheck: "ok";
+  staleFts?: true;
 };
 
 export type SqliteIntegrityCheckTiming = {
   syncElapsedMs?: number;
   workerCheckElapsedMs?: number;
   workerLifetimeElapsedMs?: number;
-};
-
-export type SqliteIntegrityCheckOptions = {
-  check?: "quick" | "full";
-  /** Tables rewritten or re-indexed by the migration; absent tables may be created by it. */
-  tables?: readonly string[];
 };
 
 export type SqliteIntegrityCheck = SqliteIntegrityCheckOptions & {
@@ -29,14 +33,7 @@ export type SqliteIntegrityCheck = SqliteIntegrityCheckOptions & {
 export type SqliteIntegrityOperation<T> = Generator<SqliteIntegrityCheck, T, void>;
 
 export type SqliteIntegrityDiagnostics = {
-  because?: string;
-  integrityGateReason?:
-    | "revoked"
-    | "stale-lease-full"
-    | "process-death"
-    | "dirty-receipt"
-    | "no-proof"
-    | "lease-class";
+  integrityGateReason?: "revoked" | "dirty-receipt" | "no-proof" | "lease-class";
   integrityGateMode?: "quick" | "full" | "deferred";
   integrityGateMs?: number;
   integrityGateOutcome?: "healthy" | "failed" | "cached" | "pending";
@@ -49,19 +46,29 @@ export type SqliteIntegrityDiagnostics = {
   repairedIndexCount?: number;
 };
 
-/** The gate includes the driver's check, awaited lifetime, and admission revalidation. */
 export function* sqliteIntegrityCheckSteps(
   database: DatabaseSync,
   databaseLabel: string,
   diagnostics?: SqliteIntegrityDiagnostics,
   options: SqliteIntegrityCheckOptions = {},
 ): SqliteIntegrityOperation<void> {
+  if (consumeSqliteMaintenanceIntegrity(database, databaseLabel, options)) {
+    if (diagnostics) {
+      diagnostics.integrityGateMode = "quick";
+      diagnostics.integrityGateOutcome = "cached";
+    }
+    return;
+  }
   const startedAt = performance.now();
-  const check: SqliteIntegrityCheck = { database, databaseLabel, ...options };
+  const check: SqliteIntegrityCheck = {
+    database,
+    databaseLabel,
+    ...options,
+    check: options.check ?? "full",
+  };
   if (diagnostics) {
     check.timing = {};
-    diagnostics.integrityGateMode = options.check ?? "full";
-    // A later async driver must not inherit an earlier gate's synchronous measurement.
+    diagnostics.integrityGateMode = check.check;
     delete diagnostics.integrityCheckSyncMs;
     delete diagnostics.integrityOutsideCheckMs;
     delete diagnostics.integrityWorkerCheckMs;
@@ -98,7 +105,6 @@ export function* sqliteIntegrityCheckSteps(
   }
 }
 
-/** Measure only the calling driver's synchronous check, excluding admission and resumption. */
 export function runSqliteIntegrityCheckSync(check: SqliteIntegrityCheck): void {
   const timing = check.timing;
   const startedAt = timing ? performance.now() : 0;
@@ -111,21 +117,20 @@ export function runSqliteIntegrityCheckSync(check: SqliteIntegrityCheck): void {
   }
 }
 
-/** Run the same admission steps synchronously when the caller cannot yield. */
 export function runSqliteIntegrityOperationSync<T>(
   operation: SqliteIntegrityOperation<T>,
   beforeResume?: () => void,
+  runCheck = runSqliteIntegrityCheckSync,
 ): T {
   beforeResume?.();
   let step = operation.next();
   while (!step.done) {
     let failure: { error: unknown } | undefined;
     try {
-      runSqliteIntegrityCheckSync(step.value);
+      runCheck(step.value);
     } catch (error) {
       failure = { error };
     }
-    // A blocking check can outlive its caller; both success and failure resume schema work.
     beforeResume?.();
     step = failure ? operation.throw(failure.error) : operation.next();
   }
@@ -142,9 +147,6 @@ type SqliteForeignKeyViolation = {
 
 const MAX_REPORTED_FOREIGN_KEY_VIOLATIONS = 5;
 
-// Released pre-v19 databases can reach updater-ledger admission with this exact
-// orphan relation. Keep classification separate from permission: only the
-// update admission or fenced v19 migration owner may accept this typed refusal.
 export class SqliteRepairableForeignKeyError extends Error {
   readonly repair: Readonly<{
     kind: "task-delivery-orphans";
@@ -167,27 +169,80 @@ export class SqliteRepairableForeignKeyError extends Error {
   }
 }
 
-/** Return whether a named integrity failure proves persistent database damage. */
 export function isTerminalSqliteIntegrityError(error: Error): boolean {
   if (error.name !== "SqliteIntegrityError") {
     return false;
   }
   if (!error.cause) {
-    // No cause means the check pragma itself reported corruption rows: persistent.
     return true;
   }
-  // Only proven corruption latches; transient lock/busy pragma failures must not.
   return isSqliteCorruptionError(error.cause);
 }
 
-/** Check structure and foreign keys, plus all indexes or the migration's selected tables. */
+export function assertSqliteDatabaseHeader(database: DatabaseSync, databaseLabel: string): void {
+  const { pages, free } = readSqlitePageHeader(database);
+  if (
+    typeof pages !== "number" ||
+    !Number.isSafeInteger(pages) ||
+    pages < 1 ||
+    typeof free !== "number" ||
+    !Number.isSafeInteger(free) ||
+    free < 0 ||
+    free >= pages
+  ) {
+    throw new SqliteIntegrityError(`SQLite database header is inconsistent for ${databaseLabel}`);
+  }
+}
+
 export function assertSqliteIntegrity(
   database: DatabaseSync,
   databaseLabel: string,
-  options: SqliteIntegrityCheckOptions = {},
+  options: SqliteIntegrityCheckOptions & {
+    allFindings?: boolean;
+  } = {},
 ): SqliteIntegrityChecks {
+  if (options.check === "quick" && options.schemaOnly) {
+    runSqliteCheck(database, databaseLabel, "integrity_check", "sqlite_schema");
+    const existing = new Set(
+      readSqliteSchemaObjects(database)
+        .filter((row) => row.type === "table")
+        .map((row) => row.name),
+    );
+    for (const table of options.tables ?? []) {
+      if (existing.has(table)) {
+        assertSqliteTableIntegrity(database, databaseLabel, table);
+        runSqliteForeignKeyCheck(database, databaseLabel, table);
+      }
+    }
+    return { integrityCheck: "ok" };
+  }
   const check = options.check === "quick" ? "quick_check" : "integrity_check";
-  const integrityCheck = runSqliteCheck(database, databaseLabel, check);
+  let staleFts = false;
+  try {
+    runSqliteCheck(
+      database,
+      databaseLabel,
+      check,
+      undefined,
+      options.allFindings || options.ftsSchemas !== undefined,
+    );
+  } catch (error) {
+    if (
+      !options.ftsSchemas ||
+      !(error instanceof SqliteIntegrityError) ||
+      !error.findings ||
+      !classifySqliteFtsIntegrityFindings(database, error.findings, options.ftsSchemas)
+    ) {
+      throw error;
+    }
+    if (check === "quick_check") {
+      return assertSqliteIntegrity(database, databaseLabel, {
+        check: "full",
+        ftsSchemas: options.ftsSchemas,
+      });
+    }
+    staleFts = true;
+  }
   if (check === "quick_check" && options.tables?.length) {
     const existing = new Set(
       readSqliteSchemaObjects(database)
@@ -201,19 +256,86 @@ export function assertSqliteIntegrity(
     }
   }
   runSqliteForeignKeyCheck(database, databaseLabel);
-  if (check === "integrity_check") {
+  if (check === "integrity_check" && !staleFts) {
     recordSqliteDatabaseIntegrity(database);
   }
-  return { integrityCheck };
+  return staleFts ? { integrityCheck: "ok", staleFts: true } : { integrityCheck: "ok" };
 }
 
-/** Require table and associated index consistency before trusting indexed reads. */
+export function classifySqliteFtsIntegrityFindings(
+  database: DatabaseSync,
+  findings: readonly unknown[],
+  schemas: readonly string[],
+): string[] | undefined {
+  const names = new Set<string>();
+  for (const finding of findings) {
+    if (finding === "ok") {
+      continue;
+    }
+    const match =
+      typeof finding === "string"
+        ? /^malformed inverted index for FTS5 table main\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(finding)
+        : null;
+    if (!match?.[1]) {
+      return undefined;
+    }
+    names.add(match[1]);
+  }
+  if (names.size === 0) {
+    return undefined;
+  }
+  const definitions = new Map<string, Set<string | null>>();
+  for (const schema of schemas) {
+    for (const match of schema.matchAll(
+      /CREATE VIRTUAL TABLE (?:IF NOT EXISTS )?([A-Za-z_][A-Za-z0-9_]*) USING fts5\s*\(/gu,
+    )) {
+      const name = match[1]!;
+      const end = findSqlClosingParenthesis(schema, match.index + match[0].length - 1);
+      const variants = definitions.get(name) ?? new Set<string | null>();
+      variants.add(normalizeSchemaSql(schema.slice(match.index, end + 1)));
+      definitions.set(name, variants);
+    }
+  }
+  const tables = readSqliteSchemaObjects(database).filter((row) => row.type === "table");
+  for (const name of names) {
+    const sql = tables.find((row) => row.name === name)?.sql;
+    if (typeof sql !== "string" || !definitions.get(name)?.has(normalizeSchemaSql(sql))) {
+      return undefined;
+    }
+  }
+  return [...names].toSorted();
+}
+
 export function assertSqliteTableIntegrity(
   database: DatabaseSync,
   databaseLabel: string,
   tableName: string,
 ): void {
+  const checked = getMaintenanceSqliteTableChecks(database);
+  if (checked?.has(tableName)) {
+    return;
+  }
   runSqliteCheck(database, `${databaseLabel} table ${tableName}`, "integrity_check", tableName);
+  checked?.add(tableName);
+}
+
+export function readSqliteIntegrityFindings(database: DatabaseSync): unknown[] {
+  return readSqliteCheckFindings(database, "integrity_check", undefined, true);
+}
+
+function readSqliteCheckFindings(
+  database: DatabaseSync,
+  pragma: SqliteCheckPragma,
+  tableName?: string,
+  allFindings = false,
+): unknown[] {
+  const argument = tableName
+    ? `('${tableName.replaceAll("'", "''")}')`
+    : allFindings
+      ? "(2147483647)"
+      : "";
+  const rows = database.prepare(`PRAGMA ${pragma}${argument};`).all();
+  return rows.map((row) => row[pragma] ?? Object.values(row)[0]);
 }
 
 function runSqliteCheck(
@@ -221,37 +343,43 @@ function runSqliteCheck(
   databaseLabel: string,
   pragma: SqliteCheckPragma,
   tableName?: string,
+  allFindings = false,
 ): "ok" {
-  const argument = tableName ? `('${tableName.replaceAll("'", "''")}')` : "";
-  let rows: Array<Record<string, unknown>>;
+  let results: unknown[];
   try {
-    rows = database.prepare(`PRAGMA ${pragma}${argument};`).all() as Array<Record<string, unknown>>;
+    results = readSqliteCheckFindings(database, pragma, tableName, allFindings);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw createSqliteIntegrityError(
+    throw new SqliteIntegrityError(
       `SQLite ${pragma} failed for ${databaseLabel}: ${message}`,
       error,
     );
   }
-  const results = rows.map((row) => row[pragma] ?? Object.values(row)[0]);
   if (results.length === 1 && results[0] === "ok") {
     return "ok";
   }
   const details = results.map((result) => String(result)).join("; ") || "no result";
-  throw createSqliteIntegrityError(`SQLite ${pragma} failed for ${databaseLabel}: ${details}`);
+  throw new SqliteIntegrityError(
+    `SQLite ${pragma} failed for ${databaseLabel}: ${details}`,
+    undefined,
+    results,
+  );
 }
 
-function runSqliteForeignKeyCheck(database: DatabaseSync, databaseLabel: string): void {
+function runSqliteForeignKeyCheck(
+  database: DatabaseSync,
+  databaseLabel: string,
+  tableName?: string,
+): void {
   let violationCount = 0;
   let repairable = true;
   let taskDeliveryForeignKeyId: bigint | undefined;
   const violations: SqliteForeignKeyViolation[] = [];
   try {
-    // Use direct PRAGMA syntax because a real schema object can shadow the
-    // table-valued pragma name and make a corrupt database appear clean.
-    const statement = database.prepare("PRAGMA foreign_key_check;");
+    const statement = database.prepare(
+      `PRAGMA foreign_key_check${tableName ? `('${tableName.replaceAll("'", "''")}')` : ""};`,
+    );
     statement.setReadBigInts(true);
-    // OpenClaw's Node >=24.16.0 floor includes iterate(), added in Node 22.13.
     for (const violation of statement.iterate() as Iterable<SqliteForeignKeyViolation>) {
       violationCount += 1;
       retainSortedForeignKeyViolation(violations, violation);
@@ -266,7 +394,7 @@ function runSqliteForeignKeyCheck(database: DatabaseSync, databaseLabel: string)
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw createSqliteIntegrityError(
+    throw new SqliteIntegrityError(
       `SQLite foreign_key_check failed for ${databaseLabel}: ${message}`,
       error,
     );
@@ -282,7 +410,7 @@ function runSqliteForeignKeyCheck(database: DatabaseSync, databaseLabel: string)
   if (violationCount > MAX_REPORTED_FOREIGN_KEY_VIOLATIONS) {
     details.push("additional violations omitted");
   }
-  throw createSqliteIntegrityError(
+  throw new SqliteIntegrityError(
     `SQLite foreign_key_check failed for ${databaseLabel}: ${details.join("; ")}`,
   );
 }
@@ -298,7 +426,6 @@ function readTaskDeliveryCascadeForeignKeyId(database: DatabaseSync): bigint | u
       key.to === "task_id" &&
       key.on_delete === "CASCADE",
   );
-  // A matching component of a composite foreign key is not the task-owned relation.
   return taskKey &&
     typeof taskKey.id === "bigint" &&
     foreignKeys.filter((key) => key.id === taskKey.id).length === 1
@@ -306,15 +433,20 @@ function readTaskDeliveryCascadeForeignKeyId(database: DatabaseSync): bigint | u
     : undefined;
 }
 
-function createSqliteIntegrityError(message: string, cause?: unknown): Error {
-  const error =
-    cause === undefined
-      ? new Error(
-          `${message}. Stop the Gateway, run "openclaw doctor --fix" to inspect and repair this database, and restart. Only if Doctor still cannot repair the offline database, preserve the database and WAL and restore a verified backup.`,
-        )
-      : new Error(message, { cause });
-  error.name = "SqliteIntegrityError";
-  return error;
+export class SqliteIntegrityError extends Error {
+  constructor(
+    message: string,
+    cause?: unknown,
+    readonly findings?: readonly unknown[],
+  ) {
+    super(
+      cause === undefined
+        ? `${message}. Stop the Gateway, run "openclaw doctor --fix" to inspect and repair this database, and restart. Only if Doctor still cannot repair the offline database, preserve the database and WAL and restore a verified backup.`
+        : message,
+      cause === undefined ? undefined : { cause },
+    );
+    this.name = "SqliteIntegrityError";
+  }
 }
 
 function retainSortedForeignKeyViolation(

@@ -8,7 +8,10 @@ import {
   resolveAuthProfileDatabaseOwnerId,
   inspectPersistedAuthProfileStoreRaw,
 } from "../../agents/auth-profiles/sqlite.js";
-import { updateAuthProfileStoreWithLock } from "../../agents/auth-profiles/store-runtime.js";
+import {
+  updateAuthProfileStoreWithLock,
+  withAuthProfileStoreAtEffect,
+} from "../../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
@@ -39,7 +42,6 @@ import {
   useMixedAgentPair,
 } from "./mixed-agent.conformance.test-support.js";
 
-// These are owner/transport tests: both physical stores are real, including their worker opens.
 describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
   "state=$stateEngine agent=$agentEngine readers",
   ({ stateEngine, agentEngine }) => {
@@ -71,6 +73,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
     });
 
     it("reads explicit and shared-main auth with warm readers and cold schema inspection", async () => {
+      withEngineStoreAdmission(() => openOpenClawStateDatabase());
       const store: AuthProfileStore = {
         version: 1,
         profiles: { fixture: { type: "api_key", provider: "fixture", key: "synthetic" } },
@@ -85,13 +88,12 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         },
       ]) {
         const database = withEngineStoreAdmission(() => openOpenClawAgentDatabase(options));
-        const reader = prepareAgentAuthProfileRowsRead({
+        const reader = await prepareAgentAuthProfileRowsRead({
           databasePath: database.path,
           agentId: options.agentId,
           env: process.env,
         });
         try {
-          // Prewarm before the write; a retained transport must observe the committed update.
           expect((await reader.read()).store.status).toBe("missing");
           await updateAuthProfileStoreWithLock({
             agentDir: path.dirname(database.path),
@@ -103,6 +105,14 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
             },
           });
           expect((await reader.read()).store).toEqual({ status: "readable", raw: store });
+          await withAuthProfileStoreAtEffect(
+            path.dirname(database.path),
+            { inheritedAuthDir: path.dirname(database.path), externalCli: { mode: "none" } },
+            async (effect) => {
+              expect((await effect.read()).profiles).toEqual(store.profiles);
+              effect.assertCurrent();
+            },
+          );
           expect(
             withEngineStoreAdmission(() =>
               inspectPersistedAuthProfileStoreRaw(path.dirname(database.path)),
@@ -131,7 +141,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
             schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
           },
         });
-        const cold = prepareAgentAuthProfileRowsRead({
+        const cold = await prepareAgentAuthProfileRowsRead({
           databasePath: database.path,
           agentId: options.agentId,
           env: process.env,

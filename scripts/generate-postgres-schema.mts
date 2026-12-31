@@ -11,19 +11,30 @@ import {
   LOGBOOK_SCHEMA_VERSION,
   SCHEMA as LOGBOOK_SCHEMA_SQL,
 } from "../extensions/logbook/src/store-schema.ts";
-import { TEAM_REPORTS_SCHEMA_SQL } from "../extensions/team-reports/src/store-schema.ts";
+import {
+  TEAM_REPORTS_SCHEMA_SQL,
+  TEAM_REPORTS_SCHEMA_VERSION,
+} from "../extensions/team-reports/src/store-schema.ts";
 import {
   SCHEMA_VERSION,
   WORKBOARD_SCHEMA_SQL,
 } from "../extensions/workboard/src/workboard-schema.ts";
+import { MEMORY_PATH_POSTGRES_INDEXES } from "../packages/memory-host-sdk/src/host/memory-path-postgres.ts";
+import { CLIENT_CREDENTIAL_LEGACY_TABLES_SQL } from "../src/infra/client-credential-schema.ts";
 import {
   assertPostgresCatalog,
   expectedPostgresCatalog,
   postgresCatalogQuery,
+  postgresCatalogTables,
   readPostgresCatalog,
 } from "../src/infra/database-engine/postgres-catalog.ts";
+import { withLegacyPostgresIndexOrdering } from "../src/infra/database-engine/postgres-index-ordering.ts";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.ts";
 import { AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL } from "../src/state/openclaw-agent-search-schema.ts";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../src/state/openclaw-schema-versions.ts";
 import { DOCTOR_OWNED_STATE_TABLES } from "../src/state/openclaw-state-db-contract.ts";
 import {
   TASK_RUN_INDEX_RETIREMENT_V24_SQL,
@@ -33,10 +44,17 @@ import {
   STATE_WRITE_INDEX_RETIREMENT_V27_SQL,
   withLegacyStateWriteIndexes,
 } from "../src/state/openclaw-state-db-schema-v27-indexes.ts";
+import {
+  WORKSPACE_CAS_COLUMNS,
+  WORKSPACE_CAS_TABLES,
+} from "../src/state/openclaw-state-db-schema-v35-workspace-cas.ts";
 import { listOpenClawStateFeatureSchemas } from "../src/state/openclaw-state-feature-schema.ts";
+import { withLegacySubagentMaintenanceProtected } from "../src/state/openclaw-state-schema-runtime.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { formatGeneratedModule } from "./lib/format-generated-module.mts";
+import { projectAgentCache } from "./lib/postgres-agent-cache-projection.mts";
 import { checkAgentPostgresBehavior } from "./lib/postgres-agent-conformance.mts";
+import { generatePostgresRuntimeSource } from "./lib/postgres-runtime-source.mts";
 import {
   catalog,
   portTables,
@@ -49,6 +67,7 @@ import {
   translatePostgresTriggers,
 } from "./lib/postgres-schema-triggers.mts";
 import { checkStateTaskIndexMigration } from "./lib/postgres-state-index-conformance.mts";
+import sqliteSchemaCatalogHistory from "./lib/sqlite-schema-catalog-history.json" with { type: "json" };
 import { generateSqliteSchemaCatalogs } from "./lib/sqlite-schema-generation.mts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -89,7 +108,29 @@ function postgresPortDataRanges(data: Catalog, postgres: string) {
   return { preData: [0, split], postData: [split, postgres.length] };
 }
 
-/** Shared metadata recipe; family owners supply canonical SQLite and generated PostgreSQL DDL. */
+async function generateClientCredentialSource() {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(CLIENT_CREDENTIAL_LEGACY_TABLES_SQL);
+    const data = catalog(db, "");
+    for (const item of data.objects) {
+      if (item.kind === "index" && item.sql) {
+        item.sql = withLegacyPostgresIndexOrdering(item.sql);
+      }
+    }
+    const sql = tableStatements(data).join("\n\n");
+    return {
+      sql,
+      ...postgresPortDataRanges(data, sql),
+      tables: portTables(data).map(({ name, identities }) => ({ name, identities })),
+      expectedCatalog: expectedPostgresCatalog(data),
+    };
+  } finally {
+    db.close();
+  }
+}
+
 function generateDatabasePortMetadata(
   db: import("node:sqlite").DatabaseSync,
   data: Catalog,
@@ -126,9 +167,7 @@ async function generatePluginPostgresSchema(source: {
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(source.sqlite);
-    // Empty schema leaves qualification to the connection owner's search_path.
     const data = catalog(db, "");
-    // SQLite owns AUTOINCREMENT ledgers; port allocation metadata preserves them.
     const omissions = data.objects.filter(
       (item) =>
         item.sql === null && !(source.allowSqliteSequence && item.table === "sqlite_sequence"),
@@ -192,7 +231,6 @@ export async function generatePostgresSchemas(
     root === ROOT
       ? [
           ...listOpenClawStateFeatureSchemas(),
-          // Absence means lost history: retain it on port without recreating it on admission.
           ...DOCTOR_OWNED_STATE_TABLES.map((id) => ({
             id,
             tables: [id],
@@ -218,21 +256,79 @@ export async function generatePostgresSchemas(
   for (const name of ["state", "agent"]) {
     const db = new DatabaseSync(":memory:");
     try {
-      db.exec(fs.readFileSync(path.join(root, `src/state/openclaw-${name}-schema.sql`), "utf8"));
+      const rawSchemaSql = fs.readFileSync(
+        path.join(root, `src/state/openclaw-${name}-schema.sql`),
+        "utf8",
+      );
+      const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
+      db.exec(
+        name === "state" && stateSchemaVersion <= 43
+          ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
+          : rawSchemaSql,
+      );
       if (name === "state") {
+        db.exec("DROP INDEX IF EXISTS idx_state_leases_expiry");
         for (const fragment of fragments) {
           db.exec(fragment.sql());
         }
       }
       const namespace = `${prefix}_${name}`;
-      // Runtime DDL uses the owner's search_path; catalog checks target its chosen namespace.
       catalogs[name] = { ...catalog(db, ""), schema: namespace };
     } finally {
       db.close();
     }
     const data = catalogs[name]!;
+    let v48CacheIndexes: ReturnType<typeof projectAgentCache> | undefined;
     if (name === "agent") {
+      // The cache-only v49 and SQLite-only v50 migrations leave unrelated SQLite additions deferred.
+      if (OPENCLAW_AGENT_SCHEMA_VERSION <= 50) {
+        for (const item of data.objects) {
+          if (
+            item.kind === "index" &&
+            item.name === "idx_agent_session_nodes_optional_references"
+          ) {
+            item.sql = null;
+            item.category = "same-version SQLite index";
+            item.reason =
+              "Additive SQLite partial index on session_nodes(has_optional_references, session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
+            data.tables.find((table) => table.name === item.table)!.indexes--;
+          }
+          if (item.table === "session_transcript_cold_cleanup_marks") {
+            item.sql = null;
+            item.category = "same-version SQLite table";
+            item.reason =
+              "First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
+          }
+        }
+        data.tables = data.tables.filter(
+          (table) => table.name !== "session_transcript_cold_cleanup_marks",
+        );
+      }
+      const reportRunTables = new Set(["transcript_report_runs", "transcript_report_run_coverage"]);
+      for (const item of data.objects) {
+        if (reportRunTables.has(item.table)) {
+          item.sql = null;
+          item.category = "SQLite-only table";
+          item.reason =
+            "SQLite index of report run IDs on indexed transcripts; PostgreSQL report reads use transcript navigation and never read it.";
+        }
+      }
+      data.tables = data.tables.filter((table) => !reportRunTables.has(table.name));
       translatePostgresTriggers(data);
+      v48CacheIndexes = projectAgentCache(data);
+      const sources = data.tables.find((table) => table.name === "memory_index_sources");
+      if (sources) {
+        sources.indexes += MEMORY_PATH_POSTGRES_INDEXES.length;
+        for (const index of MEMORY_PATH_POSTGRES_INDEXES) {
+          data.objects.push({
+            kind: "index",
+            table: sources.name,
+            name: index.name,
+            source: "PostgreSQL-only derived exact-path identity",
+            sql: index.sql,
+          });
+        }
+      }
       data.notes.push(
         "Voice indexes: the sole writer (src/talk/client-voice-session-store.ts) uses JSON.stringify; agentId/sessionKey are strings, origin is client/relay, status is open/closed. src/talk/client-voice-session-lookup.worker.ts compares strings only. Non-string members cannot match; no boolean/numeric coercion is needed. Duplicate-key JSON is unreachable from writers: SQLite resolves first-wins, PostgreSQL last-wins. P3-6 preflight must refuse duplicate-key voice rows before copying, with row evidence. Canonical JSON remains text.",
       );
@@ -247,6 +343,10 @@ export async function generatePostgresSchemas(
         } else if (
           item.table !== "sqlite_sequence" &&
           !item.pendingCapability &&
+          item.category !== "SQLite-only cache index" &&
+          item.category !== "same-version SQLite index" &&
+          item.category !== "same-version SQLite table" &&
+          item.category !== "SQLite-only table" &&
           [
             "table",
             "column",
@@ -284,7 +384,7 @@ export async function generatePostgresSchemas(
               "idx_state_leases_owner",
             ].includes(item.name)
           ) {
-            preWriteIndexesV27Sql[item.table] = item.sql;
+            preWriteIndexesV27Sql[item.table] = withLegacyPostgresIndexOrdering(item.sql);
           }
         }
         assert.equal(Object.keys(preWriteIndexesV27Sql).length, 3);
@@ -292,7 +392,7 @@ export async function generatePostgresSchemas(
           (item) => item.kind === "index" && item.name === "idx_state_leases_owner",
         );
         assert.ok(leaseIndex?.sql);
-        writeIndexesV27Sql = `${STATE_WRITE_INDEX_RETIREMENT_V27_SQL}\n${leaseIndex.sql}`;
+        writeIndexesV27Sql = `${STATE_WRITE_INDEX_RETIREMENT_V27_SQL}\n${withLegacyPostgresIndexOrdering(leaseIndex.sql)}`;
       }
       if (root === ROOT) {
         for (const pending of pendingPromotion) {
@@ -329,10 +429,10 @@ export async function generatePostgresSchemas(
               item.kind === "index" && item.table === "task_runs" && item.name === indexName,
           );
           assert.ok(
-            index && index.sql?.startsWith("CREATE INDEX "),
+            index?.sql && index.sql.startsWith("CREATE INDEX "),
             `Missing translated shared-state v24 index: ${indexName}`,
           );
-          return index.sql;
+          return withLegacyPostgresIndexOrdering(index.sql);
         });
         files["state-v23-v24.postgres.sql"] = `${[
           "-- Generated v23-to-v24 forward DDL; the owner supplies search_path, transaction, and version publication.",
@@ -345,23 +445,53 @@ export async function generatePostgresSchemas(
           "UPDATE schema_meta SET schema_version = 25 WHERE meta_key = 'primary' AND schema_version = 24;\n" +
           "UPDATE config_machine_state SET value_json = '25' WHERE state_key = 'state.schema.contentVersion' AND value_json = '24';\n";
       }
+      if (root === ROOT) {
+        files["state-v28-v29.postgres.sql"] =
+          "-- Generated v28-to-v29 publication after the local credential owner has verified and retired source rows.\n" +
+          "UPDATE schema_meta SET schema_version = 29 WHERE meta_key = 'primary' AND schema_version = 28;\n";
+        const additions = WORKSPACE_CAS_COLUMNS.map((column) => {
+          const definition = data.objects.find(
+            (item) =>
+              item.kind === "column" &&
+              item.table === "local_workspace_projections" &&
+              item.name === column,
+          );
+          assert.ok(definition?.sql, `Missing workspace CAS column: ${column}`);
+          return `ALTER TABLE "local_workspace_projections" ADD COLUMN ${definition.sql};`;
+        });
+        files["state-v34-v35.postgres.sql"] = [
+          "-- Generated DDL-only v34-to-v35 transition; reconciliation converts retained rows online.",
+          "DO $workspace_cas$ BEGIN",
+          "IF to_regclass('local_workspace_projections') IS NOT NULL THEN",
+          ...additions,
+          ...tableStatements({
+            ...data,
+            objects: data.objects.filter((item) =>
+              WORKSPACE_CAS_TABLES.some((table) => table === item.table),
+            ),
+          }),
+          "END IF; END $workspace_cas$;\n",
+        ].join("\n");
+      }
       if (!options.reportOnly) {
         files["runtime.ts"] = formatGeneratedModule(
-          `// Generated by pnpm db:postgres:gen. Do not edit.\nexport const statePostgresRuntime = ${JSON.stringify(
+          generatePostgresRuntimeSource(
+            "statePostgresRuntime",
             {
               eagerSql: files["state.postgres.sql"],
               operatorRecoveryV25Sql: files["state-v24-v25.postgres.sql"],
               preWriteIndexesV27Sql,
               writeIndexesV27Sql,
+              clientCredentialV29Sql: files["state-v28-v29.postgres.sql"],
+              workspaceCasV35Sql: files["state-v34-v35.postgres.sql"],
+              clientCredentialSource: await generateClientCredentialSource(),
               fragments: manifest.map(({ file, ...fragment }) => ({
                 ...fragment,
                 sql: files[file],
               })),
-              expectedCatalog: expectedPostgresCatalog(data),
             },
-            null,
-            2,
-          )};\n`,
+            postgresCatalogTables(data),
+          ),
           { repoRoot: ROOT, outputPath: "runtime.ts", errorLabel: "state runtime" },
         );
       }
@@ -375,7 +505,14 @@ export async function generatePostgresSchemas(
       `${["-- Generated runtime DDL; the owner supplies search_path and the transaction.", ...tableStatements(data)].join("\n\n")}\n`;
     if (name === "agent" && !options.reportOnly) {
       files["agent-runtime.ts"] = formatGeneratedModule(
-        `// Generated by pnpm db:postgres:gen. Do not edit.\nexport const agentPostgresRuntime = ${JSON.stringify({ sql: files["agent.postgres.sql"], expectedCatalog: expectedPostgresCatalog(data) }, null, 2)};\n`,
+        generatePostgresRuntimeSource(
+          "agentPostgresRuntime",
+          {
+            sql: files["agent.postgres.sql"],
+            v48CacheIndexes,
+          },
+          postgresCatalogTables(data),
+        ),
         { repoRoot: ROOT, outputPath: "agent-runtime.ts", errorLabel: "agent runtime" },
       );
       files["agent-port.json"] =
@@ -386,7 +523,9 @@ export async function generatePostgresSchemas(
     files["agent-search.postgres.sql"] =
       `-- Generated by pnpm db:postgres:gen. PostgreSQL-only derived transcript content.\n\n${AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL}`;
     files["agent-search-runtime.ts"] = formatGeneratedModule(
-      `// Generated by pnpm db:postgres:gen. Do not edit.\nexport const agentSearchPostgresRuntime = ${JSON.stringify({ sql: files["agent-search.postgres.sql"] }, null, 2)};\n`,
+      generatePostgresRuntimeSource("agentSearchPostgresRuntime", {
+        sql: files["agent-search.postgres.sql"],
+      }),
       { repoRoot: ROOT, outputPath: "agent-search-runtime.ts", errorLabel: "agent search runtime" },
     );
   }
@@ -399,7 +538,14 @@ export async function generatePostgresSchemas(
             store,
             sql: fs.readFileSync(path.join(root, `src/state/openclaw-${store}-schema.sql`), "utf8"),
           }));
-    Object.assign(files, await generateSqliteSchemaCatalogs(inputs, ROOT));
+    Object.assign(
+      files,
+      await generateSqliteSchemaCatalogs(
+        inputs,
+        ROOT,
+        root === ROOT ? sqliteSchemaCatalogHistory : {},
+      ),
+    );
   }
   const pendingCapabilities = Object.entries(catalogs).flatMap(([database, data]) =>
     data.objects
@@ -561,9 +707,10 @@ async function checkPostgresCatalog(connection: string): Promise<void> {
     );
     await client.query(`SET search_path = ${quote(`${prefix}_agent`)}`);
     await client.query("BEGIN");
-    await client.query(`CREATE OR REPLACE FUNCTION openclaw_memory_index_sources_trigger()
+    await client.query(`CREATE OR REPLACE FUNCTION openclaw_session_entry_snapshots_trigger()
       RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $broken$
-      BEGIN UPDATE memory_index_state SET revision = revision + 2 WHERE id = 1; RETURN NULL; END;
+      BEGIN UPDATE session_nodes SET snapshot_revision = snapshot_revision + 2
+      WHERE session_key IN (OLD.session_key, NEW.session_key); RETURN NULL; END;
       $broken$`);
     await assert.rejects(
       () =>
@@ -599,7 +746,7 @@ async function generateTeamReportsPostgresSchema(verify: boolean) {
   ].join("\n\n")}\n`;
   const metadata = generateDatabasePortMetadata(db, data, {
     id: "team-reports",
-    version: 1,
+    version: TEAM_REPORTS_SCHEMA_VERSION,
     sqlite: TEAM_REPORTS_SCHEMA_SQL,
     postgres,
   });
@@ -619,7 +766,6 @@ async function generateTeamReportsPostgresSchema(verify: boolean) {
   }
 }
 
-/** Agent port metadata references canonical DDL; only SQLite-only projections need column facts. */
 function generateAgentPortMetadata(root: string, data: Catalog, postgres: string) {
   const sqlite = fs.readFileSync(path.join(root, "src/state/openclaw-agent-schema.sql"), "utf8");
   const db = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(":memory:");
@@ -627,9 +773,10 @@ function generateAgentPortMetadata(root: string, data: Catalog, postgres: string
     db.exec(sqlite);
     const tables = portTables(data).map(({ name, identities }) => ({ name, identities }));
     const sqliteTables = db
-      .prepare("PRAGMA table_list")
+      .prepare(
+        "SELECT name FROM pragma_table_list WHERE type IN ('virtual', 'shadow') ORDER BY name",
+      )
       .all()
-      .filter((row) => row.type === "virtual" || row.type === "shadow")
       .map((row) => ({
         name: String(row.name),
         columns: db
@@ -654,7 +801,6 @@ function generateAgentPortMetadata(root: string, data: Catalog, postgres: string
   }
 }
 
-/** Only copy ordering, allocation policy and DDL slices are port-owned metadata. */
 function generateStatePortMetadata(
   root: string,
   data: Catalog,

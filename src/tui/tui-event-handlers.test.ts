@@ -1,143 +1,44 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import * as failoverClassifier from "../agents/failover/classify-core.js";
-import { createEventHandlers } from "./tui-event-handlers.js";
+import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
 import {
-  createMockBtwPresenter,
-  createMockChatLog,
-  makeTuiState,
-} from "./tui-event-test-support.js";
+  createTuiEventHandlersHarness as createHarness,
+  textEvent,
+  type ChatEventOverrides,
+} from "./tui-event-handlers-test-support.js";
 import { expectUnused, expectCall, textMessage, clearMocks } from "./tui-handler-test-support.js";
 import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
+  retireTuiPrivateCommandDisplay,
 } from "./tui-session-projection.js";
 import { getPendingSubmitAcceptedRunId, type TuiPendingSubmit } from "./tui-submit-state.js";
-import type {
-  AgentEvent,
-  BtwEvent,
-  ChatEvent,
-  SessionChangedEvent,
-  SessionMessageEvent,
-  TuiHistoryLoadResult,
-  TuiStateAccess,
-} from "./tui-types.js";
+import type { BtwEvent, TuiHistoryLoadResult } from "./tui-types.js";
 
 type MockFn = ReturnType<typeof vi.fn>;
-function sendingSubmit(runId: string, draftText = "pending"): TuiPendingSubmit {
-  return { phase: "sending", runId, draftText };
+function sendingSubmit(runId: string): TuiPendingSubmit {
+  return { phase: "sending", runId, draftText: "pending" };
 }
 
-function acceptedSubmit(runId: string, draftText: string | null = "pending"): TuiPendingSubmit {
-  return { phase: "accepted", runId, draftText };
+function acceptedSubmit(runId: string): TuiPendingSubmit {
+  return { phase: "accepted", runId, draftText: "pending" };
 }
 
-const settleHistory = () =>
-  new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-
-type ChatEventOverrides = Partial<ChatEvent> & { stopReason?: unknown };
-
-function makeChatEvent(state: TuiStateAccess, overrides: ChatEventOverrides = {}): ChatEvent {
-  return { runId: "run-1", sessionKey: state.currentSessionKey, state: "delta", ...overrides };
+function contentEvent(runId: string, content: string): ChatEventOverrides {
+  return { runId, state: "delta", message: { content } };
 }
-
-function textEvent(
-  runId: string,
-  text: string,
-  state: ChatEvent["state"] = "delta",
-): ChatEventOverrides {
-  return { runId, state, message: { content: [{ type: "text", text }] } };
-}
-
-function contentEvent(
-  runId: string,
-  content: string,
-  state: ChatEvent["state"] = "delta",
-): ChatEventOverrides {
-  return { runId, state, message: { content } };
-}
-
-function makeAgentEvent(overrides: Partial<AgentEvent> = {}): AgentEvent {
-  return { runId: "run-1", stream: "lifecycle", data: { phase: "start" }, ...overrides };
-}
-
-const createHarness = (
-  params?: Partial<TuiStateAccess> & {
-    localMode?: boolean;
-    refreshSessionInfo?: () => Promise<void>;
-    streamingWatchdogMs?: number;
-  },
-  loadHistory = vi.fn<() => Promise<TuiHistoryLoadResult>>(async () => ({
-    loaded: true,
-    runOutcome: { state: "completed" },
-  })),
-) => {
-  const { localMode, refreshSessionInfo, streamingWatchdogMs, ...overrides } = params ?? {};
-  const state = makeTuiState({ activeChatRunId: "run-1", ...overrides });
-  const localRunIds = new Set<string>();
-  const localBtwRunIds = new Set<string>();
-  const context = {
-    state,
-    chatLog: createMockChatLog(),
-    btw: createMockBtwPresenter(),
-    tui: { requestRender: vi.fn() },
-    setActivityStatus: vi.fn(),
-    updateFooter: vi.fn(),
-    loadHistory,
-    noteLocalRunId: (runId: string) => {
-      localRunIds.add(runId);
-    },
-    noteLocalBtwRunId: (runId: string) => {
-      localBtwRunIds.add(runId);
-    },
-    forgetLocalRunId: localRunIds.delete.bind(localRunIds),
-    isLocalRunId: localRunIds.has.bind(localRunIds),
-    clearLocalRunIds: localRunIds.clear.bind(localRunIds),
-    forgetLocalBtwRunId: localBtwRunIds.delete.bind(localBtwRunIds),
-    isLocalBtwRunId: localBtwRunIds.has.bind(localBtwRunIds),
-    clearLocalBtwRunIds: localBtwRunIds.clear.bind(localBtwRunIds),
-  };
-  const rawHandlers = createEventHandlers({
-    ...context,
-    localMode,
-    refreshSessionInfo,
-    streamingWatchdogMs,
-  });
-  onTestFinished(rawHandlers.dispose);
-  const handlers = {
-    ...rawHandlers,
-    handleChatEvent: (event: ChatEventOverrides) =>
-      rawHandlers.handleChatEvent(makeChatEvent(state, event)),
-    handleAgentEvent: (event: Partial<AgentEvent>) =>
-      rawHandlers.handleAgentEvent(makeAgentEvent(event)),
-    handleSessionsChangedEvent: (event: Partial<SessionChangedEvent> = {}) =>
-      rawHandlers.handleSessionsChangedEvent({ sessionKey: state.currentSessionKey, ...event }),
-    handleSessionMessageEvent: (event: Partial<SessionMessageEvent> = {}) =>
-      rawHandlers.handleSessionMessageEvent({ sessionKey: state.currentSessionKey, ...event }),
-  };
-  const { chatLog: log, setActivityStatus: status, tui, ...rest } = context;
-  return {
-    ...rest,
-    ...handlers,
-    log,
-    status,
-    render: tui.requestRender,
-    runId: overrides.activeChatRunId ?? "run-1",
-    text: (runId: string, text: string, phase: ChatEvent["state"] = "delta") =>
-      handlers.handleChatEvent(textEvent(runId, text, phase)),
-    chat: (runId: string, event: Omit<ChatEventOverrides, "runId"> = {}) =>
-      handlers.handleChatEvent({ runId, ...event }),
-    agent: (
-      runId: string,
-      data: AgentEvent["data"] = { phase: "start" },
-      event: Omit<Partial<AgentEvent>, "runId" | "data"> = {},
-    ) => handlers.handleAgentEvent({ runId, data, ...event }),
-  };
-};
 
 describe("tui-event-handlers: handleAgentEvent", () => {
+  it.each([true, false])(
+    "reports actual explicit followup starts only in local=%s mode",
+    (localMode) => {
+      const h = createHarness({ localMode });
+      h.agent(h.runId, { phase: "start", explicitFollowup: true });
+      expect(h.log.addSystem.mock.calls).toEqual(localMode ? [["Your followup has started."]] : []);
+    },
+  );
+
   it("retires a gap-recovery run only after authoritative history reports completion", async () => {
     const h = createHarness({ activeChatRunId: "run-gap" });
     h.loadHistory.mockResolvedValueOnce({
@@ -146,20 +47,40 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     });
     h.reconcileHistoryAfterGap();
     expect(h.state.sessionProjection?.hasTransportGap).toBe(true);
-    await settleHistory();
+    await nextEventLoopTurn();
     expect(h.loadHistory).toHaveBeenCalledTimes(1);
     expect(h.state.activeChatRunId).toBe(h.runId);
     expect(h.status).not.toHaveBeenCalledWith("idle");
     h.reconcileHistoryAfterGap();
-    await settleHistory();
+    await nextEventLoopTurn();
     expect(h.state.activeChatRunId).toBeNull();
-    expect(h.status).toHaveBeenCalledWith("idle");
+    expect(h.status).toHaveBeenCalledWith("idle", "completed");
+    expect(h.programStates).toEqual(["done"]);
     h.dispose();
     h.reconcileHistoryAfterGap();
-    await settleHistory();
+    await nextEventLoopTurn();
     expect(h.loadHistory).toHaveBeenCalledTimes(3);
     expect(h.state.activeChatRunId).toBeNull();
   });
+
+  it.each(["interrupted", "failed"] as const)(
+    "does not report completion when gap recovery finds a %s run",
+    async (outcome) => {
+      const h = createHarness();
+      h.text(h.runId, "partial reply");
+      h.loadHistory.mockResolvedValueOnce({
+        loaded: true,
+        runOutcome:
+          outcome === "failed"
+            ? { state: outcome, errorMessage: "provider failed" }
+            : { state: outcome },
+      });
+      h.reconcileHistoryAfterGap();
+      await nextEventLoopTurn();
+      expect(h.state.activeChatRunId).toBeNull();
+      expect(h.programStates).toEqual(["working", outcome === "failed" ? "error" : "idle"]);
+    },
+  );
 
   it.each(["interrupted", "failed", "completed"] as const)("reconnect: %s", (outcome) => {
     const h = createHarness({ activeChatRunId: "run-current", activityStatus: "streaming" });
@@ -183,7 +104,16 @@ describe("tui-event-handlers: handleAgentEvent", () => {
       expect(h.log.addSystem).not.toHaveBeenCalledWith("run aborted");
     }
     expect(h.state.activeChatRunId).toBeNull();
-    expect(h.status).toHaveBeenLastCalledWith(outcome === "failed" ? "error" : "idle");
+    if (outcome === "failed") {
+      expect(h.status).toHaveBeenLastCalledWith("error");
+      expect(h.programStates).toEqual(["error"]);
+    } else {
+      expect(h.status).toHaveBeenCalledWith(
+        "idle",
+        outcome === "completed" ? "completed" : "aborted",
+      );
+      expect(h.programStates).toEqual(outcome === "completed" ? ["working", "done"] : ["idle"]);
+    }
   });
 
   it("honors the authoritative stop reason over the nested message stop reason", () => {
@@ -197,6 +127,9 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.state.activeChatRunId).toBeNull();
     expect(h.status).toHaveBeenCalledWith("error");
     expect(h.status).not.toHaveBeenCalledWith("idle");
+    h.agent(h.runId, { phase: "finishing" });
+    h.agent(h.runId, { phase: "end" });
+    expect(h.programStates).toEqual(["error", "working", "error"]);
   });
 
   it.each(["buffered", "literal", "thinking-only"] as const)(
@@ -339,28 +272,103 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.loadHistory).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("keeps local finishing ownership with final pending=%s", (pending) => {
-    const h = createHarness({
-      localMode: true,
-      activeChatRunId: null,
-      pendingSubmit: pending ? acceptedSubmit("run-final") : null,
-    });
-    if (!pending) {
-      h.text("run-final", "done", "final");
-    }
-    clearMocks(h.status, h.render);
-    h.agent("run-final", { phase: "finishing" });
-    expect(h.status).toHaveBeenCalledWith("finishing context");
-    expect(h.render).toHaveBeenCalled();
-    clearMocks(h.status, h.render);
-    h.agent("run-final", { phase: "end" });
-    expect(h.render).toHaveBeenCalledWith(true);
-    if (pending) {
-      expect(h.status).not.toHaveBeenCalledWith("idle");
-      h.text("run-final", "done", "final");
-    }
-    expect(h.status).toHaveBeenCalledWith("idle");
-  });
+  it.each(["final first", "stream then final", "finishing before final"] as const)(
+    "announces local completion once: %s",
+    (order) => {
+      const pending = order === "finishing before final";
+      const run = "run-final";
+      const h = createHarness({
+        localMode: true,
+        activeChatRunId: null,
+        pendingSubmit: pending ? acceptedSubmit(run) : null,
+      });
+      if (order === "stream then final") {
+        h.text(run, "streaming");
+      }
+      if (!pending) {
+        h.text(run, "done", "final");
+      }
+      clearMocks(h.status, h.render);
+      h.agent(run, { phase: "finishing" });
+      expect(h.status.mock.calls.map(([status]) => status)).toEqual(["finishing context"]);
+      expect(h.render).toHaveBeenCalled();
+      clearMocks(h.status, h.render);
+      h.agent(run, { phase: "end" });
+      expect(h.render).toHaveBeenCalledWith(true);
+      if (pending) {
+        expect(h.bell).not.toHaveBeenCalled();
+        h.text(run, "done", "final");
+      }
+      expect(h.status).toHaveBeenCalledWith("idle", "completed");
+      expect(h.programStates).toEqual([
+        ...(order === "stream then final" ? ["working"] : []),
+        ...(pending ? [] : ["done"]),
+        "working",
+        "done",
+      ]);
+      expect(h.announcements).toEqual(
+        order === "final first" ? ["Done"] : ["Working", expect.stringMatching(/^Done in /)],
+      );
+      h.text(run, "done", "final");
+      h.agent(run, { phase: "end" });
+      expect(h.bell).toHaveBeenCalledOnce();
+      h.agent("next", { phase: "start" }, { sessionKey: h.state.currentSessionKey });
+      h.text("next", "new reply");
+      h.text("next", "new reply", "final");
+      expect(h.bell).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["sending", "accepted"] as const)(
+    "does not report completion while another submission is %s",
+    (phase) => {
+      const h = createHarness();
+      h.text(h.runId, "first reply");
+      h.state.pendingSubmit =
+        phase === "sending" ? sendingSubmit("run-next") : acceptedSubmit("run-next");
+      h.state.activityStatus = phase === "sending" ? "sending" : "waiting";
+      h.status(h.state.activityStatus);
+      h.text(h.runId, "first reply", "final");
+      h.agent(h.runId, { phase: "finishing" });
+      h.agent(h.runId, { phase: "end" });
+      expect(h.state.pendingSubmit?.runId).toBe("run-next");
+      expect(h.programStates).toEqual(["working"]);
+      h.state.pendingSubmit = acceptedSubmit("run-next");
+      h.agent("run-next", { phase: "start" });
+      h.text("run-next", "second reply", "final");
+      expect(h.programStates).toEqual(["working", "done"]);
+    },
+  );
+
+  it.each(["final", "error", "aborted"] as const)(
+    "preserves a %s outcome when the accepted run finishes before its differently keyed ACK",
+    async (outcome) => {
+      const ack = createDeferred<{ runId: string }>();
+      const h = createHarness({ activeChatRunId: null });
+      const commands = createTuiCommandHandlersHarness({
+        state: h.state,
+        sendChat: vi.fn(() => ack.promise),
+        setActivityStatus: h.status,
+        consumeCompletedRunForPendingSend: vi.fn(h.consumeCompletedRunForPendingSend),
+        isRunObserved: h.isRunObserved,
+        flushPendingHistoryRefreshIfIdle: vi.fn(h.flushPendingHistoryRefreshIfIdle),
+      });
+      const sending = commands.handleCommand("steered request");
+      expect(h.state.pendingSubmit?.runId).not.toBe("accepted-run");
+      h.agent("accepted-run", { phase: "start" }, { sessionKey: h.state.currentSessionKey });
+      h.chat("accepted-run", { state: outcome, message: { content: "reply" } });
+      expect(h.state.pendingSubmit).not.toBeNull();
+      ack.resolve({ runId: "accepted-run" });
+      await sending;
+      expect(h.state.pendingSubmit).toBeNull();
+      expect(h.programStates.at(-1)).toBe(
+        outcome === "final" ? "done" : outcome === "error" ? "error" : "idle",
+      );
+      if (outcome !== "final") {
+        expect(h.programStates).not.toContain("done");
+      }
+    },
+  );
 
   it("does not let delayed finalized-run lifecycle clobber a newer active run", () => {
     const h = createHarness({ activeChatRunId: null });
@@ -391,7 +399,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.log.finalizeAssistant).toHaveBeenCalledWith("first live response", "run-first", []);
     expect(h.log.finalizeAssistant).toHaveBeenCalledWith("second live response", "run-second", []);
     expect(h.state.activeChatRunId).toBeNull();
-    expect(h.status).toHaveBeenCalledWith("idle");
+    expect(h.status).toHaveBeenCalledWith("idle", "completed");
     for (const runId of ["run-first", "run-second"]) {
       h.handleSessionsChangedEvent({ runId, phase: "end" });
     }
@@ -426,7 +434,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     }
     expectCall(h.log.finalizeAssistant, ["older peer response", "run-without-lifecycle", []]);
     expect(h.state.activeChatRunId).toBeNull();
-    expect(h.status).toHaveBeenCalledWith("idle");
+    expect(h.status).toHaveBeenCalledWith("idle", "completed");
   });
 
   it.each([
@@ -438,7 +446,9 @@ describe("tui-event-handlers: handleAgentEvent", () => {
   ])(
     "isolates case-distinct $provider session events across every TUI event surface",
     ({ selectedSessionKey, otherSessionKey }) => {
+      const pauseMessageQueue = vi.fn();
       const h = createHarness({
+        pauseMessageQueue,
         activeChatRunId: null,
         currentSessionKey: selectedSessionKey,
         currentSessionId: "selected-session",
@@ -461,6 +471,10 @@ describe("tui-event-handlers: handleAgentEvent", () => {
         reason: "reset",
         sessionId: "other-session",
         updatedAt: 200,
+      });
+      expect(pauseMessageQueue).toHaveBeenCalledExactlyOnceWith({
+        agentId: "main",
+        sessionKey: otherSessionKey,
       });
       h.handleSessionMessageEvent({
         sessionKey: otherSessionKey,
@@ -511,7 +525,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.btw.showResult).toHaveBeenCalledExactlyOnceWith({
       question: "what changed?",
       text: "answer for the replacement session",
-      isError: undefined,
+      runId: "replacement-btw-run",
     });
   });
 
@@ -533,7 +547,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.btw.showResult).toHaveBeenCalledWith({
       question: "what changed?",
       text: "nothing important",
-      isError: undefined,
+      runId: "run-btw",
     });
   });
 
@@ -547,7 +561,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expectUnused(h.log.startTool, h.render);
   });
 
-  it("reloads the current session and clears stale run state after sessions.changed reset", () => {
+  it("reloads the current session and clears stale run state after sessions.changed reset", async () => {
     const refreshSessionInfo = vi.fn<() => Promise<void>>(async () => undefined);
     const h = createHarness({
       activeChatRunId: null,
@@ -559,7 +573,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     });
     h.text("run-old", "done", "final");
     h.noteLocalRunId("run-local");
-    h.state.activeChatRunId = "run-stale";
+    h.text("run-stale", "still streaming");
     h.state.pendingSubmit = acceptedSubmit("run-pending");
     h.state.activityStatus = "streaming";
     h.loadHistory.mockClear();
@@ -588,6 +602,8 @@ describe("tui-event-handlers: handleAgentEvent", () => {
     expect(h.render).toHaveBeenCalledTimes(1);
     h.agent("run-old", { phase: "start", toolCallId: "tc-old", name: "exec" }, { stream: "tool" });
     expect(h.log.startTool).not.toHaveBeenCalled();
+    await nextEventLoopTurn();
+    expect(h.programStates).toEqual(["done", "working", "idle"]);
   });
 
   it("reports only the latest reset after all queued history reloads settle", async () => {
@@ -627,12 +643,21 @@ describe("tui-event-handlers: handleAgentEvent", () => {
         h.handleSessionsChangedEvent({ reason: "new", sessionId: "replacement" });
       }
       history.resolve({ loaded: true, runOutcome: { state: "completed" } });
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      await nextEventLoopTurn();
       expect(h.log.addSystem).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["reset", 1],
+    ["new", 1],
+    ["send", 0],
+  ])("pauses queued input when another client causes %j", (reason, pauses) => {
+    const pauseMessageQueue = vi.fn();
+    const h = createHarness({ currentSessionId: "before", pauseMessageQueue });
+    h.handleSessionsChangedEvent({ reason, sessionId: "after" });
+    expect(pauseMessageQueue).toHaveBeenCalledTimes(pauses);
+  });
 
   it("reports an observed reset even when its history reload fails", async () => {
     const h = createHarness({ activeChatRunId: null });
@@ -921,7 +946,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
       error:
         "Authentication failed with an HTML 403 response from the provider. Re-authenticate and verify your provider account access.",
       expected:
-        "auth or provider access failed for openai. Run /auth openai to refresh credentials; if you already re-authed, switch models/providers because this account may still be blocked for inference.",
+        "auth or provider access failed for OpenAI. Run /auth openai to refresh credentials; if you already re-authed, switch models/providers because this account may still be blocked for inference.",
     },
     {
       name: "billing",
@@ -1033,16 +1058,25 @@ describe("tui-event-handlers: handleAgentEvent", () => {
   });
 
   it.each([
-    ["aborted", "cancelled by user"],
-    ["error", "provider failed"],
-  ] as const)("renders recovered text after a message-less %s", (expectedStatus, errorMessage) => {
-    const runId = `run-recovered-${expectedStatus}`;
-    const h = createHarness({ activeChatRunId: runId });
-    h.chat(runId, { seq: 1, state: expectedStatus, errorMessage });
-    h.chat(runId, { seq: 2, state: "final", message: textMessage("Recovered reply.") });
-    expect(h.log.finalizeAssistant).toHaveBeenCalledWith("Recovered reply.", runId, []);
-    expect(h.state.sessionProjection?.runs[runId]?.status).toBe(expectedStatus);
-  });
+    ["aborted", "cancelled by user", false],
+    ["error", "provider failed", false],
+    ["aborted", "cancelled by user", true],
+    ["error", "provider failed", true],
+  ] as const)(
+    "renders recovered text without announcing success after %s (%s, local=%s)",
+    (expectedStatus, errorMessage, localMode) => {
+      const runId = `run-recovered-${expectedStatus}`;
+      const h = createHarness({ activeChatRunId: runId, localMode });
+      h.chat(runId, { seq: 1, state: expectedStatus, errorMessage });
+      h.chat(runId, { seq: 2, state: "final", message: textMessage("Recovered reply.") });
+      expect(h.log.finalizeAssistant).toHaveBeenCalledWith("Recovered reply.", runId, []);
+      expect(h.state.sessionProjection?.runs[runId]?.status).toBe(expectedStatus);
+      expect(h.announcements).not.toContainEqual(expect.stringMatching(/^Done/));
+      if (expectedStatus === "aborted") {
+        expect(h.bell).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("ignores duplicate empty final envelopes after a run already finalized empty", () => {
     const h = createHarness({ activeChatRunId: "run-empty-replay", activityStatus: "streaming" });
@@ -1054,6 +1088,37 @@ describe("tui-event-handlers: handleAgentEvent", () => {
   });
 
   describe("session.message history reload", () => {
+    it("retains a requester command reply through history and retires it on disconnect", () => {
+      const h = createHarness({ activeChatRunId: "pair-run" });
+      const canonical = {
+        ...textMessage("Setup code: [login code redacted]"),
+        __openclaw: { id: "pair-reply", runId: h.runId, seq: 1 },
+      };
+      h.chat(h.runId, {
+        state: "final",
+        message: {
+          ...canonical,
+          content: [{ type: "text", text: "Setup code: synthetic-private-code" }],
+          openclawPrivateCommand: {
+            content: canonical.content,
+            text: "Setup code: [login code redacted]",
+          },
+        },
+      });
+      reduceTuiSessionProjection(h.state, {
+        type: "snapshotLoaded",
+        messages: [canonical],
+        scope: readTuiSessionProjectionScope(h.state),
+      });
+      expect(JSON.stringify(h.state.sessionProjection?.messages)).toContain(
+        "synthetic-private-code",
+      );
+      expect(retireTuiPrivateCommandDisplay(h.state).get(h.runId)).toBe(
+        "Setup code: [login code redacted]",
+      );
+      expect(JSON.stringify(h.state.sessionProjection)).not.toContain("synthetic-private-code");
+    });
+
     it.each([
       ["session-1", "execution-run", "execution-run"],
       [null, undefined, "persisted-run"],
@@ -1168,7 +1233,7 @@ describe("tui-event-handlers: handleAgentEvent", () => {
       h.handleSessionsChangedEvent({ runId: h.runId, phase: "end" });
       expect(h.loadHistory).toHaveBeenCalledTimes(1);
       h.text(h.runId, "keep this visible", "final");
-      await settleHistory();
+      await nextEventLoopTurn();
       expect(h.loadHistory).toHaveBeenCalledTimes(1);
       expectCall(h.log.finalizeAssistant, ["keep this visible", h.runId, []], "once");
     });
@@ -1409,4 +1474,3 @@ describe("tui-event-handlers: streaming watchdog", () => {
     expect(h.log.dismissPendingSystem).toHaveBeenCalledWith("run-old");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

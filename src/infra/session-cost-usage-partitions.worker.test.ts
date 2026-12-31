@@ -1,152 +1,129 @@
-import fs from "node:fs/promises";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import {
+  deleteSessionEntryLifecycle,
+  persistSessionTranscriptTurn,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
-import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
-import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
-import {
-  LEGACY_USAGE_COST_PARTITION_SCOPE,
-  USAGE_COST_PARTITION_SCOPE,
-  usageCostPartitionKey,
-} from "./session-cost-usage-partitions.js";
+import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
 
-function utf8Json(value: string) {
-  return new TextEncoder().encode(value);
-}
+const SOURCE_FACTS = `SELECT s.session_id, s.applied_seq, s.agent_id, s.created_actor_type,
+    s.created_actor_id, s.private, s.family_key,
+    (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS max_seq
+  FROM session_usage_sources s ORDER BY s.session_id`;
 
-it("rebuilds retired usage partitions even when the transcript is unchanged", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const agentId = "usage-retired-partitions";
-    const sessionFile = path.join(state.sessionsDir(agentId), "session.jsonl");
-    await fs.mkdir(path.dirname(sessionFile), { recursive: true });
-    const transcript = `${JSON.stringify({
-      type: "message",
-      id: "retained",
-      parentId: null,
-      timestamp: "2026-09-18T00:00:00Z",
-      message: {
-        role: "assistant",
-        provider: "test",
-        model: "test",
-        usage: { input: 7, output: 3, totalTokens: 10, cost: { total: 1 } },
-      },
-    })}\n`;
-    await fs.writeFile(sessionFile, transcript);
-    const config = {};
-    const refresh = () =>
-      refreshCostUsageCacheForAgent({ config, agentId, sessionFiles: [sessionFile] });
-    await refresh();
-    const row = readSessionCostUsageRollupRows(agentId)[0]!;
-    const envelope: unknown = JSON.parse(row.valueJson);
-    if (!isRecord(envelope) || !isRecord(envelope.projection)) {
-      throw new Error("Expected a persisted partition checkpoint");
+it("keeps each usage source's applied seq and session facts, and fills stores written before them", async () => {
+  await withOpenClawTestState({ label: "usage-source-facts" }, async (state) => {
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+    const now = Date.now() - 60_000;
+    const sessions: Array<[string, Partial<SessionEntry>]> = [
+      ["by-agent", { createdActor: { type: "agent", id: "main" }, usageFamilyKey: "family-1" }],
+      ["by-human", { createdActor: { type: "human", source: "profile", id: "p1" } }],
+      ["draft", { visibility: "draft" }],
+    ];
+    const write = async (sessionId: string, entry: Partial<SessionEntry>, turns: number) => {
+      const scope = {
+        agentId,
+        sessionKey: `agent:main:dashboard:${sessionId}`,
+        sessionId,
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, { sessionId, updatedAt: now, ...entry });
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: Array.from({ length: turns }, (_, turn) => ({
+          message: usageMessage(10 + turn, now - turn * 1000, 0.01, 2),
+          now: now - turn * 1000,
+        })),
+      });
+    };
+    const refresh = async () => {
+      for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId })) {
+        await loadSessionCostSummary({ agentId, sessionId, sessionFile, config: {} });
+      }
+    };
+    for (const [index, [sessionId, entry]] of sessions.entries()) {
+      await write(sessionId, entry, index + 1);
     }
-    envelope.projection.version = 2;
-    const { db } = openOpenClawAgentDatabase({ agentId });
-    db.prepare("UPDATE cache_entries SET value_json = ? WHERE scope = ? AND key = ?").run(
-      JSON.stringify(envelope),
-      "session-cost-usage-rollup-v3",
-      row.key,
-    );
-    db.prepare("UPDATE cache_entries SET scope = ?, key = ? WHERE scope = ?").run(
-      LEGACY_USAGE_COST_PARTITION_SCOPE,
-      [row.key, "2026-09-01"].join("\0"),
-      USAGE_COST_PARTITION_SCOPE,
-    );
-
     await refresh();
-    expect(
-      db
-        .prepare("SELECT count(*) AS count FROM cache_entries WHERE scope = ?")
-        .get(USAGE_COST_PARTITION_SCOPE),
-    ).toEqual({ count: 1 });
-    expect(JSON.parse(readSessionCostUsageRollupRows(agentId)[0]!.valueJson)).toMatchObject({
-      projection: { version: 3 },
-    });
-    expect(await fs.readFile(sessionFile, "utf8")).toBe(transcript);
-  });
-});
-
-it("retires selected months across batches atomically while retaining other partitions", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const agentId = "usage-partitions";
-    const rollupId = "session.jsonl";
-    const removedDates = Array.from({ length: 101 }, (_, index) =>
-      new Date(Date.UTC(2010, index, 1)).toISOString().slice(0, 10),
-    );
-    const retainedDate = "2026-09-01";
     const { db } = openOpenClawAgentDatabase({ agentId });
-    const owner = prepareSessionCostUsageRefreshLock(agentId);
-    expect(await owner.acquire()).toBe(true);
-    try {
-      expect(
-        await owner.writeRollup([
-          {
-            rollupId,
-            valueJson: utf8Json('{"phase":"before"}'),
-            blob: null,
-            updatedAt: 1,
-            partitions: [...removedDates, retainedDate].map((date) => ({
-              date,
-              valueJson: '{"retained":true}',
-              blob: new Uint8Array([1]),
-            })),
-          },
-          {
-            rollupId: "other-session.jsonl",
-            valueJson: utf8Json("{}"),
-            blob: null,
-            updatedAt: 1,
-            partitions: [removedDates[0]!, removedDates[100]!].map((date) => ({
-              date,
-              valueJson: '{"unrelated":true}',
-              blob: new Uint8Array([2]),
-            })),
-          },
-        ]),
-      ).toBe(true);
-      db.prepare(
-        "INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES (?, ?, ?, ?)",
-      ).run("other", usageCostPartitionKey(rollupId, removedDates[0]!), "unchanged", 1);
-      const before = db.prepare("SELECT * FROM cache_entries ORDER BY scope, key").all();
-      const update = [
-        {
-          rollupId,
-          valueJson: utf8Json('{"phase":"after"}'),
-          blob: null,
-          updatedAt: 2,
-          removedDates,
-        },
-      ];
-      // The last month fails after the first deletion batch has already run.
-      db.exec(`CREATE TRIGGER refuse_late_month_delete BEFORE DELETE ON cache_entries
-      WHEN OLD.scope = '${USAGE_COST_PARTITION_SCOPE}'
-        AND OLD.key = '"session.jsonl":${removedDates[100]}'
-      BEGIN SELECT RAISE(ABORT, 'late month delete refused'); END;`);
-      await expect(owner.writeRollup(update)).rejects.toThrow("late month delete refused");
-      expect(db.prepare("SELECT * FROM cache_entries ORDER BY scope, key").all()).toEqual(before);
-      db.exec("DROP TRIGGER refuse_late_month_delete");
+    const facts = () => db.prepare(SOURCE_FACTS).all();
+    const expected = [
+      {
+        session_id: "by-agent",
+        agent_id: "main",
+        created_actor_type: "agent",
+        created_actor_id: "main",
+        private: 0,
+        family_key: "family-1",
+      },
+      {
+        session_id: "by-human",
+        agent_id: "main",
+        created_actor_type: "human",
+        created_actor_id: "p1",
+        private: 0,
+        family_key: "agent:main:dashboard:by-human",
+      },
+      {
+        session_id: "draft",
+        agent_id: "main",
+        created_actor_type: null,
+        created_actor_id: null,
+        private: 1,
+        family_key: "agent:main:dashboard:draft",
+      },
+    ];
+    const rows = facts();
+    expect(rows).toMatchObject(expected);
+    for (const row of rows) {
+      expect(row.applied_seq).toBe(row.max_seq);
+    }
 
-      expect(await owner.writeRollup(update)).toBe(true);
-      const removedKeys = new Set(
-        removedDates.map((date) => usageCostPartitionKey(rollupId, date)),
-      );
-      expect(db.prepare("SELECT * FROM cache_entries ORDER BY scope, key").all()).toEqual(
-        before
-          .filter(
-            (row) => row.scope !== USAGE_COST_PARTITION_SCOPE || !removedKeys.has(String(row.key)),
-          )
-          .map((row) =>
-            row.scope === "session-cost-usage-rollup-v3" && row.key === rollupId
-              ? Object.assign({}, row, { value_json: '{"phase":"after"}', updated_at: 2 })
-              : row,
-          ),
-      );
-    } finally {
-      await owner.release();
+    await upsertSessionEntryCore(
+      { agentId, sessionKey: "agent:main:dashboard:by-agent", storePath },
+      { sessionId: "by-agent", updatedAt: now + 1, visibility: "draft" },
+    );
+    expect(facts()[0]).toMatchObject({ session_id: "by-agent", private: 1 });
+
+    db.exec(
+      ["applied_seq", "agent_id", "created_actor_type", "created_actor_id", "private", "family_key"]
+        .map((column) => `ALTER TABLE session_usage_sources DROP COLUMN ${column};`)
+        .join(" "),
+    );
+    await deleteSessionEntryLifecycle({
+      agentId,
+      storePath,
+      target: {
+        canonicalKey: "agent:main:dashboard:draft",
+        storeKeys: ["agent:main:dashboard:draft"],
+      },
+      archiveTranscript: false,
+    });
+    await write("later", {}, 1);
+    await refresh();
+    const filled = facts();
+    expect(filled).toMatchObject([
+      { ...expected[0], private: 1 },
+      expected[1],
+      {
+        session_id: "draft",
+        agent_id: null,
+        created_actor_type: null,
+        created_actor_id: null,
+        private: null,
+        family_key: null,
+      },
+      { session_id: "later", agent_id: "main", private: 0 },
+    ]);
+    for (const row of filled) {
+      expect(row.applied_seq).toBe(row.max_seq);
     }
   });
 });

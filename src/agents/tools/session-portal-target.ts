@@ -1,10 +1,23 @@
+import {
+  readScheduledToolTargets,
+  readSignedInRequester,
+} from "../../cron/execution-context-registry.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { captureSessionPortalTarget } from "../../gateway/worker-environments/session-portal-target.js";
-import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js";
+import {
+  assertGatewayOwnerToolAuthority,
+  resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
+  resolveScheduledChildOwnerToolDenylist,
+} from "../../security/dangerous-tools.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import {
   bindActiveCronCreatorAuthorityResolver,
   bindCronManagementGrant,
+  bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
+import { participationAllowsTool } from "../participation-ceiling.js";
 import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 
@@ -20,45 +33,59 @@ export function prepareSessionPortalToolAccess(input: {
   agentId?: string;
   sessionId?: string;
   senderIsOwner?: boolean;
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
+  operationalRunInstance?: OperationalRunInstanceRef;
   sandboxed: boolean;
   runId?: string;
   cronSelfRemoveOnlyJobId?: string;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
-  // A scheduled run gets its self-scoped tool, not sender/administrator authority.
-  // The tool action scope and Gateway admission still validate the current job.
   const hasAutomationGrant = Boolean(
     input.cronSelfRemoveOnlyJobId ||
     cronCreatorAuthorityResolver ||
+    bindCronRequesterGrant(input.runId) ||
     bindCronManagementGrant(input.runId),
   );
   const sessionPortalTarget =
     input.senderIsOwner === false && !input.sandboxed
       ? prepareSessionPortalToolTarget(input)
       : undefined;
-  // Sessions owns its assignment/control action gates; portal and automation
-  // remain scoped exceptions. Other control-plane tools require owner authority.
-  const ownerOnlyCoreToolDenylist =
-    input.senderIsOwner === false
-      ? GATEWAY_OWNER_ONLY_CORE_TOOLS.filter(
-          (name) =>
-            (name !== "portal" || !sessionPortalTarget) &&
-            name !== "sessions" &&
-            (name !== AUTOMATIONS_TOOL_NAME || !hasAutomationGrant),
-        )
-      : [];
-  const ownerOnlyCoreToolPolicy = ownerOnlyCoreToolDenylist.length
-    ? { deny: ownerOnlyCoreToolDenylist }
-    : undefined;
+  const operatorAuthority = input.pluginExecutionAuthority;
+  const scheduledOwner = readScheduledToolTargets(input)?.verifiedJobOwner === true;
+  const hasIndependentAuthority = (name: string) =>
+    (operatorAuthority?.participationCeiling &&
+      participationAllowsTool(operatorAuthority.participationCeiling, name)) ||
+    name === "sessions" ||
+    (name === "portal" && sessionPortalTarget !== undefined) ||
+    (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
+  const withoutIndependentAuthority = (ownerOnly: string[]) =>
+    [
+      ...ownerOnly,
+      ...resolveOperatorScopedToolDenylist(
+        input.senderIsOwner,
+        operatorAuthority ?? readSignedInRequester(input)?.requesterCeiling,
+      ),
+    ].filter((name) => !hasIndependentAuthority(name));
+  const ownerOnlyCoreToolDenylist = withoutIndependentAuthority(
+    resolveGatewayOwnerOnlyToolDenylist(input.senderIsOwner, operatorAuthority),
+  );
   return {
     sessionPortalTarget,
     ownerOnlyCoreToolDenylist,
-    ownerOnlyCoreToolPolicy,
+    childOwnerOnlyToolDenylist: scheduledOwner
+      ? withoutIndependentAuthority(resolveScheduledChildOwnerToolDenylist())
+      : ownerOnlyCoreToolDenylist,
+    ownerToolCurrentAssertion: operatorAuthority
+      ? (toolName: string) =>
+          hasIndependentAuthority(toolName)
+            ? undefined
+            : () =>
+                assertGatewayOwnerToolAuthority(toolName, input.senderIsOwner, operatorAuthority)
+      : undefined,
     cronCreatorAuthorityResolver,
   };
 }
 
-/** Availability uses resident execution facts; the scoped RPC still authorizes every call. */
 export function prepareSessionPortalToolTarget(input: {
   sessionKey?: string;
   agentId?: string;

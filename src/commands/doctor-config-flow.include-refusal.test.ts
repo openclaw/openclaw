@@ -19,6 +19,8 @@ const noteMock = vi.hoisted(() => vi.fn<(message: string, title?: string) => voi
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: noteMock }));
 
+const ttlChannelIds = ["discord", "line", "matrix", "telegram"];
+
 const discordEntry = {
   voice: {
     tts: {
@@ -77,6 +79,22 @@ describe("doctor config persistence", () => {
         "channels.telegram.accounts.scalar.streaming",
         "channels.telegram.accounts.disabled.streaming",
       ],
+    },
+    {
+      name: "thread binding TTL",
+      channels: Object.fromEntries(
+        ttlChannelIds.map((id) => [
+          id,
+          {
+            threadBindings: { ttlHours: 24 },
+            accounts: { work: { threadBindings: { ttlHours: 12 } } },
+          },
+        ]),
+      ),
+      fields: ttlChannelIds.flatMap((id) => [
+        `channels.${id}.threadBindings.ttlHours`,
+        `channels.${id}.accounts.work.threadBindings.ttlHours`,
+      ]),
     },
     {
       name: "Discord",
@@ -286,6 +304,7 @@ describe("doctor config persistence", () => {
           const configPath = await writeOpenClawConfig(home, {
             agents: { entries: { main: {} } },
             browser: { $include: "./browser.json" },
+            messages: { queue: { allowCollaborativeSteering: true } },
             gateway: { mode: "local" },
             plugins: { enabled: false },
             meta: { migrations: { webhookListeners: true } },
@@ -373,6 +392,7 @@ describe("doctor config persistence", () => {
         await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () => {
           const configPath = await writeOpenClawConfig(home, {
             agents: { $include: "./agents.json5" },
+            messages: { queue: { allowCollaborativeSteering: true } },
             gateway: { mode: "local" },
             plugins: { enabled: false },
             meta: { migrations: { webhookListeners: true } },
@@ -506,6 +526,7 @@ describe("doctor config persistence", () => {
         await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () => {
           const configPath = await writeOpenClawConfig(home, {
             agents: { entries: { main: { $include: "./config/main-parent.json5" } } },
+            messages: { queue: { allowCollaborativeSteering: true } },
             gateway: { mode: "local" },
             plugins: { enabled: false },
             meta: { migrations: { webhookListeners: true } },
@@ -610,7 +631,7 @@ describe("doctor config persistence", () => {
                 }
               : {
                   gatway: { port: 12345 },
-                  agents: { defaults: { heartbeat: { every: 5 } } },
+                  agents: { defaults: { timeoutSeconds: "invalid" } },
                   plugins: { enabled: false },
                 },
           );
@@ -657,7 +678,7 @@ describe("doctor config persistence", () => {
             expect(warning?.[0]).toContain("the included file ./browser.json");
             await expect(fs.readFile(includePath, "utf8")).resolves.toBe(includeRaw);
           } else {
-            expect(warning?.[0]).toContain("agents.defaults.heartbeat.every");
+            expect(warning?.[0]).toContain("agents.defaults.timeoutSeconds");
           }
           await expect(fs.readFile(configPath, "utf8")).resolves.toBe(rootRaw);
         });

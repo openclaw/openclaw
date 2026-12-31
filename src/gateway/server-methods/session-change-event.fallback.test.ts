@@ -5,25 +5,44 @@ import {
   sessionsResult,
 } from "../../../ui/src/lib/sessions/session-capability.test-support.js";
 import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import { createPluginServiceGatewayEvents } from "../../plugins/gateway-events.js";
-import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { readGatewayAccessRevision } from "../gateway-access-revision.js";
+import { SerializedGatewayFrame } from "../serialized-json.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { createGatewayConnectionState } from "../server-connection-state.js";
+import { createLifecycleEventBroadcastHandler } from "../server-session-lifecycle-events.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
+import { createInertGatewayTestSocket } from "../server/inert-socket.test-support.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
-import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import {
+  bindSessionRowProjection,
+  captureIncognitoEventOwner,
+} from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import { emitSessionsChanged, flushPendingSessionsChangedEvents } from "./session-change-event.js";
+
+function pluginNotices(pluginId: string) {
+  const lease = createPluginRuntimeCapabilityLease(pluginId);
+  const notices = vi.fn();
+  createPluginServiceGatewayEvents({ pluginId, broadcast: vi.fn(), lease })!.onSessionsChanged(
+    notices,
+  );
+  return { lease, notices };
+}
+
+function expectFrame(frames: unknown[], payload: unknown) {
+  expect(frames).toEqual([expect.objectContaining({ event: "sessions.changed", payload })]);
+}
 
 afterEach(async () => {
   await flushPendingSessionsChangedEvents();
@@ -31,39 +50,8 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("coalesces prepared keyless refreshes without repeating prepared facts", async () => {
-  const context = {
-    getRuntimeConfig: () => ({}),
-    chatAbortControllers: new Map(),
-    getSessionEventSubscriberConnIds: () => new Set(["listener"]),
-    broadcastToConnIds: vi.fn(),
-  } satisfies Parameters<typeof emitSessionsChanged>[0];
-  const facts = vi.fn();
-  const unsubscribe = sessionChanges.subscribeFacts(facts);
-  const accessRevision = readGatewayAccessRevision();
-  try {
-    for (let index = 0; index < 3; index += 1) {
-      emitSessionsChanged(context, { reason: "delete" }, { preparedPublication: true });
-    }
-    expect(context.broadcastToConnIds.mock.calls.length).toBeLessThan(3);
-    expect(facts).not.toHaveBeenCalled();
-    expect(readGatewayAccessRevision()).toBe(accessRevision + 3);
-
-    await flushPendingSessionsChangedEvents(context);
-    expect(context.broadcastToConnIds).toHaveBeenCalledTimes(2);
-    expect(context.broadcastToConnIds).toHaveBeenLastCalledWith(
-      "sessions.changed",
-      expect.objectContaining({ reason: "delete" }),
-      new Set(["listener"]),
-      expect.any(Object),
-    );
-  } finally {
-    unsubscribe();
-  }
-});
-
-it.each(["ready", "preparation"] as const)(
-  "publishes private repository facts or refreshes subscribers after %s preparation",
+it.each(["ready", "preparation", "presentation"] as const)(
+  "publishes private repository facts or refreshes subscribers when the row reaches %s",
   async (failure) => {
     await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
       const cfg = { agents: { entries: { main: {} } } };
@@ -96,7 +84,7 @@ it.each(["ready", "preparation"] as const)(
       const client = createTestGatewayClient(request);
       const { sessions, emitEvent } = createSessionCapabilityHarness(client.request.bind(client));
       const frames: unknown[] = [];
-      const send = vi.fn((frame: string | Buffer) => {
+      const send = vi.fn((frame: string | Buffer | SerializedGatewayFrame) => {
         const decoded = JSON.parse(frame.toString());
         frames.push(decoded);
         emitEvent(decoded);
@@ -104,23 +92,8 @@ it.each(["ready", "preparation"] as const)(
       const recipient = {
         connId: "conn-1",
         usesSharedGatewayAuth: false,
-        connect: {
-          minProtocol: 4,
-          maxProtocol: 4,
-          client: { id: "test", mode: "test", version: "1", platform: "test" },
-          role: "operator",
-          scopes: ["operator.admin"],
-        },
-        socket: {
-          readyState: 1,
-          bufferedAmount: 0,
-          send,
-          close: vi.fn(),
-          terminate: vi.fn(),
-          on: vi.fn(),
-          off: vi.fn(),
-          once: vi.fn(),
-        },
+        connect: gatewayConnect(["operator.admin"], { id: "test", mode: "test", version: "1" }, 4),
+        socket: createInertGatewayTestSocket(send),
       } satisfies GatewayWsClient;
       connection.clients.add(recipient);
       const noRead = vi.fn();
@@ -130,13 +103,7 @@ it.each(["ready", "preparation"] as const)(
         connect: { ...recipient.connect, scopes: [] },
         socket: { ...recipient.socket, send: noRead },
       });
-      const lease = createPluginRuntimeCapabilityLease("fallback-proof");
-      const notices = vi.fn();
-      createPluginServiceGatewayEvents({
-        pluginId: "fallback-proof",
-        broadcast: vi.fn(),
-        lease,
-      })!.onSessionsChanged(notices);
+      const { lease, notices } = pluginNotices("fallback-proof");
       const reads: { describe: number; snapshot: number; sql: number }[] = [];
       const describe = vi.spyOn(projection, "describe");
       const snapshot = vi.spyOn(projection, "snapshot");
@@ -157,12 +124,13 @@ it.each(["ready", "preparation"] as const)(
           sql: sql.reduce((count, statement) => count + statement.mock.calls.length, 0),
         });
       });
+      const currentSubscribers = new Set(["conn-1", "no-read"]);
+      let subscribers = currentSubscribers;
       const context = {
         ...bindSessionRowProjection({}, () => projection),
         broadcastToConnIds: broadcast,
-        chatAbortControllers: connection.chatAbortControllers,
         getRuntimeConfig: () => cfg,
-        getSessionEventSubscriberConnIds: () => new Set(["conn-1", "no-read"]),
+        getSessionEventSubscriberConnIds: () => subscribers,
       };
       try {
         await sessions.refresh({ agentId: "main", force: true });
@@ -171,9 +139,25 @@ it.each(["ready", "preparation"] as const)(
           vi.spyOn(projection, "withPreparedExactRows").mockRejectedValueOnce(
             new Error("synthetic preparation failure"),
           );
-        }
-        if (failure !== "ready") {
           vi.useFakeTimers();
+        } else if (failure === "presentation") {
+          subscribers = new Set(["departed"]);
+          const prepare = projection.withPreparedExactRows.bind(projection);
+          vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(
+            (select, consume, options) =>
+              prepare(
+                select,
+                (read) => {
+                  subscribers = currentSubscribers;
+                  vi.spyOn(read, "present").mockImplementationOnce(() => {
+                    vi.useFakeTimers();
+                    throw new Error("synthetic row presentation failure");
+                  });
+                  return consume(read);
+                },
+                options,
+              ),
+          );
         }
         emitSessionsChanged(context, {
           sessionKey,
@@ -184,25 +168,18 @@ it.each(["ready", "preparation"] as const)(
         });
         await flushPendingSessionsChangedEvents(context);
         if (failure === "ready") {
-          expect(
-            reads.map(({ describe: describeCount, snapshot: snapshotCount }) => ({
-              describe: describeCount,
-              snapshot: snapshotCount,
-            })),
-          ).toEqual([{ describe: 0, snapshot: 0 }]);
-          expect(frames).toEqual([
+          expect(reads).toMatchObject([{ describe: 0, snapshot: 0 }]);
+          expectFrame(
+            frames,
             expect.objectContaining({
-              event: "sessions.changed",
-              payload: expect.objectContaining({
-                sessionKey,
-                reason: "patch",
-                session: expect.objectContaining({
-                  sessionId: "private-session",
-                  repository: { url: repository.url, branch: repository.branch },
-                }),
+              sessionKey,
+              reason: "patch",
+              session: expect.objectContaining({
+                sessionId: "private-session",
+                repository: { url: repository.url, branch: repository.branch },
               }),
             }),
-          ]);
+          );
           expect(noRead).not.toHaveBeenCalled();
           expect(projection.selectEntries()).toEqual([]);
           return;
@@ -217,17 +194,12 @@ it.each(["ready", "preparation"] as const)(
           agentId: "main",
           reason: "patch",
         });
-        expect(frames).toEqual([
-          expect.objectContaining({
-            event: "sessions.changed",
-            payload: {
-              reason: "update",
-              agentId: "main",
-              catalogChanged: true,
-              ts: expect.any(Number),
-            },
-          }),
-        ]);
+        expectFrame(frames, {
+          reason: "update",
+          agentId: "main",
+          catalogChanged: true,
+          ts: expect.any(Number),
+        });
         expect(noRead).not.toHaveBeenCalled();
         expect(broadcast.mock.calls[0]?.[2]).toEqual(new Set());
         expect(broadcast.mock.calls[1]?.[2]).toEqual(new Set(["conn-1", "no-read"]));
@@ -253,36 +225,107 @@ it.each(["ready", "preparation"] as const)(
   },
 );
 
-const ownerCases: {
-  name: string;
-  cfg: OpenClawConfig;
-  sessionKey: string;
-  canonicalKey: string;
-}[] = [
-  {
-    name: "configured main alias",
-    cfg: { session: { mainKey: "inbox" }, agents: { entries: { ops: {} } } },
-    sessionKey: "main",
-    canonicalKey: "agent:ops:inbox",
+it.each(["current", "closed", "replaced", "reset"] as const)(
+  "checks the %s private owner before a failed settlement read notifies plugins or subscribers",
+  async (lifetime) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const agentId = "main";
+      const sessionKey = "agent:main:dashboard:incognito-settled";
+      const path = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
+      const write = (lifecycleRevision: string) =>
+        replaceSessionEntry(
+          { agentId, sessionKey, storePath: path },
+          { sessionId: "same-id", lifecycleRevision, updatedAt: 1, incognito: true },
+        );
+      using cleanup = new DisposableStack();
+      cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path }));
+      await write("before");
+      const projection = await createSessionRowProjection({ cfg });
+      cleanup.defer(() => projection.dispose());
+      const original = captureIncognitoEventOwner(cfg, projection, { agentId, key: sessionKey });
+      expect(original?.record?.entry?.sessionId).toBe("same-id");
+      const connection = createGatewayConnectionState({
+        scheduler: createTestGatewayScheduler(),
+        bootId: "settlement-proof",
+        cfg,
+      });
+      const detach = connection.attachSessionRowProjection(projection);
+      const frames: unknown[] = [];
+      const send = (frame: string | Buffer | SerializedGatewayFrame) => {
+        frames.push(JSON.parse(frame.toString()));
+      };
+      connection.clients.add({
+        connId: "recipient",
+        usesSharedGatewayAuth: false,
+        connect: gatewayConnect(["operator.admin"], { id: "test", mode: "test", version: "1" }, 4),
+        socket: createInertGatewayTestSocket(send),
+      });
+      const { lease, notices } = pluginNotices("settlement-proof");
+      const broadcast = vi.fn(connection.broadcastToConnIds);
+      const handler = createLifecycleEventBroadcastHandler({
+        broadcastToConnIds: broadcast,
+        sessionEventSubscribers: { getAll: () => new Set(["recipient"]) },
+        getSessionRowProjection: () => projection,
+      });
+      const failure = new Error("synthetic settlement read failed");
+      const prepare = vi
+        .spyOn(projection, "withPreparedExactRows")
+        .mockImplementationOnce(async () => {
+          if (lifetime === "closed" || lifetime === "replaced") {
+            memorySessionActorOwners.read({ agentId, path })!.closeSession(sessionKey);
+          }
+          if (lifetime === "replaced" || lifetime === "reset") {
+            await write(lifetime === "reset" ? "after" : "before");
+          }
+          throw failure;
+        });
+      try {
+        const event = { agentId, sessionKey, reason: "agent.input.settled" } as const;
+        await expect(handler(event, original)).rejects.toBe(failure);
+        expect(prepare).toHaveBeenCalledOnce();
+        if (lifetime === "current") {
+          expect(notices).toHaveBeenCalledExactlyOnceWith(event);
+          expectFrame(frames, { ...event, ts: expect.any(Number) });
+          expect(broadcast).toHaveBeenCalledExactlyOnceWith(
+            "sessions.changed",
+            { ...event, ts: expect.any(Number) },
+            new Set(["recipient"]),
+            expect.objectContaining({
+              dropIfSlow: false,
+              prepareSessionProjection: expect.any(Function),
+            }),
+          );
+        } else {
+          expect(notices).not.toHaveBeenCalled();
+          expect(broadcast).not.toHaveBeenCalled();
+          expect(frames).toEqual([]);
+        }
+      } finally {
+        lease.revoke();
+        detach();
+        await connection.mentionInbox.dispose();
+      }
+    });
   },
-  {
-    name: "fixed-store global owner",
-    cfg: {
-      session: { scope: "global", store: "/stores/shared.sqlite" },
-      agents: {
-        ownership: "explicit",
-        defaults: { sessionStore: { agentId: "ops" } },
-        entries: { ops: {}, research: {} },
-      },
-    },
-    sessionKey: "global",
-    canonicalKey: "global",
-  },
-];
+);
 
-it.each(ownerCases)(
-  "keeps fallback plugin notices bound to the $name",
-  async ({ cfg, sessionKey, canonicalKey }) => {
+it.each(["main", "global"])(
+  "keeps fallback plugin notices bound to the configured %s owner",
+  async (sessionKey) => {
+    const canonicalKey = sessionKey === "main" ? "agent:ops:inbox" : "global";
+    const cfg: OpenClawConfig =
+      sessionKey === "main"
+        ? { session: { mainKey: "inbox" }, agents: { entries: { ops: {} } } }
+        : {
+            session: { scope: "global", store: "/stores/shared.sqlite" },
+            agents: {
+              ownership: "explicit",
+              defaults: { sessionStore: { agentId: "ops" } },
+              entries: { ops: {}, research: {} },
+            },
+          };
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const projection = createSessionRowProjectionFixture({ cfg, agentId: "ops", store: {} });
       vi.spyOn(projection, "withPreparedExactRows").mockRejectedValue(
@@ -290,17 +333,10 @@ it.each(ownerCases)(
       );
       const broadcaster = createGatewayBroadcaster({ clients: new GatewayClientRegistry() });
       const broadcast = vi.fn(broadcaster.broadcastToConnIds);
-      const lease = createPluginRuntimeCapabilityLease("fallback-scope");
-      const notices = vi.fn();
-      createPluginServiceGatewayEvents({
-        pluginId: "fallback-scope",
-        broadcast: vi.fn(),
-        lease,
-      })!.onSessionsChanged(notices);
+      const { lease, notices } = pluginNotices("fallback-scope");
       const context = {
         ...bindSessionRowProjection({}, () => projection),
         broadcastToConnIds: broadcast,
-        chatAbortControllers: new Map(),
         getRuntimeConfig: () => cfg,
         getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
       };
@@ -333,3 +369,96 @@ it.each(ownerCases)(
     });
   },
 );
+
+it("reuses shared payload segment buffers across distinct audiences in emitSessionsChanged and fallback broadcasts", async () => {
+  const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+  const sessionKey = "agent:main:dashboard:reuse-envelope";
+  const projection = createSessionRowProjectionFixture({
+    cfg,
+    agentId: "main",
+    store: { [sessionKey]: { sessionId: "reuse-session", updatedAt: 1, label: "Shared" } },
+  });
+  const connection = createGatewayConnectionState({
+    scheduler: createTestGatewayScheduler(),
+    bootId: "reuse-proof",
+    cfg,
+  });
+  const detach = connection.attachSessionRowProjection(projection);
+  const deliveredA: Array<string | Buffer | SerializedGatewayFrame> = [];
+  const deliveredB: Array<string | Buffer | SerializedGatewayFrame> = [];
+  const clientA = {
+    connId: "conn-a",
+    preparedRecipientProfileId: "user-a",
+    usesSharedGatewayAuth: false,
+    connect: {
+      ...gatewayConnect(
+        ["operator.admin"],
+        { id: "openclaw-control-ui", mode: "ui", version: "1" },
+        4,
+      ),
+      caps: ["session-row-deltas"],
+    },
+    socket: createInertGatewayTestSocket((frame) => {
+      deliveredA.push(frame);
+    }),
+  } satisfies GatewayWsClient;
+  const clientB = {
+    connId: "conn-b",
+    preparedRecipientProfileId: "user-b",
+    usesSharedGatewayAuth: false,
+    connect: {
+      ...gatewayConnect(
+        ["operator.admin"],
+        { id: "openclaw-control-ui", mode: "ui", version: "1" },
+        4,
+      ),
+      caps: [],
+    },
+    socket: createInertGatewayTestSocket((frame) => {
+      deliveredB.push(frame);
+    }),
+  } satisfies GatewayWsClient;
+  connection.clients.add(clientA);
+  connection.clients.add(clientB);
+  const connIds = new Set(["conn-a", "conn-b"]);
+  const context = {
+    broadcastToConnIds: connection.broadcastToConnIds,
+    getRuntimeConfig: () => cfg,
+    ...bindSessionRowProjection({}, () => projection),
+    getSessionEventSubscriberConnIds: () => connIds,
+  };
+  try {
+    // 1. emitSessionsChanged (session-change-event.ts:239)
+    emitSessionsChanged(context, { sessionKey, reason: "rename" });
+    await flushPendingSessionsChangedEvents(context);
+    expect(deliveredA).toHaveLength(1);
+    expect(deliveredB).toHaveLength(1);
+    const changeA = deliveredA[0];
+    const changeB = deliveredB[0];
+    expect(changeA).toBeInstanceOf(SerializedGatewayFrame);
+    expect(changeB).toBeInstanceOf(SerializedGatewayFrame);
+    expect((changeA as SerializedGatewayFrame).segments[1]).toBe(
+      (changeB as SerializedGatewayFrame).segments[1],
+    );
+
+    // 2. Fallback broadcastToConnIds without explicit prepareSessionProjection (server-connection-state.ts:190)
+    connection.broadcastToConnIds(
+      "sessions.changed",
+      { sessionKey, agentId: "main", reason: "patch", ts: 2 },
+      connIds,
+    );
+    expect(deliveredA).toHaveLength(2);
+    expect(deliveredB).toHaveLength(2);
+    const fallbackA = deliveredA[1];
+    const fallbackB = deliveredB[1];
+    expect(fallbackA).toBeInstanceOf(SerializedGatewayFrame);
+    expect(fallbackB).toBeInstanceOf(SerializedGatewayFrame);
+    expect((fallbackA as SerializedGatewayFrame).segments[1]).toBe(
+      (fallbackB as SerializedGatewayFrame).segments[1],
+    );
+  } finally {
+    await flushPendingSessionsChangedEvents(context);
+    detach();
+    projection.dispose();
+  }
+});

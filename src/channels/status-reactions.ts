@@ -1,11 +1,84 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { TOOL_REACTION_EMOJIS } from "./status-reaction-tool-emojis.js";
+
+const TOOL_REACTION_EMOJIS = new Map([
+  ["bash", "🛠️"],
+  ["computer", "🖱️"],
+  ["mobile_ui", "📱"],
+  ["screen", "🖥️"],
+  ["theme", "🎨"],
+  ["terminal", "⌨️"],
+  ["portal", "🌐"],
+  ["process", "🧰"],
+  ["gateway_process", "🧰"],
+  ["read", "📖"],
+  ["write", "✍️"],
+  ["edit", "📝"],
+  ["personal_instructions", "📝"],
+  ["presence", "🧩"],
+  ["attach", "📎"],
+  ["api", "🌐"],
+  ["browser", "🌐"],
+  ["canvas", "🖼️"],
+  ["dashboard", "📋"],
+  ["nodes", "📱"],
+  ["cron", "⏰"],
+  ["get_goal", "🎯"],
+  ["create_goal", "🎯"],
+  ["update_goal", "🎯"],
+  ["progress_card", "🗺️"],
+  ["ask_user", "❓"],
+  ["secrets", "🔑"],
+  ["suggest_task", "✨"],
+  ["dismiss_task", "🗑️"],
+  ["skill_workshop", "🧰"],
+  ["skill_library", "🧰"],
+  ["openclaw", "🦀"],
+  ["gateway", "🔌"],
+  ["plugins", "🧩"],
+  ["exec", "🛠️"],
+  ["tool_call", "🧰"],
+  ["dispatch_action", "🧰"],
+  ["tool_call_update", "🧰"],
+  ["session_status", "📊"],
+  ["github_publish", "🔀"],
+  ["github_identity_status", "🔐"],
+  ["sessions", "🗂️"],
+  ["sessions_list", "🗂️"],
+  ["conversations_list", "💬"],
+  ["conversations_send", "📨"],
+  ["conversations_turn", "↔️"],
+  ["sessions_send", "📨"],
+  ["sessions_history", "🧾"],
+  ["sessions_search", "🔎"],
+  ["transcripts", "🎙️"],
+  ["sessions_spawn", "🧑‍🔧"],
+  ["agents_wait", "⏳"],
+  ["structured_output", "🧾"],
+  ["subagents", "🤖"],
+  ["agents_list", "🧭"],
+  ["memory_search", "🧠"],
+  ["memory_get", "📓"],
+  ["skills_search", "🔍"],
+  ["skills_read", "📖"],
+  ["web_search", "🔎"],
+  ["web_fetch", "📄"],
+  ["code_execution", "🧮"],
+  ["decision_evaluate", "⚖️"],
+  ["message", "✉️"],
+  ["apply_patch", "🩹"],
+  ["image", "🖼️"],
+  ["view_image", "🖼️"],
+  ["image_generate", "🎨"],
+  ["music_generate", "🎵"],
+  ["video_generate", "🎬"],
+  ["pdf", "📑"],
+  ["sessions_yield", "⏸️"],
+  ["tts", "🔊"],
+]);
 
 export type StatusReactionAdapter = {
   setReaction: (emoji: string) => Promise<void>;
-  /** Clear all status reactions for single-slot platforms such as WhatsApp. */
   clearReaction?: () => Promise<void>;
-  /** Remove a specific reaction emoji (optional — needed for Discord-style platforms). */
   removeReaction?: (emoji: string) => Promise<void>;
 };
 
@@ -18,7 +91,6 @@ export type StatusReactionController = {
   setThinking: () => Promise<void> | void;
   setTool: (toolName?: string) => Promise<void> | void;
   setCompacting: () => Promise<void> | void;
-  /** Cancel any pending debounced emoji (useful before forcing a state transition). */
   cancelPending: () => void;
   setDone: () => Promise<void>;
   setError: () => Promise<void>;
@@ -135,17 +207,15 @@ export function resolveToolEmoji(
   return TOOL_REACTION_EMOJIS.get(normalized) ?? emojis[category];
 }
 
-/** Defer reaction removal until cleanup to avoid flicker without atomic replacement. */
 export function createStatusReactionController(params: {
   enabled: boolean;
   adapter: StatusReactionAdapter;
   initialEmoji: string;
-  /** Acknowledgement keeps one working reaction; only actual errors replace it. */
   presentation?: "activity" | "acknowledgement";
   emojis?: StatusReactionEmojis;
   timing?: StatusReactionTiming;
   onError?: (err: unknown) => void;
-}): StatusReactionController {
+}): StatusReactionController & { adoptInitial: () => void } {
   const { enabled, adapter, initialEmoji, onError } = params;
   const showActivity = params.presentation !== "acknowledgement";
 
@@ -235,7 +305,7 @@ export function createStatusReactionController(params: {
       return;
     }
 
-    for (const emoji of Array.from(activeEmojis)) {
+    for (const emoji of activeEmojis) {
       if (emoji === options.keepEmoji) {
         continue;
       }
@@ -250,10 +320,6 @@ export function createStatusReactionController(params: {
   }
 
   async function applyEmoji(newEmoji: string): Promise<void> {
-    if (!enabled) {
-      return;
-    }
-
     try {
       if (!adapter.removeReaction || !activeEmojis.has(newEmoji)) {
         await adapter.setReaction(newEmoji);
@@ -275,7 +341,6 @@ export function createStatusReactionController(params: {
     }
     const emoji = showActivity ? requestedEmoji : initialEmoji;
 
-    // Skip duplicate sends while still refreshing stall timers for active phases.
     if (emoji === currentEmoji || emoji === pendingEmoji) {
       if (!options.skipStallReset) {
         resetStallTimers();
@@ -313,7 +378,6 @@ export function createStatusReactionController(params: {
     clearActivityTimers();
     const holdGeneration = terminalHoldGeneration;
 
-    // The serialized hold keeps an immediate restore queued, while explicit clear can cancel it.
     return enqueue(async () => {
       await applyEmoji(emoji);
       await removeActiveEmojis({ keepEmoji: emoji });
@@ -340,7 +404,7 @@ export function createStatusReactionController(params: {
         } finally {
           activeEmojis.clear();
         }
-      } else if (adapter.removeReaction) {
+      } else {
         await removeActiveEmojis();
       }
       currentEmoji = "";
@@ -356,7 +420,7 @@ export function createStatusReactionController(params: {
     const alreadyInitial = currentEmoji === initialEmoji;
     const pendingBeforeClear = pendingEmoji;
     const hadDebouncedPending = debounceTimer !== null;
-    const hasExtraActiveEmoji = Array.from(activeEmojis).some((emoji) => emoji !== initialEmoji);
+    const hasExtraActiveEmoji = activeEmojis.size > (activeEmojis.has(initialEmoji) ? 1 : 0);
     clearActivityTimers();
     if (
       !finished &&
@@ -380,6 +444,12 @@ export function createStatusReactionController(params: {
   }
 
   return {
+    adoptInitial() {
+      if (enabled && !finished) {
+        activeEmojis.add(initialEmoji);
+        currentEmoji = initialEmoji;
+      }
+    },
     setQueued: () => scheduleEmoji(emojis.queued, { immediate: true }),
     setThinking: () => scheduleEmoji(emojis.thinking),
     setTool: (toolName) => scheduleEmoji(resolveToolEmoji(toolName, emojis, params.emojis)),

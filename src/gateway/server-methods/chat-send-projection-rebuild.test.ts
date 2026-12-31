@@ -1,10 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { expect, it, vi } from "vitest";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import {
   appendTranscriptMessage,
@@ -12,21 +8,65 @@ import {
   loadSessionEntry,
   loadTranscriptEventsSync,
   patchSessionEntryCore,
+  replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { readActiveTranscriptEntryAnchor } from "../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
-import { runExclusiveSessionStoreWrite } from "../../config/sessions/store-writer.js";
+import * as reconcile from "../../config/sessions/session-transcript-reconcile.js";
+import {
+  holdReconcileAck,
+  useReconcileWorkerObserver,
+} from "../../config/sessions/session-transcript-reconcile.test-support.js";
+import { WRITER_QUEUES } from "../../config/sessions/store-writer-state.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
-import { getActiveSessionWorkAdmissionCount } from "../../sessions/session-lifecycle-admission.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import { getSessionControllerWorkCount } from "../../sessions/session-controller.lifecycle.js";
+import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { confirmPersistedRecording } from "../../sessions/user-turn-transcript-updates.js";
+import { preparePersistedUserTurnMessageForTranscriptWrite } from "../../sessions/user-turn-transcript.metadata.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
+import {
+  holdSessionWriter,
+  observeChatReservation,
+} from "./chat-send-admission-fixtures.test-support.js";
+import * as attachments from "./chat-send-attachments.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
+import { settleCommittedAssistantMedia } from "./chat-transcript-media-enrichment.js";
 import type { RespondFn } from "./types.js";
+
+vi.mock("node:worker_threads", async () =>
+  (
+    await import("../../config/sessions/session-transcript-reconcile.test-support.js")
+  ).createObservedWorkerThreads(),
+);
+const observer = useReconcileWorkerObserver();
+
+async function sendWithStalledRepair(fixture: Awaited<ReturnType<typeof createRebuildingFixture>>) {
+  const hold = holdReconcileAck(observer, "plan-start", fixture.scope.sessionId);
+  const config = fixture.context.getRuntimeConfig;
+  using timer = vi.spyOn(AbortSignal, "timeout");
+  const cfg = { ...config(), timeouts: { "gateway.chat-history-wait": 100 } };
+  fixture.context.getRuntimeConfig = () => cfg;
+  try {
+    const request = fixture.send();
+    await hold.paused;
+    const response = await request;
+    expect(timer).toHaveBeenCalledWith(100);
+    expect(reconcile.isSessionTranscriptIndexReconcileRunning(fixture.databaseOptions)).toBe(true);
+    return response;
+  } finally {
+    fixture.context.getRuntimeConfig = config;
+    observer.onTask = undefined;
+    hold.release();
+  }
+}
 
 installGatewayTestHooks();
 registerAgentSessionLoopTestLifecycle();
@@ -37,6 +77,7 @@ async function createRebuildingFixture() {
     active: false,
     persistDuringDispatch: true,
   });
+  const runId = fixture.params.idempotencyKey;
   await appendTranscriptMessage(fixture.scope, {
     eventId: "current-leaf",
     message: { role: "assistant", content: "Existing response.", timestamp: 2 },
@@ -45,35 +86,24 @@ async function createRebuildingFixture() {
   const databaseOptions = toDatabaseOptions(resolveSqliteScope(fixture.scope));
   await waitForSessionTranscriptIndexReconcile(databaseOptions);
   const before = loadTranscriptEventsSync(fixture.scope);
-  const beforeSession = loadSessionEntry(fixture.scope);
-  const markRebuilding = () => {
-    // Fault injection changes real projection state, not the reader or error classifier.
+  const markRebuilding = () =>
     openOpenClawAgentDatabase(databaseOptions)
       .db.prepare(
         "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
       )
       .run(fixture.scope.sessionId);
-  };
   const assertNoDispatch = async () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-    expect(fixture.context.chatAbortControllers.size).toBe(0);
-    expect(fixture.context.chatQueuedTurns.size).toBe(0);
-    expect(
-      fixture.context.dedupe.has(pendingChatSendDedupeKey(fixture.params.idempotencyKey)),
-    ).toBe(false);
+    expect(rpcSourceTesting.size).toBe(0);
+    expect(fixture.context.dedupe.has(pendingChatSendDedupeKey(runId))).toBe(false);
     expect(await listSessionPendingInputs(fixture.scope)).toEqual({ items: [], total: 0 });
     expect(loadTranscriptEventsSync(fixture.scope)).toEqual(before);
-    expect(getActiveSessionWorkAdmissionCount()).toBe(0);
+    expect(getSessionControllerWorkCount()).toBe(0);
   };
-  const send = async () => {
+  const send = async (method = "chat.send", params: unknown = fixture.params) => {
     const respond = vi.fn<RespondFn>();
     await handleGatewayRequest({
-      req: {
-        type: "req",
-        id: fixture.params.idempotencyKey,
-        method: "chat.send",
-        params: fixture.params,
-      },
+      req: { type: "req", id: runId, method, params },
       client: fixture.client,
       context: fixture.context,
       respond,
@@ -83,10 +113,10 @@ async function createRebuildingFixture() {
   };
   return {
     ...fixture,
+    sendBound: fixture.send,
     send,
     databaseOptions,
-    before,
-    beforeSession,
+    beforeSession: loadSessionEntry(fixture.scope),
     markRebuilding,
     assertNoDispatch,
     async [Symbol.asyncDispose]() {
@@ -96,10 +126,50 @@ async function createRebuildingFixture() {
   };
 }
 
+it("admits a guarded follow-up immediately after confirming a recording in a large chat", async () => {
+  await using fixture = await createRebuildingFixture();
+  const { scope } = fixture;
+  await appendTranscriptMessage(scope, {
+    eventId: "long",
+    message: { role: "user", content: "x".repeat(4 * 1024 * 1024), timestamp: 3 },
+  });
+  const message = preparePersistedUserTurnMessageForTranscriptWrite(
+    {
+      role: "user",
+      content: "",
+      timestamp: 4,
+      __openclaw: { chatSendRuntime: { recordingRevision: "revision" } },
+    },
+    scope,
+  );
+  expect(message?.excludeFromContext).toBe(true);
+  await appendTranscriptMessage(scope, { eventId: "clip", message });
+  await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
+  const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "clip" });
+  if (!anchor) {
+    throw new Error("Missing recording anchor");
+  }
+  const admission = { ...anchor, logicalTurnId: "clip", role: "user" as const };
+  const state = () =>
+    openOpenClawAgentDatabase(fixture.databaseOptions)
+      .db.prepare(
+        "SELECT needs_rebuild, context_eligible FROM session_transcript_index_state JOIN session_transcript_active_events USING (session_id) WHERE session_id = ? AND event_seq = ?",
+      )
+      .get(scope.sessionId, anchor.rawSeq);
+  expect(await confirmPersistedRecording(admission, "other")).toBeUndefined();
+  expect(state()).toMatchObject({ needs_rebuild: 0, context_eligible: 0 });
+  expect(await confirmPersistedRecording(admission, "revision")).toBeDefined();
+  expect(state()).toMatchObject({ needs_rebuild: 0, context_eligible: 1 });
+  fixture.params.expectedLeafEntryId = "clip";
+  expect((await fixture.send()).mock.calls[0]?.[0]).toBe(true);
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+});
+
 function expectRebuildingResponse(respond: ReturnType<typeof vi.fn<RespondFn>>) {
   expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
     code: "UNAVAILABLE",
-    message: "session transcript is rebuilding; retry shortly",
+    message: "Chat history is rebuilding. Try again shortly.",
     details: { method: "chat.send" },
     retryable: true,
     retryAfterMs: 250,
@@ -107,166 +177,368 @@ function expectRebuildingResponse(respond: ReturnType<typeof vi.fn<RespondFn>>) 
   expect(JSON.stringify(respond.mock.calls)).not.toContain("cloud-session");
 }
 
-describe("registered chat.send during SQLite projection rebuild", () => {
-  it("rejects without mutation, then admits the same safe retry exactly once after reconciliation", async () => {
-    await using fixture = await createRebuildingFixture();
-    fixture.markRebuilding();
-    const rejected = await fixture.send();
-    expectRebuildingResponse(rejected);
-    await fixture.assertNoDispatch();
-    expect(loadSessionEntry(fixture.scope)).toEqual(fixture.beforeSession);
-    await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
-    const accepted = await fixture.send();
-    expect(accepted.mock.calls[0]?.[0]).toBe(true);
-    expect(accepted.mock.calls[0]?.[1]).toMatchObject({ status: "started" });
-    await fixture.finishDispatch();
-    const after = loadTranscriptEventsSync(fixture.scope);
-    expect(
-      after.filter(
-        (event) =>
-          isRecord(event) &&
-          event.type === "message" &&
-          isRecord(event.message) &&
-          event.message.role === "user",
-      ),
-    ).toHaveLength(2);
-    const replay = await fixture.send();
-    expect(replay.mock.calls[0]?.[0]).toBe(true);
-    expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
-    expect(loadTranscriptEventsSync(fixture.scope)).toEqual(after);
-  });
-
-  it.each(["active leaf", "settings"] as const)(
-    "still rejects changed %s on the retry",
-    async (change) => {
-      await using fixture = await createRebuildingFixture();
-      fixture.params.expectedPermissionMode = null;
-      fixture.markRebuilding();
-      expectRebuildingResponse(await fixture.send());
-      await fixture.assertNoDispatch();
-      await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
-      if (change === "active leaf") {
-        fixture.params.expectedLeafEntryId = "obsolete-leaf";
-      } else {
-        await patchSessionEntryCore(fixture.scope, () => ({ permissionMode: "full" }));
-      }
-      const response = await fixture.send();
-      expect(response.mock.calls[0]?.[2]).toMatchObject({
-        code: "INVALID_REQUEST",
-        details: {
-          reason: change === "active leaf" ? "active-leaf-changed" : "session-settings-changed",
-        },
-      });
-      await fixture.assertNoDispatch();
+it("does not wait on healthy admission or prepare a committed attachment again on cold replay", async () => {
+  await using fixture = await createRebuildingFixture();
+  using preparation = vi.spyOn(attachments, "prepareChatSendAttachments");
+  using wait = vi.spyOn(reconcile, "waitForSessionTranscriptProjection");
+  fixture.params.attachments = [
+    {
+      type: "file",
+      mimeType: "text/plain",
+      fileName: "review.txt",
+      content: Buffer.from("Original file").toString("base64"),
     },
-  );
+  ];
+  const accepted = await fixture.send();
+  expect(accepted.mock.calls[0]?.[0]).toBe(true);
+  expect(wait).not.toHaveBeenCalled();
+  await fixture.finishDispatch();
+  const before = loadTranscriptEventsSync(fixture.scope);
+  fixture.context.dedupe.clear();
+  fixture.markRebuilding();
+  expectRebuildingResponse(await fixture.send());
+  await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
+  expect(preparation).toHaveBeenCalledOnce();
+  expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+  expect(loadTranscriptEventsSync(fixture.scope)).toEqual(before);
+});
 
-  it.for(["expired", "removed", "lifecycle rotation", "chat abort"] as const)(
-    "never revives a %s reservation while projection is rebuilding",
-    async (change, { signal }) => {
-      await using fixture = await createRebuildingFixture();
-      const entered = createDeferred();
-      const release = createDeferred();
-      const writer = runExclusiveSessionStoreWrite(fixture.scope.storePath, async () => {
-        entered.resolve();
-        await release.promise;
-      });
-      let request: ReturnType<typeof fixture.send> | undefined;
-      try {
-        await entered.promise;
-        fixture.markRebuilding();
-        const key = pendingChatSendDedupeKey(fixture.params.idempotencyKey);
-        const reserved = createDeferred();
-        const setDedupe = fixture.context.dedupe.set.bind(fixture.context.dedupe);
-        // Observe real admission while the writer gate prevents it from completing.
-        const observeReservation = vi
-          .spyOn(fixture.context.dedupe, "set")
-          .mockImplementation((pendingKey, entry) => {
-            const result = setDedupe(pendingKey, entry);
-            if (pendingKey === key) {
-              reserved.resolve();
-            }
-            return result;
-          });
-        try {
-          request = fixture.send();
-          await withinTest(
-            awaitGateBeforeSettlement(
-              reserved.promise,
-              request,
-              "chat.send settled before its pending reservation",
-            ),
-            signal,
-          );
-          expect(fixture.context.dedupe.has(key)).toBe(true);
-        } finally {
-          observeReservation.mockRestore();
-        }
-        if (change === "removed") {
-          fixture.context.dedupe.delete(key);
-        } else if (change === "expired") {
-          const reservation = fixture.context.dedupe.get(key);
-          if (!reservation || !isRecord(reservation.payload)) {
-            throw new Error("Expected a live pending chat reservation");
-          }
-          fixture.context.dedupe.set(key, {
-            ...reservation,
-            payload: { ...reservation.payload, expiresAtMs: 1 },
-          });
-        } else if (change === "lifecycle rotation") {
-          rotateAgentEventLifecycleGeneration();
-        } else {
-          const abortResponse = vi.fn<RespondFn>();
-          await handleGatewayRequest({
-            req: {
-              type: "req",
-              id: "cancel-pending",
-              method: "chat.abort",
-              params: {
-                sessionKey: fixture.scope.sessionKey,
-                runId: fixture.params.idempotencyKey,
-              },
-            },
-            client: fixture.client,
-            context: fixture.context,
-            respond: abortResponse,
-            isWebchatConnect: () => true,
-          });
-          expect(abortResponse.mock.calls[0]?.[1]).toMatchObject({ aborted: true });
-        }
-        release.resolve();
-        await writer;
-        const response = await request;
-        expect(JSON.stringify(response.mock.calls)).not.toContain("cloud-session");
-        await fixture.assertNoDispatch();
-        await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
+it("preserves the order of two sends across the same repair", async ({ signal }) => {
+  await using fixture = await createRebuildingFixture();
+  const hold = holdReconcileAck(observer, "plan-start", fixture.scope.sessionId);
+  fixture.markRebuilding();
+  const first = fixture.send();
+  const secondParams = { ...fixture.params, message: "Second question", idempotencyKey: "second" };
+  let second: ReturnType<typeof fixture.send> | undefined;
+  try {
+    await withinTest(hold.paused, signal);
+    using reservation = observeChatReservation(fixture.context, "second");
+    second = fixture.sendBound(undefined, {}, secondParams);
+    await withinTest(reservation.wait(second), signal);
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  } finally {
+    observer.onTask = undefined;
+    hold.release();
+  }
+  expect((await first).mock.calls[0]?.[0]).toBe(true);
+  fixture.releaseDispatch();
+  expect((await second).mock.calls[0]?.[0]).toBe(true);
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);
+  expect(
+    dispatchInboundMessageMock.mock.calls.map(([request]) => request.ctx.BodyForAgent),
+  ).toEqual([fixture.params.message, secondParams.message]);
+});
+
+it("admits the original guarded send once after outgoing media settles in a large chat", async () => {
+  await using fixture = await createRebuildingFixture();
+  const { scope, databaseOptions } = fixture;
+  await appendTranscriptMessage(scope, {
+    eventId: "long",
+    message: { role: "user", content: "x".repeat(4 * 1024 * 1024), timestamp: 3 },
+  });
+  const url = "https://example.test/chart.png";
+  await appendTranscriptMessage(scope, {
+    eventId: "report",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "Chart ready.\nMEDIA:" + url }],
+      stopReason: "stop",
+      timestamp: 4,
+      __openclaw: { runId: "chart-run" },
+    },
+  });
+  await waitForSessionTranscriptIndexReconcile(databaseOptions);
+  const state = () =>
+    openOpenClawAgentDatabase(databaseOptions)
+      .db.prepare(
+        "SELECT needs_rebuild,leaf_event_id FROM session_transcript_index_state WHERE session_id=?",
+      )
+      .get(scope.sessionId);
+  expect(state()).toMatchObject({ needs_rebuild: 0, leaf_event_id: "report" });
+  const media = { type: "image" as const, url };
+  const result = await settleCommittedAssistantMedia({
+    scope,
+    messageId: "report",
+    runId: "chart-run",
+    content: [{ type: "text", text: "Chart ready." }, media],
+    mediaUrls: [url],
+    mediaBySource: new Map([[url, [media]]]),
+    expectedLifecycleRevision: null,
+    assertCurrent() {},
+  });
+  expect(result?.messageId).toBe("report");
+  expect(state()).toMatchObject({ needs_rebuild: 1, leaf_event_id: "report" });
+  fixture.params.expectedLeafEntryId = "report";
+  using timer = vi.spyOn(AbortSignal, "timeout");
+  const accepted = await fixture.send();
+  expect(timer).toHaveBeenCalledWith(3000);
+  expect(accepted.mock.calls[0]).toMatchObject({ 0: true, 1: { status: "started" } });
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+  expect(loadTranscriptEventsSync(scope)).toHaveLength(6);
+});
+
+it("rejects without mutation, then admits the same safe retry exactly once after reconciliation", async () => {
+  await using fixture = await createRebuildingFixture();
+  fixture.markRebuilding();
+  expectRebuildingResponse(await sendWithStalledRepair(fixture));
+  await fixture.assertNoDispatch();
+  expect(loadSessionEntry(fixture.scope)).toEqual(fixture.beforeSession);
+  await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
+  const accepted = await fixture.send();
+  expect(accepted.mock.calls[0]).toMatchObject({ 0: true, 1: { status: "started" } });
+  await fixture.finishDispatch();
+  const after = loadTranscriptEventsSync(fixture.scope);
+  expect(
+    after.filter(
+      (event) =>
+        isRecord(event) &&
+        event.type === "message" &&
+        isRecord(event.message) &&
+        event.message.role === "user",
+    ),
+  ).toHaveLength(2);
+  const replay = await fixture.send();
+  expect(replay.mock.calls[0]?.[0]).toBe(true);
+  expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+  expect(loadTranscriptEventsSync(fixture.scope)).toEqual(after);
+});
+
+it.each(["active leaf", "settings"] as const)(
+  "still rejects changed %s on the retry",
+  async (change) => {
+    await using fixture = await createRebuildingFixture();
+    fixture.params.expectedPermissionMode = null;
+    fixture.markRebuilding();
+    expectRebuildingResponse(await sendWithStalledRepair(fixture));
+    await fixture.assertNoDispatch();
+    await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
+    if (change === "active leaf") {
+      fixture.params.expectedLeafEntryId = "obsolete-leaf";
+    } else {
+      await patchSessionEntryCore(fixture.scope, () => ({ permissionMode: "full" }));
+    }
+    const response = await fixture.send();
+    expect(response.mock.calls[0]?.[2]).toMatchObject({
+      code: "INVALID_REQUEST",
+      details: {
+        reason: change === "active leaf" ? "active-leaf-changed" : "session-settings-changed",
+      },
+    });
+    await fixture.assertNoDispatch();
+  },
+);
+
+it.for(["caller deadline", "operation deadline", "abort"] as const)(
+  "withdraws a blocked writer after repair on %s",
+  async (change, { signal }) => {
+    await using fixture = await createRebuildingFixture();
+    const { scope, params } = fixture;
+    const cfg = {
+      ...fixture.context.getRuntimeConfig(),
+      timeouts: { "gateway.chat-history-wait": change === "operation deadline" ? 2000 : 10000 },
+    };
+    fixture.context.getRuntimeConfig = () => cfg;
+    if (change === "caller deadline") {
+      params.timeoutMs = 2000;
+    }
+    const hold = holdReconcileAck(observer, "plan-start", scope.sessionId);
+    fixture.markRebuilding();
+    const request = fixture.send();
+    let writer: ReturnType<typeof holdSessionWriter> | undefined;
+    try {
+      await withinTest(hold.paused, signal);
+      writer = holdSessionWriter(scope.storePath);
+      await withinTest(writer.entered, signal);
+      hold.release();
+      await withinTest(waitForSessionTranscriptIndexReconcile(fixture.databaseOptions), signal);
+      const pending = () => WRITER_QUEUES.get(scope.storePath)?.pending;
+      await vi.waitFor(() => expect(pending()).toHaveLength(1));
+      if (change === "abort") {
+        const stopped = await fixture.send("chat.abort", {
+          sessionKey: scope.sessionKey,
+          runId: params.idempotencyKey,
+        });
+        expect(stopped.mock.calls[0]?.[1]).toMatchObject({ aborted: true });
+      }
+      const started = performance.now();
+      const response = await withinTest(request, signal);
+      expect(performance.now() - started).toBeLessThan(change === "abort" ? 1000 : 3000);
+      if (change === "abort") {
         expect(response.mock.calls[0]?.[1]).toMatchObject({
           status: "timeout",
           summary: "aborted",
         });
-        const retry = await fixture.send();
-        expect(retry).toHaveBeenCalledExactlyOnceWith(
-          true,
-          expect.objectContaining({ status: "timeout", summary: "aborted" }),
-          undefined,
-          { cached: true },
-        );
-        fixture.params.message = "A different input must not reuse the aborted request.";
-        const conflict = await fixture.send();
-        expect(conflict).toHaveBeenCalledExactlyOnceWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "INVALID_REQUEST",
-            details: { reason: "chat-request-conflict" },
-          }),
-        );
-        await fixture.assertNoDispatch();
-      } finally {
-        release.resolve();
-        await writer;
-        await request;
+      } else {
+        expectRebuildingResponse(response);
       }
-    },
-  );
-});
+      expect(pending()).toHaveLength(0);
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    } finally {
+      observer.onTask = undefined;
+      hold.release();
+      writer?.release();
+      await writer?.finished;
+      await request;
+    }
+    await fixture.assertNoDispatch();
+  },
+);
+
+it.for(["branch", "settings", "session", "access", "abort", "caller deadline"] as const)(
+  "does not dispatch after a change during history recovery: %s",
+  async (change, { signal }) => {
+    await using fixture = await createRebuildingFixture();
+    const { scope, params } = fixture;
+    const seed = fixture.activeTranscript.at(-1);
+    if (!isRecord(seed) || typeof seed.id !== "string" || !fixture.beforeSession) {
+      throw new Error("Missing original session anchor");
+    }
+    params.expectedPermissionMode = null;
+    const config = fixture.context.getRuntimeConfig();
+    const cfg = { ...config, timeouts: { "gateway.chat-history-wait": 10000 } };
+    fixture.context.getRuntimeConfig = () => cfg;
+    if (change === "caller deadline") {
+      params.timeoutMs = 1500;
+    }
+    const hold = holdReconcileAck(observer, "plan-start", scope.sessionId);
+    fixture.markRebuilding();
+    let revoked = false;
+    using timer = vi.spyOn(AbortSignal, "timeout");
+    const request = fixture.sendBound(vi.fn(), {
+      sessionMutationCommitGuard: () => {
+        if (revoked) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+      },
+    });
+    try {
+      await withinTest(hold.paused, signal);
+      const writer = holdSessionWriter(scope.storePath);
+      try {
+        await withinTest(writer.entered, signal);
+        if (change !== "caller deadline") {
+          expect(timer).toHaveBeenCalledWith(10000);
+        }
+        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      } finally {
+        writer.release();
+        await writer.finished;
+      }
+      if (change === "settings") {
+        await patchSessionEntryCore(scope, () => ({ permissionMode: "full" }));
+      } else if (change === "session") {
+        await replaceSessionEntry(scope, { ...fixture.beforeSession, sessionId: "replacement" });
+      } else if (change === "branch") {
+        await appendTranscriptMessage(scope, {
+          eventId: "sibling",
+          parentId: seed.id,
+          message: { role: "assistant", content: "Other branch" },
+        });
+      } else if (change === "access") {
+        revoked = true;
+      } else {
+        if (change === "abort") {
+          const stopped = await fixture.send("chat.abort", {
+            sessionKey: scope.sessionKey,
+            runId: params.idempotencyKey,
+          });
+          expect(stopped.mock.calls[0]?.[1]).toMatchObject({ aborted: true });
+        }
+        const result = await withinTest(request, signal);
+        expect(result.mock.calls[0]?.[1]).not.toMatchObject({ status: "started" });
+        expect(reconcile.isSessionTranscriptIndexReconcileRunning(fixture.databaseOptions)).toBe(
+          true,
+        );
+      }
+    } finally {
+      observer.onTask = undefined;
+      hold.release();
+    }
+    const result = await request;
+    if (change !== "abort" && change !== "caller deadline") {
+      expect(result.mock.calls[0]?.[0]).toBe(false);
+    }
+    await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(await listSessionPendingInputs(scope)).toEqual({ items: [], total: 0 });
+    expect(
+      loadTranscriptEventsSync(scope).some(
+        (event) =>
+          isRecord(event) && isRecord(event.message) && event.message.content === params.message,
+      ),
+    ).toBe(false);
+  },
+);
+
+it.for(["expired", "removed", "lifecycle rotation", "chat abort"] as const)(
+  "never revives a %s reservation while projection is rebuilding",
+  async (change, { signal }) => {
+    await using fixture = await createRebuildingFixture();
+    const runId = fixture.params.idempotencyKey;
+    const writer = holdSessionWriter(fixture.scope.storePath);
+    let request: ReturnType<typeof fixture.send> | undefined;
+    try {
+      await writer.entered;
+      fixture.markRebuilding();
+      let key: string;
+      {
+        using reservation = observeChatReservation(fixture.context, runId);
+        key = reservation.key;
+        request = fixture.send();
+        await withinTest(reservation.wait(request), signal);
+        expect(fixture.context.dedupe.has(key)).toBe(true);
+      }
+      if (change === "removed") {
+        fixture.context.dedupe.delete(key);
+      } else if (change === "expired") {
+        const reservation = fixture.context.dedupe.get(key);
+        if (!reservation || !isRecord(reservation.payload)) {
+          throw new Error("Expected a live pending chat reservation");
+        }
+        fixture.context.dedupe.set(key, {
+          ...reservation,
+          payload: { ...reservation.payload, expiresAtMs: 1 },
+        });
+      } else if (change === "lifecycle rotation") {
+        rotateAgentEventLifecycleGeneration();
+      } else {
+        const abortResponse = await fixture.send("chat.abort", {
+          sessionKey: fixture.scope.sessionKey,
+          runId,
+        });
+        expect(abortResponse.mock.calls[0]?.[1]).toMatchObject({ aborted: true });
+      }
+      writer.release();
+      await writer.finished;
+      const response = await request;
+      expect(JSON.stringify(response.mock.calls)).not.toContain("cloud-session");
+      await fixture.assertNoDispatch();
+      await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
+      const aborted = { status: "timeout", summary: "aborted" };
+      expect(response.mock.calls[0]?.[1]).toMatchObject(aborted);
+      const retry = await fixture.send();
+      expect(retry).toHaveBeenCalledExactlyOnceWith(
+        true,
+        expect.objectContaining(aborted),
+        undefined,
+        { cached: true },
+      );
+      fixture.params.message = "A different input must not reuse the aborted request.";
+      expect(await fixture.send()).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          details: { reason: "chat-request-conflict" },
+        }),
+      );
+      await fixture.assertNoDispatch();
+    } finally {
+      writer.release();
+      await writer.finished;
+      await request;
+    }
+  },
+);

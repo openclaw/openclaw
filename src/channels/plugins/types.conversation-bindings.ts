@@ -1,18 +1,34 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SessionBindingRecord } from "../../infra/outbound/session-binding.types.js";
 
 export type ChannelConversationBindingSupport = {
+  prepareFork?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    source: { conversationId: string; parentConversationId?: string; threadId?: string };
+    sourceMessageId?: string;
+    isGroup: boolean;
+    senderId?: string;
+    title?: string;
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+  }) => Promise<
+    | { ok: false; reason: string }
+    | {
+        ok: true;
+        assertCurrent?: () => void;
+        formatRecap?: (text: string) => Pick<ReplyPayload, "text" | "channelData" | "presentation">;
+        create: (targetSessionKey: string) => Promise<{
+          binding: SessionBindingRecord;
+          url?: string;
+          notice?: string;
+        }>;
+      }
+  >;
   supportsCurrentConversationBinding?: boolean;
   isCurrentConversationBindingSupported?: (params: { accountId: string }) => boolean;
-  /** Declares that live bindings come from a channel-registered adapter, never generic storage. */
   bindingStore?: "adapter";
-  /**
-   * Preferred placement when a command is started from a top-level conversation
-   * without an existing native thread id.
-   *
-   * - `current`: bind/spawn in the current conversation
-   * - `child`: create a child thread/conversation first
-   */
   defaultTopLevelPlacement?: "current" | "child";
   resolveConversationRef?: (params: {
     accountId?: string | null;

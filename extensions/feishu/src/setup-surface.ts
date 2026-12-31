@@ -189,7 +189,6 @@ async function runNewAppFlow(params: {
   const { prompter, options } = params;
   let next = params.cfg;
 
-  // Resolve target account: defaultAccount > first account key > top-level.
   const targetAccountId = resolveDefaultFeishuAccountId(next);
 
   let appId: string | null;
@@ -276,9 +275,6 @@ async function runNewAppFlow(params: {
   })) as "allowlist" | "open" | "disabled";
 
   const configProgress = prompter.progress(t("wizard.feishu.configuring"));
-  await new Promise((resolve) => {
-    setTimeout(resolve, 50);
-  });
 
   next = patchFeishuConfig(next, targetAccountId, {
     ...(appId && appSecret ? { appId, appSecret, connectionMode: "websocket" } : {}),
@@ -301,7 +297,6 @@ async function runEditFlow(params: {
   const { cfg, prompter, options } = params;
   const feishuCfg = cfg.channels?.feishu as FeishuConfig | undefined;
 
-  // Supports both plain string and SecretRef (env-backed) appId values.
   const resolveAppIdLabel = (value: unknown): string | undefined => {
     const asString = normalizeString(value);
     if (asString) {
@@ -377,9 +372,7 @@ export const feishuSetupWizard: ChannelSetupWizard = {
         try {
           const { probeFeishu } = await import("./probe.js");
           probeResult = await probeFeishu(account);
-        } catch {
-          // The optional connection probe must not prevent configuring credentials offline.
-        }
+        } catch {}
       }
       if (!configured) {
         return [`Feishu: ${t("wizard.channels.statusNeedsAppCredentials")}`];

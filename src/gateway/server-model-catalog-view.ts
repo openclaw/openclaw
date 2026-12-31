@@ -9,7 +9,6 @@ import {
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { PreparedGatewayModelCatalog } from "./server-model-catalog.types.js";
 
-// Captured facts follow their view's lifetime without widening the public Gateway context.
 const factsByCatalog = new WeakMap<
   PreparedGatewayModelCatalog,
   { metadata: PluginMetadataSnapshot; rowPolicy?: ReturnType<typeof captureSessionRowPolicy> }
@@ -32,13 +31,11 @@ function captureSessionRowPolicy(params: {
   const index = new Map(metadata.index.plugins.map((plugin) => [plugin.pluginId, plugin]));
   const codePolicy = (pluginId: string, value: object) => {
     const owner = getPluginValueInstance(value);
-    // Managed wrappers change on reload; their captured code and plugin config own policy.
     return owner &&
       (owner.sourceDigest !== undefined || metadata.byPluginId.get(pluginId)?.origin === "bundled")
       ? { sourceDigest: owner.sourceDigest }
       : { unmanaged: value };
   };
-  // Prepared thinking callbacks have the same code/config lifetime as their registrations.
   const catalogFacts = (
     entries:
       | readonly (PreparedGatewayModelCatalog["entries"][number] & ThinkingCatalogPolicyCarrier)[]
@@ -70,7 +67,6 @@ function captureSessionRowPolicy(params: {
       rootDir,
       code: codePolicy(pluginId, provider),
       id: provider.id,
-      // Managed array wrappers compare by generation even when their elements match.
       aliases: provider.aliases ? [...provider.aliases] : undefined,
       hookAliases: provider.hookAliases ? [...provider.hookAliases] : undefined,
       thinking: Boolean(provider.resolveThinkingProfile),
@@ -161,6 +157,7 @@ export function createPreparedGatewayModelCatalog(
     pluginRegistry?: SessionRowPolicyRegistry;
     metadataSnapshot?: PluginMetadataSnapshot;
     config?: OpenClawConfig;
+    includeSessionRowPolicy?: boolean;
   },
 ): PreparedGatewayModelCatalog {
   const catalog: PreparedGatewayModelCatalog = {
@@ -169,16 +166,16 @@ export function createPreparedGatewayModelCatalog(
     pluginRegistry: params.pluginRegistry,
   };
   if (params.metadataSnapshot) {
-    // Row dependencies retain their selected generation's manifests and config policy.
     factsByCatalog.set(catalog, {
       metadata: params.metadataSnapshot,
-      rowPolicy: params.pluginRegistry
-        ? captureSessionRowPolicy({
-            ...params,
-            metadataSnapshot: params.metadataSnapshot,
-            pluginRegistry: params.pluginRegistry,
-          })
-        : undefined,
+      rowPolicy:
+        params.pluginRegistry && params.includeSessionRowPolicy !== false
+          ? captureSessionRowPolicy({
+              ...params,
+              metadataSnapshot: params.metadataSnapshot,
+              pluginRegistry: params.pluginRegistry,
+            })
+          : undefined,
     });
   }
   return catalog;
@@ -194,7 +191,6 @@ export function readPreparedGatewayModelCatalogMetadata(
   return catalog ? factsByCatalog.get(catalog)?.metadata : undefined;
 }
 
-/** A prepared miss stays authoritative instead of starting discovery during presentation. */
 export function readPreparedGatewayModelMetadata(
   cfg: OpenClawConfig,
   catalog?: PreparedGatewayModelCatalog,

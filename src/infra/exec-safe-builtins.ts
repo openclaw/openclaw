@@ -1,9 +1,5 @@
-// Classifies closed POSIX shell builtins for exec allowlist checks.
 import { isWindowsPlatform, type ExecCommandSegment } from "./exec-approvals-analysis.js";
 
-// POSIX shell builtins that cannot execute external code or mutate environment state on their
-// own. Shell allowlist evaluation handles them as a closed internal set instead of path-based
-// safeBins matching.
 const DEFAULT_SAFE_BUILTINS: ReadonlySet<string> = new Set([
   ":",
   "cd",
@@ -13,22 +9,60 @@ const DEFAULT_SAFE_BUILTINS: ReadonlySet<string> = new Set([
   "true",
 ]);
 
-/** Returns true when a parsed POSIX shell segment is one of the closed safe builtin forms. */
+const UNSAFE_PREDICATE_BUILTIN_OPERANDS: ReadonlySet<string> = new Set(["-v"]);
+
 export function isSafeBuiltinSegment(params: {
   segment: ExecCommandSegment;
   platform?: string | null;
 }): boolean {
-  // Builtin semantics here are POSIX shell. On Windows the host shell is PowerShell, where
-  // these tokens have different meaning (cd is an alias to Set-Location, etc.); defer.
   if (isWindowsPlatform(params.platform ?? process.platform)) {
     return false;
   }
-  const head = params.segment.argv[0]?.trim().toLowerCase();
+  const head = params.segment.argv[0]?.trim();
   if (!head) {
     return false;
   }
   if (head === "[") {
-    return params.segment.argv.at(-1) === "]" || params.segment.raw.trim().endsWith("]");
+    return isSafePredicateBuiltinArgv(params.segment.argv, {
+      requiresClosingBracket: true,
+      fallbackRawCheck: params.segment.raw,
+      head,
+    });
   }
-  return DEFAULT_SAFE_BUILTINS.has(head);
+  if (!DEFAULT_SAFE_BUILTINS.has(head)) {
+    return false;
+  }
+  if (head === "test") {
+    return isSafePredicateBuiltinArgv(params.segment.argv, {
+      fallbackRawCheck: params.segment.raw,
+      head,
+    });
+  }
+  return true;
+}
+
+function isSafePredicateBuiltinArgv(
+  argv: ReadonlyArray<string | undefined>,
+  params: { requiresClosingBracket?: boolean; fallbackRawCheck: string; head: "test" | "[" },
+): boolean {
+  if (params.requiresClosingBracket) {
+    if (argv.at(-1) !== "]" && !params.fallbackRawCheck.trim().endsWith("]")) {
+      return false;
+    }
+  }
+  if (argv.some((token) => UNSAFE_PREDICATE_BUILTIN_OPERANDS.has(token?.trim() ?? ""))) {
+    return false;
+  }
+  const source = params.fallbackRawCheck.trim();
+  const afterHead = source.slice(params.head.length);
+  if (!source.startsWith(params.head) || (afterHead.length > 0 && !/^\s/u.test(afterHead))) {
+    return false;
+  }
+  const operands = source.slice(params.head.length, params.requiresClosingBracket ? -1 : undefined);
+  for (const char of operands) {
+    if ("\\$`*?{}[]".includes(char)) {
+      return false;
+    }
+  }
+  return true;
 }

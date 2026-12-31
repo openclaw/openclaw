@@ -1,7 +1,9 @@
 import { normalizeChatType } from "../channels/chat-type.js";
 import {
+  combineAgentRunTerminalOutcomes,
   readAgentRunTerminalOutcome,
   recordAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
@@ -31,7 +33,6 @@ import type {
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
 import { finalizeInboundContext } from "./reply/inbound-context.js";
-import { REPLY_ADMISSION_TICKET } from "./reply/reply-admission-ticket.js";
 import {
   createReplyDispatchSettledCounts,
   REPLY_DISPATCH_OUTCOME_COUNTS,
@@ -44,6 +45,7 @@ import {
   type ReplyDispatcher,
 } from "./reply/reply-dispatcher.types.js";
 import { REPLY_OPERATION_RUN_STATE } from "./reply/reply-operation-run-state.js";
+import { clearReplySourceInput } from "./reply/reply-source-binding.js";
 import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./reply/source-turn-id.js";
 import { withReplySystemEventContext } from "./reply/system-event-session-key.js";
 import type { FinalizedMsgContext } from "./templating.js";
@@ -100,7 +102,6 @@ function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
     getCancelledCounts: () => mapReplyDispatchCounts(counts, (value) => value.cancelled),
     getFailedCounts: () =>
       mapReplyDispatchCounts(counts, (value) => value.failedBeforeSend + value.failedAfterSend),
-    // The physical channel dispatcher belongs to the root, not an individual participant.
     markComplete: () => {},
   };
 }
@@ -143,7 +144,6 @@ function prepareParticipant(
           CommandInterpretationSuppressed: true,
           MessageSid: turn.messageId,
           MessageSidFull: params.ctx.MessageSidFull ?? params.ctx.MessageSid,
-          // Keep transport reply references anchored to the physical inbound message.
           ReplyToId: params.ctx.ReplyToId ?? params.ctx.MessageSid,
           ReplyToIdFull: params.ctx.ReplyToIdFull ?? params.ctx.MessageSidFull,
         }
@@ -166,7 +166,7 @@ function prepareParticipant(
     ctx,
     dispatcher: participantDispatcher(params.dispatcher),
     replyOptions: withReplySystemEventContext(
-      {
+      clearReplySourceInput({
         ...original,
         abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
         turnAdoptionLifecycle: undefined,
@@ -181,6 +181,7 @@ function prepareParticipant(
         prepareAssistantTranscriptMessage: undefined,
         suppressNextUserMessagePersistence: undefined,
         messageInjectionDisposition: undefined,
+        messageInjectionRejection: undefined,
         runId: undefined,
         ...observeAgentRunStart(original, (start) => {
           runState.runId = start.runId;
@@ -190,12 +191,13 @@ function prepareParticipant(
         onSessionPrepared: undefined,
         replyOperation: undefined,
         [REPLY_OPERATION_RUN_STATE]: undefined,
-        [REPLY_ADMISSION_TICKET]: undefined,
         onQueuedFollowupReplyBatch: undefined,
         onQueuedFollowupAdmitted: undefined,
         onQueuedFollowupSettled: undefined,
         queuedDeliveryCorrelations: undefined,
-      },
+        prepareQueuedOriginReply: undefined,
+        queuedOriginReply: undefined,
+      }),
       { sessionKey },
     ),
   };
@@ -214,7 +216,6 @@ function resolvePeer(ctx: FinalizedMsgContext, channel: string): string | undefi
   return unprefixed.replace(/^(?:group|channel):/, "");
 }
 
-/** Returns undefined for ordinary single-agent turns, including exclusively bound ACP rooms. */
 export async function dispatchGroupThread(
   params: DispatchFromConfigParams,
   dispatch: DispatchReplyFromConfig,
@@ -264,7 +265,6 @@ export async function dispatchGroupThread(
     formatReply: params.replyOptions?.groupThreadReplyFormatter,
     runTurn: async (turn) => {
       await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
-      // Direct-message routing may already isolate accounts and chat-qualified topics.
       const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
       let sessionKey = resolvedDirectKey
         ? toAgentStoreSessionKey({
@@ -323,13 +323,15 @@ export async function dispatchGroupThread(
       : {}),
     ...(metadata.length > 0 ? { sessionMetadataChanges: metadata } : {}),
   };
-  if (
-    run.failedTurns > 0 ||
-    run.results.some((value) => readAgentRunTerminalOutcome(value) === "failed")
-  ) {
-    recordAgentRunTerminalOutcome(result, "failed");
-  } else if (run.results.some((value) => readAgentRunTerminalOutcome(value) === "completed")) {
-    recordAgentRunTerminalOutcome(result, "completed");
+  let outcome: AgentRunTerminalOutcome | undefined = run.failedTurns > 0 ? "failed" : undefined;
+  for (const value of run.results) {
+    const recorded = readAgentRunTerminalOutcome(value);
+    if (recorded) {
+      outcome = combineAgentRunTerminalOutcomes(outcome, recorded);
+    }
+  }
+  if (outcome) {
+    recordAgentRunTerminalOutcome(result, outcome);
   }
   return result;
 }

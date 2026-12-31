@@ -1,4 +1,3 @@
-/** Registry-bound plugin command selection and execution for native/channel surfaces. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -14,12 +13,10 @@ import {
   pluginCommandSupportsChannel,
   projectPluginCommandNativeMetadata,
 } from "./plugin-command-metadata.js";
-import {
-  listRegisteredPluginCommands,
-  resolveSelectedPluginCommandRegistry,
-} from "./plugin-command-registry.js";
+import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
 import { isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
+import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
 
 export { PLUGIN_COMMAND_DISPATCH };
@@ -35,7 +32,6 @@ export type PluginCommandDispatchContext = Readonly<{
   senderIsOwner?: boolean;
   assertOwnerCurrent?: () => void;
   gatewayClientScopes?: PluginCommandContext["gatewayClientScopes"];
-  /** Host-resolved agent authority for plugin-owned or non-agent-shaped session keys. */
   agentId?: string;
   sessionKey?: PluginCommandContext["sessionKey"];
   sessionId?: PluginCommandContext["sessionId"];
@@ -55,6 +51,20 @@ export type PluginCommandDispatchContext = Readonly<{
   diagnosticsPreviewOnly?: PluginCommandContext["diagnosticsPreviewOnly"];
   diagnosticsPrivateRouted?: PluginCommandContext["diagnosticsPrivateRouted"];
   runtimeContext?: {
+    createDevicePairing?: (
+      assertCurrent: () => void,
+    ) => NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"];
+    createModels?: (params: {
+      signal: AbortSignal;
+      assertCurrent: () => void;
+    }) => NonNullable<PluginCommandContext["runtimeContext"]>["models"];
+    createSubagents?: import("./runtime/native-subagent-context.js").NativeSubagentCommandFactory;
+    setPermissionModeV1?: (
+      request: Parameters<
+        NonNullable<NonNullable<PluginCommandContext["runtimeContext"]>["setPermissionModeV1"]>
+      >[0],
+      signal: AbortSignal,
+    ) => Promise<void>;
     compactCurrent?: (
       signal?: AbortSignal,
       assertOwnerCurrent?: () => void,
@@ -64,7 +74,6 @@ export type PluginCommandDispatchContext = Readonly<{
   };
 }>;
 
-/** Opaque capability bound to one selected command in one registry generation. */
 export type PluginCommandDispatch = Readonly<{
   kind: "plugin";
   execute: (context: PluginCommandDispatchContext) => Promise<PluginCommandResult>;
@@ -73,7 +82,27 @@ export type PluginCommandDispatch = Readonly<{
 
 export type PluginCommandCatalogDecision = PluginCommandDispatch | Readonly<{ kind: "non-plugin" }>;
 
-/** Internal reply-pipeline view after the opaque catalog decision has been validated. */
+export function isActiveRunSafePluginCommand(
+  commandBody: string,
+  options: { channel: string; provider?: string },
+): boolean {
+  const registry = getPluginRegistryForContext();
+  if (!registry || isPluginRegistryRetired(registry)) {
+    return false;
+  }
+  const match = matchPluginCommandInvocation(createPluginCommandRuntime(), commandBody, options);
+  const selected = match ? dispatchSelections.get(match.dispatch) : undefined;
+  if (
+    !selected ||
+    isPluginRegistryRetired(selected.registry) ||
+    selected.selection.availability !== "loaded"
+  ) {
+    return false;
+  }
+  const policy = selected.selection.command.activeRunSafe;
+  return policy === true || (typeof policy === "function" && policy(selected.selection.args ?? ""));
+}
+
 export type PluginCommandExecutionReplyOptions = Readonly<{
   [PLUGIN_COMMAND_DISPATCH]?: PluginCommandCatalogDecision;
 }>;
@@ -109,6 +138,42 @@ type SelectedCommand = {
 };
 
 const dispatchSelections = new WeakMap<object, SelectedCommand>();
+const continuedDispatches = new WeakMap<PluginCommandDispatch, PluginCommandResult>();
+
+export function pluginCommandResultContinuesAgent(result: PluginCommandResult): boolean {
+  const continuation: unknown = result.continueAgent;
+  return continuation === true || (typeof continuation === "object" && continuation !== null);
+}
+
+export async function takeContinuedPluginCommandResult(
+  dispatch: PluginCommandDispatch,
+  context: PluginCommandDispatchContext,
+): Promise<PluginCommandResult | undefined> {
+  const result = continuedDispatches.get(dispatch);
+  if (!result) {
+    return undefined;
+  }
+  continuedDispatches.delete(dispatch);
+  const selected = dispatchSelections.get(dispatch);
+  if (
+    !selected ||
+    selected.selection.availability !== "loaded" ||
+    selected.channel !== (normalizeOptionalLowercaseString(context.channel) ?? "")
+  ) {
+    return { ...INVALID_SELECTION_REPLY };
+  }
+  if (isPluginRegistryRetired(selected.registry)) {
+    return { ...RETIRED_SELECTION_REPLY };
+  }
+  const { resolvePluginCommandAuthorizationRefusal } =
+    await import("./plugin-command-execution.js");
+  const refusal = resolvePluginCommandAuthorizationRefusal({
+    ...context,
+    command: selected.selection.command,
+  });
+  return refusal ? { text: refusal } : result;
+}
+
 const runtimeStates = new WeakMap<PluginCommandRuntime, PluginCommandRuntimeState>();
 
 const INVALID_SELECTION_REPLY = {
@@ -129,7 +194,11 @@ function createSelectedPluginCommandDispatch(
       if (this !== dispatch) {
         return { ...INVALID_SELECTION_REPLY };
       }
-      return await executePluginCommandDispatch(dispatch, context);
+      const result = await executePluginCommandDispatch(dispatch, context);
+      if (pluginCommandResultContinuesAgent(result)) {
+        continuedDispatches.set(dispatch, result);
+      }
+      return result;
     },
   }) as PluginCommandDispatch;
   dispatchSelections.set(dispatch, {
@@ -140,7 +209,6 @@ function createSelectedPluginCommandDispatch(
   return dispatch;
 }
 
-/** Validates and executes a dispatch carried through the core reply pipeline. */
 export async function executePluginCommandDispatch(
   dispatch: PluginCommandDispatch,
   context: PluginCommandDispatchContext,
@@ -162,7 +230,6 @@ export async function executePluginCommandDispatch(
     if (!input.isAuthorizedSender) {
       return { text: "⚠️ This command requires authorization." };
     }
-    // Registration diagnostics may include stacks or secrets; chat gets a bounded summary.
     const reason = truncateUtf16Safe(
       redactToolPayloadTextWithConfig(
         selection.plugin.error?.split(/[\r\n]/, 1)[0]?.trim() || "reason not recorded",
@@ -185,16 +252,46 @@ export async function executePluginCommandDispatch(
   });
 }
 
-/** Creates one command runtime bound permanently to the current scoped registry generation. */
+export async function executeScheduledPluginCommandDispatch(
+  dispatch: PluginCommandDispatch,
+  context: PluginCommandDispatchContext & { abortSignal: AbortSignal },
+): Promise<PluginCommandResult> {
+  context.abortSignal.throwIfAborted();
+  context.assertOwnerCurrent?.();
+  const selected = dispatchSelections.get(dispatch);
+  if (
+    !selected ||
+    selected.selection.availability !== "loaded" ||
+    isPluginRegistryRetired(selected.registry) ||
+    selected.channel !== normalizeOptionalLowercaseString(context.channel) ||
+    selected.selection.command.requireAuth !== true ||
+    !selected.selection.command.runtimeCapabilities?.includes("subagents")
+  ) {
+    throw new Error("Scheduled command selection is no longer eligible.");
+  }
+  const { executeRegisteredPluginCommand } = await import("./plugin-command-execution.js");
+  context.abortSignal.throwIfAborted();
+  context.assertOwnerCurrent?.();
+  return await executeRegisteredPluginCommand(
+    selected.registry,
+    {
+      ...context,
+      command: selected.selection.command,
+      args: selected.selection.args,
+    },
+    { abortSignal: context.abortSignal },
+  );
+}
+
 export function createPluginCommandRuntime(): PluginCommandRuntime {
-  const registry = resolveSelectedPluginCommandRegistry();
+  const registry = getPluginRegistryForContext();
   if (!registry) {
     throw new Error("Plugin command runtime requires an active or request-scoped registry.");
   }
-  const state: PluginCommandRuntimeState = Object.freeze({
+  const state: PluginCommandRuntimeState = {
     registry,
-    commands: Object.freeze(listRegisteredPluginCommands(registry)),
-  });
+    commands: listRegisteredPluginCommands(registry),
+  };
 
   const assertCurrent = () => {
     if (isPluginRegistryRetired(state.registry)) {
@@ -234,7 +331,6 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
   return runtime;
 }
 
-/** Core-only text matcher that returns a dispatch from the same bound runtime. */
 export function matchPluginCommandInvocation(
   runtime: PluginCommandRuntime,
   commandBody: string,
@@ -271,7 +367,7 @@ export function matchPluginCommandInvocation(
     if (plugin?.status !== "error" || !plugin.enabled) {
       return null;
     }
-    return Object.freeze({
+    return {
       dispatch: createSelectedPluginCommandDispatch(
         state,
         { availability: "manifest-only", plugin },
@@ -279,10 +375,10 @@ export function matchPluginCommandInvocation(
       ),
       acceptsArgs: true,
       requireAuth: true,
-    });
+    };
   }
   const metadata = projectPluginCommandNativeMetadata(match.command, provider);
-  return Object.freeze({
+  return {
     dispatch: createSelectedPluginCommandDispatch(
       state,
       { availability: "loaded", command: match.command, args: match.args },
@@ -291,5 +387,32 @@ export function matchPluginCommandInvocation(
     acceptsArgs: metadata.acceptsArgs,
     requireAuth: metadata.requireAuth,
     ...(metadata.progressMessage ? { progressMessage: metadata.progressMessage } : {}),
-  });
+  };
+}
+
+export function matchPluginCommandInvocationWithOriginal(
+  runtime: PluginCommandRuntime,
+  commandBody: string,
+  originalCommandBody: string,
+  options: { channel: string; provider?: string },
+): PluginCommandInvocationMatch | null {
+  const selected = matchPluginCommandInvocation(runtime, commandBody, options);
+  if (!selected || commandBody === originalCommandBody) {
+    return selected;
+  }
+  const original = matchPluginCommandInvocation(runtime, originalCommandBody, options);
+  if (!original) {
+    return null;
+  }
+  const left = dispatchSelections.get(selected.dispatch)?.selection;
+  const right = dispatchSelections.get(original.dispatch)?.selection;
+  return left?.availability === "loaded" && right?.availability === "loaded"
+    ? left.command === right.command
+      ? original
+      : null
+    : left?.availability === "manifest-only" &&
+        right?.availability === "manifest-only" &&
+        left.plugin === right.plugin
+      ? original
+      : null;
 }

@@ -16,11 +16,12 @@ import {
   resolveAgentConfig,
   resolveNativeModelPrimary,
   resolveAgentModelFallbacksOverride,
-  resolveEffectiveModelFallbacks,
 } from "../agents/agent-scope.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import {
   resolveDefaultModelForAgent,
+  resolveEffectiveModelFallbacks,
   resolveSubagentConfiguredModelSelection,
 } from "../agents/model-selection-config.js";
 import {
@@ -70,7 +71,6 @@ function configuredRuntimeNeedsCodex(params: {
   );
 }
 
-/** Resolves effective runtime policy for one canonical provider/model route. */
 export function configuredModelRouteNeedsCodex(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -161,7 +161,6 @@ function configuredRefIsEffectiveForAgent(params: {
   if (!configuredRefTargetsAgent(params)) {
     return false;
   }
-  // Keep only main/subagent refs reachable through this agent's native policy.
   if (
     /^agents\.(?:defaults|list\.\d+|entries\.[^.]+)\.(?:model|subagents\.model)(?:\.|$)/.test(
       params.path,
@@ -249,13 +248,15 @@ function configuredModelRefsNeedCodex(params: {
       agentId,
       manifestPlugins: [],
     });
+    const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
     const aliasIndex = buildModelAliasIndex({
       cfg: params.cfg,
-      defaultProvider: primary.provider,
+      defaultProvider,
       manifestPlugins: [],
     });
     for (const ref of refs) {
       if (
+        ref.capability === "decision" ||
         !configuredRefIsEffectiveForAgent({
           cfg: params.cfg,
           sourceConfigBeforeMigrations: params.sourceConfigBeforeMigrations,
@@ -270,7 +271,7 @@ function configuredModelRefsNeedCodex(params: {
       const resolved = resolveModelRefFromString({
         cfg: params.cfg,
         raw: ref.value,
-        defaultProvider: primary.provider,
+        defaultProvider,
         aliasIndex,
         allowManifestNormalization: false,
       });
@@ -324,7 +325,6 @@ function configNeedsCodexForOpenAi(
   return configuredRefs.complete ? false : defaultOpenAiRouteNeedsCodex(cfg, env, agentIds);
 }
 
-/** Suppresses missing Codex diagnostics when no effective OpenAI route selects it. */
 export function shouldSuppressMissingCodexPluginDiagnostics(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -334,7 +334,6 @@ export function shouldSuppressMissingCodexPluginDiagnostics(
   if (entryEnabled === true) {
     return false;
   }
-  // A disabled entry is an explicit opt-out; doctor reports selected-route conflicts.
   return (
     entryEnabled === false || !configNeedsCodexForOpenAi(cfg, env, sourceConfigBeforeMigrations)
   );

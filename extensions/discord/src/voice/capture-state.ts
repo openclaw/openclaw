@@ -11,7 +11,6 @@ export type VoiceCaptureState = Map<string, VoiceCaptureEntry>;
 
 export function stopVoiceCaptureState(state: VoiceCaptureState): void {
   const captures = [...state.values()];
-  // Retire every capture before stream teardown can invoke retained callbacks.
   state.clear();
   for (const capture of captures) {
     clearVoiceCaptureFinalizeTimer(capture);
@@ -43,7 +42,6 @@ export async function waitForVoiceCaptureAdmission(params: {
   try {
     await Promise.race([params.conversationAuthorized, recordingStarted]);
   } catch (error) {
-    // Receive owns conversation failures once recording has its own authority.
     if (!params.isRecordingCurrent()) {
       throw error;
     }
@@ -59,7 +57,6 @@ export function finishVoiceCapture(
   capture: VoiceCaptureEntry,
 ): boolean {
   clearVoiceCaptureFinalizeTimer(capture);
-  // An old decode can finish after silence finalized it and a new capture started.
   if (state.get(userId) !== capture) {
     return false;
   }
@@ -71,11 +68,11 @@ export function scheduleVoiceCaptureFinalize(params: {
   state: VoiceCaptureState;
   userId: string;
   delayMs: number;
-}): boolean {
+}): void {
   const { state, userId, delayMs } = params;
   const capture = state.get(userId);
   if (!capture) {
-    return false;
+    return;
   }
   clearVoiceCaptureFinalizeTimer(capture);
   capture.finalizeTimer = setTimeout(() => {
@@ -84,5 +81,4 @@ export function scheduleVoiceCaptureFinalize(params: {
     }
     capture.stream?.destroy();
   }, delayMs);
-  return true;
 }

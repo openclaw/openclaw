@@ -1,7 +1,5 @@
-import {
-  getPreparedSharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership,
-} from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import { capturePreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
@@ -16,7 +14,7 @@ import {
   resolvePreparedModelRuntimeOwnerBySnapshot,
   resolvePublishedOwner,
 } from "./prepared-model-runtime.owner.js";
-import { retainPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
+import { createPreparedModelRuntimeLease } from "./prepared-model-runtime.plugin-lifetime.js";
 import type {
   PreparedModelCatalogRefreshOptions,
   PreparedModelRuntimeInput,
@@ -60,11 +58,10 @@ export function retainPublishedModelRuntimeOwner(
   if (!pluginGeneration) {
     throw new Error("Published model runtime has no plugin generation");
   }
-  return {
-    snapshot: capturePreparedModelRuntimeCatalog(snapshot, snapshot),
+  return createPreparedModelRuntimeLease(
+    capturePreparedModelRuntimeCatalog(snapshot, snapshot),
     pluginGeneration,
-    [Symbol.asyncDispose]: retainPreparedPluginGeneration(pluginGeneration),
-  };
+  );
 }
 
 type PublishedModelRuntimeContext = {
@@ -75,7 +72,6 @@ type PublishedModelRuntimeContext = {
   owners: Map<string, PreparedModelRuntimeOwner>;
 };
 
-/** Loads a published owner or delegates missing-owner activation to its lifecycle boundary. */
 export async function loadPreparedModelRuntimeOwner<T>(
   rawInput: PreparedModelRuntimeInput,
   context: PublishedModelRuntimeContext,
@@ -103,18 +99,17 @@ export async function loadPreparedModelRuntimeOwner<T>(
     input = rebindInputToCommittedConfiguredOwner(context.owners, input);
   }
   try {
-    return await projectPublishedModelRuntimeOwner(input, context, project);
+    return await projectNormalizedModelRuntimeOwner(input, context, project, assertLifetime);
   } catch (error) {
     if (!isPreparedModelRuntimeMissingOwnerError(error)) {
       throw error;
     }
   }
   await activateStandalone(input);
-  // Concurrent reloads may make this request fail; the next request uses the new owner.
-  return await projectPublishedModelRuntimeOwner(input, context, project);
+  assertLifetime();
+  return await projectNormalizedModelRuntimeOwner(input, context, project, assertLifetime);
 }
 
-/** Bind passive reads and retained acquisitions to the same publication owner. */
 export function createPublishedModelRuntimeAccess(
   context: PublishedModelRuntimeContext,
   getPublishedReplacement: PublishedModelRuntimeContext["getPendingReplacement"],
@@ -132,7 +127,6 @@ export function createPublishedModelRuntimeAccess(
   };
 }
 
-/** Project or retain the exact published owner before its snapshot crosses an await. */
 async function projectPublishedModelRuntimeOwner<T>(
   rawInput: PreparedModelRuntimeInput,
   context: PublishedModelRuntimeContext,
@@ -144,17 +138,35 @@ async function projectPublishedModelRuntimeOwner<T>(
   }
   assertLifetime();
   const input = normalizePreparedModelRuntimeInput(rawInput);
-  const replacement = context.getPendingReplacement(input);
-  if (replacement) {
+  return await projectNormalizedModelRuntimeOwner(
+    input,
+    context,
+    project,
+    assertLifetime,
+    rawInput.workspaceDir === undefined ||
+      rawInput.agentId === undefined ||
+      rawInput.runtimePluginSelections === undefined,
+  );
+}
+
+async function projectNormalizedModelRuntimeOwner<T>(
+  input: PreparedModelRuntimeInput,
+  context: PublishedModelRuntimeContext,
+  project: (owner: PreparedModelRuntimeOwner, snapshot: PreparedModelRuntimeSnapshot) => T,
+  assertLifetime: () => void,
+  allowConfiguredWorkspaceFallback = input.workspaceDir === undefined ||
+    input.agentId === undefined ||
+    input.runtimePluginSelections === undefined,
+): Promise<T> {
+  let replacement = context.getPendingReplacement(input);
+  for (let waits = 0; replacement && waits < 3; waits += 1) {
     assertPreparedModelRuntimeAdmissionCanWait();
     await replacement.promise;
     assertLifetime();
+    replacement = context.getPendingReplacement(input);
   }
   const existing = resolvePublishedOwner(context.owners, input, {
-    allowConfiguredWorkspaceFallback:
-      rawInput.workspaceDir === undefined ||
-      rawInput.agentId === undefined ||
-      rawInput.runtimePluginSelections === undefined,
+    allowConfiguredWorkspaceFallback,
   });
   if (
     input.readOnly &&
@@ -170,7 +182,6 @@ async function projectPublishedModelRuntimeOwner<T>(
     await existing.pending;
     assertLifetime();
   }
-  // An overlapping reload may fail this read; the next request selects its replacement.
   if (existing?.needsRefresh) {
     throw existing.refreshError ?? new Error("prepared model runtime refresh is pending");
   }

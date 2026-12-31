@@ -33,33 +33,6 @@ export type QaWebOpenPageParams = {
   viewport?: { width: number; height: number };
 };
 
-type QaWebWaitParams = {
-  pageId: string;
-  selector?: string;
-  text?: string;
-  timeoutMs?: number;
-};
-
-type QaWebTypeParams = {
-  pageId: string;
-  selector: string;
-  text: string;
-  submit?: boolean;
-  timeoutMs?: number;
-};
-
-type QaWebSnapshotParams = {
-  pageId: string;
-  timeoutMs?: number;
-  maxChars?: number;
-};
-
-type QaWebEvaluateParams = {
-  pageId: string;
-  expression: string;
-  timeoutMs?: number;
-};
-
 const sessions = new Map<string, QaWebSession>();
 const closedSessionOwners = new WeakSet<Set<string>>();
 const DEFAULT_WEB_TIMEOUT_MS = 20_000;
@@ -171,12 +144,9 @@ function closeSession(pageId: string, session: QaWebSession): Promise<unknown[]>
         }
       }
     };
-    // Playwright context/page acquisition has no timeout. Closing known handles
-    // must unblock it before we join; a late handle still belongs to this close.
     await closeKnownHandles();
     await session.acquisition.catch(() => {});
     await closeKnownHandles();
-    // A passing retry must not hide an earlier browser's failed cleanup.
     if (errors.length === 0) {
       sessions.delete(pageId);
       session.owner.delete(pageId);
@@ -243,8 +213,6 @@ async function openPage(params: QaWebOpenPageParams, owner: Set<string>, signal?
   const session: QaWebSession = {
     owner,
     signal,
-    // Register before acquisition starts. Close joins this raw promise, never the
-    // outward promise whose failure path waits for rollback.
     acquisition: Promise.resolve().then(() => acquirePage(pageId, session, params)),
   };
   sessions.set(pageId, session);
@@ -267,7 +235,6 @@ async function openPage(params: QaWebOpenPageParams, owner: Set<string>, signal?
     }
     throw failure;
   } finally {
-    // The signal owns only acquisition; ready pages remain owned by the suite.
     signal?.removeEventListener("abort", onAbort);
   }
 }
@@ -276,7 +243,12 @@ export function createQaWebPageOpener(owner: Set<string>, signal?: AbortSignal) 
   return (params: QaWebOpenPageParams) => openPage(params, owner, signal);
 }
 
-export async function qaWebWait(params: QaWebWaitParams) {
+export async function qaWebWait(params: {
+  pageId: string;
+  selector?: string;
+  text?: string;
+  timeoutMs?: number;
+}) {
   const session = resolveSession(params.pageId);
   const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   if (params.selector) {
@@ -294,7 +266,13 @@ export async function qaWebWait(params: QaWebWaitParams) {
   throw new Error("web wait requires selector or text");
 }
 
-export async function qaWebType(params: QaWebTypeParams) {
+export async function qaWebType(params: {
+  pageId: string;
+  selector: string;
+  text: string;
+  submit?: boolean;
+  timeoutMs?: number;
+}) {
   const session = resolveSession(params.pageId);
   const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   const locator = session.page.locator(params.selector).first();
@@ -306,7 +284,11 @@ export async function qaWebType(params: QaWebTypeParams) {
   return { ok: true };
 }
 
-export async function qaWebSnapshot(params: QaWebSnapshotParams) {
+export async function qaWebSnapshot(params: {
+  pageId: string;
+  timeoutMs?: number;
+  maxChars?: number;
+}) {
   const session = resolveSession(params.pageId);
   const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   const body = session.page.locator("body");
@@ -321,7 +303,11 @@ export async function qaWebSnapshot(params: QaWebSnapshotParams) {
   };
 }
 
-export async function qaWebEvaluate<T = unknown>(params: QaWebEvaluateParams): Promise<T> {
+export async function qaWebEvaluate<T = unknown>(params: {
+  pageId: string;
+  expression: string;
+  timeoutMs?: number;
+}): Promise<T> {
   const session = resolveSession(params.pageId);
   const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   return (await withTimeout(
@@ -334,8 +320,6 @@ export async function qaWebEvaluate<T = unknown>(params: QaWebEvaluateParams): P
 }
 
 export async function closeQaWebSessions(pageIds?: Iterable<string>): Promise<void> {
-  // Suite teardown seals the exact owner even when no page has been opened yet.
-  // Scenario deadlines do not seal it: later scenarios and retries reuse the Set.
   if (pageIds instanceof Set) {
     closedSessionOwners.add(pageIds);
   }

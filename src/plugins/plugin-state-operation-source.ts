@@ -19,21 +19,21 @@ const sources = resolveGlobalSingleton(
   () => new WeakMap<PluginModuleLoaderOwner, PluginStateOperationModuleSource>(),
 );
 
-/** The instance's captured package, never a later registry selection, owns operation code. */
 export function bindPluginStateOperationModuleSource(params: {
   instance: PluginModuleLoaderOwner;
   rootDir: string;
   source: string;
   origin: PluginOrigin;
-  artifact: ReturnType<typeof capturePluginGenerationArtifact>;
+  artifact: Pick<
+    ReturnType<typeof capturePluginGenerationArtifact>,
+    "rootDir" | "hasSource" | "resolve" | "prepareModule"
+  >;
   assertCodeCurrent?: () => void;
 }) {
   const { instance, artifact, origin } = params;
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles({ origin, rootDir: params.rootDir });
   const sourceFamily = isTypeScriptPackageEntry(params.source);
   const rootDir = path.resolve(params.rootDir);
-  // Windows can spell the root and its source differently (8.3 aliases); the
-  // captured artifact is keyed by the root's spelling.
   const familyRelative = sourceFamily
     ? ""
     : relativePluginPathInsideRootSync(rootDir, path.dirname(path.resolve(params.source)));
@@ -89,7 +89,6 @@ export function bindPluginStateOperationModuleSource(params: {
   });
 }
 
-/** Bind one store to the already-selected instance before its caller can yield. */
 export function capturePluginStateOperationModuleSource(
   instance: PluginModuleLoaderOwner | undefined,
   assertCurrent: () => void,

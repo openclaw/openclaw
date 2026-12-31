@@ -1,4 +1,4 @@
-import type { SidebarZoneEntry } from "../app-navigation.ts";
+import type { SidebarNavigationView, SidebarZoneEntry } from "../app-navigation.ts";
 import {
   resolveCurrentSelfUser,
   type AuthenticatedUser,
@@ -20,34 +20,32 @@ export type SidebarPresenceScope = {
   selfInstanceId?: string;
 };
 
-type SidebarPresenceHost = Pick<HTMLElement, "querySelectorAll"> & {
-  navigationView: "sessions" | "online" | "pages";
+type SidebarPresenceHost = {
+  navigationView: SidebarNavigationView;
   contextualSidebar?: ContextualSidebar;
   sessionDataContext?: { gateway: { snapshot: { selfUser?: AuthenticatedUser | null } } };
   sessionData: { presenceInstanceId?: string; presencePayload: PresencePayload | undefined };
   reconciledSidebarZone(): { entries: readonly SidebarZoneEntry[] };
+  mountedPresence(): {
+    sessionKeys: ReadonlySet<string>;
+    activityProfileIds: ReadonlySet<string>;
+  };
 };
 
-export function sidebarPresenceScope(host: SidebarPresenceHost): SidebarPresenceScope {
+/** Whose activity the sidebar shows: everyone online, or the mounted profile rows. */
+export function sidebarPresenceActivityScope(
+  host: Pick<SidebarPresenceHost, "navigationView" | "contextualSidebar" | "mountedPresence">,
+) {
   const sessionsVisible = host.navigationView === "sessions" && !host.contextualSidebar;
-  // The rendered facepiles include main cards, pins, and the expanded child window.
-  // Reading their inputs avoids a second owner for sidebar membership.
-  const sessionKeys = new Set(
-    sessionsVisible
-      ? Array.from(
-          host.querySelectorAll("openclaw-viewer-facepile"),
-          (facepile) => facepile.sessionKey ?? "",
-        )
-      : [],
-  );
-  const activityProfileIds = new Set(
-    sessionsVisible
-      ? Array.from(
-          host.querySelectorAll<HTMLElement>(".sidebar-session-group-person"),
-          (header) => header.dataset.personCardKey?.slice("profile:".length) ?? "",
-        )
-      : [],
-  );
+  const { sessionKeys, activityProfileIds } = sessionsVisible
+    ? host.mountedPresence()
+    : { sessionKeys: new Set<string>(), activityProfileIds: new Set<string>() };
+  return { online: host.navigationView === "online", sessionKeys, activityProfileIds };
+}
+
+/** The activity scope plus the saved person entries, whose presence the sidebar also shows. */
+export function sidebarPresenceScope(host: SidebarPresenceHost): SidebarPresenceScope {
+  const { online, sessionKeys, activityProfileIds } = sidebarPresenceActivityScope(host);
   const profileIds = new Set(activityProfileIds);
   for (const entry of host.reconciledSidebarZone().entries) {
     if (entry.type === "person") {
@@ -55,7 +53,7 @@ export function sidebarPresenceScope(host: SidebarPresenceHost): SidebarPresence
     }
   }
   return {
-    online: host.navigationView === "online",
+    online,
     sessionKeys,
     profileIds,
     activityProfileIds,
@@ -95,7 +93,7 @@ export function sidebarPresencePresentation(
 export function sidebarPresenceActivityViewers(
   host: SidebarPresenceHost,
 ): readonly PresenceViewer[] {
-  const scope = sidebarPresenceScope(host);
+  const scope = sidebarPresenceActivityScope(host);
   return projectPresencePayload(host.sessionData.presencePayload).users.filter(
     (user) =>
       scope.online ||

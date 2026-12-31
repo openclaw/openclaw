@@ -15,6 +15,7 @@ import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-d
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import {
   abandonTaskSuggestionAcceptance,
   beginTaskSuggestionAcceptance,
@@ -23,6 +24,7 @@ import {
 import { sessionCreateHandlers } from "./sessions-create.js";
 import { sessionDeleteHandlers } from "./sessions-delete.js";
 import { sessionDispatchHandlers } from "./sessions-dispatch.js";
+import { fixedStoreOwnershipConfig } from "./sessions-fixed-store.test-support.js";
 import {
   call,
   configuredCloudContext,
@@ -39,18 +41,11 @@ import type { GatewayClient, GatewayRequestHandlerOptions, RespondFn } from "./t
 const mocks = vi.hoisted(() => ({ handleChatSend: vi.fn() }));
 type TaskOperatorRole = "none" | "view" | "suggest" | "restricted";
 const taskRoleConfig = (role: TaskOperatorRole): OpenClawConfig => ({
-  gateway: {
-    roles: {
-      default: "guest",
-      definitions: {
-        guest: {
-          sessions: { others: role === "restricted" ? "write" : role },
-          agents: role === "restricted" ? ["allowed"] : "*",
-          scopes: ["operator.read", "operator.write"],
-        },
-      },
-    },
-  },
+  gateway: gatewayWithRole("guest", {
+    sessions: { others: role === "restricted" ? "write" : role },
+    agents: role === "restricted" ? ["allowed"] : "*",
+    scopes: ["operator.read", "operator.write"],
+  }),
 });
 
 function taskRoleClient(profileId: string, admin = false): GatewayClient {
@@ -113,10 +108,7 @@ function expectFailure(result: Awaited<ReturnType<typeof call>>, error: Record<s
 }
 
 type InspectParams = (params: GatewayRequestHandlerOptions["params"]) => void;
-function mockCreatedSession(
-  payload: Record<string, unknown> = { runStarted: true },
-  inspect?: InspectParams,
-) {
+function mockCreatedSession(payload: Record<string, unknown>, inspect?: InspectParams) {
   const session = { key: "" };
   const spy = vi
     .spyOn(sessionCreateHandlers, "sessions.create")
@@ -140,7 +132,7 @@ function mockDeletedSession(
     });
 }
 
-async function createTaskRoleScenario(role: TaskOperatorRole, ownsSource = false) {
+async function createTaskRoleScenario(role: TaskOperatorRole, ownsSource: boolean) {
   setRuntimeConfigSnapshot(taskRoleConfig(role));
   const profile = ensureProfileForEmail(`task-${role}@example.test`);
   const owner = ownsSource ? profile : ensureProfileForEmail(`task-${role}-owner@example.test`);
@@ -262,14 +254,7 @@ it.each(["none", "suggest", "restricted"] as const)(
 );
 
 it("attributes a bare source session to the persisted fixed-store owner", async () => {
-  const config = {
-    session: { store: "/tmp/shared-sessions.sqlite", scope: "global" },
-    agents: {
-      ownership: "explicit",
-      entries: { ops: {}, research: {} },
-      defaults: { sessionStore: { agentId: "ops" } },
-    },
-  };
+  const config = fixedStoreOwnershipConfig("/tmp/shared-sessions.sqlite");
   const created = await createSuggestion({ sessionKey: "global" }, config);
 
   expect(created.response?.[0]).toBe(true);
@@ -505,6 +490,42 @@ it("fully rolls back a cloud draft when dispatch fails", async () => {
   await expectPending(taskId);
 });
 
+it("sends an idle session acceptance as a new turn and replays its source key", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: SOURCE_SESSION_KEY },
+      { sessionId: "source-session", updatedAt: 1 },
+    );
+    const taskId = await createSourceSuggestion();
+    const client = operatorClient();
+
+    const accepted = await call("taskSuggestions.accept", { taskId, mode: "session" }, vi.fn(), {
+      client,
+      context: {},
+    });
+    const replay = await call("taskSuggestions.accept", { taskId, mode: "session" });
+
+    expect(accepted.response?.[0]).toBe(true);
+    expect(accepted.response?.[1]).toEqual({ taskId, key: SOURCE_SESSION_KEY });
+    expect(replay.response?.[1]).toEqual({ taskId, key: SOURCE_SESSION_KEY });
+    expect(mocks.handleChatSend).toHaveBeenCalledTimes(1);
+    expect(mocks.handleChatSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client,
+        params: {
+          sessionKey: SOURCE_SESSION_KEY,
+          agentId: "main",
+          sessionId: "source-session",
+          message: "Apply the focused fix in this session.",
+          queueMode: "steer",
+          idempotencyKey: `task-suggestion:${taskId}`,
+        },
+      }),
+    );
+  });
+});
+
 it.each([false, true])(
   "restores a source suggestion after failure (source exists: %s)",
   async (exists) => {
@@ -524,10 +545,7 @@ it.each([false, true])(
       const accepted = await accept(
         taskId,
         { mode: "session" },
-        {
-          client: operatorClient(),
-          context: { chatAbortControllers: new Map() },
-        },
+        { client: operatorClient(), context: {} },
       );
       expectFailure(
         accepted,

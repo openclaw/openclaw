@@ -4,8 +4,9 @@ import {
   resolveConfiguredGitHubHost,
 } from "../agents/github-host.js";
 import { resolveConfiguredGitHubToolIdentity } from "../agents/github-tool-identity.js";
-import { runGitReadOperation } from "../infra/git-read-cache.js";
-import { prepareControlUiSessionPrRead } from "./control-ui-session-pr-read.js";
+import { runGitWorkerOperation } from "../infra/git-worker.js";
+import { assertionSucceeds } from "../shared/assertion.js";
+import { createControlUiSessionPrRead } from "./control-ui-session-pr-read.js";
 import { withControlUiSessionPrSource } from "./control-ui-session-pr-source.js";
 import { gitHubPublicApi, type ControlUiGitHubSessionIdentity } from "./github-public-api.js";
 import { prepareGatewayProjectGitHubIdentity } from "./project-github-identity.js";
@@ -14,7 +15,6 @@ import { getSessionRowProjection } from "./session-row-projection-access.js";
 
 type Target = NonNullable<ReturnType<typeof gitHubPublicApi.parseGitHubTarget>>;
 
-/** Private presentation borrows the current visible session's existing App reader. */
 export async function withControlUiSessionGitHubRead<T>(
   options: GatewayRequestHandlerOptions,
   agentId: string,
@@ -55,20 +55,13 @@ export async function withControlUiSessionGitHubRead<T>(
     }
   };
   assertClient();
-  const read = await prepareControlUiSessionPrRead({
+  const read = createControlUiSessionPrRead({
     client,
     sessionKey: params.sessionKey,
     agentId,
     getRuntimeConfig: context.getRuntimeConfig,
     getSessionRowProjection: () => getSessionRowProjection(context),
-    isCurrentClient: () => {
-      try {
-        assertClient();
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    isCurrentClient: () => assertionSucceeds(assertClient),
   });
   const session = await read?.();
   if (!session?.sessionId) {
@@ -76,18 +69,27 @@ export async function withControlUiSessionGitHubRead<T>(
   }
   const sessionId = session.sessionId;
   return withControlUiSessionPrSource(session.readSource, async (assertSource) => {
-    const assertCurrent = () => {
+    const assertSession = () => {
       assertClient();
       session.assertCurrent?.();
       assertSource();
     };
+    const managed = session.readManaged ? await session.readManaged(assertSession) : undefined;
+    const assertCurrent = managed?.assertCurrent ?? assertSession;
     assertCurrent();
     const repository =
       typeof session.source === "string"
-        ? await runGitReadOperation({
-            type: "checkout.context",
-            input: { root: session.source, githubHost: host },
-          })
+        ? await runGitWorkerOperation(
+            {
+              type: "checkout.context",
+              input: {
+                root: session.source,
+                workspaceRoot: managed?.workspaceRoot ?? session.workspaceRoot,
+                githubHost: host,
+              },
+            },
+            { signal },
+          )
         : session.source;
     assertCurrent();
     if (

@@ -2,11 +2,6 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkspacePackageAliasEntry } from "./plugin-cache-sdk.js";
 
-// Jiti-loaded plugin code runs outside the Vitest/tsgo resolver, so every
-// workspace package import reachable from plugin SDK barrels needs an explicit
-// source/dist alias here to keep source checkouts and packaged builds aligned.
-// Packaged installs omit workspace manifests; preserve the exact curated subpaths
-// instead of expanding aliases from package exports.
 const WORKSPACE_PACKAGE_ALIAS_SUBPATHS = [
   ["gateway-client", ["", "readiness", "timeouts", "websocket-data"]],
   [
@@ -73,6 +68,7 @@ const WORKSPACE_PACKAGE_ALIAS_SUBPATHS = [
       "model-catalog-normalize",
       "model-catalog-pricing",
       "model-catalog-types",
+      "model-inference-capabilities",
       "provider-id",
       "provider-model-id-normalization",
       "provider-model-id-normalize",

@@ -14,7 +14,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
 import { getAgentDeletionDatabaseCleanup } from "./agent-deletion-cleanup.js";
-import { hasClawDeletionOwnership } from "./agent-deletion-journal-authority.worker.js";
+import { hasTemplateDeletionOwnership } from "./agent-deletion-journal-authority.worker.js";
 import { agentDeletionJournalPublication } from "./agent-deletion-journal-publication.js";
 import { resolveAgentDeletionRecoveryHolds } from "./agent-deletion-journal-recovery.js";
 import {
@@ -33,7 +33,7 @@ import type {
   AgentDeletionJournalInput,
   AgentDeletionJournalPurpose,
 } from "./agent-deletion-journal.types.js";
-import { deleteAgentProvenanceForAgent } from "./agent-provenance.js";
+import { deleteAgentProvenanceForAgent } from "./agent-provenance.kernel.js";
 import type {
   OpenClawStateDatabase,
   OpenClawStateDatabaseOptions,
@@ -43,7 +43,6 @@ import {
   assertAgentDeletionJournalAvailable,
   ensureAgentDeletionJournalPhaseSchema,
 } from "./openclaw-state-db-schema-additive.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "./openclaw-state-db.generated.js";
 import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
@@ -72,6 +71,13 @@ function publishDeletingAgent(
     databasePaths: [path.join(entry.agentDir, "openclaw-agent.sqlite"), ...entry.databasePaths],
     cleanupCompleted: false,
   }));
+  agentDeletionJournalPublication.stagePostimages(database.db, [
+    {
+      agentId: entry.agentId,
+      operationId: entry.operationId,
+      cleanupCompleted: entry.cleanupCompleted,
+    },
+  ]);
 }
 
 type AgentDeletionDatabase = Pick<
@@ -88,7 +94,6 @@ type AgentDeletionPathFenceSnapshot = {
   purpose: AgentDeletionJournalPurpose;
 };
 
-/** Deletion ownership refusal is distinct from an unhealthy native database. */
 export class AgentDatabaseDeletionRefusedError extends Error {}
 
 function assertAgentDeletionIdentityClaimAllowed(
@@ -111,9 +116,6 @@ function readAgentDeletionPathFenceRows(
     assertAgentDeletionJournalAvailable(database);
   }
   try {
-    if (!tableExists(database, "agent_deletion_journal")) {
-      return { known: false, rows: [] };
-    }
     const db = getNodeSqliteKysely<AgentDeletionDatabase>(database);
     let known = true;
     let query = db.selectFrom("agent_deletion_journal").selectAll();
@@ -139,7 +141,6 @@ function readAgentDeletionPathFenceRows(
     if (purpose === "maintenance" || isSqliteCorruptionError(error)) {
       throw error;
     }
-    // Unknown history is a runtime fact; only Doctor may reconstruct it or hold repairs.
     return { known: false, rows: [] };
   }
 }
@@ -156,17 +157,12 @@ export function prepareAgentDeletionPathFence(
     claimAgentId: normalizeAgentId(claim.agentId),
     claimPath: path.resolve(claim.path),
     ...(claim.fenceAgentId ? { fenceAgentId: normalizeAgentId(claim.fenceAgentId) } : {}),
-    // targetPaths is a pre-open realpath snapshot. A co-equal same-user
-    // process could retarget a symlink between snapshot and open; that actor
-    // already owns every file here, so the fence defends cooperative
-    // interleavings only — adversarial local races are out of threat model.
     targetPaths: resolveSqliteDatabaseFilePaths(claim.path).map((filePath) =>
       normalizeAgentDirRegistryPath(filePath, env),
     ),
   };
 }
 
-/** Refuse database claims beneath paths still owned by an unfinished deletion. */
 export function assertAgentDeletionPathFence(
   state: OpenClawStateDatabase,
   snapshot: AgentDeletionPathFenceSnapshot,
@@ -176,7 +172,6 @@ export function assertAgentDeletionPathFence(
   if (!known && journalRows.length === 0) {
     return;
   }
-  // Existing foreign leases remain blockers even inside the deletion's cleanup scope.
   const cleanup = snapshot.fenceAgentId
     ? undefined
     : getAgentDeletionDatabaseCleanup({
@@ -193,7 +188,6 @@ export function assertAgentDeletionPathFence(
       cleanupCompleted: row.cleanup_completed === 1,
     })),
   );
-  // Creation may open the identity it is recreating beneath that identity's completed record.
   const creationAgentId = snapshot.fenceAgentId
     ? undefined
     : resolveAgentCreationClaimAgentId(snapshot.claimAgentId, state.path);
@@ -207,7 +201,6 @@ export function assertAgentDeletionPathFence(
     if (row.cleanup_completed === 1 && row.agent_id === creationAgentId) {
       continue;
     }
-    // Ingress is closed by run admission; its existing owners still need writable settlement.
     if (
       row.phase === "draining" &&
       row.cleanup_completed !== 1 &&
@@ -220,7 +213,6 @@ export function assertAgentDeletionPathFence(
     if (row.cleanup_completed === 1) {
       continue;
     }
-    // Check current ownership at the claim; unrelated deletion progress does not invalidate it.
     const fences = [
       ...[row.agent_dir, row.workspace_dir, row.sessions_dir, ...row.databasePaths].map(
         (pathname) => ({
@@ -299,7 +291,6 @@ export function parseCleanupPaths(value: string): AgentDeletionJournalCleanupPat
   return parsed;
 }
 
-/** Read the journal through an already validated shared-state connection. */
 export function readAgentDeletionJournalInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
   agentId: string,
@@ -311,20 +302,20 @@ export function readAgentDeletionJournalInDatabase(
 
 export function listPendingAgentDeletionJournalsInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
-): { entries: AgentDeletionJournalEntry[]; manualClawAgentIds: string[] } {
+): { entries: AgentDeletionJournalEntry[]; manualTemplateAgentIds: string[] } {
   const entries: AgentDeletionJournalEntry[] = [];
-  const manualClawAgentIds: string[] = [];
+  const manualTemplateAgentIds: string[] = [];
   for (const row of readAgentDeletionPathFenceRows(database.db).rows) {
     if (row.cleanup_completed === 1) {
       continue;
     }
-    if (row.phase == null && hasClawDeletionOwnership(database, row.agent_id)) {
-      manualClawAgentIds.push(row.agent_id);
+    if (row.phase == null && hasTemplateDeletionOwnership(database, row.agent_id)) {
+      manualTemplateAgentIds.push(row.agent_id);
     } else {
       entries.push(fromRow(row));
     }
   }
-  return { entries, manualClawAgentIds };
+  return { entries, manualTemplateAgentIds };
 }
 
 export function beginAgentDeletionJournalInDatabase(
@@ -358,8 +349,8 @@ export function beginAgentDeletionJournalInDatabase(
     ) {
       throw new Error(`Agent ${normalized.agentId} deletion changed before recovery.`);
     }
-    if (existing.phase == null && hasClawDeletionOwnership(database, normalized.agentId)) {
-      throw new Error(`Agent ${normalized.agentId} deletion requires its Claw removal owner.`);
+    if (existing.phase == null && hasTemplateDeletionOwnership(database, normalized.agentId)) {
+      throw new Error(`Agent ${normalized.agentId} deletion requires its Template removal owner.`);
     }
   }
   const registeredDatabasePaths = executeSqliteQuerySync(
@@ -411,13 +402,6 @@ export function beginAgentDeletionJournalInDatabase(
       },
     };
     publishDeletingAgent(database, discovery, result.entry);
-    agentDeletionJournalPublication.stagePostimages(database.db, [
-      {
-        agentId: result.entry.agentId,
-        operationId: result.entry.operationId,
-        cleanupCompleted: result.entry.cleanupCompleted,
-      },
-    ]);
     return result;
   }
   const createdAt = Date.now();
@@ -442,13 +426,6 @@ export function beginAgentDeletionJournalInDatabase(
     entry: { ...normalized, databasePaths, cleanupPaths, createdAt, cleanupCompleted: false },
   };
   publishDeletingAgent(database, discovery, result.entry);
-  agentDeletionJournalPublication.stagePostimages(database.db, [
-    {
-      agentId: result.entry.agentId,
-      operationId: result.entry.operationId,
-      cleanupCompleted: result.entry.cleanupCompleted,
-    },
-  ]);
   return result;
 }
 
@@ -492,7 +469,6 @@ export function updateAgentDeletionJournalPathsInDatabase(
   return updated;
 }
 
-/** Revoke an attempt while retaining its pending cleanup fence for a later owner. */
 export function handoffAgentDeletionJournalInDatabase(
   database: OpenClawStateDatabase,
   agentId: string,
@@ -524,7 +500,6 @@ export function handoffAgentDeletionJournalInDatabase(
   return handedOff;
 }
 
-/** Complete a deletion journal inside a caller-owned shared-state transaction. */
 export function completeAgentDeletionJournalInDatabase(
   database: OpenClawStateDatabase,
   agentId: string,
@@ -544,8 +519,6 @@ export function completeAgentDeletionJournalInDatabase(
       .where((eb) => eb.or([eb("phase", "is", null), eb("phase", "=", "retiring")]))
       .returning(["database_paths_json", "delete_files"]),
   );
-  // The journal already fences authority. Keep creation history through refusals and
-  // partial cleanup, and remove it only when this exact deletion owner completes.
   if (completed) {
     updateAgentDeletionDiscovery(database.db, discovery, id, (entry) =>
       completed.delete_files === 1 ? undefined : entry && { ...entry, cleanupCompleted: true },
@@ -569,7 +542,6 @@ export function completeAgentDeletionJournalInDatabase(
   return completed !== undefined;
 }
 
-/** The caller owns journal authority, transaction admission, and committed publication. */
 export function deleteAgentDeletionJournalInDatabase(
   database: OpenClawStateDatabase,
   agentId: string,
@@ -598,7 +570,6 @@ export function deleteAgentDeletionJournalInDatabase(
   return removed;
 }
 
-/** Read current journal facts through the captured physical shared-state worker. */
 export async function readAgentDeletionJournalAsync(
   agentId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -618,7 +589,6 @@ export async function readAgentDeletionJournalAsync(
   return result;
 }
 
-/** Committed-state read; deletion owners recheck pending entries under write authority. */
 export async function listPendingAgentDeletionJournalsAsync(
   options: OpenClawStateDatabaseOptions = {},
 ): Promise<ReturnType<typeof listPendingAgentDeletionJournalsInDatabase>> {
@@ -627,16 +597,12 @@ export async function listPendingAgentDeletionJournalsAsync(
     { type: "agentRecovery.pendingDeletions", input: undefined },
     { current: true },
   );
-  if (reply && (!reply.ok || reply.type !== "agentRecovery.pendingDeletions")) {
-    throw new Error("Unexpected pending agent deletion read result");
-  }
   return {
     entries: reply?.entries ?? [],
-    manualClawAgentIds: reply?.manualClawAgentIds ?? [],
+    manualTemplateAgentIds: reply?.manualTemplateAgentIds ?? [],
   };
 }
 
-/** Administrative safety check; the caller retains its own deletion/monitor authority. */
 export async function assertNoAgentDatabaseLeasesAsync(
   agentId: string,
   options: OpenClawStateDatabaseOptions = {},

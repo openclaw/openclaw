@@ -1,6 +1,12 @@
-/** Resolves external auth overlays through metadata and synchronous provider hooks. */
-import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
-import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
+import type { WithPreparedExternalAuthProfiles } from "../agents/auth-profiles/external-auth.js";
+import {
+  getCurrentPluginMetadataSnapshot,
+  withPluginMetadataSnapshotScope,
+} from "./current-plugin-metadata-snapshot.js";
+import {
+  resolvePluginMetadataSnapshot,
+  resolvePluginMetadataSnapshotAsync,
+} from "./plugin-metadata-snapshot.js";
 import type {
   ProviderExternalAuthProfile,
   ProviderExternalAuthProfileResolver,
@@ -13,6 +19,17 @@ export function createProviderExternalAuthResolver(
   hooks: Pick<ReturnType<typeof createProviderHookRuntime>, "resolveProviderPluginsForHooks">,
 ) {
   const { resolveProviderPluginsForHooks } = hooks;
+
+  const withPreparedExternalAuthProfiles: WithPreparedExternalAuthProfiles = async (
+    params,
+    run,
+  ) => {
+    const workspaceDir = getActivePluginRegistryWorkspaceDirFromState();
+    const env = params.env ?? process.env;
+    const config = params.config ?? {};
+    const snapshot = await resolvePluginMetadataSnapshotAsync({ config, workspaceDir, env });
+    return withPluginMetadataSnapshotScope(snapshot, run, { config, workspaceDir, env });
+  };
 
   function resolveExternalAuthProfilesWithPlugins(
     params: Parameters<ProviderExternalAuthProfileResolver>[0],
@@ -27,8 +44,6 @@ export function createProviderExternalAuthResolver(
     });
     const { manifestRegistry } =
       currentMetadataSnapshot ?? resolvePluginMetadataSnapshot({ config, workspaceDir, env });
-    // A lifecycle-owned manifest is authoritative: no external-auth contracts means
-    // no provider registry discovery or runtime activation is needed for this overlay.
     if (
       currentMetadataSnapshot &&
       !manifestRegistry.plugins.some((plugin) => plugin.contracts?.externalAuthProviders?.length)
@@ -56,5 +71,5 @@ export function createProviderExternalAuthResolver(
     return matches;
   }
 
-  return { resolveExternalAuthProfilesWithPlugins };
+  return { resolveExternalAuthProfilesWithPlugins, withPreparedExternalAuthProfiles };
 }

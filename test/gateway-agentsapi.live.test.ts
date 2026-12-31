@@ -1,4 +1,3 @@
-// Opt-in real Agents API proof: one isolated Gateway owns all lifecycle cases.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -135,7 +134,6 @@ it.skipIf(!isLiveTestEnabled() || process.env.OPENCLAW_LIVE_AGENTS_API !== "1")(
             workspace: instance.state.workspaceDir,
             model: { primary: "openai/" + model },
             models: { ["openai/" + model]: { agentRuntime: { id: "agentsapi" } } },
-            heartbeat: { every: "0m" },
             thinkingDefault: "low",
             timeoutSeconds: 240,
             skills: [],
@@ -270,8 +268,6 @@ it.skipIf(!isLiveTestEnabled() || process.env.OPENCLAW_LIVE_AGENTS_API !== "1")(
       failures.push(error);
     }
     try {
-      // Recover only this fixture's persisted native IDs if a reply failed before
-      // returning its public receipt. Never inspect the operator's databases.
       const databasePath = path.join(instance.stateDir, "state/openclaw.sqlite");
       try {
         const database = new DatabaseSync(databasePath, { readOnly: true });

@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import {
   collectSourceFiles,
   collectStronglyConnectedComponents,
@@ -135,7 +135,6 @@ function main(): number {
   );
   const resolveSource = createSourceResolver(files);
   const graph = new Map<string, string[]>();
-  // Native snapshots reload their root list. Keep only one bounded batch of syntax trees.
   const batchSize = 32;
   for (let offset = 0; offset < files.length; offset += batchSize) {
     const batch = files.slice(offset, offset + batchSize);

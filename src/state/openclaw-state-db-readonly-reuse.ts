@@ -10,7 +10,7 @@ import {
 import {
   captureOpenClawStateDatabaseReadAdmission,
   openClawStateDatabaseCache,
-  registerOpenClawStateDatabaseAsyncResource,
+  registerOpenClawStatePathAsyncResource,
   requireOpenClawStateDatabaseIdentity,
 } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
@@ -18,7 +18,6 @@ import {
   assertStateReadSchema,
   openOpenClawStateReadOnlyLocation,
 } from "./openclaw-state-db-read-connection.js";
-import { isExistingOpenClawStateSchema } from "./openclaw-state-db-schema-policy.js";
 import { isManagedStateTransaction } from "./openclaw-state-db-transaction.js";
 import { allowsMaintenanceLiveAuthorityReads } from "./openclaw-state-maintenance-context.js";
 import type { OpenClawStateReadOnlyDatabase } from "./openclaw-state-read.types.js";
@@ -30,7 +29,6 @@ const maintenanceReaders = new WeakMap<
   Map<string, { read: <T>(operation: (db: OpenClawStateReadOnlyDatabase) => T) => T }>
 >();
 
-/** Mutable maintenance owns this live reader until drainage; each guard queries current rows. */
 export function withMaintenanceOpenClawStateDatabaseReadOnly<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   pathname: string,
@@ -62,16 +60,8 @@ export function withMaintenanceOpenClawStateDatabaseReadOnly<T>(
       readers.delete(pathname);
       unregister();
     };
-    const unregister = registerOpenClawStateDatabaseAsyncResource({
-      async close(identity) {
-        if (
-          !identity ||
-          identity.key === admission.identity.key ||
-          identity.canonicalPath === admission.identity.canonicalPath
-        ) {
-          close();
-        }
-      },
+    const unregister = registerOpenClawStatePathAsyncResource(admission, async () => {
+      close();
     });
     scope.own(connection, "shared-handles", close);
     reader = {
@@ -99,7 +89,6 @@ export function withMaintenanceOpenClawStateDatabaseReadOnly<T>(
   return { reused: true, value: reader.read(operation) };
 }
 
-/** Current-authority guards can borrow their writer; discovery sees committed rows. */
 export function withCachedOpenClawStateDatabaseReadOnly<T>(
   operation: (database: OpenClawStateReadOnlyDatabase) => T,
   pathname: string,
@@ -118,10 +107,7 @@ export function withCachedOpenClawStateDatabaseReadOnly<T>(
           return { reused: false };
         }
         try {
-          // Cache admission and the consuming read share this operation's fresh revision.
-          if (isExistingOpenClawStateSchema(pathname, opened.db)) {
-            assertStateReadSchema(opened.db, pathname);
-          }
+          assertStateReadSchema(opened.db, pathname);
           observeOpenClawDatabaseMaintenanceResource(opened.db);
           const value = operation(opened);
           if (ownedTransaction && isPromiseLike(value)) {
@@ -139,7 +125,6 @@ export function withCachedOpenClawStateDatabaseReadOnly<T>(
   );
 }
 
-/** A native read borrow can avoid copying only while its original physical path still matches. */
 export function canReadWarmNativeSourceIndependently(
   database: OpenClawStateDatabase,
   pathname: string,
@@ -153,7 +138,6 @@ export function canReadWarmNativeSourceIndependently(
     assertExistingDatabaseIdentity(pathname, identity.key);
     return true;
   } catch {
-    // An unavailable or replaced path keeps the original native snapshot source.
     return false;
   }
 }

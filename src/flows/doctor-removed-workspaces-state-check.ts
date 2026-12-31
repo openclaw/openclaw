@@ -1,9 +1,10 @@
-// Doctor cleanup for state left by the retired experimental Workspaces plugin.
 import { lstat, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveUserPath } from "../utils.js";
 import type { HealthCheck, HealthRepairEffect } from "./health-checks.js";
@@ -15,18 +16,8 @@ function resolveRemovedWorkspacesStateDir(): string {
 }
 
 async function pathKind(target: string): Promise<"directory" | "file" | null> {
-  try {
-    const stats = await lstat(target);
-    if (stats.isDirectory()) {
-      return "directory";
-    }
-    return stats.isFile() ? "file" : null;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return null;
-    }
-    throw error;
-  }
+  const stats = await lstat(target).catch(ignoreMissingPath);
+  return stats?.isDirectory() ? "directory" : stats?.isFile() ? "file" : null;
 }
 
 async function hasRemovedWorkspacesFingerprint(target: string): Promise<boolean> {
@@ -129,7 +120,9 @@ export const removedWorkspacesStateCheck: HealthCheck = {
         path: target,
         ...(collisions.length > 0
           ? {}
-          : { fixHint: "Run `openclaw doctor --fix` to remove the stale plugin state." }),
+          : {
+              fixHint: `Run \`${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}\` to remove the stale plugin state.`,
+            }),
       },
     ];
   },

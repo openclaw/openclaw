@@ -1,4 +1,4 @@
-import type { RequirementRemote, RequirementsMetadata } from "../shared/requirements.js";
+import type { RequirementsMetadata } from "../shared/requirements.js";
 
 export type HookInstallSpec = {
   id?: string;
@@ -14,9 +14,7 @@ export type OpenClawHookMetadata = RequirementsMetadata & {
   hookKey?: string;
   emoji?: string;
   homepage?: string;
-  /** Events this hook handles (e.g., ["command:new", "session:start"]) */
   events: string[];
-  /** Optional export name (default: "default") */
   export?: string;
   install?: HookInstallSpec[];
 };
@@ -28,9 +26,9 @@ export type Hook = {
   description: string;
   source: "openclaw-bundled" | "openclaw-managed" | "openclaw-workspace" | "openclaw-plugin";
   pluginId?: string;
-  filePath: string; // Path to HOOK.md
-  baseDir: string; // Directory containing hook
-  handlerPath: string; // Path to handler module (handler.ts/js)
+  filePath: string;
+  baseDir: string;
+  handlerPath: string;
 };
 
 export type HookSource = Hook["source"];
@@ -44,8 +42,4 @@ export type HookEntry = {
 
 export type HookPolicyEntry = Pick<HookEntry, "metadata"> & {
   hook: Pick<Hook, "name" | "source">;
-};
-
-export type HookEligibilityContext = {
-  remote?: Required<RequirementRemote> & { note?: string };
 };

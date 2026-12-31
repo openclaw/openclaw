@@ -21,23 +21,16 @@
   visibility: visible;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .mention-menu__loading .skeleton::after {
-    animation: none;
-  }
-}
-
 .cmd-palette__mentions {
   flex: 0 0 auto;
   min-width: 0;
+
+  & .composer-context-strip {
+    padding: 6px 18px 10px;
+    border-bottom: 0;
+  }
 }
 
-.cmd-palette__mentions .composer-context-strip {
-  padding: 6px 18px 10px;
-  border-bottom: 0;
-}
-
-/* The shared picker grows below the launcher instead of floating above a chat. */
 .cmd-palette > .mention-menu {
   position: static;
   display: flex;
@@ -48,9 +41,13 @@
   border-top: 1px solid var(--border);
   border-radius: 0;
   background: var(--card);
+
+  & .slash-menu__scroll {
+    min-height: 0;
+    overscroll-behavior: contain;
+  }
 }
 
-.cmd-palette > .mention-menu .slash-menu__scroll {
-  min-height: 0;
-  overscroll-behavior: contain;
+.agent-chat__composer-shell .mention-menu--wrap [role="status"] .oc-menu-heading__label {
+  white-space: normal;
 }

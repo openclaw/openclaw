@@ -5,10 +5,8 @@ import { readResponseTextWithLimit } from "../lib/response-body.ts";
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
 
 const BROWSER_BOOTSTRAP_PATH = "/.well-known/openclaw/browser-bootstrap";
-// A host handoff may verify identity and mint a credential in separate bounded operations.
 const BROWSER_BOOTSTRAP_TIMEOUT_MS = 45_000;
 
-/** Recover initial browser authentication through an identity-aware same-origin host. */
 export function startBrowserBootstrapRecovery(
   gateway: ApplicationGateway,
   basePath: string,
@@ -64,8 +62,6 @@ export function startBrowserBootstrapRecovery(
       ) {
         return;
       }
-      // A user edit, stop, or replacement connection revokes this pending handoff.
-      // Never send the host's credential to a subsequently selected Gateway.
       if (
         !abort.signal.aborted &&
         gateway.connectionRevision === revision &&
@@ -78,7 +74,6 @@ export function startBrowserBootstrapRecovery(
         });
       }
     } catch {
-      // Ordinary Gateways have no issuer here. Keep the existing actionable auth error.
     } finally {
       globalThis.clearTimeout(timeout);
     }

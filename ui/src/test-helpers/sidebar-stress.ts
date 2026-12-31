@@ -110,8 +110,6 @@ function fixtures(): GatewaySessionRow[] {
   for (const state of ["open", "draft", "merged", "closed"] as const) {
     add("pr-" + state);
   }
-  // Agent-declared attention keeps this row two-line even with previews off; pending
-  // approvals render single-line, where the trailing endcap intentionally takes title space.
   add("crowded", {
     agentStatus: { note: "Needs a decision", attention: "key", expiresAt: Date.now() + 600000 },
     incognito: true,
@@ -195,9 +193,6 @@ export async function settled(sidebar: Awaited<ReturnType<typeof mountSidebar>>[
   await sidebar.updateComplete;
   await vi.dynamicImportSettled();
   await sidebar.updateComplete;
-  await Promise.all(
-    [...sidebar.querySelectorAll("openclaw-session-owner-chip")].map((x) => x.updateComplete),
-  );
   await Promise.all(
     [...sidebar.querySelectorAll("openclaw-viewer-avatar")].map((x) => x.updateComplete),
   );
@@ -289,8 +284,6 @@ export function geometry(sidebar: HTMLElement) {
         rings: [...row.querySelectorAll<HTMLElement>(".session-glyph__ring")].map((r) => {
           const box = r.getBoundingClientRect();
           const diameter = Number.parseFloat(getComputedStyle(r).width);
-          // Rotation expands a square bounding box, not the visible circular ring.
-          // Measure the circle around that unchanged center at every animation phase.
           return {
             rect: new DOMRect(
               box.x + (box.width - diameter) / 2,

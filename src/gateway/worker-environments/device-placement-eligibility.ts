@@ -2,7 +2,7 @@ import { availableWorkerSlots } from "../../../packages/gateway-protocol/src/wor
 import type { DevicePlacementRequirement } from "../../agents/harness/types.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import {
-  resolveNodeWorkerExecutionIssue,
+  resolveNodeSandboxExecIssue,
   type NodeRunnerInventoryIssue,
 } from "../../infra/node-runner-inventory.js";
 import {
@@ -16,28 +16,26 @@ import type {
 } from "../node-registry-private.js";
 import { readNodeSessionWithheldCommands } from "../node-registry.js";
 import { deviceUnavailableText, resolveDeviceWorkerAvailability } from "./device-provider.js";
+import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 type DevicePlacementEligibility =
   | { ok: true; availableSlots: number; node: NodeWorkerSupervisorNodeProof }
-  | { ok: false; error: string; issue?: NodeRunnerInventoryIssue };
+  | { ok: false; error: string; issue?: NodeRunnerInventoryIssue; offline?: true };
 
 export type WorkerNodePlacementAuthority = (
   node: NodeWorkerSupervisorNodeProof,
   requirement: DevicePlacementRequirement,
-  executionMode: "worker-turn" | "remote-exec",
 ) => boolean;
 
-/** Revalidates the admitted connection and execution mode immediately before a placement write. */
 export function createDevicePlacementAuthority(
   getTransport: () => NodeWorkerSupervisorTransport | undefined,
 ): WorkerNodePlacementAuthority {
-  return (node, requirement, executionMode) => {
+  return (node, requirement) => {
     if (
       getTransport()?.isCurrent(
         node,
         requirement.consumesWorkerSlot,
         requirement.requiredNodeCommands,
-        executionMode === "worker-turn",
       ) !== true
     ) {
       return false;
@@ -53,11 +51,11 @@ export function createDevicePlacementAuthority(
   };
 }
 
-/** Raised only before a dispatch begins workspace preparation. */
 export class DevicePlacementUnavailableError extends Error {
   constructor(
     readonly deviceId: string,
     message: string,
+    readonly offline = false,
   ) {
     super(message);
   }
@@ -67,8 +65,7 @@ export async function resolveDevicePlacementEligibility(params: {
   environmentService: object | undefined;
   deviceId: string;
   runtimeId?: string;
-  executionMode: "worker-turn" | "remote-exec";
-  requirement: DevicePlacementRequirement | undefined;
+  requirement: WorkerDevicePlacementRequirement | undefined;
   config: OpenClawConfig;
   currentNode?: {
     nodeId: string;
@@ -89,14 +86,20 @@ export async function resolveDevicePlacementEligibility(params: {
   }
   const availability = await resolveDeviceWorkerAvailability(params.environmentService, deviceId);
   if (!availability.available || !availability.node) {
-    return { ok: false, error: deviceUnavailableText(deviceId, availability) };
+    return {
+      ok: false,
+      error: deviceUnavailableText(deviceId, availability),
+      ...(!availability.issue && availability.unavailableReason === "disconnected"
+        ? { offline: true }
+        : {}),
+    };
   }
   const node = availability.node;
-  const issue =
-    params.executionMode === "worker-turn"
-      ? resolveNodeWorkerExecutionIssue(node.workerHost)
-      : undefined;
-  if (issue) {
+  const sandboxIssue = requirement.sandboxExec
+    ? resolveNodeSandboxExecIssue(node.workerHost)
+    : undefined;
+  if (sandboxIssue) {
+    const issue = sandboxIssue;
     return {
       ok: false,
       error: deviceUnavailableText(deviceId, { available: false, issue }),
@@ -148,4 +151,29 @@ export async function resolveDevicePlacementEligibility(params: {
     };
   }
   return { ok: true, availableSlots, node };
+}
+
+export async function resolveDevicePlacementRuntimeSwitchError(params: {
+  environment: { nodeDeviceId?: string | null } | undefined;
+  environmentService: object | undefined;
+  previousRuntimeId: string;
+  runtimeId: string;
+  requirement: WorkerDevicePlacementRequirement | undefined;
+  config: OpenClawConfig;
+  sessionLabel: string;
+}): Promise<string | undefined> {
+  const deviceId = params.environment?.nodeDeviceId;
+  if (!deviceId || params.previousRuntimeId === params.runtimeId) {
+    return undefined;
+  }
+  const eligibility = await resolveDevicePlacementEligibility({
+    environmentService: params.environmentService,
+    deviceId,
+    runtimeId: params.runtimeId,
+    requirement: params.requirement && { ...params.requirement, consumesWorkerSlot: false },
+    config: params.config,
+  });
+  return eligibility.ok
+    ? undefined
+    : `${params.sessionLabel} can't switch to runtime ${params.runtimeId} on its current device: ${eligibility.error}`;
 }

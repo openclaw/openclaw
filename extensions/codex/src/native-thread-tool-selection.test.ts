@@ -3,7 +3,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -35,6 +38,9 @@ vi.mock("./app-server/shared-client.js", () => sharedClients);
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     await closeOpenClawAgentDatabasesAsync();
+    for (const root of tempDirs.dirs) {
+      closeOpenClawAgentDatabasesForTest(root);
+    }
     cleanup();
   }),
 );
@@ -267,7 +273,6 @@ describe("native Codex fork ownership", () => {
     const mutate = f.bindingStore.mutate.bind(f.bindingStore);
     const bindingWrite = vi.spyOn(f.bindingStore, "mutate").mockImplementationOnce((...args) => {
       expect(hasLiveThread(f.client, "forked-thread")).toBe(true);
-      // The lazy facade awaits the binding owner before its guarded write.
       const pending = mutate(...args);
       f.revokeInvocation();
       return pending;

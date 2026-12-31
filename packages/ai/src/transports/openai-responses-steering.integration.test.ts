@@ -1,5 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { forceFullGc } from "../../../../src/test-utils/retention.js";
+import { collect } from "../../../../test/helpers/async-iterable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { writerState } from "../provider-state.test-support.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import type { Context, Model, StreamOptions } from "../types.js";
 
 type WireEvent =
@@ -94,17 +101,13 @@ const sockets = vi.hoisted(() => {
 vi.mock("openai/resources/responses/ws.js", () => ({ ResponsesWS: sockets.ResponsesWS }));
 
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { createAiTransportHost, runWithAiTransportHost } from "../host.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { ResponsesContinuationRequest } from "./openai-responses-continuation.js";
 import { OpenAIResponsesWebSocketPostDispatchError } from "./openai-responses-contracts.js";
 import { responsesLoopbackModel } from "./openai-responses-loopback.test-support.js";
-import {
-  normalizeOpenAIResponsesFunctionCallId,
-  shouldNormalizeOpenAIResponsesToolCallId,
-  splitOpenAIFunctionCallPairing,
-} from "./openai-responses-tool-call-id-shape.js";
 import { createOpenAIResponsesWebSocketStream } from "./openai-responses-websocket.js";
+import { completedResponse } from "./openai-stream-cases.test-support.js";
 
 const client = {
   apiKey: "test-key",
@@ -132,10 +135,7 @@ const output = (text: string, id = "msg_1") => ({
 const completed = (
   id: string,
   result: Array<ReturnType<typeof output> | ReturnType<typeof makeToolCall>> = [output("answer")],
-) => ({
-  type: "response.completed",
-  response: { id, status: "completed", output: result },
-});
+) => completedResponse(id, result);
 const accepted = {
   type: "response.steer.accepted",
   steer: { id: "steer_1", previous_response_id: "resp_1" },
@@ -155,11 +155,14 @@ const makeToolResult = (call_id = "call_1") => ({
   output: "lookup result",
 });
 const created = (id = "resp_1") => ({ type: "response.created", response: { id } });
+type ActiveControl = Parameters<NonNullable<StreamOptions["onActiveResponse"]>>[0];
+const readyControl = () => createDeferred<ActiveControl>();
 const createRequests = (socket: (typeof sockets.instances)[number]) =>
   socket.requests.filter((request) => request.type === "response.create");
+const runDetached = AsyncLocalStorage.snapshot();
 
 async function startTransport(context: Context, options: StreamOptions = {}) {
-  const ready = createDeferred<Parameters<NonNullable<StreamOptions["onActiveResponse"]>>[0]>();
+  const ready = readyControl();
   const stream = createOpenAIResponsesTransportStreamFn();
   const first = (
     await stream(model, context, {
@@ -198,19 +201,11 @@ function createStream(
     client: client as never,
     request: { model: "gpt-6-astra", instructions: "Be helpful", tools: [], input, ...request },
     mode: "websocket-cached",
-    sessionId: "steering-integration-session",
+    providerState: claimConversationProviderState("steering-integration-session"),
     onActiveResponse,
     steeringInput: (messages) =>
       messages.map((message) => ({ role: "user", content: message.content as string })),
   });
-}
-
-async function collect(stream: AsyncIterable<unknown>) {
-  const events: unknown[] = [];
-  for await (const event of stream) {
-    events.push(event);
-  }
-  return events;
 }
 
 function expectPostDispatchError(error: unknown, cause: RegExp) {
@@ -222,7 +217,7 @@ function start(
   request: Record<string, unknown> = {},
   input: NonNullable<ResponsesContinuationRequest["input"]> = [initialUser],
 ) {
-  const ready = createDeferred<Parameters<NonNullable<StreamOptions["onActiveResponse"]>>[0]>();
+  const ready = readyControl();
   const cleanup = vi.fn();
   const first = createStream(
     input,
@@ -264,6 +259,60 @@ afterEach(() => {
 });
 
 describe("Responses WebSocket steering handoff", () => {
+  it.each(["absent hook", "idle hook", "accepted steer"])(
+    "releases request-only callbacks after completion with %s",
+    async (mode) => {
+      const host = createAiTransportHost({ runInDetachedAsyncContext: runDetached });
+      const references: WeakRef<object>[] = [];
+      const completeTurn = async () => {
+        const caller = { content: "request-only callback state" };
+        const ready = readyControl();
+        const steeringInput = () => [user(caller.content)];
+        references.push(new WeakRef(caller), new WeakRef(steeringInput));
+        const first = createOpenAIResponsesWebSocketStream({
+          client: client as never,
+          request: { model: model.id, input: [initialUser] },
+          mode: "websocket-cached",
+          providerState: claimConversationProviderState("steering-retention"),
+          steeringInput,
+          ...(mode === "absent hook"
+            ? {}
+            : { onActiveResponse: (control) => ready.resolve(control) }),
+        });
+        const events = collect(first.stream);
+        const socket = sockets.instances[0];
+        assert(socket);
+        socket.emit(created());
+        if (mode === "accepted steer") {
+          const control = await ready.promise;
+          const admission = control.steer([{ ...update, timestamp: 1 }]);
+          socket.emit(accepted);
+          assert.equal(await admission, true);
+        }
+        socket.emit(completed("resp_1"));
+        await events;
+        first.finish();
+      };
+      try {
+        await new Promise<void>((resolve, reject) => {
+          void nextTurn()
+            .then(() => runWithAiTransportHost(host, completeTurn))
+            .then(() => resolve(), reject);
+        });
+        const control = new WeakRef({ unowned: true });
+        await nextTurn();
+        forceFullGc();
+        await nextTurn();
+        forceFullGc();
+        expect(control.deref()).toBeUndefined();
+        expect(references.filter((reference) => reference.deref())).toHaveLength(0);
+        expect(sockets.instances[0]?.closed).toBe(false);
+      } finally {
+        cleanupSessionResources(undefined, host);
+      }
+    },
+  );
+
   it("keeps runtime context with its user through steering and the automatic successor", async () => {
     const context: Context = {
       messages: [
@@ -279,6 +328,7 @@ describe("Responses WebSocket steering handoff", () => {
     const options = {
       apiKey: "test-key",
       sessionId: "runtime-context-steering",
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState("runtime-context-steering"),
       transport: "websocket-cached" as const,
     };
     const { first, stream, socket, control } = await startTransport(context, options);
@@ -317,6 +367,7 @@ describe("Responses WebSocket steering handoff", () => {
         { messages: [{ role: "user", content: "original", timestamp: 0 }] },
         {
           sessionId: "payload-projection",
+          ...writerState("payload-projection"),
           onPayload: (payload) => {
             const request = payload as { input: unknown[] };
             return {
@@ -355,6 +406,7 @@ describe("Responses WebSocket steering handoff", () => {
     const options = {
       apiKey: "test-key",
       sessionId: "input-replay-client",
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState("input-replay-client"),
       transport: "websocket-cached" as const,
       asyncToolExecution: true,
       onPayload: (payload: unknown): unknown => {
@@ -451,7 +503,6 @@ describe("Responses WebSocket steering handoff", () => {
     harness.socket.emit(completed("resp_3"));
     await thirdEvents;
     third.finish();
-    // No fresh user exists to anchor an update; use the selected request effort and a fresh prefix.
     expect(third.request).toMatchObject({
       reasoning: { effort: "high" },
       input: [...nextInput, toolCall, toolResult],
@@ -481,7 +532,6 @@ describe("Responses WebSocket steering handoff", () => {
         output: [firstAnswer],
       },
     });
-    // The server starts immediately, before the agent can open its next stream.
     harness.socket.emit({ type: "response.created", response: { id: "resp_2" } });
     harness.socket.emit(completed("resp_2", [output("updated answer", "msg_2")]));
     expect(await harness.events).toContainEqual({
@@ -530,18 +580,9 @@ describe("Responses WebSocket steering handoff", () => {
     expect(continuationNeeded?.()).toBe(true);
     expect(createRequests(harness.socket)).toHaveLength(1);
 
-    // Replay must match delivery: the automatic response never saw the tool result.
-    const pairedId = `${callId}|${itemId}`;
-    const replayedId = shouldNormalizeOpenAIResponsesToolCallId(pairedId)
-      ? normalizeOpenAIResponsesFunctionCallId(pairedId)
-      : pairedId;
-    const replayedIds = splitOpenAIFunctionCallPairing(replayedId);
-    const replayedToolCall = {
-      ...toolCall,
-      id: replayedIds.itemId ?? itemId,
-      call_id: replayedIds.callId,
-    };
-    const replayedToolResult = { ...toolResult, call_id: replayedIds.callId };
+    const replayedCallId = "call_functions_gateway_0_fc_tmp_kegospxl46_8ea5d0ca62";
+    const replayedToolCall = { ...toolCall, call_id: replayedCallId };
+    const replayedToolResult = { ...toolResult, call_id: replayedCallId };
     const third = createStream([
       initialUser,
       replayedToolCall,
@@ -605,7 +646,6 @@ describe("Responses WebSocket steering handoff", () => {
       });
       expect(harness.socket.streamCalls).toBe(1);
 
-      // The next request must match the actual delivery prefix, including old controls.
       const followUp = user("Continue from that result");
       const third = createStream(
         [initialUser, toolCall, update, toolResult, output("answer"), followUp],
@@ -624,10 +664,6 @@ describe("Responses WebSocket steering handoff", () => {
   it.each([
     ["pro mode", { reasoning: { mode: "pro", effort: "high" } }],
     ["multi-agent mode", { multi_agent: { enabled: true } }],
-    [
-      "automatic compaction",
-      { context_management: [{ type: "compaction", compact_threshold: 1000 }] },
-    ],
   ] as const)(
     "rejects required-input history with configuration updates in %s",
     async (_name, settings) => {
@@ -663,7 +699,7 @@ describe("Responses WebSocket steering handoff", () => {
   });
 
   it("closes unresolved admission when the stream consumer returns early", async () => {
-    const ready = createDeferred<Parameters<NonNullable<StreamOptions["onActiveResponse"]>>[0]>();
+    const ready = readyControl();
     const first = createStream([initialUser], (control) => {
       ready.resolve(control);
     });

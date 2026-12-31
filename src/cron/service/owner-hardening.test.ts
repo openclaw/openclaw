@@ -38,8 +38,6 @@ let runnerScript = "";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { makeStorePath } = createCronStoreHarness({ prefix: "cron-owner-hardening-" });
 
-// Vitest runs afterEach hooks in reverse registration order, so register last
-// to observe child exits before the temp and store hooks release their state.
 afterEach(async () => {
   const activeChildren = [...children].filter(
     (child) => child.exitCode === null && child.signalCode === null,
@@ -84,10 +82,10 @@ beforeEach(async () => {
         storePath,
         cronEnabled: true,
         log: logger,
-        enqueueSystemEvent() {
+        enqueueSystemEvent() {},
+        enqueueSessionEvent() {
           if (mode === "manual-postcommit-crash") process.kill(process.pid, "SIGKILL");
         },
-        requestHeartbeat() {},
         runIsolatedAgentJob: async () => ({ status: "ok" }),
         runCommandJob: async ({ job }) => {
           if (mode === "manual-postcommit-crash") {
@@ -166,7 +164,6 @@ function makeParentService(storePath: string, runCommandJob = vi.fn()) {
     cronEnabled: true,
     log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     enqueueSystemEvent: vi.fn(),
-    requestHeartbeat: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     runCommandJob,
   });
@@ -197,7 +194,6 @@ describe("cron durable run ownership", () => {
     const job = makeCommandJob("atomic-activation-crash", now + 60_000);
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const outputPath = path.join(scriptRoot, `activation-output-${now}`);
-    // Hand the seeded database to the child Gateway before simulating its crash.
     await closeOpenClawStateDatabaseAsync();
     const child = spawnRunner({
       storePath,

@@ -6,14 +6,11 @@ export function splitNullBuffer(input: Uint8Array): Buffer[] {
   const bytes = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   const fields: Buffer[] = [];
   let start = 0;
-  for (let index = 0; index < bytes.length; index++) {
-    if (bytes[index] !== 0) {
-      continue;
+  for (let end = bytes.indexOf(0, start); end !== -1; end = bytes.indexOf(0, start)) {
+    if (end > start) {
+      fields.push(bytes.subarray(start, end));
     }
-    if (index > start) {
-      fields.push(bytes.subarray(start, index));
-    }
-    start = index + 1;
+    start = end + 1;
   }
   if (start < bytes.length) {
     fields.push(bytes.subarray(start));
@@ -21,7 +18,6 @@ export function splitNullBuffer(input: Uint8Array): Buffer[] {
   return fields;
 }
 
-/** Emits only nonempty batches using the existing soft count/byte thresholds. */
 export function* gitPathspecBatches(paths: readonly string[]): Generator<string[]> {
   let offset = 0;
   while (offset < paths.length) {
@@ -94,13 +90,11 @@ export function parseGitIndexPaths(output: Uint8Array): GitIndexPath[] {
       path: entry.subarray(separator + 1),
       mode: entry.subarray(2, 8).toString("ascii"),
       skipWorktree: tag.toUpperCase() === "S",
-      // ls-files -v lowercases the tag for assume-unchanged entries.
       assumeUnchanged: tag !== tag.toUpperCase(),
     };
   });
 }
 
-/** Read-only batches retain the first observed decision/error in original path order. */
 export async function containsGitMarker(
   checkoutRoot: string,
   paths: Iterable<Buffer>,

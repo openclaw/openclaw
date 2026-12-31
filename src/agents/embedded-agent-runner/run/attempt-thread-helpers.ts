@@ -6,7 +6,6 @@ import {
   type ToolResultPromptProjectionState,
 } from "../session-prompt-state.js";
 
-/** Combines already-normalized hook sections without rewriting an unchanged prompt. */
 export function composeSystemPromptWithHookContext(params: {
   baseSystemPrompt?: string;
   prependSystemContext?: string;
@@ -21,11 +20,6 @@ export function composeSystemPromptWithHookContext(params: {
   );
 }
 
-/**
- * Returns the workspace path that must be mounted for sandboxed spawn attempts.
- * Read-only sandbox modes need the resolved workspace explicitly; full rw
- * access uses the normal workspace wiring.
- */
 export function resolveAttemptSpawnWorkspaceDir(params: {
   sandbox?: {
     enabled?: boolean;
@@ -38,11 +32,6 @@ export function resolveAttemptSpawnWorkspaceDir(params: {
     : undefined;
 }
 
-/**
- * Appends the cache-TTL transcript marker when context-pruning policy and model
- * eligibility both allow it. The boolean result tells callers whether the
- * session transcript changed.
- */
 export async function appendAttemptCacheTtlIfNeeded(params: {
   sessionManager: {
     appendCustomEntryAsync: (customType: string, data: unknown) => Promise<unknown>;
@@ -55,10 +44,8 @@ export async function appendAttemptCacheTtlIfNeeded(params: {
   modelApi?: string;
   modelRoute?: Parameters<typeof isCacheTtlEligibleProvider>[3];
   isCacheTtlEligibleProvider: typeof isCacheTtlEligibleProvider;
-  now?: number;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
-}): Promise<boolean> {
-  // Compaction and timeout attempts already rewrite the transcript boundary.
+}): Promise<void> {
   if (
     params.timedOutDuringCompaction ||
     params.compactionOccurredThisAttempt ||
@@ -70,12 +57,11 @@ export async function appendAttemptCacheTtlIfNeeded(params: {
       params.modelRoute,
     )
   ) {
-    return false;
+    return;
   }
   await persistToolResultProjections(
     params.toolResultPromptProjectionState,
     (customType, data) => params.sessionManager.appendCustomEntryAsync(customType, data),
-    { timestamp: params.now ?? Date.now(), provider: params.provider, modelId: params.modelId },
+    { timestamp: Date.now(), provider: params.provider, modelId: params.modelId },
   );
-  return true;
 }

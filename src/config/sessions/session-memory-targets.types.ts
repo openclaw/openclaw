@@ -4,6 +4,7 @@ export type MemorySessionTarget = {
   agentId: string;
   sessionId: string;
   sessionKey?: string;
+  pluginOwnerId?: string;
   resolution: "live" | "archived" | "unresolved";
   hookExternalContentSource: string | null;
   channel: string | null;

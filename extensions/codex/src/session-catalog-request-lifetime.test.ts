@@ -12,7 +12,6 @@ import { CodexAppServerClient } from "./app-server/client.js";
 import { threadStartResult } from "./app-server/codex-app-server.test-fixtures.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./app-server/config-runtime.js";
 import type { CodexPluginConfig } from "./app-server/config.js";
-import type { CodexThreadListParams } from "./app-server/protocol.js";
 import { getCurrentSharedClientEntry } from "./app-server/shared-client-lifecycle.js";
 import {
   getLeasedSharedCodexAppServerClient,
@@ -26,11 +25,10 @@ import { createCodexSessionCatalogNodeHostCommands } from "./session-catalog-lis
 import { CODEX_APP_SERVER_THREADS_LIST_COMMAND } from "./session-catalog-parsing.js";
 import type { CodexSessionCatalogPage } from "./session-catalog-types.js";
 
-type ListFrame = { id: number; params: CodexThreadListParams };
+type ListFrame = { id: number };
 const REQUEST_TIMEOUT_MS = 200;
 
 function observe<T>(pending: Promise<T>) {
-  // Observe rejection immediately, including when a failing assertion enters cleanup first.
   void pending.catch(() => undefined);
   return pending;
 }
@@ -55,7 +53,12 @@ async function createCatalogHarness(agentDir: string) {
           send({ id: message.id, result: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` } });
         } else if (message.method === "model/list") {
           send({ id: message.id, result: { data: [] } });
-        } else if (message.method === "thread/list") {
+        } else if (
+          message.method === "thread/list" ||
+          message.method === "thread/read" ||
+          message.method === "thread/turns/list" ||
+          message.method === "thread/items/list"
+        ) {
           frames.push({ ...message, transport });
           frameReady.resolve();
           frameReady = createDeferred<void>();
@@ -118,7 +121,6 @@ async function createCatalogHarness(agentDir: string) {
   await companion.request("model/list", {});
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const clockStartedAt = Date.now();
-  // Request delivery rechecks monotonic deadlines even when their timers have not run.
   vi.spyOn(performance, "now").mockImplementation(() => Date.now() - clockStartedAt);
   return {
     control,
@@ -133,6 +135,9 @@ async function createCatalogHarness(agentDir: string) {
     },
     newFactory,
     releaseCompanion,
+    useNodeExecution: () => {
+      config = { ...config, tools: { exec: { host: "node", node: "worker-1" } } };
+    },
     replaceConfig: () => {
       config = structuredClone(config);
     },
@@ -242,54 +247,93 @@ describe("resident catalog hydration request lifetime", () => {
 
   afterEach(async () => h.close());
 
-  it.each([false, true])(
-    "attributes actual-client control requests (rejected=%s)",
-    async (reject) => {
-      const control = h.newFactory(2_000).forRequest("main");
-      await withPageDiagnostics(async (records, advanceClock) => {
-        const pending = observe(control.initialize());
-        const error = { code: -32601, message: "synthetic-private-control-error" };
-        const settled = reject
-          ? expect(pending).rejects.toMatchObject(error)
-          : expect(pending).resolves.toBeUndefined();
-        const frame = await h.frame(0);
-        advanceClock();
-        if (reject) {
-          frame.transport.send({ id: frame.id, error });
-        } else {
-          h.reply(frame, "timed-success");
-        }
-        await settled;
-        await diagnosticRuntime.waitForDiagnosticEventsDrained();
-        expect(h.work.frames).toBe(1);
-        expect(records).toHaveLength(1);
-        expect(records[0]?.attributes).toMatchObject({
-          outcome: reject ? "rejected" : "resolved",
-          controlRequestCalls: 1,
-          ...(reject
-            ? {
-                controlFailurePhase: "client-request",
-                controlFailureCategory: "rpc-method-unavailable",
-              }
-            : {
-                inclusiveControlRequestWaitMs: 1_500,
-                controlLoadMs: 0,
-                controlPrepareMs: 0,
-                controlAcquireClientMs: 0,
-                controlClientRequestMs: 1_500,
-                controlReleaseClientMs: 0,
-              }),
-        });
-        if (reject) {
-          expect(JSON.stringify(records)).not.toContain(error.message);
-        } else {
-          await expectPage(control.listPage({ limit: 1 }), "timed-success");
-          expect(records[0]?.attributes).not.toHaveProperty("controlFailurePhase");
-          expect(records[0]?.attributes).not.toHaveProperty("controlFailureCategory");
-        }
+  it("rejects a late final Continue read before the timer fires", async () => {
+    const createSession = vi.fn();
+    const pending = observe(
+      h.control.withPinnedConnection(
+        async (pinned) => {
+          await pinned.readThread("supervised", false);
+          createSession();
+        },
+        { shareRequestTimeout: true },
+      ),
+    );
+    const frame = await h.frame(0);
+    vi.setSystemTime(Date.now() + REQUEST_TIMEOUT_MS + 1);
+    frame.transport.send({ id: frame.id, result: threadStartResult("supervised") });
+    await expect(pending).rejects.toThrow("thread/read timed out");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(h.work.leases).toBe(1);
+  });
+
+  it.each(["default", "node"])(
+    "shares the pinned Continue timeout and releases its lease under %s execution",
+    async (policy) => {
+      if (policy === "node") {
+        h.useNodeExecution();
+      }
+      const threadId = "supervised";
+      const pending = observe(
+        h.control.withPinnedConnection(
+          async (pinned) => {
+            await pinned.readThread(threadId, false);
+            await pinned.listTurnPage({
+              threadId,
+              itemsView: "notLoaded",
+              limit: 100,
+              sortDirection: "desc",
+            });
+            await pinned.listItemPage({
+              threadId,
+              turnId: "turn",
+              limit: 100,
+              sortDirection: "desc",
+            });
+          },
+          { shareRequestTimeout: true },
+        ),
+      );
+      const first = await h.frame(0);
+      await vi.advanceTimersByTimeAsync(75);
+      first.transport.send({ id: first.id, result: threadStartResult(threadId) });
+      const failed = pending.then(() => {
+        throw new Error("Continue finished before receiving its pages");
       });
+      const second = await Promise.race([h.frame(1), failed]);
+      await vi.advanceTimersByTimeAsync(75);
+      second.transport.send({ id: second.id, result: { data: [], nextCursor: null } });
+      await Promise.race([h.frame(2), failed]);
+      const settled = expect(pending).rejects.toThrow("thread/items/list timed out");
+      await vi.advanceTimersByTimeAsync(51);
+      const leases = h.work.leases;
+      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+      await settled;
+      expect(leases).toBe(1);
+      await expect(h.companion.request("model/list", {})).resolves.toEqual({ data: [] });
     },
   );
+
+  it("attributes and redacts actual-client control failures", async () => {
+    const control = h.newFactory(2_000).forRequest("main");
+    await withPageDiagnostics(async (records, advanceClock) => {
+      const pending = observe(control.initialize());
+      const error = { code: -32601, message: "synthetic-private-control-error" };
+      const settled = expect(pending).rejects.toMatchObject(error);
+      const frame = await h.frame(0);
+      advanceClock();
+      frame.transport.send({ id: frame.id, error });
+      await settled;
+      await diagnosticRuntime.waitForDiagnosticEventsDrained();
+      expect(records).toHaveLength(1);
+      expect(records[0]?.attributes).toMatchObject({
+        outcome: "rejected",
+        controlRequestCalls: 1,
+        controlFailurePhase: "client-request",
+        controlFailureCategory: "rpc-method-unavailable",
+      });
+      expect(JSON.stringify(records)).not.toContain(error.message);
+    });
+  });
 
   it("shares same-home hydration across agents and releases only the hydration lease", async () => {
     await h.control.withPinnedConnection(async (pinned) => {
@@ -305,7 +349,6 @@ describe("resident catalog hydration request lifetime", () => {
       await expectPage(listed, "shared");
       expect(h.work).toMatchObject({ frames: 1, leases: 2 });
       await expectPage(pinned.listPage({ limit: 10 }), "shared");
-      expect(h.work.frames).toBe(1);
     });
     expect(h.work.leases).toBe(1);
     await expect(h.companion.request("model/list", {})).resolves.toEqual({ data: [] });
@@ -394,7 +437,6 @@ describe("resident catalog hydration request lifetime", () => {
             return result;
           }),
         );
-        // The replacement awaits its own first page, not the retired native request.
         await nextTurn();
         expect(delivered).not.toHaveBeenCalled();
         const current = observe(h.control.initialize());

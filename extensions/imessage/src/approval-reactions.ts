@@ -22,10 +22,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeSurface } from "openclaw/plugin-sdk/lazy-runtime";
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { getIMessageApprovalApprovers, imessageApprovalAuth } from "./approval-auth.js";
 import type { IMessageApprovalGatewayRuntime } from "./approval-gateway-types.js";
 import {
-  clearIMessageApprovalReactionPollTargetsForTest,
   deleteIMessageApprovalReactionPollTargets,
   recordIMessageApprovalReactionPollTarget,
   resolveIMessageApprovalReactionPollExpiry,
@@ -53,12 +53,7 @@ type IMessageApprovalReactionResolution = {
 };
 type IMessageApprovalReactionHandleResult =
   | { handled: false; stopPolling: false }
-  | { handled: true; stopPolling: false }
-  | {
-      handled: true;
-      stopPolling: true;
-      stopPollingReason: "resolved" | "not-found";
-    };
+  | { handled: true; stopPolling: boolean };
 
 type IMessageApprovalReactionTarget = ApprovalReactionTargetRecord & {
   approvalKind: ChannelApprovalKind;
@@ -81,9 +76,6 @@ function reportApprovalBindingCorrelationMismatch(binding: {
   approvalId: string;
   approvalKind: string;
 }): void {
-  // Fail closed but never silently: prompt text colliding with the marker
-  // lines (or chunked delivery) would otherwise disable tapback approvals
-  // with no operator signal.
   try {
     getOptionalIMessageRuntime()
       ?.logging.getChildLogger({ plugin: "imessage", feature: "approval-reaction-state" })
@@ -91,9 +83,7 @@ function reportApprovalBindingCorrelationMismatch(binding: {
         approvalId: binding.approvalId,
         approvalKind: binding.approvalKind,
       });
-  } catch {
-    // Best effort only.
-  }
+  } catch {}
 }
 
 const imessageApprovalReactionTargets =
@@ -120,8 +110,6 @@ function visibleApprovalBindingMatches(
   if (!text) {
     return false;
   }
-  // Approval prompts carry bold markers (**Header**, **ID:** …). Strip them
-  // before matching so reaction binding still correlates the delivered prompt.
   const lines = text.split(/\r?\n/).map((line) => line.replace(/\*\*/g, "").trim());
   const normalizedHeaders = lines.map((line) => line.replace(/^[^A-Za-z0-9]*/, ""));
   const hasKindHeader =
@@ -165,7 +153,6 @@ function visibleApprovalBindingMatches(
   return Boolean(hint && text.includes(hint));
 }
 
-/** Preserve a validated typed approval binding until the iMessage GUID is known. */
 export function addIMessageApprovalReactionHintToStructuredPayload(params: {
   payload: ReplyPayload;
   approvalKind: ChannelApprovalKind;
@@ -230,12 +217,6 @@ export async function registerIMessageApprovalReactionTarget(params: {
     return null;
   }
   const target = { approvalId, approvalKind: params.approvalKind, allowedDecisions };
-  // Register the binding under every key we can derive from the conversation
-  // (chat_guid / chat_identifier / chat_id / handle). Inbound lookup precedence
-  // can differ from outbound — e.g. send only sees `{handle: "+1..."}` for a
-  // DM target, while the bridge populates chat_guid on the inbound tapback.
-  // Indexing under every available key keeps send/inbound symmetric without
-  // forcing the caller to know which key the bridge will pick.
   const keys = enumerateApprovalTargetKeys({
     accountId,
     conversation: params.conversation,
@@ -289,8 +270,6 @@ function listDeliveredIMessageApprovalGuids(params: {
     seen.add(guid);
     deliveries.push({ guid, visibleText });
   }
-  // Outbound chunking can split the ID, reaction hint, and command across
-  // messages. Correlate the ordered delivery as one prompt before binding its GUIDs.
   const visiblePrompt = deliveries.map((delivery) => delivery.visibleText).join("\n");
   if (
     !visibleApprovalBindingMatches(visiblePrompt, params.binding, { requireReactionHint: true })
@@ -303,7 +282,6 @@ function listDeliveredIMessageApprovalGuids(params: {
   return deliveries.map((delivery) => delivery.guid);
 }
 
-/** Bind a typed forwarded approval after iMessage returns the stable tapback GUID. */
 export async function registerIMessageApprovalReactionTargetForDeliveredPayload(params: {
   accountId: string;
   target: { channel: string; to: string };
@@ -370,10 +348,6 @@ export async function resolveIMessageApprovalReactionTargetWithPersistence(param
   messageId: string;
   reactionKey: string;
 }): Promise<IMessageApprovalReactionResolution | null> {
-  // Try every key we can derive from the inbound payload. Send-side may have
-  // registered only `handle:`, while the inbound payload carries chat_guid
-  // (the bridge sets chat_guid even for DMs). We probe in precedence order
-  // (chat_guid → chat_identifier → chat_id → handle) and accept the first hit.
   const keys = enumerateApprovalTargetKeys(params);
   for (const key of keys) {
     const target = resolveTypedApprovalReactionTarget({
@@ -393,15 +367,7 @@ export async function resolveIMessageApprovalReactionTargetWithPersistence(param
 
 type IMessageApprovalReactionEvent = {
   conversation: IMessageApprovalConversationKey;
-  /** Primary candidate (the normalized targetGuid form). */
   messageId: string;
-  /**
-   * Every GUID candidate iMessage surfaced for the tapback target. iMessage
-   * `reaction.targetGuids` contains both the normalized form (e.g. `abc-123`)
-   * and the raw form (e.g. `p:0/abc-123`). The outbound binding may be
-   * registered under either form depending on which the imsg bridge returned
-   * from `send`, so the lookup must probe all of them.
-   */
   messageIdCandidates: readonly string[];
   actorHandle: string;
   reactionKey: string;
@@ -441,15 +407,12 @@ export async function handleIMessageApprovalReaction(params: {
   accountId: string;
   message: IMessagePayload;
   bodyText: string;
-  gatewayUrl?: string;
   gatewayRuntime?: IMessageApprovalGatewayRuntime;
-  logVerboseMessage?: (message: string) => void;
 }): Promise<IMessageApprovalReactionHandleResult> {
   const event = readApprovalReactionEvent(params.message, params.bodyText);
   if (!event) {
     return { handled: false, stopPolling: false };
   }
-  // Removing a tapback is not a fresh approval decision.
   if (event.action === "removed") {
     return { handled: false, stopPolling: false };
   }
@@ -481,14 +444,12 @@ export async function handleIMessageApprovalReaction(params: {
       channel: "imessage",
       accountId: params.accountId,
       senderId: event.actorHandle,
-      gatewayUrl: params.gatewayUrl,
       ...(params.gatewayRuntime ? { gatewayRuntime: params.gatewayRuntime } : {}),
     },
     approvers: getIMessageApprovalApprovers({ cfg: params.cfg, accountId: params.accountId }),
     authorizeActorAction: (input) => imessageApprovalAuth.authorizeActorAction(input),
     loadResolver: loadResolveApprovalOverGateway,
     clearTarget: async () => {
-      // Retire every GUID alias and its poll target, including losing surfaces.
       await Promise.all(
         event.messageIdCandidates.map((candidate) =>
           unregisterIMessageApprovalReactionTarget({
@@ -501,7 +462,7 @@ export async function handleIMessageApprovalReaction(params: {
     },
     onResolved: (result) => {
       const outcome = result.applied ? "resolved" : "already resolved";
-      params.logVerboseMessage?.(
+      logVerbose(
         `imessage: approval reaction ${outcome} id=${target.approvalId} sender=${event.actorHandle} ${formatCanonicalApprovalTerminalState(result.approval)} via messageId=${matchedMessageId ?? event.messageId}`,
       );
     },
@@ -514,31 +475,9 @@ export async function handleIMessageApprovalReaction(params: {
             senderId: event.actorHandle,
             error: String(error),
           });
-      } catch {
-        // Optional logging must not mask a replayable resolver failure.
-      }
+      } catch {}
     },
-    logVerboseMessage: params.logVerboseMessage,
+    logVerboseMessage: logVerbose,
   });
-  return settlement === "denied"
-    ? { handled: true, stopPolling: false }
-    : { handled: true, stopPolling: true, stopPollingReason: settlement };
-}
-
-export async function maybeResolveIMessageApprovalReaction(params: {
-  cfg: OpenClawConfig;
-  accountId: string;
-  message: IMessagePayload;
-  bodyText: string;
-  gatewayUrl?: string;
-  gatewayRuntime?: IMessageApprovalGatewayRuntime;
-  logVerboseMessage?: (message: string) => void;
-}): Promise<boolean> {
-  return (await handleIMessageApprovalReaction(params)).handled;
-}
-
-export function clearIMessageApprovalReactionTargetsForTest(): void {
-  imessageApprovalReactionTargets.clearForTest();
-  clearIMessageApprovalReactionPollTargetsForTest();
-  loadResolveApprovalOverGateway.clear();
+  return { handled: true, stopPolling: settlement !== "denied" };
 }

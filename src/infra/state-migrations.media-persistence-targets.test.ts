@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { beforeEach, expect, it } from "vitest";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   registerOpenClawAgentDatabase,
   unregisterOpenClawAgentDatabase,
@@ -15,7 +15,6 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import {
-  closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
@@ -26,11 +25,11 @@ import { createLegacyDatabaseFixture } from "./state-migrations.media-persistenc
 import { createLegacyStateMigrationStepReceipt } from "./state-migrations.messages.js";
 import { migrateHistoricalTranscriptDirectives } from "./state-migrations.transcript-directives.js";
 
-const tempDirs: string[] = [];
+const tempDirs = useAgentDatabaseDirectories();
 const PREVIOUS_VERSION = 16;
 let stateDir: string;
 let env: NodeJS.ProcessEnv;
-const tempDir = () => fs.realpathSync.native(makeTempDir(tempDirs, "media-targets-"));
+const tempDir = () => fs.realpathSync.native(tempDirs.make("media-targets-"));
 const registrations = (includeIncompatibleSchemaVersions = false) =>
   listOpenClawRegisteredAgentDatabases({ env, includeIncompatibleSchemaVersions });
 const ready = (configuredAgentDatabaseTargets: { agentId: string; path: string }[] = []) =>
@@ -72,13 +71,8 @@ beforeEach(() => {
   stateDir = tempDir();
   env = { OPENCLAW_STATE_DIR: stateDir };
 });
-afterEach(() => {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
-  cleanupTempDirs(tempDirs);
-});
 
-it("migrates a surviving physical owner beside a retained hardlink owner", async () => {
+it("migrates surviving owners beside retained hardlinks", async () => {
   const deletedId = "aaa-deleted";
   const databasePath = createLegacyAgentDatabase();
   const retainedPath = path.join(stateDir, "retained.sqlite");
@@ -109,7 +103,7 @@ it("migrates a surviving physical owner beside a retained hardlink owner", async
   await expect(ready()).resolves.toBeUndefined();
 });
 
-it("refreshes a retained registration after its schema upgrade already committed", async () => {
+it("refreshes registrations after committed schema upgrades", async () => {
   const agentId = "retired";
   const databasePath = path.join(stateDir, "retained", "openclaw-agent.sqlite");
   openOpenClawAgentDatabase({ agentId, env, path: databasePath });
@@ -120,7 +114,7 @@ it("refreshes a retained registration after its schema upgrade already committed
   expectMigrated(databasePath, agentId);
 });
 
-it("preserves filesystem traversal for registered paths containing dot-dot segments", async () => {
+it("resolves registered dot-dot paths through filesystem traversal", async () => {
   const symlinkTarget = path.join(stateDir, "external", "subdir");
   fs.mkdirSync(symlinkTarget, { recursive: true });
   fs.symlinkSync(symlinkTarget, path.join(stateDir, "link"), "dir");
@@ -141,72 +135,64 @@ it("preserves filesystem traversal for registered paths containing dot-dot segme
   await expect(ready()).resolves.toBeUndefined();
 });
 
-it.each(
-  [
+it.each([
+  ["media-persistence", "discovery"],
+  ["transcript-directives", "none"],
+  ["transcript-directives", "database"],
+] as const)("unregisters foreign paths without writes: %s/%s", async (owner, failure) => {
+  const migrate =
+    owner === "media-persistence"
+      ? migrateLegacyMediaPersistence
+      : migrateHistoricalTranscriptDirectives;
+  const foreignStateDir = tempDir();
+  const foreignPath = (directory: string) =>
+    path.join(foreignStateDir, directory, "main", "agent", "openclaw-agent.sqlite");
+  const databasePath = foreignPath(`agents\n${String.fromCharCode(0x1b)}[31mforged`);
+  const sanitizedDatabasePath = foreignPath("agentsforged");
+  createLegacyAgentDatabase({ path: databasePath });
+  const beforeBytes = fs.readFileSync(databasePath);
+  const beforeMtimeMs = fs.statSync(databasePath).mtimeMs;
+  const ownedDatabasePath = path.join(
+    stateDir,
+    failure === "discovery" ? "agents" : "broken.sqlite",
+  );
+  if (failure !== "none") {
+    fs.writeFileSync(ownedDatabasePath, "not a SQLite database");
+  }
+  const result = await migrate({
+    env,
+    configuredAgentDatabaseTargets:
+      failure === "database" ? [{ agentId: "broken", path: ownedDatabasePath }] : [],
+  });
+  expect(result.warnings).toContain(
+    `Skipped foreign agent database ${sanitizedDatabasePath}; it is outside the active state directory and is not a configured session store.`,
+  );
+  expect(result.warnings.join("\n")).not.toContain(databasePath);
+  expect(registrations(true)).toEqual([]);
+  expect(fs.readFileSync(databasePath).equals(beforeBytes)).toBe(true);
+  expect(fs.statSync(databasePath).mtimeMs).toBe(beforeMtimeMs);
+  const receipt = createLegacyStateMigrationStepReceipt(
     {
-      owner: "media-persistence",
-      migrate: migrateLegacyMediaPersistence,
-      failures: ["discovery"],
+      id: owner,
+      phase: "shared",
+      source: [],
+      target: [],
+      requiredness: "conditional",
+      reversibility: "checkpoint-required",
     },
-    {
-      owner: "transcript-directives",
-      migrate: migrateHistoricalTranscriptDirectives,
-      failures: ["none", "database"],
-    },
-  ].flatMap(({ owner, migrate, failures }) =>
-    failures.map((failure) => ({ owner, migrate, failure })),
-  ),
-)(
-  "unregisters foreign registry paths without touching their databases ($owner, failure=$failure)",
-  async ({ owner, migrate, failure }) => {
-    const foreignStateDir = tempDir();
-    const foreignPath = (directory: string) =>
-      path.join(foreignStateDir, directory, "main", "agent", "openclaw-agent.sqlite");
-    const databasePath = foreignPath(`agents\n${String.fromCharCode(0x1b)}[31mforged`);
-    const sanitizedDatabasePath = foreignPath("agentsforged");
-    createLegacyAgentDatabase({ path: databasePath });
-    const beforeBytes = fs.readFileSync(databasePath);
-    const beforeMtimeMs = fs.statSync(databasePath).mtimeMs;
-    const ownedDatabasePath = path.join(
-      stateDir,
-      failure === "discovery" ? "agents" : "broken.sqlite",
-    );
-    if (failure !== "none") {
-      fs.writeFileSync(ownedDatabasePath, "not a SQLite database");
-    }
-    const result = await migrate({
-      env,
-      configuredAgentDatabaseTargets:
-        failure === "database" ? [{ agentId: "broken", path: ownedDatabasePath }] : [],
-    });
-    expect(result.warnings).toContain(
-      `Skipped foreign agent database ${sanitizedDatabasePath}; it is outside the active state directory and is not a configured session store.`,
-    );
-    expect(result.warnings.join("\n")).not.toContain(databasePath);
-    expect(registrations(true)).toEqual([]);
-    expect(fs.readFileSync(databasePath).equals(beforeBytes)).toBe(true);
-    expect(fs.statSync(databasePath).mtimeMs).toBe(beforeMtimeMs);
-    const receipt = createLegacyStateMigrationStepReceipt(
-      {
-        id: owner,
-        phase: "shared",
-        source: [],
-        target: [],
-        requiredness: "conditional",
-        reversibility: "checkpoint-required",
-      },
-      result,
-    );
-    expect(receipt.outcome).toBe(failure !== "none" ? "refused" : "warning");
-    expect(receipt.refusal?.code).toBe(failure !== "none" ? "step-refused" : undefined);
-    if (failure !== "none") {
-      expect(result.warnings).toContainEqual(expect.stringContaining(ownedDatabasePath));
-      expect(fs.readFileSync(ownedDatabasePath, "utf8")).toBe("not a SQLite database");
-    }
-  },
-);
+    result,
+  );
+  expect({ outcome: receipt.outcome, code: receipt.refusal?.code }).toEqual({
+    outcome: failure !== "none" ? "refused" : "warning",
+    code: failure !== "none" ? "step-refused" : undefined,
+  });
+  if (failure !== "none") {
+    expect(result.warnings).toContainEqual(expect.stringContaining(ownedDatabasePath));
+    expect(fs.readFileSync(ownedDatabasePath, "utf8")).toBe("not a SQLite database");
+  }
+});
 
-it("prefers the configured owner over a stale registry owner for the same path", async () => {
+it("prefers configured owners over stale registrations", async () => {
   const databasePath = path.join(tempDir(), "openclaw-agent.sqlite");
   createLegacyAgentDatabase({ agentId: "new", path: databasePath });
   unregisterOpenClawAgentDatabase({ agentId: "new", env, path: databasePath });
@@ -223,7 +209,7 @@ it("prefers the configured owner over a stale registry owner for the same path",
   expectMigrated(databasePath, "new");
 });
 
-it("prunes missing and archived registry entries before migration", async () => {
+it("preserves missing registrations while pruning archived registrations", async () => {
   const missingPath = path.join(stateDir, "agents", "missing", "agent", "openclaw-agent.sqlite");
   const archivedPath = path.join(stateDir, "imports", "archived", "openclaw-agent.sqlite");
   fs.mkdirSync(path.dirname(archivedPath), { recursive: true });
@@ -240,12 +226,14 @@ it("prunes missing and archived registry entries before migration", async () => 
     { agent_id: "missing" },
   ]);
   const result = await migrateLegacyMediaPersistence({ env });
-  expect(result.changes).toEqual(
-    expect.arrayContaining([
-      expect.stringContaining("Removed missing agent database registry entry"),
-      expect.stringContaining("Removed archived or transient agent database registry entry"),
-    ]),
+  expect(result.changes).toEqual([
+    `Removed archived or transient agent database registry entry ${archivedPath}.`,
+  ]);
+  expect(result.warnings).toContain(
+    `Skipped missing registered agent database ${missingPath}. If agent "missing" is retired, run openclaw agents delete missing to remove its registration.`,
   );
-  expect(result.warnings).toContain(`Skipped missing registered agent database ${missingPath}.`);
-  expect(registrations(true)).toEqual([]);
+  expect(registrations(true)).toEqual([
+    expect.objectContaining({ agentId: "missing", path: missingPath }),
+  ]);
+  expect(fs.existsSync(missingPath)).toBe(false);
 });

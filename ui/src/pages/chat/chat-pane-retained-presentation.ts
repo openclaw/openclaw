@@ -1,23 +1,26 @@
 import type { ProgressCard, ProgressCardGetParams } from "@openclaw/gateway-protocol";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
-import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { claimControlUiSessionSwitch } from "../../app/interaction-timing.ts";
 import type { SessionProgressCardRefreshAction } from "../../components/session-progress-card.ts";
 import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
+import { focusComposerInput, selectComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import {
-  areUiSessionKeysEquivalent,
-  resolveUiSelectedSessionAgentId,
-} from "../../lib/sessions/session-key.ts";
+import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { storeChatComposerMemoryFallback } from "./chat-composer-memory-fallback.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { loadChatBranches, retireChatBranchRequests } from "./chat-history-branches.ts";
+import {
+  createDetailsOutputsBinding,
+  projectDetailsOutputs,
+  type DetailsOutputsBinding,
+} from "./chat-details-outputs-binding.ts";
+import { refreshChatBranches, retireChatBranchRequests } from "./chat-history-branches.ts";
 import {
   chatHistoryRequests,
   getAcceptedChatHistorySession,
@@ -30,6 +33,7 @@ import { QUEUED_EDIT_RETENTION_CHANGE_EVENT } from "./chat-page-retained-session
 import { ChatPaneActiveResources } from "./chat-pane-active-resources.ts";
 import { ChatPaneBoard } from "./chat-pane-board.ts";
 import type { PaneSessionHandoff } from "./chat-pane-handoff-lifecycle.ts";
+import { captureProgressActions } from "./chat-pane-progress-actions.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
@@ -37,32 +41,109 @@ import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { cancelChatModelRecovery, refreshCurrentChatSessionList } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
-import { refreshChatMetadata } from "./chat-state-refresh.ts";
+import { resumeChatMetadata } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
-import { clearSessionWorkspacePreviews } from "./components/chat-session-workspace-state.ts";
+import {
+  clearSessionWorkspacePreviews,
+  getSessionWorkspace,
+} from "./components/chat-session-workspace-state.ts";
 import {
   dismissThreadPortals,
   isThreadPresentationFocused,
   resetTranscriptSession,
 } from "./components/chat-thread-interactions.ts";
+import { chatDraftForPersistence } from "./input-history.ts";
 import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 
 const COMPOSER_PREFILL_ATTENTION_DURATION_MS = 600;
 const COMPOSER_PREFILL_ATTENTION_CLASS = "agent-chat__input--prefill-attention";
 
-/** Owns foreground resources and composer state that follow one retained presentation. */
+type RetainedProgressCard = {
+  gatewayScope: object;
+  client: ChatPageHost["client"];
+  sessionKey: string;
+  sessionId: ChatPageHost["currentSessionId"];
+  agentId: string | undefined;
+  card: ProgressCard;
+  lifetime: object | undefined;
+  identity: string;
+};
+
 export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
-  protected readonly activeSessionResources = new ChatPaneActiveResources();
+  readonly activeSessionResources = new ChatPaneActiveResources();
+
+  private detailsOutputsBinding?: DetailsOutputsBinding;
+
+  protected retireDetailsOutputs(): void {
+    this.detailsOutputsBinding?.stop();
+    this.detailsOutputsBinding = undefined;
+  }
+
+  protected captureDetailsOutputs(): ReturnType<typeof projectDetailsOutputs> {
+    const state = this.state;
+    if (!state || !this.presented || !this.isConnected) {
+      this.retireDetailsOutputs();
+      return {};
+    }
+    const workspace = getSessionWorkspace(state);
+    const board = this.resolveBoardView();
+    const scope = gatewayPresentationScope(this.context.gateway);
+    const boardReady =
+      this.boardProvider !== undefined || this.boardProviderLease?.provider === board.provider;
+    let binding = this.detailsOutputsBinding;
+    if (
+      !binding ||
+      binding.state !== state ||
+      binding.workspace !== workspace ||
+      binding.provider !== board.provider ||
+      binding.boardReady !== boardReady ||
+      binding.client !== state.client ||
+      binding.connected !== state.connected ||
+      binding.sessionId !== state.currentSessionId ||
+      binding.scope !== scope
+    ) {
+      binding?.stop();
+      binding = this.detailsOutputsBinding = createDetailsOutputsBinding(
+        {
+          state: () => this.state,
+          gateway: () => this.context.gateway,
+          isConnected: () => this.isConnected,
+          presented: () => this.presented,
+          presentation: () => this.sessionPresentation,
+          readBoard: () => this.resolveBoardView(),
+          showDashboard: () => this.showDashboard(false),
+        },
+        state,
+        workspace,
+        board.provider,
+        boardReady,
+      );
+    }
+    return {
+      ...projectDetailsOutputs(binding, workspace, board),
+      retainOutputs:
+        !this.sessionDetailsDeferred &&
+        this.secondarySessionReadsReady(this.sessionPresentation === "mobile")
+          ? binding.retain
+          : undefined,
+    };
+  }
+
+  override dispose(): void {
+    this.retireDetailsOutputs();
+    super.dispose();
+  }
 
   readProgressCardScope() {
     const gateway = this.context.gateway;
     const { client, hello } = gateway.snapshot;
     const target = this.initialProgressCardTarget();
     return {
+      deferred: this.sessionDetailsDeferred,
       store: this.progressCards,
       target,
       client,
@@ -72,6 +153,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           const current = this.initialProgressCardTarget();
           return (
             this.isConnected &&
+            !this.sessionDetailsDeferred &&
             this.context.gateway === gateway &&
             gateway.snapshot.client === client &&
             gateway.snapshot.hello === hello &&
@@ -127,59 +209,22 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
   }
 
   protected captureProgressCardActions(canWrite: boolean) {
-    const state = this.state;
-    if (!state) {
-      return {};
-    }
-    const { sessionKey, currentSessionId } = state;
-    const agentId = resolveChatAgentId(state);
-    const gatewayUrl = state.settings.gatewayUrl;
-    const scope = gatewayPresentationScope(this.context.gateway);
-    const current = () =>
-      this.isConnected &&
-      this.presented &&
-      this.state === state &&
-      state.sessionKey === sessionKey &&
-      state.currentSessionId === currentSessionId &&
-      resolveChatAgentId(state) === agentId &&
-      gatewayPresentationScope(this.context.gateway) === scope;
-    return {
-      onHideTaskProgress: () => {
-        if (!current()) {
-          return;
-        }
-        state.settings = patchSettings({ chatShowTaskProgress: false });
-        showToast({
-          message: t("chat.sessionDetails.progressHidden"),
-          actionLabel: t("common.undo"),
-          onAction: () => {
-            if (
-              loadSettings().gatewayUrl === gatewayUrl &&
-              gatewayPresentationScope(this.context.gateway) === scope
-            ) {
-              patchSettings({ chatShowTaskProgress: true });
-            }
-          },
-        });
+    return captureProgressActions(
+      {
+        state: () => this.state,
+        isConnected: () => this.isConnected,
+        presented: () => this.presented,
+        gateway: () => this.context.gateway,
+        currentCard: () => this.detailsProgressCardPresentation?.card,
+        clearSaved: (card) => this.clearSavedProgressCard(card),
+        openSettings: () =>
+          this.context.navigate("appearance", {
+            search: "?from=task-progress",
+            hash: "#local.chatShowTaskProgress",
+          }),
       },
-      onCollapseTaskProgressChange: (collapsed: boolean) => {
-        if (current()) {
-          state.settings = patchSettings({ chatCollapseTaskProgress: collapsed });
-        }
-      },
-      onOpenTaskProgressSettings: () => {
-        if (current()) {
-          this.context.navigate("appearance");
-        }
-      },
-      onClearSavedProgressCard: canWrite
-        ? (card: ProgressCard) => {
-            if (current() && this.progressCardPresentation?.card === card) {
-              this.clearSavedProgressCard(card);
-            }
-          }
-        : undefined,
-    };
+      canWrite,
+    );
   }
 
   private currentSessionArchived: boolean | undefined;
@@ -258,32 +303,15 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
   private progressPresentationSessionKey: string | undefined;
   private progressPresentationReady = false;
   private hiddenProgressCardScope: object | undefined;
-  private readonly hiddenProgressCards = new Map<
-    string,
-    { lifetime: object | undefined; revision: number }
-  >();
-  private retainedProgressCard:
-    | {
-        gatewayScope: object;
-        client: ChatPageHost["client"];
-        sessionKey: string;
-        sessionId: ChatPageHost["currentSessionId"];
-        agentId: string | undefined;
-        card: ProgressCard;
-        lifetime: object | undefined;
-        identity: string;
-      }
-    | undefined;
+  readonly progressVisibility = {
+    hiddenCards: new Map<string, { lifetime: object | undefined; revision: number }>(),
+  };
+  private retainedProgressCard: RetainedProgressCard | undefined;
 
-  protected get progressCardPresentation(): {
-    card: ProgressCard;
-    lifetime: object | undefined;
-    identity: string;
-  } | null {
+  protected get detailsProgressCardPresentation(): RetainedProgressCard | null {
     const state = this.state;
     if (
       !state ||
-      state.settings.chatShowTaskProgress === false ||
       !this.presented ||
       this.isCurrentSessionArchived(state) ||
       parseCatalogSessionKey(state.sessionKey)
@@ -294,7 +322,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     const gatewayScope = gatewayPresentationScope(this.context.gateway);
     if (this.hiddenProgressCardScope !== gatewayScope) {
       this.hiddenProgressCardScope = gatewayScope;
-      this.hiddenProgressCards.clear();
+      this.progressVisibility.hiddenCards.clear();
     }
     const agentId = resolveUiSelectedSessionAgentId(state);
     const previous = this.retainedProgressCard;
@@ -312,7 +340,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     const progress = this.progressCardSnapshot;
     const card = progress.card;
     const target = this.resolveChatReadTarget();
-    if (card && target) {
+    if (card && target && (card.markdown?.trim() || card.steps?.length)) {
       this.retainedProgressCard = {
         gatewayScope,
         client: state.client,
@@ -321,19 +349,31 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         agentId,
         card,
         lifetime: progress.lifetime,
-        // Global and ordinary sessions can share the progress-card wire key.
         identity: JSON.stringify([target.agentId ?? null, target.sessionKey]),
       };
     } else if (!progress.loading) {
       this.retainedProgressCard = undefined;
     }
-    // The X only hides this presentation. The Gateway card remains available to
-    // other clients and read-only surfaces; a new card lifetime restores this view.
-    const presented = this.retainedProgressCard;
+    return this.retainedProgressCard ?? null;
+  }
+
+  protected get showTaskProgress(): boolean {
+    return this.state?.settings.chatShowTaskProgress !== false;
+  }
+
+  protected get detailsProgressCardError() {
+    return this.progressCardSnapshot.error;
+  }
+
+  protected get progressCardPresentation() {
+    const presented = this.detailsProgressCardPresentation;
+    if (!this.showTaskProgress) {
+      return null;
+    }
     if (!presented) {
       return null;
     }
-    const hidden = this.hiddenProgressCards.get(presented.identity);
+    const hidden = this.progressVisibility.hiddenCards.get(presented.identity);
     if (!hidden) {
       return presented;
     }
@@ -344,7 +384,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     ) {
       return null;
     }
-    this.hiddenProgressCards.delete(presented.identity);
+    this.progressVisibility.hiddenCards.delete(presented.identity);
     return presented;
   }
 
@@ -355,20 +395,27 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     void this.progressCards
       .dismiss(target, card)
-      .catch(() => showToast({ message: t("sessionProgressCard.clearFailed") }));
+      .catch(() => showToast({ severity: "error", message: t("sessionProgressCard.clearFailed") }));
   };
 
-  protected hideProgressCard(card: ProgressCard): void {
+  protected hideProgressCard(rendered: RetainedProgressCard, card: ProgressCard): void {
     const presented = this.progressCardPresentation;
-    if (!presented || presented.card !== card) {
+    if (
+      !presented ||
+      rendered.card !== card ||
+      presented.gatewayScope !== rendered.gatewayScope ||
+      presented.client !== rendered.client ||
+      presented.identity !== rendered.identity ||
+      presented.sessionId !== rendered.sessionId ||
+      presented.lifetime !== rendered.lifetime ||
+      presented.card.revision !== card.revision
+    ) {
       return;
     }
-    this.hiddenProgressCards.delete(presented.identity);
-    this.hiddenProgressCards.set(presented.identity, {
-      lifetime: presented.lifetime,
-      revision: card.revision,
-    });
-    this.invalidate();
+    this.progressVisibility.hiddenCards = new Map(this.progressVisibility.hiddenCards).set(
+      presented.identity,
+      { lifetime: presented.lifetime, revision: card.revision },
+    );
   }
 
   protected override initialProgressCardTarget() {
@@ -376,21 +423,23 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     if (
       !state ||
       !this.presented ||
-      document.visibilityState === "hidden" ||
+      !this.presentation.documentVisible ||
       this.isCurrentSessionArchived(state) ||
       parseCatalogSessionKey(state.sessionKey) ||
       (!this.transcriptReady && !state.currentSessionId && !getAcceptedChatHistorySession(state))
     ) {
       return undefined;
     }
-    // Unlike secondary metadata, the progress card determines transcript geometry.
-    // Consult preferences only after the pane and its history owner are ready.
-    return state.settings.chatShowTaskProgress === false ? undefined : this.resolveChatReadTarget();
+    return this.resolveChatReadTarget();
   }
 
   protected get progressCardInitialLoading(): boolean {
+    return this.showTaskProgress && this.detailsProgressCardInitialLoading;
+  }
+
+  protected get detailsProgressCardInitialLoading(): boolean {
     const state = this.state;
-    if (!state || state.settings.chatShowTaskProgress === false) {
+    if (!state) {
       return false;
     }
     if (this.progressPresentationSessionKey !== state.sessionKey) {
@@ -413,14 +462,13 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       if (
         state.connected &&
         (!this.presented ||
-          document.visibilityState === "hidden" ||
+          !this.presentation.documentVisible ||
           (!this.transcriptReady && !getAcceptedChatHistorySession(state)) ||
           (this.initialProgressCardTarget() && progress.loading && !progress.error))
       ) {
         return true;
       }
     }
-    // Only the first read reserves an empty card slot; refreshes retain the mounted card.
     this.progressPresentationReady = true;
     return false;
   }
@@ -434,13 +482,14 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     this.composerPrefillAttentionTarget = null;
   }
 
-  protected showComposerPrefillAttention(input: HTMLElement): void {
+  protected showComposerPrefillAttention(input?: HTMLElement | null): void {
+    if (!input) {
+      return;
+    }
     this.clearComposerPrefillAttention();
-    // Force a fresh animation frame when the same mounted composer is prompted again.
     void input.offsetWidth;
     input.classList.add(COMPOSER_PREFILL_ATTENTION_CLASS);
     this.composerPrefillAttentionTarget = input;
-    // Reduced motion disables animation events, so timer cleanup owns both modes.
     this.composerPrefillAttentionTimer = window.setTimeout(() => {
       if (this.composerPrefillAttentionTarget === input) {
         this.clearComposerPrefillAttention();
@@ -451,41 +500,39 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
   protected confirmConversationReset(): Promise<boolean> {
     const board = this.resolveBoardView();
     const scopeKey = boardProviderCacheKey(this.resolveBoardConversation());
-    const pending = this.resetConfirmation;
+    const pending = this.resetConfirmation.pending;
     if (pending && pending.scopeKey !== scopeKey) {
       this.settleResetConfirmation(false);
     }
     if (!board.hasBoard) {
       return Promise.resolve(true);
     }
-    if (this.resetConfirmation) {
-      return this.resetConfirmation.promise;
+    if (this.resetConfirmation.pending) {
+      return this.resetConfirmation.pending.promise;
     }
     const { promise, resolve } = createDeferredCore<boolean>();
-    this.resetConfirmation = { scopeKey, promise, resolve };
-    this.invalidate();
+    this.resetConfirmation.pending = { scopeKey, promise, resolve };
     return promise;
   }
 
   protected cancelResetConfirmationForSessionChange(): void {
-    const pending = this.resetConfirmation;
+    const pending = this.resetConfirmation.pending;
     if (pending && pending.scopeKey !== boardProviderCacheKey(this.resolveBoardConversation())) {
       this.settleResetConfirmation(false);
     }
   }
 
   protected settleResetConfirmation(confirmed: boolean): void {
-    const pending = this.resetConfirmation;
+    const pending = this.resetConfirmation.pending;
     if (!pending) {
       return;
     }
-    this.resetConfirmation = undefined;
-    this.invalidate();
+    this.resetConfirmation.pending = undefined;
     pending.resolve(confirmed);
   }
 
   protected renderResetConfirmation() {
-    if (!this.resetConfirmation) {
+    if (!this.resetConfirmation.pending) {
       return null;
     }
     return { onResolve: (confirmed: boolean) => this.settleResetConfirmation(confirmed) };
@@ -503,17 +550,32 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       void refreshCurrentChatSessionList(this.state).catch(() => undefined);
       void resumeStoredChatOutboxes(this.state);
     }
-    // Parked transcript snapshots do not rerender; update their component-owned live region now.
-    this.element
-      .querySelector(".chat-transcript-announcement")
-      ?.setAttribute("aria-live", active ? "polite" : "off");
+    this.transcriptAnnouncement?.setAttribute("aria-live", active ? "polite" : "off");
+  }
+
+  protected catchUpPresentedRun(
+    state: ChatPageHost,
+    row: ReturnType<typeof selectedChatSessionRow>,
+  ): void {
+    if (
+      state.connected &&
+      this.resolveChatReadTarget() &&
+      (state.chatRunId ||
+        row?.hasActiveRun ||
+        (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
+    ) {
+      void loadChatHistory(state, { deferBranches: true, reconcileBeforeSend: true });
+    }
   }
 
   protected override presentedChanged(presented: boolean): void {
     if (!presented) {
+      this.publication.binding?.sync(null);
+      this.retireDetailsOutputs();
+      this.retireHeaderSessionMutations();
       this.dashboardPresentationActivation = undefined;
       this.retainedProgressCard = undefined;
-      this.syncSessionCompanionPresentation(false);
+      this.forgetMobilePresentation();
       this.activeSessionResources.sync(null);
       if (this.state) {
         cancelChatModelRecovery(this.state);
@@ -526,33 +588,21 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       return;
     }
     if (presented) {
+      this.resumeTranscriptReads();
       this.consumeSessionHandoff(this.sessionKey);
       this.activateComposerPresentation();
       this.syncActiveBindings();
       const state = this.state;
       if (state) {
         this.unreadPatchGuard.beginActivation(state.sessionKey);
-        void refreshChatMetadata(state, { automatic: true });
-        void this.refreshTaskSuggestions({ automatic: true });
+        resumeChatMetadata(state);
       }
       const deferredHydrationActive = this.resumeDeferredSessionHydration();
       if (state && !deferredHydrationActive) {
-        this.markSessionRead(selectedChatSessionRow(state));
-        if (
-          state.connected &&
-          this.resolveChatReadTarget() &&
-          (state.chatRunId || selectedChatSessionRow(state)?.hasActiveRun)
-        ) {
-          // Keep the retained transcript visible while reconciling the live run's
-          // authoritative start time and activity after a foreground return.
-          void loadChatHistory(state, { deferBranches: true });
-        }
-        if (
-          !areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey) ||
-          state.chatBranchesConnectionEpoch !== state.connectionEpoch
-        ) {
-          void loadChatBranches(state);
-        }
+        const row = selectedChatSessionRow(state);
+        this.markSessionRead(row);
+        this.catchUpPresentedRun(state, row);
+        void refreshChatBranches(state, { ifStale: true });
       }
       this.refreshSwarmRoster();
       void this.refreshSessionPullRequests();
@@ -560,18 +610,17 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     if (this.state) {
       retireChatBranchRequests(this.state);
-      // Unwatch can cancel an admitted refresh before sync; a later presentation
-      // must not inherit a receipt for work its watch no longer owns.
       retirePullRequestRefreshes(this.state);
     }
-    this.swarmHydrator?.dispose();
-    this.swarmHydrator = null;
-    this.clearHistoryObserver();
+    this.swarm.hydrator?.dispose();
+    this.swarm.hydrator = null;
+    this.retireTranscriptReads(true);
     sessionPullRequestsForGateway(this.context.gateway).unwatch(this);
     this.syncActiveBindings();
     this.clearComposerPrefillAttention();
     this.settleResetConfirmation(false);
     this.cancelHeaderRename();
+    this.retireHeaderSessionDrafts();
     dismissConfirmedActionPopovers(this.element);
     resetTranscriptSession(this.presentationId, this.element);
     const state = this.state;
@@ -580,10 +629,38 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       invalidateImageLightbox(state);
       state.sidebarContent = null;
       clearSessionWorkspacePreviews(state);
-      state.requestUpdate?.();
     }
-    // Hidden snapshots stay parked, so the retained live region must be silenced synchronously.
-    this.element.querySelector(".chat-transcript-announcement")?.setAttribute("aria-live", "off");
+    this.transcriptAnnouncement?.setAttribute("aria-live", "off");
+  }
+
+  public settleSessionSwitch(): void {
+    const state = this.state;
+    if (!state || !this.presented) {
+      return;
+    }
+    const load = getChatHistoryLoadState(state);
+    if (load.phase !== "committed" && load.phase !== "failed" && load.phase !== "in-flight") {
+      return;
+    }
+    const timing = claimControlUiSessionSwitch();
+    if (!timing) {
+      return;
+    }
+    const settle = () => {
+      const shown = getChatHistoryLoadState(state);
+      const outcome =
+        shown.phase === "committed" ? "ok" : shown.phase === "failed" ? shown.outcome : null;
+      if (outcome) {
+        timing.finish(outcome);
+      } else {
+        timing.cancel();
+      }
+    };
+    if (load.phase === "in-flight") {
+      void load.promise.then(settle, settle);
+    } else {
+      settle();
+    }
   }
 
   public prepareForEviction(): void {
@@ -595,9 +672,10 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     if (persistResult.status === "storage-failed") {
       const scope = this.chatState.composerPersistence.scopeForRouteSwitch();
       if (scope) {
+        const draft = chatDraftForPersistence(state);
         storeChatComposerMemoryFallback(state, scope, {
-          message: state.chatMessage,
-          mentions: state.chatMentions,
+          message: draft.chatMessage,
+          mentions: draft.chatMentions,
           goalMode: state.chatGoalDraftMode,
           replyTarget: state.chatReplyTarget,
           attachments: state.chatAttachments,
@@ -605,8 +683,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         });
       }
     }
-    // Disconnect transfers the complete composer under its existing revision;
-    // a separate unversioned draft would supersede newer edits on remount.
   }
 
   protected takeSessionHandoff(sessionKey: string): PaneSessionHandoff | null {
@@ -635,12 +711,42 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     state.chatGoalDraftMode = handoff.goalMode ?? null;
     state.chatReplyTarget = handoff.replyTarget ?? null;
     state.handleChatDraftChange(handoff.draft, handoff.mentions ?? []);
-    state.requestUpdate?.();
+    state.composerDraftChanged?.();
+    if (handoff.editorAttachmentsIncomplete) {
+      this.showIncompleteEditorRestore();
+    }
+    if (handoff.focus) {
+      void this.awaitDomCommit().then(() => {
+        if (
+          this.state !== state ||
+          state.sessionKey !== sessionKey ||
+          !this.active ||
+          !this.isConnected ||
+          state.chatMessage !== handoff.draft
+        ) {
+          return;
+        }
+        const input = getChatComposerState(this.presentationId).composerTextarea;
+        focusComposerInput(input, { preventScroll: true });
+        selectComposerInput(input, handoff.draft.length, handoff.draft.length);
+      });
+    }
+    if (handoff.dictate) {
+      void this.awaitDomCommit().then(() => {
+        if (
+          this.state === state &&
+          state.sessionKey === sessionKey &&
+          this.active &&
+          this.isConnected
+        ) {
+          getChatComposerState(this.presentationId).dictation?.startDirect();
+        }
+      });
+    }
     if (handoff.send) {
       const composer = getChatComposerState(this.presentationId);
       const editRevision = composer.editRevision;
       queueMicrotask(() => {
-        // The initial pane applies its gateway snapshot after consuming the handoff.
         if (this.state !== state || state.sessionKey !== sessionKey) {
           return;
         }
@@ -659,7 +765,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           this.isConnected &&
           this.active &&
           this.ownsHeaderOutcome(presentationOwner) &&
-          // IME and dictation own edits before they commit text to the draft store.
           composer.editRevision === editRevision &&
           state.chatMessage === handoff.draft &&
           state.chatAttachments === attachments &&
@@ -669,8 +774,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         if (!isCurrent()) {
           return;
         }
-        // Catalog continuation already owns a send intent. Join the pane's initial
-        // history load; manual input during that load never creates such an intent.
         const load = getChatHistoryLoadState(state);
         const ready =
           load.phase === "in-flight"
@@ -687,7 +790,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           })
           .catch((error: unknown) => {
             if (isCurrent()) {
-              setChatError(state, formatUiError(error), true);
+              setChatError(state, formatUiError(error));
             }
           });
       });

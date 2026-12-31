@@ -13,6 +13,7 @@ import {
   type GatewayControlUiIngressWebSocketRequestV1,
   type GatewayIngressSocketV1,
 } from "../plugins/gateway-ingress.types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { readGatewayPluginReadCookies } from "./control-ui-plugin-auth-cookie.js";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
@@ -26,7 +27,6 @@ function limitError(message: string): GatewayControlUiIngressError {
   return new GatewayControlUiIngressError("limit-exceeded", message);
 }
 
-/** Real Node HTTP and ws parsers over an in-memory socket pair; no listening socket. */
 export function createRemoteControlUiTransport({
   context,
   host,
@@ -43,16 +43,14 @@ export function createRemoteControlUiTransport({
       inputSignal,
       context.signal,
       host.signal,
+      host.admissionSignal,
       lifetime.signal,
       controller.signal,
     ]);
     signal.throwIfAborted();
     const [client, serverSocket] = duplexPair({ highWaterMark: 64 * 1024 });
     let finished = false;
-    let resolveClosed!: () => void;
-    const closed = new Promise<void>((resolve) => {
-      resolveClosed = resolve;
-    });
+    const { promise: closed, resolve: resolveClosed } = createDeferredCore();
     const abort = (error: unknown) => controller.abort(error);
     let idleMs = 0;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -61,29 +59,23 @@ export function createRemoteControlUiTransport({
       idleTimer = idleMs > 0 ? setTimeout(() => serverSocket.emit("timeout"), idleMs) : undefined;
       idleTimer?.unref();
     };
-    const finish = () => {
+    const finish = (error?: Error) => {
       if (finished) {
         return;
       }
       finished = true;
       clearTimeout(idleTimer);
       signal.removeEventListener("abort", destroy);
-      client.destroy();
-      serverSocket.destroy();
-      resolveClosed();
-    };
-    const destroy = () => {
-      const error = toStringifiedError(signal.reason);
       client.destroy(error);
       serverSocket.destroy(error);
-      finish();
+      resolveClosed();
     };
+    const destroy = () => finish(toStringifiedError(signal.reason));
     signal.addEventListener("abort", destroy, { once: true });
     const check = () => {
       signal.throwIfAborted();
       context.assertCurrent();
     };
-    // Gateway WebSocket keepalive expects net.Socket's timeout API on upgrade sockets.
     Object.defineProperties(serverSocket, {
       timeout: { get: () => idleMs },
       setTimeout: {
@@ -120,7 +112,6 @@ export function createRemoteControlUiTransport({
   async function request(input: GatewayControlUiIngressRequestV1) {
     const op = openOperation(input.signal);
     let receivedResponse: IncomingMessage | undefined;
-    // An early HTTP rejection can close the connection before its upload ends.
     const uploadError = (error: unknown) => {
       if (!receivedResponse?.complete || error instanceof GatewayControlUiIngressError) {
         op.abort(error);
@@ -245,7 +236,6 @@ export function createRemoteControlUiTransport({
     const op = openOperation(input.signal);
     op.server.on("clientError", op.abort);
     op.server.on("upgrade", (req, socket, head) => {
-      // Accepted Gateway work retains grant authority when the browser disconnects.
       markGatewayIngressTransport(req, { kind: "remote-forwarded", context });
       void Promise.resolve()
         .then(() => {

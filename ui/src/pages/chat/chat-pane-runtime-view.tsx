@@ -2,244 +2,546 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Errored,
+  lazy,
+  Loading,
   onCleanup,
   onSettled,
   Show,
-  untrack,
 } from "solid-js";
+import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.ts";
+import { bootComposerElement, finishBootFrame } from "../../app/boot-composer.ts";
+import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import {
   availableLinkReaders,
   availableLinkPreviewReaders,
 } from "../../app/link-reader-routing.ts";
 import { nativeGatewaysCapability } from "../../app/native-gateways.runtime.ts";
-import { projectsForGateway } from "../../lib/projects.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { LoadingState } from "../../components/solid/loading-state.tsx";
+import { i18n } from "../../i18n/lib/translate.ts";
+import { isChatControlCommand } from "../../lib/chat/commands.ts";
+import { formatUiError } from "../../lib/format-error.ts";
+import { cancelLayout, yieldAfterLayout } from "../../lib/layout-frame.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { projectProgressCard } from "../../lib/reactive/domain-keyed.ts";
-import { i18nRevision } from "../../lib/reactive/i18n.ts";
-import { projectOwner } from "../../lib/reactive/projection.ts";
+import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
+import { createParkedProjection } from "../../lib/reactive/parked-projection.ts";
+import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
+import { projectTheme } from "../../lib/reactive/theme.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
-import { ChatComposerCapabilityDialogs } from "./chat-composer-capability-host.tsx";
+import { readFailedReply } from "./chat-failed-reply-loader.ts";
+import { projectChatFields } from "./chat-field-projection.ts";
+import { chatGoalOperations } from "./chat-goals.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  inlineCommandPresentation,
+  type InlineCommandPresentation,
+} from "./chat-inline-command-presentation.ts";
+import { adoptBootComposer } from "./chat-pane-boot-composer.ts";
+import { chatPanePropertyKeys } from "./chat-pane-inputs.ts";
 import { PaneLayout } from "./chat-pane-layout-view.tsx";
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
-import {
-  ChatProviderReviewDialog,
-  createChatProviderReview,
-  type ChatProviderReviewOwner,
-} from "./chat-provider-review-controller.tsx";
+import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
+import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { createComposerQuestions } from "./components/chat-composer-questions.ts";
+import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
+import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
+import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { notifyRenderLifecycleForTest } from "./render-lifecycle.ts";
-import { createSolidRenderLifecycle } from "./solid-render-lifecycle.ts";
+import { readChatSessionSnapshot } from "./session-message-cache.ts";
+import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
+import { waitForPrewarmedChatSnapshot } from "./session-snapshot-store.ts";
+import { splitChatConstruction, yieldChatTask } from "./yield-chat-task.ts";
 
-/** One Solid owner publishes, mounts, and retires the synchronous pane runtime. */
+const ChatComposerCapabilityDialogs = lazy(() => import("./chat-composer-capability-host.tsx"), {
+  export: "ChatComposerCapabilityDialogs",
+});
+
+const ChatProviderReviewHost = lazy(() => import("./chat-provider-review-controller.tsx"), {
+  export: "ChatProviderReviewHost",
+});
+
 export function createChatPaneView(runtime: ChatPaneRuntime) {
+  for (const owner of [
+    runtime.publication,
+    runtime.repository,
+    runtime.headerPresentation,
+    runtime.collaboration,
+    runtime.companionIntents,
+    runtime.presentation,
+    runtime.resetConfirmation,
+    runtime.progressVisibility,
+    runtime.dashboardPresentation,
+    runtime.sessionCreation,
+    runtime.swarm,
+    runtime.boardPresentation,
+    runtime.pendingPanelToggles,
+    runtime.workspaceConflicts,
+    runtime.mobilePresentation,
+  ]) {
+    projectChatFields(owner);
+  }
+  projectChatFields(runtime, [
+    ...chatPanePropertyKeys,
+    "composerCapabilities",
+    "paneWidth",
+    "desktopFocus",
+    "sessionHydration",
+    "dashboardControls",
+    "replyNavigationSessionKey",
+    "replyNavigationId",
+    "revealedMessage",
+  ]);
   const [ready, setReady] = createSignal(false);
-  const [revision, setRevision] = createSignal(0);
+  let preparedInlineCommands: InlineCommandPresentation | undefined;
+  let preparationError: string | undefined;
   let disposed = false;
-  let publicationQueued = false;
-  let complete: (() => void) | undefined;
-  let previousInputs:
-    | Pick<ChatPaneRuntime, "sessionKey" | "inputRegion" | "draft" | "focusComposer">
-    | undefined;
+  let pendingLayout: Promise<void> | undefined;
+  let pendingCommit: Deferred<boolean> | undefined;
+  let previousFocusComposer: boolean | undefined;
   let focusPending = false;
 
-  function publish() {
-    if (disposed || !publicationQueued) {
-      return;
-    }
-    runtime.refreshBoardSubscriptions();
-    publicationQueued = false;
-    setRevision((value) => value + 1);
-    if (runtime.presented && document.visibilityState !== "hidden") {
-      notifyRenderLifecycleForTest(runtime.element, "invalidate");
-    }
+  function waitForCommit(): Promise<boolean> {
+    return (pendingCommit ??= createDeferredCore<boolean>()).promise;
   }
 
-  runtime.invalidate = () => {
-    if (disposed || !runtime.isConnected) {
-      return;
-    }
-    if (!complete) {
-      runtime.updateComplete = new Promise<boolean>((resolve) => {
-        complete = () => resolve(true);
-      });
-    }
-    if (!publicationQueued) {
-      publicationQueued = true;
-      // Domain mutations stay synchronous; rendering retains its microtask boundary.
-      queueMicrotask(publish);
-    }
+  Object.defineProperty(runtime, "updateComplete", {
+    configurable: true,
+    get: () =>
+      new Promise<boolean>((resolve) => {
+        queueMicrotask(() => onSettled(() => resolve(pendingCommit?.promise ?? true)));
+      }),
+  });
+  runtime.awaitDomCommit = () => {
+    const promise = waitForCommit();
+    queueMicrotask(() =>
+      onSettled(() => {
+        if (
+          pendingCommit?.promise === promise &&
+          (disposed ||
+            (!pendingLayout && runtime.presented && runtime.presentation.documentVisible))
+        ) {
+          const finish = pendingCommit;
+          pendingCommit = undefined;
+          finish.resolve(true);
+        }
+      }),
+    );
+    return promise;
   };
 
   onSettled(() => {
-    if (!runtime.isConnected) {
-      runtime.start();
+    const gateway = runtime.context.gateway;
+    const root = document.documentElement;
+    const joinDetails =
+      runtime.routeFace === "dashboard" ||
+      !root.hasAttribute("data-openclaw-boot-chat") ||
+      root.hasAttribute("data-openclaw-boot-reload");
+    const pendingSnapshot = waitForPrewarmedChatSnapshot(
+      resolveChatSnapshotKey(
+        {
+          settings: gateway.connection,
+          client: gateway.snapshot.client,
+          hello: gateway.snapshot.hello,
+          agentsList: runtime.context.agents.state.agentsList,
+        },
+        { sessionKey: runtime.sessionKey },
+      ),
+      joinDetails,
+    );
+    if (!pendingSnapshot && !runtime.context.theme.settings.chatInlineCommands) {
+      setReady(true);
+      return;
     }
-    runtime.invalidate();
-    // Drain startup before mounting children, as the previous pane lifecycle did.
-    publish();
-    setReady(true);
+    const prepare = async () => {
+      await pendingSnapshot;
+      if (runtime.context.theme.settings.chatInlineCommands) {
+        preparedInlineCommands = await inlineCommandPresentation();
+      }
+    };
+    void prepare()
+      .catch((error: unknown) => {
+        preparationError = formatUiError(error);
+      })
+      .finally(() => {
+        if (!disposed) {
+          setReady(true);
+        }
+      });
   });
   onCleanup(() => {
     disposed = true;
+    cancelLayout(runtime);
     runtime.dispose();
-    complete?.();
-    complete = undefined;
-    runtime.updateComplete = Promise.resolve(true);
+    pendingCommit?.resolve(true);
+    pendingCommit = undefined;
   });
 
   function prepareRender() {
-    const { sessionKey, inputRegion, draft, focusComposer } = runtime;
-    const next = { sessionKey, inputRegion, draft, focusComposer };
-    const changes = {
-      sessionKey: next.sessionKey !== previousInputs?.sessionKey,
-      inputRegion: next.inputRegion !== previousInputs?.inputRegion,
-      draft: next.draft !== previousInputs?.draft,
-      focusComposer: next.focusComposer !== previousInputs?.focusComposer,
-    };
-    previousInputs = next;
-    focusPending ||= changes.focusComposer;
-    runtime.chatState.prepareRender();
-    runtime.synchronizeInputs(changes);
+    void waitForCommit();
+    focusPending ||= runtime.focusComposer !== previousFocusComposer;
+    previousFocusComposer = runtime.focusComposer;
+    runtime.chatState.captureRenderChanges();
+    runtime.synchronizeInputs({});
   }
   function commitRender() {
-    const finish = complete;
-    complete = undefined;
-    runtime.updateComplete = Promise.resolve(true);
+    const finish = pendingCommit;
+    pendingCommit = undefined;
     const focus = focusPending;
     focusPending = false;
     runtime.afterRender(focus);
+    adoptBootComposer(runtime);
     runtime.chatState.commitRender();
-    finish?.();
+    if (runtime.ownsRouteComposer && runtime.transcript.isPositionSettled) {
+      finishBootFrame("transcript");
+    }
+    if (runtime.presented && runtime.presentation.documentVisible) {
+      notifyRenderLifecycleForTest(runtime.element, "commit");
+    }
+    finish?.resolve(true);
   }
 
-  function MountedPane() {
-    const context = runtime.context;
-    const gateway = projectGateway(context.gateway);
-    const projects = projectOwner(projectsForGateway(context.gateway), (owner) => owner.snapshot);
-    const boardProvider = createMemo(() => {
-      revision();
-      return runtime.subscribedBoardProvider;
-    });
-    const board = createMemo(() => {
-      const provider = boardProvider();
-      return provider
-        ? [
-            projectOwner(provider.snapshot$, (source) => source.value),
-            projectOwner(provider.loadError$, (source) => source.value),
-          ]
-        : [];
-    });
-    const presented = () => {
-      revision();
-      return runtime.presented;
-    };
-    runtime.mountPanelActions();
-    runtime.mountToolIcons(revision);
-    const progressScope = createMemo(
-      () => {
-        revision();
-        return runtime.readProgressCardScope();
-      },
-      {
-        equals: (a, b) =>
-          a.store === b.store &&
-          a.client === b.client &&
-          a.hello === b.hello &&
-          a.target?.sessionKey === b.target?.sessionKey &&
-          a.target?.agentId === b.target?.agentId,
-      },
+  function PreparedPane() {
+    if (!runtime.isConnected) {
+      runtime.start(preparedInlineCommands, preparationError);
+    }
+    const initialState = runtime.state;
+    const initialCachedSession = Boolean(
+      initialState &&
+      readChatSessionSnapshot(initialState.chatMessagesBySession, initialState, {
+        sessionKey: initialState.sessionKey,
+      }),
     );
-    // Seed the watch from the same memo identity its first effect will publish.
-    const progress = projectProgressCard(untrack(progressScope));
-    const cacheProgress = () => {
-      const { target, store, options } = runtime.readProgressCardScope();
-      if (target && options.admitAutomaticRead()) {
-        runtime.cacheProgressCard(target, store.get(target));
+    const bootComposer = bootComposerElement();
+    const splitColdBoot =
+      !initialCachedSession &&
+      !document.documentElement.hasAttribute("data-openclaw-warm-frame") &&
+      bootComposer &&
+      splitChatConstruction;
+    if (runtime.ownsRouteComposer && !initialCachedSession) {
+      finishBootFrame();
+    }
+    if (!splitColdBoot && (!initialCachedSession || i18n.getLocale() !== "en") && bootComposer) {
+      pendingLayout = yieldAfterLayout(runtime);
+    }
+    const draft = runtime.chatState.composerPersistence.initialRead;
+    if (
+      draft &&
+      runtime.ownsRouteComposer &&
+      bootComposer?.value === "" &&
+      !initialState?.chatMessage
+    ) {
+      pendingLayout = pendingLayout ? Promise.all([pendingLayout, draft]).then(() => {}) : draft;
+    }
+    if (!pendingLayout) {
+      return <PreparedFrame />;
+    }
+    const [mounted, setMounted] = createSignal(false);
+    void waitForCommit();
+    void pendingLayout.then(() => {
+      if (!disposed) {
+        setMounted(true);
       }
-    };
-    // Bind the imperative store watch to the current connection and conversation.
-    createEffect(progressScope, (next) => progress.replaceSource(next));
-    onSettled(() => {
-      // Parking may stop rendering, but reset/delete events must still retire card lifetimes.
-      const stop = progress.subscribe(cacheProgress);
-      cacheProgress();
-      return stop;
     });
-    const sources = [
-      runtime.context.plugins,
-      runtime.context.navigation,
-      nativeGatewaysCapability(),
-    ].map((source) => source && projectOwner(source, (capability) => capability));
-    onSettled(() => installChatComposerPickerDismissal(runtime.element.ownerDocument));
-    // Relative labels tick only while this retained pane is presented.
-    const minutePoll = useVisiblePoll(60_000, () => runtime.invalidate());
-    const lifecycle = createSolidRenderLifecycle({
-      host: runtime.element,
-      presented: () => presented() && document.visibilityState !== "hidden",
-      read: () => {
-        revision();
-        progress.read();
-        projects.read();
-        board().forEach((source) => source.read());
-        i18nRevision();
-        sources.forEach((source) => source?.read());
-        prepareRender();
-        return runtime.render(() => providerReview);
-      },
-    });
-    const frame = createMemo(() => lifecycle.snapshot());
-    const providerReview: ChatProviderReviewOwner = createChatProviderReview({
-      source: () => frame().providerReviewSource,
-      readState: () => runtime.readProviderReviewState(),
-    });
-    // Commit transcript geometry and control the browser timer after Solid publishes the frame.
-    createEffect(
-      () => ({ frame: frame(), presented: presented() }),
-      (next, previous) => {
-        if (next.frame !== previous?.frame) {
-          commitRender();
+    function PreparedFrame() {
+      pendingLayout = undefined;
+      const context = runtime.context;
+      onSettled(() => runtime.observeMobileViewport());
+      const parentSession = projectOwner(runtime.parentSession, (owner) => owner.read(), Object.is);
+      const transcriptPosition = projectOwner(
+        runtime.transcript,
+        (owner) => owner.isPositionSettled,
+        Object.is,
+      );
+      const repository = createMemo(() => {
+        const target = runtime.repository.target;
+        return target
+          ? projectOwner(target.store, (owner) => owner.get(target.key), Object.is)
+          : undefined;
+      });
+      const publication = createMemo(() => {
+        const binding = runtime.publication.binding;
+        return binding ? projectOwner(binding, (owner) => owner.view()) : undefined;
+      });
+      const gateway = projectGateway(context.gateway);
+      const theme = projectTheme(context.theme);
+      const state = runtime.state;
+      const realtime = createMemo(() => {
+        const owner = runtime.state?.realtimeTalk;
+        return (
+          owner && {
+            view: projectOwner(
+              owner,
+              (source) => source.snapshot,
+              (previous, next) =>
+                Object.entries(previous).every(
+                  ([key, value]) =>
+                    key === "realtimeTalkConversationState" ||
+                    Object.is(value, Reflect.get(next, key)),
+                ),
+            ),
+            conversation: projectOwner(
+              owner,
+              (source) => source.snapshot.realtimeTalkConversationState.entries,
+              Object.is,
+            ),
+          }
+        );
+      });
+      const readRealtimeTalkConversation = () => realtime()?.conversation.read() ?? [];
+      const composerDraft = projectOwner(
+        runtime.chatState.composerDraft,
+        (source) => source.read(),
+        Object.is,
+      );
+      const controlCommand = createMemo(() => isChatControlCommand(composerDraft.read().draft));
+      const attachments = createMemo(() => composerDraft.read().attachments);
+      const queuedEdit =
+        state &&
+        projectSource(state, {
+          read: activeQueuedMessageEdit,
+          subscribe: subscribeQueuedMessageEdit,
+          equality: "revision",
+        });
+      const swarm = createMemo(() => {
+        const hydrator = runtime.swarm.hydrator;
+        return hydrator ? projectOwner(hydrator, (owner) => owner) : undefined;
+      });
+      const board = createMemo(() => {
+        const provider = runtime.boardPresentation.provider;
+        return provider
+          ? [
+              projectOwner(provider.snapshot$, (source) => source.value),
+              projectOwner(provider.loadError$, (source) => source.value),
+            ]
+          : [];
+      });
+      runtime.mountPanelActions();
+      runtime.mountToolIcons(() => gateway.read().snapshot);
+      const progressScope = createMemo(
+        () => {
+          gateway.read();
+          return runtime.readProgressCardScope();
+        },
+        {
+          equals: (a, b) =>
+            a.deferred === b.deferred &&
+            a.store === b.store &&
+            a.client === b.client &&
+            a.hello === b.hello &&
+            a.target?.sessionKey === b.target?.sessionKey &&
+            a.target?.agentId === b.target?.agentId,
+        },
+      );
+      const progress = projectProgressCard(progressScope);
+      const cacheProgress = () => {
+        const { target, store, options } = runtime.readProgressCardScope();
+        if (target && options.admitAutomaticRead()) {
+          runtime.cacheProgressCard(target, store.get(target, "saved"));
         }
-        if (next.presented) {
-          minutePoll.start();
-        } else {
-          minutePoll.stop();
-        }
-      },
-    );
-    const sessionKey = () => {
-      frame();
-      return runtime.sessionKey;
-    };
-    const agentId = () => {
-      frame();
-      return runtime.agentId ?? parseAgentSessionKey(runtime.sessionKey)?.agentId;
-    };
-    // Keep this passthrough host cold: the shared hover bootstrap upgrades it on intent.
-    // Importing its renderer here makes the optional runtime a required boot dependency.
-    return (
-      <openclaw-link-reader-hovercard-provider
-        prop:client={
-          gateway.read().snapshot.phase === "connected" ? gateway.read().snapshot.client : null
-        }
-        prop:readers={availableLinkPreviewReaders(gateway.read().snapshot)}
-        prop:claimedReaders={availableLinkReaders(gateway.read().snapshot)}
-        prop:pagePreviewContext={context}
-        prop:agentId={agentId()}
-        prop:sessionKey={sessionKey()}
-      >
-        <PaneLayout layout={frame().layout} />
-        <ChatProviderReviewDialog owner={providerReview} />
-        <Show when={frame().capabilityDialogs}>
-          {(dialogs) => <ChatComposerCapabilityDialogs {...dialogs()} />}
+      };
+      onSettled(() => {
+        const stop = progress.subscribe(cacheProgress);
+        cacheProgress();
+        return stop;
+      });
+      const composerCapabilities = createMemo(() => {
+        const owner = runtime.composerCapabilities;
+        return owner && projectOwner(owner, (source) => source);
+      });
+      const sources = [
+        context.plugins,
+        context.agents,
+        context.config,
+        context.overlays,
+        context.navigation,
+        context.placementStartup,
+        context.runtimeConfig,
+        runtime.presence,
+        state && sessionWorkspaceForHost(state),
+        chatInputOwnerForContext(context),
+        runtime.sessionDiscussion,
+        runtime.questionPromptState,
+        state && chatGoalOperations(state),
+        runtime.activeSessionResources,
+        nativeGatewaysCapability(),
+      ].map((source) => source && projectOwner(source, (capability) => capability));
+      const retry = createMemo(() =>
+        readFailedReply()?.createChatPaneRetryTimer(
+          state,
+          () => runtime.state,
+          () => ({
+            draft: composerDraft.read().draft,
+            draftRevision: runtime.chatState.composerPersistence.draftRevision,
+            ownsComposer: runtime.active && runtime.presented,
+            addingCollaborator: runtime.collaboration.addOperation !== undefined,
+          }),
+          () => {
+            const current = gateway.read();
+            return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
+          },
+        ),
+      );
+      onSettled(() => installChatComposerPickerDismissal(runtime.element.ownerDocument));
+      const [relativeTime, setRelativeTime] = createSignal(Date.now());
+      const minutePoll = useVisiblePoll(60_000, () => setRelativeTime(Date.now()));
+      const historyPoll = useVisiblePoll(5_000, () => {
+        void runtime.checkQuietRunHistory();
+        void runtime.pollCatalogSession();
+      });
+      const [providerReview, setProviderReview] = createSignal<ChatProviderReviewOwner>();
+      const sessionFrame = createParkedProjection(
+        () => {
+          relativeTime();
+          gateway.read();
+          publication()?.read();
+          repository()?.read();
+          parentSession.read();
+          transcriptPosition.read();
+          progress.read();
+          realtime()?.view.read();
+          theme.preferences.read();
+          controlCommand();
+          attachments();
+          queuedEdit?.read();
+          swarm()?.read();
+          board().forEach((source) => source.read());
+          i18nRevision();
+          sources.forEach((source) => source?.read());
+          composerCapabilities()?.read();
+          prepareRender();
+          return runtime.render(providerReview, readRealtimeTalkConversation, retry()?.retryTimer);
+        },
+        () => runtime.presented && runtime.presentation.documentVisible,
+      );
+      const frame = createParkedProjection(
+        () => ({ layout: sessionFrame().layout }),
+        () => runtime.presented && runtime.presentation.documentVisible,
+      );
+      const reviewVisited = createMemo<boolean>((previous) => {
+        const source = sessionFrame().providerReviewSource;
+        return previous || Boolean(source && selectedChatSessionRow(source.state)?.providerReview);
+      });
+      const questions = createComposerQuestions(
+        runtime.presentationId,
+        () => sessionFrame().sessionChat ?? null,
+        () => frame().layout?.primary.chat.transcriptVisible,
+      );
+      if (!splitColdBoot) {
+        return <MountedPane />;
+      }
+      const [constructed, setConstructed] = createSignal(false);
+      onSettled(() => {
+        frame();
+        pendingLayout = yieldChatTask().then(() => {
+          pendingLayout = undefined;
+          if (!disposed) {
+            setConstructed(true);
+          }
+        });
+      });
+      return (
+        <Show
+          when={constructed()}
+          fallback={<LoadingState route composer={runtime.ownsRouteComposer} />}
+        >
+          <MountedPane />
         </Show>
-      </openclaw-link-reader-hovercard-provider>
+      );
+      function MountedPane() {
+        createEffect(
+          () => ({
+            frame: frame(),
+            presented: runtime.presented,
+            messageId:
+              runtime.routeMessageId &&
+              runtime.presented &&
+              (transcriptPosition.read() ||
+                !state?.chatMessages.length ||
+                runtime.replyNavigationId === runtime.routeMessageId) &&
+              state &&
+              getChatHistoryLoadState(state).phase === "committed"
+                ? runtime.routeMessageId
+                : undefined,
+          }),
+          (next, previous) => {
+            if (next.frame !== previous?.frame) {
+              commitRender();
+            }
+            if (next.messageId && next.messageId !== previous?.messageId) {
+              void runtime.openReplyMessage(next.messageId, new URL(window.location.href));
+            }
+            if (next.presented) {
+              minutePoll.start();
+              historyPoll.start();
+            } else {
+              minutePoll.stop();
+              historyPoll.stop();
+            }
+          },
+        );
+        return (
+          <openclaw-link-reader-hovercard-provider
+            data-cached-session={initialCachedSession ? "true" : "false"}
+            prop:client={
+              gateway.read().snapshot.phase === "connected" ? gateway.read().snapshot.client : null
+            }
+            prop:readers={availableLinkPreviewReaders(gateway.read().snapshot)}
+            prop:claimedReaders={availableLinkReaders(gateway.read().snapshot)}
+            prop:pagePreviewContext={context}
+            prop:agentId={runtime.agentId ?? parseAgentSessionKey(runtime.sessionKey)?.agentId}
+            prop:sessionKey={runtime.sessionKey}
+          >
+            <PaneLayout
+              layout={frame().layout}
+              sessionChat={sessionFrame().sessionChat ?? undefined}
+              questions={questions}
+            />
+            <Show when={reviewVisited()}>
+              <Errored
+                fallback={(error, reset) => (
+                  <InlineAlert tone="danger" role="alert">
+                    {formatUiError(error())}
+                    <button class="btn btn--sm" type="button" onClick={reset}>
+                      {t("common.retry")}
+                    </button>
+                  </InlineAlert>
+                )}
+              >
+                <Loading>
+                  <ChatProviderReviewHost
+                    source={() => sessionFrame().providerReviewSource}
+                    readState={() => runtime.state}
+                    onReady={(owner) => setProviderReview(owner)}
+                  />
+                </Loading>
+              </Errored>
+            </Show>
+            <Show when={sessionFrame().capabilityDialogs}>
+              {(dialogs) => (
+                <ChatLazyBoundary>
+                  <ChatComposerCapabilityDialogs {...dialogs()} />
+                </ChatLazyBoundary>
+              )}
+            </Show>
+          </openclaw-link-reader-hovercard-provider>
+        );
+      }
+    }
+
+    return (
+      <Show when={mounted()} fallback={<LoadingState route composer={runtime.ownsRouteComposer} />}>
+        <PreparedFrame />
+      </Show>
     );
   }
 
   return (
-    <Show when={ready()}>
-      <MountedPane />
+    <Show when={ready()} fallback={<LoadingState route composer={runtime.ownsRouteComposer} />}>
+      <PreparedPane />
     </Show>
   );
 }

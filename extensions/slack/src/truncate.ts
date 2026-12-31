@@ -1,5 +1,5 @@
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe, truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 
 export function truncateSlackText(
   value: string,
@@ -20,7 +20,6 @@ export function countSlackTextUtf8Bytes(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-/** Truncate Slack text without splitting a code point or exceeding a UTF-8 byte limit. */
 export function truncateSlackTextByUtf8Bytes(value: string, maxBytes: number): string {
   const trimmed = value.trim();
   if (maxBytes <= 0) {
@@ -33,15 +32,6 @@ export function truncateSlackTextByUtf8Bytes(value: string, maxBytes: number): s
   const suffix = "…";
   const suffixBytes = countSlackTextUtf8Bytes(suffix);
   const prefixBudget = maxBytes >= suffixBytes ? maxBytes - suffixBytes : maxBytes;
-  let prefix = "";
-  let prefixBytes = 0;
-  for (const character of trimmed) {
-    const characterBytes = countSlackTextUtf8Bytes(character);
-    if (prefixBytes + characterBytes > prefixBudget) {
-      break;
-    }
-    prefix += character;
-    prefixBytes += characterBytes;
-  }
+  const prefix = truncateUtf8Prefix(trimmed, prefixBudget);
   return maxBytes >= suffixBytes ? `${prefix}${suffix}` : prefix;
 }

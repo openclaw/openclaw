@@ -2,6 +2,7 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { escapeOptions } from "./tooltip.test-support.ts";
 import { Tooltip, type TooltipElement } from "./tooltip.tsx";
 
 beforeEach(() => {
@@ -17,6 +18,12 @@ function pointer(target: Element, type: "pointerenter" | "pointerleave" | "point
   const event = new MouseEvent(type, { bubbles: true, composed: true });
   Object.defineProperty(event, "pointerType", { value: "mouse" });
   target.dispatchEvent(event);
+}
+
+function refocus(trigger: HTMLButtonElement) {
+  trigger.blur();
+  trigger.focus();
+  flush();
 }
 
 function fixture() {
@@ -200,30 +207,36 @@ describe("Solid tooltip policy", () => {
 
   it("recaptures description ownership when a wrapper's focusable descendant changes", async () => {
     const [replacement, setReplacement] = createSignal(false);
+    let target!: HTMLButtonElement;
+    const targetButton = (label: string, description: string) => (
+      <button ref={(element) => (target = element)} type="button" aria-describedby={description}>
+        {label}
+      </button>
+    );
     const view = render(() => (
-      <Tooltip content="Details">
+      <Tooltip content="Details" descriptionTarget={() => target}>
         <span>
-          {replacement() ? (
-            <button type="button" aria-describedby="new-description">
-              New
-            </button>
-          ) : (
-            <button type="button" aria-describedby="old-description">
-              Old
-            </button>
-          )}
+          <button type="button" aria-describedby="other-description">
+            Other
+          </button>
+          {replacement()
+            ? targetButton("New", "new-description")
+            : targetButton("Old", "old-description")}
         </span>
       </Tooltip>
     ));
     flush();
-    const oldTrigger = view.container.querySelector("button")!;
+    const oldTrigger = target;
+    expect(view.container.querySelector("button")?.getAttribute("aria-describedby")).toBe(
+      "other-description",
+    );
     expect(oldTrigger.getAttribute("aria-describedby")).toContain(
       "old-description openclaw-tooltip-",
     );
     setReplacement(true);
     flush();
     await Promise.resolve();
-    const newTrigger = view.container.querySelector("button")!;
+    const newTrigger = target;
     expect(oldTrigger.getAttribute("aria-describedby")).toBe("old-description");
     expect(newTrigger.getAttribute("aria-describedby")).toContain(
       "new-description openclaw-tooltip-",
@@ -268,9 +281,7 @@ describe("Solid tooltip policy", () => {
       view.container.removeAttribute(attribute);
       await Promise.resolve();
       expect(host.hasAttribute("open")).toBe(false);
-      trigger.blur();
-      trigger.focus();
-      flush();
+      refocus(trigger);
       expect(host.hasAttribute("open")).toBe(true);
     },
   );
@@ -289,15 +300,17 @@ describe("Solid tooltip policy", () => {
       let action!: HTMLButtonElement;
       const view = render(
         () => (
-          <Tooltip content="Action details">
-            <button
-              ref={(element) => {
-                trigger = element;
-              }}
-              type="button"
-            >
-              Trigger
-            </button>
+          <Tooltip content="Action details" descriptionTarget={() => trigger}>
+            <span>
+              <button
+                ref={(element) => {
+                  trigger = element;
+                }}
+                type="button"
+              >
+                Trigger
+              </button>
+            </span>
             <span slot="content">
               <button
                 ref={(element) => {
@@ -318,7 +331,7 @@ describe("Solid tooltip policy", () => {
       try {
         flush();
         const host = view.container.querySelector("openclaw-tooltip")!;
-        expect(trigger.parentElement).toBe(host);
+        expect(trigger.parentElement?.parentElement).toBe(host);
         expect(action.closest('[slot="content"]')).not.toBeNull();
         trigger.focus();
         await host.updateComplete;
@@ -333,36 +346,18 @@ describe("Solid tooltip policy", () => {
         expect(host.hasAttribute("open")).toBe(true);
         const veto = (event: Event) => event.preventDefault();
         host.addEventListener("overlay-hide", veto);
-        action.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "Escape",
-            bubbles: true,
-            composed: true,
-            cancelable: true,
-          }),
-        );
+        action.dispatchEvent(new KeyboardEvent("keydown", escapeOptions()));
         expect(shadow.activeElement).toBe(action);
         expect(host.hasAttribute("open")).toBe(true);
         host.removeEventListener("overlay-hide", veto);
-        action.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "Escape",
-            bubbles: true,
-            composed: true,
-            cancelable: true,
-          }),
-        );
+        action.dispatchEvent(new KeyboardEvent("keydown", escapeOptions()));
         expect(shadow.activeElement).toBe(trigger);
         expect(host.hasAttribute("open")).toBe(false);
-        trigger.blur();
-        trigger.focus();
-        flush();
+        refocus(trigger);
         expect(host.hasAttribute("open")).toBe(true);
         pointer(outside, "pointerdown");
         expect(host.hasAttribute("open")).toBe(false);
-        trigger.blur();
-        trigger.focus();
-        flush();
+        refocus(trigger);
         expect(host.hasAttribute("open")).toBe(true);
         outside.focus();
         expect(host.hasAttribute("open")).toBe(false);

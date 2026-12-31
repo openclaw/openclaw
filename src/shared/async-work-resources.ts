@@ -4,11 +4,37 @@ import { createDeferredCore, type Deferred } from "./deferred.js";
 
 type AsyncWorkResources = {
   release: () => void | Promise<void>;
-  /** Preserve synchronous operation settlement unless admitted work still owns it. */
   releaseBeforeResultWhenIdle?: true;
 };
 
-/** Returns the logical result while retaining resources through owned cleanup. */
+function createContextualCancellationRelay(signal: AbortSignal) {
+  const controller = new AbortController();
+  const context = AsyncLocalStorage.snapshot();
+  const abort = () => context(() => controller.abort(signal.reason));
+  signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) {
+    abort();
+  }
+  return {
+    signal: controller.signal,
+    release: () => signal.removeEventListener("abort", abort),
+  };
+}
+
+export async function runWithTrackedCancellation<T>(
+  signal: AbortSignal,
+  run: (signal: AbortSignal) => T | Promise<T>,
+): Promise<T> {
+  if (!getAsyncWorkSignal()) {
+    return await run(signal);
+  }
+  return await runWithAsyncWorkResources(async (onAcquired) => {
+    const relay = createContextualCancellationRelay(signal);
+    onAcquired({ release: relay.release });
+    return run(relay.signal);
+  });
+}
+
 export async function runWithAsyncWorkResources<T>(
   run: (
     onAcquired: (resources: AsyncWorkResources) => void,
@@ -16,7 +42,6 @@ export async function runWithAsyncWorkResources<T>(
   ) => Promise<T>,
   options?: { cancelOnError: boolean },
 ): Promise<T> {
-  // Cleanup owns resources, not the settled foreground promise or its producer.
   let settlement: Deferred<T> | undefined = createDeferredCore<T>();
   const result = settlement.promise;
   let foreground: typeof run | undefined = run;
@@ -54,7 +79,6 @@ export async function runWithAsyncWorkResources<T>(
       settlement = undefined;
       value = undefined;
     } catch (error) {
-      // Callers abandoning work on failure must join its cleanup before retrying.
       if (options?.cancelOnError) {
         runInContext(() => work.beginClose(error));
         await runInContext(() => work.drain());

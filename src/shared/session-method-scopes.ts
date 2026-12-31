@@ -7,7 +7,6 @@ import {
   type SessionMutationOperatorScope,
 } from "./session-method-scopes-base.js";
 
-/** Returns the exact Gateway/CLI scope for params-aware session mutations. */
 export function resolveDynamicSessionMutationRequiredScope(
   method: string,
   params?: unknown,
@@ -16,9 +15,9 @@ export function resolveDynamicSessionMutationRequiredScope(
     if (!validateSessionsDispatchParams(params)) {
       return "operator.write";
     }
-    // Paired-device selection stays write-scoped; profiles and configured defaults can
-    // allocate cloud infrastructure and therefore require an administrator.
-    return params.deviceId !== undefined || params.autoDevice === true
+    return params.profileId !== undefined ||
+      params.deviceId !== undefined ||
+      params.autoDevice === true
       ? "operator.write"
       : "operator.admin";
   }

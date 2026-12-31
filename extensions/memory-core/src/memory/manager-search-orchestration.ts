@@ -11,56 +11,49 @@ import {
   type MemoryReadResult,
   type MemorySearchManager,
   type MemorySearchResult,
-  type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { WorkerTaskError } from "openclaw/plugin-sdk/process-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveActiveMemoryRecallSources } from "./active-memory-session-sources.js";
 import { mergeHybridResults, selectHybridSearchResults } from "./hybrid.js";
 import { tokenizeFtsQuery } from "./keyword-query.js";
-import { runMemoryVectorFallback } from "./manager-cpu-worker-runtime.js";
+import { runMemoryIndexState } from "./manager-cpu-worker-runtime.js";
 import {
   createMemoryEmbeddingOperationError,
   isMemoryEmbeddingOperationError,
 } from "./manager-embedding-errors.js";
 import { acquireMemoryIndexReadGeneration } from "./manager-index-generation-lease.js";
+import { createMemoryScopeMatcher } from "./manager-memory-scope.js";
 import {
-  MemoryKeywordRetrieval,
+  canRepairIndexConfiguration,
+  isScopeOnlyMismatch,
+  type MemoryIndexIdentityState,
+} from "./manager-reindex-state.js";
+import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
+import {
+  MemorySearchRetrieval,
   type KeywordSearchHit,
   type MemoryRetrievalResult,
-} from "./manager-keyword-retrieval.js";
-import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
-import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
-import { admitMemoryVectorIndex, searchMemoryVectorIndex } from "./manager-search-knn.js";
-import { searchVector } from "./manager-search-vector.js";
+} from "./manager-search-retrieval.js";
+import type { MemoryKeywordWorkerResult } from "./manager-search-types.js";
 import { prepareExactPathMatcher } from "./manager-search.js";
-import type { MemoryKeywordWorkerResult } from "./manager-search.worker.js";
+import type { MemorySourceFileStateRow } from "./manager-source-state.js";
 import { applyRetrievalRanking, prepareActiveProjectKeys } from "./project-ranking.js";
 import { applyTemporalDecayToHybridResults } from "./temporal-decay.js";
 
-const SNIPPET_MAX_CHARS = 700;
 const SEARCH_CANDIDATE_UNIVERSE = 200;
 const log = createSubsystemLogger("memory");
 type MemoryIndexSearchOptions = NonNullable<Parameters<MemorySearchManager["search"]>[1]>;
-type VectorSearchHit = MemoryRetrievalResult & { id: string };
 
-export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
-  private readonly sessionWarm = new Set<string>();
+function shouldPropagateSearchSyncError(error: unknown): boolean {
+  return (
+    (error instanceof WorkerTaskError && error.code === "overloaded") ||
+    readErrorName(error) === "DatabaseSearchCapabilityUnavailableError"
+  );
+}
 
-  protected claimSessionWarmSync(sessionKey?: string): boolean {
-    if (!this.settings.sync.onSessionStart) {
-      return false;
-    }
-    const key = sessionKey?.trim() || "";
-    if (key && this.sessionWarm.has(key)) {
-      return false;
-    }
-    if (key) {
-      this.sessionWarm.add(key);
-    }
-    return this.dirty || this.sessionsDirty;
-  }
-
+export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
   async search(query: string, opts?: MemoryIndexSearchOptions): Promise<MemorySearchResult[]> {
     const normalizedQuery = query.trim();
     if (!normalizedQuery) {
@@ -77,17 +70,25 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
     const maxResults = postgres ? Math.min(200, requestedResults) : requestedResults;
     const minScore = opts?.minScore ?? this.settings.query.minScore;
     const hasActiveProject = (opts?.activeProjectKeys?.length ?? 0) > 0;
-    // Rank one shared window before trimming small requests. Preserve the historical
-    // project selection cap and caller-sized selection for ordinary requests above it.
     const candidateMaxResults = hasActiveProject
       ? SEARCH_CANDIDATE_UNIVERSE
       : Math.max(SEARCH_CANDIDATE_UNIVERSE, maxResults);
-    // Retrieval owners apply project ranking and eligibility, including lexical recall.
-    // Only cap the expanded window here so partial and final recall survive together.
     const selectResults = (results: MemoryRetrievalResult[]) =>
-      results.slice(0, maxResults).map(({ sourceMtime: _sourceMtime, ...result }) => result);
+      results
+        .slice(0, maxResults)
+        .map(({ sourceMtime: _sourceMtime, displaySnippet, ...result }) => {
+          if (displaySnippet) {
+            result.snippet = displaySnippet;
+          }
+          return result;
+        });
+    const signal =
+      this.cliSignal && opts?.signal
+        ? AbortSignal.any([this.cliSignal, opts.signal])
+        : (this.cliSignal ?? opts?.signal);
     const results = await this.searchCandidates(normalizedQuery, {
       ...opts,
+      signal,
       maxResults: candidateMaxResults,
       minScore,
       onPartialResults: opts?.onPartialResults
@@ -102,7 +103,6 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
     from?: number;
     lines?: number;
   }): Promise<MemoryReadResult> {
-    // Session-only indexing is local, but explicit file reads still use the workspace owner.
     const access = this.memoryFiles
       ? undefined
       : getAgentWorkspaceAccess(this.workspaceDir, "memoryFiles");
@@ -117,6 +117,31 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
     });
   }
 
+  private async canSkipTriggerBootstrap(): Promise<boolean> {
+    if (this.settings.extraPaths.length || this.memorySourceProvenanceRepairPending) {
+      return false;
+    }
+    const read = this.memoryFiles?.readFile ?? readMemoryFile;
+    const roots = await Promise.all(
+      ["MEMORY.md", "USER.md"].map((relPath) =>
+        read({
+          workspaceDir: this.workspaceDir,
+          relPath,
+          lines: Number.MAX_SAFE_INTEGER,
+          maxChars: Number.MAX_SAFE_INTEGER,
+        }),
+      ),
+    ).catch(() => undefined);
+    return (
+      roots?.every(
+        (file) =>
+          !file.truncated &&
+          !/<!--\s*trigger\s*:/iu.test(file.text) &&
+          (file.path !== "MEMORY.md" || !/<!--\s*project\s*:/iu.test(file.text)),
+      ) ?? false
+    );
+  }
+
   private async searchCandidates(
     normalizedQuery: string,
     opts?: MemoryIndexSearchOptions,
@@ -125,12 +150,14 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
     const maxResults = opts?.maxResults ?? this.settings.query.maxResults;
     const searchSources =
       opts?.sources && opts.sources.length > 0
-        ? uniqueValues(opts.sources).filter((source) => this.sources.has(source))
+        ? uniqueValues(opts.sources).filter((source) => this.settings.sources.includes(source))
         : undefined;
     const sourceFilterAllowed = !opts?.sources?.length || (searchSources?.length ?? 0) > 0;
-    // Trusted recall may request recall-only transcripts; ordinary searches use
-    // the configured corpus. Both preparation and later probes share this filter.
     const sourceFilterList = searchSources ?? this.settings.searchSources;
+    const triggerRecall = opts?.purpose === "trigger-recall";
+    if (triggerRecall && !sourceFilterList.includes("memory")) {
+      return [];
+    }
     const hybrid = this.settings.query.hybrid;
     const candidates = Math.min(
       200,
@@ -140,7 +167,14 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
       (opts?.lexicalOnly === true || this.providerRequirement.mode === "fts-only") &&
       sourceFilterList.length === 1 &&
       sourceFilterList[0] === "sessions";
-    const keywordOptions = { boostFallbackRanking: true, signal: opts?.signal, fuseRecallMetadata };
+    const keywordOptions = {
+      boostFallbackRanking: true,
+      signal: opts?.signal,
+      fuseRecallMetadata,
+      excludedSessionPaths: new Array<string>(),
+      excludedMemoryPaths: new Array<string>(),
+    };
+    const excludedSources = new Map<string, MemorySourceFileStateRow>();
     const database = this.publishedDatabase;
     const assertReadOwner = () => {
       opts?.signal?.throwIfAborted();
@@ -163,6 +197,29 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
       );
       assertReadOwner();
       preparedKeyword = undefined;
+      const excluded =
+        sourceFilterAllowed && sourceFilterList.includes("sessions")
+          ? await resolveActiveMemoryRecallSources({
+              rows: await database.readSourceState({ source: "sessions" }),
+              cfg: this.cfg,
+              agentId: this.agentId,
+            })
+          : [];
+      assertReadOwner();
+      keywordOptions.excludedSessionPaths = excluded.map((row) => row.path);
+      for (const row of excluded) {
+        excludedSources.set(row.path, row);
+      }
+      if (triggerRecall) {
+        return runMemoryIndexState(
+          {
+            agentId: this.agentId,
+            databasePath: resolveUserPath(this.settings.store.databasePath),
+            checkTriggers: true,
+          },
+          opts.signal,
+        );
+      }
       if (
         sourceFilterAllowed &&
         this.fts.enabled &&
@@ -184,29 +241,42 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
       }
       return await this.readRetrievalIndexState(opts?.signal);
     };
+    let searchWeights: AbortSignal | undefined;
     const runSearch = async () => {
       opts?.onDebug?.({ backend: "builtin" });
+      if (this.purpose === "cli") {
+        this.dirty ||= this.sources.has("memory");
+        await this.syncAdmitted(
+          { reason: "cli-search" },
+          { allowEmbeddingBootstrapFallback: true },
+        ).catch((error: unknown) => {
+          this.cliSignal?.throwIfAborted();
+          if (shouldPropagateSearchSyncError(error)) {
+            throw error;
+          }
+          log.warn(`memory sync failed (cli-search): ${formatErrorMessage(error)}`);
+        });
+      }
       if (this.providerRequirement.mode === "required") {
         await this.ensureProviderInitialized();
         this.assertRequiredProviderAvailable("search");
       }
-      let indexState = await readIndexState();
+      let indexState: MemoryRetrievalIndexState & { hasTriggers?: boolean } =
+        await readIndexState();
       let hasIndexedContent = this.hasIndexedContent(indexState);
       if (!hasIndexedContent) {
         await releaseReadGeneration();
+        if (triggerRecall && (await this.canSkipTriggerBootstrap())) {
+          return [];
+        }
         try {
-          // A fresh process can receive its first search before background watch/session
-          // syncs have built the index. Await fresh source discovery, but let the
-          // sync owner decide whether the index needs a full rebuild.
           await this.syncAdmitted(
             { reason: "search-bootstrap" },
             { allowEmbeddingBootstrapFallback: true },
           );
         } catch (err) {
-          if (err instanceof WorkerTaskError && err.code === "overloaded") {
-            throw err;
-          }
-          if (readErrorName(err) === "DatabaseSearchCapabilityUnavailableError") {
+          this.cliSignal?.throwIfAborted();
+          if (shouldPropagateSearchSyncError(err)) {
             throw err;
           }
           if (
@@ -223,10 +293,8 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
             this.markEmbeddingBootstrapFailure(err, { provider: failedProvider });
             await this.syncAdmitted({ reason: "search-bootstrap" }).catch(
               (fallbackErr: unknown) => {
-                if (fallbackErr instanceof WorkerTaskError && fallbackErr.code === "overloaded") {
-                  throw fallbackErr;
-                }
-                if (readErrorName(fallbackErr) === "DatabaseSearchCapabilityUnavailableError") {
+                this.cliSignal?.throwIfAborted();
+                if (shouldPropagateSearchSyncError(fallbackErr)) {
                   throw fallbackErr;
                 }
                 const message = redactSensitiveText(formatErrorMessage(fallbackErr), {
@@ -236,7 +304,7 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
               },
             );
           } else {
-            log.warn(`memory sync failed (search-bootstrap): ${String(err)}`);
+            log.warn(`memory sync failed (search-bootstrap): ${formatErrorMessage(err)}`);
           }
         }
         indexState = await readIndexState();
@@ -252,13 +320,18 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
         return [];
       }
       const recoveringEmbeddingProvider = this.embeddingBootstrapFailure !== undefined;
-      if (recoveringEmbeddingProvider || (fuseRecallMetadata && !this.providerInitialized)) {
+      if (
+        recoveringEmbeddingProvider ||
+        this.provider?.weightsChanged?.aborted ||
+        (fuseRecallMetadata && !this.providerInitialized)
+      ) {
         await releaseReadGeneration();
       }
       const embeddingBootstrapKeywordOnly = await this.ensureEmbeddingProviderForSearch(
         indexState,
         opts?.onDebug,
       );
+      searchWeights = this.provider?.weightsChanged;
       const refreshSearchIdentity = () =>
         embeddingBootstrapKeywordOnly
           ? this.refreshKeywordFallbackIndexIdentity(indexState)
@@ -269,10 +342,7 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
       if (recoveringEmbeddingProvider) {
         indexState = await readIndexState();
       }
-      const sessionStartSync = this.claimSessionWarmSync(opts?.sessionKey);
-      const searchSyncEnabled =
-        (this.settings.sync.onSearch || sessionStartSync) &&
-        (this.purpose === "default" || this.purpose === "cli");
+      const searchSyncEnabled = this.purpose === "default" || this.purpose === "cli";
       if (
         !embeddingBootstrapKeywordOnly &&
         !this.provider &&
@@ -280,9 +350,6 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
           (this.providerLifecycle.mode === "degraded" &&
             this.providerLifecycle.providerId !== this.settings.provider))
       ) {
-        // A failed fallback must yield ownership back to the configured primary.
-        // Reinitialize it before identity validation; leaving the lifecycle pending
-        // makes a valid existing index look mismatched and drops keyword results.
         this.resetProviderInitializationForRetry();
         if (fuseRecallMetadata) {
           await releaseReadGeneration();
@@ -303,14 +370,25 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
           refreshSearchIdentity();
         }
       }
-      const indexIdentity = refreshSearchIdentity();
+      let indexIdentity = refreshSearchIdentity();
+      if (indexIdentity.status === "mismatched" && !embeddingBootstrapKeywordOnly) {
+        await this.adoptPublishedFallbackProviderIfMatched(indexState, releaseReadGeneration);
+        if (!releaseGeneration) {
+          indexState = await readIndexState();
+          indexIdentity = refreshSearchIdentity();
+        }
+      }
+      const shouldRepairConfiguration =
+        searchSyncEnabled && canRepairIndexConfiguration(indexIdentity, indexState.meta);
       const shouldRepairIdentity =
         hasIndexedContent &&
         (indexIdentity.status === "missing" ||
+          shouldRepairConfiguration ||
           (searchSyncEnabled &&
             indexIdentity.status === "mismatched" &&
             indexIdentity.owner === "openclaw" &&
-            indexIdentity.versionOrder === "older"));
+            indexIdentity.versionOrder === "older" &&
+            !(opts?.lexicalOnly && indexIdentity.code === "embedding_weights")));
       const shouldUpgradeProviderKey =
         indexIdentity.status === "valid" &&
         this.provider &&
@@ -318,38 +396,32 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
         indexState.meta.providerKey &&
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
-      if (shouldRepairIdentity || shouldUpgradeProviderKey) {
+      const repairInBackground =
+        this.purpose === "default" &&
+        this.sources.has("memory") &&
+        isScopeOnlyMismatch(indexIdentity);
+      if (repairInBackground) {
+        this.recordAutomaticRebuild();
+        this.requestIndexRecovery();
+      } else if (shouldRepairIdentity || shouldUpgradeProviderKey) {
         await releaseReadGeneration();
         if (shouldRepairIdentity) {
           this.recordAutomaticRebuild();
         }
-        // The writer rechecks identity under its lease; another manager may have repaired it.
         await this.syncAdmitted(
           { reason: "search" },
           { allowEmbeddingBootstrapFallback: true },
         ).catch((err: unknown) => {
-          if (
-            shouldUpgradeProviderKey ||
-            (err instanceof WorkerTaskError && err.code === "overloaded") ||
-            readErrorName(err) === "DatabaseSearchCapabilityUnavailableError"
-          ) {
+          this.cliSignal?.throwIfAborted();
+          if (shouldUpgradeProviderKey || shouldPropagateSearchSyncError(err)) {
             throw err;
           }
           log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
         });
         indexState = await readIndexState();
       }
-      let repairedIndexIdentity =
+      const repairedIndexIdentity =
         shouldRepairIdentity || shouldUpgradeProviderKey ? refreshSearchIdentity() : indexIdentity;
-      if (
-        repairedIndexIdentity.status === "mismatched" &&
-        !embeddingBootstrapKeywordOnly &&
-        (await this.adoptPublishedFallbackProviderIfMatched(indexState))
-      ) {
-        repairedIndexIdentity = refreshSearchIdentity();
-      }
-      // Format upgrades retain keyword rows only when the identity owner confirms
-      // that every corpus constraint still matches; source/scope changes fail closed.
       const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>
         state.status === "mismatched" &&
         state.owner === "openclaw" &&
@@ -357,7 +429,7 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
         (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
         this.fts.enabled &&
         this.fts.available;
-      if (repairedIndexIdentity.status !== "valid") {
+      if (repairedIndexIdentity.status !== "valid" && !isScopeOnlyMismatch(repairedIndexIdentity)) {
         if (!formatUpgradePendingKeywordOnly(repairedIndexIdentity)) {
           return [];
         }
@@ -365,32 +437,6 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
           "memory search: format upgrade rebuild is pending; serving the existing keyword index",
         );
       }
-      // No watcher can observe later edits after kernel capacity exhaustion.
-      // Record a fresh generation at the search boundary so detached maintenance
-      // receives the fact instead of starting from a clean transient manager.
-      if (this.memoryWatchCapacityDegraded || this.memoryWatchUnavailable) {
-        this.dirty = true;
-      }
-      const capacitySyncInFlight =
-        (this.memoryWatchCapacityDegraded || this.memoryWatchUnavailable) &&
-        this.activeBackgroundSearchSyncs.size > 0;
-      if (
-        searchSyncEnabled &&
-        !capacitySyncInFlight &&
-        !formatUpgradePendingKeywordOnly(repairedIndexIdentity) &&
-        this.dirty
-      ) {
-        const trackedSearchSync = this.syncPublishedIndexInBackground({ reason: "search" })
-          .catch((err: unknown) => {
-            log.warn(`memory sync failed (search): ${String(err)}`);
-          })
-          .finally(() => {
-            this.activeBackgroundSearchSyncs.delete(trackedSearchSync);
-          });
-        this.activeBackgroundSearchSyncs.add(trackedSearchSync);
-      }
-      // Reuse the facts captured under this lease. Bootstrap and repair release
-      // it before writing, then reread the published generation before continuing.
       let effectiveIdentity: MemoryIndexIdentityState = repairedIndexIdentity;
       for (let identityAttempt = 0; identityAttempt < 2; identityAttempt += 1) {
         if (!releaseGeneration) {
@@ -398,7 +444,11 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
         }
         const leasedIdentity = refreshSearchIdentity();
         effectiveIdentity = leasedIdentity;
-        if (leasedIdentity.status === "valid" || formatUpgradePendingKeywordOnly(leasedIdentity)) {
+        if (
+          leasedIdentity.status === "valid" ||
+          isScopeOnlyMismatch(leasedIdentity) ||
+          formatUpgradePendingKeywordOnly(leasedIdentity)
+        ) {
           break;
         }
         await releaseReadGeneration();
@@ -411,8 +461,24 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
           return [];
         }
       }
-      if (!sourceFilterAllowed) {
+      if (!sourceFilterAllowed || indexState.hasTriggers === false) {
         return [];
+      }
+      if (isScopeOnlyMismatch(effectiveIdentity)) {
+        const inScope = await createMemoryScopeMatcher({
+          workspaceDir: this.workspaceDir,
+          settings: this.settings,
+          files: this.memoryFiles,
+          signal: opts?.signal,
+        });
+        const rows = await database.readSourceState({ source: "memory" });
+        assertReadOwner();
+        keywordOptions.excludedMemoryPaths = rows
+          .filter((row) => !inScope(row.path, row.size))
+          .map((row) => row.path);
+        if (keywordOptions.excludedMemoryPaths.length > 0) {
+          preparedKeyword = undefined;
+        }
       }
       const finalizeKeywords = (results: KeywordSearchHit[]) =>
         this.finalizeKeywordOnlyResults({
@@ -455,7 +521,6 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
         return results;
       };
 
-      // Reply-path lexical recall skips query embedding and the semantic provider lease.
       if (keywordOnly || !this.provider) {
         this.assertRequiredProviderAvailable("search");
         if (!this.fts.enabled || !this.fts.available) {
@@ -500,17 +565,16 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
             break;
           } catch (err) {
             releaseProvider();
-            // Cancellation leaves the provider healthy. A fallback failure is final;
-            // only the first attempt can change provider and invalidate lexical recall.
             if (opts?.signal?.aborted) {
               throw err;
             }
+            semanticProvider.weightsChanged?.throwIfAborted();
             if (fallbackAttempt) {
-              this.markLocalEmbeddingProviderDegraded(err);
+              this.markEmbeddingProviderFailure(err);
               throw err;
             }
             opts?.onPartialResults?.(null);
-            this.markLocalEmbeddingProviderDegraded(err);
+            this.markEmbeddingProviderFailure(err);
             const message = formatErrorMessage(err);
             const activatedFallback =
               isMemoryEmbeddingOperationError(err) && (await this.activateSearchFallback(message));
@@ -538,6 +602,11 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
         }
       }
       const hasVector = queryVec.some((v) => v !== 0);
+      if (!hasVector) {
+        log.warn(
+          `memory search: query embedding from ${semanticProvider.id} is all zeros; vector recall skipped; check the embedding service and retry`,
+        );
+      }
       const vector = hasVector
         ? await this.searchVector(
             queryVec,
@@ -546,6 +615,7 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
             vectorProviderIdentity,
             indexState,
             keywordResults.map((entry) => entry.id),
+            keywordOptions,
             opts?.signal,
           ).catch((error: unknown) => ({
             results: this.handleRetrievalError("vector", error, opts?.signal),
@@ -563,10 +633,10 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
           results: eligible,
           temporalDecay: hybrid.temporalDecay,
           workspaceDir: this.workspaceDir,
+          extraPaths: this.settings.extraPaths,
           sessionSourceMtimes: this.loadSourceMtimes("sessions", vectorResults),
           memorySourceMtimes: this.loadSourceMtimes("memory", vectorResults),
         });
-        // Recency reorders eligible hits without changing their membership.
         return decayed
           .toSorted(
             (left, right) =>
@@ -594,7 +664,7 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
         temporalDecay: hybrid.temporalDecay,
         activeProjectKeys: opts?.activeProjectKeys,
         workspaceDir: this.workspaceDir,
-        // Vector enrichment runs last, so its facts win for paths in both sets.
+        extraPaths: this.settings.extraPaths,
         sessionSourceMtimes: this.loadSourceMtimes("sessions", [
           ...keywordResults,
           ...vectorResults,
@@ -611,11 +681,35 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
     };
     return await this.withManagerOperation(async () => {
       try {
-        const results = await runSearch();
-        assertReadOwner();
-        return results;
+        for (let retried = false; ; retried = true) {
+          try {
+            const results = await runSearch();
+            assertReadOwner();
+            (searchWeights ?? this.provider?.weightsChanged)?.throwIfAborted();
+            return results;
+          } catch (error) {
+            if (retried || !(searchWeights?.aborted || this.provider?.weightsChanged?.aborted)) {
+              throw error;
+            }
+            assertReadOwner();
+            await releaseReadGeneration();
+            searchWeights = undefined;
+          }
+        }
       } finally {
         await releaseReadGeneration();
+        if (excludedSources.size > 0 && !database.readOnly) {
+          const cleanup = this.withManagerOperation(async () => {
+            for (const row of excludedSources.values()) {
+              await this.deleteIndexedFile(row.path, "sessions", row.hash);
+            }
+          })
+            .catch((error: unknown) => {
+              log.warn(`memory recall source cleanup failed: ${formatErrorMessage(error)}`);
+            })
+            .finally(() => this.activeBackgroundCleanup.delete(cleanup));
+          this.activeBackgroundCleanup.add(cleanup);
+        }
       }
     });
   }
@@ -631,112 +725,5 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
     return (
       state.hasIndexedChunks || (this.fts.enabled && this.fts.available && state.hasFtsContent)
     );
-  }
-
-  private handleRetrievalError(
-    kind: "FTS keyword" | "vector",
-    error: unknown,
-    signal?: AbortSignal,
-  ): [] {
-    signal?.throwIfAborted();
-    if (error instanceof WorkerTaskError && error.code === "overloaded") {
-      throw error;
-    }
-    if (readErrorName(error) === "DatabaseSearchCapabilityUnavailableError") {
-      throw error;
-    }
-    log.warn(`memory search: ${kind} query failed: ${formatErrorMessage(error)}`);
-    return [];
-  }
-
-  private async searchVector(
-    queryVec: number[],
-    limit: number,
-    sourceFilterList: MemorySource[],
-    providerIdentity: { model: string; aliases: string[] },
-    indexState: MemoryRetrievalIndexState,
-    keywordCandidateIds: string[],
-    signal?: AbortSignal,
-  ): Promise<{ results: VectorSearchHit[]; candidates: VectorSearchHit[] }> {
-    const query = {
-      providerModel: providerIdentity.model,
-      providerModelAliases: providerIdentity.aliases,
-      queryVec,
-      limit,
-      snippetMaxChars: SNIPPET_MAX_CHARS,
-    };
-    const readVectorRows = (candidateIds?: string[]) =>
-      runMemoryVectorFallback(
-        { agentId: this.agentId, databasePath: resolveUserPath(this.settings.store.databasePath) },
-        {
-          ...query,
-          candidateIds,
-          limit: candidateIds?.length ?? limit,
-          sourceFilter: this.buildSourceFilter(undefined, sourceFilterList),
-        },
-        signal,
-      );
-    let results: Awaited<ReturnType<typeof readVectorRows>>;
-    if (this.publishedDatabase.admission?.engine === "postgres") {
-      results = await readVectorRows();
-      this.vector.available = true;
-      this.vector.semanticAvailable = true;
-      this.vector.dims = queryVec.length;
-      this.vector.loadError = undefined;
-    } else {
-      const vectorIndex = admitMemoryVectorIndex({
-        databasePath: resolveUserPath(this.settings.store.databasePath),
-      });
-      results = await searchVector({
-        ...query,
-        signal,
-        ensureVectorReady: async () => {
-          if (!this.vector.enabled) {
-            return false;
-          }
-          if (
-            indexState.vectorState.state === "incomplete" ||
-            indexState.vectorState.state === "unverified"
-          ) {
-            this.markConfiguredSourcesForFullReindex();
-            return false;
-          }
-          return indexState.vectorState.state === "complete";
-        },
-        runFallback: readVectorRows,
-        runVectorKnn: async (request, knnSignal) => {
-          const response = await searchMemoryVectorIndex(
-            vectorIndex.capability,
-            vectorIndex.index,
-            request,
-            {
-              extensionPath: this.vector.extensionPath,
-              signal: knnSignal,
-            },
-          );
-          if (!response.fallbackScanRequired) {
-            this.vector.available = true;
-            this.vector.semanticAvailable = true;
-            this.vector.dims = queryVec.length;
-            this.vector.loadError = undefined;
-          }
-          return response;
-        },
-        sourceFilterVec: this.buildSourceFilter("c", sourceFilterList),
-      });
-    }
-    // Keyword candidates outside the vector window still need their stored
-    // similarity; treating an unqueried vector as zero loses rare-term answers.
-    const candidates = [...results];
-    const scoredIds = new Set(candidates.map((entry) => entry.id));
-    const missingIds = keywordCandidateIds.filter((id) => !scoredIds.has(id));
-    if (missingIds.length > 0) {
-      results.push(
-        ...(await readVectorRows(missingIds).catch((error: unknown) =>
-          this.handleRetrievalError("vector", error, signal),
-        )),
-      );
-    }
-    return { results: await this.attachRecallMetadata(results, signal), candidates };
   }
 }

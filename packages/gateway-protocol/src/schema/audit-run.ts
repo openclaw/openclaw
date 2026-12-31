@@ -1,6 +1,5 @@
 import { type Static, Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-// Versioned exact-execution identity and run-discovery projections.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 const ExecutionIdentityRefSchema = Type.String({ minLength: 1, maxLength: 256 });
@@ -44,6 +43,15 @@ export const PrincipalRefV1Schema = closedObject({
 const PrincipalFactV1Schema = closedObject({
   principal: PrincipalRefV1Schema,
   state: ExecutionIdentityEvidenceStateSchema,
+});
+
+const RecordedRepresentedSubjectV1Schema = closedObject({
+  state: Type.Literal("present"),
+  principal: closedObject({
+    kind: Type.Literal("person"),
+    domainRef: ExecutionIdentityRefSchema,
+    principalRef: ExecutionIdentityRefSchema,
+  }),
 });
 
 const SponsorFactV1Schema = closedObject({
@@ -164,6 +172,7 @@ export const DecisionReceiptV1Schema = closedObject({
   runId: ExecutionIdentityRefSchema,
   actionId: Type.Optional(ExecutionIdentityRefSchema),
   occurredAt: Type.Integer({ minimum: 0 }),
+  representedSubject: Type.Optional(RecordedRepresentedSubjectV1Schema),
   action: closedObject({
     family: ExecutionIdentityRefSchema,
     operation: ExecutionIdentityRefSchema,
@@ -208,6 +217,7 @@ export const DecisionReceiptDisplayV1Schema = closedObject({
   schemaVersion: Type.Literal(1),
   selectorId: ExecutionIdentityRefSchema,
   occurredAt: Type.Integer({ minimum: 0 }),
+  representedSubject: Type.Optional(RecordedRepresentedSubjectV1Schema),
   action: closedObject({
     family: ExecutionIdentityRefSchema,
     operation: ExecutionIdentityRefSchema,
@@ -281,8 +291,6 @@ export const AuditRunInspectParamsSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    // Keep exact selection and run discovery mutually exclusive in the exported
-    // wire schema so generated clients cannot construct server-rejected requests.
     oneOf: [
       { required: ["runId"], not: { required: ["executionId"] } },
       {

@@ -1,6 +1,7 @@
-import { finalizeEvent, getPublicKey, verifyEvent, type Event } from "nostr-tools";
+import { getPublicKey, verifyEvent, type Event } from "nostr-tools";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as fetchRuntime from "openclaw/plugin-sdk/fetch-runtime";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("nostr-tools", async (importOriginal) => {
@@ -145,7 +146,6 @@ describe("Buzz bus lifecycle", () => {
         acknowledgment.resolve("");
         await sending;
         capture.mockRestore();
-        await bus?.close();
       }
     },
   );
@@ -173,7 +173,6 @@ describe("Buzz bus lifecycle", () => {
       expect(relayMocks.publish).toHaveBeenCalledOnce();
     } finally {
       publication.resolve("");
-      await bus.close();
     }
   });
 
@@ -242,7 +241,7 @@ describe("Buzz bus lifecycle", () => {
   it.for(["all", "off"] as const)(
     "signs %s-mode replies and typing without changing inbound threads",
     async (replyToMode, { signal }) => {
-      const { runtime, onMessage } = inboundFixture(
+      const { runtime, onMessage, receive } = inboundFixture(
         {
           groupPolicy: "open",
           replyToMode,
@@ -250,74 +249,45 @@ describe("Buzz bus lifecycle", () => {
         },
         "OpenClaw",
       );
-      const handled = new Map<string, ReturnType<typeof createDeferred<void>>>();
-      const failPending = (error: unknown) => {
-        for (const completion of handled.values()) {
-          completion.reject(error);
-        }
-      };
-      const onAbort = () => failPending(signal.reason);
-      const bus = await startTestBus({
-        onMessage: async (...args) => {
-          await onMessage(...args);
-          handled.get(args[0].id)?.resolve();
-        },
-        onMessageError: failPending,
-      });
-
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        const rootId = "a".repeat(64);
-        const messageSubscription = findSubscription(9);
-        for (const [index, parentId] of ["b".repeat(64), undefined].entries()) {
-          const inbound = senderMessage(`follow-up ${index + 1}`, {
-            created_at: 1_700_000_000 + index,
-            tags: [
-              ["h", CHANNEL_ID],
-              ...(parentId
-                ? [
-                    ["e", rootId, "", "root"],
-                    ["e", parentId, "", "reply"],
-                  ]
-                : []),
-            ],
-          });
-          signal.throwIfAborted();
-          const completion = createDeferred<void>();
-          handled.set(inbound.id, completion);
-          messageSubscription?.handlers.onevent(inbound);
-          try {
-            await completion.promise;
-          } finally {
-            handled.delete(inbound.id);
-          }
-          expect(runtime.channel.inbound.dispatch).toHaveBeenCalledTimes(index + 1);
-          const dispatch = vi.mocked(runtime.channel.inbound.dispatch).mock.calls[index]?.[0];
-          expect(dispatch?.ctxPayload.MessageThreadId).toBe(parentId ? rootId : undefined);
-          await dispatch?.delivery.deliver({ text: `reply ${index + 1}` }, { kind: "final" });
-          await dispatch?.replyPipeline?.typing?.start();
-
-          const published = relayMocks.publish.mock.calls.find(
-            ([event]) => event.kind === 9 && event.content === `reply ${index + 1}`,
-          )?.[0];
-          const typing = relayMocks.send.mock.calls
-            .map(([frame]) => JSON.parse(frame) as [string, Event])
-            .filter(
-              ([frameType, event]) =>
-                frameType === "EVENT" && event.kind === BUZZ_TYPING_INDICATOR_KIND,
-            )[index]?.[1];
-          const expectedTags = [
+      await startTestBus({ onMessage });
+      const rootId = "a".repeat(64);
+      for (const [index, parentId] of ["b".repeat(64), undefined].entries()) {
+        const inbound = senderMessage(`follow-up ${index + 1}`, {
+          created_at: 1_700_000_000 + index,
+          tags: [
             ["h", CHANNEL_ID],
-            ...(replyToMode === "all" ? [["e", parentId ? rootId : inbound.id, "", "reply"]] : []),
-          ];
-          expect(published?.tags).toEqual(expectedTags);
-          expect(typing?.tags).toEqual(expectedTags);
-          expect(published && verifyEvent(published)).toBe(true);
-          expect(typing && verifyEvent(typing)).toBe(true);
-        }
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-        await bus.close();
+            ...(parentId
+              ? [
+                  ["e", rootId, "", "root"],
+                  ["e", parentId, "", "reply"],
+                ]
+              : []),
+          ],
+        });
+        await receive(inbound, signal);
+        expect(runtime.channel.inbound.dispatch).toHaveBeenCalledTimes(index + 1);
+        const dispatch = vi.mocked(runtime.channel.inbound.dispatch).mock.calls[index]?.[0];
+        expect(dispatch?.ctxPayload.MessageThreadId).toBe(parentId ? rootId : undefined);
+        await dispatch?.delivery.deliver({ text: `reply ${index + 1}` }, { kind: "final" });
+        await dispatch?.replyPipeline?.typing?.start();
+
+        const published = relayMocks.publish.mock.calls.find(
+          ([event]) => event.kind === 9 && event.content === `reply ${index + 1}`,
+        )?.[0];
+        const typing = relayMocks.send.mock.calls
+          .map(([frame]) => JSON.parse(frame) as [string, Event])
+          .filter(
+            ([frameType, event]) =>
+              frameType === "EVENT" && event.kind === BUZZ_TYPING_INDICATOR_KIND,
+          )[index]?.[1];
+        const expectedTags = [
+          ["h", CHANNEL_ID],
+          ...(replyToMode === "all" ? [["e", parentId ? rootId : inbound.id, "", "reply"]] : []),
+        ];
+        expect(published?.tags).toEqual(expectedTags);
+        expect(typing?.tags).toEqual(expectedTags);
+        expect(published && verifyEvent(published)).toBe(true);
+        expect(typing && verifyEvent(typing)).toBe(true);
       }
     },
   );
@@ -343,63 +313,134 @@ describe("Buzz bus lifecycle", () => {
       (entry) => entry.filter["#h"]?.[0] === SECOND_CHANNEL_ID,
     );
     stalledSubscription?.handlers.oneose?.();
-    const bus = await start;
-    await bus.close();
+    await start;
   });
 
-  it("bounds replay dispatch when a relay ignores the historical limit", async () => {
-    relayMocks.roomHistoryEvents = Array.from({ length: 1_033 }, (_, index) =>
-      relayEvent(9, {
-        id: index.toString(16).padStart(64, "0"),
-        pubkey: SENDER_PUBLIC_KEY,
-        created_at: 1_700_000_000 + index,
-        content: `historical message ${index}`,
-        tags: [["h", CHANNEL_ID]],
-      }),
-    );
-    const onMessage = vi.fn(async () => {});
-    const onFatalError = vi.fn();
+  it.each(["historical", "live"] as const)(
+    "recovers %s overflow without cancelling an admitted turn",
+    async (delivery) => {
+      const events = Array.from({ length: 1_033 }, (_, index) =>
+        relayEvent(9, {
+          id: index.toString(16).padStart(64, "0"),
+          pubkey: SENDER_PUBLIC_KEY,
+          created_at: 1_700_000_000 + index,
+          content: `message ${index}`,
+          tags: [["h", CHANNEL_ID]],
+        }),
+      );
+      const dropped = events.at(-1)!;
+      const turn = createDeferred<void>();
+      const completed = createDeferred<void>();
+      const failed = createDeferred<never>();
+      void failed.promise.catch(() => {});
+      const delivered = new Set<string>();
+      let turnSignal: AbortSignal | undefined;
+      const onMessage = vi.fn(
+        async (message: BuzzInboundMessage, _bus: unknown, signal: AbortSignal) => {
+          delivered.add(message.id);
+          if (delivered.size === events.length) {
+            completed.resolve();
+          }
+          if (message.id === events[0]!.id) {
+            turnSignal = signal;
+            await turn.promise;
+          }
+        },
+      );
+      const onFatalError = vi.fn((error: Error) => failed.reject(error));
+      const onHistoryError = vi.fn();
+      const options = { onMessage, onFatalError, onHistoryError, since: () => 1_700_000_000 };
+      relayMocks.roomHistoryQueryEvents = events;
+      try {
+        if (delivery === "historical") {
+          relayMocks.roomHistoryEvents = events;
+          await startTestBus(options);
+        } else {
+          await startTestBus(options);
+          events.forEach((event) => findSubscription(9)?.handlers.onevent(event));
+        }
+        await Promise.race([completed.promise, failed.promise]);
+        expect(onMessage).toHaveBeenCalledTimes(1_033);
+        expect(
+          relayMocks.subscriptions.find(({ filter }) => filter.until !== undefined)?.filter,
+        ).toMatchObject({
+          "#h": [CHANNEL_ID],
+          since: dropped.created_at,
+          until: dropped.created_at,
+        });
+        expect(onMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ id: dropped.id }),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(turnSignal?.aborted).toBe(false);
+        expect(onFatalError).not.toHaveBeenCalled();
+        expect(onHistoryError).not.toHaveBeenCalled();
+        expect(relayMocks.close).not.toHaveBeenCalled();
+      } finally {
+        turn.resolve();
+        relayMocks.roomHistoryQueryEvents = undefined;
+      }
+    },
+  );
 
-    await expect(startTestBus({ onMessage, onFatalError })).rejects.toThrow(
-      "Buzz inbound replay exceeded the 1024-message pending limit",
-    );
-    expectError(onFatalError, "Buzz inbound replay exceeded the 1024-message pending limit");
-    expect(onFatalError).toHaveBeenCalledOnce();
-    expect(onMessage).not.toHaveBeenCalled();
-    expect(relayMocks.close).toHaveBeenCalled();
-  });
-
-  it.each(["queue", "dedupe claim"] as const)(
+  it.for(["queue", "dedupe claim"] as const)(
     "rejects revoked membership across the %s",
-    async (boundary) => {
+    async (boundary, { signal }) => {
       const remainingSecret = Uint8Array.from(Buffer.from("02".repeat(32), "hex"));
       const remainingPublicKey = getPublicKey(remainingSecret);
       relayMocks.membershipEvents[0]!.tags.push(["p", remainingPublicKey, "", "member"]);
       const running = createDeferred<void>();
+      const runningCount = boundary === "queue" ? 8 : 0;
+      const started = createDeferred<void>();
+      const remainingHandled = createDeferred<void>();
+      const revokedRejected = createDeferred<void>();
+      const failed = createDeferred<never>();
+      void failed.promise.catch(() => {});
+      if (runningCount === 0) {
+        started.resolve();
+      }
       const handled: string[] = [];
-      const onMessageError = vi.fn();
-      const bus = await startTestBus({
+      const onMessageError = vi.fn(() => revokedRejected.resolve());
+      await startTestBus({
         onMessage: async (message) => {
           handled.push(message.text);
+          if (handled.length === runningCount) {
+            started.resolve();
+          }
+          if (message.text === "remaining-member") {
+            remainingHandled.resolve();
+          }
           if (message.text.startsWith("running-")) {
             await running.promise;
           }
         },
         onMessageError,
+        onFatalError: (error) => failed.reject(error),
       });
       const subscription = findSubscription(9);
       try {
-        const runningCount = boundary === "queue" ? 8 : 0;
         for (let index = 0; index < runningCount; index += 1) {
           subscription?.handlers.onevent(
             senderMessage(`running-${index}`, { created_at: 1_700_000_000 + index }),
           );
         }
-        await vi.waitFor(() => expect(handled).toHaveLength(runningCount));
+        await withinTest(Promise.race([started.promise, failed.promise]), signal);
+        expect(handled).toHaveLength(runningCount);
         subscription?.handlers.onevent(
           senderMessage("queued-before-removal", { created_at: 1_700_000_010 }),
         );
-        const removeSender = () =>
+        const removeSender = () => {
+          const membership = relayMocks.membershipEvents[0]!;
+          relayMocks.membershipEvents = [
+            {
+              ...membership,
+              id: "membership-after-removal",
+              created_at: 1_700_000_011,
+              tags: membership.tags.filter((tag) => tag[0] !== "p" || tag[1] !== SENDER_PUBLIC_KEY),
+            },
+          ];
           subscription?.handlers.onevent(
             relayEvent(40_099, {
               id: "remove-queued-sender",
@@ -408,29 +449,28 @@ describe("Buzz bus lifecycle", () => {
               tags: [["h", CHANNEL_ID]],
             }),
           );
+        };
         if (boundary === "dedupe claim") {
           queueMicrotask(removeSender);
         } else {
           removeSender();
         }
         subscription?.handlers.onevent(
-          finalizeEvent(
-            {
-              kind: 9,
-              created_at: 1_700_000_012,
-              content: "remaining-member",
-              tags: [["h", CHANNEL_ID]],
-            },
-            remainingSecret,
-          ),
+          senderMessage("remaining-member", { created_at: 1_700_000_012 }, remainingSecret),
         );
         running.resolve();
-        await vi.waitFor(() => expect(handled).toContain("remaining-member"));
+        await withinTest(
+          Promise.race([
+            Promise.all([remainingHandled.promise, revokedRejected.promise]),
+            failed.promise,
+          ]),
+          signal,
+        );
+        expect(handled).toContain("remaining-member");
         expect(handled).not.toContain("queued-before-removal");
         expectError(onMessageError, expect.stringContaining("no longer a room member"));
       } finally {
         running.resolve();
-        await bus.close();
       }
     },
   );
@@ -475,7 +515,6 @@ describe("Buzz bus lifecycle", () => {
         await vi.waitFor(() => expect(bus.directory.listGroups({})[0]?.name).toBe("Platform"));
         expect(onRoomDirectoryChanged).toHaveBeenCalledOnce();
       }
-      await bus.close();
     },
   );
 });

@@ -1,4 +1,3 @@
-// Browser tests cover pw tools core.shared plugin behavior.
 import { describe, expect, it } from "vitest";
 import { BrowserActionError, BrowserCdpEndpointBlockedError } from "./errors.js";
 import { toAIFriendlyError } from "./pw-tools-core.shared.js";
@@ -29,6 +28,21 @@ describe("Playwright action diagnostics", () => {
       headline: "locator.click: Timeout 700ms exceeded.",
       terminal: "element is not stable",
       expected: /not stable/,
+    },
+    {
+      headline: "fill: Error: Malformed value",
+      terminal: "",
+      expected: /value format/,
+    },
+    {
+      headline: "fill: Timeout 700ms exceeded.",
+      terminal: "element is not editable",
+      expected: /not editable/,
+    },
+    {
+      headline: "click: Timeout 700ms exceeded.",
+      terminal: "element is not enabled",
+      expected: /not enabled/,
     },
   ])("preserves $expected after verbose progress logging", ({ headline, terminal, expected }) => {
     const original = new Error(

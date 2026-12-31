@@ -1,23 +1,52 @@
-// Setup command tests cover local setup initialization and next-step messaging.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { loadAgentIdentityFromWorkspaceAsync } from "../agents/identity-file.js";
+import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
+import { expectedCliError } from "../cli/expected-cli-error.js";
+import * as installation from "../cli/install-completeness.js";
+import * as stateOwner from "../cli/local-state-owner.js";
+import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { setupCommand } from "./setup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-// Real config operations must stay inside this case even with an inherited config override.
-function withSetupHome(run: (home: string) => Promise<void>): Promise<void> {
-  return withTempHome(run, {
-    env: {
-      OPENCLAW_CONFIG_PATH: (home) => path.join(home, ".openclaw", "openclaw.json"),
+function setupFixture(home: string) {
+  const configDir = path.join(home, ".openclaw");
+  const configPath = path.join(configDir, "openclaw.json");
+  const write = async (file: string, value: unknown) => {
+    const raw = JSON.stringify(value);
+    await fs.mkdir(configDir, { recursive: true });
+    await fs.writeFile(file, raw);
+    return raw;
+  };
+  return {
+    runtime: createTestRuntime(),
+    configDir,
+    configPath,
+    writeConfig: (config: unknown) => write(configPath, config),
+    readConfig: () => fs.readFile(configPath, "utf8"),
+    writeInclude: async (name: string, value: unknown) => {
+      const file = path.join(configDir, name);
+      await write(file, value);
+      return () => fs.readFile(file, "utf8");
     },
+  };
+}
+
+function withSetupHome(
+  run: (home: string, fixture: ReturnType<typeof setupFixture>) => Promise<void>,
+) {
+  return withTempHome((home) => run(home, setupFixture(home)), {
+    env: { OPENCLAW_CONFIG_PATH: (home) => path.join(home, ".openclaw", "openclaw.json") },
   });
 }
 
-// Observe canonical owners without replacing their filesystem or config effects.
 async function observeSetupOwners() {
   const [config, workspace, sessions] = await Promise.all([
     import("../config/config.js"),
@@ -32,67 +61,269 @@ async function observeSetupOwners() {
   };
 }
 
+function expectNoSetupEffects(
+  effects: Awaited<ReturnType<typeof observeSetupOwners>>,
+  home: string,
+) {
+  expect(effects.replaceConfigFile).not.toHaveBeenCalled();
+  expect(effects.ensureAgentWorkspace).not.toHaveBeenCalled();
+  expect(effects.resolveSessionTranscriptsDir).not.toHaveBeenCalled();
+  expect(
+    effects.mkdir.mock.calls.filter(
+      ([dir]) => dir === path.join(home, ".openclaw", "agents", "main", "sessions"),
+    ),
+  ).toEqual([]);
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe("setupCommand", () => {
-  it("writes gateway.mode=local on first run", async () => {
-    await withSetupHome(async (home) => {
-      const runtime = createTestRuntime();
+  it("reports the missing npx helper before acquiring the offline setup lock", async () => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const original = await writeConfig({ gateway: { mode: "local" } });
+      const missing = expectedCliError("npm cache npx rm 3f9c1a2b4d5e6789");
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(missing);
+      const acquire = vi
+        .spyOn(gatewayLock, "acquireGatewayLock")
+        .mockRejectedValue(
+          new gatewayLock.GatewayLockError("native fs-safe helper is unavailable"),
+        );
       const effects = await observeSetupOwners();
-      const workspace = path.join(home, ".openclaw", "workspace");
 
-      await setupCommand({ workspace }, runtime);
+      await expect(setupCommand(undefined, runtime)).rejects.toBe(missing);
 
-      const configPath = path.join(home, ".openclaw", "openclaw.json");
-      const raw = JSON.parse(await fs.readFile(configPath, "utf-8")) as unknown;
+      expect(acquire).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
+      expectNoSetupEffects(effects, home);
+    });
+  });
 
-      expect(raw).toMatchObject({
-        agents: {
-          defaults: {
-            workspace,
-          },
-          entries: { main: {} },
-        },
-        gateway: {
-          mode: "local",
-        },
+  it("routes baseline setup to the running Gateway without checking the local helper", async () => {
+    await withSetupHome(async (home, { runtime, configPath, writeConfig, readConfig }) => {
+      const original = await writeConfig({
+        agents: { defaults: { workspace: path.join(home, "ws") }, entries: { main: {} } },
+        gateway: { mode: "local" },
       });
-      expect(effects.replaceConfigFile).toHaveBeenCalledWith(
-        expect.objectContaining({
-          baseHash: expect.any(String),
-          writeOptions: expect.objectContaining({
-            expectedConfigPath: configPath,
-            ownedConfigPathForWrite: configPath,
-          }),
-        }),
+      const check = vi
+        .spyOn(installation, "assertNpxSetupReady")
+        .mockRejectedValue(new Error("missing helper"));
+      vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
+        pid: process.pid,
+        ownerId: "setup-owner",
+        createdAt: new Date().toISOString(),
+        port: 18789,
+      });
+      const request = vi
+        .spyOn(await import("../gateway/call.js"), "callGateway")
+        .mockResolvedValue({ path: configPath });
+
+      await setupCommand(undefined, runtime);
+
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ method: "config.get", localPortOverride: 18789 }),
       );
-      expect(effects.resolveSessionTranscriptsDir).toHaveBeenCalledWith("main");
-      expect((await fs.stat(path.join(workspace, "AGENTS.md"))).isFile()).toBe(true);
+      expect(check).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
     });
   });
 
   it.each([false, true])(
+    "creates a missing link target only for the first agent (nested: %s)",
+    async (nested) => {
+      await withSetupHome(async (home, { runtime, readConfig }) => {
+        const linkType = process.platform === "win32" ? "junction" : "dir";
+        const target = path.join(home, "target");
+        const alias = path.join(home, "alias");
+        await fs.symlink(target, alias, linkType);
+        const workspace = nested ? path.join(alias, "child") : alias;
+        await setupCommand({ workspace }, runtime);
+        expect(runtime.exit).not.toHaveBeenCalled();
+        const expected = nested ? path.join(target, "child") : target;
+        expect(await fs.realpath(workspace)).toBe(await fs.realpath(expected));
+        const original = await readConfig();
+        expect(JSON.parse(original)).toMatchObject({ agents: { defaults: { workspace } } });
+
+        const missing = path.join(home, "missing");
+        await fs.symlink(path.join(home, "absent"), missing, linkType);
+        const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+        await setupCommand({ workspace: nested ? path.join(missing, "child") : missing }, runtime);
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(owner).not.toHaveBeenCalled();
+        expect(await readConfig()).toBe(original);
+      });
+    },
+  );
+
+  it.each([
+    { nested: false, json: false },
+    { nested: true, json: true },
+  ])("rejects an impossible workspace before setup (nested: $nested)", async ({ nested, json }) => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const blocker = path.join(home, "blocker");
+      await fs.writeFile(blocker, "");
+      const workspace = nested ? path.join(blocker, "nested") : blocker;
+      const original = await writeConfig({ gateway: { mode: "local" } });
+      const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+
+      await setupCommand({ workspace, json }, runtime);
+
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      const message = expect.stringContaining(`Invalid --workspace: "${blocker}"`);
+      expect(runtime.error).toHaveBeenCalledWith(message);
+      if (json) {
+        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
+          ok: false,
+          phase: "options",
+          error: { type: "cli_error", message },
+        });
+      }
+      expect(owner).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
+    });
+  });
+
+  it.each([
+    { prior: "previous", shared: "previous", selection: "./notes", separate: false },
+    { prior: "./notes", shared: "shared", selection: "./notes", separate: true },
+    { prior: "./notes", shared: "notes", selection: "absolute", separate: false },
+    { prior: "absolute", shared: "shared", selection: "alternate", separate: true },
+  ])(
+    "anchors $selection with agent $prior and shared $shared",
+    async ({ prior, shared, selection, separate }) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const expected = path.join(home, "notes");
+        const workspace = prior === "absolute" ? expected : prior;
+        const picked =
+          selection === "absolute"
+            ? expected
+            : selection === "alternate"
+              ? home + path.sep + "." + path.sep + "notes"
+              : selection;
+        const root = separate ? path.join(home, shared) : shared;
+        await writeConfig({
+          agents: {
+            ownership: "explicit",
+            defaults: { workspace: root, systemAgent: { agentId: "ops" } },
+            entries: { ops: { workspace }, support: {} },
+          },
+        });
+        await withUserPathBaseDirectory(home, () => setupCommand({ workspace: picked }, runtime));
+        expect(runtime.error.mock.calls).toEqual([]);
+        expect(JSON.parse(await readConfig()).agents).toMatchObject({
+          defaults: { workspace: separate ? root : expected },
+          entries: {
+            ops: { workspace: separate && selection === "alternate" ? picked : expected },
+          },
+        });
+        const other = path.join(home, "other");
+        await withUserPathBaseDirectory(other, () => setupCommand({ json: true }, runtime));
+        expect(JSON.parse(String(runtime.log.mock.calls.at(-1)?.[0]))).toMatchObject({
+          configStatus: "unchanged",
+          workspaceDir: expected,
+        });
+        await expect(fs.stat(path.join(other, "notes"))).rejects.toMatchObject({ code: "ENOENT" });
+      });
+    },
+  );
+
+  it.each(["project ", "${UNSET_PROJECT:-other}"])(
+    "rejects a workspace that would resolve differently when read back (%s)",
+    async (folder) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const original = await writeConfig({ gateway: { mode: "local" } });
+        const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+        await withUserPathBaseDirectory(path.join(home, folder), () =>
+          setupCommand({ workspace: ".", json: true }, runtime),
+        );
+        expect(owner).not.toHaveBeenCalled();
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
+          ok: false,
+          phase: "options",
+          message: expect.stringContaining("Invalid --workspace"),
+        });
+        expect(await readConfig()).toBe(original);
+      });
+    },
+  );
+
+  it("keeps the working config when workspace creation fails", async () => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const prior = { workspace: path.join(home, "working") };
+      const original = await writeConfig({ agents: { defaults: prior, entries: { main: prior } } });
+      const workspace = path.join(home, "denied");
+      const mkdir = fs.mkdir;
+      vi.spyOn(fs, "mkdir").mockImplementation(async (dir, options) => {
+        if (dir === workspace) {
+          throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        }
+        return mkdir(dir, options);
+      });
+
+      await expect(setupCommand({ workspace }, runtime)).rejects.toMatchObject({ code: "EACCES" });
+      expect(await readConfig()).toBe(original);
+    });
+  });
+
+  it.each([
+    { json: false, skipBootstrap: false },
+    { json: true, skipBootstrap: false },
+    { json: true, skipBootstrap: true },
+  ])(
+    "initializes local setup (json: $json, skipBootstrap: $skipBootstrap)",
+    async ({ json, skipBootstrap }) => {
+      await withSetupHome(async (home, { runtime, configPath }) => {
+        const workspace = path.join(home, ".openclaw", "workspace");
+
+        await setupCommand({ workspace, json, skipBootstrap }, runtime);
+        const raw = JSON.parse(await fs.readFile(configPath, "utf-8")) as OpenClawConfig;
+
+        expect(raw).toMatchObject({
+          agents: { defaults: { workspace }, entries: { main: {} } },
+          gateway: { mode: "local" },
+        });
+        expect(raw.agents?.entries?.main).not.toHaveProperty("name");
+        expect(raw.agents?.entries?.main).not.toHaveProperty("identity");
+        expect(raw.messages?.queue).toBeUndefined();
+        const snapshot = await readConfigFileSnapshot();
+        expect(snapshot.valid).toBe(true);
+        expect(snapshot.sourceConfig.messages?.queue).toBeUndefined();
+        expect(snapshot.runtimeConfig.messages?.queue).toMatchObject({
+          allowCollaborativeSteering: true,
+        });
+        if (json) {
+          expect(runtime.log).toHaveBeenCalledOnce();
+          expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toEqual({
+            ok: true,
+            configPath,
+            configStatus: "created",
+            workspaceDir: workspace,
+            sessionsDir: path.join(home, ".openclaw", "agents", "main", "sessions"),
+            starterFiles: skipBootstrap ? "skipped" : "first-conversation",
+          });
+        }
+        expect(await fs.readdir(workspace)).toEqual([]);
+      });
+    },
+  );
+
+  it.each([false, true])(
     "preserves an included skip-bootstrap leaf (value: %s)",
     async (skipBootstrap) => {
-      await withSetupHome(async (home) => {
-        const configDir = path.join(home, ".openclaw");
-        const configPath = path.join(configDir, "openclaw.json");
-        const includePath = path.join(configDir, "skip-bootstrap.json");
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig, writeInclude }) => {
         const workspace = path.join(home, "workspace");
-        const rootRaw = JSON.stringify({
+        const rootRaw = await writeConfig({
           agents: {
             defaults: { workspace, skipBootstrap: { $include: "./skip-bootstrap.json" } },
             entries: { ops: {} },
           },
           gateway: { mode: "local" },
         });
-        await fs.mkdir(configDir, { recursive: true });
-        await fs.writeFile(configPath, rootRaw);
-        await fs.writeFile(includePath, JSON.stringify(skipBootstrap));
+        const readInclude = await writeInclude("skip-bootstrap.json", skipBootstrap);
 
-        const setup = setupCommand({ skipBootstrap: true }, createTestRuntime());
+        const setup = setupCommand({ skipBootstrap: true }, runtime);
         if (skipBootstrap) {
           await setup;
           expect(await fs.readdir(workspace)).toEqual([]);
@@ -100,29 +331,11 @@ describe("setupCommand", () => {
           await expect(setup).rejects.toThrow("Edit the included file directly");
           await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
         }
-        expect(await fs.readFile(configPath, "utf8")).toBe(rootRaw);
-        expect(await fs.readFile(includePath, "utf8")).toBe(JSON.stringify(skipBootstrap));
+        expect(await readConfig()).toBe(rootRaw);
+        expect(await readInclude()).toBe(JSON.stringify(skipBootstrap));
       });
     },
   );
-
-  it("emits one structured result for baseline JSON output", async () => {
-    await withSetupHome(async (home) => {
-      const runtime = createTestRuntime();
-      const workspace = path.join(home, ".openclaw", "workspace");
-
-      await setupCommand({ workspace, json: true }, runtime);
-
-      expect(runtime.log).toHaveBeenCalledOnce();
-      expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toEqual({
-        ok: true,
-        configPath: path.join(home, ".openclaw", "openclaw.json"),
-        configStatus: "created",
-        workspaceDir: workspace,
-        sessionsDir: path.join(home, ".openclaw", "agents", "main", "sessions"),
-      });
-    });
-  });
 
   it.each([
     { scope: "root", skip: false, changeWorkspace: false, missingGateway: true },
@@ -130,47 +343,24 @@ describe("setupCommand", () => {
   ])(
     "keeps $scope includes while skipping bootstrap (workspace: $changeWorkspace, gateway missing: $missingGateway)",
     async ({ scope, skip, changeWorkspace, missingGateway }) => {
-      await withSetupHome(async (home) => {
-        const runtime = createTestRuntime();
-        const configDir = path.join(home, ".openclaw");
-        const configPath = path.join(configDir, "openclaw.json");
-        const includePath = path.join(configDir, "agents.json");
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig, writeInclude }) => {
         const oldWorkspace = path.join(home, "old-workspace");
         const nextWorkspace = path.join(home, "next-workspace");
-        const defaults = {
-          workspace: oldWorkspace,
-          skipBootstrap: skip,
-          heartbeat: { every: "30m" },
-        };
+        const defaults = { workspace: oldWorkspace, skipBootstrap: skip, thinkingDefault: "low" };
         const agents = { defaults, entries: { ops: {} } };
         const gateway = missingGateway ? {} : { mode: "local" };
         const include = { $include: "./agents.json" };
-        const included =
-          scope === "root" ? { agents, gateway } : scope === "defaults" ? defaults : agents;
+        const included = scope === "root" ? { agents, gateway } : defaults;
         const authored =
           scope === "root"
             ? include
             : {
-                agents:
-                  scope === "defaults"
-                    ? { defaults: include, entries: agents.entries }
-                    : {
-                        ...include,
-                        ...(scope === "authored"
-                          ? {
-                              defaults: {
-                                skipBootstrap: false,
-                                ...(changeWorkspace ? { workspace: oldWorkspace } : {}),
-                              },
-                            }
-                          : {}),
-                      },
+                agents: { defaults: include, entries: agents.entries },
                 gateway,
               };
         const includedRaw = JSON.stringify(included);
-        await fs.mkdir(configDir, { recursive: true });
-        await fs.writeFile(configPath, JSON.stringify(authored));
-        await fs.writeFile(includePath, includedRaw);
+        await writeConfig(authored);
+        const readInclude = await writeInclude("agents.json", included);
 
         const options = {
           skipBootstrap: true,
@@ -178,26 +368,25 @@ describe("setupCommand", () => {
         };
         await setupCommand(options, runtime);
 
-        const raw = await fs.readFile(configPath, "utf8");
+        const raw = await readConfig();
         const root = JSON.parse(raw);
-        const directive =
-          scope === "root" ? root : scope === "defaults" ? root.agents.defaults : root.agents;
+        const directive = scope === "root" ? root : root.agents.defaults;
         expect(directive.$include).toBe("./agents.json");
         expect(root.agents?.defaults?.skipBootstrap).toBe(true);
         expect(root.agents.defaults.workspace).toBe(changeWorkspace ? nextWorkspace : undefined);
         expect(root.agents.entries).toEqual(scope === "defaults" ? agents.entries : undefined);
-        expect(root.agents.defaults.heartbeat).toBeUndefined();
+        expect(root.agents.defaults.thinkingDefault).toBeUndefined();
         expect(root.gateway?.mode).toBe(
           missingGateway ? "local" : scope === "root" ? undefined : "local",
         );
-        expect(await fs.readFile(includePath, "utf8")).toBe(includedRaw);
+        expect(await readInclude()).toBe(includedRaw);
         const workspace = changeWorkspace ? nextWorkspace : oldWorkspace;
         expect((await fs.readdir(workspace)).filter((name) => name.endsWith(".md"))).toEqual([]);
 
         await setupCommand(undefined, runtime);
 
-        expect(await fs.readFile(configPath, "utf8")).toBe(raw);
-        expect(await fs.readFile(includePath, "utf8")).toBe(includedRaw);
+        expect(await readConfig()).toBe(raw);
+        expect(await readInclude()).toBe(includedRaw);
         expect((await fs.readdir(workspace)).filter((name) => name.endsWith(".md"))).toEqual([]);
       });
     },
@@ -206,10 +395,7 @@ describe("setupCommand", () => {
   it.each(["legacy-entry", "local-entry"])(
     "handles combined workspace and bootstrap ownership (%s)",
     async (scope) => {
-      await withSetupHome(async (home) => {
-        const configDir = path.join(home, ".openclaw");
-        const configPath = path.join(configDir, "openclaw.json");
-        const includePath = path.join(configDir, "workspace.json");
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig, writeInclude }) => {
         const oldWorkspace = path.join(home, "old-workspace");
         const workspace = path.join(home, "new-workspace");
         const include = { $include: "./workspace.json" };
@@ -219,77 +405,85 @@ describe("setupCommand", () => {
         };
         const selected = { workspace: oldWorkspace };
         const included =
-          scope === "defaults"
-            ? oldWorkspace
-            : scope === "local-entry"
-              ? { workspace: oldWorkspace }
-              : {
-                  defaults,
-                  ...(scope === "legacy-entry"
-                    ? { list: [{ id: "ops", default: true, ...selected }] }
-                    : { entries: { ops: selected } }),
-                };
-        const rootRaw = JSON.stringify({
+          scope === "local-entry"
+            ? { workspace: oldWorkspace }
+            : { defaults, list: [{ id: "ops", default: true, ...selected }] };
+        const rootRaw = await writeConfig({
           agents:
-            scope === "defaults"
-              ? {
-                  defaults: { ...defaults, workspace: include },
-                  entries: { ops: {} },
-                }
-              : scope === "local-entry"
-                ? { ownership: "explicit", defaults, entries: { ops: selected, worker: include } }
-                : include,
+            scope === "local-entry"
+              ? { ownership: "explicit", defaults, entries: { ops: selected, worker: include } }
+              : include,
           gateway: { mode: "local" },
         });
         const includeRaw = JSON.stringify(included);
-        await fs.mkdir(configDir, { recursive: true });
-        await fs.writeFile(configPath, rootRaw);
-        await fs.writeFile(includePath, includeRaw);
+        const readInclude = await writeInclude("workspace.json", included);
 
-        const runtime = createTestRuntime();
         const setup = setupCommand({ workspace, skipBootstrap: true }, runtime);
+        await setup;
         if (scope === "local-entry") {
-          await setup;
-          const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+          const config = JSON.parse(await readConfig());
           expect(config.agents.entries.ops.workspace).toBe(workspace);
           expect(config.agents.defaults.skipBootstrap).toBe(true);
           expect((await fs.readdir(workspace)).filter((name) => name.endsWith(".md"))).toEqual([]);
         } else {
-          if (scope === "legacy-entry") {
-            await setup;
-            expect(runtime.exit).toHaveBeenCalledWith(1);
-            expect(runtime.error).toHaveBeenCalledWith(
-              expect.stringContaining("openclaw doctor --fix"),
-            );
-          } else {
-            await expect(setup).rejects.toMatchObject({ code: "CONFIG_INCLUDE_OWNERSHIP" });
-          }
-          expect(await fs.readFile(configPath, "utf8")).toBe(rootRaw);
+          expect(runtime.exit).toHaveBeenCalledWith(1);
+          expect(runtime.error).toHaveBeenCalledWith(
+            expect.stringContaining("openclaw doctor --fix"),
+          );
+          expect(await readConfig()).toBe(rootRaw);
           await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
         }
-        expect(await fs.readFile(includePath, "utf8")).toBe(includeRaw);
+        expect(await readInclude()).toBe(includeRaw);
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "keeps other agents on the shared workspace root when moving a pinned system agent (configured: %s)",
+    async (configured) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const root = configured ? path.join(home, "teams") : undefined;
+        const support = root
+          ? path.join(root, "support")
+          : path.join(home, ".openclaw", "workspace-support");
+        await fs.mkdir(support, { recursive: true });
+        await fs.writeFile(
+          path.join(support, "IDENTITY.md"),
+          "# IDENTITY.md\n- Name: Support desk\n",
+        );
+        const workspace = path.join(home, "new-ops");
+        await writeConfig({
+          agents: {
+            ownership: "explicit",
+            defaults: { systemAgent: { agentId: "ops" }, workspace: root },
+            entries: { ops: { workspace: path.join(home, "ops") }, support: {} },
+          },
+          gateway: { mode: "local" },
+        });
+
+        await setupCommand({ workspace }, runtime);
+
+        const config = JSON.parse(await readConfig()) as OpenClawConfig;
+        const { agents } = config;
+        expect(agents?.entries?.ops?.workspace).toBe(workspace);
+        expect(agents?.defaults?.workspace).toBe(root);
+        const activeSupport = resolveAgentWorkspaceDir(config, "support");
+        expect(activeSupport).toBe(support);
+        await expect(loadAgentIdentityFromWorkspaceAsync(activeSupport)).resolves.toMatchObject({
+          name: "Support desk",
+        });
       });
     },
   );
 
   it("persists a roster when existing setup settings already match", async () => {
-    await withSetupHome(async (home) => {
-      const runtime = createTestRuntime();
-      const configDir = path.join(home, ".openclaw");
-      const configPath = path.join(configDir, "openclaw.json");
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
       const workspace = path.join(home, "workspace");
-      await fs.mkdir(configDir, { recursive: true });
-      await fs.writeFile(
-        configPath,
-        JSON.stringify({
-          agents: { defaults: { workspace } },
-          gateway: { mode: "local" },
-        }),
-      );
+      await writeConfig({ agents: { defaults: { workspace } }, gateway: { mode: "local" } });
 
       await setupCommand(undefined, runtime);
 
-      const config = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+      const config = JSON.parse(await readConfig()) as OpenClawConfig;
       expect(config.agents?.entries).toEqual({ main: {} });
     });
   });
@@ -297,32 +491,20 @@ describe("setupCommand", () => {
   it.each([false, true])(
     "rejects a foreign write before the final config commit (fresh: %s)",
     async (fresh) => {
-      await withSetupHome(async (home) => {
-        const runtime = createTestRuntime();
-        const configDir = path.join(home, ".openclaw");
-        const configPath = path.join(configDir, "openclaw.json");
+      await withSetupHome(async (home, { runtime, configDir, configPath }) => {
         const workspace = path.join(home, "custom-workspace");
         const effects = await observeSetupOwners();
         const externalRaw = `${JSON.stringify({ external: true }, null, 2)}\n`;
 
         await fs.mkdir(configDir, { recursive: true });
         if (!fresh) {
-          await fs.writeFile(
-            configPath,
-            JSON.stringify({ agents: { defaults: { workspace } } }),
-            "utf-8",
-          );
+          await writeFixtureJson(configPath, { agents: { defaults: { workspace } } });
         }
         const sessionsDir = path.join(home, ".openclaw", "agents", "main", "sessions");
         const sessionMkdirCalls = () =>
           effects.mkdir.mock.calls.filter(([dir]) => dir === sessionsDir).length;
         const beforeFinalWrite = { workspace: 0, sessions: 0, mkdir: 0 };
-        let finalWriteReached = false;
-        let finalWriteBasis: string | null | undefined;
         effects.replaceConfigFile.mockImplementationOnce(async (params) => {
-          // The facade export is setup's final replace, not first-agent creation's transform.
-          finalWriteBasis = fresh ? params.baseHash : params.snapshot?.hash;
-          finalWriteReached = true;
           await fs.writeFile(configPath, externalRaw, "utf-8");
           beforeFinalWrite.workspace = effects.ensureAgentWorkspace.mock.calls.length;
           beforeFinalWrite.sessions = effects.resolveSessionTranscriptsDir.mock.calls.length;
@@ -335,9 +517,6 @@ describe("setupCommand", () => {
         );
 
         expect(await fs.readFile(configPath, "utf-8")).toBe(externalRaw);
-        expect(finalWriteReached).toBe(true);
-        expect(finalWriteBasis).toEqual(expect.any(String));
-        // Fresh creation may already provision files; failure must stop subsequent setup effects.
         expect(effects.ensureAgentWorkspace).toHaveBeenCalledTimes(beforeFinalWrite.workspace);
         expect(effects.resolveSessionTranscriptsDir).toHaveBeenCalledTimes(
           beforeFinalWrite.sessions,
@@ -347,17 +526,15 @@ describe("setupCommand", () => {
     },
   );
 
-  it.each([true])("preserves malformed config and reports failure (json: %s)", async (json) => {
-    await withSetupHome(async (home) => {
-      const runtime = createTestRuntime();
-      const configDir = path.join(home, ".openclaw");
-      const configPath = path.join(configDir, "openclaw.json");
+  it.each([
+    { label: "malformed", raw: '{ "gateway": ', json: true },
+    { label: "array root", raw: "[]", json: false },
+  ])("preserves $label config and stops before setup mutations", async ({ raw, json }) => {
+    await withSetupHome(async (home, { runtime, configDir, configPath }) => {
       const effects = await observeSetupOwners();
-      const original = Buffer.from('{ "gateway": ', "utf-8");
-
+      const original = Buffer.from(raw, "utf-8");
       await fs.mkdir(configDir, { recursive: true });
       await fs.writeFile(configPath, original);
-
       await setupCommand(json ? { json: true } : undefined, runtime);
 
       expect(runtime.exit).toHaveBeenCalledWith(1);
@@ -374,57 +551,14 @@ describe("setupCommand", () => {
             expect.objectContaining({ path: "<root>", message: expect.any(String) }),
           ]),
         });
-      } else {
-        expect(runtime.log).not.toHaveBeenCalled();
       }
       expect(await fs.readFile(configPath)).toStrictEqual(original);
-      expect(effects.replaceConfigFile).not.toHaveBeenCalled();
-      expect(effects.ensureAgentWorkspace).not.toHaveBeenCalled();
-      expect(effects.resolveSessionTranscriptsDir).not.toHaveBeenCalled();
-      expect(
-        effects.mkdir.mock.calls.filter(
-          ([dir]) => dir === path.join(home, ".openclaw", "agents", "main", "sessions"),
-        ),
-      ).toEqual([]);
+      expectNoSetupEffects(effects, home);
     });
   });
 
-  it.each([["array", "[]"]])(
-    "preserves an existing %s config root and stops before setup mutations",
-    async (_label, raw) => {
-      await withSetupHome(async (home) => {
-        const runtime = createTestRuntime();
-        const configDir = path.join(home, ".openclaw");
-        const configPath = path.join(configDir, "openclaw.json");
-        const effects = await observeSetupOwners();
-
-        await fs.mkdir(configDir, { recursive: true });
-        await fs.writeFile(configPath, raw, "utf-8");
-
-        await setupCommand(undefined, runtime);
-
-        expect(runtime.exit).toHaveBeenCalledWith(1);
-        expect(runtime.error).toHaveBeenCalledWith(
-          expect.stringContaining("openclaw doctor --fix"),
-        );
-        expect(await fs.readFile(configPath, "utf-8")).toBe(raw);
-        expect(effects.replaceConfigFile).not.toHaveBeenCalled();
-        expect(effects.ensureAgentWorkspace).not.toHaveBeenCalled();
-        expect(effects.resolveSessionTranscriptsDir).not.toHaveBeenCalled();
-        expect(
-          effects.mkdir.mock.calls.filter(
-            ([dir]) => dir === path.join(home, ".openclaw", "agents", "main", "sessions"),
-          ),
-        ).toEqual([]);
-      });
-    },
-  );
-
   it("gives an actionable error when baseline setup has no ambient owner", async () => {
-    await withSetupHome(async (home) => {
-      const runtime = createTestRuntime();
-      const configDir = path.join(home, ".openclaw");
-      const configPath = path.join(configDir, "openclaw.json");
+    await withSetupHome(async (_home, { runtime, writeConfig }) => {
       const effects = await observeSetupOwners();
       const preexisting: OpenClawConfig = {
         agents: {
@@ -434,8 +568,7 @@ describe("setupCommand", () => {
         gateway: { mode: "local" },
       };
 
-      await fs.mkdir(configDir, { recursive: true });
-      await fs.writeFile(configPath, JSON.stringify(preexisting), "utf-8");
+      await writeConfig(preexisting);
 
       await expect(setupCommand(undefined, runtime)).rejects.toThrow(
         "Multiple agents are configured, but baseline setup has no explicit owner. Set agents.defaults.systemAgent.agentId.",

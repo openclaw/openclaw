@@ -1,10 +1,10 @@
 import { Type } from "typebox";
 import { expect, it } from "vitest";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
-} from "../runtime/internal-hooks.js";
+} from "../../../packages/agent-core/src/internal-hooks.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { gateBoundTool } from "./host-bound-tool.js";
 
@@ -61,8 +61,9 @@ it.each(["direct", "prepared"] as const)(
         dispose() {},
       }));
     }
-    const observed: unknown[] = [];
-    const bound = gateBoundTool(tool, source, (result) => observed.push(result));
+    const observed: string[] = [];
+    const bound = gateBoundTool(tool, source, (_result, toolName) => observed.push(toolName));
+    bound.name = "sessions_list";
     const invoke = async () => {
       if (mode === "direct") {
         return bound.execute("call", {});
@@ -87,6 +88,6 @@ it.each(["direct", "prepared"] as const)(
     active = false;
     await expect(invoke()).rejects.toThrow("source revoked");
     expect(executions).toBe(2);
-    expect(observed).toHaveLength(2);
+    expect(observed).toEqual(["read", "read"]);
   },
 );

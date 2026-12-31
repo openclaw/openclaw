@@ -12,7 +12,6 @@ import {
   type SkillEntry,
   type SkillSnapshot,
 } from "../types.js";
-import { getSkillsSourceVersion } from "./refresh-state.js";
 import { resolveSkillSnapshotExecutionFileHost } from "./skill-snapshot-provenance.js";
 
 export async function resolveEmbeddedRunSkillEntries(params: {
@@ -35,8 +34,6 @@ export async function resolveEmbeddedRunSkillEntries(params: {
     !params.skillsSnapshot ||
     (Boolean(params.skillsSnapshot.prompt.trim()) && !params.skillsSnapshot.resolvedSkills);
   const config = resolveSkillRuntimeConfig(params.config);
-  // Materialized sandbox copies are the sole read root, including lazy rebuilds
-  // of hydrated library snapshots that still carry their host provenance.
   const persistedRoots =
     params.skillsSnapshot?.promptFormatVersion === WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION
       ? params.skillsSnapshot.skillRoots
@@ -77,40 +74,33 @@ export async function resolveEmbeddedRunSkillEntries(params: {
         : {}),
       ...(params.workspaceOnly === true ? { workspaceOnly: true } : {}),
     };
-    for (;;) {
-      preparation.assertCurrent();
-      const sourceVersion = getSkillsSourceVersion(skillRoots.agentWorkspaceDir, options);
-      const workspaceEntries = await prepareWorkspaceSkills(
-        skillRoots.agentWorkspaceDir,
-        options,
-        params.assertCurrent,
-      );
-      preparation.assertCurrent();
-      const libraryEntries = preparation.libraryContext
-        ? await prepareSkillLibrarySelection(
-            preparation.librarySelections,
-            { env: preparation.libraryContext.environment },
-            preparation.assertCurrent,
-          )
-        : undefined;
-      preparation.assertCurrent();
-      if (cachedSkillEntries) {
-        return cachedSkillEntries;
-      }
-      if (getSkillsSourceVersion(skillRoots.agentWorkspaceDir, options) !== sourceVersion) {
-        continue;
-      }
-      cachedSkillEntries = libraryEntries
-        ? [...workspaceEntries, ...libraryEntries]
-        : workspaceEntries;
+    preparation.assertCurrent();
+    const workspaceEntries = await prepareWorkspaceSkills(
+      skillRoots.agentWorkspaceDir,
+      options,
+      params.assertCurrent,
+    );
+    preparation.assertCurrent();
+    const libraryEntries = preparation.libraryContext
+      ? await prepareSkillLibrarySelection(
+          preparation.librarySelections,
+          { env: preparation.libraryContext.environment },
+          preparation.assertCurrent,
+        )
+      : undefined;
+    preparation.assertCurrent();
+    if (cachedSkillEntries) {
       return cachedSkillEntries;
     }
+    cachedSkillEntries = libraryEntries
+      ? [...workspaceEntries, ...libraryEntries]
+      : workspaceEntries;
+    return cachedSkillEntries;
   };
   return {
     shouldLoadSkillEntries,
     skillEntries: shouldLoadSkillEntries ? await loadSkillEntries() : [],
     loadSkillEntries,
-    // Merged loading orders agent skills first so prompt caps keep their priority.
     preserveEntryOrder: skillRoots.executionWorkspaceDir !== undefined,
   };
 }

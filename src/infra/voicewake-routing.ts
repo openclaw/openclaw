@@ -1,10 +1,9 @@
+import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { readVoiceWakeMachineState } from "../state/config-machine-state-async.js";
 
-// Voice wake routing maps normalized wake phrases to an agent, session key, or
-// current session target and persists the mapping under state settings.
 type VoiceWakeRouteTarget =
   | { mode: "current"; agentId?: undefined; sessionKey?: undefined }
   | { agentId: string; sessionKey?: undefined; mode?: undefined }
@@ -91,10 +90,7 @@ function normalizeVoiceWakeRoutingConfig(input: unknown): VoiceWakeRoutingConfig
         .map((entry) => normalizeRouteRule(entry))
         .filter((entry): entry is VoiceWakeRouteRule => Boolean(entry))
     : [];
-  const updatedAtMs =
-    typeof rec.updatedAtMs === "number" && Number.isFinite(rec.updatedAtMs) && rec.updatedAtMs > 0
-      ? Math.floor(rec.updatedAtMs)
-      : 0;
+  const updatedAtMs = floorPositiveFiniteNumber(rec.updatedAtMs) ?? 0;
   return {
     version: 1,
     defaultTarget,
@@ -115,21 +111,6 @@ export async function loadVoiceWakeRoutingConfig(
 
 type VoiceWakeResolvedRoute = { mode: "current" } | { agentId: string } | { sessionKey: string };
 
-function resolveVoiceWakeRouteTarget(
-  routeTarget: VoiceWakeRouteTarget | undefined,
-): VoiceWakeResolvedRoute {
-  if (routeTarget?.mode === "current") {
-    return { mode: "current" };
-  }
-  if (routeTarget?.agentId) {
-    return { agentId: routeTarget.agentId };
-  }
-  if (routeTarget?.sessionKey) {
-    return { sessionKey: routeTarget.sessionKey };
-  }
-  return { mode: "current" };
-}
-
 export function resolveVoiceWakeRouteByTrigger(params: {
   trigger: string | undefined;
   config: VoiceWakeRoutingConfig;
@@ -138,5 +119,5 @@ export function resolveVoiceWakeRouteByTrigger(params: {
   const matched = normalizedTrigger
     ? params.config.routes.find((route) => route.trigger === normalizedTrigger)
     : undefined;
-  return resolveVoiceWakeRouteTarget(matched ? matched.target : params.config.defaultTarget);
+  return matched ? matched.target : params.config.defaultTarget;
 }

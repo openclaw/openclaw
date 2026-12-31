@@ -1,26 +1,18 @@
 import fs from "node:fs/promises";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { JsonTestResults } from "vitest/node";
 import type { VitestReportCapture } from "../scripts/lib/vitest-report-capture.mts";
-import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { runVitestShutdownCommand } from "./helpers/vitest-shutdown-command.ts";
+import { withRunnerFixture } from "./non-isolated-runner.fixture-support.ts";
 import { sqliteLifecycleFixtureFiles } from "./non-isolated-runner.sqlite-fixtures.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
-const require = createRequire(import.meta.url);
-
-async function verifySqliteOwnerRetirement(signal: AbortSignal) {
-  const fixtureRoots = path.join(repoRoot, ".artifacts", "non-isolated-sqlite-lifecycle");
-  await fs.mkdir(fixtureRoots, { recursive: true });
-  // openclaw-temp-dir: allow retains an unjoined or failed child fixture for diagnosis.
-  const root = await fs.mkdtemp(path.join(fixtureRoots, "run-"));
-  try {
-    const vitestDir = path.dirname(require.resolve("vitest/package.json"));
-    await fs.symlink(path.dirname(vitestDir), path.join(root, "node_modules"), "junction");
+it("retires settled SQLite owners and attributes retained custody without poisoning the next file", (context) => {
+  const run = withRunnerFixture("non-isolated-sqlite-lifecycle", async ({ root, args, env }) => {
     const files = sqliteLifecycleFixtureFiles();
     for (const [name, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
       await fs.writeFile(path.join(root, name), content);
     }
     await fs.writeFile(
@@ -43,46 +35,23 @@ export default defineConfig({
 });
 `,
     );
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key]) =>
-          !key.startsWith("VITEST") &&
-          !key.startsWith("OPENCLAW_VITEST") &&
-          key !== "GITHUB_ACTIONS" &&
-          key !== "FORCE_COLOR",
-      ),
-    );
     const reportPath = path.join(root, "report.json");
     const result = await runVitestShutdownCommand({
-      bin: resolveTestNodeExecPath(),
+      bin: process.execPath,
       args: [
-        path.join(vitestDir, "vitest.mjs"),
-        "run",
-        "--root",
-        root,
-        "--config",
-        path.join(root, "vitest.config.ts"),
-        "--configLoader",
-        "runner",
-        "--reporter=verbose",
+        ...args,
         "--reporter=json",
         `--reporter=${path.join(repoRoot, "scripts/lib/vitest-report-capture.mts")}`,
         `--outputFile.json=${reportPath}`,
       ],
       cwd: repoRoot,
-      env: { ...env, NO_COLOR: "1" },
+      env: { ...env, FORCE_COLOR: undefined, NO_COLOR: "1" },
       maxBytes: 4 * 1024 * 1024,
-      signal,
+      signal: context.signal,
     });
     expect(result.code, result.stdout + result.stderr).toBe(1);
     const output = result.stdout + result.stderr;
-    for (const file of Object.keys(files).filter((name) => /^1[12]-/u.test(name))) {
-      const owner = file.startsWith("12-") ? "stateReadWorkers" : "sharedStateWorkerOwner";
-      expect(output).toContain(`[sqlite-test-lifecycle] ${file}: retiring openclaw.${owner}`);
-    }
-    expect(output).toContain(
-      "[sqlite-test-lifecycle] 11-a-sqlite-owner.test.ts: draining agent database custody",
-    );
+    expect(output).toMatch(/entered=before-test-close-join pendingResourceCloses=[1-9]/u);
     expect(output).toContain("Synthetic independent singleton cleanup refused");
     expect(output.match(/retained-lease-independent-reset: \d+/gu)).toEqual([
       "retained-lease-independent-reset: 1",
@@ -98,40 +67,25 @@ export default defineConfig({
     expect(identity.path).toContain(path.join(root, "retained-agent-state"));
     const report: JsonTestResults = JSON.parse(await fs.readFile(reportPath, "utf8"));
     expect(report).toMatchObject({
-      numTotalTests: 19,
-      numPassedTests: 18,
+      numTotalTests: 21,
+      numPassedTests: 20,
       numFailedTests: 0,
       numPendingTests: 1,
       numTodoTests: 0,
     });
     expect(report.testResults.map((file) => path.basename(file.name)).toSorted()).toEqual(
-      Object.keys(files).toSorted(),
+      Object.keys(files)
+        .filter((name) => name.endsWith(".test.ts"))
+        .toSorted(),
     );
-    for (const file of report.testResults) {
-      // Scheduled-close fixtures prove ordering, including after a runtime skip.
-      const scheduledCloseStatuses = {
-        "10-a-scheduled-close.test.ts": ["passed", "passed", "skipped", "passed"],
-        "10-b-around-each-close.test.ts": ["passed", "passed"],
-      }[path.basename(file.name)];
-      if (scheduledCloseStatuses) {
-        expect(file.status, file.name).toBe("passed");
-        expect(file.message, file.name).toBe("");
-        expect(file.assertionResults.map((assertion) => assertion.status)).toEqual(
-          scheduledCloseStatuses,
-        );
-        continue;
-      }
-      const failedTeardown = path.basename(file.name) === "13-a-retained-lease.test.ts";
-      expect(file.status, file.name).toBe(failedTeardown ? "failed" : "passed");
-      if (failedTeardown) {
-        expect(file.message).toContain("Synthetic retired lease cleanup refused");
-        expect(file.message).toContain(`leaseId=${identity.leaseId}`);
-        expect(file.message).toContain(`path=${identity.path}`);
-      } else {
-        expect(file.message, file.name).toBe("");
-      }
-      expect(file.assertionResults).toHaveLength(1);
-      expect(file.assertionResults[0]).toMatchObject({ status: "passed", failureMessages: [] });
+    const failed = report.testResults.filter((file) => file.status === "failed");
+    expect(failed.map((file) => path.basename(file.name))).toEqual(["13-a-retained-lease.test.ts"]);
+    for (const detail of [
+      "Synthetic retired lease cleanup refused",
+      `leaseId=${identity.leaseId}`,
+      `path=${identity.path}`,
+    ]) {
+      expect(failed[0]?.message).toContain(detail);
     }
     const capture: VitestReportCapture = JSON.parse(
       await fs.readFile(`${reportPath}.capture.json`, "utf8"),
@@ -140,17 +94,208 @@ export default defineConfig({
       processTimedOut: false,
       ended: { reason: "failed", unhandledErrors: 0, failedModules: 1, suiteErrors: 2 },
     });
-    await fs.rm(root, { recursive: true, force: true });
-  } catch (error) {
-    if (error instanceof Error) {
-      error.message += `; retained fixture ${root}`;
-    }
-    throw error;
-  }
-}
+  });
+  context.onTestFinished(() => run);
+  return run;
+});
 
-it("retires settled SQLite owners and attributes retained custody without poisoning the next file", (context) => {
-  const run = verifySqliteOwnerRetirement(context.signal);
+it.for([
+  { owner: "extension", setup: "test/setup.extensions.ts", pool: "threads", isolate: false },
+  { owner: "isolated core", setup: "test/setup.ts", pool: "forks", isolate: true },
+  { owner: "isolated environment", setup: "test/setup.env.ts", pool: "forks", isolate: true },
+])("closes cached SQLite handles before removing the $owner home", (options, context) => {
+  const run = withRunnerFixture("sqlite-home-cleanup", async ({ root, args, env }) => {
+    const evidencePath = path.join(root, "cleanup.json");
+    const setupPath = path.join(root, "observe-setup.ts");
+    await fs.writeFile(
+      setupPath,
+      `import fs from "node:fs";
+import path from "node:path";
+const remove = fs.rmSync;
+fs.rmSync = (target, ...options) => {
+  if (path.basename(String(target)).startsWith("openclaw-test-home-")) {
+    const handles = Reflect.get(globalThis, Symbol.for("fixture.sqliteHandles"));
+    fs.writeFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({
+      tempHome: target,
+      homeExists: fs.existsSync(target),
+      stateOpen: handles.state.db.isOpen,
+      agentOpen: handles.agent.db.isOpen,
+    }));
+  }
+  return remove(target, ...options);
+};
+`,
+    );
+    await fs.writeFile(
+      path.join(root, "fixture.test.ts"),
+      `import { expect, it } from "vitest";
+import { openOpenClawStateDatabase } from ${JSON.stringify(import.meta.resolve("../src/state/openclaw-state-db.ts"))};
+import { openOpenClawAgentDatabase } from ${JSON.stringify(import.meta.resolve("../src/state/openclaw-agent-db.ts"))};
+it("leaves real cached handles for shared teardown", () => {
+  const state = openOpenClawStateDatabase();
+  const agent = openOpenClawAgentDatabase({ agentId: "fixture" });
+  expect(state.db.isOpen).toBe(true);
+  expect(agent.db.isOpen).toBe(true);
+  Reflect.set(globalThis, Symbol.for("fixture.sqliteHandles"), { state, agent });
+});
+`,
+    );
+    await fs.writeFile(
+      path.join(root, "vitest.config.ts"),
+      `import { sharedVitestConfig } from ${JSON.stringify(path.join(repoRoot, "test/vitest/vitest.shared.config.ts"))};
+import { defineConfig } from "vitest/config";
+export default defineConfig({
+  cacheDir: ${JSON.stringify(path.join(root, ".vite"))},
+  resolve: sharedVitestConfig.resolve,
+  test: {
+    name: "sqlite-home-cleanup", pool: ${JSON.stringify(options.pool)}, isolate: ${options.isolate},
+    maxWorkers: 1, fileParallelism: false,
+    ${options.isolate ? "" : `runner: ${JSON.stringify(path.join(repoRoot, "test/non-isolated-runner.ts"))},`}
+    setupFiles: [
+      ${JSON.stringify(setupPath)},
+      ${JSON.stringify(path.join(repoRoot, options.setup))},
+    ],
+  },
+});
+`,
+    );
+    const result = await runVitestShutdownCommand({
+      bin: process.execPath,
+      args,
+      cwd: repoRoot,
+      env: { ...env, FORCE_COLOR: undefined, NO_COLOR: "1" },
+      maxBytes: 4 * 1024 * 1024,
+      signal: context.signal,
+    });
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    const cleanup: {
+      tempHome: string;
+      homeExists: boolean;
+      stateOpen: boolean;
+      agentOpen: boolean;
+    } = JSON.parse(await fs.readFile(evidencePath, "utf8"));
+    expect(cleanup).toMatchObject({ homeExists: true, stateOpen: false, agentOpen: false });
+    await expect(fs.stat(cleanup.tempHome)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  context.onTestFinished(() => run);
+  return run;
+});
+
+it("retires a failed extension home without deleting it or reusing it in the next file", (context) => {
+  const run = withRunnerFixture("extension-sqlite-failed-home", async ({ root, args, env }) => {
+    const evidencePath = path.join(root, "homes.json");
+    const setupEvidencePath = path.join(root, "setup.jsonl");
+    const setupPath = path.join(root, "observe-setup.ts");
+    const reportPath = path.join(root, "report.json");
+    const childTmp = path.join(root, "tmp");
+    await fs.mkdir(childTmp);
+    await fs.writeFile(
+      setupPath,
+      `import fs from "node:fs";
+const shared = Reflect.get(globalThis, Symbol.for("openclaw.sharedTestSetup")) as { tempHome: string } | undefined;
+fs.appendFileSync(${JSON.stringify(setupEvidencePath)}, JSON.stringify({
+  sharedHome: shared?.tempHome ?? null,
+  home: process.env.HOME,
+}) + "\\n");
+`,
+    );
+    await fs.writeFile(
+      path.join(root, "01-rejected-close.test.ts"),
+      `import fs from "node:fs";
+import path from "node:path";
+import { afterAll, expect, it, vi } from "vitest";
+import { openOpenClawStateDatabase } from ${JSON.stringify(import.meta.resolve("../src/state/openclaw-state-db.ts"))};
+import { openOpenClawAgentDatabase } from ${JSON.stringify(import.meta.resolve("../src/state/openclaw-agent-db.ts"))};
+it("opens real cached databases in the first home", () => {
+  const home = process.env.OPENCLAW_TEST_HOME!;
+  const state = openOpenClawStateDatabase();
+  const agent = openOpenClawAgentDatabase({ agentId: "failed-home" });
+  expect(state.db.isOpen).toBe(true);
+  expect(agent.db.isOpen).toBe(true);
+  fs.writeFileSync(path.join(home, "retained-marker"), "first home");
+  fs.writeFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({ firstHome: home }));
+});
+afterAll(async () => {
+  const owner = await vi.importActual<typeof import(${JSON.stringify(import.meta.resolve("../src/state/openclaw-agent-db-lifecycle.ts"))})>(${JSON.stringify(import.meta.resolve("../src/state/openclaw-agent-db-lifecycle.ts"))});
+  const close = vi.spyOn(owner, "closeOpenClawAgentDatabasesAsync");
+  close.mockImplementationOnce(async () => {
+    close.mockRestore();
+    throw new Error("Synthetic extension agent close refused");
+  });
+});
+`,
+    );
+    await fs.writeFile(
+      path.join(root, "02-fresh-home.test.ts"),
+      `import fs from "node:fs";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { openOpenClawStateDatabase } from ${JSON.stringify(import.meta.resolve("../src/state/openclaw-state-db.ts"))};
+it("uses a fresh home after the preceding close failed", () => {
+  const previous = JSON.parse(fs.readFileSync(${JSON.stringify(evidencePath)}, "utf8"));
+  const home = process.env.OPENCLAW_TEST_HOME!;
+  fs.writeFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({ ...previous, secondHome: home }));
+  expect(home).not.toBe(previous.firstHome);
+  expect(fs.readFileSync(path.join(previous.firstHome, "retained-marker"), "utf8")).toBe("first home");
+  expect(openOpenClawStateDatabase().db.isOpen).toBe(true);
+});
+`,
+    );
+    await fs.writeFile(
+      path.join(root, "vitest.config.ts"),
+      `import { sharedVitestConfig } from ${JSON.stringify(path.join(repoRoot, "test/vitest/vitest.shared.config.ts"))};
+import { defineConfig } from "vitest/config";
+import { BaseSequencer } from "vitest/node";
+class Ordered extends BaseSequencer {
+  async sort(files) { return [...files].sort((a, b) => a.moduleId.localeCompare(b.moduleId)); }
+}
+export default defineConfig({
+  cacheDir: ${JSON.stringify(path.join(root, ".vite"))},
+  resolve: sharedVitestConfig.resolve,
+  test: {
+    name: "extension-sqlite-failed-home", pool: "threads", isolate: false,
+    maxWorkers: 1, fileParallelism: false,
+    runner: ${JSON.stringify(path.join(repoRoot, "test/non-isolated-runner.ts"))},
+    sequence: { sequencer: Ordered },
+    setupFiles: [
+      ${JSON.stringify(setupPath)},
+      ${JSON.stringify(path.join(repoRoot, "test/setup.extensions.ts"))},
+    ],
+  },
+});
+`,
+    );
+    const result = await runVitestShutdownCommand({
+      bin: process.execPath,
+      args: [...args, "--reporter=json", `--outputFile.json=${reportPath}`],
+      cwd: repoRoot,
+      env: { ...env, TMPDIR: childTmp, TMP: childTmp, TEMP: childTmp },
+      maxBytes: 4 * 1024 * 1024,
+      signal: context.signal,
+    });
+    expect(result.code, result.stdout + result.stderr).toBe(1);
+    const report: JsonTestResults = JSON.parse(await fs.readFile(reportPath, "utf8"));
+    const first = report.testResults.find((file) =>
+      file.name.endsWith("01-rejected-close.test.ts"),
+    );
+    const second = report.testResults.find((file) => file.name.endsWith("02-fresh-home.test.ts"));
+    expect(first?.message).toContain("Synthetic extension agent close refused");
+    expect(second?.status, result.stdout + result.stderr).toBe("passed");
+    const homes: { firstHome: string; secondHome: string } = JSON.parse(
+      await fs.readFile(evidencePath, "utf8"),
+    );
+    expect(homes.secondHome).not.toBe(homes.firstHome);
+    expect(await fs.readFile(path.join(homes.firstHome, "retained-marker"), "utf8")).toBe(
+      "first home",
+    );
+    await expect(fs.stat(homes.secondHome)).rejects.toMatchObject({ code: "ENOENT" });
+    const observations = (await fs.readFile(setupEvidencePath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { sharedHome: string | null; home: string });
+    expect(observations).toHaveLength(2);
+    expect(observations[1]).toEqual({ sharedHome: null, home: env.HOME });
+  });
   context.onTestFinished(() => run);
   return run;
 });

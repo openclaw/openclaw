@@ -12,12 +12,10 @@ const FINALIZATION_PHASES = [
 const PREFIX = "[update finalize] ";
 const MAX_LINE_LENGTH = 8_192;
 
-/** Only new finalizer phase boundaries renew repair's bounded inactivity deadline. */
 export function createQaRepairProgressObserver(
   onProgress: (progress: {
     phase: (typeof FINALIZATION_PHASES)[number];
     status: "in_progress" | "completed";
-    durationMs?: number;
   }) => void,
 ) {
   const decoder = new StringDecoder("utf8");
@@ -62,26 +60,11 @@ export function createQaRepairProgressObserver(
         continue;
       }
       const boundary = phase * 2 + (value.status === "completed" ? 1 : 0);
-      // Repeated steps, warnings, partial lines and arbitrary output are not progress.
       if (boundary > lastBoundary) {
         lastBoundary = boundary;
-        const startedAt = "startedAtMs" in value ? value.startedAtMs : undefined;
-        const endedAt = "endedAtMs" in value ? value.endedAtMs : undefined;
-        const durationMs =
-          value.status === "completed" &&
-          typeof startedAt === "number" &&
-          Number.isSafeInteger(startedAt) &&
-          startedAt >= 0 &&
-          typeof endedAt === "number" &&
-          Number.isSafeInteger(endedAt) &&
-          endedAt >= startedAt
-            ? endedAt - startedAt
-            : undefined;
-        // Emit only the canonical phase and validated producer duration, never detail/output.
         onProgress({
           phase: FINALIZATION_PHASES[phase]!,
           status: value.status,
-          ...(durationMs !== undefined ? { durationMs } : {}),
         });
       }
     }

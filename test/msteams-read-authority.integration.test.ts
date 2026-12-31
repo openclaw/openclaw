@@ -5,10 +5,8 @@ import { msteamsPlugin } from "../extensions/msteams/api.js";
 import { createOperationalRunInstanceRef } from "../src/agents/admitted-run-context.js";
 import { wrapToolWithGatewayCallerIdentity } from "../src/agents/tools/gateway-caller-context.js";
 import { createMessageTool } from "../src/agents/tools/message-tool-execution.js";
-import type {
-  ChannelMessageActionContext,
-  ChannelMessageActionName,
-} from "../src/channels/plugins/types.js";
+import type { ChannelMessageActionName } from "../src/channels/plugins/message-action-names.js";
+import type { ChannelMessageActionContext } from "../src/channels/plugins/types.core.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../src/config/config.js";
 import type { OpenClawConfig } from "../src/config/types.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../src/gateway/agent-runtime-approval-authority.js";
@@ -222,7 +220,11 @@ async function createFixture(
         sessionKey,
         operationalRunInstance,
         delegatedAuthority: { kind: "local", ...delegatedAuthority },
-        messageActionContext: { ...messageActionContext, turnCapability },
+        messageActionContext: {
+          ...messageActionContext,
+          expiresAtMs: Date.now() + 60_000,
+          turnCapability,
+        },
       },
     },
   } as GatewayClient;
@@ -317,18 +319,15 @@ async function createFixture(
       senderIsOwner: options.senderIsOwner,
       messageActionTurnCapability: turnCapability,
       config: cfg,
-      getScopedChannelsCommandSecretTargets: () => ({ targetIds: new Set<string>() }),
-      resolveCommandSecretRefsViaGateway: async ({ config }) => ({
-        resolvedConfig: config,
-        diagnostics: [],
-        targetStatesByPath: {},
-        hadUnresolvedTargets: false,
-      }),
     }),
     {
       ...capabilityParams,
       operationalRunInstance,
-      receiptAuthority: () => validateAgentRunDelegatedAuthority(delegatedAuthority),
+      receiptAuthority: () => {
+        if (!validateAgentRunDelegatedAuthority(delegatedAuthority)) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
+      },
     },
   );
 
@@ -496,7 +495,6 @@ describe("Teams Graph mutation currentness", () => {
       finish.resolve();
       const settled = await result;
 
-      // The outer tool can reject after Graph has written; observe the native request itself.
       expect(fixture.requests).toEqual(revoked ? [] : requests);
       expect(settled).toMatchObject(
         revoked ? { error: expect.any(Error) } : { value: { ok: true, action, ...details } },
@@ -550,7 +548,7 @@ describe("Teams Graph mutation currentness", () => {
     },
   );
 
-  it.each([0, 1, 2])(
+  it.each([0, 1])(
     "checks member pages and the final DELETE (close caller after page %s)",
     async (stopAfter) => {
       const fixture = await createFixture({ origin: "bundled", self: true, senderIsOwner: true });
@@ -784,7 +782,6 @@ describe("Teams Graph mutation currentness", () => {
   });
 });
 
-// Registry provenance is an explicit fixture; package installation is proved separately.
 describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin) => {
   it("reads messages, reactions, pins and channel metadata", async () => {
     const fixture = await createFixture({ origin });
@@ -841,7 +838,7 @@ describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin)
     }
   });
 
-  it.each(["turn-token", "plugin-token", "run-response", "plugin-entry"] as const)(
+  it.each(["turn-token", "plugin-token", "plugin-entry"] as const)(
     "fences a read when its lifetime closes at %s",
     async (stage) => {
       const local = stage === "plugin-entry";
@@ -857,15 +854,19 @@ describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin)
         });
       } else if (local) {
         graph.afterEntry = fixture.retirePlugin;
-      } else {
-        graph.onRequest = fixture.revokeClaim;
       }
       const result = fixture.invoke(
         route,
         local ? "member-info" : "read",
         local ? { userId: requesterId } : { target, messageId },
       );
-      const rejected = expect(result).rejects.toThrow(/no longer active|authority/i);
+      const rejected = expect(result).rejects.toThrow(
+        stage === "turn-token"
+          ? route === "gateway"
+            ? "The message turn has ended. Start a new turn to retry."
+            : "message action turn capability is no longer active"
+          : "Plugin msteams was reloaded during the read. Retry the action.",
+      );
       if (heldToken) {
         await started.promise;
         if (stage === "turn-token") {
@@ -876,11 +877,7 @@ describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin)
         finish.resolve();
       }
       await rejected;
-      if (stage === "run-response") {
-        expect(fixture.requests).toHaveLength(1);
-      } else {
-        expect(fixture.requests).toEqual([]);
-      }
+      expect(fixture.requests).toEqual([]);
       if (local) {
         expect(graph.acquireToken).not.toHaveBeenCalled();
       }

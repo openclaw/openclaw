@@ -6,12 +6,12 @@ import { createOverlay, findOverlayParent } from "../overlay-lifecycle.ts";
 import type { TooltipOwner, TooltipPolicyProps } from "../tooltip-owner.ts";
 import { TooltipElement, type TooltipRuntime } from "../tooltip.ts";
 import { retainShadowStyles } from "./shadow-styles.ts";
-import overlayStyles from "./overlay.css?inline";
+import kbdStyles from "../kbd.css?inline";
+import overlayStyles from "./overlay-shadow.css?inline";
 import tooltipStyles from "./tooltip.css?inline";
 
 export type { TooltipElement } from "../tooltip.ts";
 
-/** Policy and slots stay on the native tag; presentation loads only on reveal. */
 export function mountTooltipView(
   host: TooltipElement,
   surface: HTMLDivElement,
@@ -37,13 +37,12 @@ export function mountTooltipView(
     interactionElements: () => (policy.trigger ? [policy.trigger] : []),
     onRootChange: (root) =>
       root === host.shadowRoot
-        ? retainShadowStyles(root, [overlayStyles, tooltipStyles])
+        ? retainShadowStyles(root, [overlayStyles, tooltipStyles, kbdStyles])
         : undefined,
   });
   overlay.bindSurface(surface);
   overlay.setParent(findOverlayParent(policy.trigger ?? host));
   const unsubscribe = overlay.subscribe((open) => policy.acceptedOpen(open));
-  // Requests cross the shadow boundary; only completion events need forwarding.
   const listeners = ["overlay-after-show", "overlay-after-hide"].map((type) => {
     const listener = (event: Event) => {
       if (event.target !== surface) {
@@ -106,18 +105,18 @@ export function mountTooltipView(
 type ComponentProps = TooltipPolicyProps &
   Omit<JSX.HTMLAttributes<TooltipElement>, keyof TooltipPolicyProps>;
 
-/** Solid callers use the same native tag without pulling presentation into startup. */
 export const Tooltip = Object.assign(
   function Tooltip(props: ComponentProps) {
     return (
       <openclaw-tooltip
         {...props}
         prop:content={props.content ?? ""}
-        prop:placement={props.placement ?? "top"}
+        prop:placement={props.placement}
         prop:closeDelay={props.closeDelay ?? 100}
         prop:hoverDismissDelay={props.hoverDismissDelay}
         prop:delay={props.delay}
         prop:describe={props.describe ?? true}
+        prop:descriptionTarget={props.descriptionTarget}
         prop:pointerThrough={props.pointerThrough ?? false}
         prop:autoSize={props.autoSize ?? false}
         prop:disabled={props.disabled ?? false}

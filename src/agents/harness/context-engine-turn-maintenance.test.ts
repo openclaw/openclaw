@@ -5,6 +5,7 @@ import {
   appendTranscriptMessage,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { createPassthroughEngineMethods } from "../../context-engine/context-engine.test-support.js";
 import { LegacyContextEngine } from "../../context-engine/legacy.js";
 import { registerContextEngineInRegistry } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
@@ -29,8 +30,6 @@ import {
 const unchanged = { changed: false, bytesFreed: 0, rewrittenEntries: 0 };
 let fixtureSequence = 0;
 
-// Exercise real accepted-turn persistence and scheduling with a supplying resource
-// whose usability proves that engine retirement did not outrun maintenance.
 async function withAcceptedTurn(
   outcome: "committed" | "duplicate" | "failed",
   maintenanceFails: boolean,
@@ -62,8 +61,6 @@ async function withAcceptedTurn(
   });
 }
 
-// Each fixture has a distinct registration so a deliberately failed hook's
-// quarantine cannot change another case's selected engine.
 async function createAcceptedTurn(
   stateDir: string,
   outcome: "committed" | "duplicate" | "failed",
@@ -108,8 +105,6 @@ async function createAcceptedTurn(
     runtimeContext: { provider: "fixture", modelId: "fixture-model", tokenBudget: 900 },
   };
 
-  // The logical lease must retain this database after its supplying inspection
-  // retires, including while deferred maintenance is waiting on external work.
   const probe = new DatabaseSync(path.join(stateDir, "engine-resource.sqlite"));
   const source = new PluginRegistryInspectionResources(retireInspectionInstances);
   const registry = createEmptyPluginRegistry();
@@ -162,9 +157,7 @@ async function createAcceptedTurn(
         turnAdvancementIdempotency: "atomic-idempotent-v1",
       },
     },
-    ingest: async () => ({ ingested: true }),
-    assemble: async ({ messages }) => ({ messages, estimatedTokens: 0 }),
-    compact: async () => ({ ok: true, compacted: false }),
+    ...createPassthroughEngineMethods(),
     commitTurn,
     maintain,
     dispose,
@@ -289,8 +282,6 @@ describe("durable accepted-turn maintenance handoff", () => {
               rewriteTranscriptEntries: expect.any(Function),
             });
             expect(runtimeContext?.allowDeferredCompactionExecution).toBeUndefined();
-            // Reopen the durable target through the supplied capability while the
-            // finalizer is waiting; no live SessionManager or rewrite lock is supplied.
             expect(await runtimeContext?.rewriteTranscriptEntries?.({ replacements: [] })).toEqual({
               ...unchanged,
               reason: "no replacements requested",
@@ -327,7 +318,6 @@ describe("durable accepted-turn maintenance handoff", () => {
         await finalizeAcceptedContextEngineTurn(fixture);
         expect(fixture.commitTurn).toHaveBeenCalledOnce();
         expect(fixture.pendingTurn()).toBeUndefined();
-        // No second user turn or explicit scheduler invocation starts the work.
         const maintenanceResult = await Promise.race([
           fixture.maintenanceStarted.promise.then(() => "started"),
           waitForSessionMaintenance(fixture.facts.sessionKey).then(() => "settled"),

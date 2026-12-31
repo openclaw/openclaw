@@ -28,7 +28,6 @@ export type NativeGatewaysCapability = {
   openSettings: () => void;
   openWindow?: (id: string) => void;
   reconnect?: (id: string) => void;
-  reconnectCancel?: (id: string) => void;
 };
 
 function snapshotFrom(value: unknown): NativeGatewaysSnapshot | null {
@@ -36,33 +35,8 @@ function snapshotFrom(value: unknown): NativeGatewaysSnapshot | null {
     return null;
   }
   const snapshot = value as Partial<NativeGatewaysSnapshot>;
-  // The native app owns this payload; postMessage snapshots are validated separately.
   return Array.isArray(snapshot.gateways) && typeof snapshot.currentId === "string"
     ? (snapshot as NativeGatewaysSnapshot)
-    : null;
-}
-
-function embedderSnapshotFrom(value: unknown): NativeGatewaysSnapshot | null {
-  if (
-    !isRecord(value) ||
-    value.type !== "openclaw.embedder.gateways" ||
-    value.version !== 1 ||
-    !isRecord(value.snapshot)
-  ) {
-    return null;
-  }
-  const snapshot = snapshotFrom(value.snapshot);
-  return snapshot?.gateways.every(
-    (gateway: unknown): gateway is NativeGateway =>
-      isRecord(gateway) &&
-      typeof gateway.id === "string" &&
-      typeof gateway.name === "string" &&
-      gateway.kind === "remote" &&
-      typeof gateway.isPrimary === "boolean" &&
-      typeof gateway.canPromote === "boolean" &&
-      (gateway.health === "ok" || gateway.health === "error" || gateway.health === "unknown"),
-  )
-    ? { gateways: snapshot.gateways, currentId: snapshot.currentId }
     : null;
 }
 
@@ -83,7 +57,6 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
   }
   let snapshot = embedded ? null : snapshotFrom(nativeWindow["__OPENCLAW_NATIVE_GATEWAYS__"]);
   const listeners = new Set<(snapshot: NativeGatewaysSnapshot) => void>();
-  // This singleton and its transport listener share the document's lifetime.
   listen(window, embedded ? "message" : NATIVE_GATEWAYS_CHANGED_EVENT, (event: Event) => {
     let next: NativeGatewaysSnapshot | null;
     if (embedded) {
@@ -92,7 +65,28 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
       if (message.source !== parent) {
         return;
       }
-      next = embedderSnapshotFrom(message.data);
+      const value = message.data;
+      if (
+        !isRecord(value) ||
+        value.type !== "openclaw.embedder.gateways" ||
+        value.version !== 1 ||
+        !isRecord(value.snapshot)
+      ) {
+        return;
+      }
+      const embeddedSnapshot = snapshotFrom(value.snapshot);
+      next = embeddedSnapshot?.gateways.every(
+        (gateway: unknown): gateway is NativeGateway =>
+          isRecord(gateway) &&
+          typeof gateway.id === "string" &&
+          typeof gateway.name === "string" &&
+          gateway.kind === "remote" &&
+          typeof gateway.isPrimary === "boolean" &&
+          typeof gateway.canPromote === "boolean" &&
+          (gateway.health === "ok" || gateway.health === "error" || gateway.health === "unknown"),
+      )
+        ? { gateways: embeddedSnapshot.gateways, currentId: embeddedSnapshot.currentId }
+        : null;
     } else {
       next = snapshotFrom((event as CustomEvent<unknown>).detail);
     }
@@ -105,7 +99,6 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
     }
     listeners.forEach((listener) => listener(next));
     if (embedded) {
-      // Keep the existing display-only sidebar projection and its wake-up event.
       window.dispatchEvent(new CustomEvent(NATIVE_GATEWAYS_CHANGED_EVENT, { detail: next }));
     }
   });
@@ -119,7 +112,6 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
     ...(!embedded && {
       openWindow: (id: string) => post({ type: "open-window", id }),
       reconnect: (id: string) => post({ type: "reconnect", id }),
-      reconnectCancel: (id: string) => post({ type: "reconnect-cancel", id }),
     }),
     get snapshot() {
       return snapshot;
@@ -130,7 +122,6 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
 
 let singleton: NativeGatewaysCapability | null | undefined;
 
-// Loaded by native chat features, sidebar menus, and remote-ingress startup.
 export function nativeGatewaysCapability(): NativeGatewaysCapability | null {
   if (singleton === undefined) {
     singleton = createNativeGatewaysCapability();

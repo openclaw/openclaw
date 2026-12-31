@@ -23,14 +23,13 @@ import {
   withPluginRuntimePluginScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
-import { createBackgroundWorkOwner } from "../process/background-work.js";
 import * as commandQueue from "../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../process/command-queue.test-support.js";
 import { CommandLane } from "../process/lanes.js";
-import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./server-methods/types.js";
 import * as inProcessDispatch from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -38,6 +37,7 @@ import {
   createGatewaySubagentRuntime,
   resolvePluginSubagentOverridePolicies,
 } from "./server-plugin-subagent-runtime.js";
+import { createParentTranscriptWriteContext } from "./server-plugin-transcript.test-support.js";
 const isolated = vi.hoisted(() => vi.fn<typeof runIsolatedCompletion>());
 const normalizeProviderModelIdWithRuntime = vi.hoisted(() =>
   vi.fn<(params: { provider: string; context: { modelId: string } }) => string | undefined>(
@@ -82,14 +82,11 @@ const operatorProfile = {
   updatedAt: 1,
 };
 function restrictOperatorAgents() {
-  config.gateway = {
-    roles: {
-      default: "limited",
-      definitions: {
-        limited: { agents: ["main"], scopes: ["operator.write"], sessions: { others: "none" } },
-      },
-    },
-  };
+  config.gateway = gatewayWithRole("limited", {
+    agents: ["main"],
+    scopes: ["operator.write"],
+    sessions: { others: "none" },
+  });
 }
 function blockSubagentSlots(count: number) {
   const gate = createDeferred();
@@ -141,38 +138,31 @@ describe("plugin background completions", () => {
         owner: { kind: "harness", id: "test-runtime" },
       };
     });
-    await withOwnedSessionTranscriptWrites(
-      {
-        sessionTarget: {
-          agentId: "main",
-          sessionId: "parent-session",
-          sessionKey: "agent:main:parent",
-          storePath: "/tmp/transcript-writer-parent.sqlite",
-          expectedWriterRunId: "parent-run",
-        },
-        withTranscriptWrite: trackAsyncWork,
-      },
-      async () => {
-        await expect(complete(createRuntime())).resolves.toEqual({
-          text: "Independent completion",
-        });
-        expect(getOwnedSessionTranscriptWriterFence()).toMatchObject({
-          expectedWriterRunId: "parent-run",
-        });
-      },
-    );
+    await withOwnedSessionTranscriptWrites(createParentTranscriptWriteContext(), async () => {
+      await expect(complete(createRuntime())).resolves.toEqual({
+        text: "Independent completion",
+      });
+      expect(getOwnedSessionTranscriptWriterFence()).toMatchObject({
+        expectedWriterRunId: "parent-run",
+      });
+    });
   });
 
   it("queues plugin completions behind the configured subagent cap", async () => {
     commandQueue.setCommandLaneConcurrency(CommandLane.Subagent, 1);
     const slot = createDeferred();
     const active = commandQueue.enqueueCommandInLane(CommandLane.Subagent, () => slot.promise);
-    const background = createBackgroundWorkOwner({
-      owner: "core:completion-test",
-      maxConcurrent: 3,
+    const background = "background:core:completion-test";
+    commandQueue.publishLaneConfiguration({
+      lanes: { [background]: 3 },
+      groups: { "background-work": { budget: 3, members: [background] } },
     });
     const backgroundWork = Promise.all(
-      Array.from({ length: 3 }, () => background.enqueue(() => slot.promise)),
+      Array.from({ length: 3 }, () =>
+        commandQueue.enqueueCommandInLane(background, () => slot.promise, {
+          priority: "background",
+        }),
+      ),
     );
     const enqueued = createDeferred();
     const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
@@ -267,7 +257,7 @@ describe("plugin background completions", () => {
         authenticatedUserProfile: { ...operatorProfile, profileId: profile.id },
       });
       await expect(completeScoped(client)).rejects.toThrow(
-        'Your operator role cannot create sessions for agent "research"',
+        'OpenClaw did not start a session with agent "research"',
       );
       expect(isolated).not.toHaveBeenCalled();
       await expect(completeScoped(client, { agentId: "main" })).resolves.toEqual({
@@ -283,24 +273,17 @@ describe("plugin background completions", () => {
     "preserves the original tool source through isolated model selection (allowed=%s)",
     async (allowed) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        config.gateway = {
-          roles: {
-            default: "limited",
-            definitions: {
-              limited: {
-                sessions: { others: "none" },
-                agents: ["research"],
-                scopes: ["operator.write"],
-                modelPolicy: {
-                  sourceAgent: "research",
-                  allow: allowed ? ["test-provider/research-model"] : [],
-                },
-              },
-            },
+        config.gateway = gatewayWithRole("limited", {
+          sessions: { others: "none" },
+          agents: ["research"],
+          scopes: ["operator.write"],
+          modelPolicy: {
+            sourceAgent: "research",
+            allow: allowed ? ["test-provider/research-model"] : [],
           },
-        };
+        });
         const profile = ensureProfileForEmail("completion-model-policy@example.com");
-        const source = await captureGatewayOperatorRunAuthority({
+        const source = await prepareGatewayOperatorRunAuthority({
           client: createSyntheticPluginRuntimeClient({
             scopes: ["operator.write"],
             authenticatedUserProfile: { ...operatorProfile, profileId: profile.id },
@@ -328,7 +311,6 @@ describe("plugin background completions", () => {
             await expect(result).rejects.toThrow("operator role cannot use this model");
             expect(isolated).not.toHaveBeenCalled();
           }
-          expect(source.authority.assertCurrent).not.toThrow();
         } finally {
           source.release();
         }

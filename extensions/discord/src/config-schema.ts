@@ -47,14 +47,6 @@ const DiscordIdSchema = z
 const DiscordIdListSchema = z.array(DiscordIdSchema);
 const DiscordSnowflakeStringSchema = z.string().regex(/^\d+$/, "Discord user ID must be numeric");
 
-const DiscordDmSchema = z
-  .object({
-    enabled: z.boolean().optional(),
-    groupEnabled: z.boolean().optional(),
-    groupChannels: DiscordIdListSchema.optional(),
-  })
-  .strict();
-
 const DiscordPresenceEventsSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -80,9 +72,7 @@ const DiscordGuildChannelSchema = buildGroupEntrySchema(
     roles: DiscordIdListSchema.optional(),
     includeThreadStarter: z.boolean().optional(),
     autoThread: z.boolean().optional(),
-    /** Naming strategy for auto-created threads. "message" uses message text; "generated" creates an LLM title after thread creation. */
     autoThreadName: z.enum(["message", "generated"]).optional(),
-    /** Archive duration for auto-created threads in minutes. Discord supports 60, 1440 (1 day), 4320 (3 days), 10080 (1 week). Default: 60. */
     autoArchiveDuration: z
       .union([
         z.enum(["60", "1440", "4320", "10080"]),
@@ -192,10 +182,15 @@ const DiscordVoiceSchema = z
   .strict()
   .optional();
 
-const { accountShape, rootPolicyShape } = buildChannelAccountSchemaParts({
+const { accountShape, rootPolicyShape, groupDmShape } = buildChannelAccountSchemaParts({
   omit: ["groupAllowFrom"],
   allowFrom: DiscordIdListSchema.optional(),
   streaming: ChannelPreviewStreamingConfigSchema.optional(),
+});
+
+const DiscordDmSchema = z.strictObject({
+  ...groupDmShape,
+  groupChannels: DiscordIdListSchema.optional(),
 });
 
 const DiscordAccountSchemaBase = z
@@ -356,9 +351,6 @@ const DiscordAccountSchemaBase = z
         path: ["autoPresence", "minUpdateIntervalMs"],
       });
     }
-
-    // DM allowlist validation is enforced at DiscordConfigSchema so account entries
-    // can inherit top-level allowFrom via runtime shallow merge.
   });
 
 function normalizeShippedDiscordDmAliases(value: unknown): unknown {
@@ -383,7 +375,9 @@ function normalizeShippedDiscordDmAliases(value: unknown): unknown {
 
 const DiscordAccountSchema = z.preprocess(
   normalizeShippedDiscordDmAliases,
-  DiscordAccountSchemaBase,
+  DiscordAccountSchemaBase.safeExtend({
+    dmAllowRoles: z.array(z.string().trim().min(1)).optional(),
+  }),
 );
 
 const DiscordConfigSchemaBase = DiscordAccountSchemaBase.safeExtend({

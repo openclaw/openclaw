@@ -1,16 +1,17 @@
 import { cloneEnvWithPlatformSemantics } from "../../../config/config-env-vars.js";
 import { applySessionEntryExactReplacements } from "../../../config/sessions/session-accessor.sqlite-replacement-projection.js";
-import {
-  isSessionDeliveryGenerationRevokedError,
-  prepareSessionGenerationFacts,
-} from "../../../config/sessions/session-delivery-generation.js";
+import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isIndependentSessionOwnedByAnotherRun } from "../../../config/sessions/session-restart-resume-scope.js";
+import { acquireTranscriptLease } from "../../../config/sessions/transcript-lease.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { logVerbose } from "../../../globals.js";
+import { throwCollectedErrors } from "../../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
@@ -44,16 +45,8 @@ export function prepareSubagentKillSessionReads(
       return [];
     }
   });
-  const throwFailures = () => {
-    if (failures.length === 1) {
-      throw failures[0];
-    }
-    if (failures.length > 1) {
-      throw new AggregateError(failures, "Subagent publication readiness failed");
-    }
-  };
   if (publications.length === 0) {
-    throwFailures();
+    throwCollectedErrors(failures, "Subagent publication readiness failed");
     return undefined;
   }
   return Promise.allSettled(publications).then((results) => {
@@ -67,11 +60,10 @@ export function prepareSubagentKillSessionReads(
         failures.push(result.reason);
       }
     }
-    throwFailures();
+    throwCollectedErrors(failures, "Subagent publication readiness failed");
   });
 }
 
-/** Retain the original session generation before native cancellation can yield. */
 export async function prepareSubagentKillSession(
   cfg: OpenClawConfig,
   sessionKey: string,
@@ -136,7 +128,6 @@ export async function prepareSubagentKillSession(
           throw read.error;
         }
         const entry = read.value;
-        // An absent child row is missing evidence, not a conflicting incarnation.
         const readLegacySession = prepareLegacySession(entry);
         if (readLegacySession) {
           return readLegacySession;
@@ -175,14 +166,13 @@ export async function prepareSubagentKillSession(
           path: owner.scope?.storePath ?? generationStorePath,
           env: owner.scope?.env ?? env,
         };
-        const lifetime = await prepareSessionGenerationFacts({
-          storePath: generationStorePath,
-          sessionKey,
-          agentId,
-          sessionId: entry?.sessionId ?? null,
-          lifecycleRevision: entry?.lifecycleRevision ?? null,
-        });
-        // The reader can reject after consumption; custody transfers only when it returns.
+        const lifetime = await acquireTranscriptLease(
+          chatRef({ storePath: database.path, sessionKey, agentId }),
+          {
+            sessionId: entry?.sessionId ?? null,
+            lifecycleRevision: entry?.lifecycleRevision,
+          },
+        );
         releaseLifetime = lifetime.release;
         owner.assertCurrent();
         const assertCurrent = () => {
@@ -211,7 +201,6 @@ export async function prepareSubagentKillSession(
                   throw error;
                 }
               }
-              // The consumer publishes a truthful revoked-owner outcome under the FIFO.
               assertOwner();
               return run();
             }),
@@ -225,6 +214,7 @@ export async function prepareSubagentKillSession(
 }
 
 export async function persistSubagentAbortedLastRun(params: {
+  runId: string;
   childSessionKey: string;
   session: Pick<SubagentKillSession, "storePath" | "entry">;
   abortedLastRun: boolean;
@@ -258,6 +248,7 @@ export async function persistSubagentAbortedLastRun(params: {
           current &&
           current.sessionId === sessionId &&
           current.lifecycleRevision === lifecycleRevision &&
+          !isIndependentSessionOwnedByAnotherRun(current, params.runId) &&
           params.isCurrent?.(current) !== false;
         if (changed && current.abortedLastRun === params.abortedLastRun) {
           assertCommitAllowed();

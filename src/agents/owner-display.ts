@@ -1,8 +1,3 @@
-/**
- * Owner display settings for prompt rendering.
- *
- * Owner ids are rendered raw; no config or secret is required.
- */
 const MAX_OWNER_PROMPT_SENDERS = 16;
 export const MAX_OWNER_PROMPT_CONTENT_BYTES = 980;
 
@@ -17,7 +12,6 @@ function exceedsOwnerPromptContentBudget(ownerNumbers: string[]): boolean {
   return false;
 }
 
-/** Keep owner identity guidance bounded without changing the authorization allowlist. */
 export function resolveOwnerPromptNumbers(params: {
   ownerNumbers?: string[];
   senderId?: string;
@@ -36,12 +30,10 @@ export function resolveOwnerPromptNumbers(params: {
 
   const promptOwners = ownerNumbers.slice(0, MAX_OWNER_PROMPT_SENDERS);
   const senderId = params.senderId;
-  // Only the already-authenticated, canonical owner may displace another prompt entry.
   if (params.senderIsOwner && senderId && ownerNumbers.includes(senderId)) {
     if (!promptOwners.includes(senderId)) {
       promptOwners[promptOwners.length - 1] = senderId;
     }
-    // Reserve the first bytes for the verified owner when long sibling ids exhaust the line.
     if (exceedsOwnerPromptContentBudget(promptOwners) && promptOwners[0] !== senderId) {
       return [senderId, ...promptOwners.filter((ownerId) => ownerId !== senderId)];
     }

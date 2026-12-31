@@ -1,16 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { configIncludeOwnsAgentRoster } from "./agent-roster-provenance.js";
 import { createConfigIO, readConfigFileSnapshot, resetConfigRuntimeState } from "./config.js";
+import { projectLegacyAgentRosterEntries } from "./legacy.roster.js";
 import type { ConfigFileSnapshot } from "./types.openclaw.js";
 import { validateConfigObjectRaw } from "./validation.js";
 
-async function readSnapshot() {
+function readSnapshot() {
   resetConfigRuntimeState();
   return readConfigFileSnapshot();
 }
@@ -22,11 +23,15 @@ async function withConfig(
 ) {
   await withTempHome(async (home) => {
     const configDir = path.join(home, ".openclaw");
+    const configPath = path.join(configDir, "openclaw.json");
+    const raw = typeof config === "string" ? config : JSON.stringify(config);
     await fs.mkdir(configDir, { recursive: true });
-    for (const [name, value] of Object.entries({ "openclaw.json": config, ...includes })) {
+    await fs.writeFile(configPath, raw);
+    for (const [name, value] of Object.entries(includes)) {
       await fs.writeFile(path.join(configDir, name), JSON.stringify(value));
     }
-    await run(await readSnapshot(), path.join(configDir, "openclaw.json"));
+    await run(await readSnapshot(), configPath);
+    expect(await fs.readFile(configPath, "utf8")).toBe(raw);
   });
 }
 
@@ -38,17 +43,12 @@ function provenance(targetPath: string, at: string[], hasSiblingOverrides: boole
   return { path: at, kind: "single", hasSiblingOverrides, hasArrayAncestor: false, targetPath };
 }
 
+const roster = (entries: unknown) => ({ agents: { entries } });
+
 describe("persisted implicit-main roster migration", () => {
   it("normalizes a commented pre-roster config in memory without rewriting it", async () => {
-    await withTempHome(async (home) => {
-      const configPath = path.join(home, ".openclaw", "openclaw.json");
-      await fs.mkdir(path.dirname(configPath), { recursive: true });
-      const raw = `// operator comment\n{ gateway: { mode: "local" } }\n`;
-      await fs.writeFile(configPath, raw);
-      const snapshot = await readSnapshot();
-
+    await withConfig(`// operator comment\n{ gateway: { mode: "local" } }\n`, (snapshot) => {
       expect(snapshot.sourceConfig.agents?.entries).toEqual({ main: {} });
-      expect(await fs.readFile(configPath, "utf8")).toBe(raw);
     });
   });
 
@@ -102,14 +102,25 @@ describe("persisted implicit-main roster migration", () => {
     );
   });
 
-  it("keeps an unrelated ancestor include from owning a locally authored roster", async () => {
+  const include = { $include: "./included.json" };
+  it.each([
+    ["unrelated ancestor", false, { ...include, ...roster({}) }, { channels: {} }],
+    ["identical ancestor", true, { ...include, ...roster({ main: {} }) }, roster({ main: {} })],
+    ["entry-internal identity", false, roster({ main: { identity: include } }), { name: "Main" }],
+    ["legacy list id", true, { agents: { list: [{ id: include, default: true }] } }, "10"],
+  ] as const)("tracks roster ownership for %s includes", async (_name, owned, config, included) => {
     await withConfig(
-      { $include: "./channels.json", agents: { entries: {} } },
+      config,
       (snapshot) => {
-        expect(snapshot.agentRosterIncludeOwned).toBe(false);
-        expect(configIncludeOwnsAgentRoster(snapshot)).toBe(false);
+        expect([snapshot.agentRosterIncludeOwned, configIncludeOwnsAgentRoster(snapshot)]).toEqual([
+          owned,
+          owned,
+        ]);
+        if (typeof included === "string") {
+          expect(snapshot.sourceConfigBeforeMigrations).toHaveProperty("agents.list.0.id", "10");
+        }
       },
-      { "channels.json": { channels: { telegram: { enabled: true } } } },
+      { "included.json": included },
     );
   });
 
@@ -124,41 +135,6 @@ describe("persisted implicit-main roster migration", () => {
         "delegating.json": { $include: "./entries.json" },
         "entries.json": { entries: { main: {} } },
       },
-    );
-  });
-
-  it("records an identical ancestor roster contribution as include-owned", async () => {
-    const entries = { main: {} };
-    await withConfig(
-      { $include: "./base.json", agents: { entries } },
-      (snapshot) => {
-        expect(snapshot.agentRosterIncludeOwned).toBe(true);
-        expect(configIncludeOwnsAgentRoster(snapshot)).toBe(true);
-      },
-      { "base.json": { agents: { entries } } },
-    );
-  });
-
-  it("keeps an entry-internal identity include locally roster-owned", async () => {
-    await withConfig(
-      { agents: { entries: { main: { identity: { $include: "./identity.json" } } } } },
-      (snapshot) => {
-        expect(snapshot.agentRosterIncludeOwned).toBe(false);
-        expect(configIncludeOwnsAgentRoster(snapshot)).toBe(false);
-      },
-      { "identity.json": { name: "Main" } },
-    );
-  });
-
-  it("records a legacy list id include as roster-owned", async () => {
-    await withConfig(
-      { agents: { list: [{ id: { $include: "./agent-id.json" }, default: true }] } },
-      (snapshot) => {
-        expect(snapshot.sourceConfigBeforeMigrations).toHaveProperty("agents.list.0.id", "10");
-        expect(snapshot.agentRosterIncludeOwned).toBe(true);
-        expect(configIncludeOwnsAgentRoster(snapshot)).toBe(true);
-      },
-      { "agent-id.json": "10" },
     );
   });
 
@@ -196,7 +172,6 @@ describe("persisted implicit-main roster migration", () => {
             pluginContracts: false,
           });
           expect(migrated.partiallyValid).not.toBe(true);
-          expect(migrated.config).not.toBeNull();
           if (!migrated.config) {
             throw new Error("Doctor did not produce a canonical roster");
           }
@@ -271,7 +246,7 @@ describe("persisted implicit-main roster migration", () => {
 
   it("preserves own blocked entry fields for strict schema rejection", () => {
     const unsafeEntry = JSON.parse('{"__proto__":{"tools":{"allow":["*"]}}}');
-    const config = { agents: { entries: { ops: unsafeEntry } } };
+    const config = roster({ ops: unsafeEntry });
     const validation = validateConfigObjectRaw(config);
     expect(validation.ok).toBe(false);
     if (!validation.ok) {
@@ -280,17 +255,16 @@ describe("persisted implicit-main roster migration", () => {
         message: "agent entries must not contain blocked object keys",
       });
     }
-    expect(Object.hasOwn(config.agents.entries.ops, "__proto__")).toBe(true);
-    expect(config.agents.entries.ops.tools).toBeUndefined();
+    expect(Object.hasOwn(unsafeEntry, "__proto__")).toBe(true);
+    expect(unsafeEntry.tools).toBeUndefined();
   });
 
   it.each([{ entries: {} }, { list: [] }])(
     "bootstraps a non-explicit empty roster without rewriting it: %j",
     async (agents) => {
-      await withConfig({ agents }, async (snapshot, configPath) => {
+      await withConfig({ agents }, (snapshot) => {
         expect(snapshot.valid).toBe(true);
         expect(snapshot.sourceConfig.agents?.entries).toEqual({ main: {} });
-        expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toEqual({ agents });
       });
     },
   );
@@ -300,20 +274,17 @@ describe("persisted implicit-main roster migration", () => {
     ["duplicate defaults", { ops: {}, research: { default: true }, writer: { default: true } }],
     ["false default markers", { ops: { default: false }, research: { default: false } }],
   ])("rejects %s without inventing legacy ownership", async (_label, entries) => {
-    await withConfig({ agents: { entries } }, async (snapshot, configPath) => {
+    await withConfig(roster(entries), (snapshot) => {
       expect(snapshot.valid).toBe(false);
       expect(snapshot.issues).toContainEqual(
         expect.objectContaining({ path: expect.stringMatching(/^agents\.(entries|ownership)/) }),
       );
-      expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toEqual({
-        agents: { entries },
-      });
     });
   });
 
   it("requires Doctor for a shipped default marker without changing its owner or bytes", async () => {
     const entries = { ops: {}, research: { default: true } };
-    await withConfig({ agents: { entries } }, async (snapshot, configPath) => {
+    await withConfig(roster(entries), (snapshot) => {
       expect(snapshot.valid).toBe(false);
       expect(snapshot.sourceConfig.agents?.entries).toEqual(entries);
       expect(snapshot.legacyIssues).toContainEqual(
@@ -322,16 +293,36 @@ describe("persisted implicit-main roster migration", () => {
           message: expect.stringContaining("doctor --fix"),
         }),
       );
-      expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toEqual({ agents: { entries } });
     });
   });
 
   it("leaves non-boolean default markers for schema validation", async () => {
-    await withConfig({ agents: { entries: { ops: { default: "yes" } } } }, (snapshot) => {
+    await withConfig(roster({ ops: { default: "yes" } }), (snapshot) => {
       expect(snapshot.valid).toBe(false);
       expect(snapshot.issues).toContainEqual(
         expect.objectContaining({ path: "agents.entries.ops.default" }),
       );
     });
   });
+});
+
+it("allocates duplicate legacy IDs with linear membership checks and stable suffixes", () => {
+  const list = ["worker", "worker-2", ...Array<string>(512).fill("worker")].map((id) => ({ id }));
+  const has = vi.spyOn(Set.prototype, "has");
+  let entries: ReturnType<typeof projectLegacyAgentRosterEntries>["entries"];
+  let checks: number;
+  try {
+    entries = projectLegacyAgentRosterEntries(list).entries;
+    checks = has.mock.calls.length;
+  } finally {
+    has.mockRestore();
+  }
+  expect(entries.slice(0, 4).map(({ id }) => id)).toEqual([
+    "worker",
+    "worker-2",
+    "worker-3",
+    "worker-4",
+  ]);
+  expect(entries.at(-1)?.id).toBe("worker-514");
+  expect(checks).toBeLessThan(list.length * 4);
 });

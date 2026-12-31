@@ -27,9 +27,6 @@ export async function readGeneratedHtmlProvenance(
     { context, current: true },
   );
   context.admission.assertCurrent();
-  if (!reply) {
-    return undefined;
-  }
   return reply;
 }
 
@@ -58,7 +55,6 @@ export async function writeGeneratedHtmlProvenance(
     ) {
       return receipt.facts.result;
     }
-    // Unknown outcomes retain their original error and are never replayed.
     throw error;
   }
 }

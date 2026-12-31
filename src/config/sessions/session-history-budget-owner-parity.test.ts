@@ -107,6 +107,7 @@ function seedReceipt(agentId: string, sessionKey: string, sessionId: string): st
     identity_login: "synthetic-owner",
     title: null,
     body: null,
+    draft: null,
     push_repository: "example/synthetic-owner-proof",
     repository: "example/synthetic-owner-proof",
     base_branch: "main",
@@ -175,7 +176,6 @@ async function fixture(kind: "shared" | "canonical-nonshared" | "custom-nonshare
     await appendTranscriptMessage({ ...victimScope, sessionId: victimId }, { message });
     replaceSessionEntrySync(victimScope, archived);
   } else {
-    // Canonical low-level writers seed a foreign row rejected by public scope resolution.
     runOpenClawAgentWriteTransaction((database) => {
       writeSessionEntry(database, victimKey, archived);
       const transcript = { ...options, sessionKey: victimKey, sessionId: victimId };
@@ -191,7 +191,6 @@ async function fixture(kind: "shared" | "canonical-nonshared" | "custom-nonshare
     { ...scope, sessionKey: survivorKey },
     { sessionId: survivorId, updatedAt: Date.now() },
   );
-  // Join real seed maintenance with unchanged defaults, rather than disabling it.
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
@@ -296,7 +295,6 @@ describe("budget cap-entry logical ownership", () => {
         ),
       ).toBeUndefined();
       expect(readRepositoryGitHubPublication(f.victimReceipt)).toBeUndefined();
-      // agentId is fallback metadata for qualified keys, not authorization evidence.
       expect(facts).toEqual([
         {
           mutation: {

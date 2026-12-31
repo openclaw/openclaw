@@ -8,15 +8,18 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import {
   admitChatSubmission,
   getChatRunOwner,
   getChatSessionProjection as projectionFor,
   readChatSessionProjectionScope as scopeFor,
+  reconcileChatInputCustody,
   reduceChatSessionProjection as reduceChat,
   setChatRunOwner,
   publishChatSessionProjection as publish,
   publishChatSessionProjectionMessages as publishMessages,
+  retireChatPrivateDisplay,
 } from "./history-merge.ts";
 import type { CompactionStatus } from "./tool-stream-contract.ts";
 import { buildInitialChatSubmission } from "./user-message-content.ts";
@@ -78,12 +81,12 @@ function persistedMessage(
   const value = message(role, text, { id, seq });
   return timestamp === undefined ? value : { ...value, timestamp };
 }
-function initialFixture(retain = true) {
-  const sessionKey = "agent:main:initial-image";
+function initialFixture(retain = true, sessionKey = "agent:main:initial-image") {
   const client = {};
   const chatSubmissions = createChatSubmissions();
   const owner = {
     sessionKey,
+    assistantAgentId: "main",
     client,
     chatSubmissions,
     chatMessages: [] as unknown[],
@@ -111,12 +114,30 @@ function initialFixture(retain = true) {
   if (retain) {
     chatSubmissions.retain(initial);
   }
+  const deliver = (deliveredMessage = initial.message) =>
+    expectDefined(
+      chatSubmissions.retain({
+        kind: "delivered",
+        owner: client,
+        sessionKey,
+        sessionId: owner.currentSessionId,
+        deliveryKey: chatOutboxDeliveryKey(
+          owner,
+          resolveStoredUiConversationIdentity(owner, sessionKey, "main"),
+          "initial-run",
+        ),
+        pendingRunId: "initial-run",
+        message: deliveredMessage,
+      }),
+      "delivered source",
+    );
   return {
     client,
     chatSubmissions,
     owner,
     sessionKey,
     initial,
+    deliver,
     admit: () => admitChatSubmission(owner, undefined),
     reset: () => reduceChat(owner, { type: "sessionReset" }),
     read: () => chatSubmissions.readInitial(sessionKey, client),
@@ -139,6 +160,29 @@ function authoritativeMessage() {
     },
   };
 }
+
+it("retains a private command through canonical history only in its requesting connection", () => {
+  const owner = emptyPane();
+  const scope = branchScope("reply");
+  const canonical = persistedMessage("assistant", "Setup code: [login code redacted]", "reply", 2);
+  const privateMessage = {
+    ...canonical,
+    content: [{ type: "text", text: "Setup code: synthetic-requester-code" }],
+    openclawPrivateCommand: {
+      content: canonical.content,
+      text: "Setup code: [login code redacted]",
+    },
+  };
+  projectLiveMessage(owner, privateMessage, scope);
+  snapshot(owner, [canonical], { scope });
+  expect(JSON.stringify(owner.chatMessages)).toContain("synthetic-requester-code");
+  const otherReader = emptyPane();
+  snapshot(otherReader, [canonical], { scope });
+  expect(JSON.stringify(otherReader.chatMessages)).not.toContain("synthetic-requester-code");
+  retireChatPrivateDisplay(owner);
+  snapshot(owner, [canonical], { scope });
+  expect(owner.chatMessages).toEqual([canonical]);
+});
 
 it.each(["message", "user", "imported", "session", "agent", "lifecycle"])(
   "does not transfer a pairing QR across a different %s identity",
@@ -267,20 +311,37 @@ it("uses one canonical identity for an explicitly unbranched pane", () => {
   });
 });
 
+function sendPendingCorrections(owner: Parameters<typeof reduceChat>[0]) {
+  return ["A", "B"].map((runId) => {
+    const edit = message("user", runId, {
+      idempotencyKey: runId + ":user",
+      steerTargetRunId: "original",
+      kind: "pending-send",
+      state: "sending",
+    });
+    reduceChat(owner, { type: "sendPending", runId, message: edit });
+    return edit;
+  });
+}
+
+it.each(["prompt", "reply"])(
+  "keeps unread corrections after the saved history when only the %s remains in history",
+  (anchor) => {
+    const owner = emptyPane();
+    const prompt = message("user", "Prompt", { idempotencyKey: "original:user", seq: 1 });
+    const reply = message("assistant", "Reply", { runId: "original", id: "answer", seq: 2 });
+    const next = message("user", "Next", { idempotencyKey: "next:user", seq: 4 });
+    snapshot(owner, [prompt]);
+    const edits = sendPendingCorrections(owner);
+    const retained = anchor === "prompt" ? prompt : reply;
+    snapshot(owner, [retained, next]);
+    expect(owner.chatMessages).toEqual([retained, next, ...edits]);
+  },
+);
+
 it("does not revive a consumed delivered copy from the cache or consume foreign provenance", () => {
-  const { client, chatSubmissions, owner, sessionKey, initial } = initialFixture(false);
-  const delivered = expectDefined(
-    chatSubmissions.retain({
-      kind: "delivered",
-      owner: client,
-      sessionKey,
-      sessionId: owner.currentSessionId,
-      deliveryKey: chatOutboxDeliveryKey(owner, { sessionKey, agentId: "main" }, "initial-run"),
-      pendingRunId: "initial-run",
-      message: initial.message,
-    }),
-    "delivered source",
-  );
+  const { owner, sessionKey, initial, deliver } = initialFixture(false);
+  const delivered = deliver();
   delivered.pending = false;
   const imported = {
     ...initial.message,
@@ -374,43 +435,6 @@ it("does not revive an initial handoff delivered after its canonical user messag
   }
 });
 
-it.each(["handoff-first", "receipt-first"])(
-  "adopts consumed input through a snapshot (%s)",
-  (order) => {
-    const { client, chatSubmissions, owner, sessionKey, initial: handoff } = initialFixture(false);
-    const canonical = message("user", "Collected initial input", {
-      id: "aggregate-input",
-      seq: 2,
-      idempotencyKey: "followup-collect:session:batch",
-    });
-    const imported = {
-      ...canonical,
-      __openclaw: { ...canonical["__openclaw"], importedFrom: "cli", externalId: "peer" },
-    };
-    snapshot(owner, [imported]);
-    const retain = () => {
-      chatSubmissions.retain({
-        ...handoff,
-        kind: "initial",
-        consumedByEventId: "aggregate-input",
-      });
-      admitChatSubmission(owner, undefined);
-    };
-    if (order === "handoff-first") {
-      retain();
-      expect(owner.chatMessages).toContain(handoff.message);
-    }
-    snapshot(owner, [imported, canonical]);
-    if (order === "receipt-first") {
-      retain();
-    }
-    expect(owner.chatMessages).toContain(canonical);
-    expect(owner.chatMessages).toContain(imported);
-    expect(owner.chatMessages).not.toContain(handoff.message);
-    expect(chatSubmissions.readInitial(sessionKey, client)?.pending).toBe(false);
-  },
-);
-
 it("binds learned session and branch identity without reclassifying live runs", () => {
   const initialScope = { sessionKey: "agent:main:shared" };
   const { owner, running } = runningPane(initialScope);
@@ -483,4 +507,93 @@ it("keeps a retained live prefix across a later empty snapshot", () => {
   snapshot(owner, []);
 
   expect(owner.chatMessages).toEqual([prefix, tail]);
+});
+
+it.each(["page", "custody-first"] as const)(
+  "retires optimistic steering only for deferred %s custody",
+  (source) => {
+    const { owner, initial, deliver } = initialFixture(false);
+    const steeringMessage = {
+      ...initial.message,
+      __openclaw: { ...initial.message["__openclaw"], steerTargetRunId: "active-run" },
+    };
+    const delivered = deliver(steeringMessage);
+    const input = {
+      id: "deferred-input",
+      runId: "initial-run",
+      acceptedAt: 123,
+      state: "queued" as const,
+      message: steeringMessage,
+      queued: true as const,
+    };
+    if (source === "custody-first") {
+      expect(admitChatSubmission(owner, [input], delivered)).toBe(false);
+    } else {
+      expect(admitChatSubmission(owner, undefined, delivered)).toBe(true);
+      reconcileChatInputCustody(owner, { items: [{ ...input, queued: undefined }], total: 1 });
+      expect(owner.chatMessages).toEqual([steeringMessage]);
+      reconcileChatInputCustody(owner, undefined, [
+        { runId: "initial-run", state: "pending", queued: true },
+      ]);
+      expect(owner.chatMessages).toEqual([steeringMessage]);
+      reconcileChatInputCustody(owner, { items: [input], total: 1 });
+    }
+    expect(delivered.pending).toBe(false);
+    expect(delivered.message).toBe(steeringMessage);
+    expect(owner.chatMessages).toEqual([]);
+    expect(admitChatSubmission(owner, undefined, delivered)).toBe(false);
+  },
+);
+
+it("reads a retained global submission using the explicit projection agent", () => {
+  const fixture = initialFixture(false);
+  const owner = { ...fixture.owner, sessionKey: "global", assistantAgentId: "other" };
+  const delivered = expectDefined(
+    owner.chatSubmissions.retain({
+      kind: "delivered",
+      owner: owner.client,
+      sessionKey: "global",
+      agentId: "main",
+      sessionId: owner.currentSessionId,
+      deliveryKey: chatOutboxDeliveryKey(
+        owner,
+        { sessionKey: "global", agentId: "main" },
+        "initial-run",
+      ),
+      pendingRunId: "initial-run",
+      message: fixture.initial.message,
+    }),
+    "retained global input",
+  );
+  snapshot(owner, [authoritativeMessage()], {
+    scope: { sessionKey: "global", agentId: "main", sessionId: owner.currentSessionId },
+  });
+  expect(delivered.pending).toBe(false);
+});
+
+it("does not consume a retained correction for a case-distinct sibling thread", () => {
+  const { owner, initial, deliver } = initialFixture(false, "agent:main:main:thread:$Ab");
+  const correction = {
+    ...initial.message,
+    __openclaw: {
+      ...initial.message["__openclaw"],
+      kind: "pending-send" as const,
+      state: "sending" as const,
+    },
+  };
+  const delivered = deliver(correction);
+  const sibling = {
+    ...owner,
+    sessionKey: "agent:main:main:thread:$ab",
+    currentSessionId: null,
+    chatMessages: [] as unknown[],
+  };
+  reconcileChatInputCustody(sibling, undefined, [
+    { runId: "initial-run", state: "consumed", consumedByEventId: "sibling-event" },
+  ]);
+  expect(delivered.pending).toBe(true);
+  expect(expectDefined(delivered.message, "retained correction")["__openclaw"].state).toBe(
+    "sending",
+  );
+  expect(sibling.chatMessages).toEqual([]);
 });

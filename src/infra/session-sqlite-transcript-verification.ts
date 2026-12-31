@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLegacyInboundContextLabelsJson } from "../config/sessions/legacy-inbound-context-labels.js";
 import { withSqliteSessionImportStage } from "../config/sessions/session-accessor.sqlite-import-stage.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { canonicalizeTranscriptEventMedia } from "../config/sessions/transcript-event-media.js";
@@ -9,7 +10,6 @@ import {
   createTranscriptEventReader,
   readTranscriptFingerprint,
 } from "./session-sqlite-migration-readers.js";
-/** Shared read-only proof that retained transcript events exist in canonical SQLite. */
 import type { EngineConnection } from "./sql-connection.js";
 
 export function verifyTranscriptEvents(
@@ -25,9 +25,16 @@ export function verifyTranscriptEvents(
       false,
       readTranscriptFingerprint(source.path),
       source.originalPath,
-    )((event) => stage.append(0, seq++, JSON.stringify(canonicalizeTranscriptEventMedia(event))));
+    )((event) =>
+      stage.append(
+        0,
+        seq++,
+        normalizeLegacyInboundContextLabelsJson(
+          JSON.stringify(canonicalizeTranscriptEventMedia(event)),
+        ),
+      ),
+    );
     const repair = stage.repairLegacyTranscript(0);
-    // Historical receipts require exact payloads; retries accept only recognized branch repair.
     if (
       (mode === "ordered" && (repair.repaired || !repair.recognized)) ||
       (repair.branchRepaired && !repair.recognized)
@@ -53,13 +60,14 @@ export function verifyTranscriptEvents(
           .where("session_id", "=", source.sessionId)
           .orderBy("seq", "asc"),
       )) {
+        const eventJson = normalizeLegacyInboundContextLabelsJson(event.event_json);
         if (mode !== "ordered") {
-          const entry = stage.addSeen(event.event_json, true);
+          const entry = stage.addSeen(eventJson, true);
           if (isRecord(entry) && typeof entry.id === "string") {
             stage.addSeen(`id\0${entry.id}`);
           }
         }
-        if (!expected.done && event.event_json === expected.value.eventJson) {
+        if (!expected.done && eventJson === expected.value.eventJson) {
           expected = sourceRows.next();
           if (expected.done) {
             break;
@@ -78,7 +86,6 @@ export function verifyTranscriptEvents(
     for (const row of stage.rows(0)) {
       const entry: unknown = JSON.parse(row.eventJson);
       const id = isRecord(entry) && typeof entry.id === "string" ? entry.id : `row ${row.seq + 1}`;
-      // Exact payloads include identity and parent links; physical SQLite order may differ.
       if (stage.contains(row.eventJson)) {
         if (firstMissing !== undefined) {
           throw new Error(
@@ -96,7 +103,6 @@ export function verifyTranscriptEvents(
       firstMissing ??= id;
       missingEvents += 1;
     }
-    // Appending must not require reconstruction or discard unrecognized history.
     if (missingEvents > 0 && (repair.branchRepaired || !repair.recognized)) {
       return undefined;
     }
@@ -105,7 +111,6 @@ export function verifyTranscriptEvents(
   });
 }
 
-/** Read-only content proof for Doctor's informational missing-index finding. */
 export function verifyCanonicalSessionTranscriptSources(params: {
   target: { agentId: string; sqlitePath: string };
   sources: readonly { path: string; sessionId: string; originalPath?: string }[];

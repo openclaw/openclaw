@@ -1,10 +1,9 @@
 import { resolveCronTriggerMinIntervalMs } from "../config/cron-limits.js";
-import type { CronConfig } from "../config/types.cron.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
-import { applyJobPatch } from "../cron/service/jobs.js";
+import { describeCronHostExecutionRestriction } from "../cron/service/state.js";
 import { assertCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
-import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
-import type { CronJob, CronJobPatch } from "../cron/types.js";
+import type { CronStoredJob } from "../cron/types.js";
+import { getSpawnBroker } from "../process/spawn-broker/context.js";
 import {
   CronStreamJobOwner,
   isCronStreamJob,
@@ -17,47 +16,43 @@ import type { CronStreamJob } from "./cron-stream-output.js";
 export type { CronStreamFireDisposition } from "./cron-stream-output.js";
 
 type CronStreamWatchers = {
-  reconcile: (jobs: CronJob[], enabled: boolean, triggersEnabled?: boolean) => Promise<void>;
+  reconcile: (jobs: CronStoredJob[], enabled: boolean, triggersEnabled?: boolean) => Promise<void>;
   resume: () => void;
-  start: (job: CronJob) => Promise<void>;
-  stop: (jobId: string, reason: CronStreamStopReason, job?: CronJob) => Promise<void>;
-  stopBeforeUpdate: (
-    current: CronJob,
-    patch: CronJobPatch,
-    nowMs: number,
-    cronConfig: CronConfig | undefined,
-  ) => Promise<void> | undefined;
+  start: (job: CronStoredJob) => Promise<void>;
+  stop: (jobId: string, reason: CronStreamStopReason, job?: CronStoredJob) => Promise<void>;
   stopAll: (reason: CronStreamStopReason) => Promise<void>;
   activeJobIds: () => string[];
   inspect: (jobId: string) => CronStreamOwnerSnapshot | undefined;
 };
 
-/** Keep direct mutations and reconcile decisions on the same stop-reason contract. */
-export function resolveStreamStopReason(input: {
-  triggersEnabled: boolean;
-  cronEnabled: boolean;
-  restartExhausted: boolean;
-  isStream: boolean;
-}): CronStreamStopReason {
-  if (!input.triggersEnabled) {
+export function resolveStreamStopReason(
+  job: CronStoredJob,
+  cronEnabled = true,
+  triggersEnabled = true,
+): CronStreamStopReason | undefined {
+  if (!triggersEnabled) {
     return "trust-disabled";
   }
-  if (!input.cronEnabled) {
+  if (!cronEnabled) {
     return "cron-disabled";
   }
-  if (input.restartExhausted) {
-    return "restart-exhausted";
+  if (!isCronStreamJob(job)) {
+    return "schedule-update";
   }
-  return input.isStream ? "disabled" : "schedule-update";
+  if (!job.enabled) {
+    return "disabled";
+  }
+  return job.state.streamRestartExhausted ? "restart-exhausted" : undefined;
 }
 
-/** Supervise line-producing cron sources through one serialized owner per job. */
-export function createCronStreamWatchers(
-  params: Omit<CronStreamOwnerParams, "minIntervalMs"> & {
-    /** Test seams; production uses the built-in cadence and retry schedules. */
-    minIntervalMs?: number;
-  },
-): CronStreamWatchers {
+export function createCronStreamWatchers({
+  hostExecutionDisabled,
+  ...params
+}: Omit<CronStreamOwnerParams, "minIntervalMs"> & {
+  hostExecutionDisabled?: boolean;
+  minIntervalMs?: number;
+}): CronStreamWatchers {
+  const spawnBroker = getSpawnBroker();
   const owners = new Map<string, CronStreamJobOwner>();
   let stopped = false;
 
@@ -67,7 +62,7 @@ export function createCronStreamWatchers(
   };
 
   const createOwner = (job: CronStreamJob): CronStreamJobOwner => {
-    const owner = new CronStreamJobOwner(job, ownerParams);
+    const owner = new CronStreamJobOwner(job, ownerParams, spawnBroker);
     owners.set(job.id, owner);
     return owner;
   };
@@ -84,9 +79,6 @@ export function createCronStreamWatchers(
       if (!existing) {
         return createOwner(job);
       }
-      // Watcher-internal disposal of an obsolete owner, not a durable removal:
-      // a retiring "removed" stop would rotate the live job's identity and
-      // strand the replacement built from this snapshot behind the CAS guard.
       await existing.stop("schedule-update");
       if (stopped) {
         return undefined;
@@ -100,7 +92,7 @@ export function createCronStreamWatchers(
   const stop = async (
     jobId: string,
     reason: CronStreamStopReason,
-    job?: CronJob,
+    job?: CronStoredJob,
   ): Promise<void> => {
     const streamJob = job && isCronStreamJob(job) ? job : undefined;
     const owner =
@@ -114,43 +106,16 @@ export function createCronStreamWatchers(
     }
   };
 
-  const stopBeforeUpdate = (
-    current: CronJob,
-    patch: CronJobPatch,
-    nowMs: number,
-    cronConfig: CronConfig | undefined,
-  ): Promise<void> | undefined => {
-    if (
-      current.schedule.kind !== "stream" ||
-      (patch.enabled !== false && patch.schedule === undefined)
-    ) {
-      return undefined;
-    }
-    // Validate before fencing the owner. A rejected conditional or malformed
-    // update must leave the live source and its buffered events untouched.
-    const validated = structuredClone(current);
-    applyJobPatch(validated, patch, {
-      defaultAgentId: params.getDefaultAgentId?.(),
-      scheduleValidationNowMs: nowMs,
-      cronConfig,
-    });
-    if (
-      validated.enabled &&
-      validated.schedule.kind === "stream" &&
-      cronStreamScheduleKey(validated.schedule) === cronStreamScheduleKey(current.schedule)
-    ) {
-      return undefined;
-    }
-    // Close admission synchronously, but drain outside the cron store lock.
-    // The caller observes rejection now and joins it after mutation settlement.
-    return stop(current.id, patch.schedule !== undefined ? "schedule-update" : "disabled");
-  };
-  const start = async (job: CronJob): Promise<void> => {
+  const start = async (job: CronStoredJob): Promise<void> => {
     if (stopped) {
       return;
     }
     if (!isCronStreamJob(job)) {
       await stop(job.id, "schedule-update");
+      return;
+    }
+    if (describeCronHostExecutionRestriction(job, hostExecutionDisabled)) {
+      await stop(job.id, "host-execution-disabled", job);
       return;
     }
     try {
@@ -169,10 +134,6 @@ export function createCronStreamWatchers(
     await owner.start(job);
   };
 
-  // Stop with the failure contained: owner.stop() applies its synchronous
-  // admission fence when called, so callers that must fence *every* source
-  // (reconcile, shutdown) initiate all stops first and log stragglers instead
-  // of letting one stubborn child reject the whole sweep.
   const stopOwnerLogged = async (
     owner: CronStreamJobOwner,
     reason: CronStreamStopReason,
@@ -194,11 +155,6 @@ export function createCronStreamWatchers(
     if (reason === "shutdown") {
       stopped = true;
     }
-    // Every stop is initiated before any await, so each owner's synchronous
-    // fence and scope pre-cancel fire even when a sibling stop later rejects.
-    // Settlement is a barrier: shutdown must not resolve (or reject) while any
-    // owner teardown is still in flight, so failures surface only after all
-    // owners settled.
     const settled = await Promise.allSettled(
       Array.from(owners.values(), (owner) => owner.stop(reason)),
     );
@@ -214,7 +170,7 @@ export function createCronStreamWatchers(
   };
 
   const reconcile = async (
-    jobs: CronJob[],
+    jobs: CronStoredJob[],
     enabled: boolean,
     triggersEnabled = enabled,
   ): Promise<void> => {
@@ -223,9 +179,6 @@ export function createCronStreamWatchers(
     }
     const streamJobs = jobs.filter(isCronStreamJob);
     const wantedIds = new Set(streamJobs.map((job) => job.id));
-    // One failing stop must not abort the sweep: each stop is bounded, its
-    // scope pre-cancel fires when initiated, and stopOwnerLogged contains the
-    // rejection so every remaining owner still gets fenced and stopped.
     for (const [jobId, owner] of owners.entries()) {
       if (wantedIds.has(jobId)) {
         continue;
@@ -248,15 +201,7 @@ export function createCronStreamWatchers(
       if (stopped) {
         return;
       }
-      const stopReason = !enabled
-        ? triggersEnabled
-          ? "cron-disabled"
-          : "trust-disabled"
-        : !job.enabled
-          ? "disabled"
-          : job.state.streamRestartExhausted
-            ? "restart-exhausted"
-            : undefined;
+      const stopReason = resolveStreamStopReason(job, enabled, triggersEnabled);
       if (stopReason) {
         await stopOwnerLogged(owner, stopReason, job);
         continue;
@@ -264,9 +209,6 @@ export function createCronStreamWatchers(
       try {
         await start(job);
       } catch (error) {
-        // A schedule replacement can reject when the old child refuses to
-        // exit; contain it like the stop branches so one stubborn source
-        // cannot leave the remaining jobs unreconciled.
         params.logger.warn(
           { jobId: job.id, err: String(error) },
           "cron-stream: reconcile start failed",
@@ -282,7 +224,6 @@ export function createCronStreamWatchers(
     },
     start,
     stop,
-    stopBeforeUpdate,
     stopAll,
     activeJobIds: () =>
       Array.from(owners.values())

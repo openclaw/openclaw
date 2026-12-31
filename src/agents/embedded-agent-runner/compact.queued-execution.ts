@@ -1,20 +1,19 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { parseNonNegativeByteSize } from "../../config/byte-size.js";
+import type { InternalSessionEntry } from "../../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
-import { projectPublicSessionEntry } from "../../config/sessions/session-entry-projection.js";
+import { projectExecutionSessionEntry } from "../../config/sessions/session-entry-projection.js";
 import {
   readSessionEntryReadOnlyInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import {
-  withOwnedSessionTranscriptWrites,
-  type OwnedSessionTranscriptWriteContext,
-} from "../../config/sessions/transcript-write-context.js";
+import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
+import type { OwnedSessionTranscriptWriteContext } from "../../config/sessions/transcript-write-context-store.js";
+import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import {
   resolveCompactionSuccessorTranscript,
   type ContextEngine,
@@ -26,13 +25,13 @@ import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
-import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
-import { prepareCliHistoryCompactionBoundary } from "../cli-runner/history-boundary.js";
 import { maybeCompactAgentHarnessSession } from "../harness/compaction.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import { isAgentRunDirectAbortReason } from "../run-termination.js";
 import { buildCompactionFailureResult } from "./compact-reasons.js";
+import { enqueueCompactionInLanes } from "./compact.foreground-work.js";
 import type {
   CompactEmbeddedAgentSessionParams,
   QueuedCompactionHostOptions,
@@ -48,36 +47,40 @@ import {
   type AcceptedCompactionSuccessor,
 } from "./compaction-successor.js";
 import { runContextEngineMaintenance } from "./context-engine-maintenance.js";
-import { resolveGlobalLane, resolveSessionLane } from "./lanes.js";
 import { log } from "./logger.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import {
   attachCompactionAccountingRecorder,
   type CompactionAccountingReceipt,
 } from "./run/compaction-accounting-bridge.js";
-import {
-  setTranscriptBytePreflightClaim,
-  type TranscriptBytePreflightAuthority,
-} from "./transcript-byte-preflight-authority.js";
 import type { EmbeddedAgentCompactResult } from "./types.js";
-
 export function createQueuedCompactionAbortedResult(): EmbeddedAgentCompactResult {
   return { ok: false, compacted: false, reason: "compaction aborted" };
 }
 
 export async function withQueuedCompactionCancellationResult(
-  params: Pick<CompactEmbeddedAgentSessionParams, "abortSignal">,
+  params: Pick<CompactEmbeddedAgentSessionParams, "abortSignal" | "trigger">,
   run: () => Promise<EmbeddedAgentCompactResult>,
 ): Promise<EmbeddedAgentCompactResult> {
+  const signal = params.abortSignal;
+  const stopped = { ok: true, compacted: false, reason: "Stopped before compaction finished." };
+  let result: EmbeddedAgentCompactResult;
   try {
-    return await run();
+    result = await run();
   } catch (error) {
-    const signal = params.abortSignal;
+    if (params.trigger === "manual" && isAgentRunDirectAbortReason(error)) {
+      return stopped;
+    }
     if (!signal?.aborted || (!isAbortError(error) && error !== signal.reason)) {
       throw error;
     }
-    return createQueuedCompactionAbortedResult();
+    result = createQueuedCompactionAbortedResult();
   }
+  return params.trigger === "manual" &&
+    !result.compacted &&
+    isAgentRunDirectAbortReason(signal?.reason)
+    ? stopped
+    : result;
 }
 
 export function projectQueuedCompactionSessionTarget(
@@ -97,49 +100,26 @@ export function projectQueuedCompactionSessionTarget(
   };
 }
 
-/** Both compaction runtimes cancel pending queue admission before releasing their writer. */
-function enqueueCompactionInLanes<T>(
-  params: Pick<
-    CompactEmbeddedAgentSessionParams,
-    "agentId" | "sessionKey" | "sessionId" | "spawnedBy" | "lane" | "enqueue" | "abortSignal"
-  >,
-  run: () => Promise<T>,
-): Promise<T> {
-  const sessionLane = resolveSessionLane(params.sessionKey?.trim() || params.sessionId);
-  const globalLane = resolveGlobalLane(params.lane, params);
-  const enqueueGlobal =
-    params.enqueue ?? ((task, opts) => enqueueCommandInLane(globalLane, task, opts));
-  const options = {
-    abortSignal: params.abortSignal,
-    sessionTarget: {
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-      sessionId: params.sessionId,
-    },
-  };
-  return enqueueCommandInLane(sessionLane, () => enqueueGlobal(run, options), options);
-}
-
 export async function runPrimaryNativeCompactionInLanes<T>(
   params: CompactEmbeddedAgentSessionParams & { sessionTarget: SessionTranscriptRuntimeTarget },
   expectedEntry: Parameters<typeof acceptCompactionSuccessor>[0]["expectedEntry"],
   host: QueuedCompactionHostOptions,
-  run: () => Promise<T>,
+  run: (entry: InternalSessionEntry) => Promise<T>,
 ): Promise<T> {
   return await enqueueCompactionInLanes(params, async () => {
     host.assertActive?.();
-    await withSessionEntryReadOnlyInWorker(
+    const entry = await withSessionEntryReadOnlyInWorker(
       { ...params.sessionTarget, readConsistency: "latest" },
       () => host.assertActive?.(),
       async (read) => {
         if (!read.ok) {
           throw read.error;
         }
-        requireCompactionWriterEntry(read.value, expectedEntry);
+        return requireCompactionWriterEntry(read.value, expectedEntry);
       },
     );
     host.assertActive?.();
-    return run();
+    return run(entry);
   });
 }
 
@@ -159,7 +139,6 @@ export async function executeQueuedContextEngineCompaction(input: {
   preparedHarnessRuntime?: string;
   contextTokenBudget?: number;
   attemptNativeHarnessCompaction: boolean;
-  transcriptBytePreflightAuthority?: TranscriptBytePreflightAuthority;
 }): Promise<EmbeddedAgentCompactResult> {
   const {
     params,
@@ -177,7 +156,6 @@ export async function executeQueuedContextEngineCompaction(input: {
     preparedHarnessRuntime,
     contextTokenBudget,
     attemptNativeHarnessCompaction,
-    transcriptBytePreflightAuthority,
   } = input;
   const incognito = captureSessionActorStorageOwner(runtimeTarget, {
     assertCurrent() {
@@ -202,7 +180,6 @@ export async function executeQueuedContextEngineCompaction(input: {
       target: SessionTranscriptRuntimeTarget,
       owner: typeof expectedEntry,
     ) => {
-      // Plugin-owned stores do not participate in the host transcript transaction.
       requireCompactionWriterEntry(
         await readSessionEntryReadOnlyInWorker(
           { ...target, readConsistency: "latest" },
@@ -233,8 +210,6 @@ export async function executeQueuedContextEngineCompaction(input: {
           assertSource();
         },
       );
-      // The worker rechecks the captured writer fence in its locked transaction;
-      // commit admission must only consult live host authority, never host SQLite.
       assertCommitAllowed();
       return {
         sessionTarget,
@@ -258,37 +233,8 @@ export async function executeQueuedContextEngineCompaction(input: {
         return createQueuedCompactionAbortedResult();
       }
       assertCallerActive();
-      let preflightCompactionTrigger = params.preflightCompactionTrigger;
-      const compactionConfig = params.config?.agents?.defaults?.compaction;
-      if (
-        params.trigger === "manual" &&
-        preflightCompactionTrigger === undefined &&
-        compactionConfig?.enabled !== false
-      ) {
-        const maxActiveTranscriptBytes = parseNonNegativeByteSize(
-          compactionConfig?.maxActiveTranscriptBytes,
-        );
-        if (maxActiveTranscriptBytes !== null && maxActiveTranscriptBytes > 0) {
-          const { readSessionTranscriptAccountingAsync } =
-            await import("../../gateway/session-transcript-readers.js");
-          assertCallerActive();
-          const snapshot = await readSessionTranscriptAccountingAsync(
-            runtimeTarget,
-            { includeByteSize: true, includeUsage: false },
-            params.abortSignal,
-          );
-          assertCallerActive();
-          if (snapshot.byteSize !== undefined && snapshot.byteSize >= maxActiveTranscriptBytes) {
-            preflightCompactionTrigger = "transcript_bytes";
-          }
-        }
-      }
-      // Owning engines may delegate to the native compactor. This wrapper owns
-      // their plugin lifecycle; the private invocation bridge prevents the
-      // delegate from repeating it while retaining native internal events.
       const engineOwnsCompaction = contextEngine.info.ownsCompaction === true;
       if (engineOwnsCompaction || contextEngine.info.id !== "legacy") {
-        // Plugin compaction and hooks can use the released synchronous transcript reader.
         const { restoreSessionColdTranscript } =
           await import("../../config/sessions/session-cold-storage.js");
         await restoreSessionColdTranscript(runtimeTarget, assertCallerActive);
@@ -317,9 +263,6 @@ export async function executeQueuedContextEngineCompaction(input: {
         }
       };
       const runtimeContext = contextEngineRuntimeContext;
-      // Engine-owned compaction doesn't load the transcript at this level, so
-      // message counts are unavailable. We pass sessionFile so hook subscribers
-      // can read the transcript themselves if they need exact counts.
       if (hookRunner?.hasHooks("before_compaction")) {
         await runHook("before_compaction", () =>
           hookRunner.runBeforeCompaction(
@@ -335,11 +278,8 @@ export async function executeQueuedContextEngineCompaction(input: {
         return createQueuedCompactionAbortedResult();
       }
       assertCallerActive();
-      // Every engine gets one host window; the runtime delegate refreshes it per stage.
-      // Queued callers keep result-based failures; recovery rejects cancellation.
       let result: Awaited<ReturnType<typeof contextEngine.compact>>;
       let committedCompaction: CompactionAccountingReceipt | undefined;
-      let commitCliHistoryCompaction: (() => Promise<void>) | undefined;
       try {
         const compactionSessionTarget = projectQueuedCompactionSessionTarget(params);
         const ownedCompactor: Pick<ContextEngine, "compact" | "info"> = {
@@ -347,6 +287,7 @@ export async function executeQueuedContextEngineCompaction(input: {
           compact: async (backendParams) => {
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
+                operatorAuthority: host.sourceAuthority.operatorAuthority,
                 hostOwnsCompactionLifecycle: engineOwnsCompaction,
                 requestBudget: host.requestBudget,
                 pendingUserEntryId: host.pendingUserEntryId,
@@ -359,11 +300,10 @@ export async function executeQueuedContextEngineCompaction(input: {
                 recordCompaction: (receipt) => {
                   declarePromptHistoryRewrite({ ...runtimeTarget, reason: "compaction" });
                   committedCompaction = receipt;
+                  host.onTranscriptCommitted?.();
                 },
               });
             }
-            // Retained backend work keeps the original owner and the timer's
-            // composed signal, never a later accepted successor's authority.
             const writeContext = createTranscriptWriteContext(
               runtimeTarget,
               expectedEntry,
@@ -373,21 +313,9 @@ export async function executeQueuedContextEngineCompaction(input: {
               await assertPluginWriterActive(runtimeTarget, expectedEntry);
             }
             writeContext.assertCommitAllowed();
-            const clearClaim = setTranscriptBytePreflightClaim(
-              backendParams.runtimeContext,
-              transcriptBytePreflightAuthority,
-              host.withCompactionPersistence,
-              host.withCompactionPersistenceAsync,
+            return withOwnedSessionTranscriptWrites(writeContext, () =>
+              contextEngine.compact(backendParams),
             );
-            return withOwnedSessionTranscriptWrites(writeContext, async () => {
-              if (!host.preparedSession || host.preparedSession.entry.cliHistoryBoundary) {
-                commitCliHistoryCompaction = await prepareCliHistoryCompactionBoundary(
-                  runtimeTarget,
-                  writeContext.assertCommitAllowed,
-                );
-              }
-              return contextEngine.compact(backendParams);
-            }).finally(clearClaim);
           },
         };
         result = await compactContextEngineWithSafetyTimeout(
@@ -403,21 +331,9 @@ export async function executeQueuedContextEngineCompaction(input: {
             currentTokenCount: params.currentTokenCount,
             compactionTarget: params.trigger === "manual" ? "threshold" : "budget",
             customInstructions: params.customInstructions,
-            force:
-              params.force === true ||
-              params.forcePreflight === true ||
-              params.preflightRequired === true ||
-              params.trigger === "manual",
-            runtimeContext: {
-              ...runtimeContext,
-              forceReason:
-                params.forcePreflight === true || params.preflightRequired === true
-                  ? "preflight_required"
-                  : params.trigger === "manual"
-                    ? "manual"
-                    : undefined,
-              preflightCompactionTrigger,
-            },
+            force: params.force === true || params.trigger === "manual",
+            ...(params.trigger ? { reason: params.trigger } : {}),
+            runtimeContext,
             runtimeSettings: contextEngineRuntimeSettings,
           },
           resolveCompactionTimeoutMs(params.config),
@@ -433,8 +349,6 @@ export async function executeQueuedContextEngineCompaction(input: {
         result = buildCompactionFailureResult(formatErrorMessage(compactErr));
       }
       if (committedCompaction && (!result.ok || !result.compacted)) {
-        // The stock writer committed before a hook or cancellation failed. Retain
-        // that fact without adopting successor fields from the failed result.
         result = {
           ok: true,
           compacted: true,
@@ -464,13 +378,9 @@ export async function executeQueuedContextEngineCompaction(input: {
           (!proposed.sessionFile || proposed.sessionFile === params.sessionFile) &&
           (!target?.agentId || target.agentId === runtimeTarget.agentId) &&
           (!target?.sessionKey || target.sessionKey === runtimeTarget.sessionKey) &&
-          (!target?.storePath || target.storePath === runtimeTarget.storePath);
-        // Completion survives cancellation; a proposed successor's token snapshot
-        // belongs to that identity only after the host accepts it.
+          (!target?.storePath ||
+            sameSessionTranscriptStorePath(target.storePath, runtimeTarget.storePath));
         tokensAfter = sameTarget ? result.result?.tokensAfter : undefined;
-        if (!sameTarget) {
-          commitCliHistoryCompaction = undefined;
-        }
         try {
           successor =
             sameTarget && host.preparedSession && committedCompaction
@@ -506,16 +416,7 @@ export async function executeQueuedContextEngineCompaction(input: {
           }
         }
       }
-      const compactionKind: "context-engine" | "server-endpoint" =
-        committedCompaction?.compactionKind ??
-        (isRecord(result.result?.details) &&
-        result.result.details.compactionKind === "server-endpoint" &&
-        typeof tokensAfter === "number"
-          ? "server-endpoint"
-          : "context-engine");
-      const hostCommit = successor.entry
-        ? { entry: successor.entry, tokensAfter, compactionKind }
-        : undefined;
+      const hostCommit = successor.entry ? { entry: successor.entry, tokensAfter } : undefined;
       if (hostCommit) {
         await host.onHostCompactionCommitted?.(hostCommit);
       }
@@ -548,7 +449,6 @@ export async function executeQueuedContextEngineCompaction(input: {
             withSessionManagerRewriteLock: async (operation) =>
               await withOwnedSessionTranscriptWrites(rewriteContext, async () => {
                 rewriteContext.assertCommitAllowed();
-                // The rewrite owner hydrates only when maintenance requests a rewrite.
                 return await operation();
               }),
             runtimeContext,
@@ -558,18 +458,7 @@ export async function executeQueuedContextEngineCompaction(input: {
             assertActive: rewriteContext.assertCommitAllowed,
             abortSignal: params.abortSignal,
           });
-          try {
-            await maintenance;
-          } finally {
-            if (hostCommit) {
-              // A rewrite can commit before cancellation is observed. Reconcile transcript
-              // state before hooks or native sync; the host callback keeps the writer fence.
-              await host.onHostCompactionTranscriptSettled?.(hostCommit);
-            }
-          }
-        }
-        if (result.ok && result.compacted && canContinue()) {
-          await commitCliHistoryCompaction?.();
+          await maintenance;
         }
         if (engineOwnsCompaction && result.ok && result.compacted && canContinue()) {
           await runPostCompactionSideEffects({
@@ -600,18 +489,13 @@ export async function executeQueuedContextEngineCompaction(input: {
           );
         }
         if (
-          (engineOwnsCompaction || transcriptBytePreflightAuthority) &&
+          engineOwnsCompaction &&
           result.ok &&
           result.compacted &&
           canContinue() &&
           attemptNativeHarnessCompaction
         ) {
           try {
-            // Committed host compaction stays authoritative; secondary native failure is
-            // diagnostic-only in result details and must not trigger a retry.
-            // The native bridge owns its terminal-event watchdog. Keep this lane held until
-            // that bridge settles; an outer timeout would release transcript ownership while
-            // the harness could still be compacting the same session.
             const nativeCompactionOwner = { ...expected };
             secondaryNativeHarnessCompaction = await maybeCompactAgentHarnessSession(
               {
@@ -620,7 +504,7 @@ export async function executeQueuedContextEngineCompaction(input: {
                 sessionFile: postCompactionSessionFile,
                 sessionTarget: postCompactionSessionTarget,
                 ...(successor.entry
-                  ? { sessionEntry: projectPublicSessionEntry(successor.entry) }
+                  ? { sessionEntry: projectExecutionSessionEntry(successor.entry) }
                   : {}),
                 runtimeModel: effectiveRuntimeModel,
                 contextEngine,
@@ -679,7 +563,6 @@ export async function executeQueuedContextEngineCompaction(input: {
         if (canContinue()) {
           throw error;
         }
-        // An abort during maintenance cannot erase the compaction that already completed.
       }
       const secondaryNativeDetailsKey =
         normalizeOptionalAgentRuntimeId(preparedHarnessRuntime) === "codex"
@@ -699,16 +582,12 @@ export async function executeQueuedContextEngineCompaction(input: {
       return {
         ok: result.ok,
         compacted: result.compacted,
-        compactionKind,
+        compactionKind: "context-engine",
         reason: result.reason,
         result: result.result
           ? {
-              ...(compactionKind === "server-endpoint"
-                ? { kind: "server-endpoint" as const }
-                : {
-                    summary: result.result.summary ?? "",
-                    firstKeptEntryId: result.result.firstKeptEntryId ?? "",
-                  }),
+              summary: result.result.summary ?? "",
+              firstKeptEntryId: result.result.firstKeptEntryId ?? "",
               tokensBefore: result.result.tokensBefore,
               tokensAfter,
               details,

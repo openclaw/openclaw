@@ -1,8 +1,11 @@
 export { ChromeMcpDocumentUnavailableError } from "./chrome-mcp-contracts.js";
 export type { ChromeMcpOperationOptions, ChromeMcpProfileOptions } from "./chrome-mcp-contracts.js";
-export { closeChromeMcpSession, getChromeMcpPid } from "./chrome-mcp-session.js";
 export {
-  countChromeMcpTabs,
+  closeChromeMcpSession,
+  getChromeMcpPid,
+  getChromeMcpStatus,
+} from "./chrome-mcp-session.js";
+export {
   ensureChromeMcpAvailable,
   listChromeMcpTabs,
   openChromeMcpTab,
@@ -23,6 +26,7 @@ export {
   selectChromeMcpOption,
   resolveChromeMcpNavigateCallTimeoutMs,
   takeChromeMcpScreenshot,
+  probeChromeMcpSnapshot,
   takeChromeMcpSnapshot,
   uploadChromeMcpFile,
   withChromeMcpDocument,

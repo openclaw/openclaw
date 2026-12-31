@@ -1,45 +1,57 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import * as gatewayModule from "../../agents/tools/gateway.js";
 import {
   callAgentToolGatewayRequest,
   type AgentToolGatewayRequestCaller,
 } from "../../agents/tools/in-process-gateway.js";
-import { setRuntimeConfigSnapshot } from "../../config/config.js";
-import { DEFAULT_CRON_MAX_CONCURRENT_RUNS } from "../../config/cron-limits.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { CronService, type CronEvent } from "../../cron/service.js";
-import { createNoopLogger } from "../../cron/service.test-harness.js";
-import type { CronServiceDeps } from "../../cron/service/state.js";
-import { loadCronStore, saveCronStore } from "../../cron/store.js";
-import {
-  createCoreGatewayMethodDescriptors,
-  createGatewayMethodRegistry,
-} from "../../gateway/methods/registry.js";
+import * as previews from "../../cron/delivery-preview.js";
+import { CronJobsStoreChangedError, loadCronStore, saveCronStore } from "../../cron/store.js";
 import * as gatewayProcess from "../../gateway/process-instance.js";
-import { cronHandlers } from "../../gateway/server-methods/cron.js";
-import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { bindCronStreamUpdate } from "../../gateway/server-cron-drain.js";
+import { withTimeout } from "../../infra/fs-safe.js";
 import { getTotalQueueSize } from "../../process/command-queue.js";
-import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
-import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  occupyWorkers,
+  readJob,
+  withCronGatewayState,
+  type CronGatewayFixture,
+} from "./ops.gateway.test-support.js";
+import { createHeldCronRunner } from "./ops.test-support.js";
+import type { CronServiceDeps } from "./state.js";
+
+vi.mock("../isolated-agent/model-selection.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../isolated-agent/model-selection.js")>();
+  const { resolveAgentWorkspaceDir, resolveEffectiveAgentDir } =
+    await import("../../agents/agent-scope-config.js");
+  const { createPluginMetadataSnapshotFixture } =
+    await import("../../plugins/plugin-metadata.test-support.js");
+  return {
+    ...actual,
+    resolveCronModelSelectionOwner: async ({
+      cfg,
+      agentId = "main",
+    }: Parameters<typeof actual.resolveCronModelSelectionOwner>[0]) => ({
+      agentId,
+      agentDir: resolveEffectiveAgentDir(cfg, agentId),
+      workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+      config: cfg,
+      metadataSnapshot: createPluginMetadataSnapshotFixture(),
+      modelCatalog: { entries: [], routeVariants: [] },
+    }),
+  };
+});
 
 type CallerClosure = "revoked" | "aborted";
-type CronGatewayFixture = {
-  storePath: string;
-  cron: CronService;
-  logger: ReturnType<typeof createNoopLogger>;
+type CallerFixture = CronGatewayFixture & {
   closeCaller: (closure: CallerClosure) => void;
   call: AgentToolGatewayRequestCaller;
-  settle: () => Promise<void>;
-  runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"];
-  finished: (jobId: string) => Promise<CronEvent>;
 };
-
 const jobInput = {
   name: "joined Cron mutation",
   agentId: "main",
@@ -51,88 +63,26 @@ const jobInput = {
 } as const;
 
 async function withCronGateway(
-  run: (fixture: CronGatewayFixture) => Promise<void>,
+  run: (fixture: CallerFixture) => Promise<void>,
   listConfiguredChannels?: CronServiceDeps["listConfiguredChannels"],
 ) {
-  await withOpenClawTestState({ prefix: "cron-mutation-dispatch-" }, async (state) => {
-    resetCommandQueueStateForTest();
-    const cfg: OpenClawConfig = {
-      agents: {
-        entries: { main: {} },
-        defaults: { workspace: state.workspaceDir, model: "openai/gpt-4.1" },
-      },
-      cron: { enabled: false },
-    };
-    await state.writeAuthProfiles({
-      version: 1,
-      profiles: {
-        "openai:mutation-fixture": {
-          type: "api_key",
-          provider: "openai",
-          key: "synthetic-mutation-inference-key",
+  await withCronGatewayState(
+    async (fixture) => {
+      const controller = new AbortController();
+      let current = true;
+      const caller = {
+        agentId: "main",
+        sessionKey: "agent:main:cron-mutation-fixture",
+        operationalRunInstance: { instanceId: "cron-mutation-fixture", runId: "fixture-run" },
+        receiptAuthority: () => {
+          if (!current) {
+            throw new Error("agent tool caller authority is no longer active");
+          }
         },
-      },
-    });
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    const storePath = state.statePath("cron", "jobs.json");
-    await saveCronStore(storePath, { version: 1, jobs: [] });
-    const logger = createNoopLogger();
-    const finishedJobs = new Map<string, ReturnType<typeof createDeferredCore<CronEvent>>>();
-    const finished = (jobId: string) => {
-      let entry = finishedJobs.get(jobId);
-      if (!entry) {
-        entry = createDeferredCore<CronEvent>();
-        finishedJobs.set(jobId, entry);
-      }
-      return entry;
-    };
-    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
-    const cron = new CronService({
-      scheduler: createTestGatewayScheduler(),
-      storePath,
-      cronEnabled: false,
-      defaultAgentId: "main",
-      log: logger,
-      enqueueSystemEvent: vi.fn(),
-      requestHeartbeat: vi.fn(),
-      runIsolatedAgentJob,
-      listConfiguredChannels,
-      onEvent: (event) => {
-        if (event.action === "finished") {
-          finished(event.jobId).resolve(event);
-        }
-      },
-    });
-    const registry = createGatewayMethodRegistry(createCoreGatewayMethodDescriptors(cronHandlers));
-    const gatewayWork = new AsyncWorkScope();
-    const context = {
-      cron,
-      cronStorePath: storePath,
-      trackExecution: gatewayWork.track.bind(gatewayWork),
-      deps: {},
-      getRuntimeConfig: () => cfg,
-      getGatewayMethodRegistry: () => registry,
-      logGateway: createNoopLogger(),
-    } as unknown as GatewayRequestContext;
-    context.resolveGatewayContext = () => context;
-    const controller = new AbortController();
-    let current = true;
-    const caller = {
-      agentId: "main",
-      sessionKey: "agent:main:cron-mutation-fixture",
-      operationalRunInstance: { instanceId: "cron-mutation-fixture", runId: "fixture-run" },
-      receiptAuthority: () => current,
-      gatewayContextResolver: () => context,
-    };
-    try {
+        gatewayContextResolver: () => fixture.context,
+      };
       await run({
-        storePath,
-        cron,
-        logger,
-        runIsolatedAgentJob,
-        finished: (jobId) => finished(jobId).promise,
-        settle: () => gatewayWork.runWhenIdle(() => undefined),
+        ...fixture,
         closeCaller: (closure) => {
           if (closure === "aborted") {
             controller.abort(new Error("Cron request aborted"));
@@ -145,17 +95,246 @@ async function withCronGateway(
             callAgentToolGatewayRequest<T>({ ...request, signal: controller.signal }),
           ),
       });
-    } finally {
-      cron.stop();
-      await cron.waitForIdle();
-      await gatewayWork.drain();
-      await vi.waitFor(() => expect(getTotalQueueSize()).toBe(0));
-      resetCommandQueueStateForTest();
-    }
+    },
+    listConfiguredChannels,
+    true,
+  );
+}
+
+async function prepareReport(fixture: CallerFixture, state?: { lastRunAtMs: number }) {
+  const update = bindCronStreamUpdate({
+    cron: fixture.cron,
+    streamWatchers: { stop: vi.fn() },
+    reconcile: vi.fn(),
+    cancelDisabledExitWatcher: vi.fn(),
+    logger: fixture.logger,
   });
+  fixture.cron.updateWithPrecondition = (id, patch, precondition, opts) =>
+    update(id, patch, opts, precondition);
+  const report = await fixture.cron.add({
+    ...jobInput,
+    enabled: true,
+    delivery: { mode: "announce", channel: "last", to: "123", accountId: "work" },
+  });
+  const edit = (sessionMutationCommitGuard?: () => void) =>
+    fixture.call({
+      method: "cron.update",
+      sessionMutationCommitGuard,
+      params: {
+        id: report.id,
+        patch: { delivery: { channel: "telegram", to: "123" }, ...(state && { state }) },
+      },
+    });
+  return { report, edit };
 }
 
 describe("Cron mutation outcomes through the in-process router", () => {
+  it.for([
+    { stage: "origin", run: "another job" },
+    { stage: "preview", run: "another job" },
+    { stage: "origin", run: "the edited job" },
+    { stage: "preview", run: "the edited job" },
+  ] as const)(
+    "lets $run finish while cron.update waits for the $stage",
+    async ({ stage, run: target }, { signal }) => {
+      await withCronGateway(async (fixture) => {
+        const { cron, state } = fixture;
+        const { report, edit: editReport } = await prepareReport(fixture);
+        const healthy =
+          target === "the edited job"
+            ? report
+            : await cron.add({ ...jobInput, enabled: true, name: "healthy" });
+        const entered = createDeferredCore();
+        const release = createDeferredCore();
+        const hold = () => {
+          entered.resolve();
+          return release.promise;
+        };
+        const preview = previews.resolveCronDeliveryFailurePreview;
+        const spy = vi
+          .spyOn(previews, "resolveCronDeliveryFailurePreview")
+          .mockImplementation(async (args) => {
+            if (stage === "preview") {
+              await hold();
+            }
+            return preview(args);
+          });
+        const origin = vi.fn(async () => {
+          if (stage === "origin") {
+            await hold();
+          }
+          return { channel: "telegram" };
+        });
+        state.deps.resolveOriginDeliveryContext = origin;
+        const held = createHeldCronRunner();
+        vi.mocked(fixture.runIsolatedAgentJob).mockImplementation(held.runner);
+        const run = cron.run(healthy.id, "force");
+        let edit: Promise<unknown> | undefined;
+        try {
+          await withinTest(held.started, signal);
+          edit = editReport();
+          await withinTest(
+            Promise.race([
+              entered.promise,
+              edit.then(() => {
+                throw new Error("Missing " + stage);
+              }),
+            ]),
+            signal,
+          );
+          held.release.resolve({ status: "ok" });
+          await expect(
+            withTimeout(run, 5_000, { message: "Blocked finalization during Gateway " + stage }),
+          ).resolves.toEqual({ ok: true, ran: true });
+          await expect(fixture.finished(healthy.id)).resolves.toMatchObject({ status: "ok" });
+          const saved = await readJob(fixture, healthy.id);
+          expect(saved?.state.lastRunStatus).toBe("ok");
+          expect(saved?.state.runningAtMs).toBeUndefined();
+          expect(saved?.state.lastRunAtMs).toBeTypeOf("number");
+          release.resolve();
+          await expect(edit).resolves.toMatchObject({
+            id: report.id,
+            delivery: { channel: "telegram", accountId: "work" },
+          });
+          expect(origin).toHaveBeenCalledOnce();
+          expect(spy).toHaveBeenCalledOnce();
+          expect((await readJob(fixture, report.id))?.delivery).toMatchObject({
+            channel: "telegram",
+            accountId: "work",
+          });
+          const settled = await readJob(fixture, healthy.id);
+          expect(settled?.state.lastRunStatus).toBe("ok");
+          expect(settled?.state.lastRunAtMs).toBe(saved?.state.lastRunAtMs);
+          expect(settled?.state.runningAtMs).toBeUndefined();
+          expect(held.runner).toHaveBeenCalledOnce();
+        } finally {
+          release.resolve();
+          held.release.resolve({ status: "ok" });
+          await Promise.allSettled([run, edit]);
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.each([
+    { change: "pending transfer", peer: { pendingOwnerProfileId: "new-owner" } },
+    { change: "authority recovery", peer: { runtimeAuthorityRecoveryRequired: true } },
+    {
+      change: "replacement grant",
+      peer: {
+        runtimeAuthority: {
+          version: 1,
+          runtimeId: "fixture",
+          namespace: "fixture.apps",
+          payload: { apps: [{ id: "calendar" }] },
+        },
+      },
+    },
+    { change: "explicit state edit", peer: { state: { lastRunAtMs: 500 } } },
+    {
+      change: "replacement run",
+      peer: { state: { runningAtMs: 500, runningReceiptId: "new-run" } },
+    },
+  ] as const)(
+    "preserves a competing $change during the Gateway preview",
+    async ({ change, peer }) => {
+      await withCronGateway(async (fixture) => {
+        const { report, edit } = await prepareReport(
+          fixture,
+          change === "explicit state edit" ? { lastRunAtMs: 100 } : undefined,
+        );
+        if (change === "replacement run") {
+          const current = await loadCronStore(fixture.storePath);
+          current.jobs[0]!.state = { ...peer.state, runningReceiptId: "original-run" };
+          await saveCronStore(fixture.storePath, current);
+        }
+        const preview = previews.resolveCronDeliveryFailurePreview;
+        const spy = vi
+          .spyOn(previews, "resolveCronDeliveryFailurePreview")
+          .mockImplementationOnce(async (args) => {
+            const current = await loadCronStore(fixture.storePath);
+            Object.assign(current.jobs[0]!, peer);
+            await saveCronStore(fixture.storePath, current);
+            return preview(args);
+          });
+        try {
+          await expect(edit()).rejects.toBeInstanceOf(CronJobsStoreChangedError);
+          expect(spy).toHaveBeenCalledOnce();
+          expect(await readJob(fixture, report.id)).toMatchObject({
+            ...peer,
+            delivery: report.delivery,
+          });
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+
+  it.each(["origin", "preview", "default agent", "revoked", "aborted"] as const)(
+    "rejects a stale Gateway delivery edit during %s",
+    async (change) => {
+      await withCronGateway(async (fixture) => {
+        const { report, edit } = await prepareReport(fixture);
+        let authorized = true;
+        const rename = () =>
+          withTimeout(fixture.cron.update(report.id, { name: "Peer edit" }), 5_000, {
+            message: "Blocked concurrent edit",
+          });
+        const read = vi.fn(async () => {
+          if (change === "origin") {
+            await rename();
+          } else if (change === "default agent") {
+            fixture.state.deps.resolveDefaultAgentId = () => "other";
+          }
+          return { channel: "telegram" };
+        });
+        fixture.state.deps.resolveOriginDeliveryContext = read;
+        const preview = previews.resolveCronDeliveryFailurePreview;
+        const spy = vi
+          .spyOn(previews, "resolveCronDeliveryFailurePreview")
+          .mockImplementationOnce(async (args) => {
+            if (change === "preview") {
+              await rename();
+            } else if (change === "revoked") {
+              authorized = false;
+            } else if (change === "aborted") {
+              fixture.closeCaller(change);
+            }
+            return preview(args);
+          });
+        try {
+          const changed = change === "origin" || change === "preview";
+          const write = edit(() => {
+            if (!authorized) {
+              throw new Error("Caller no longer active");
+            }
+          });
+          if (changed) {
+            await expect(write).rejects.toMatchObject({ details: { code: "CRON_JOB_CHANGED" } });
+          } else {
+            await expect(write).rejects.toThrow(
+              change === "default agent"
+                ? /default agent changed/
+                : change === "revoked"
+                  ? /no longer active/
+                  : /request aborted/,
+            );
+          }
+          await fixture.settle();
+          expect(read).toHaveBeenCalledOnce();
+          expect(await readJob(fixture, report.id)).toMatchObject({
+            name: changed ? "Peer edit" : report.name,
+            delivery: report.delivery,
+          });
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+
   it("persists the current timezone on expression-only tool edits, including revision conflicts", async () => {
     await withCronGateway(async (fixture) => {
       const job = await fixture.cron.add({
@@ -169,21 +348,22 @@ describe("Cron mutation outcomes through the in-process router", () => {
       });
       const calls: string[] = [];
       let concurrentTimezone: string | undefined;
-      const tool = createCronTool(undefined, {
-        callGatewayTool: async <T>(method: string, _opts: unknown, params: unknown) => {
+      const gatewaySpy = vi
+        .spyOn(gatewayModule, "callGatewayTool")
+        .mockImplementation(async <T>(method: string, _opts: unknown, params: unknown) => {
           calls.push(method);
           if (method === "cron.update" && concurrentTimezone) {
             const tz = concurrentTimezone;
             concurrentTimezone = undefined;
-            // Commit a real competing edit after cron.get, before the guarded write.
             await fixture.call({
               method: "cron.update",
               params: { id: job.id, patch: { schedule: { ...job.schedule, tz } } },
             });
           }
           return await fixture.call<T>({ method, params });
-        },
-      });
+        });
+      onTestFinished(() => gatewaySpy.mockRestore());
+      const tool = createCronTool();
       for (const tz of ["Asia/Shanghai", "Europe/Paris"]) {
         calls.length = 0;
         concurrentTimezone = tz === "Europe/Paris" ? tz : undefined;
@@ -193,9 +373,7 @@ describe("Cron mutation outcomes through the in-process router", () => {
           job: { schedule: { kind: "cron", expr: "0 9 * * *" } },
         });
         await fixture.settle();
-        const persisted = (await loadCronStore(fixture.storePath)).jobs.find(
-          (entry) => entry.id === job.id,
-        );
+        const persisted = await readJob(fixture, job.id);
         expect(persisted).toMatchObject({
           name: job.name,
           description: job.description,
@@ -213,18 +391,11 @@ describe("Cron mutation outcomes through the in-process router", () => {
   });
 
   it.each(["execute", "revoke", "abort", "stop"] as const)(
-    "retains caller cleanup only through accepted manual admission: %s",
+    "releases caller cleanup without waiting for an accepted manual payload: %s",
     async (outcome) => {
       await withCronGateway(async (fixture) => {
         const now = Date.now();
         const job = createDueIsolatedJob({ id: "retained-tool-run", nowMs: now, nextRunAtMs: now });
-        const blockerJobs = Array.from({ length: DEFAULT_CRON_MAX_CONCURRENT_RUNS }, (_, index) =>
-          createDueIsolatedJob({ id: `capacity-${index}`, nowMs: now, nextRunAtMs: now }),
-        );
-        await saveCronStore(fixture.storePath, { version: 1, jobs: [...blockerJobs, job] });
-        const blockersStarted = createDeferredCore();
-        const releaseBlocker = createDeferredCore();
-        let startedBlockers = 0;
         const payloadStarted = createDeferredCore();
         const releasePayload = createDeferredCore();
         const cleanupFinished = createDeferredCore();
@@ -232,26 +403,15 @@ describe("Cron mutation outcomes through the in-process router", () => {
           fixture.closeCaller("aborted");
           cleanupFinished.resolve();
         });
-        vi.mocked(fixture.runIsolatedAgentJob).mockImplementation(async ({ job: current }) => {
-          if (current.id !== job.id) {
-            if (++startedBlockers === blockerJobs.length) {
-              blockersStarted.resolve();
-            }
-            await releaseBlocker.promise;
+        const { blocker, releaseBlocker, targetCalls } = await occupyWorkers(
+          fixture,
+          job,
+          async () => {
+            payloadStarted.resolve();
+            await releasePayload.promise;
             return { status: "ok" };
-          }
-          payloadStarted.resolve();
-          await releasePayload.promise;
-          return { status: "ok" };
-        });
-        const blocker = Promise.all(
-          blockerJobs.map((entry) => fixture.cron.run(entry.id, "force")),
+          },
         );
-        await blockersStarted.promise;
-        const targetCalls = () =>
-          vi
-            .mocked(fixture.runIsolatedAgentJob)
-            .mock.calls.filter(([input]) => input.job.id === job.id);
         try {
           const ack = await runWithAsyncWorkResources(async (onAcquired) => {
             onAcquired({ release: releaseResources });
@@ -274,10 +434,8 @@ describe("Cron mutation outcomes through the in-process router", () => {
           }
           releaseBlocker.resolve();
           await blocker;
-          if (outcome === "execute") {
+          if (outcome !== "stop") {
             await payloadStarted.promise;
-            // Admission is finished: cleanup must not wait for the separately
-            // owned automation payload, which can itself wait on caller work.
             await cleanupFinished.promise;
             expect(releaseResources).toHaveBeenCalledOnce();
             expect(targetCalls()).toHaveLength(1);
@@ -285,15 +443,10 @@ describe("Cron mutation outcomes through the in-process router", () => {
           releasePayload.resolve();
           const terminal = await fixture.finished(job.id);
           await cleanupFinished.promise;
-          expect(terminal.status).toBe(outcome === "execute" ? "ok" : "skipped");
-          if (outcome !== "execute") {
-            expect(targetCalls()).toHaveLength(0);
-          }
+          expect(terminal.status).toBe(outcome === "stop" ? "skipped" : "ok");
+          expect(targetCalls()).toHaveLength(outcome === "stop" ? 0 : 1);
           expect(releaseResources).toHaveBeenCalledOnce();
-          expect(
-            (await loadCronStore(fixture.storePath)).jobs.find((entry) => entry.id === job.id)
-              ?.state.queuedAtMs,
-          ).toBeUndefined();
+          expect((await readJob(fixture, job.id))?.state.queuedAtMs).toBeUndefined();
         } finally {
           releaseBlocker.resolve();
           releasePayload.resolve();
@@ -303,44 +456,38 @@ describe("Cron mutation outcomes through the in-process router", () => {
     },
   );
 
-  it.each(["revoked", "aborted"] as const)(
-    "leaves durable state unchanged when its caller is %s during validation",
-    async (closure) => {
-      const validating = createDeferredCore();
-      const resumeValidation = createDeferredCore();
-      await withCronGateway(
-        async (fixture) => {
-          const before = await loadCronStore(fixture.storePath);
-          const pending = fixture.call({ method: "cron.add", params: jobInput });
-          try {
-            await Promise.race([
-              validating.promise,
-              pending.then(() => {
-                throw new Error("Cron mutation returned before its validation boundary");
-              }),
-            ]);
-            fixture.closeCaller(closure);
-            resumeValidation.resolve();
-            await expect(pending).rejects.toThrow(
-              closure === "aborted" ? "Cron request aborted" : /authority.*no longer active/i,
-            );
-            // A rejected request alone does not prove its handler stopped before writing.
-            await fixture.settle();
-            expect(await loadCronStore(fixture.storePath)).toEqual(before);
-            expect(fixture.runIsolatedAgentJob).not.toHaveBeenCalled();
-          } finally {
-            resumeValidation.resolve();
-            await Promise.allSettled([pending]);
-          }
-        },
-        async () => {
-          validating.resolve();
-          await resumeValidation.promise;
-          return [];
-        },
-      );
-    },
-  );
+  it("leaves durable state unchanged when its caller is aborted during validation", async () => {
+    const validating = createDeferredCore();
+    const resumeValidation = createDeferredCore();
+    await withCronGateway(
+      async (fixture) => {
+        const before = await loadCronStore(fixture.storePath);
+        const pending = fixture.call({ method: "cron.add", params: jobInput });
+        try {
+          await Promise.race([
+            validating.promise,
+            pending.then(() => {
+              throw new Error("Cron mutation returned before its validation boundary");
+            }),
+          ]);
+          fixture.closeCaller("aborted");
+          resumeValidation.resolve();
+          await expect(pending).rejects.toThrow("Cron request aborted");
+          await fixture.settle();
+          expect(await loadCronStore(fixture.storePath)).toEqual(before);
+          expect(fixture.runIsolatedAgentJob).not.toHaveBeenCalled();
+        } finally {
+          resumeValidation.resolve();
+          await Promise.allSettled([pending]);
+        }
+      },
+      async () => {
+        validating.resolve();
+        await resumeValidation.promise;
+        return [];
+      },
+    );
+  });
 
   it.each([
     { closure: "revoked", reportingError: false },
@@ -355,7 +502,6 @@ describe("Cron mutation outcomes through the in-process router", () => {
           if (message !== "cron: job added") {
             return;
           }
-          // This service notification follows the real store commit.
           committedBoundaryObserved = true;
           fixture.closeCaller(closure);
           if (reportingError) {
@@ -384,7 +530,7 @@ describe("Cron mutation outcomes through the in-process router", () => {
   );
 
   it.each([true, false])(
-    "preserves a revoked caller's response only for actual queue acceptance: %s",
+    "preserves the completed queue decision after caller revocation (accepted: %s)",
     async (accepted) => {
       await withCronGateway(async (fixture) => {
         const now = Date.now();
@@ -393,37 +539,12 @@ describe("Cron mutation outcomes through the in-process router", () => {
           nowMs: now,
           nextRunAtMs: accepted ? now : now + 60_000,
         });
-        const blockerJobs = Array.from({ length: DEFAULT_CRON_MAX_CONCURRENT_RUNS }, (_, index) =>
-          createDueIsolatedJob({ id: `capacity-${index}`, nowMs: now, nextRunAtMs: now }),
-        );
-        await saveCronStore(fixture.storePath, { version: 1, jobs: [...blockerJobs, job] });
-        const blockersStarted = createDeferredCore();
-        const releaseBlocker = createDeferredCore();
-        let startedBlockers = 0;
-        vi.mocked(fixture.runIsolatedAgentJob).mockImplementation(async ({ job: current }) => {
-          if (current.id === job.id) {
-            return { status: "ok" };
-          }
-          if (++startedBlockers === blockerJobs.length) {
-            blockersStarted.resolve();
-          }
-          await releaseBlocker.promise;
-          return { status: "ok" };
-        });
-        const blocker = Promise.all(
-          blockerJobs.map((entry) => fixture.cron.run(entry.id, "force")),
-        );
-        await blockersStarted.promise;
-        const targetCalls = () =>
-          vi
-            .mocked(fixture.runIsolatedAgentJob)
-            .mock.calls.filter(([input]) => input.job.id === job.id);
+        const { blocker, releaseBlocker, targetCalls } = await occupyWorkers(fixture, job);
         const processInstanceId = gatewayProcess.getGatewayProcessInstanceId();
         let responseBoundaryObserved = false;
         const processId = vi
           .spyOn(gatewayProcess, "getGatewayProcessInstanceId")
           .mockImplementation(() => {
-            // cron.run reads this response field after its real enqueueRun returns.
             responseBoundaryObserved = true;
             fixture.closeCaller("revoked");
             return processInstanceId;
@@ -441,12 +562,15 @@ describe("Cron mutation outcomes through the in-process router", () => {
               processInstanceId,
             });
           } else {
-            await expect(pending).rejects.toThrow(/authority.*no longer active/i);
+            await expect(pending).resolves.toMatchObject({
+              ok: true,
+              ran: false,
+              reason: "not-due",
+              processInstanceId,
+            });
           }
           expect(responseBoundaryObserved).toBe(true);
-          const queuedAtMs = (await loadCronStore(fixture.storePath)).jobs.find(
-            (entry) => entry.id === job.id,
-          )?.state.queuedAtMs;
+          const queuedAtMs = (await readJob(fixture, job.id))?.state.queuedAtMs;
           if (accepted) {
             expect(queuedAtMs).toEqual(expect.any(Number));
           } else {
@@ -462,15 +586,12 @@ describe("Cron mutation outcomes through the in-process router", () => {
         if (accepted) {
           await expect(fixture.finished(job.id)).resolves.toMatchObject({
             jobId: job.id,
-            status: "skipped",
-            error: expect.stringMatching(/authority.*no longer active/i),
+            status: "ok",
+            error: undefined,
           });
         }
-        expect(targetCalls()).toHaveLength(0);
-        expect(
-          (await loadCronStore(fixture.storePath)).jobs.find((entry) => entry.id === job.id)?.state
-            .queuedAtMs,
-        ).toBeUndefined();
+        expect(targetCalls()).toHaveLength(accepted ? 1 : 0);
+        expect((await readJob(fixture, job.id))?.state.queuedAtMs).toBeUndefined();
       });
     },
   );

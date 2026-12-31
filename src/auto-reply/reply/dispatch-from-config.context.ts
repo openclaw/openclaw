@@ -4,13 +4,22 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import {
+  resolveExplicitSessionStorePathForScope,
+  resolveSessionStorePathCore,
+} from "../../config/sessions/paths.js";
+import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { isPluginOwnedSessionBindingRecord } from "../../plugins/conversation-binding-metadata.js";
-import { isAcpSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isAcpSessionKey,
+  isIncognitoSessionKey,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
+import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
 import {
   isNativeCommandTurn,
@@ -19,13 +28,11 @@ import {
 import type { FinalizedMsgContext } from "../templating.js";
 import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
 import { DispatchSessionRefreshRequiredError } from "./dispatch-session-refresh-error.js";
-import type { ReplyOperation } from "./reply-run-registry.js";
 import { isSlackDirectRoutedThreadTurn } from "./routed-delivery-thread.js";
 import {
   assertPreparedConversationBindingRoute,
   readPreparedConversationBindingRouteCurrent,
 } from "./session-conversation-binding.js";
-import { canReplaceRestartTombstoneFromParent } from "./session-parent-fork-prepare.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
 
 export function shouldLetSlackRoutedThreadBypassBusyReplyOperation(params: {
@@ -59,13 +66,17 @@ export async function resolveSessionStoreLookup(
     return {};
   }
   const agentId = resolveSessionAgentId({ sessionKey, config: cfg, fallbackAgentId: ctx.AgentId });
-  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
+  const storePath =
+    resolveExplicitSessionStorePathForScope({ agentId, sessionKey }) ??
+    resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const target = { agentId, sessionKey, storePath };
   try {
-    const entry = await readSessionEntryReadOnlyInWorker(
-      { ...target, readConsistency: "latest", clone: false },
-      assertCurrent,
-    );
+    const entry = isIncognitoSessionKey(sessionKey)
+      ? loadSessionEntryReadOnly({ ...target, readConsistency: "latest", clone: false })
+      : await readSessionEntryReadOnlyInWorker(
+          { ...target, readConsistency: "latest", clone: false },
+          assertCurrent,
+        );
     assertCurrent?.();
     return {
       ...target,
@@ -78,9 +89,8 @@ export async function resolveSessionStoreLookup(
   }
 }
 
-/** Legacy free-harness keys retain storage identity but use the inspected channel owner. */
 export function resolveBoundAcpDispatchRuntimeOwner(params: {
-  ctx: FinalizedMsgContext;
+  ctx: Pick<FinalizedMsgContext, "AgentId" | "SessionKey">;
   cfg: OpenClawConfig;
   sessionKey?: string;
 }): string {
@@ -169,55 +179,15 @@ export async function resolveDispatchResetAdmission(params: {
   entry?: SessionEntry;
   hasPluginOwnedBinding: boolean;
   sessionKey?: string;
-  storePath?: string;
 }): Promise<{
-  allowRestartTombstoneParentFork: boolean;
-  allowRestartTombstoneReset: boolean;
   resetTriggered: boolean;
 }> {
   const { ctx, entry } = params;
-  const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
   const commandTarget = resolveCommandTurnTargetSessionKey(ctx);
   const nativeCommandTarget = isNativeCommandTurn(ctx.CommandTurn) ? commandTarget : undefined;
   const actorType = classifySessionStateActor({
     inputProvenance: ctx.InputProvenance,
   }).actorType;
-  const mayReplaceRestartTombstoneFromParent = canReplaceRestartTombstoneFromParent({
-    actorType,
-    entry,
-    // Parent existence is the only remaining fact. Avoid its synchronous store
-    // lookup until the already-loaded child and inbound authority require it.
-    hasParentForkSource: true,
-    hasPluginOwnedBinding: params.hasPluginOwnedBinding,
-    inboundAccessAuthorized: ctx.InboundAccessAuthorized,
-    inboundEventKind: ctx.InboundEventKind,
-    nativeCommandTarget: commandTarget,
-    sessionKey: params.sessionKey,
-  });
-  let hasParentForkSource = false;
-  if (
-    mayReplaceRestartTombstoneFromParent &&
-    parentSessionKey &&
-    parentSessionKey !== params.sessionKey &&
-    params.storePath
-  ) {
-    try {
-      hasParentForkSource = Boolean(
-        (
-          await readSessionEntryReadOnlyInWorker({
-            agentId: params.agentId,
-            storePath: params.storePath,
-            sessionKey: parentSessionKey,
-            readConsistency: "latest",
-          })
-        )?.sessionId,
-      );
-    } catch {
-      hasParentForkSource = false;
-    }
-  }
-  const allowRestartTombstoneParentFork =
-    mayReplaceRestartTombstoneFromParent && hasParentForkSource;
   let resetTriggered = false;
   if (
     !params.hasPluginOwnedBinding &&
@@ -242,8 +212,5 @@ export async function resolveDispatchResetAdmission(params: {
   }
   return {
     resetTriggered,
-    allowRestartTombstoneParentFork,
-    // Admission rereads lifecycle state after waits; carry authority, not the earlier tombstone state.
-    allowRestartTombstoneReset: resetTriggered,
   };
 }

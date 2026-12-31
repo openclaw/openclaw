@@ -4,10 +4,12 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { waitForGatewayHealthyRestart } from "../cli/daemon-cli/restart-health.js";
+import { nativeExit } from "../daemon/systemd-exec.test-support.js";
 import { getSelfAndAncestorPidsSync } from "../infra/restart-stale-pids.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { doctorMaintenanceTestEnv } from "./doctor-maintenance.admission.test-support.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 import { mockDoctorServicePlatform } from "./doctor-maintenance.state-owner.test-support.js";
 
@@ -18,7 +20,6 @@ const native = vi.hoisted(() => ({
   systemctl: vi.fn<typeof import("../daemon/systemd-exec.js").execSystemctl>(),
   open: vi.fn<typeof import("../daemon/systemd-peer-native.js").openSystemdBroker>(),
 }));
-// The manager identity fixture runs Doctor outside its synthetic Gateway's service.
 vi.mock("../daemon/service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-process-membership.js")>()),
   inspectServiceProcessMembershipSync: () => "outside",
@@ -66,11 +67,6 @@ const refusalCases = [
 ] as const;
 type Scenario = (typeof refusalCases)[number][0] | "capture-unavailable" | "inspection-failed";
 type Property = { type: string; data: unknown };
-const cleanEnv = Object.fromEntries(
-  "HOME CONFIG_PATH PROFILE SUPERVISOR_MODE SERVICE_REPAIR_POLICY SERVICE_MARKER SERVICE_KIND SYSTEMD_UNIT UPDATE_RUN_ID UPDATE_IN_PROGRESS UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION"
-    .split(" ")
-    .map((key) => [`OPENCLAW_${key}`, undefined]),
-);
 function properties(groups: Record<string, Record<string, unknown>>): Record<string, Property> {
   return Object.fromEntries(
     Object.entries(groups).flatMap(([type, values]) =>
@@ -106,7 +102,6 @@ async function repair(scenario: Scenario) {
   await fsp.writeFile(fixtureUnit, "[Service]\nUser=root\n");
   const access = fsp.access;
   const readFile = fsp.readFile;
-  // Scope discovery and the native command reader see one synthetic system unit.
   vi.spyOn(fsp, "access").mockImplementation((file, mode) =>
     access(file === unitFile ? fixtureUnit : file, mode),
   );
@@ -114,7 +109,6 @@ async function repair(scenario: Scenario) {
     readFile(file === unitFile ? fixtureUnit : file, options),
   );
   let running = true;
-  // The synthetic Gateway must not be this test process or one of its ancestors.
   const ancestors = getSelfAndAncestorPidsSync();
   let pid = 12345;
   while (ancestors.has(pid)) {
@@ -142,13 +136,14 @@ async function repair(scenario: Scenario) {
       if (reads[method]) {
         return [reads[method]];
       }
-      if (["ResetFailedUnit", "StartUnit", "RestartUnit"].includes(method)) {
+      if (["ResetFailedUnit", "StartUnit", "RestartUnit", "StopUnit"].includes(method)) {
         expect(args[1]).toBe(":1.42");
-        effects.push(method);
+        effects.push(method === "StopUnit" ? "stop" : method);
         if (method === "ResetFailedUnit") {
           return [];
         }
-        running = true;
+        stopped ||= method === "StopUnit";
+        running = method !== "StopUnit";
         return [{ type: "o", data: ["/org/freedesktop/systemd1/job/7"] }];
       }
     }
@@ -203,22 +198,18 @@ async function repair(scenario: Scenario) {
       diagnosticFailure = false;
       return { code: 1, termination: "exit", stdout: "", stderr: "Failed to connect to bus" };
     }
-    return {
-      code: 0,
-      termination: "exit",
-      stdout: reply(args)
-        .map((property) => JSON.stringify(property))
-        .join("\n"),
-      stderr: "",
-    };
+    const lines = reply(args).map((property) => JSON.stringify(property));
+    return nativeExit(lines.join("\n"));
   });
   native.systemctl.mockImplementation(async (args) => {
     const action = args[0];
     if (!action) {
       throw new Error("Missing systemctl action in fixture query");
     }
+    if (action === "show") {
+      return nativeExit("LoadState=loaded\nTimeoutStopUSec=330s\n");
+    }
     if (action !== "is-enabled") {
-      // A missing pinned identity must fail visibly if it reaches unbound activation.
       effects.push(action);
       stopped ||= action === "stop";
       running = action !== "stop";
@@ -245,7 +236,7 @@ async function repair(scenario: Scenario) {
   });
   return await withEnvAsync(
     {
-      ...cleanEnv,
+      ...doctorMaintenanceTestEnv,
       HOME: home,
       USERPROFILE: home,
       OPENCLAW_STATE_DIR: path.join(home, ".openclaw"),
@@ -310,7 +301,7 @@ it("Doctor restores and verifies native ownership after inspection fails", async
     running: true,
   });
   expect(waitForGatewayHealthyRestart).toHaveBeenCalledOnce();
-  expect(result.logs).toContain("Gateway restarted and verified after Doctor repair.");
+  expect(result.logs).toContain("Gateway restarted and verified after Doctor maintenance.");
   expect(result.logs.join("\n")).toContain("restoration inspection was inconclusive");
 });
 

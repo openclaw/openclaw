@@ -1,110 +1,37 @@
+import path from "node:path";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE } from "../../shared/sandbox-workspace-paths.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import {
   parseInspectedSandboxMounts,
   resolveDockerSourceNamespace,
   translateSandboxMountSources,
+  type InspectedSandboxMount,
 } from "./docker-mount-source.js";
 import { getSandboxHostPathPolicyKey } from "./host-paths.js";
+import type { SandboxMountPlan, SandboxMountPlanInput } from "./mount-plan.prepare.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
-import type { SandboxWorkspaceAccess } from "./types.js";
-import {
-  normalizeMountContainerPath,
-  resolveMaterializedSandboxSkillsWorkspaceDir,
-  resolveSandboxMountSelection,
-  resolveSandboxTmpfsMounts,
-} from "./workspace-mounts.js";
+import { normalizeMountContainerPath } from "./workspace-mounts.js";
 
-export type SandboxMountPlan = {
-  binds: string[];
-  skippedBinds: string[];
-  readOnlyWorkspaceSkillMounts: ReturnType<
-    typeof resolveSandboxMountSelection
-  >["readOnlyWorkspaceSkillMounts"];
-  tmpfs: ReturnType<typeof resolveSandboxTmpfsMounts>;
-};
+export type { SandboxMountPlan } from "./mount-plan.prepare.js";
 
-export async function prepareSandboxMountPlan(params: {
-  engine: SandboxContainerEngine;
-  workspaceDir: string;
-  workspaceSource?: "managed-worktree";
-  assertCurrent?: () => void;
-  agentWorkspaceDir: string;
-  skillsWorkspaceDir?: string;
-  workdir: string;
-  workspaceAccess: SandboxWorkspaceAccess;
-  binds?: readonly string[];
-  tmpfs?: readonly string[];
-  readOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
-}): Promise<SandboxMountPlan> {
-  const selection = resolveSandboxMountSelection(params);
-  const namespace = await resolveDockerSourceNamespace(params.engine);
-  const relativeSkillMount = `${MATERIALIZED_SANDBOX_SKILLS_WORKSPACE}/skills`;
-  const skillTarget = normalizeMountContainerPath(`${params.workdir}/${relativeSkillMount}`);
-  if (
-    params.workspaceSource === "managed-worktree" &&
-    selection.readOnlyWorkspaceSkillMounts.some((mount) => mount.containerPath === skillTarget)
-  ) {
-    // Engine-created nested mountpoints can be owned by a different user namespace.
-    // Allocate the empty scaffold as its workspace owner before mounting read-only
-    // instructions, so normal workspace retention can later remove it without chmod.
-    const workspace = await openFsSafeRoot(params.workspaceDir, {
-      mode: 0o755,
-      mutationSymlinks: "reject",
-      assertBeforeMutation: params.assertCurrent,
-    });
-    await workspace.mkdir(relativeSkillMount);
-  }
-  const allowedRoots = [
-    params.workspaceDir,
-    params.agentWorkspaceDir,
-    params.skillsWorkspaceDir ??
-      resolveMaterializedSandboxSkillsWorkspaceDir(params.agentWorkspaceDir),
-    ...(params.readOnlyResourceMounts ?? []).map((mount) => mount.hostPath),
-  ];
-  const targets = selection.mounts.map((mount) => mount.containerPath);
-  const binds = new Map<string, string>();
-  for (const mount of selection.mounts) {
-    const target = normalizeMountContainerPath(mount.containerPath);
-    if (mount.source === "bind") {
-      continue;
-    }
-    const translated = namespace
-      ? translateSandboxMountSources({
-          source: mount.hostPath,
-          containerPath: target,
-          allowedRoots,
-          mounts: namespace,
-          readOnly: mount.readOnly,
-          shadowedTargets: targets.filter(
-            (other) => other !== target && isPathInside(target, other),
-          ),
-        })
-      : [{ ...mount, containerPath: target }];
-    for (const projected of translated) {
-      binds.set(
-        projected.containerPath,
-        `${projected.hostPath}:${projected.containerPath}:${projected.readOnly ? "ro,z" : "z"}`,
-      );
-    }
-  }
-  // Custom mounts retain their daemon-host contract. Protected instruction mounts
-  // win exact collisions; other explicit overrides match filesystem bridge policy.
-  for (const bind of selection.custom) {
-    const parsed = splitSandboxBindSpec(bind);
-    binds.set(parsed ? normalizeMountContainerPath(parsed.container) : bind, bind);
-  }
-  return {
-    binds: [...binds.values()],
-    skippedBinds: selection.skippedBinds,
-    readOnlyWorkspaceSkillMounts: selection.readOnlyWorkspaceSkillMounts,
-    tmpfs: resolveSandboxTmpfsMounts(params.tmpfs),
-  };
+export async function prepareSandboxMountPlan(
+  params: Omit<SandboxMountPlanInput, "namespace"> & {
+    engine: SandboxContainerEngine;
+    assertCurrent?: () => void;
+  },
+): Promise<SandboxMountPlan> {
+  const { engine, assertCurrent, ...input } = params;
+  const namespace = await resolveDockerSourceNamespace(engine);
+  const { prepareSandboxMounts } = await import("../../skills/runtime/refresh.js");
+  return await prepareSandboxMounts(
+    { ...input, namespace },
+    assertCurrent,
+    engine.stateGuard?.stateOwnerPath,
+  );
 }
 
 async function inspectSandboxMounts(params: {
@@ -140,15 +67,22 @@ export async function resolveSandboxContainerOnlyMounts(params: {
   engine: SandboxContainerEngine;
   containerName: string;
   assertCurrent?: () => void;
+  mounts?: readonly InspectedSandboxMount[];
 }): Promise<string[]> {
   params.assertCurrent?.();
-  const inspected = await inspectSandboxMounts(params);
+  const inspected = params.mounts ?? (await inspectSandboxMounts(params));
   params.assertCurrent?.();
+  const deadline = AbortSignal.timeout(5_000);
   const { stdout } = await execContainer(
     params.engine,
     ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
-    { signal: AbortSignal.timeout(5_000) },
-  );
+    { signal: deadline },
+  ).catch((error: unknown) => {
+    if (deadline.aborted && isAbortError(error)) {
+      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
+    }
+    throw error;
+  });
   const entries = new Map<string, ContainerMountInfo>();
   for (const line of stdout.split("\n")) {
     if (!line) {
@@ -195,9 +129,6 @@ export async function resolveSandboxContainerOnlyMounts(params: {
       if (parent.destination !== current.destination && covered.has(parent.id)) {
         return false;
       }
-      // A later mount on an intervening directory hides an older child even
-      // when both retain the same parent ID. A visible child attaches below
-      // that covering mount instead, so genuine nested binds still recover.
       if (
         byParent
           .get(current.parent)
@@ -215,10 +146,6 @@ export async function resolveSandboxContainerOnlyMounts(params: {
     return false;
   };
   const masks = new Set(byDestination.keys());
-  // Inspect retains configured destinations; runc may resolve them through an
-  // old symlink. Only a visible, proven bind can expose local bytes. Identical
-  // recursive-bind stacks are valid; hidden entries still carry the inspected
-  // bind's backing identity, so different backing remains container-only.
   for (const mount of inspected) {
     const group = byDestination.get(mount.destination) ?? [];
     const tops = group.filter((entry) => !covered.has(entry.id) && visible(entry));
@@ -238,12 +165,13 @@ export async function resolveSandboxContainerOnlyMounts(params: {
   return [...masks];
 }
 
-export async function sandboxMountPlanMatchesContainer(params: {
+export async function compareSandboxMountPlan(params: {
   engine: SandboxContainerEngine;
   containerName: string;
   plan: SandboxMountPlan;
-}): Promise<boolean> {
-  const actual = await inspectSandboxMounts(params);
+  mounts?: readonly InspectedSandboxMount[];
+}): Promise<"match" | "protected-mounts-added" | "changed"> {
+  const actual = params.mounts ?? (await inspectSandboxMounts(params));
   const expected = new Map(
     params.plan.binds.flatMap((bind) => {
       const parsed = splitSandboxBindSpec(bind);
@@ -260,29 +188,113 @@ export async function sandboxMountPlanMatchesContainer(params: {
       .filter((mount) => coversBind(mount.containerPath))
       .map((mount) => [mount.containerPath, mount]),
   );
-  // Compare configured tmpfs visibility/access below binds. Implicit image
-  // volumes remain reusable: the prepared fs snapshot masks their host paths.
-  // Other tmpfs options retain the full-config hot advisory policy.
   const managed = actual.filter(
     (mount) =>
       mount.type === "bind" ||
       expected.has(mount.destination) ||
       (mount.type === "tmpfs" && coversBind(mount.destination)),
   );
-  return (
-    managed.length === expected.size + expectedTmpfs.size &&
-    managed.every((mount) => {
-      if (mount.type === "tmpfs") {
-        const tmpfs = expectedTmpfs.get(mount.destination);
-        return tmpfs !== undefined && mount.writable === !tmpfs.readOnly;
-      }
-      const bind = expected.get(mount.destination);
-      return (
-        bind !== undefined &&
-        mount.type === "bind" &&
-        getSandboxHostPathPolicyKey(mount.source) === getSandboxHostPathPolicyKey(bind.host) &&
-        mount.writable === !bind.options.split(",").includes("ro")
-      );
-    })
+  const mountMatches = (mount: (typeof actual)[number]) => {
+    if (mount.type === "tmpfs") {
+      const tmpfs = expectedTmpfs.get(mount.destination);
+      return tmpfs !== undefined && mount.writable === !tmpfs.readOnly;
+    }
+    const bind = expected.get(mount.destination);
+    return (
+      bind !== undefined &&
+      mount.type === "bind" &&
+      getSandboxHostPathPolicyKey(mount.source) === getSandboxHostPathPolicyKey(bind.host) &&
+      mount.writable === !bind.options.split(",").includes("ro")
+    );
+  };
+  const matches =
+    managed.length === expected.size + expectedTmpfs.size && managed.every(mountMatches);
+  if (matches) {
+    return "match";
+  }
+  const actualTargets = new Set(actual.map((mount) => mount.destination));
+  const added = [...params.plan.protectedTargets, ...(params.plan.pinnedAncestors ?? [])].filter(
+    (target) => !actualTargets.has(target),
   );
+  return actual.every((mount) => mount.type === "bind" || mount.type === "tmpfs") &&
+    managed.length + added.length === expected.size + expectedTmpfs.size &&
+    managed.every(mountMatches)
+    ? "protected-mounts-added"
+    : "changed";
+}
+
+export async function sandboxContainerShowsWorkspacePaths(params: {
+  engine: SandboxContainerEngine;
+  containerName: string;
+  workspaceDir: string;
+  containerRoot: string;
+  targets: readonly string[];
+  assertCurrent: () => void;
+}): Promise<boolean> {
+  params.assertCurrent();
+  const identity = await execContainer(
+    params.engine,
+    ["inspect", "-f", "{{.Id}} {{.State.Running}} {{.State.Paused}}", params.containerName],
+    { signal: AbortSignal.timeout(5_000) },
+  );
+  params.assertCurrent();
+  const [id, running, paused] = identity.stdout.trim().split(/\s+/u);
+  if (
+    !id ||
+    !/^[a-f0-9]{64}$/u.test(id) ||
+    !["true", "false"].includes(running ?? "") ||
+    paused !== "false"
+  ) {
+    return false;
+  }
+  const selected = { ...params, containerName: id };
+  const namespace = await resolveDockerSourceNamespace(params.engine);
+  params.assertCurrent();
+  const planned = namespace
+    ? translateSandboxMountSources({
+        source: params.workspaceDir,
+        containerPath: params.containerRoot,
+        allowedRoots: [params.workspaceDir],
+        mounts: namespace,
+        readOnly: true,
+        shadowedTargets: [],
+      })
+    : [
+        {
+          hostPath: params.workspaceDir,
+          containerPath: normalizeMountContainerPath(params.containerRoot),
+        },
+      ];
+  const actual = await inspectSandboxMounts(selected);
+  params.assertCurrent();
+  const masks = running === "true" ? await resolveSandboxContainerOnlyMounts(selected) : [];
+  params.assertCurrent();
+  return params.targets.every((input) => {
+    const target = normalizeMountContainerPath(input);
+    const covering = actual
+      .filter((mount) => isPathInsideContainerRoot(mount.destination, target))
+      .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+    const expected =
+      covering === undefined
+        ? undefined
+        : planned
+            .filter((mount) => isPathInsideContainerRoot(mount.containerPath, covering.destination))
+            .toSorted((a, b) => b.containerPath.length - a.containerPath.length)
+            .map((mount) => ({
+              hostPath: path.posix.join(
+                mount.hostPath,
+                path.posix.relative(mount.containerPath, covering.destination),
+              ),
+            }))[0];
+    return (
+      covering?.type === "bind" &&
+      expected !== undefined &&
+      getSandboxHostPathPolicyKey(covering.source) ===
+        getSandboxHostPathPolicyKey(expected.hostPath) &&
+      !masks.some(
+        (mask) =>
+          isPathInsideContainerRoot(mask, target) && mask.length >= covering.destination.length,
+      )
+    );
+  });
 }

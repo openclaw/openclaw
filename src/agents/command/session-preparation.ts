@@ -1,107 +1,46 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import type { ThinkLevel, VerboseLevel } from "../../auto-reply/thinking.js";
-import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import {
-  isMainRestartRecoveryCandidate,
-  normalizeMainSessionRecoveryRunFences,
-} from "../../config/sessions/restart-recovery-state.js";
+  buildGroupIntro,
+  buildSourceConversationContext,
+  defaultGroupActivation,
+  resolveGroupRequireMention,
+} from "../../auto-reply/reply/groups.js";
+import { buildInboundMetaSystemPrompt } from "../../auto-reply/reply/inbound-meta.js";
+import { prepareReplyConversation } from "../../auto-reply/reply/prompt-session-context.js";
+import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
+import {
+  normalizeVerboseLevel,
+  type ThinkLevel,
+  type VerboseLevel,
+} from "../../auto-reply/thinking.js";
+import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-prompt.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
-import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
+import { normalizeOptionalAccountId } from "../../routing/account-id.js";
+import { isCronSessionKey, isSubagentSessionKey } from "../../routing/session-key.js";
+import {
+  isSubagentCoordinationInputProvenance,
+  readHiddenWakeSource,
+} from "../../sessions/input-provenance.js";
 import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { resolveEffectiveAgentSkillFilter } from "../../skills/discovery/agent-filter.js";
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
-import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
-import {
-  buildCurrentRunRestartRecoveryClaim,
-  prepareCommandHarnessCompletionRecovery,
-} from "../agent-command-restart-recovery.js";
+import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { isInternalMessageChannel, resolveMessageChannel } from "../../utils/message-channel.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
-import { createRestartRecoveryOperatorSource } from "../operator-run-recovery-source.js";
-import { prepareCommandConversationContext } from "./conversation-context.js";
-import { resolveAgentRunContext } from "./run-context.js";
+import { isSyntheticSourceReplyTurn } from "../reply-completion.js";
 import { loadExecDefaultsRuntime, loadSkillsRuntime } from "./runtime-loaders.js";
-import type { AgentCommandOpts } from "./types.js";
+import type { AgentCommandOpts, AgentRunContext } from "./types.js";
 
 const log = createSubsystemLogger("agents/agent-command");
-
-export function prepareCommandSessionRecoveryEntry(
-  params: Omit<
-    Parameters<typeof prepareCommandHarnessCompletionRecovery>[0],
-    "hasDeliveryContext"
-  > & {
-    deliveryContext?: DeliveryContext;
-    now: number;
-    lifecycleGeneration: string;
-    isSessionRollover: boolean;
-  },
-) {
-  const { entry, sessionId, runId, opts, now, isSessionRollover } = params;
-  const { harnessCompletion, guardedHarnessCompletion, sourceOptions, isCompletionCurrent } =
-    prepareCommandHarnessCompletionRecovery({
-      ...params,
-      hasDeliveryContext: Boolean(params.deliveryContext),
-    });
-  const operatorSource =
-    entry.restartRecoveryDeliveryRunId !== runId &&
-    ((!sourceOptions.sourceRunId &&
-      (!opts.inputProvenance || opts.inputProvenance.kind === "external_user")) ||
-      (sourceOptions.sourceRunId === runId &&
-        opts.inputProvenance?.kind === "inter_session" &&
-        opts.inputProvenance.sourceTool === "subagent_settle"))
-      ? createRestartRecoveryOperatorSource({
-          authority: opts.operatorAuthority,
-          entry: { ...entry, sessionId },
-          agentId: params.agentId,
-          sessionKey: params.sessionKey,
-          sourceRunId: runId,
-          inputProvenance: opts.inputProvenance,
-        })
-      : undefined;
-  return {
-    guardedHarnessCompletion,
-    isCompletionCurrent,
-    nextEntry: {
-      ...entry,
-      sessionId,
-      updatedAt: now,
-      status: undefined,
-      abortedLastRun: false,
-      endedAt: undefined,
-      lastRunError: undefined,
-      restartRecoveryRuns: isMainRestartRecoveryCandidate(entry, params.sessionKey)
-        ? normalizeMainSessionRecoveryRunFences([
-            ...(entry.restartRecoveryRuns ?? []),
-            { runId, lifecycleGeneration: params.lifecycleGeneration },
-          ])
-        : entry.restartRecoveryRuns,
-      sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
-      lastInteractionAt: isSessionRollover ? now : entry.lastInteractionAt,
-      ...buildCurrentRunRestartRecoveryClaim({
-        deliveryContext: params.deliveryContext,
-        disableMessageTool: opts.disableMessageTool,
-        entry,
-        forceRestartSafeTools: opts.forceRestartSafeTools,
-        runId,
-        harnessCompletion,
-        ...sourceOptions,
-        ...(operatorSource
-          ? {
-              operatorSource,
-              sourceRunId: runId,
-              sourceIngress: sourceOptions.sourceIngress ?? operatorSource.snapshot.sourceIngress,
-            }
-          : {}),
-      }),
-    },
-  };
-}
 
 export async function prepareCommandSessionDiffBaseline(
   params: Parameters<typeof ensureSessionDiffBaseline>[0] & {
@@ -152,8 +91,13 @@ export async function prepareEmbeddedSessionState(params: {
 }) {
   const requestedThinkLevel = params.thinkOnce ?? params.thinkOverride ?? params.persistedThinking;
   const resolvedVerboseLevel =
-    params.verboseOverride ?? params.persistedVerbose ?? params.verboseDefault;
-  const coordination = isSubagentCoordinationInputProvenance(params.opts.inputProvenance);
+    normalizeVerboseLevel(params.opts.verboseOnce) ??
+    params.verboseOverride ??
+    params.persistedVerbose ??
+    params.verboseDefault;
+  const privateConversationWork =
+    params.opts.privateCompletion === true ||
+    isSubagentCoordinationInputProvenance(params.opts.inputProvenance);
 
   assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
   if (params.sessionKey || params.suppressVisibleSessionEffects) {
@@ -162,10 +106,10 @@ export async function prepareEmbeddedSessionState(params: {
       agentId: params.sessionAgentId,
       lifecycleGeneration: params.lifecycleGeneration,
       verboseLevel: resolvedVerboseLevel,
-      isControlUiVisible: !params.suppressVisibleSessionEffects && !coordination,
-      ...(coordination ? { projectSessionMessages: false } : {}),
-      // Node and local command ingress may not have a separate chat activity owner.
-      projectSessionActive: !params.suppressVisibleSessionEffects && !coordination,
+      wakeSource: readHiddenWakeSource(params.opts.inputProvenance),
+      isControlUiVisible: !params.suppressVisibleSessionEffects && !privateConversationWork,
+      ...(privateConversationWork ? { projectSessionMessages: false } : {}),
+      projectSessionActive: !params.suppressVisibleSessionEffects && !privateConversationWork,
     });
   }
 
@@ -184,15 +128,13 @@ export async function prepareEmbeddedSessionState(params: {
   });
   const skillSnapshotState = await resolveReusableWorkspaceSkillSnapshot({
     workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.sessionAgentId),
-    ...resolveSessionSkillExecutionWorkspace(
-      sessionEntry?.worktree?.canonicalWorkspaceDir,
-      params.executionWorkspaceDir,
-    ),
+    ...resolveSessionSkillExecutionWorkspace(sessionEntry, params.executionWorkspaceDir),
     config: params.cfg,
     agentId: params.sessionAgentId,
     existingSnapshot: params.isNewSession ? undefined : currentSkillsSnapshot,
     librarySelections: sessionEntry?.skillLibrarySelections,
     skillFilter,
+    skillOverrides: sessionEntry?.toolOverrides?.skills,
     assertCurrent: () => assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration),
     resolveEligibility: () => ({
       nodeSkills: nodeSkillsEligibility,
@@ -200,8 +142,6 @@ export async function prepareEmbeddedSessionState(params: {
         advertiseExecNode: nodeSkillsEligibility.canExec,
       }),
     }),
-    // A one-shot caller has no later turn to consume invalidations; persistent
-    // watchers would keep its process alive after the reply has completed.
     watch: params.watchSkills && params.opts.oneShotCliRun !== true,
     ...(params.pluginMetadataSnapshot
       ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
@@ -235,7 +175,6 @@ export async function prepareEmbeddedSessionState(params: {
     if (updateSkills) {
       patch.skillsSnapshot = skillsSnapshot;
     }
-    // Persist non-model-dependent state first; thinking waits for runtime validation.
     if (touchSession) {
       patch.lastInteractionAt = now;
       patch.agentStatus = undefined;
@@ -266,7 +205,6 @@ export async function prepareEmbeddedSessionState(params: {
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
       params.opts.abortSignal?.throwIfAborted();
       params.opts.assertSourceCurrent?.();
-      params.opts.operatorAuthority?.assertCurrent();
     };
     await recordSessionHumanDirectMessage(
       {
@@ -284,14 +222,138 @@ export async function prepareEmbeddedSessionState(params: {
     assertSignalCurrent();
   }
 
-  const runContext = resolveAgentRunContext(params.opts);
+  const { cfg, opts, sessionAgentId } = params;
+  const runContext: AgentRunContext = opts.runContext ? { ...opts.runContext } : {};
+  const normalizedChannel = resolveMessageChannel(
+    runContext.messageChannel ?? opts.messageChannel,
+    opts.replyChannel ?? opts.channel,
+  );
+  if (normalizedChannel) {
+    runContext.messageChannel = normalizedChannel;
+  }
+  const normalizedAccountId = normalizeOptionalAccountId(runContext.accountId ?? opts.accountId);
+  if (normalizedAccountId) {
+    runContext.accountId = normalizedAccountId;
+  }
+  for (const key of ["groupId", "groupChannel", "groupSpace"] as const) {
+    const value = (runContext[key] ?? opts[key])?.toString().trim();
+    if (value) {
+      runContext[key] = value;
+    }
+  }
+  if (runContext.currentThreadTs == null) {
+    const threadId = stringifyRouteThreadId(opts.threadId);
+    if (threadId) {
+      runContext.currentThreadTs = threadId;
+    }
+  }
+  if (!runContext.currentChannelId && opts.to) {
+    const trimmedTo = opts.to.trim();
+    if (trimmedTo) {
+      runContext.currentChannelId = trimmedTo;
+    }
+  }
+  const conversationTurn =
+    !isSubagentSessionKey(sessionKey) &&
+    !isCronSessionKey(sessionKey) &&
+    isSyntheticSourceReplyTurn(opts);
+  const delivering = opts.deliver === true || opts.sourceReplyDeliveryMode === "message_tool_only";
+  const storedRoute =
+    conversationTurn &&
+    (!delivering || isInternalMessageChannel(opts.replyChannel ?? runContext.messageChannel))
+      ? deliveryContextFromSession(sessionEntry)
+      : undefined;
+  const deliveryFormat =
+    (delivering || storedRoute !== undefined) &&
+    buildDeliveryFormatPrompt({
+      cfg,
+      channel: storedRoute ? storedRoute.channel : (opts.replyChannel ?? runContext.messageChannel),
+      accountId: storedRoute
+        ? storedRoute.accountId
+        : (opts.replyAccountId ?? runContext.accountId),
+      agentId: sessionAgentId,
+      allowBootstrap: true,
+    });
+  let conversationPrompt: string | undefined;
+  if (sessionEntry && conversationTurn) {
+    const currentRoute = storedRoute ? undefined : runContext;
+    const conversation = prepareReplyConversation({
+      sessionEntry,
+      ctx: {
+        InternalTurnSource: "event",
+        Provider: currentRoute?.messageChannel,
+        Surface: currentRoute?.messageChannel,
+        ChatType: sessionEntry.delivery?.kind === "internal" ? sessionEntry.chatType : undefined,
+        OriginatingChannel: currentRoute?.messageChannel,
+        OriginatingTo: currentRoute?.currentChannelId,
+        AccountId: currentRoute?.accountId,
+        MessageThreadId: currentRoute?.currentThreadTs,
+      },
+    });
+    const ctx = { ...conversation.fields, CommandAuthorized: false };
+    const shared = ctx.ChatType === "group" || ctx.ChatType === "channel";
+    const sourceContext = buildSourceConversationContext({
+      sessionCtx: ctx,
+      sourceReplyDeliveryMode: await resolveSessionStableReplyMode({
+        cfg,
+        ctx,
+        sessionEntry,
+        sessionAgentId,
+        sessionKey,
+      }),
+    });
+    if (sourceContext) {
+      const metadata = buildInboundMetaSystemPrompt(ctx, cfg, { includeFormattingHints: false });
+      conversationPrompt = [
+        deliveryFormat ? `${metadata}\n${deliveryFormat}` : metadata,
+        sourceContext,
+        shared &&
+          buildGroupIntro({
+            activation: conversation.activation,
+            defaultActivation: defaultGroupActivation(
+              await resolveGroupRequireMention({ cfg, group: conversation.group }),
+            ),
+          }),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    }
+  }
+  const returnedResultPrompt =
+    !opts.extraSystemPromptTurnContext &&
+    opts.extraSystemPrompt &&
+    (opts.replyExpectation === "optional" || opts.privateCompletion === true) &&
+    opts.inputProvenance?.kind === "inter_session" &&
+    opts.inputProvenance.sourceTool === "subagent_announce";
+  let preparedOpts = opts;
+  if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
+    const extraSystemPrompt = [
+      conversationPrompt,
+      opts.extraSystemPrompt,
+      !conversationPrompt && deliveryFormat,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    preparedOpts = {
+      ...opts,
+      extraSystemPrompt,
+      ...(conversationPrompt ? { silentReplyPromptMode: "none" as const } : {}),
+      extraSystemPromptTurnContext: {
+        start:
+          returnedResultPrompt || conversationPrompt || !opts.extraSystemPrompt
+            ? 0
+            : opts.extraSystemPrompt.length + 2,
+        text: returnedResultPrompt ? extraSystemPrompt : conversationPrompt || deliveryFormat || "",
+      },
+    };
+  }
   return {
     sessionEntry,
     requestedThinkLevel,
     resolvedVerboseLevel,
     skillsSnapshot,
     runContext,
-    opts: await prepareCommandConversationContext({ ...params, sessionEntry, runContext }),
+    opts: preparedOpts,
   };
 }
 

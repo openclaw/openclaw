@@ -1,13 +1,9 @@
 import type { SqliteIntegrityCheckOptions } from "../infra/sqlite-integrity.js";
 import { SCHEMA_MIGRATION_BACKUP_TABLES } from "./schema-migration-backup-tables.js";
+import { resolveSchemaMigrationIntegrityTables } from "./schema-migration-integrity-tables.js";
 
-type SchemaMigration = {
-  kind: "agent" | "state";
-  foundVersion: number;
-  supportedVersion: number;
-};
+type SchemaMigration = Parameters<typeof resolveSchemaMigrationIntegrityTables>[0];
 
-/** Missing steps and same-version repairs retain the full-file recovery contract. */
 export function resolveSchemaMigrationBackupTables(
   migration: SchemaMigration,
 ): readonly string[] | undefined {
@@ -24,21 +20,26 @@ export function resolveSchemaMigrationBackupTables(
       tables.add(table);
     }
   }
-  // Older update drivers can defer publication while content migrations advance.
   if (migration.kind === "state") {
     tables.add("config_machine_state");
   }
   return [...tables].toSorted();
 }
 
-/** Undeclared migrations and same-version repairs retain full verification. */
 export function resolveSchemaMigrationIntegrityCheck(
   migration: SchemaMigration,
   check: "quick" | "full" = "quick",
 ): SqliteIntegrityCheckOptions {
   if (check === "full") {
-    return { check };
+    return { check: "full" };
   }
-  const tables = resolveSchemaMigrationBackupTables(migration);
-  return tables ? { check, tables } : { check: "full" };
+  return {
+    check,
+    tables: resolveSchemaMigrationIntegrityTables(migration),
+    ...(migration.kind === "agent" &&
+    migration.foundVersion > 0 &&
+    migration.foundVersion < migration.supportedVersion
+      ? { schemaOnly: true as const }
+      : {}),
+  };
 }

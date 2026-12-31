@@ -2,6 +2,22 @@ import { describe, expect, it } from "vitest";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 describe("system prompt messaging routing", () => {
+  it("routes local HTML publication through the available current-conversation message tool", () => {
+    const prompt = (channel: string, toolNames: string[]) =>
+      buildAgentSystemPrompt({
+        workspaceDir: "/tmp/openclaw",
+        toolNames,
+        sourceReplyDeliveryMode: "automatic",
+        runtimeInfo: { channel },
+      });
+    const htmlAttachment = /local HTML report[^\n]*`message\(action=send, media=<path>\)`/i;
+    const webchat = prompt("webchat", ["message"]);
+    expect(webchat).toMatch(htmlAttachment);
+    expect(webchat).not.toMatch(/reply [^\n]*not through `message`/);
+    expect(prompt("webchat", ["read"])).not.toMatch(htmlAttachment);
+    expect(prompt("telegram", ["message"])).not.toMatch(htmlAttachment);
+  });
+
   it.each(["full", "minimal"] as const)(
     "keeps messaging routing and terminal reactions in %s prompts",
     (promptMode) => {
@@ -14,17 +30,9 @@ describe("system prompt messaging routing", () => {
       });
 
       expect(prompt).toContain(
-        "OpenClaw messaging: use available messaging tools, never shell commands, the CLI, curl, or direct RPC.",
+        "External services (e.g. email) may use authorized CLI/API under normal approvals.",
       );
-      expect(prompt).toContain("Missing messaging tools are not permission to use another route.");
-      expect(prompt).toContain("Subagents return results through their accepted completion path");
-      expect(prompt).toContain(
-        "Other services (e.g. email): user-authorized CLI/API use is allowed",
-      );
-      expect(prompt).toContain("normal tool permissions and approvals still apply");
-      expect(prompt).toContain(
-        "or a final reaction to the current source message: `message(action=react, final=true)`",
-      );
+      expect(prompt).toContain("`message(action=react, final=true)`");
       expect(prompt).not.toContain("Provider messaging: never exec/curl");
       expect(prompt).not.toContain("NO_REPLY");
       expect(prompt).not.toContain("user explicitly requests only a reaction");
@@ -43,13 +51,29 @@ describe("system prompt messaging routing", () => {
       runtimeInfo: { channel: testCase.channel, chatType: testCase.chatType },
     });
     expect(prompt.includes("## Silent Replies")).toBe(testCase.silent);
-    expect(prompt.includes("Only that whole reply is silent.")).toBe(testCase.silent);
+    expect(prompt.includes("Only a reply that is entirely NO_REPLY is silent")).toBe(
+      testCase.silent,
+    );
   });
+
+  it.each(["webchat", "discord", "telegram"])(
+    "does not invent button configuration for %s",
+    (channel) => {
+      const hint = "Channel-owned button guidance.";
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/tmp/openclaw",
+        toolNames: ["message"],
+        runtimeInfo: { channel },
+        messageToolHints: [hint],
+      });
+      expect(prompt).not.toContain(".capabilities.inlineButtons=");
+      expect(prompt).toContain(hint);
+    },
+  );
 
   it("omits silence guidance for a private completion on an external channel", () => {
     const prompt = buildAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",
-      sourceReplyDeliveryMode: "message_tool_only",
       silentReplyPromptMode: "none",
       toolNames: ["message"],
       runtimeInfo: { channel: "telegram" },

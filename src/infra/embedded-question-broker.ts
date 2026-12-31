@@ -21,7 +21,6 @@ import {
   QuestionManagerErrorCodes,
 } from "../gateway/question-manager.js";
 import { questionShapeError } from "../gateway/question-validation.js";
-import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import {
   getActiveAgentRunDelegatedAuthority,
@@ -43,21 +42,24 @@ function invalidRequest(message: string): GatewayClientRequestError {
   return new GatewayClientRequestError({ code: "INVALID_REQUEST", message });
 }
 
-/** Serves the question RPC contract for one embedded backend lifetime. */
 export class EmbeddedQuestionBroker {
   private readonly manager: QuestionManager;
-  private readonly listeners = new Set<(event: QuestionEvent) => void>();
   private stopped = false;
   private readonly removeAuthorityListener = registerAgentRunDelegatedAuthorityClosedHandler(() => {
     this.manager.cancelClosedAuthorities();
   });
 
-  constructor(scheduler: GatewayScheduler) {
+  constructor(
+    scheduler: GatewayScheduler,
+    private readonly onEvent?: (event: QuestionEvent) => void,
+  ) {
     this.manager = new QuestionManager(scheduler);
   }
 
-  subscribe(listener: (event: QuestionEvent) => void): () => void {
-    return registerListener(this.listeners, listener);
+  private notify(event: QuestionEvent): void {
+    try {
+      this.onEvent?.(event);
+    } catch {}
   }
 
   request(params: unknown, signal?: AbortSignal): QuestionRequestResult {
@@ -69,8 +71,6 @@ export class EmbeddedQuestionBroker {
       throw invalidRequest("Invalid question.request params");
     }
     if (params.questions.some((question) => question.secretStore)) {
-      // The Gateway owns admitted-run checks, atomic storage, and runtime refresh.
-      // A local prompt must not collect a value it cannot safely commit there.
       throw invalidRequest(EMBEDDED_SECRET_STORE_REQUEST_BLOCKER);
     }
     const error = questionShapeError(params.questions, {
@@ -88,13 +88,12 @@ export class EmbeddedQuestionBroker {
         : undefined);
     const isRequesterActive = () => {
       try {
+        caller?.receiptAuthority?.();
         return (
           !signal?.aborted &&
           !caller?.approvalSignals?.some((inputSignal) => inputSignal.aborted) &&
           (!caller?.operationalRunInstance || authority !== undefined) &&
-          (!authority || validateAgentRunDelegatedAuthority(authority)) &&
-          caller?.approvalAuthorityCheck?.() !== false &&
-          caller?.receiptAuthority?.() !== false
+          (!authority || validateAgentRunDelegatedAuthority(authority))
         );
       } catch {
         return false;
@@ -121,11 +120,11 @@ export class EmbeddedQuestionBroker {
         : undefined,
       onResolved: (event) => {
         signal?.removeEventListener("abort", abort);
-        notifyListeners(this.listeners, { event: "question.resolved", payload: event });
+        this.notify({ event: "question.resolved", payload: event });
       },
     });
     signal?.addEventListener("abort", abort, { once: true });
-    notifyListeners(this.listeners, { event: "question.requested", payload: record });
+    this.notify({ event: "question.requested", payload: record });
     return { id: record.id, expiresAtMs: record.expiresAtMs };
   }
 
@@ -195,7 +194,6 @@ export class EmbeddedQuestionBroker {
       }
     } catch (error) {
       if (error instanceof QuestionManagerError) {
-        // Shared tool cancellation/recovery reads these protocol error reasons.
         throw new GatewayClientRequestError({
           code: "INVALID_REQUEST",
           message: error.message,
@@ -216,7 +214,6 @@ export class EmbeddedQuestionBroker {
       this.manager.cancel(question.id, "tui:embedded:stopped");
     }
     this.manager.close();
-    this.listeners.clear();
   }
 }
 

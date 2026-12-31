@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
+import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage, hasErrnoCode } from "./errors.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import {
@@ -40,8 +40,10 @@ import {
 } from "./package-update-filesystem.js";
 import {
   createPackageIntegrityReader,
+  packageIntegrityMatches,
   type PackageIntegrityFingerprint,
 } from "./package-update-integrity.js";
+import { publicationExchange } from "./package-update-publication-exchange.js";
 import {
   copyPackagePublicationTree,
   createPackagePublicationTreeMatcher,
@@ -62,7 +64,12 @@ export function createPublicationOwner(
   let record = initial;
   let descriptor = record.descriptor;
   let privateCandidate = freshlyPrepared;
-  const trees = createPackagePublicationTreeMatcher(descriptor, onWarning, () => privateCandidate);
+  const trees = createPackagePublicationTreeMatcher(
+    descriptor,
+    onWarning,
+    () => privateCandidate,
+    assertion,
+  );
   const matches = trees.matches;
   let retirementSelected: "previous" | "candidate" | undefined;
   const live = descriptor.authority.installKey;
@@ -74,8 +81,6 @@ export function createPublicationOwner(
       contents,
     );
   const root = (name: string) => path.join(anchor, name);
-  // Creation can lose its acknowledgement before custody is journaled. Keep
-  // that empty staging object outside the anchor so recovery can still abort.
   const copyRoot = `${anchor}.copy-${descriptor.operationId}`;
   const custodyPath = (name: "anchor" | "helper") => {
     if (record.phase !== "preparing") {
@@ -127,16 +132,14 @@ export function createPublicationOwner(
       }
     }
   };
-  const assertCurrent = () => {
+  const assertCurrent = (assertJournalCurrent = journal.assertCurrent) => {
     assertion();
-    journal.assertCurrent(record);
+    assertJournalCurrent(record);
     let currentAnchor: string | null;
     try {
       currentAnchor = privatePackageActivationIdentity(custodyPath("anchor"), "anchor");
     } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
+      ignoreMissingPath(error);
       currentAnchor = null;
     }
     if (
@@ -234,6 +237,7 @@ export function createPublicationOwner(
     }
     return { selected, previous, candidate, launcherStates };
   };
+  const exchange = publicationExchange(anchor, () => record, assertCurrent, transition, inspect);
   const verifyClosure = async () => {
     assertion();
     assertInventory();
@@ -267,7 +271,6 @@ export function createPublicationOwner(
         throw new Error("Package selection changed during persistence.");
       }
     };
-    // Persist both sides even when recovery observes a rename whose acknowledgment was lost.
     for (const directory of [anchor, path.dirname(live)]) {
       assertSelected();
       const outcome = await syncDirectory(directory);
@@ -348,7 +351,7 @@ export function createPublicationOwner(
     transition("publishing", { kind: "copy-previous", identity });
     const reader = createPackageIntegrityReader();
     const source = await reader.tree(live, live, descriptor.previous);
-    if (!isDeepStrictEqual(source, descriptor.previous)) {
+    if (!packageIntegrityMatches(descriptor.previous, source)) {
       throw new Error("Package copy source changed.");
     }
     await copyPackagePublicationTree(live, copyRoot, assertCopy);
@@ -373,6 +376,7 @@ export function createPublicationOwner(
       }
       await discardIncompleteCopy();
       await finishCopiedDisplacement();
+      await exchange.restore();
       let observed = await inspect();
       assertCurrent();
       if (resume && observed.selected === "previous" && !observed.previous) {
@@ -382,6 +386,7 @@ export function createPublicationOwner(
         transition("aborted");
         return packageActivationStatus(record);
       }
+      observed = (await exchange.publish(resume, observed, onDisplaced)) ?? observed;
       if (observed.selected === "previous") {
         transition("publishing", { kind: "displace" });
         assertCurrent();
@@ -409,7 +414,6 @@ export function createPublicationOwner(
         await persistPackageSelection("displaced");
       }
       if (observed.selected !== "candidate") {
-        // Recheck the candidate before publishing its directory.
         await inspect("staged");
         transition("publishing", { kind: "publish" });
         await activateStagedNpmPackageRoot(root("candidate"), live, () => {
@@ -430,7 +434,6 @@ export function createPublicationOwner(
         if (observed.launcherStates.get(entry.name) === "candidate") {
           const destination = path.join(descriptor.binDir, entry.name);
           const id = packageActivationIdentity(destination, "launcher");
-          // The rename may have succeeded before its directory sync/ack failed.
           requireDirectorySync(
             await syncDirectory(descriptor.binDir),
             "Recovered package launcher",
@@ -459,8 +462,6 @@ export function createPublicationOwner(
             }
           },
           (staged) => {
-            // The destination preimage is required only before publication. The
-            // continuing authority also runs after rename, against the new inode.
             assertCurrent();
             if (
               entryIdentity(path.join(descriptor.binDir, entry.name), "launcher") !==
@@ -475,8 +476,6 @@ export function createPublicationOwner(
             });
           },
         );
-        // The intent contains the new inode before rename, so loss of this
-        // acknowledgement can be reconciled without accepting equal foreign bytes.
         const id = packageActivationIdentity(path.join(descriptor.binDir, entry.name), "launcher");
         transition("publishing", null, [
           ...record.publications,
@@ -559,13 +558,10 @@ export function createPublicationOwner(
       if (id !== expected) {
         throw new Error("Retirement target identity changed.");
       }
-      // Intent survives partial recursive removal; resumption still requires
-      // this exact private root, never a newly created directory with equal bytes.
       transition("retiring", { kind: "remove", name, identity: id, selected });
+      using reader = journal.createAssertionReader();
       await removePackagePath(target, () => {
-        assertCurrent();
-        // The removal owner also checks authority after its final unlink. That
-        // intended absence is safe; a replacement directory never is.
+        assertCurrent(reader.assertCurrent);
         const current = entryIdentity(target, true);
         if (current !== null && current !== id) {
           throw new Error("Retirement target changed before removal.");
@@ -589,8 +585,6 @@ export function createPublicationOwner(
         }
         await fsp.rmdir(anchor);
       }
-      // Persist removal even when resuming its lost acknowledgement. The journal
-      // must not outlive the directory entry change and skip a resurrected anchor.
       assertCurrent();
       requireDirectorySync(await syncDirectory(path.dirname(anchor)), "Package anchor retirement");
       assertCurrent();
@@ -625,9 +619,6 @@ export function createPublicationOwner(
     }
     return packageActivationStatus(record);
   };
-  // Callers have elected retirement after verified publication, restoration, or
-  // untouched-preparation refusal. Raw recovery entrypoints retain strict retirement;
-  // they never infer completion from an unverified package.
   const retireVerified = async (
     onSettled?: (detail: string) => void,
   ): Promise<string | undefined> => {
@@ -659,6 +650,7 @@ export function createPublicationOwner(
       privateCandidate = false;
       assertCurrent();
       await discardIncompleteCopy();
+      await exchange.restore();
       const observed = await inspect();
       assertCurrent();
       if (
@@ -669,8 +661,6 @@ export function createPublicationOwner(
         transition("aborted");
         return false;
       }
-      // Disarm before any restore or its compensating moves. Failure to commit
-      // this fact forbids compensation; a killed rollback never becomes forward repair.
       transition("rollback-in-progress", record.intent);
       await finishCopiedDisplacement();
       return observed.previous ? descriptor.previous : false;
@@ -688,7 +678,6 @@ export function createPublicationOwner(
     async restored() {
       assertCurrent();
       assertSelectedLaunchers(record, "previous");
-      // Restoration also removes launchers that did not exist in the old package.
       const outcome = await syncDirectory(descriptor.binDir);
       assertCurrent();
       assertSelectedLaunchers(record, "previous");
@@ -708,6 +697,7 @@ export function createPublicationOwner(
       transition("rolled-back", null, publications);
     },
     status: () => packageActivationStatus(record),
+    exchangeOutcome: exchange.outcome,
     assertCurrent,
   };
 }

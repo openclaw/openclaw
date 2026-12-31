@@ -1,16 +1,11 @@
-// Tencent config compatibility repairs shipped TokenHub model allowlists.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 
 const TENCENT_TOKENHUB_HY3_MODEL_REF = "tencent-tokenhub/hy3";
 const TENCENT_TOKENHUB_HY3_PREVIEW_MODEL_REF = "tencent-tokenhub/hy3-preview";
 const TENCENT_TOKENHUB_HY4_PREVIEW_MODEL_REF = "tencent-tokenhub/hy4-preview";
 
-// Legacy Hy3 preview configs migrate to Hy3, not the fresh-onboarding default.
-// Pin this independently of the manifest: a default rotation must not silently
-// upgrade existing users to Hy4 with different pricing and model access.
 const TENCENT_TOKENHUB_MIGRATION_TARGET_MODEL_REF = TENCENT_TOKENHUB_HY3_MODEL_REF;
 
-// Ordered so the repaired allowlist matches onboard.ts's alias order.
 const TENCENT_TOKENHUB_MANAGED_MODEL_REFS = [
   TENCENT_TOKENHUB_HY4_PREVIEW_MODEL_REF,
   TENCENT_TOKENHUB_HY3_MODEL_REF,
@@ -28,10 +23,6 @@ const TENCENT_TOKENHUB_MODEL_ALIASES: Record<TencentTokenHubManagedModelRef, str
 type AgentDefaults = NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>;
 type AgentDefaultModel = AgentDefaults["model"];
 
-// Only the deprecated hy3-preview ref is migrated. hy3 is a GA model, and
-// hy4-preview is a preview that additionally requires the API key's
-// allowed-model scope to cover hy4, so silently moving a working hy3 primary
-// onto it would break live setups with err_code=401006.
 function migrateDefaultModel(model: AgentDefaultModel): {
   model: AgentDefaultModel;
   changed: boolean;

@@ -1,33 +1,37 @@
+import buffer from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { hasErrnoCode } from "../../infra/errno.js";
 import {
   createGitCommandError,
   enqueueGitRefMutation,
   executeGitCommand,
   executeGitCommandBytes,
   executeGitCommandBuffered,
+  GitCommandTimeoutError,
   normalizeGitPathForFilesystem,
   requireGitCommandOutput,
   type GitBufferedCommandOptions,
   type GitCommandOptions,
 } from "../../infra/git-exec.js";
+import { appendGitConfig, gitMaintenanceEnvironment } from "../../infra/git-maintenance-env.js";
 import { withGitRepositoryRepair } from "../../infra/git-repository-repair.js";
 import { hasGitWorkerContext, requestGitWorkerCommand } from "../../infra/git-worker-context.js";
+import { lstatIfExists } from "../../infra/path-existence.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../../infra/process-env.js";
 import {
   decodeWindowsOutputBuffer,
   resolveWindowsConsoleEncoding,
 } from "../../infra/windows-encoding.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { BufferedCommandResult } from "../../process/exec.js";
 
 export type GitResult = Awaited<ReturnType<typeof executeGitCommand>>;
 export { findGitCheckoutRoot, insideGitCheckout } from "../workspace-git.js";
 
-// Materializing checkout objects gets extra time without extending other Git commands or setup.
 export const WORKTREE_CHECKOUT_TIMEOUT_MS = 300_000;
 const REPAIRABLE_FETCH_FLAGS = new Set([
+  "--quiet",
   "--no-auto-maintenance",
   "--refetch",
   "--no-tags",
@@ -53,13 +57,6 @@ function withNoGlob(value: string | undefined): string {
   return value ? `${value} noglob` : "noglob";
 }
 
-/**
- * Gateway-run Git must never execute repository hooks or filesystem monitors;
- * the admin-gated setup script is the sole intentional repository-code path.
- * Exported so other Gateway-owned callers that must bypass the `runGit`/
- * `requireGit*` wrappers (e.g. a buffered, non-throwing invocation with a
- * custom timeout) still pin the same invariant instead of reimplementing it.
- */
 export function gitEnvironment(
   env?: NodeJS.ProcessEnv,
   args: readonly string[] = [],
@@ -67,29 +64,20 @@ export function gitEnvironment(
   inheritedEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const baseEnv = env ?? inheritedEnv;
-  // Callers may supply only Git-specific overrides. Resolve against the inherited
-  // child environment first so preserving revision arguments cannot discard policy.
   const effectiveWindowsEnv =
     platform === "win32" && args.some((arg) => arg.endsWith("^{commit}"))
       ? mergeProcessEnv([inheritedEnv, env], platform)
       : undefined;
   const windowsNoGlob = effectiveWindowsEnv
     ? {
-        // MSYS2/Cygwin expand braces before Git sees argv. Keep revision
-        // expressions such as HEAD^{commit} literal within this Git owner.
         MSYS: withNoGlob(resolveEnvironmentValue(effectiveWindowsEnv, "MSYS", platform)),
         CYGWIN: withNoGlob(resolveEnvironmentValue(effectiveWindowsEnv, "CYGWIN", platform)),
       }
     : {};
-  return {
-    ...baseEnv,
-    ...windowsNoGlob,
-    GIT_CONFIG_COUNT: "2",
-    GIT_CONFIG_KEY_0: "core.hooksPath",
-    GIT_CONFIG_VALUE_0: os.devNull,
-    GIT_CONFIG_KEY_1: "core.fsmonitor",
-    GIT_CONFIG_VALUE_1: "false",
-  };
+  return appendGitConfig(gitMaintenanceEnvironment({ ...baseEnv, ...windowsNoGlob }), [
+    ["core.hooksPath", os.devNull],
+    ["core.fsmonitor", "false"],
+  ]);
 }
 
 export async function runGit(
@@ -119,7 +107,6 @@ export async function runGit(
   return await runOwnedGitCommand(cwd, args, options, executeGitCommand);
 }
 
-/** Parent-only command execution for text consumers whose decoding runs in a worker. */
 export async function runGitBytes(
   cwd: string,
   args: string[],
@@ -154,18 +141,15 @@ async function runOwnedGitCommand<
           baseEnv,
           env,
           input: gitArgs === args ? options.input : undefined,
-          // Fetch can prune refs and start maintenance; keep its follow-on writes owned.
           killProcessTree: options.killProcessTree ?? (args[0] === "fetch" && gitArgs === args),
         });
       const result = await run();
       if (gitArgs !== args || args[0] !== "fetch" || result.code !== 128) {
         return result;
       }
-      // Admit our origin fetches, including the default-branch owner's canonical refspec.
-      // Unknown option values (such as --server-option origin) cannot select a remote.
       const [remote, refspec, ...extra] = args
         .slice(1)
-        .filter((arg) => !REPAIRABLE_FETCH_FLAGS.has(arg));
+        .filter((arg) => !REPAIRABLE_FETCH_FLAGS.has(arg) && !arg.startsWith("--negotiation-tip="));
       if (
         remote !== "origin" ||
         extra.length > 0 ||
@@ -204,11 +188,12 @@ async function withGitRefAdmission<
   signal?: AbortSignal,
   refMutationDirectory?: string,
 ): Promise<T> {
+  const registration = args[0] === "worktree" && args[1] === "add" && !args.includes("--detach");
   const mutatesRefs =
     args[0] === "fetch" ||
     args[0] === "update-ref" ||
     args[0] === "merge" ||
-    (args[0] === "worktree" && args[1] === "add" && !args.includes("--detach")) ||
+    registration ||
     (args[0] === "symbolic-ref" && args.length === 3 && !args[1]?.startsWith("-")) ||
     (args[0] === "branch" &&
       args.some((arg) => arg === "-d" || arg === "-D" || arg === "--delete"));
@@ -232,28 +217,53 @@ async function withGitRefAdmission<
             ),
             windowsEncoding: resolveWindowsConsoleEncoding(),
           });
+    commonDir = gitPathOutput(commonDir);
   }
   let entered = false;
+  const waiting = registration ? new AbortController() : undefined;
+  const notice = waiting
+    ? setTimeout(() => {
+        createSubsystemLogger("agents/worktrees").warn(
+          "Managed worktree registration is waiting for repository repair or another Git operation (30-second wait limit).",
+        );
+      }, 1_000)
+    : undefined;
+  const deadline = waiting
+    ? setTimeout(
+        () =>
+          waiting.abort(
+            new GitCommandTimeoutError(
+              "Managed worktree registration timed out waiting for repository repair or another Git operation. Retry creating the workspace after that operation finishes.",
+            ),
+          ),
+        30_000,
+      )
+    : undefined;
+  const endWait = () => {
+    clearTimeout(notice);
+    clearTimeout(deadline);
+  };
   try {
     return await enqueueGitRefMutation(
       cwd,
-      commonDir.trim(),
+      commonDir,
       () => {
         entered = true;
+        endWait();
         return run(args);
       },
-      signal,
+      waiting ? (signal ? AbortSignal.any([signal, waiting.signal]) : waiting.signal) : signal,
     );
   } catch (error) {
     if (!entered && signal?.aborted && error === signal.reason) {
-      // The runner owns cancellation results and returns before spawning with this signal.
       return await run(args);
     }
     throw error;
+  } finally {
+    endWait();
   }
 }
 
-/** Byte-preserving Git transport shared by worker inventories and ordinary callers. */
 export async function runGitBuffered(
   cwd: string,
   args: string[],
@@ -301,30 +311,42 @@ export async function requireGit(
   return requireGitCommandOutput(`git ${args.join(" ")}`, result).trim();
 }
 
+function gitPathOutput(output: string): string {
+  return output.endsWith("\n") ? output.slice(0, output.endsWith("\r\n") ? -2 : -1) : output;
+}
+
+export async function requireGitPath(
+  cwd: string,
+  args: string[],
+  options: Parameters<typeof runGit>[2] = {},
+): Promise<string> {
+  const result = await runGit(cwd, args, options);
+  return normalizeGitPathForFilesystem(
+    gitPathOutput(requireGitCommandOutput(`git ${args.join(" ")}`, result)),
+  );
+}
+
 export async function requireGitBuffer(
   cwd: string,
   args: string[],
   options: Parameters<typeof runGitBuffered>[2] = {},
 ): Promise<Buffer> {
-  const result = await runGitBuffered(cwd, args, options);
+  const result = await runGitBuffered(cwd, args, {
+    maxOutputBytes: { stdout: buffer.constants.MAX_LENGTH },
+    ...options,
+  });
   if (result.termination !== "exit" || result.code !== 0) {
     throw createGitCommandError(`git ${args.join(" ")}`, result);
   }
   return result.stdout;
 }
 
-/** Git may return relative or Windows-native spellings for its administrative paths. */
 export async function resolveGitMetadataPath(
   cwd: string,
   name: string,
   options: GitCommandOptions = {},
 ): Promise<string> {
-  return path.resolve(
-    cwd,
-    normalizeGitPathForFilesystem(
-      await requireGit(cwd, ["rev-parse", "--git-path", name], options),
-    ),
-  );
+  return path.resolve(cwd, await requireGitPath(cwd, ["rev-parse", "--git-path", name], options));
 }
 
 function parseWorktreeList(output: string): WorktreeListEntry[] {
@@ -363,47 +385,51 @@ function parseWorktreeList(output: string): WorktreeListEntry[] {
   return entries;
 }
 
+async function readGitWorktreeList(
+  repoRoot: string,
+  options: Parameters<typeof runGit>[2] = {},
+): Promise<string> {
+  return requireGitCommandOutput(
+    "git worktree list",
+    await runGit(repoRoot, ["worktree", "list", "--porcelain", "-z"], options),
+  );
+}
+
+function* worktreePaths(output: string): Generator<string, undefined> {
+  for (const match of output.matchAll(/(?:^|\0)worktree ([^\0]*)/gu)) {
+    yield normalizeGitPathForFilesystem(match[1]!);
+  }
+}
+
 export async function listGitWorktrees(
   repoRoot: string,
   options: Parameters<typeof runGit>[2] = {},
 ): Promise<WorktreeListEntry[]> {
-  return parseWorktreeList(
-    requireGitCommandOutput(
-      "git worktree list",
-      await runGit(repoRoot, ["worktree", "list", "--porcelain", "-z"], options),
+  return parseWorktreeList(await readGitWorktreeList(repoRoot, options));
+}
+
+export async function readGitWorktreePathInventory(repoRoot: string) {
+  return new Set(
+    Array.from(worktreePaths(await readGitWorktreeList(repoRoot)), (checkout) =>
+      path.resolve(checkout),
     ),
   );
 }
 
-/** Resolve shared storage and its primary root without selecting or validating HEAD. */
 export async function resolveGitRepositoryPaths(
   sourceRoot: string,
   options: Parameters<typeof runGit>[2] = {},
 ): Promise<{ canonicalRoot: string; commonDir: string }> {
-  const commonRaw = normalizeGitPathForFilesystem(
-    await requireGit(sourceRoot, ["rev-parse", "--git-common-dir"], options),
-  );
+  const commonRaw = await requireGitPath(sourceRoot, ["rev-parse", "--git-common-dir"], options);
   const commonDir = await fs.realpath(path.resolve(sourceRoot, commonRaw));
-  const primary = (await listGitWorktrees(sourceRoot, options))[0]?.path ?? sourceRoot;
-  const canonicalRoot = await fs.realpath(primary);
+  const canonicalRoot = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : commonDir;
   return { canonicalRoot, commonDir };
 }
 
 export async function hasSelfContainedGitMetadata(checkoutRoot: string): Promise<boolean> {
-  return (await lstatIfExists(path.join(checkoutRoot, ".git")))?.isDirectory() ?? false;
+  return (await lstatIfExists(path.join(checkoutRoot, ".git"), "ENOENT"))?.isDirectory() ?? false;
 }
 
 export async function worktreePathExists(target: string): Promise<boolean> {
-  return (await lstatIfExists(target)) !== undefined;
-}
-
-export async function lstatIfExists(target: string) {
-  try {
-    return await fs.lstat(target);
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
-  }
+  return (await lstatIfExists(target, "ENOENT")) !== undefined;
 }

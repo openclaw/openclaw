@@ -1,4 +1,3 @@
-// Slack tests cover outbound delivery plugin behavior.
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import {
   addTestHook,
@@ -47,7 +46,6 @@ function withSyntheticSlackClient(
   client: Parameters<typeof sendMessageSlack>[2]["client"],
 ) {
   const sendOptions = { ...opts, client };
-  // These presentation tests use method mocks rather than the real request boundary.
   delete sendOptions.assertDirectAdapterHandoff;
   return sendOptions;
 }

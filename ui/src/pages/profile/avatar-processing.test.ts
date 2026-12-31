@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { processProfileAvatar, ProfileAvatarError } from "./avatar-processing.ts";
 
 function stubAvatarImage(width: number, height: number, bytes: Uint8Array<ArrayBuffer>) {
@@ -31,10 +32,7 @@ function stubAvatarImage(width: number, height: number, bytes: Uint8Array<ArrayB
 }
 
 describe("profile avatar processing", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ unstubGlobals: true });
 
   it("rejects unreasonable source files before browser image decoding", async () => {
     await expect(
@@ -74,7 +72,7 @@ describe("profile avatar processing", () => {
     );
 
     expect(drawImage).toHaveBeenCalledWith(expect.any(StubImage), 256, 0, 512, 512, 0, 0, 512, 512);
-    expect(result).toEqual({ mime: "image/png", avatarBase64: "AQID", byteLength: 3 });
+    expect(result).toEqual({ mime: "image/png", avatarBase64: "AQID" });
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:avatar");
   });
 });

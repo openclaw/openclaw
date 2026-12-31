@@ -1,10 +1,10 @@
+import { isRpcSourceRegistered } from "../../sessions/session-controller.rpc-sources.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { WebchatReplyMediaRequesterContext } from "../server-methods/chat-reply-media.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
 import { dispatchAgentRunFromGateway } from "./agent-run-dispatch.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 
-/** Prepare input and assistant media while dispatch retains the run's authority. */
 export function dispatchAgentRunWithMedia(
   dispatch: Parameters<typeof dispatchAgentRunFromGateway>[0],
   params: Pick<
@@ -26,7 +26,6 @@ export function dispatchAgentRunWithMedia(
     ? resolveChatSendCallerContext(params.client)
     : undefined;
   const runContext = ingressOpts.runContext;
-  // Preserve the dispatch object's execution-identity binding.
   dispatch.loadMedia = async () => {
     const cfg = dispatch.commandRuntimeContext?.config ?? params.cfg;
     if (params.prepared.imageUnderstandingModel) {
@@ -44,6 +43,7 @@ export function dispatchAgentRunWithMedia(
         channel: runContext?.messageChannel ?? ingressOpts.messageChannel,
         chatType: params.sessionEntry?.chatType,
         activeModel: params.prepared.imageUnderstandingModel,
+        inputProvenance: ingressOpts.inputProvenance,
         execution: {
           signal: abortController.signal,
           assertCurrent: () => dispatch.assertCurrent?.(),
@@ -58,8 +58,18 @@ export function dispatchAgentRunWithMedia(
     const { createAssistantCommentaryMediaCustody } =
       await import("../server-methods/chat-send-commentary-media.js");
     const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
+    const worker = params.client?.internal?.agentToolCaller?.workerMessageOwner;
     const mediaParams = {
       options: ingressOpts,
+      // Media is set up before admission. The run owns its ceiling by the time it produces output.
+      get workerPermissions() {
+        return worker
+          ? {
+              permissionMode:
+                admittedRunEntry?.adapter.permissionCeiling ?? params.sessionEntry?.permissionMode,
+            }
+          : undefined;
+      },
       incognito: dispatch.isIncognito === true,
       session: {
         agentId: params.activeSessionAgentId,
@@ -70,7 +80,11 @@ export function dispatchAgentRunWithMedia(
       },
       requesterContext: {
         ...caller,
+        participationCeiling: ingressOpts.operatorAuthority?.participationCeiling,
         SenderId: runContext?.senderId ?? caller?.SenderId,
+        SenderName: runContext?.senderName ?? caller?.SenderName,
+        SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
+        SenderE164: runContext?.senderE164 ?? caller?.SenderE164,
         GroupChannel: runContext?.groupChannel ?? ingressOpts.groupChannel ?? caller?.GroupChannel,
         GroupSpace: runContext?.groupSpace ?? ingressOpts.groupSpace ?? caller?.GroupSpace,
         Provider: runContext?.messageChannel ?? ingressOpts.messageChannel ?? caller?.Provider,
@@ -82,10 +96,10 @@ export function dispatchAgentRunWithMedia(
         try {
           dispatch.assertCurrent?.();
           return (
-            Boolean(admittedRunEntry) &&
-            dispatch.context.chatAbortControllers.get(dispatch.runId) === admittedRunEntry &&
-            admittedRunEntry?.controller === abortController &&
-            !admittedRunEntry.registrationCleanupRequested &&
+            admittedRunEntry !== undefined &&
+            isRpcSourceRegistered(admittedRunEntry) &&
+            admittedRunEntry.input.abortSignal === abortController.signal &&
+            !admittedRunEntry.input.retirementRequested &&
             !abortController.signal.aborted
           );
         } catch {

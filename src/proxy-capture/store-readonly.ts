@@ -32,7 +32,6 @@ export type DebugProxyCaptureReader = {
 
 export function listDebugProxyCaptureSessions(db: NodeSqliteDatabase, limit = 50) {
   const kysely = getNodeSqliteKysely<DebugProxyCaptureDatabase>(db);
-  // Preserve the grouped scan that selects sessions with equal start times.
   const sessions = kysely
     .selectFrom("capture_sessions")
     .select(["id", "started_at", "ended_at", "mode", "source_process", "proxy_url"])
@@ -59,7 +58,6 @@ export function listDebugProxyCaptureSessions(db: NodeSqliteDatabase, limit = 50
     )
     .orderBy("s.started_at", "desc");
   const { compiled, bind } = compileSqliteQueryBindings(() => query);
-  // Native reads retain the store's failure ownership without evicting its borrowed DB.
   return db /* sqlite-allow-raw -- Execute Kysely SQL with native failure ownership. */
     .prepare(compiled.sql)
     .all(...bind(undefined)) as InferResult<typeof query>; // SAFETY: Native columns follow this generated projection.
@@ -94,7 +92,6 @@ export function queryDebugProxyCapturePreset(
   const locations = events.select(["host", "path"]);
   const count = kysely.fn.countAll<number>();
   let query: Compilable<CaptureQueryRow>;
-  // Aggregate in SQLite so diagnostics do not hydrate whole capture sessions.
   switch (preset) {
     case "double-sends":
       query = locations
@@ -103,7 +100,7 @@ export function queryDebugProxyCapturePreset(
         .groupBy(["host", "path", "method", "data_sha256"])
         .having(count, ">", 1)
         .orderBy("duplicateCount", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     case "retry-storms":
       query = locations
@@ -113,7 +110,7 @@ export function queryDebugProxyCapturePreset(
         .groupBy(["host", "path"])
         .having(count, ">", 1)
         .orderBy("errorCount", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     case "cache-busting":
       query = locations
@@ -128,7 +125,7 @@ export function queryDebugProxyCapturePreset(
         )
         .groupBy(["host", "path"])
         .orderBy("variantCount", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     case "ws-duplicate-frames":
       query = locations
@@ -138,7 +135,7 @@ export function queryDebugProxyCapturePreset(
         .groupBy(["host", "path", "data_sha256"])
         .having(count, ">", 1)
         .orderBy("duplicateFrames", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     case "missing-ack":
       query = events
@@ -162,7 +159,7 @@ export function queryDebugProxyCapturePreset(
         .where("kind", "=", "error")
         .groupBy(["host", "path"])
         .orderBy("errorCount", "desc")
-        .orderBy("host", "asc");
+        .orderBy("host", (order) => order.asc().nullsFirst());
       break;
     default:
       return [];
@@ -212,8 +209,6 @@ export function readDebugProxyCaptureSessionEvents(
   ).rows;
 }
 
-// Metadata is optional and user/tool supplied, so parse defensively for coverage
-// summaries instead of assuming every event has valid JSON.
 function parseMetaJson(metaJson: unknown): Record<string, unknown> | null {
   if (typeof metaJson !== "string" || metaJson.trim().length === 0) {
     return null;
@@ -247,7 +242,6 @@ export function summarizeDebugProxyCaptureSessionCoverage(
         parameter((value) => value),
       ),
   );
-  // Native iteration keeps corruption from evicting the borrowed shared database.
   const rows = db /* sqlite-allow-raw -- Execute Kysely SQL with native failure ownership. */
     .prepare(compiled.sql)
     .iterate(...bind(sessionId));
@@ -280,8 +274,6 @@ export function summarizeDebugProxyCaptureSessionCoverage(
       }
       if (host) {
         hosts.set(host, (hosts.get(host) ?? 0) + 1);
-        // Local model/provider endpoints are useful to surface separately when
-        // debugging why cloud-provider labels are absent.
         if (host.startsWith("127.0.0.1:") || host.startsWith("localhost:")) {
           localPeers.set(host, (localPeers.get(host) ?? 0) + 1);
         }
@@ -290,9 +282,7 @@ export function summarizeDebugProxyCaptureSessionCoverage(
   } catch (error) {
     try {
       rows.return?.();
-    } catch {
-      // Iterator cleanup must not replace the original read failure.
-    }
+    } catch {}
     throw error;
   }
   return {

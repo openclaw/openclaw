@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import {
   isSubagentCoordinationInputProvenance,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
+import {
+  getRpcSourceForGateway,
+  hasUnretiredRpcSource,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { resolveAgentRunExpiresAtMs } from "../chat-abort.js";
 import { logAttachmentFailure } from "../chat-attachments.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
@@ -20,6 +25,7 @@ import {
   isPreRegistrationAbortedAgentDedupeEntryForSession,
   readGatewayDedupeEntry,
   replayAgentTurnIfCached,
+  setAbortedAgentDedupeEntries,
   setGatewayDedupeEntries,
 } from "./agent-dedupe.js";
 import type { AgentTurnContext, AgentTurnFrame, AgentTurnIo } from "./types.js";
@@ -33,7 +39,9 @@ export function createAgentDedupeLifecycle(params: {
   agentDedupeKeys: string[];
   suppressVisibleSessionEffects: boolean;
   inputProvenance?: InputProvenance;
-  privateCompletion?: true;
+  reconcileDurableInput?: boolean;
+  assertAdmissionCurrent?: () => void;
+  assertCancellationCurrent?: () => void;
   ownerConnId?: string;
   ownerDeviceId?: string;
   context: AgentTurnContext;
@@ -41,6 +49,7 @@ export function createAgentDedupeLifecycle(params: {
 }) {
   let reserved = false;
   let accepted = false;
+  let preservedStop: ReturnType<typeof readGatewayDedupeEntry>;
   let committedResetCompletion: CommittedResetCompletion | undefined;
   const reservationId = randomUUID();
 
@@ -48,19 +57,26 @@ export function createAgentDedupeLifecycle(params: {
     if (reserved) {
       return;
     }
-    // A private retry bypasses terminal cache replay to reconcile durable input.
-    // Preserve an exact intentional Stop for the resolved admission guard.
+    const previous = readGatewayDedupeEntry({
+      dedupe: params.context.dedupe,
+      keys: params.agentDedupeKeys,
+    });
+    const previousIsIntentionalStop = isPreRegistrationAbortedAgentDedupeEntryForSession({
+      entry: previous,
+      runId: params.runId,
+      sessionKey,
+      agentId: dedupeAgentId,
+    });
+    const hasCurrentSource = () =>
+      hasUnretiredRpcSource(params.runId, params.context.resolveGatewayContext);
+    const previousPayload = asOptionalRecord(previous?.payload);
+    const stoppedBeforeExecution =
+      previousPayload?.timeoutPhase === "queue" && previousPayload.providerStarted === false;
     if (
-      isPreRegistrationAbortedAgentDedupeEntryForSession({
-        entry: readGatewayDedupeEntry({
-          dedupe: params.context.dedupe,
-          keys: params.agentDedupeKeys,
-        }),
-        runId: params.runId,
-        sessionKey,
-        agentId: dedupeAgentId,
-      })
+      previousIsIntentionalStop &&
+      (!params.reconcileDurableInput || hasCurrentSource() || stoppedBeforeExecution)
     ) {
+      preservedStop = previous;
       return;
     }
     const acceptedAt = Date.now();
@@ -71,9 +87,7 @@ export function createAgentDedupeLifecycle(params: {
     setGatewayDedupeEntries({
       dedupe: params.context.dedupe,
       keys: params.agentDedupeKeys,
-      // Durable private input decides replay after the prior controller ends.
-      // Its new reservation must retire stale sticky terminal projections.
-      ...(params.privateCompletion && !params.context.chatAbortControllers.has(params.runId)
+      ...(params.reconcileDurableInput && !hasCurrentSource()
         ? { startNewAttempt: true as const }
         : {}),
       entry: {
@@ -122,14 +136,21 @@ export function createAgentDedupeLifecycle(params: {
     (assertCallerCurrent: (() => void) | undefined) =>
     (error: unknown): undefined => {
       assertCallerCurrent?.();
-      // Preparation refusal must preserve the cached Stop or replacement response.
       if (
         !ownsReservation() &&
         replayAgentTurnIfCached({
           preflight: params,
           context: params.context,
           io: params.io,
-          acceptedOnly: params.privateCompletion,
+          acceptedOnly:
+            params.reconcileDurableInput &&
+            !(
+              preservedStop &&
+              readGatewayDedupeEntry({
+                dedupe: params.context.dedupe,
+                keys: params.agentDedupeKeys,
+              }) === preservedStop
+            ),
         })
       ) {
         return undefined;
@@ -152,8 +173,6 @@ export function createAgentDedupeLifecycle(params: {
       return;
     }
     if (committedResetCompletion) {
-      // Cleanup may follow any failed follow-up admission, not only reset-phase
-      // errors. Reconcile the reset fact without delivering or starting new work.
       const completion = committedResetCompletion;
       const response: AgentTurnFrame = completion.replyError
         ? [false, undefined, completion.replyError]
@@ -185,6 +204,43 @@ export function createAgentDedupeLifecycle(params: {
     reserved = false;
   };
 
+  const cancelOwnedReservation = (target: {
+    agentId?: string;
+    sessionKey?: string;
+    stopReason: string;
+  }) => {
+    if (accepted) {
+      return false;
+    }
+    try {
+      params.assertAdmissionCurrent?.();
+    } catch {
+      const source = getRpcSourceForGateway(params.runId, params.context.resolveGatewayContext);
+      if (!params.assertCancellationCurrent || source?.adapter.projectSessionTerminalPending) {
+        return false;
+      }
+      try {
+        params.assertCancellationCurrent();
+      } catch {
+        return false;
+      }
+    }
+    const keys = ownedReservationKeys();
+    if (keys.length !== params.agentDedupeKeys.length) {
+      return false;
+    }
+    setAbortedAgentDedupeEntries({
+      dedupe: params.context.dedupe,
+      keys,
+      agentId: target.agentId,
+      sessionKey: target.sessionKey,
+      runId: params.runId,
+      stopReason: target.stopReason,
+    });
+    accepted = true;
+    return true;
+  };
+
   const bindSessionTarget = (target: {
     sessionKey: string;
     agentId?: string;
@@ -203,8 +259,6 @@ export function createAgentDedupeLifecycle(params: {
     }
     const previousKey =
       typeof entry.payload.sessionKey === "string" ? entry.payload.sessionKey : undefined;
-    // Routing and the session COMMIT owner publish this attempt's target. Stop
-    // never manufactures a pending-run incarnation from its own row lookup.
     setGatewayDedupeEntries({
       dedupe: params.context.dedupe,
       keys: params.agentDedupeKeys.filter(
@@ -232,6 +286,14 @@ export function createAgentDedupeLifecycle(params: {
     reserve,
     bindSessionTarget,
     clearUnaccepted,
+    releaseUnacceptedReservation: () => {
+      if (accepted || committedResetCompletion || !ownsReservation()) {
+        return false;
+      }
+      clearUnaccepted();
+      return !reserved;
+    },
+    cancelOwnedReservation,
     isReserved: () => reserved,
     markAccepted: (value: boolean) => {
       accepted = value;

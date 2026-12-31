@@ -1,4 +1,3 @@
-// Googlechat tests cover setup plugin behavior.
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -16,6 +15,7 @@ import {
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { WizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
 import {
   resolvePreferredOpenClawTmpDir,
@@ -29,16 +29,13 @@ import {
   resolveDefaultGoogleChatAccountId,
   type ResolvedGoogleChatAccount,
 } from "./accounts.js";
-import { startGoogleChatGatewayAccount } from "./gateway.js";
+import { googlechatPlugin } from "./channel.js";
 import { googlechatSetupAdapter } from "./setup-core.js";
 import { googlechatSetupWizard } from "./setup-surface.js";
 
-const hoisted = vi.hoisted(() => ({
-  startGoogleChatMonitor: vi.fn(),
-}));
+const hoisted = vi.hoisted(() => ({ startGoogleChatMonitor: vi.fn() }));
+const startGoogleChatGatewayAccount = googlechatPlugin.gateway!.startAccount!;
 
-// The path resolver stays real so the status assertions below cover the whole chain
-// from configured webhookUrl to published snapshot; only the monitor is stubbed.
 vi.mock("./channel.runtime.js", async () => {
   const monitor = await vi.importActual<typeof import("./monitor.js")>("./monitor.js");
   return {
@@ -51,9 +48,7 @@ vi.mock("./channel.runtime.js", async () => {
 
 const googlechatSetupPlugin = {
   id: "googlechat",
-  meta: {
-    label: "Google Chat",
-  },
+  meta: { label: "Google Chat" },
   config: {
     defaultAccountId: resolveDefaultGoogleChatAccountId,
     listAccountIds: listGoogleChatAccountIds,
@@ -63,14 +58,30 @@ const googlechatSetupPlugin = {
 
 const googlechatConfigure = createPluginSetupWizardConfigure(googlechatSetupPlugin);
 const googlechatStatus = createPluginSetupWizardStatus(googlechatSetupPlugin);
+type GoogleChatConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["googlechat"]>;
+const INVALID_SERVICE_ACCOUNT =
+  "The Google Chat service account isn't valid JSON. Paste the full contents of the key file.";
+const audienceConfig = {
+  audienceType: "app-url",
+  audience: "https://example.com/googlechat",
+} as const;
 
-function withGoogleChat(
-  googlechat: NonNullable<OpenClawConfig["channels"]>["googlechat"],
-): OpenClawConfig {
+function withGoogleChat(googlechat: GoogleChatConfig): OpenClawConfig {
   return { channels: { googlechat } };
 }
 
-function buildAccount(): ResolvedGoogleChatAccount {
+function resolveAccount(googlechat: GoogleChatConfig = {}, accountId = DEFAULT_ACCOUNT_ID) {
+  return resolveGoogleChatAccount({ cfg: withGoogleChat(googlechat), accountId });
+}
+
+function alertsConfig(
+  account: NonNullable<GoogleChatConfig["accounts"]>[string],
+  root: GoogleChatConfig = {},
+) {
+  return withGoogleChat({ ...root, defaultAccount: "alerts", accounts: { alerts: account } });
+}
+
+function buildAccount(config: ResolvedGoogleChatAccount["config"] = {}): ResolvedGoogleChatAccount {
   return {
     accountId: "default",
     enabled: true,
@@ -79,8 +90,8 @@ function buildAccount(): ResolvedGoogleChatAccount {
     config: {
       webhookPath: "/googlechat",
       webhookUrl: "https://example.com/googlechat",
-      audienceType: "app-url",
-      audience: "https://example.com/googlechat",
+      ...audienceConfig,
+      ...config,
     },
   };
 }
@@ -99,7 +110,6 @@ function prepareGoogleChatMonitorStart(unregister = vi.fn()) {
 
 describe("googlechat setup", () => {
   beforeAll(async () => {
-    // Keep cold monitor imports out of the lifecycle assertion's wait budget.
     await import("./channel.runtime.js");
   });
 
@@ -113,120 +123,86 @@ describe("googlechat setup", () => {
     vi.resetModules();
   });
 
-  it("rejects env auth for non-default accounts", () => {
-    if (!googlechatSetupAdapter.validateInput) {
-      throw new Error("Expected googlechatSetupAdapter.validateInput to be defined");
-    }
-    expect(
-      googlechatSetupAdapter.validateInput({
-        accountId: "secondary",
-        input: { useEnv: true },
-      } as never),
-    ).toBe("GOOGLE_CHAT_SERVICE_ACCOUNT env vars can only be used for the default account.");
-  });
-
-  it("offers valid service-account env credentials for the default account", async () => {
-    vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT", '  {"client_email":"bot@example.com"}  ');
-    vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT_FILE", "  ");
-    const confirm = vi.fn(async () => true);
-    const select = vi.fn(async () => "file" as const) as unknown as WizardPrompter["select"];
-
-    const result = await googlechatSetupWizard.prepare?.({
-      cfg: {},
+  it.each([
+    {
+      name: "env auth for non-default accounts",
+      accountId: "secondary",
+      input: { useEnv: true },
+      message: "GOOGLE_CHAT_SERVICE_ACCOUNT env vars can only be used for the default account.",
+    },
+    {
+      name: "missing service account credentials",
       accountId: DEFAULT_ACCOUNT_ID,
-      credentialValues: {},
-      prompter: createTestWizardPrompter({ confirm, select }),
-    } as never);
-
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(select).not.toHaveBeenCalled();
-    expect(result?.credentialValues?.["__googlechatUseEnv"]).toBe("1");
+      input: {},
+      message:
+        "Google Chat requires a service account. Pass its JSON with --token, or the path to its JSON file with --token-file.",
+    },
+  ])("rejects $name", ({ accountId, input, message }) => {
+    const error = googlechatSetupAdapter.validateInput!({ cfg: {}, accountId, input });
+    expect(redactSensitiveText(error ?? "", { mode: "tools" })).toBe(message);
   });
 
-  it("does not offer default-account env credentials to named accounts", async () => {
-    vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT", '{"client_email":"bot@example.com"}');
-    vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT_FILE", "/tmp/googlechat.json");
+  it.each([
+    [DEFAULT_ACCOUNT_ID, "  ", 1, 0, "1"],
+    ["alerts", "/tmp/googlechat.json", 0, 1, "0"],
+  ] as const)("offers env credentials only to %s", async (id, file, confirms, selects, useEnv) => {
+    vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT", '  {"client_email":"bot@example.com"}  ');
+    vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT_FILE", file);
     const confirm = vi.fn(async () => true);
     const select = vi.fn(async () => "file" as const) as unknown as WizardPrompter["select"];
-
-    const result = await googlechatSetupWizard.prepare?.({
+    const result = await googlechatSetupWizard.prepare!({
       cfg: {},
-      accountId: "alerts",
+      accountId: id,
       credentialValues: {},
       prompter: createTestWizardPrompter({ confirm, select }),
     } as never);
-
-    expect(confirm).not.toHaveBeenCalled();
-    expect(select).toHaveBeenCalledOnce();
-    expect(result?.credentialValues?.["__googlechatUseEnv"]).toBe("0");
+    expect(confirm).toHaveBeenCalledTimes(confirms);
+    expect(select).toHaveBeenCalledTimes(selects);
+    expect(result?.credentialValues?.["__googlechatUseEnv"]).toBe(useEnv);
   });
 
-  it("builds a patch from token-file and trims optional webhook fields", () => {
-    if (!googlechatSetupAdapter.applyAccountConfig) {
-      throw new Error("Expected googlechatSetupAdapter.applyAccountConfig to be defined");
-    }
+  it.each([
+    {
+      input: {
+        tokenFile: "/tmp/googlechat.json",
+        audienceType: " app-url ",
+        audience: " https://example.com/googlechat ",
+        webhookPath: " /googlechat ",
+        webhookUrl: " https://example.com/googlechat/hook ",
+      },
+      patch: {
+        serviceAccountFile: "/tmp/googlechat.json",
+        ...audienceConfig,
+        webhookPath: "/googlechat",
+        webhookUrl: "https://example.com/googlechat/hook",
+      },
+    },
+    {
+      input: { token: { client_email: "bot@example.com" } },
+      patch: { serviceAccount: { client_email: "bot@example.com" } },
+    },
+  ])("builds an account patch from $input", ({ input, patch }) => {
     expect(
-      googlechatSetupAdapter.applyAccountConfig({
+      googlechatSetupAdapter.applyAccountConfig!({
         cfg: withGoogleChat({}),
         accountId: DEFAULT_ACCOUNT_ID,
-        input: {
-          name: "Default",
-          tokenFile: "/tmp/googlechat.json",
-          audienceType: " app-url ",
-          audience: " https://example.com/googlechat ",
-          webhookPath: " /googlechat ",
-          webhookUrl: " https://example.com/googlechat/hook ",
-        },
+        input: { name: "Default", ...input },
       } as never),
-    ).toEqual({
-      channels: {
-        googlechat: {
-          enabled: true,
-          name: "Default",
-          serviceAccountFile: "/tmp/googlechat.json",
-          audienceType: "app-url",
-          audience: "https://example.com/googlechat",
-          webhookPath: "/googlechat",
-          webhookUrl: "https://example.com/googlechat/hook",
-        },
-      },
-    });
-  });
-
-  it("prefers inline token patch when token-file is absent", () => {
-    if (!googlechatSetupAdapter.applyAccountConfig) {
-      throw new Error("Expected googlechatSetupAdapter.applyAccountConfig to be defined");
-    }
-    expect(
-      googlechatSetupAdapter.applyAccountConfig({
-        cfg: withGoogleChat({}),
-        accountId: DEFAULT_ACCOUNT_ID,
-        input: {
-          name: "Default",
-          token: { client_email: "bot@example.com" },
-        },
-      } as never),
-    ).toEqual({
-      channels: {
-        googlechat: {
-          enabled: true,
-          name: "Default",
-          serviceAccount: { client_email: "bot@example.com" },
-        },
-      },
-    });
+    ).toEqual(withGoogleChat({ enabled: true, name: "Default", ...patch }));
   });
 
   it("configures service-account auth and webhook audience", async () => {
+    const answers: Record<string, string> = {
+      "Service account JSON path": "/tmp/googlechat-service-account.json",
+      "App URL": "https://example.com/googlechat",
+    };
     const prompter = createTestWizardPrompter({
       text: vi.fn(async ({ message }: { message: string }) => {
-        if (message === "Service account JSON path") {
-          return "/tmp/googlechat-service-account.json";
+        const answer = answers[message];
+        if (answer === undefined) {
+          throw new Error(`Unexpected prompt: ${message}`);
         }
-        if (message === "App URL") {
-          return "https://example.com/googlechat";
-        }
-        throw new Error(`Unexpected prompt: ${message}`);
+        return answer;
       }) as WizardPrompter["text"],
     });
 
@@ -238,37 +214,63 @@ describe("googlechat setup", () => {
     });
 
     expect(result.accountId).toBe("default");
-    expect(result.cfg.channels?.googlechat?.enabled).toBe(true);
-    expect(result.cfg.channels?.googlechat?.serviceAccountFile).toBe(
-      "/tmp/googlechat-service-account.json",
-    );
-    expect(result.cfg.channels?.googlechat?.audienceType).toBe("app-url");
-    expect(result.cfg.channels?.googlechat?.audience).toBe("https://example.com/googlechat");
+    expect(result.cfg.channels?.googlechat).toMatchObject({
+      enabled: true,
+      serviceAccountFile: "/tmp/googlechat-service-account.json",
+      ...audienceConfig,
+    });
+  });
+
+  it.each([
+    ["broken JSON", '{"private_key":"pasted-text', false],
+    ["a file path", "/tmp/pasted-text.json", false],
+    ["service account JSON", '{"client_email":"bot@example.com"}', true],
+  ])("checks %s passed as the service account", (_label, token, valid) => {
+    const error = googlechatSetupAdapter.validateInput?.({
+      cfg: {},
+      accountId: "default",
+      input: { token },
+    });
+    expect(error ?? null).toBe(valid ? null : INVALID_SERVICE_ACCOUNT);
+  });
+
+  it("asks again when the JSON entered in guided setup isn't valid", async () => {
+    const serviceAccount = '{"client_email":"bot@example.com"}';
+    const errors: unknown[] = [];
+    const result = await runSetupWizardConfigure({
+      configure: googlechatConfigure,
+      cfg: {} as OpenClawConfig,
+      prompter: createTestWizardPrompter({
+        select: vi.fn(async ({ options }: { options: Array<{ value: string }> }) =>
+          options.some(({ value }) => value === "inline") ? "inline" : options[0]?.value,
+        ) as WizardPrompter["select"],
+        text: vi.fn(async ({ message, validate }: Parameters<WizardPrompter["text"]>[0]) => {
+          if (message !== "Service account JSON (single line)") {
+            return "https://example.com/googlechat";
+          }
+          errors.push(validate?.('{"private_key":"pasted-text'), validate?.(serviceAccount));
+          return serviceAccount;
+        }) as WizardPrompter["text"],
+      }),
+      options: {},
+    });
+    expect(errors).toEqual([INVALID_SERVICE_ACCOUNT, undefined]);
+    expect(result.cfg.channels?.googlechat).toMatchObject({ serviceAccount });
   });
 
   it("uses defaultAccount for DM policy reads and writes when accountId is omitted", () => {
-    const cfg = withGoogleChat({
-      dmPolicy: "disabled",
-      defaultAccount: "alerts",
-      accounts: {
-        alerts: {
-          serviceAccount: { client_email: "bot@example.com" },
-          dmPolicy: "allowlist",
-        },
-      },
-    });
+    const cfg = alertsConfig({ dmPolicy: "allowlist" }, { dmPolicy: "disabled" });
     const dmPolicy = googlechatSetupWizard.dmPolicy!;
     expect(dmPolicy.getCurrent(cfg)).toBe("allowlist");
     expect(dmPolicy.resolveConfigKeys?.(cfg)).toEqual({
       policyKey: "channels.googlechat.accounts.alerts.dmPolicy",
       allowFromKey: "channels.googlechat.accounts.alerts.allowFrom",
     });
-    const next = dmPolicy.setPolicy(cfg, "open");
-    expect(next.channels?.googlechat?.dmPolicy).toBe("disabled");
-    expect(next.channels?.googlechat?.allowFrom).toBeUndefined();
-    expect(next.channels?.googlechat?.accounts?.alerts).toMatchObject({
-      dmPolicy: "open",
-      allowFrom: ["*"],
+    const next = dmPolicy.setPolicy(cfg, "open").channels?.googlechat;
+    expect(next?.allowFrom).toBeUndefined();
+    expect(next).toMatchObject({
+      dmPolicy: "disabled",
+      accounts: { alerts: { dmPolicy: "open", allowFrom: ["*"] } },
     });
   });
 
@@ -277,9 +279,7 @@ describe("googlechat setup", () => {
       cfg: withGoogleChat({
         defaultAccount: "alerts",
         accounts: {
-          default: {
-            serviceAccount: { client_email: "default@example.com" },
-          },
+          default: { serviceAccount: { client_email: "default@example.com" } },
           alerts: {},
         },
       }),
@@ -291,103 +291,67 @@ describe("googlechat setup", () => {
   });
 
   it("uses configured defaultAccount for omitted allowFrom prompt context", async () => {
-    const prompter = createTestWizardPrompter({
-      note: vi.fn(async () => {}),
-      text: vi.fn(async () => "users/123456789"),
-    });
-
     const next = await googlechatSetupWizard.dmPolicy?.promptAllowFrom?.({
-      cfg: withGoogleChat({
-        defaultAccount: "alerts",
-        allowFrom: ["users/root"],
-        accounts: {
-          alerts: {
-            serviceAccount: { client_email: "bot@example.com" },
-            allowFrom: ["users/alerts"],
-          },
-        },
-      }),
-      prompter,
+      cfg: alertsConfig({ allowFrom: ["users/alerts"] }, { allowFrom: ["users/root"] }),
+      prompter: createTestWizardPrompter({ text: vi.fn(async () => "users/123456789") }),
     });
 
-    expect(next?.channels?.googlechat?.allowFrom).toEqual(["users/root"]);
-    expect(next?.channels?.googlechat?.accounts?.alerts?.allowFrom).toEqual(["users/123456789"]);
+    expect(next?.channels?.googlechat).toMatchObject({
+      allowFrom: ["users/root"],
+      accounts: { alerts: { allowFrom: ["users/123456789"] } },
+    });
   });
 
   it("keeps startAccount pending until abort, then unregisters", async () => {
     const unregister = vi.fn();
     const waitForStarted = prepareGoogleChatMonitorStart(unregister);
 
-    const { abort, patches, task, isSettled } = startAccountAndTrackLifecycle({
+    const lifecycle = startAccountAndTrackLifecycle({
       startAccount: startGoogleChatGatewayAccount,
       account: buildAccount(),
     });
     await expectPendingUntilAbort({
       waitForStarted,
-      isSettled,
-      abort,
-      task,
-      assertBeforeAbort: () => {
-        expect(unregister).not.toHaveBeenCalled();
-      },
-      assertAfterAbort: () => {
-        expect(unregister).toHaveBeenCalledOnce();
-      },
+      ...lifecycle,
+      assertBeforeAbort: () => expect(unregister).not.toHaveBeenCalled(),
+      assertAfterAbort: () => expect(unregister).toHaveBeenCalledOnce(),
     });
-    expectLifecyclePatch(patches, {
+    expectLifecyclePatch(lifecycle.patches, {
       running: true,
       webhookPath: "/googlechat",
       lifecycle: "starting",
     });
-    expectLifecyclePatch(patches, { running: false });
-    expect(patches.some((patch) => patch.lifecycle === "blocked")).toBe(false);
+    expectLifecyclePatch(lifecycle.patches, { running: false });
+    expect(lifecycle.patches.some((patch) => patch.lifecycle === "blocked")).toBe(false);
   });
 
   it("clears a previously published webhook path when a restart resolves none", async () => {
-    const waitForFirstStart = prepareGoogleChatMonitorStart();
-    const account = buildAccount();
-    const resolvable = {
-      ...account,
-      config: {
-        ...account.config,
-        webhookPath: undefined,
-        webhookUrl: "https://chat.example.com/gc-inbound",
-      },
-    };
-    // One context, so both starts write through the same status snapshot the way
-    // the gateway's runtime store patch-merges successive plugin patches.
+    const resolvable = buildAccount({
+      webhookPath: undefined,
+      webhookUrl: "https://chat.example.com/gc-inbound",
+    });
     const ctx = createStartAccountContext({ account: resolvable });
     const startAccount = ({
       account: nextAccount,
       abortSignal,
     }: Parameters<typeof startGoogleChatGatewayAccount>[0]) =>
       startGoogleChatGatewayAccount({ ...ctx, account: nextAccount, abortSignal });
-    const first = startAccountAndTrackLifecycle({ startAccount, account: resolvable });
-    await expectPendingUntilAbort({
-      ...first,
-      waitForStarted: waitForFirstStart,
-      assertBeforeAbort: () => {
-        expect(ctx.getStatus().webhookPath).toBe("/gc-inbound");
-      },
-    });
-
-    hoisted.startGoogleChatMonitor.mockClear();
-    const waitForSecondStart = prepareGoogleChatMonitorStart();
-    const second = startAccountAndTrackLifecycle({
-      startAccount,
-      account: {
-        ...resolvable,
-        config: { ...resolvable.config, webhookUrl: "chat.example.com/gc-inbound" },
-      },
-    });
-    await expectPendingUntilAbort({
-      ...second,
-      waitForStarted: waitForSecondStart,
-      assertBeforeAbort: () => {
-        const restarted = ctx.getStatus();
-        expect(restarted.lifecycle).toBe("blocked");
-        expect(restarted.webhookPath).toBeUndefined();
-      },
+    async function run(
+      account: ResolvedGoogleChatAccount,
+      expected: { webhookPath?: string; lifecycle?: string },
+    ) {
+      hoisted.startGoogleChatMonitor.mockClear();
+      const waitForStarted = prepareGoogleChatMonitorStart();
+      await expectPendingUntilAbort({
+        ...startAccountAndTrackLifecycle({ startAccount, account }),
+        waitForStarted,
+        assertBeforeAbort: () => expect(ctx.getStatus()).toMatchObject(expected),
+      });
+    }
+    await run(resolvable, { webhookPath: "/gc-inbound" });
+    await run(buildAccount({ webhookPath: undefined, webhookUrl: "chat.example.com/gc-inbound" }), {
+      lifecycle: "blocked",
+      webhookPath: undefined,
     });
   });
 });
@@ -395,68 +359,74 @@ describe("googlechat setup", () => {
 describe("resolveGoogleChatAccount", () => {
   const tempWorkspaces: TempWorkspaceSync[] = [];
 
+  function workspace(prefix: string) {
+    const created = tempWorkspaceSync({ rootDir: resolvePreferredOpenClawTmpDir(), prefix });
+    tempWorkspaces.push(created);
+    return created.dir;
+  }
+
   afterEach(() => {
-    for (const workspace of tempWorkspaces.splice(0)) {
-      workspace.cleanup();
+    for (const created of tempWorkspaces.splice(0)) {
+      created.cleanup();
     }
   });
 
   it("resolves user-relative service-account files before checking availability", () => {
-    const workspace = tempWorkspaceSync({
-      rootDir: resolvePreferredOpenClawTmpDir(),
-      prefix: "openclaw-googlechat-home-",
-    });
-    tempWorkspaces.push(workspace);
-    const homeDir = workspace.dir;
+    const homeDir = workspace("openclaw-googlechat-home-");
     fs.writeFileSync(path.join(homeDir, "service-account.json"), "{}", { mode: 0o600 });
     vi.stubEnv("OPENCLAW_HOME", homeDir);
     try {
-      const resolved = resolveGoogleChatAccount({
-        cfg: withGoogleChat({
-          serviceAccountFile: "~/service-account.json",
-        }),
-        accountId: "default",
+      expect(resolveAccount({ serviceAccountFile: "~/service-account.json" })).toMatchObject({
+        credentialSource: "file",
+        credentialsFile: "~/service-account.json",
+        tokenStatus: "available",
       });
-
-      expect(resolved.credentialSource).toBe("file");
-      expect(resolved.credentialsFile).toBe("~/service-account.json");
-      expect(resolved.tokenStatus).toBe("available");
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
-  it("parses default-account env JSON credentials only when they decode to an object", () => {
+  it("keeps an unavailable configured file ahead of valid environment credentials", () => {
+    const missingFile = path.join(workspace("openclaw-googlechat-missing-"), "missing.json");
     vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT", '{"client_email":"bot@example.com"}');
 
-    const resolved = resolveGoogleChatAccount({
-      cfg: withGoogleChat({}),
-      accountId: "default",
-    });
+    const resolved = resolveAccount({ serviceAccountFile: missingFile });
 
+    expect(resolved).toMatchObject({
+      credentialSource: "file",
+      credentials: undefined,
+      credentialsFile: missingFile,
+      tokenStatus: "configured_unavailable",
+    });
+    expect(resolved.credentialDiagnostics).toEqual([
+      {
+        code: "CREDENTIAL_FILE_UNAVAILABLE",
+        path: "channels.googlechat.accounts.default.serviceAccountFile",
+        reason: "not-found",
+      },
+    ]);
+  });
+
+  it("parses default-account env JSON credentials only when they decode to an object", () => {
+    vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT", '{"client_email":"bot@example.com"}');
+    const resolved = resolveAccount();
     expect(resolved.credentialSource).toBe("env");
     expect(resolved.credentials).toEqual({ client_email: "bot@example.com" });
   });
 
   it("ignores env JSON credentials when they decode to a non-object value", () => {
-    const workspace = tempWorkspaceSync({
-      rootDir: resolvePreferredOpenClawTmpDir(),
-      prefix: "openclaw-googlechat-missing-",
-    });
-    tempWorkspaces.push(workspace);
-    const missingFile = path.join(workspace.dir, "missing.json");
+    const missingFile = path.join(workspace("openclaw-googlechat-missing-"), "missing.json");
     vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT", '["not","an","object"]');
     vi.stubEnv("GOOGLE_CHAT_SERVICE_ACCOUNT_FILE", missingFile);
 
-    const resolved = resolveGoogleChatAccount({
-      cfg: withGoogleChat({}),
-      accountId: "default",
-    });
+    const resolved = resolveAccount();
 
-    expect(resolved.credentialSource).toBe("env");
-    expect(resolved.credentials).toBeUndefined();
-    expect(resolved.credentialsFile).toBe(missingFile);
-    expect(resolved.tokenStatus).toBe("configured_unavailable");
+    expect(resolved).toMatchObject({
+      credentialSource: "env",
+      credentials: undefined,
+      credentialsFile: missingFile,
+      tokenStatus: "configured_unavailable",
+    });
     expect(resolved.credentialDiagnostics).toEqual([
       {
         code: "CREDENTIAL_FILE_UNAVAILABLE",
@@ -468,70 +438,31 @@ describe("resolveGoogleChatAccount", () => {
   });
 
   it("merges account bot loop protection over top-level defaults field-by-field", () => {
-    const cfg: OpenClawConfig = withGoogleChat({
-      botLoopProtection: {
-        maxEventsPerWindow: 8,
-        windowSeconds: 120,
-        cooldownSeconds: 240,
-      },
-      accounts: {
-        april: {
-          webhookPath: "/googlechat-april",
-          botLoopProtection: {
-            maxEventsPerWindow: 3,
-          },
-        },
-      },
-    });
-
-    const resolved = resolveGoogleChatAccount({ cfg, accountId: "april" });
-    expect(resolved.config.botLoopProtection).toEqual({
-      maxEventsPerWindow: 3,
-      windowSeconds: 120,
-      cooldownSeconds: 240,
-    });
+    const timing = { windowSeconds: 120, cooldownSeconds: 240 };
+    const cfg: GoogleChatConfig = {
+      botLoopProtection: { maxEventsPerWindow: 8, ...timing },
+      accounts: { april: { botLoopProtection: { maxEventsPerWindow: 3 } } },
+    };
+    const resolved = resolveAccount(cfg, "april");
+    expect(resolved.config.botLoopProtection).toEqual({ maxEventsPerWindow: 3, ...timing });
   });
 
-  it("does not inherit default-account credentials into named accounts", () => {
-    const cfg: OpenClawConfig = withGoogleChat({
+  it.each([
+    { serviceAccount: { source: "env", provider: "test", id: "default-sa" } },
+    { dangerouslyAllowNameMatching: true },
+  ] as const)("does not inherit sensitive default-account settings: %j", (defaults) => {
+    const cfg: GoogleChatConfig = {
       accounts: {
-        default: {
-          serviceAccount: {
-            source: "env",
-            provider: "test",
-            id: "default-sa",
-          },
-          audienceType: "app-url",
-          audience: "https://example.com/googlechat",
-        },
-        andy: {
-          serviceAccountFile: "/tmp/andy-sa.json",
-        },
+        default: { ...audienceConfig, ...defaults },
+        andy: { serviceAccountFile: "/tmp/andy-sa.json" },
       },
-    });
-
-    const resolved = resolveGoogleChatAccount({ cfg, accountId: "andy" });
-    expect(resolved.credentialSource).toBe("file");
-    expect(resolved.credentialsFile).toBe("/tmp/andy-sa.json");
-    expect(resolved.config.audienceType).toBe("app-url");
-  });
-
-  it("does not inherit dangerous name matching from accounts.default", () => {
-    const cfg: OpenClawConfig = withGoogleChat({
-      accounts: {
-        default: {
-          dangerouslyAllowNameMatching: true,
-          audienceType: "app-url",
-          audience: "https://example.com/googlechat",
-        },
-        andy: {
-          serviceAccountFile: "/tmp/andy-sa.json",
-        },
-      },
-    });
-
-    const resolved = resolveGoogleChatAccount({ cfg, accountId: "andy" });
+    };
+    const resolved = resolveAccount(cfg, "andy");
     expect(resolved.config.dangerouslyAllowNameMatching).toBeUndefined();
-    expect(resolved.config.audienceType).toBe("app-url");
+    expect(resolved).toMatchObject({
+      credentialSource: "file",
+      credentialsFile: "/tmp/andy-sa.json",
+      config: { audienceType: "app-url" },
+    });
   });
 });

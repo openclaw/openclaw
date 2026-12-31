@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
 import {
@@ -8,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { canonicalPathFromExistingAncestor } from "openclaw/plugin-sdk/file-access-runtime";
+import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import {
   resolveCodexAppServerHomeDir,
   resolveCodexAppServerLocalHomeDir,
@@ -53,7 +53,6 @@ type CodexNodeHome = Pick<
   agentDir?: string;
 };
 
-/** Discovers path facts on demand; runtime projections belong only to their requesting owner. */
 export function createCodexCatalogHomeResolver(params: {
   config: OpenClawConfig;
   getRuntimeConfig: () => OpenClawConfig | undefined;
@@ -106,12 +105,7 @@ export function createCodexCatalogHomeResolver(params: {
     const discovery = canonicalPathFromExistingAncestor(resolved)
       .catch(() => resolved)
       .then(async (canonical) => {
-        if (
-          await fs.stat(canonical).then(
-            (stat) => stat.isDirectory(),
-            () => false,
-          )
-        ) {
+        if ((await safeStat(canonical))?.isDirectory()) {
           snapshot.directories.add(value);
         }
         snapshot.paths.set(value, canonical);
@@ -133,7 +127,6 @@ export function createCodexCatalogHomeResolver(params: {
         candidates.push({ codexHome, label: `Local Codex · ${label ?? path.basename(codexHome)}` });
       };
       for (const id of agentIds(snapshot)) {
-        // The SDK registers directory identity synchronously. Resolve at most one per task.
         await scheduler.yield();
         const directory = await homePath(snapshot, agentDir(snapshot, id));
         await append(resolveCodexAppServerHomeDir(directory), id);
@@ -151,7 +144,6 @@ export function createCodexCatalogHomeResolver(params: {
       }
       return candidates;
     })().then(
-      // Retain facts, not the discovering request's async context.
       (candidates) => (snapshot.candidates = candidates),
       (error: unknown) => {
         snapshot.candidates = undefined;
@@ -267,7 +259,6 @@ export function createCodexCatalogHomeResolver(params: {
         configured?.homeScope === "agent" ||
         (configured?.transport && configured.transport !== "stdio")
       ) {
-        // Released explicit node sources retain their agent-qualified selector.
         const agentId = resolveSessionAgentIdsStrict({
           config: snapshot.config,
           agentId: requestedAgentId,

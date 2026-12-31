@@ -43,14 +43,8 @@ export function createDebugProxyCaptureStoreForContext(context: OpenClawStateWor
     }
   };
   const unregisterResource = registerOpenClawStateDatabaseAsyncResource({
-    close: async (identity) => {
-      if (identity !== undefined && identity.key !== context.admission.identity.key) {
-        return;
-      }
-      // Canonical maintenance invalidates admission; only orderly scope release
-      // may finalize capture through the still-admitted logical lease.
-      await retire();
-    },
+    admission: context.admission,
+    close: retire,
   });
   const unregisterLifecycle = registerOpenClawStateDatabaseLifecycleListener((event) => {
     if (event.kind !== "opened" && event.identity?.key === context.admission.identity.key) {
@@ -62,7 +56,6 @@ export function createDebugProxyCaptureStoreForContext(context: OpenClawStateWor
       closed || closing
         ? Promise.reject(new SqliteWorkerError("Capture store is closed", "closed"))
         : worker.execute(command);
-    // Observe abandoned callback writes while returning their rejecting Promise.
     void result.catch(() => undefined);
     return result;
   };

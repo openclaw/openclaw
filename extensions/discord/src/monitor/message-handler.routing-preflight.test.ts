@@ -82,7 +82,6 @@ async function prepare(cfg: OpenClawConfig, adapter: SessionBindingAdapter, dire
       : createGuildEvent({ channelId, guildId: "guild-1", author, message }),
     client: createGuildTextClient(channelId),
   });
-  // Register after the maintained fixture's empty owner; it owns thread-manager cleanup.
   registerSessionBindingAdapter(adapter);
   onTestFinished(() => unregisterSessionBindingAdapter({ ...scope, adapter }));
   return resolveDiscordPreflightRoute({
@@ -259,7 +258,6 @@ it.each(["plugin", "configured", "ignored-stale", "derived", "dm"])(
     expect(await settled).toMatchObject({ code: "SESSION_WORK_START_CHANGED" });
     expect(read).toHaveBeenCalledWith(expect.objectContaining(conversation));
     expect(adopted).not.toHaveBeenCalled();
-    expect(existsSync(mainWorkspace)).toBe(false);
-    expect(existsSync(workWorkspace)).toBe(false);
+    expect([mainWorkspace, workWorkspace].map(existsSync)).toEqual([false, false]);
   },
 );

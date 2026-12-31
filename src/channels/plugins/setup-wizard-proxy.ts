@@ -1,5 +1,4 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { createDelegatedSetupWizardStatusResolvers } from "./setup-wizard-binary.js";
 import type { ChannelSetupDmPolicy } from "./setup-wizard-types.js";
 import type { ChannelSetupWizard } from "./setup-wizard.js";
 
@@ -19,9 +18,6 @@ type DelegatedStatusBase = Omit<
   "resolveConfigured" | "resolveStatusLines" | "resolveSelectionHint" | "resolveQuickstartScore"
 >;
 
-/**
- * Creates a setup wizard facade with selected hooks delegated to a lazy wizard.
- */
 export function createDelegatedSetupWizardProxy(params: {
   channel: string;
   loadWizard: () => Promise<ChannelSetupWizard>;
@@ -36,16 +32,23 @@ export function createDelegatedSetupWizardProxy(params: {
   delegatePrepare?: boolean;
   delegateFinalize?: boolean;
 }): ChannelSetupWizard {
+  const loadWizard = params.loadWizard;
   return {
     channel: params.channel,
     status: {
       ...params.status,
       resolveConfigured: async (statusParams) =>
         await (await params.loadWizard()).status.resolveConfigured(statusParams),
-      ...createDelegatedSetupWizardStatusResolvers(params.loadWizard),
+      async resolveStatusLines(statusParams) {
+        return (await loadWizard()).status.resolveStatusLines?.(statusParams) ?? [];
+      },
+      async resolveSelectionHint(statusParams) {
+        return await (await loadWizard()).status.resolveSelectionHint?.(statusParams);
+      },
+      async resolveQuickstartScore(statusParams) {
+        return await (await loadWizard()).status.resolveQuickstartScore?.(statusParams);
+      },
     },
-    // Keep static setup metadata available immediately, while expensive
-    // prepare/finalize/status behavior loads only when the wizard needs it.
     ...(params.resolveShouldPromptAccountIds
       ? { resolveShouldPromptAccountIds: params.resolveShouldPromptAccountIds }
       : {}),
@@ -72,9 +75,6 @@ export function createDelegatedSetupWizardProxy(params: {
   } satisfies ChannelSetupWizard;
 }
 
-/**
- * Creates a setup wizard proxy that delegates allowlist resolution when available.
- */
 export function createAllowlistSetupWizardProxy<TGroupResolved>(params: {
   loadWizard: () => Promise<ChannelSetupWizard>;
   createBase: (handlers: {
@@ -97,8 +97,6 @@ export function createAllowlistSetupWizardProxy<TGroupResolved>(params: {
     resolveAllowFromEntries: async (input) => {
       const wizard = await params.loadWizard();
       if (!wizard.allowFrom) {
-        // A base wizard may expose allowlist UI before the delegated wizard has
-        // resolver support. Preserve raw entries as unresolved instead of failing.
         return input.entries.map((entry) => ({ input: entry, resolved: false, id: null }));
       }
       return await wizard.allowFrom.resolveEntries(input);
@@ -106,8 +104,6 @@ export function createAllowlistSetupWizardProxy<TGroupResolved>(params: {
     resolveGroupAllowlist: async (input) => {
       const wizard = await params.loadWizard();
       if (!wizard.groupAccess?.resolveAllowlist) {
-        // Group allowlists are channel-specific; callers provide the safe
-        // fallback representation when the delegated wizard has no resolver.
         return params.fallbackResolvedGroupAllowlist(input.entries);
       }
       return (await wizard.groupAccess.resolveAllowlist(input)) as TGroupResolved;

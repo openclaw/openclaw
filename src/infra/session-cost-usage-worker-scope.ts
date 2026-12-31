@@ -1,21 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import type { SessionCostWorkerLane } from "../config/sessions/session-transcript-read-pools.js";
 import {
   acquireHistoryDatabaseResource,
   armDatabaseWorkerIdleRetirement,
-  clearClosedDatabaseCustody,
   costReadLane,
   costRefreshLane,
-  historyClearTimeout,
+  clearDatabaseWorkerIdleRetirement,
   pruneHistoryDatabases,
   refreshDatabaseWorkerPressureSubscription,
   releaseRetiredDatabaseCustody,
   rotateDatabaseWorkers,
   type HistoryDatabaseResource,
-  type SessionCostWorkerLane,
   type SessionDatabaseCleanup,
 } from "../config/sessions/session-transcript-worker-resources.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import {
@@ -30,7 +30,6 @@ import { withSqliteWorkerCleanupFailure } from "./sqlite-worker-broker-reply.js"
 import { WorkerTaskError } from "./worker-task-pool.js";
 import type { WorkerTaskResponse } from "./worker-task-pool.types.js";
 
-/** Usage reads retain every physical store while compute and its admitted host effects settle. */
 export async function withSessionCostUsageWorkerDatabases<T>(
   options: readonly OpenClawAgentDatabaseOptions[],
   operation: (owner: SessionCostUsageWorkerScope) => Promise<T>,
@@ -55,8 +54,9 @@ export async function withSessionCostUsageWorkerDatabases<T>(
     throw error;
   }
   const pending = new Set<Promise<UsageCostWorkerResult>>();
+  const track = createPendingPromiseTracker(pending);
   const cleanups = new Set<SessionDatabaseCleanup>();
-  const lanes = new Map<SessionCostWorkerLane, { nativeThrough: number; failedThrough: number }>();
+  const lanes = new Map<SessionCostWorkerLane, { native: boolean; retry: boolean }>();
   let phase: "open" | "closing" | "closed" = "open";
   const assertCurrent = () => {
     if (phase === "closed" || [...resources].some((resource) => resource.revoked)) {
@@ -68,11 +68,12 @@ export async function withSessionCostUsageWorkerDatabases<T>(
       await Promise.allSettled(pending);
     }
     for (const [lane, custody] of lanes) {
-      if (custody.nativeThrough > lane.retiredSequence) {
+      if (custody.native) {
         await lane.rotation;
       }
-      if (custody.failedThrough > lane.retiredSequence) {
+      if (custody.retry) {
         await rotateDatabaseWorkers(lane);
+        custody.retry = false;
       }
     }
   };
@@ -122,7 +123,7 @@ export async function withSessionCostUsageWorkerDatabases<T>(
       throw new WorkerTaskError("Session usage database scope is closing", "unavailable");
     }
     const lane = input.operation.kind === "refresh" ? costRefreshLane : costReadLane;
-    const custody = lanes.get(lane) ?? { nativeThrough: 0, failedThrough: 0 };
+    const custody = lanes.get(lane) ?? { native: false, retry: false };
     lanes.set(lane, custody);
     const controller = new AbortController();
     const signal = runOptions.signal
@@ -135,17 +136,16 @@ export async function withSessionCostUsageWorkerDatabases<T>(
     for (const resource of resources) {
       resource.aborters.add(abort);
     }
-    historyClearTimeout(lane.idleTimer);
+    clearDatabaseWorkerIdleRetirement(lane);
     lane.pending++;
     refreshDatabaseWorkerPressureSubscription();
     const hostEffects = new Set<Promise<WorkerTaskResponse>>();
     const onRequest = runOptions.onRequest;
-    let sequence = 0;
+    let dispatched = false;
     let executionSettled = false;
     const task = (async (): Promise<UsageCostWorkerResult> => {
       try {
         const reply = await runWithSqliteDatabaseAdmissionTurn(
-          // Incognito reads use actor IPC; its sentinel has no physical schema to admit.
           [...resources]
             .filter(
               ({ database }) =>
@@ -161,10 +161,11 @@ export async function withSessionCostUsageWorkerDatabases<T>(
                 assertCurrent();
                 signal.throwIfAborted();
                 runOptions.beforeDispatch?.();
-                sequence = ++lane.nativeSequence;
-                custody.nativeThrough = sequence;
+                dispatched = true;
+                custody.native = true;
+                lane.native = true;
                 for (const resource of resources) {
-                  resource.nativeSequences.set(lane, sequence);
+                  resource.nativeLanes.add(lane);
                 }
                 return { ...input, databases: [...resources].map((resource) => resource.database) };
               },
@@ -173,8 +174,9 @@ export async function withSessionCostUsageWorkerDatabases<T>(
                 signal,
                 onExecutionSettled: ({ retired }) => {
                   executionSettled = true;
-                  if (retired && sequence > 0) {
-                    releaseRetiredDatabaseCustody(lane, sequence);
+                  if (retired && dispatched && lane.pool.getSnapshot().maxWorkers === 1) {
+                    custody.native = false;
+                    releaseRetiredDatabaseCustody(lane);
                   }
                 },
                 onRequest: onRequest
@@ -203,20 +205,22 @@ export async function withSessionCostUsageWorkerDatabases<T>(
                   : undefined,
               },
             ),
+          [],
+          signal,
         );
         if (!reply.ok) {
           throw new UsageCostWorkerReplyError(reply.error);
         }
-        clearClosedDatabaseCustody(lane, sequence, reply.closedDatabases);
         signal.throwIfAborted();
         assertCurrent();
         return reply.value;
       } catch (error) {
-        if (sequence > 0 && !executionSettled) {
-          custody.failedThrough = Math.max(custody.failedThrough, sequence);
+        if (dispatched && !executionSettled) {
           try {
             await rotateDatabaseWorkers(lane);
+            custody.native = false;
           } catch (cleanupError) {
+            custody.retry = true;
             throw withSqliteWorkerCleanupFailure(
               toErrorObject(error, "Usage cost worker failed"),
               cleanupError,
@@ -225,7 +229,6 @@ export async function withSessionCostUsageWorkerDatabases<T>(
         }
         throw error;
       } finally {
-        // Native worker exit does not settle an already admitted host write.
         await Promise.allSettled(hostEffects);
         for (const resource of resources) {
           resource.aborters.delete(abort);
@@ -235,12 +238,7 @@ export async function withSessionCostUsageWorkerDatabases<T>(
         armDatabaseWorkerIdleRetirement(lane);
       }
     })();
-    pending.add(task);
-    void task.then(
-      () => pending.delete(task),
-      () => pending.delete(task),
-    );
-    return task;
+    return track(task);
   };
   let result: { ok: true; value: T } | { ok: false; error: unknown };
   try {

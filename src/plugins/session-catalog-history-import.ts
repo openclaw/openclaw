@@ -5,10 +5,11 @@ import type {
   SessionsCatalogReadResult,
 } from "../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
+import { catalogDisplayFacts, catalogItemTextPrefix } from "../chat/session-catalog-display.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentMessage } from "../plugin-sdk/agent-core.js";
-import { withSessionTranscriptWrite } from "../plugin-sdk/session-transcript-runtime.js";
-import { wrapExternalContent } from "../security/external-content.js";
+import { withSessionTranscriptWrite } from "../plugin-sdk/session-transcript-lock-runtime.js";
 
 const SESSION_CATALOG_CONTINUATION_LIMITS = { maxItems: 200, maxBytes: 512 * 1024 };
 export const SESSION_CATALOG_TRANSCRIPT_IMPORT_LIMITS = {
@@ -17,52 +18,47 @@ export const SESSION_CATALOG_TRANSCRIPT_IMPORT_LIMITS = {
 } as const;
 
 type SessionCatalogHistory = {
-  /** Retained source items in oldest-first order. */
   items: SessionCatalogTranscriptItem[];
-  /** Items fetched, including the unretained remainder of the final page. */
   totalItems: number;
   complete: boolean;
 };
-// Claude and Codex transcript reads reject pages above 50 items; stay within every provider's cap.
 const SESSION_CATALOG_HISTORY_IMPORT_PAGE_LIMIT = 50;
+
+type ImportedCatalogMessage = Extract<AgentMessage, { role: "user" | "assistant" }> & {
+  __openclaw: Record<string, unknown>;
+};
 
 function importedSessionCatalogMessage(params: {
   catalogId: string;
   item: SessionCatalogTranscriptItem;
   fallbackTimestamp: number;
-}): AgentMessage | undefined {
+}): ImportedCatalogMessage | undefined {
   const timestamp = parseDateStringTimestampMs(params.item.timestamp) ?? params.fallbackTimestamp;
-  const importedText = params.item.text?.trim();
-  if (!importedText && params.item.type === "reasoning") {
+  const importedText = params.item.text?.trim() ? params.item.text : undefined;
+  if (!importedText && params.item.type === "reasoning" && !params.item.truncated) {
     return undefined;
   }
-  const text = importedText || "[Unsupported catalog transcript item]";
+  const text = importedText || "[Unsupported chat history item]";
   if (params.item.type === "userMessage") {
-    // Imported native rows are not OpenClaw-authored; mirrorOrigin excludes them
-    // from self-echo provenance so a repeated external prompt stays observable.
     return {
       role: "user",
       content: text,
       timestamp,
-      __openclaw: { mirrorOrigin: `${params.catalogId}-catalog-import` },
-    } as AgentMessage;
+      __openclaw: {
+        mirrorOrigin: `${params.catalogId}-catalog-import`,
+        catalogDisplay: catalogDisplayFacts(params.item),
+      },
+    };
   }
-  const prefix =
-    params.item.type === "reasoning"
-      ? "Thinking\n\n"
-      : params.item.type === "toolCall"
-        ? "Tool call\n\n"
-        : params.item.type === "toolResult"
-          ? "Tool result\n\n"
-          : params.item.type === "other"
-            ? "Other\n\n"
-            : "";
-  return sessionCatalogAssistantMessage(
-    `${prefix}${text}`,
-    timestamp,
-    params.catalogId,
-    params.item.model ?? "native-history",
-  );
+  return {
+    ...sessionCatalogAssistantMessage(
+      `${catalogItemTextPrefix(params.item.type)}${text}`,
+      timestamp,
+      params.catalogId,
+      params.item.model ?? "native-history",
+    ),
+    __openclaw: { catalogDisplay: catalogDisplayFacts(params.item) },
+  };
 }
 
 function sessionCatalogAssistantMessage(
@@ -70,7 +66,7 @@ function sessionCatalogAssistantMessage(
   timestamp: number,
   provider: string,
   model: string,
-): AgentMessage {
+): Extract<AgentMessage, { role: "assistant" }> {
   return {
     role: "assistant",
     content: [{ type: "text", text }],
@@ -118,6 +114,7 @@ export async function readBoundedSessionCatalogHistory(params: {
   limits: { maxItems: number; maxBytes: number };
 }): Promise<SessionCatalogHistory> {
   const items: SessionCatalogTranscriptItem[] = [];
+  const seenCursors = new Set<string>();
   let cursor: string | undefined;
   let bytes = 0;
   let totalItems = 0;
@@ -127,7 +124,7 @@ export async function readBoundedSessionCatalogHistory(params: {
     totalItems,
     complete: complete && retainedAll,
   });
-  while (items.length < params.limits.maxItems) {
+  for (let requests = 0; requests < params.limits.maxItems; requests += 1) {
     const page = await params.read({
       limit: Math.min(
         SESSION_CATALOG_HISTORY_IMPORT_PAGE_LIMIT,
@@ -136,12 +133,22 @@ export async function readBoundedSessionCatalogHistory(params: {
       ...(cursor ? { cursor } : {}),
     });
     totalItems += page.items.length;
-    // Catalog reads are newest-first. Bound that recent suffix before restoring
-    // source order for persistence; timestamps do not define transcript order.
     for (const [index, item] of page.items.entries()) {
       const { raw: _raw, ...importableItem } = item;
-      const itemBytes = Buffer.byteLength(JSON.stringify(importableItem), "utf8");
       const remainingBytes = params.limits.maxBytes - bytes;
+      let itemBytes = Buffer.byteLength(JSON.stringify(importableItem), "utf8");
+      if (itemBytes > remainingBytes && importableItem.toolDetails !== undefined) {
+        delete importableItem.toolDetails;
+        importableItem.truncated = true;
+        itemBytes = Buffer.byteLength(JSON.stringify(importableItem), "utf8");
+        complete = false;
+      }
+      if (itemBytes > remainingBytes && importableItem.toolInput !== undefined) {
+        delete importableItem.toolInput;
+        importableItem.toolInputOmitted = true;
+        itemBytes = Buffer.byteLength(JSON.stringify(importableItem), "utf8");
+        complete = false;
+      }
       if (items.length > 0 && itemBytes > remainingBytes) {
         return result(false);
       }
@@ -165,12 +172,23 @@ export async function readBoundedSessionCatalogHistory(params: {
     if (!page.nextCursor) {
       return result(true);
     }
-    if (page.nextCursor === cursor) {
+    if (seenCursors.has(page.nextCursor)) {
       return result(false);
     }
+    seenCursors.add(page.nextCursor);
     cursor = page.nextCursor;
   }
   return result(false);
+}
+
+function catalogWriteSource(commitGuard: (() => void) | undefined) {
+  return (
+    commitGuard &&
+    composeSessionSourceAssertion([], (assertSources) => {
+      assertSources();
+      commitGuard();
+    })
+  );
 }
 
 export async function importSessionCatalogHistory(params: {
@@ -190,6 +208,7 @@ export async function importSessionCatalogHistory(params: {
     limits: SESSION_CATALOG_CONTINUATION_LIMITS,
   });
   const fallbackTimestamp = Date.now();
+  const source = catalogWriteSource(params.commitGuard);
   await withSessionTranscriptWrite(params, async (transcript) => {
     for (const [index, item] of items.entries()) {
       const imported = importedSessionCatalogMessage({
@@ -208,7 +227,7 @@ export async function importSessionCatalogHistory(params: {
         message,
         idempotencyLookup: "scan",
         cwd: params.cwd,
-        ...(params.commitGuard ? { preparation: { source: params.commitGuard } } : {}),
+        ...(source ? { preparation: { source } } : {}),
       });
     }
     const notice = params.continuationNotice?.trim();
@@ -225,13 +244,12 @@ export async function importSessionCatalogHistory(params: {
         },
         idempotencyLookup: "scan",
         cwd: params.cwd,
-        ...(params.commitGuard ? { preparation: { source: params.commitGuard } } : {}),
+        ...(source ? { preparation: { source } } : {}),
       });
     }
   });
 }
 
-/** Preserve a prepared catalog snapshot without binding the session to its source runtime. */
 export async function preserveSessionCatalogHistory(params: {
   catalogId: string;
   threadId: string;
@@ -246,6 +264,7 @@ export async function preserveSessionCatalogHistory(params: {
   const fallbackTimestamp = Date.now();
   const occurrences = new Map<string, number>();
   let importedItems = 0;
+  const source = catalogWriteSource(params.commitGuard);
   params.commitGuard?.();
   await withSessionTranscriptWrite(params, async (transcript) => {
     params.commitGuard?.();
@@ -260,11 +279,9 @@ export async function preserveSessionCatalogHistory(params: {
         idempotencyKey: "catalog-preservation:notice",
       },
       idempotencyLookup: "scan",
-      // Replays retain the first notice's timestamp, just as source items retain
-      // their first fallback timestamp and randomized untrusted-content boundary.
       preparation: {
         prepareMessage: async (message) => message,
-        source: params.commitGuard,
+        source,
       },
     });
     for (const [index, item] of params.history.items.entries()) {
@@ -298,28 +315,10 @@ export async function preserveSessionCatalogHistory(params: {
       params.commitGuard?.();
       const appended = await transcript.appendMessage({
         message: { ...imported, idempotencyKey },
-        // Despite its name, scan uses the transcript identity index, not a
-        // transcript walk. Each source item needs one indexed lookup.
         idempotencyLookup: "scan",
         preparation: {
-          prepareMessage: async (message) => {
-            const wrapped = importedSessionCatalogMessage({
-              catalogId: params.catalogId,
-              item: {
-                ...item,
-                text: wrapExternalContent(
-                  item.text?.trim() || "[Unsupported catalog transcript item]",
-                  {
-                    source: "unknown",
-                    includeWarning: false,
-                  },
-                ),
-              },
-              fallbackTimestamp: fallbackTimestamp + index + 1,
-            });
-            return wrapped ? { ...wrapped, idempotencyKey } : message;
-          },
-          source: params.commitGuard,
+          prepareMessage: async (message) => message,
+          source,
         },
       });
       if (appended?.appended) {

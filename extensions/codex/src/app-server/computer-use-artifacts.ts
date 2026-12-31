@@ -18,7 +18,6 @@ const activeComputerUseArtifactReconciliations = new Map<
   { appliedCacheBinding?: string; active: number; tail: Promise<void> }
 >();
 
-/** Reconciles Computer Use artifacts for the exact managed command about to start. */
 export async function reconcileCodexComputerUseStartArtifacts(params: {
   startOptions: CodexAppServerStartOptions;
   agentDir?: string;
@@ -146,7 +145,7 @@ async function reconcileCodexComputerUseStartArtifactsOnce(
         assertCurrent: params.assertCurrent,
       });
       params.assertCurrent();
-      if (desktopCandidates.length > 0 && service.status === "source_missing") {
+      if (desktopCandidates.length > 0 && service === "source_missing") {
         throw new CodexComputerUseCandidateArtifactsUnavailableError();
       }
     } catch (error) {

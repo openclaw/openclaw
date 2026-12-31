@@ -4,6 +4,29 @@ import Testing
 
 @Suite(.serialized)
 struct GatewayLaunchAgentManagerTests {
+    @Test(arguments: [false, true]) @MainActor
+    func `attach-only permission failures preserve saved state and allow retry`(initiallyDisabled: Bool) async throws {
+        let directory = try makeTempDirForTests()
+        let marker = directory.appendingPathComponent("disable-launchagent")
+        let fileManager = FileManager.default
+        defer {
+            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try? fileManager.removeItem(at: directory)
+        }
+        if initiallyDisabled { try Data().write(to: marker) }
+        try fileManager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        try await TestIsolation.withIsolatedState {
+            GatewayLaunchAgentManager.setTestingDisableLaunchAgentMarkerURL(marker)
+            defer { GatewayLaunchAgentManager.setTestingDisableLaunchAgentMarkerURL(nil) }
+            #expect(GatewayLaunchAgentManager.setLaunchAgentWriteDisabled(!initiallyDisabled) != nil)
+            #expect(GatewayLaunchAgentManager.isLaunchAgentWriteDisabled() == initiallyDisabled)
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            #expect(GatewayLaunchAgentManager.setLaunchAgentWriteDisabled(!initiallyDisabled) == nil)
+            #expect(GatewayLaunchAgentManager.isLaunchAgentWriteDisabled() == !initiallyDisabled)
+            #expect(GatewayLaunchAgentManager.setLaunchAgentWriteDisabled(!initiallyDisabled) == nil)
+        }
+    }
+
     @Test(arguments: [
         "definition",
         "absent",
@@ -68,7 +91,8 @@ struct GatewayLaunchAgentManagerTests {
                     : #"{"definition":null,"revision":"observed-pin"}"#
                 let restoration = restoring == nil ? [] : [
                     "--restore-service-cli",
-                    #"{"entrypoint":"/fixture/old package/openclaw.mjs","executable":"/fixture/node","sqliteLibrary":null}"#,
+                    #"{"entrypoint":"/fixture/old package/openclaw.mjs","# +
+                        #""executable":"/fixture/node","sqliteLibrary":null}"#,
                 ]
                 #expect(calls == [
                     ["status", "--runtime-intent-only", "--json"],
@@ -342,6 +366,28 @@ struct GatewayLaunchAgentManagerTests {
             #expect(kickstartError == nil)
             #expect(FileManager().fileExists(atPath: marker.path))
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
+        }
+    }
+
+    @Test func `disable delegates missing plist recovery to the daemon owner`() async throws {
+        let home = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: home) }
+        await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home) {
+            GatewayLaunchAgentManager.setTestingDisableLaunchAgentMarkerURL(home.appendingPathComponent("disabled"))
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true)
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            defer {
+                GatewayLaunchAgentManager.setTestingDisableLaunchAgentMarkerURL(nil)
+                GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
+                GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            }
+            let plist = GatewayLaunchAgentManager.plistURL(homeDirectory: home, profile: .current)
+            #expect(!FileManager.default.fileExists(atPath: plist.path))
+
+            let error = await GatewayLaunchAgentManager.set(enabled: false, port: 18789)
+
+            #expect(error == nil)
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [["uninstall"]])
         }
     }
 

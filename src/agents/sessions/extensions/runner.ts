@@ -1,9 +1,9 @@
 import type { KeyId } from "@earendil-works/pi-tui";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { cloneTranscriptView } from "../../../config/sessions/transcript-snapshot.js";
 import type { ImageContent, Model } from "../../../llm/types.js";
 import { registerListener } from "../../../shared/listeners.js";
 import { rethrowIncognitoSessionError } from "../../../state/incognito-session-error.js";
-import { interactiveAgentTheme as theme } from "../../modes/interactive/theme/theme.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { isToolResultError } from "../../tool-result-error.js";
 import type { ResourceDiagnostic } from "../diagnostics.js";
@@ -18,6 +18,7 @@ import {
   bindExtensionPersistenceActions,
 } from "./metadata-actions.js";
 import { bindExtensionProviderActions } from "./provider-actions.js";
+import { noOpCommandContextActions, noOpUIContext } from "./runner-defaults.js";
 import type {
   BeforeAgentStartEvent,
   BeforeAgentStartEventResult,
@@ -64,8 +65,6 @@ import type {
   UserBashEventResult,
 } from "./types.js";
 
-// Extension shortcuts compete with canonical keybinding ids from keybindings.json.
-// Only editor-global shortcuts are reserved here. Picker-specific bindings are not.
 const RESERVED_KEYBINDINGS_FOR_EXTENSION_CONFLICTS = [
   "app.interrupt",
   "app.clear",
@@ -100,8 +99,6 @@ const buildBuiltinKeybindings = (resolvedKeybindings: KeybindingsConfig): BuiltI
     ).includes(keybinding);
     for (const key of keyList) {
       const normalizedKey = key.toLowerCase() as KeyId;
-      // If multiple actions bind the same key, the reserved action wins so extensions
-      // remain blocked by reserved shortcuts regardless of iteration order.
       const existing = builtinKeybindings[normalizedKey];
       if (existing?.restrictOverride && !restrictOverride) {
         continue;
@@ -125,10 +122,6 @@ type DiscoveredResourcePaths = Record<
   Array<{ path: string; extensionPath: string }>
 >;
 
-/**
- * Events handled by the generic emit() method.
- * Events with dedicated emitXxx() methods are excluded for stronger type safety.
- */
 type RunnerEmitEvent = Exclude<
   ExtensionEvent,
   | ToolCallEvent
@@ -175,48 +168,6 @@ export async function emitSessionShutdownEvent(
   return false;
 }
 
-const noOpUIContext: ExtensionUIContext = {
-  select: async () => undefined,
-  confirm: async () => false,
-  input: async () => undefined,
-  notify: () => {},
-  onTerminalInput: () => () => {},
-  setStatus: () => {},
-  setWorkingMessage: () => {},
-  setWorkingVisible: () => {},
-  setWorkingIndicator: () => {},
-  setHiddenThinkingLabel: () => {},
-  setWidget: () => {},
-  setFooter: () => {},
-  setHeader: () => {},
-  setTitle: () => {},
-  custom: async () => undefined as never,
-  pasteToEditor: () => {},
-  setEditorText: () => {},
-  getEditorText: () => "",
-  editor: async () => undefined,
-  addAutocompleteProvider: () => {},
-  setEditorComponent: () => {},
-  getEditorComponent: () => undefined,
-  get theme() {
-    return theme;
-  },
-  getAllThemes: () => [],
-  getTheme: () => undefined,
-  setTheme: () => ({ success: false, error: "UI not available" }),
-  getToolsExpanded: () => false,
-  setToolsExpanded: () => {},
-};
-
-const noOpCommandContextActions: ExtensionCommandContextActions = {
-  waitForIdle: async () => {},
-  newSession: async () => ({ cancelled: false }),
-  fork: async () => ({ cancelled: false }),
-  navigateTree: async () => ({ cancelled: false }),
-  switchSession: async () => ({ cancelled: false }),
-  reload: async () => {},
-};
-
 export class ExtensionRunner {
   private uiContext: ExtensionUIContext;
   private errorListeners: Set<ExtensionErrorListener> = new Set();
@@ -249,7 +200,6 @@ export class ExtensionRunner {
     this.uiContext = noOpUIContext;
   }
 
-  /** Bind host actions with worker-backed persistence; legacy bindCore remains source-compatible. */
   bindCoreAsync(
     actions: ExtensionActionsV2,
     contextActions: ExtensionContextActions,
@@ -280,7 +230,6 @@ export class ExtensionRunner {
     contextActions: ExtensionContextActions,
     providerActions: Parameters<ExtensionRunner["bindCore"]>[2],
   ): void {
-    // Copy actions into the shared runtime (all extension APIs reference this)
     this.runtime.sendMessage = actions.sendMessage;
     this.runtime.sendUserMessage = actions.sendUserMessage;
     this.runtime.appendEntry = actions.appendEntry;
@@ -339,7 +288,6 @@ export class ExtensionRunner {
     return this.extensions.map((e) => e.path);
   }
 
-  /** Get all registered tools from all extensions (first registration per name wins). */
   getAllRegisteredTools(): RegisteredTool[] {
     const toolsByName = new Map<string, RegisteredTool>();
     for (const ext of this.extensions) {
@@ -459,7 +407,12 @@ export class ExtensionRunner {
   }
 
   hasHandlers(eventType: string): boolean {
-    return this.extensions.some((ext) => (ext.handlers.get(eventType)?.length ?? 0) > 0);
+    for (const ext of this.extensions) {
+      if ((ext.handlers.get(eventType)?.length ?? 0) > 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   getMessageRenderer(customType: string): MessageRenderer | undefined {
@@ -519,21 +472,12 @@ export class ExtensionRunner {
     return this.resolveRegisteredCommands().find((command) => command.invocationName === name);
   }
 
-  /**
-   * Request a graceful shutdown. Called by extension tools and event handlers.
-   * The actual shutdown behavior is provided by the mode via bindExtensions().
-   */
   shutdown(): void {
     this.shutdownHandler();
   }
 
-  /**
-   * Create an ExtensionContext for use in event handlers and tool execution.
-   * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
-   */
   createContext(): ExtensionContext {
     const requireActiveRunner = () => this.requireActive();
-    // Model selection snapshots its getter; all other context values stay live.
     const getModel = this.getModel;
     return {
       get ui() {
@@ -569,7 +513,6 @@ export class ExtensionRunner {
   }
 
   createCommandContext(): ExtensionCommandContext {
-    // Add commands to the fresh context without reading its guarded getters.
     return Object.assign(this.createContext(), {
       waitForIdle: () => this.requireActive().waitForIdleFn(),
       newSession: (options) => this.requireActive().newSessionHandler(options),
@@ -594,7 +537,6 @@ export class ExtensionRunner {
     let handlerContext = ctx;
     for (const ext of this.extensions) {
       for (const handler of ext.handlers.get(eventType) ?? []) {
-        // Context construction is a runner fault, not an isolated handler failure.
         handlerContext ??= this.createContext();
         try {
           const result = await invoke(handler, handlerContext, ext.path);
@@ -605,7 +547,6 @@ export class ExtensionRunner {
           if (eventType === "tool_call") {
             throw err;
           }
-          // Runtime faults must escape before another handler can run.
           rethrowIncognitoSessionError(err);
           if (err instanceof SessionMetadataCommittedError) {
             throw err;
@@ -728,20 +669,15 @@ export class ExtensionRunner {
   }
 
   async emitContext(messages: AgentMessage[]): Promise<AgentMessage[]> {
-    // Cloning the full session history is expensive (it can carry image
-    // payloads) and runs every turn, so skip it unless a context handler
-    // is actually registered. Handlers still receive an isolated clone.
     if (!this.hasHandlers("context")) {
       return messages;
     }
-    let currentMessages = structuredClone(messages);
+    let currentMessages = cloneTranscriptView(messages, { shareImmutablePayloads: false });
 
     await this.dispatchHandlers("context", async (handler, ctx) => {
       const event: ContextEvent = { type: "context", messages: currentMessages };
       const handlerResult = (await handler(event, ctx)) as ContextEventResult | undefined;
-      if (handlerResult?.messages) {
-        currentMessages = handlerResult.messages;
-      }
+      currentMessages = handlerResult?.messages || currentMessages;
     });
 
     return currentMessages;
@@ -834,7 +770,6 @@ export class ExtensionRunner {
     return paths;
   }
 
-  /** Emit input event. Transforms chain, "handled" short-circuits. */
   async emitInput(
     text: string,
     images: ImageContent[] | undefined,
@@ -868,4 +803,3 @@ export class ExtensionRunner {
       : { action: "continue" };
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

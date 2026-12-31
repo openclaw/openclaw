@@ -1,10 +1,6 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import type { Selectable } from "kysely";
-import {
-  createSqliteQueryCache,
-  executeSqliteQuerySync,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { sql, type Selectable } from "kysely";
+import { executeSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
@@ -24,6 +20,7 @@ import {
 import { resolveConversationInDatabase } from "./session-accessor.sqlite-conversation-read.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 type ConversationDeliveryRow = Selectable<
   OpenClawAgentKyselyDatabase["conversation_deliveries"]
@@ -82,12 +79,9 @@ function mapRow(row: ConversationDeliveryRow): ConversationDeliveryRecord {
   };
 }
 
-const operationQuery = createSqliteQueryCache((database: EngineConnection) => {
+const operationQuery = createTranscriptQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   return prepareSqliteQuerySync<string, ConversationDeliveryRow>(database, (parameter) =>
-    // Session pruning removes only session_conversations. The canonical
-    // conversation row owns this delivery by foreign key and retains channel
-    // identity even when no local session remains linked.
     db
       .selectFrom("conversation_deliveries as delivery")
       .innerJoin(
@@ -254,7 +248,11 @@ function findConversationTurnDeliveryInDatabase(
           eb("delivery.prepared_message_id", "=", params.replyToId),
         ]),
       )
-      .where("delivery.status", "in", ["queued", "sent", "replied"])
+      .where(
+        "delivery.status",
+        "in",
+        (["queued", "sent", "replied"] as const).map((status) => sql.lit(status)),
+      )
       .orderBy("delivery.updated_at", "desc")
       .limit(1),
   ).rows[0];

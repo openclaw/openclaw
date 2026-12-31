@@ -10,15 +10,12 @@ export type CanonicalAuthProfileCredentialObservation = {
 
 type Observer = (observation: CanonicalAuthProfileCredentialObservation) => void;
 type ObserverScope = { observer: Observer | undefined; parent?: ObserverScope };
-// Unlike runtime profile IDs, these private receipts identify exact canonical bytes.
-// They survive only their credential objects and never replace the publication-time reread.
 type CredentialOrigin = {
   databasePath: string;
   profileId: string;
   credential: AuthProfileCredential;
 };
 
-// Host and bundled SDK auth resolution must report to the same request scope.
 const state = resolveGlobalSingleton(
   Symbol.for("openclaw.canonicalAuthCredentialObservation"),
   () => ({
@@ -68,7 +65,6 @@ export async function withCanonicalAuthProfileCredentialObserver<T>(
 
 function publish(databasePath: string, profiles: Readonly<Record<string, AuthProfileCredential>>) {
   let scope = state.scope.getStore();
-  // Detached work from a completed inner scope cannot append to its parent either.
   if (!scope?.observer || Object.keys(profiles).length === 0) {
     return;
   }
@@ -78,7 +74,6 @@ function publish(databasePath: string, profiles: Readonly<Record<string, AuthPro
   }
 }
 
-/** Observe an existing canonical read or committed credential, never a runtime overlay. */
 export function observeCanonicalAuthProfileCredentials(
   databasePath: string,
   profiles: Readonly<Record<string, AuthProfileCredential>>,
@@ -95,7 +90,6 @@ export function observeCanonicalAuthProfileCredentials(
   publish(databasePath, profiles);
 }
 
-/** Cloning preserves evidence only for the exact credential bytes the owner observed. */
 export function copyCanonicalAuthProfileCredentialObservations(
   source: Readonly<Record<string, AuthProfileCredential>>,
   target: Readonly<Record<string, AuthProfileCredential>>,
@@ -117,7 +111,6 @@ export function copyCanonicalAuthProfileCredentialObservations(
   }
 }
 
-/** Cached reads replay producer facts, not profile IDs or inferred directory ownership. */
 export function observeCachedCanonicalAuthProfileCredentials(
   profiles: Readonly<Record<string, AuthProfileCredential>>,
 ): void {

@@ -20,7 +20,6 @@ type MemoryFlushTiming = {
   softThresholdTokens: number;
   forceFlushTranscriptBytes: number;
   reserveTokensFloor: number;
-  model?: string;
 };
 
 type ResolvedMemoryFlushPlan = MemoryFlushPlanResolution["plan"] & MemoryFlushTiming;
@@ -38,10 +37,7 @@ function resolveMemoryFlushTiming(params: {
     return null;
   }
 
-  // Invalid config values retain the established defaults instead of changing flush admission.
-  let softThresholdTokens = Math.floor(
-    asNonNegativeFiniteNumber(defaults?.softThresholdTokens) ?? DEFAULT_MEMORY_FLUSH_SOFT_TOKENS,
-  );
+  let softThresholdTokens = defaults?.softThresholdTokens ?? DEFAULT_MEMORY_FLUSH_SOFT_TOKENS;
   const forceFlushTranscriptBytes =
     parseNonNegativeByteSize(defaults?.forceFlushTranscriptBytes) ??
     DEFAULT_MEMORY_FLUSH_FORCE_TRANSCRIPT_BYTES;
@@ -50,7 +46,6 @@ function resolveMemoryFlushTiming(params: {
     asNonNegativeFiniteNumber(params.contextWindowTokens) ?? 0,
   );
   if (contextWindowTokens > 0) {
-    // Small model windows cap both reserved compaction space and the earlier flush margin.
     reserveTokensFloor = resolveEffectiveCompactionReserveTokens({
       contextTokenBudget: contextWindowTokens,
       reserveTokens: reserveTokensFloor,
@@ -61,23 +56,19 @@ function resolveMemoryFlushTiming(params: {
     );
   }
 
-  const model = defaults?.model?.trim() || undefined;
   return {
     softThresholdTokens,
     forceFlushTranscriptBytes,
     reserveTokensFloor,
-    ...(model ? { model } : {}),
   };
 }
 
-/** Narrow the provider-tool persistence arm; file plans never name persistence tools. */
 export function isToolsMemoryFlushPlan<Plan extends MemoryFlushPlanResolution["plan"]>(
   plan: Plan,
 ): plan is Extract<Plan, MemoryFlushToolsPlan> {
   return plan.persistenceToolNames !== undefined;
 }
 
-/** Admit file plans and only the selected slot owner's tool plans for execution. */
 export function resolveMemoryFlushPlanForRun(
   params: Parameters<typeof resolveMemoryFlushPlan>[0],
 ): MemoryFlushPlanForRunResolution | null {
@@ -109,7 +100,6 @@ export function resolveMemoryFlushPlanForRun(
       return null;
     }
   }
-  // Providers own content and persistence; defined timing values deliberately override the host.
   return {
     ...resolution,
     plan: {
@@ -118,16 +108,10 @@ export function resolveMemoryFlushPlanForRun(
       forceFlushTranscriptBytes:
         resolution.plan.forceFlushTranscriptBytes ?? timing.forceFlushTranscriptBytes,
       reserveTokensFloor: resolution.plan.reserveTokensFloor ?? timing.reserveTokensFloor,
-      // A file plan's omitted model keeps the session's model, as file plans always have;
-      // tool plans inherit the configured flush model.
-      model: isToolsMemoryFlushPlan(resolution.plan)
-        ? (resolution.plan.model ?? timing.model)
-        : resolution.plan.model,
     },
   };
 }
 
-/** Recognize deliberate silence only in the final assistant output. */
 export function memoryFlushResultIsSilent(result: {
   payloads?: readonly ReplyPayload[];
   meta?: { terminalReply?: AgentRunTerminalReplySnapshot };

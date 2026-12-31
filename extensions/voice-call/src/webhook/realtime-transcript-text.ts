@@ -43,7 +43,18 @@ export function appendTranscriptText(base: string | undefined, fragment: string)
   }
   const overlap = findTextOverlap(currentLower, nextLower);
   if (overlap >= 6 || (overlap >= 3 && next.length <= 12)) {
-    return `${current}${next.slice(overlap)}`.trim();
+    let originalOffset = 0;
+    let foldedOffset = 0;
+    for (const character of next) {
+      originalOffset += character.length;
+      foldedOffset += character.toLowerCase().length;
+      if (foldedOffset === overlap) {
+        return `${current}${next.slice(originalOffset)}`.trim();
+      }
+      if (foldedOffset > overlap) {
+        break;
+      }
+    }
   }
   const separator = /[([{"']$/.test(current) || /^[,.;:!?)]/.test(next) ? "" : " ";
   return `${current}${separator}${next}`.trim();
@@ -67,8 +78,6 @@ export function resolveFinalTranscriptText(params: {
   const compactFinal = compact(final);
   const compactRaw = compact(rawPartial);
   const compactPartial = compact(partial);
-  // A bounded partial buffer may only retain the end of a long complete final.
-  // In that case the provider's final is authoritative; appending would duplicate the suffix.
   if (compactFinal.startsWith(compactPartial) || compactFinal.endsWith(compactPartial)) {
     return final;
   }

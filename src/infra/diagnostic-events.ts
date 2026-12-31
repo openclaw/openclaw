@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type { EmbeddedAgentExecutionPhase } from "../agents/embedded-agent-runner/execution-phase.js";
-import type { IsolatedCompletionPurpose } from "../agents/isolated-completion-purpose.js";
+import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
+import type { ExecProcessFailureKind } from "../agents/bash-tools.exec-output.js";
+import type { EmbeddedAgentExecutionPhaseInfo } from "../agents/embedded-agent-runner/execution-phase.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
+import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { notifyListeners, registerListener } from "../shared/listeners.js";
+import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
+import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
   hasInternalDiagnosticEventInterest,
   isInternalDiagnosticEventInterested,
@@ -17,18 +21,28 @@ import {
 import {
   ASYNC_DIAGNOSTIC_EVENT_NAMES,
   PRIORITY_ASYNC_DIAGNOSTIC_EVENT_NAMES,
+  PUBLIC_EXCLUDED_DIAGNOSTIC_EVENT_NAMES,
 } from "./diagnostic-event-queue-policy.js";
 import {
+  type DiagnosticBaseEvent,
+  type DiagnosticEventMetadata,
+  captureQueuedDiagnosticEvent,
+  enrichDiagnosticEvent,
   cloneDiagnosticValueForListener,
-  createDiagnosticMetadataForListener,
   createDiagnosticValueForListeners,
-  deepFreezeDiagnosticValue,
 } from "./diagnostic-event-snapshot.js";
+import type {
+  DiagnosticModelCallCompletedEvent,
+  DiagnosticModelCallErrorEvent,
+  DiagnosticModelCallStartedEvent,
+  DiagnosticModelResponseObservedEvent,
+} from "./diagnostic-model-call-types.js";
 import {
   consumeCoreModelRequestLifecycleDiagnosticEvent,
   CORE_MODEL_REQUEST_LIFECYCLE_METADATA_KEY,
   type CoreModelRequestLifecycleProvenance,
 } from "./diagnostic-model-request-provenance.js";
+import type { DiagnosticModelUsageFields } from "./diagnostic-model-usage-types.js";
 import { isTrustedOtelDiagnosticListener } from "./diagnostic-otel-listener-provenance.js";
 import { consumeHostPluginUsageDiagnosticEvent } from "./diagnostic-plugin-usage-provenance.js";
 import type {
@@ -38,12 +52,9 @@ import type {
   DiagnosticAsyncQueueDroppedFields,
   DiagnosticRuntimeMeasurementFields,
   DiagnosticWorkerRequestFields,
+  PostgresStatementBatch,
 } from "./diagnostic-process-types.js";
-import type {
-  DiagnosticGatewayRpcFields,
-  DiagnosticGatewayWsFields,
-  DiagnosticSessionsListBaselineRetiredFields,
-} from "./diagnostic-rpc-types.js";
+import type { DiagnosticGatewayFields } from "./diagnostic-rpc-types.js";
 import type {
   DiagnosticAgentCommentaryFields,
   DiagnosticRunScopeFields,
@@ -64,61 +75,28 @@ import {
 } from "./diagnostic-trace-context.js";
 import {
   hasDiagnosticTracePropagationConsumer,
+  noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
   resetDiagnosticTracePropagationForTest,
   shouldPrepareDiagnosticTracePropagation,
 } from "./diagnostic-trace-propagation.js";
-import { isBlockedObjectKey } from "./prototype-keys.js";
+import { recordDiagnosticModelUsageTimeline } from "./diagnostics-timeline.js";
 import {
   MAX_DIAGNOSTIC_WORKER_SLOTS,
   normalizeDiagnosticWorkerScript,
 } from "./worker-diagnostic-script.js";
 
+export { isInternalDiagnosticEventMetadata } from "./diagnostic-event-snapshot.js";
+export type { DiagnosticEventMetadata } from "./diagnostic-event-snapshot.js";
+
 export type { DiagnosticMemoryUsage } from "./diagnostic-process-types.js";
 
 export type DiagnosticSessionState = "idle" | "processing" | "waiting";
 
-type DiagnosticBaseEvent = {
-  ts: number;
-  seq: number;
-  trace?: DiagnosticTraceContext;
-};
-
 type DiagnosticSessionEvent = DiagnosticBaseEvent &
   Pick<DiagnosticRunScopeFields, "sessionKey" | "sessionId">;
 
-type DiagnosticGatewayRpcEvent = DiagnosticBaseEvent & DiagnosticGatewayRpcFields;
-
-type DiagnosticUsageEvent = DiagnosticSessionEvent & {
-  type: "model.usage";
-  channel?: string;
-  agentId?: string;
-  provider?: string;
-  model?: string;
-  purpose?: IsolatedCompletionPurpose;
-  runtimeKind?: "cli" | "harness";
-  usage: {
-    input?: number;
-    output?: number;
-    cacheRead?: number;
-    cacheWrite?: number;
-    promptTokens?: number;
-    total?: number;
-  };
-  lastCallUsage?: {
-    input?: number;
-    output?: number;
-    cacheRead?: number;
-    cacheWrite?: number;
-    total?: number;
-  };
-  context?: {
-    limit?: number;
-    used?: number;
-  };
-  costUsd?: number;
-  durationMs?: number;
-};
+type DiagnosticUsageEvent = DiagnosticSessionEvent & DiagnosticModelUsageFields;
 
 export type DiagnosticFailoverEvent = DiagnosticSessionEvent & {
   type: "model.failover";
@@ -409,28 +387,13 @@ type DiagnosticRunProgressEvent = DiagnosticSessionEvent & {
   reason: string;
 };
 
-/**
- * Session-correlated embedded-runner execution milestone. Emitted for every
- * phase transition so external status surfaces can render turn startup
- * without a control-UI subscription. `phase` is the closed
- * EmbeddedAgentExecutionPhase contract (type-only import keeps this module
- * runtime-independent of the agents layer).
- */
-type DiagnosticRunExecutionPhaseEvent = DiagnosticBaseEvent & {
-  type: "run.execution_phase";
-  sessionKey?: string;
-  sessionId: string;
-  runId: string;
-  phase: EmbeddedAgentExecutionPhase;
-  provider?: string;
-  model?: string;
-  backend?: string;
-  source?: string;
-  tool?: string;
-  toolCallId?: string;
-  itemId?: string;
-  firstModelCallStarted?: boolean;
-};
+type DiagnosticRunExecutionPhaseEvent = DiagnosticBaseEvent &
+  EmbeddedAgentExecutionPhaseInfo & {
+    type: "run.execution_phase";
+    sessionKey?: string;
+    sessionId: string;
+    runId: string;
+  };
 
 type DiagnosticHeartbeatEvent = DiagnosticBaseEvent & {
   type: "diagnostic.heartbeat";
@@ -493,13 +456,7 @@ export type DiagnosticToolLoopEvent = DiagnosticSessionEvent & {
   toolName: string;
   level: "warning" | "critical";
   action: "warn" | "block";
-  detector:
-    | "generic_repeat"
-    | "argument_churn"
-    | "unknown_tool_repeat"
-    | "known_poll_no_progress"
-    | "global_circuit_breaker"
-    | "ping_pong";
+  detector: "tool_repeat";
   count: number;
   message: string;
   pairedToolName?: string;
@@ -517,14 +474,12 @@ export type DiagnosticToolTerminalReason = "failed" | "cancelled" | "timed_out";
 type DiagnosticToolExecutionBaseEvent = DiagnosticSessionEvent & {
   runId?: string;
   agentId?: string;
-  /** Authoritative lifecycle time from the tool runtime, when it exposes one. */
   sourceTimestampMs?: number;
   toolName: string;
   toolSource?: DiagnosticToolSource;
   toolOwner?: string;
   toolCallId?: string;
   paramsSummary?: DiagnosticToolParamsSummary;
-  /** Deterministic mutation classification computed before tool execution. */
   mutatingAction?: boolean;
 };
 
@@ -551,16 +506,14 @@ type DiagnosticToolExecutionBlockedEvent = DiagnosticToolExecutionBaseEvent & {
   reason: string;
 };
 
-type DiagnosticSkillTelemetrySource = "bundled" | "unknown" | "workspace";
-type DiagnosticSkillActivation = "command" | "read";
-
 export type DiagnosticSkillUsedEvent = DiagnosticSessionEvent & {
   type: "skill.used";
   runId?: string;
   agentId?: string;
   skillName: string;
-  skillSource: DiagnosticSkillTelemetrySource;
-  activation: DiagnosticSkillActivation;
+  skillSource: "bundled" | "unknown" | "workspace";
+  activation: "command" | "read";
+  skillFingerprint?: string;
   toolName?: string;
   toolCallId?: string;
 };
@@ -576,14 +529,7 @@ type DiagnosticExecProcessCompletedEvent = DiagnosticBaseEvent & {
   exitCode?: number;
   exitSignal?: string;
   timedOut?: boolean;
-  failureKind?:
-    | "shell-command-not-found"
-    | "shell-not-executable"
-    | "overall-timeout"
-    | "no-output-timeout"
-    | "signal"
-    | "aborted"
-    | "runtime-error";
+  failureKind?: ExecProcessFailureKind;
 };
 
 type DiagnosticExecApprovalFollowupSuppressedEvent = DiagnosticBaseEvent & {
@@ -626,6 +572,7 @@ type DiagnosticHarnessRunCompletedEvent = DiagnosticHarnessRunBaseEvent & {
   type: "harness.run.completed";
   durationMs: number;
   outcome: DiagnosticHarnessRunOutcome;
+  errorCategory?: string;
   resultClassification?: "empty" | "reasoning-only" | "planning-only";
   yieldDetected?: boolean;
   itemLifecycle?: {
@@ -642,80 +589,6 @@ export type DiagnosticHarnessRunErrorEvent = DiagnosticHarnessRunBaseEvent & {
   errorCategory: string;
   cleanupFailed?: boolean;
 };
-
-type DiagnosticModelCallBaseEvent = DiagnosticSessionEvent & {
-  runId: string;
-  agentId?: string;
-  callId: string;
-  provider: string;
-  model: string;
-  api?: string;
-  transport?: string;
-  /** Defaults to request for emitters created before turn-level CLI diagnostics. */
-  observationUnit?: "request" | "turn";
-  contextTokenBudget?: number;
-  contextWindowSource?: "model" | "modelsConfig" | "agentContextTokens" | "default";
-  contextWindowReferenceTokens?: number;
-  upstreamRequestIdHash?: string;
-  promptStats?: DiagnosticModelCallPromptStats;
-};
-
-type DiagnosticModelCallStartedEvent = DiagnosticModelCallBaseEvent & {
-  type: "model.call.started";
-};
-
-type DiagnosticModelCallEndedEvent = DiagnosticModelCallBaseEvent & {
-  durationMs: number;
-  providerProcessingMs?: number;
-  providerWaitEstimateMs?: number;
-  requestPayloadBytes?: number;
-  responseStreamBytes?: number;
-  timeToFirstByteMs?: number;
-  usage?: DiagnosticModelCallUsage;
-};
-
-type DiagnosticModelCallCompletedEvent = DiagnosticModelCallEndedEvent & {
-  type: "model.call.completed";
-};
-
-type DiagnosticModelCallErrorEvent = DiagnosticModelCallEndedEvent & {
-  type: "model.call.error";
-  errorCategory: string;
-  failureKind?: "aborted" | "connection_closed" | "connection_reset" | "terminated" | "timeout";
-  memory?: DiagnosticMemoryUsage;
-};
-
-type DiagnosticModelResponseObservedEvent = Omit<
-  DiagnosticModelCallBaseEvent,
-  "observationUnit" | "promptStats" | "upstreamRequestIdHash"
-> & {
-  type: "model.response.observed";
-  upstreamRequestIdHash: string;
-  /** The event timestamp is receipt time, not a provider completion boundary. */
-  timestampSource: "receipt";
-  usageSource: "native-normalized";
-  usageScope: "response";
-  usage?: DiagnosticModelCallUsage;
-};
-
-type DiagnosticModelCallPromptStats = Readonly<{
-  inputMessagesCount?: number;
-  inputMessagesChars?: number;
-  systemPromptChars?: number;
-  toolDefinitionsCount?: number;
-  toolDefinitionsChars?: number;
-  totalChars?: number;
-}>;
-
-type DiagnosticModelCallUsage = Readonly<{
-  input?: number;
-  output?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  reasoningTokens?: number;
-  promptTokens?: number;
-  total?: number;
-}>;
 
 type DiagnosticContextAssembledEvent = DiagnosticSessionEvent & {
   type: "context.assembled";
@@ -784,10 +657,8 @@ type DiagnosticTelemetryExporterEvent = DiagnosticBaseEvent & {
   errorCategory?: string;
 };
 
-export type DiagnosticEventPayload =
-  | DiagnosticGatewayRpcEvent
-  | (DiagnosticBaseEvent & DiagnosticSessionsListBaselineRetiredFields)
-  | (DiagnosticBaseEvent & DiagnosticGatewayWsFields)
+export type PublicDiagnosticEventPayload =
+  | (DiagnosticBaseEvent & DiagnosticGatewayFields)
   | (DiagnosticBaseEvent & DiagnosticRuntimeMeasurementFields)
   | (DiagnosticBaseEvent & DiagnosticWorkerRequestFields)
   | DiagnosticUsageEvent
@@ -858,7 +729,14 @@ export type DiagnosticEventPayload =
   | (DiagnosticBaseEvent & DiagnosticAsyncQueueDroppedFields)
   | DiagnosticFailoverEvent;
 
-type DiagnosticNonSecurityEventPayload = Exclude<DiagnosticEventPayload, DiagnosticSecurityEvent>;
+export type DiagnosticEventPayload =
+  | PublicDiagnosticEventPayload
+  | (DiagnosticBaseEvent & DiagnosticAuditHealthFields);
+
+type DiagnosticNonSecurityEventPayload = Exclude<
+  PublicDiagnosticEventPayload,
+  DiagnosticSecurityEvent
+>;
 
 export type DiagnosticEventInput = DiagnosticNonSecurityEventPayload extends infer Event
   ? Event extends DiagnosticEventPayload
@@ -872,20 +750,16 @@ type TrustedToolExecutionEventInput = Extract<
 >;
 type TrustedSkillUsedEventInput = Extract<DiagnosticEventInput, { type: "skill.used" }>;
 
-type DiagnosticDispatchInput = DiagnosticEventInput | Omit<DiagnosticSecurityEvent, "seq" | "ts">;
+type InternalDiagnosticEventInput = DiagnosticEventInput | DiagnosticAuditHealthFields;
 
-export type DiagnosticEventMetadata = Readonly<{
-  internal?: boolean;
-  trustedTraceContext?: boolean;
-  trusted: boolean;
-}>;
+type DiagnosticDispatchInput =
+  | InternalDiagnosticEventInput
+  | Omit<DiagnosticSecurityEvent, "seq" | "ts">;
 
 type InternalDiagnosticEventMetadata = DiagnosticEventMetadata &
   Readonly<{
     [TOOL_EXECUTION_LIVENESS_METADATA_KEY]?: DiagnosticToolExecutionLiveness;
     [CORE_MODEL_REQUEST_LIFECYCLE_METADATA_KEY]?: CoreModelRequestLifecycleProvenance;
-    // String metadata survives duplicate module instances sharing dispatcher state;
-    // only the non-SDK core emitter can set this semantic authority.
     [CORE_SEMANTIC_RUN_PROGRESS_METADATA_KEY]?: CoreSemanticRunProgressProvenance;
   }>;
 
@@ -899,37 +773,70 @@ export type DiagnosticModelCallContent = Readonly<{
 type DiagnosticToolCallContent = Readonly<{ toolInput?: unknown; toolOutput?: unknown }>;
 
 type DiagnosticSkillUsagePrivateData = Readonly<{ skillFile: string }>;
+type DiagnosticCronJob = Readonly<{ id: string; name?: string }>;
+const cronRun = new AsyncContext<{
+  ownsHarness: (runId: string) => boolean;
+  messageSpanId?: string;
+  job: DiagnosticCronJob;
+}>(Symbol.for("openclaw.diagnostics.cronRun"));
+
+export function runWithCronJobDiagnostics<T>(
+  job: DiagnosticCronJob,
+  ownsHarness: (runId: string) => boolean,
+  run: () => T,
+): T {
+  return cronRun.run(
+    {
+      ownsHarness,
+      messageSpanId: getActiveDiagnosticTraceContext()?.spanId,
+      job: Object.freeze({ ...job }),
+    },
+    run,
+  );
+}
 
 export type DiagnosticEventPrivateData = Readonly<{
-  /** Raw failure text for trusted diagnostics exporters; never part of the public event payload. */
   errorMessage?: string;
+  modelServerAddress?: string;
   modelContent?: DiagnosticModelCallContent;
   skillUsage?: DiagnosticSkillUsagePrivateData;
   toolContent?: DiagnosticToolCallContent;
-  // Content gated by captureContent policy; routed privately so it never reaches untrusted onDiagnosticEvent listeners.
   messageContent?: { userPrompt?: string; finalResponse?: string };
-  // Same gating as messageContent but for harness.run started/completed events.
   harnessContent?: { userPrompt?: string; finalResponse?: string };
 }>;
 
+export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
+  Readonly<{
+    cronJob?: DiagnosticCronJob;
+    workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
+    postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
+    retainPostgres?: () => () => void;
+  }>;
+
 type DiagnosticEventListener = (
-  evt: DiagnosticEventPayload,
+  evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
 ) => void;
 
 type TrustedDiagnosticEventListener = (
-  evt: DiagnosticEventPayload,
+  evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
   privateData: DiagnosticEventPrivateData,
 ) => void;
 
-type TrustedDiagnosticEventListenerOptions = Readonly<{ includePrivateData?: boolean }>;
+type TrustedDiagnosticEventListenerOptions = Readonly<{
+  includePrivateData?: boolean;
+  onAuditHealth?: (
+    event: DiagnosticBaseEvent & DiagnosticAuditHealthFields,
+    metadata: DiagnosticEventMetadata,
+  ) => void;
+}>;
 type TrustedDiagnosticEventInterest = InternalDiagnosticEventInterest<
   DiagnosticEventPayload["type"]
 > &
   TrustedDiagnosticEventListenerOptions;
 
-const EMPTY_DIAGNOSTIC_PRIVATE_DATA: DiagnosticEventPrivateData = Object.freeze({});
+const EMPTY_DIAGNOSTIC_PRIVATE_DATA: DiagnosticExporterPrivateData = Object.freeze({});
 
 export type TrustedToolExecutionEvent = Extract<
   DiagnosticEventPayload,
@@ -944,12 +851,40 @@ export type TrustedToolExecutionEvent = Extract<
 
 type TrustedToolExecutionEventListener = (event: TrustedToolExecutionEvent) => void;
 
+const MAX_PENDING_POSTGRES_STATEMENTS = 8192;
+type PostgresReservation = { retain: () => () => void; release: () => void };
+
+function reservePostgres(budget: { used: number }, slots: number): PostgresReservation | undefined {
+  if (budget.used + slots > MAX_PENDING_POSTGRES_STATEMENTS) {
+    return undefined;
+  }
+  budget.used += slots;
+  let references = 1;
+  const release = () => {
+    if (--references === 0) {
+      budget.used -= slots;
+    }
+  };
+  return {
+    retain() {
+      references++;
+      return release;
+    },
+    release,
+  };
+}
+
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
-  privateData?: DiagnosticEventPrivateData;
+  cronJob?: DiagnosticCronJob;
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
+  privateData?: DiagnosticExporterPrivateData;
+  hostPostgres?: true;
+  postgresReservation?: PostgresReservation;
   hostPluginId?: string;
   trustedListenersOnly?: boolean;
+  otelListenersOnly?: boolean;
 };
 
 type DiagnosticEventsGlobalState = {
@@ -965,6 +900,7 @@ type DiagnosticEventsGlobalState = {
   toolExecutionSeq: number;
   dispatchDepth: number;
   asyncQueue: QueuedDiagnosticEvent[];
+  postgresBudget: { used: number };
   asyncDrainScheduled: boolean;
   asyncDroppedEvents: number;
   asyncDroppedTrustedEvents: number;
@@ -994,6 +930,7 @@ const diagnosticEventsState = resolveGlobalSingleton<DiagnosticEventsGlobalState
     toolExecutionSeq: 0,
     dispatchDepth: 0,
     asyncQueue: [],
+    postgresBudget: { used: 0 },
     asyncDrainScheduled: false,
     asyncDroppedEvents: 0,
     asyncDroppedTrustedEvents: 0,
@@ -1002,17 +939,14 @@ const diagnosticEventsState = resolveGlobalSingleton<DiagnosticEventsGlobalState
   }),
 );
 
-/** Returns whether diagnostics are enabled for a loaded config; missing config defaults enabled. */
 export function isDiagnosticsEnabled(config?: OpenClawConfig): boolean {
   return config?.diagnostics?.enabled !== false;
 }
 
-/** Sets the process-wide diagnostic dispatcher enable flag. */
 export function setDiagnosticsEnabledForProcess(enabled: boolean): void {
   diagnosticEventsState.enabled = enabled;
 }
 
-/** Returns the current process-wide diagnostic dispatcher enable flag. */
 export function areDiagnosticsEnabledForProcess(): boolean {
   return diagnosticEventsState.enabled;
 }
@@ -1021,8 +955,16 @@ function dispatchDiagnosticEvent(
   state: DiagnosticEventsGlobalState,
   enriched: DiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
-  privateData?: DiagnosticEventPrivateData,
-  options: { hostPluginId?: string; trustedListenersOnly?: boolean } = {},
+  privateData?: DiagnosticExporterPrivateData,
+  options: {
+    cronJob?: DiagnosticCronJob;
+    hostPluginId?: string;
+    workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
+    hostPostgres?: true;
+    postgresReservation?: PostgresReservation;
+    trustedListenersOnly?: boolean;
+    otelListenersOnly?: boolean;
+  } = {},
 ): void {
   if (state.dispatchDepth > 100) {
     console.error(
@@ -1033,20 +975,21 @@ function dispatchDiagnosticEvent(
 
   state.dispatchDepth += 1;
   try {
-    const eventForListener = createDiagnosticValueForListeners(enriched);
-    let metadataForListener: DiagnosticEventMetadata | undefined;
-    if (!options.trustedListenersOnly) {
+    const eventForListener = createDiagnosticValueForListeners(enriched, true);
+    const privateValues = privateData && createDiagnosticValueForListeners(privateData);
+    if (!options.trustedListenersOnly && !options.otelListenersOnly) {
       for (const [listener, interest] of state.listeners) {
         if (!isInternalDiagnosticEventInterested(interest, enriched.type, metadata.trusted)) {
           continue;
         }
         try {
-          listener(
-            eventForListener(),
-            (metadataForListener ??= createDiagnosticMetadataForListener(metadata)),
-          );
+          const event = eventForListener();
+          if (event.type !== "audit.health") {
+            listener(event, metadata);
+          }
         } catch (err) {
-          const errorMessage = err instanceof Error ? (err.stack ?? err.message) : String(err);
+          const errorMessage =
+            err instanceof Error ? formatErrorStackWithMessage(err) : String(err);
           console.error(
             `[diagnostic-events] listener error type=${enriched.type} seq=${enriched.seq}: ${errorMessage}`,
           );
@@ -1057,25 +1000,54 @@ function dispatchDiagnosticEvent(
       if (!isInternalDiagnosticEventInterested(interest, enriched.type, metadata.trusted)) {
         continue;
       }
+      const otel = isTrustedOtelDiagnosticListener(listener);
+      if (options.otelListenersOnly && !otel) {
+        continue;
+      }
       try {
         const event = eventForListener();
-        metadataForListener ??= createDiagnosticMetadataForListener(metadata);
-        const otel = isTrustedOtelDiagnosticListener(listener);
-        let privateDataForListener = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
-        if (interest?.includePrivateData !== false && (privateData || otel)) {
-          // Retain the host-owned transport for independently updated OTel installs.
-          const cloned = structuredClone(privateData ?? {});
-          if (otel) {
-            Reflect.deleteProperty(cloned, "hostPluginId");
-            if (options.hostPluginId) {
-              Object.assign(cloned, { hostPluginId: options.hostPluginId });
-            }
-          }
-          privateDataForListener = deepFreezeDiagnosticValue(cloned);
+        if (event.type === "audit.health") {
+          interest?.onAuditHealth?.(event, metadata);
+          continue;
         }
-        listener(event, metadataForListener, privateDataForListener);
+        let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
+        if (interest?.includePrivateData !== false) {
+          privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
+          if (otel && options.postgresReservation && privateValue.postgres) {
+            privateValue = Object.freeze({
+              ...privateValue,
+              retainPostgres: options.postgresReservation.retain,
+            });
+          } else if ((!otel || !options.hostPostgres) && Object.hasOwn(privateValue, "postgres")) {
+            const other = { ...privateValue };
+            delete other.postgres;
+            privateValue = Object.freeze(other);
+          }
+          if (otel && (options.cronJob || Object.hasOwn(privateValue, "cronJob"))) {
+            const attributed = { ...privateValue, cronJob: options.cronJob };
+            if (!options.cronJob) {
+              delete attributed.cronJob;
+            }
+            privateValue = Object.freeze(attributed);
+          }
+          if (otel && (options.workerDatabase || Object.hasOwn(privateValue, "workerDatabase"))) {
+            const attributed = { ...privateValue, workerDatabase: options.workerDatabase };
+            if (!options.workerDatabase) {
+              delete attributed.workerDatabase;
+            }
+            privateValue = Object.freeze(attributed);
+          }
+          if (otel && (options.hostPluginId || Object.hasOwn(privateValue, "hostPluginId"))) {
+            const attributed = { ...privateValue, hostPluginId: options.hostPluginId };
+            if (!options.hostPluginId) {
+              Reflect.deleteProperty(attributed, "hostPluginId");
+            }
+            privateValue = Object.freeze(attributed);
+          }
+        }
+        listener(event, metadata, privateValue);
       } catch (err) {
-        const errorMessage = err instanceof Error ? (err.stack ?? err.message) : String(err);
+        const errorMessage = err instanceof Error ? formatErrorStackWithMessage(err) : String(err);
         console.error(
           `[diagnostic-events] trusted listener error type=${enriched.type} seq=${enriched.seq}: ${errorMessage}`,
         );
@@ -1094,6 +1066,7 @@ function noteAsyncDiagnosticDrop(
   state: DiagnosticEventsGlobalState,
   entry: QueuedDiagnosticEvent,
 ): void {
+  entry.postgresReservation?.release();
   state.asyncDroppedEvents += 1;
   if (entry.metadata.trusted) {
     state.asyncDroppedTrustedEvents += 1;
@@ -1126,7 +1099,11 @@ function scheduleAsyncDiagnosticDrain(state: DiagnosticEventsGlobalState): void 
     state.asyncDrainScheduled = false;
     const batch = state.asyncQueue.splice(0, MAX_ASYNC_DIAGNOSTIC_EVENTS_PER_TURN);
     for (const entry of batch) {
-      dispatchDiagnosticEvent(state, entry.event, entry.metadata, entry.privateData, entry);
+      try {
+        dispatchDiagnosticEvent(state, entry.event, entry.metadata, entry.privateData, entry);
+      } finally {
+        entry.postgresReservation?.release();
+      }
     }
     if (state.asyncQueue.length > 0) {
       scheduleAsyncDiagnosticDrain(state);
@@ -1158,17 +1135,15 @@ function dispatchAsyncDiagnosticDropSummary(state: DiagnosticEventsGlobalState):
     maxQueueLength: MAX_ASYNC_DIAGNOSTIC_EVENTS,
     drainBatchSize: MAX_ASYNC_DIAGNOSTIC_EVENTS_PER_TURN,
   });
-  dispatchDiagnosticEvent(state, event, createInternalDiagnosticMetadata(false));
+  dispatchDiagnosticEvent(state, event, Object.freeze({ internal: true, trusted: false }));
 }
 
-/** Waits until async diagnostic events queued when called are no longer pending. */
 export async function waitForDiagnosticEventsDrained(): Promise<void> {
   const state = diagnosticEventsState;
   const targetSeq = state.asyncQueue.at(-1)?.event.seq;
   if (targetSeq === undefined) {
     return;
   }
-  // The queue is append-ordered by seq, so a newer head means this snapshot drained or dropped.
   while ((state.asyncQueue[0]?.event.seq ?? Number.POSITIVE_INFINITY) <= targetSeq) {
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
@@ -1176,42 +1151,37 @@ export async function waitForDiagnosticEventsDrained(): Promise<void> {
   }
 }
 
-function enrichDiagnosticEvent(
-  state: DiagnosticEventsGlobalState,
-  event: DiagnosticDispatchInput,
-  captureActiveTrace = true,
-): DiagnosticEventPayload {
-  const enriched = {} as DiagnosticEventPayload & Record<string, unknown>;
-  for (const [key, value] of Object.entries(event as Record<string, unknown>)) {
-    if (isBlockedObjectKey(key)) {
-      continue;
-    }
-    enriched[key] = value;
-  }
-  if (captureActiveTrace) {
-    enriched.trace ??= getActiveDiagnosticTraceContext();
-  }
-  state.seq += 1;
-  enriched.seq = state.seq;
-  enriched.ts = Date.now();
-  return enriched;
-}
-
-function createInternalDiagnosticMetadata(trusted: boolean): DiagnosticEventMetadata {
-  return { internal: true, trusted };
-}
-
 type EmitDiagnosticEventOptions = {
   toolExecutionLiveness?: DiagnosticToolExecutionLiveness;
   allowSecurityEvent?: boolean;
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
   coreSemanticRunProgress?: CoreSemanticRunProgressProvenance;
+  hostPostgres?: DiagnosticExporterPrivateData["postgres"];
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   hostPluginId?: string;
   internal?: boolean;
   privateData?: DiagnosticEventPrivateData;
   trustedTraceContext?: boolean;
   queuedPhase?: true;
+  otelListenersOnly?: true;
 };
+
+const subagentDiagnosticRun = new AsyncContext<{
+  ownsRun: (runId: string) => boolean;
+  completed?: DiagnosticTraceContext;
+}>(Symbol.for("openclaw.diagnostics.subagentRun.v2"));
+
+export function runWithSubagentDiagnostics<T>(
+  ownsRun: (runId: string) => boolean,
+  run: () => T,
+): T {
+  return subagentDiagnosticRun.run({ ownsRun }, run);
+}
+
+export function getCompletedSubagentRunTrace(runId: string): DiagnosticTraceContext | undefined {
+  const scope = subagentDiagnosticRun.getStore();
+  return scope?.completed && scope.ownsRun(runId) ? scope.completed : undefined;
+}
 
 function emitDiagnosticEventWithTrust(
   event: DiagnosticDispatchInput,
@@ -1219,29 +1189,53 @@ function emitDiagnosticEventWithTrust(
   options: EmitDiagnosticEventOptions = {},
 ) {
   const state = diagnosticEventsState;
-  if (trusted && isToolExecutionEventInput(event)) {
-    dispatchTrustedToolExecutionEvent(state, event);
-  }
+  const capturedToolEvent =
+    trusted && isToolExecutionEventInput(event)
+      ? dispatchTrustedToolExecutionEvent(state, event)
+      : undefined;
   if (!state.enabled) {
     return;
   }
-  if (event.type === "security.event" && options.allowSecurityEvent !== true) {
+  if (
+    (event.type === "security.event" && options.allowSecurityEvent !== true) ||
+    (event.type === "audit.health" && !options.internal)
+  ) {
     return;
   }
 
+  let subagentTrigger = false;
+  if (
+    trusted &&
+    (event.type === "run.started" ||
+      event.type === "run.completed" ||
+      event.type === "harness.run.started" ||
+      event.type === "harness.run.completed" ||
+      event.type === "harness.run.error") &&
+    event.runId
+  ) {
+    const scope = subagentDiagnosticRun.getStore();
+    if (scope?.ownsRun(event.runId)) {
+      subagentTrigger = !event.trigger || event.trigger === "user";
+      if (event.type === "run.started") {
+        scope.completed = undefined;
+      } else if (event.type === "run.completed") {
+        scope.completed = event.trace ?? getActiveDiagnosticTraceContext();
+      }
+    }
+  }
   const interested = hasInternalDiagnosticEventInterest(event.type, trusted);
   if (
     !interested &&
     !(trusted && !options.queuedPhase && hasDiagnosticTracePropagationConsumer())
   ) {
-    // Sequence numbers describe emitted events, including events without consumers.
     state.seq += 1;
     return;
   }
-  // Queued phases already captured their trace, including an absent parent.
-  const enriched = enrichDiagnosticEvent(state, event, !options.queuedPhase);
+  let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
+  if (subagentTrigger) {
+    Object.assign(enriched, { trigger: "subagent" });
+  }
   if (trusted && enriched.type === "diagnostic.gc") {
-    // SDK producers cross this boundary; native samples already carry bounded attribution.
     switch (enriched.kind) {
       case "scavenge":
       case "mark_sweep_compact":
@@ -1278,10 +1272,32 @@ function emitDiagnosticEventWithTrust(
       enriched.workerSlot = undefined;
     }
   }
+  if (trusted && enriched.type === "harness.run.started") {
+    noteDashboardHarnessTrace(enriched.runId, enriched.trace);
+  }
   const { hostPluginId, internal = false, privateData } = options;
+  let cronJob: DiagnosticCronJob | undefined;
+  if (
+    (trusted &&
+      (enriched.type === "harness.run.started" ||
+        enriched.type === "harness.run.completed" ||
+        enriched.type === "harness.run.error")) ||
+    (internal && enriched.type === "message.processed" && enriched.channel === "cron")
+  ) {
+    const owner = cronRun.getStore();
+    if (
+      owner &&
+      (enriched.type === "message.processed"
+        ? owner.messageSpanId && owner.messageSpanId === enriched.trace?.spanId
+        : owner.ownsHarness(enriched.runId))
+    ) {
+      cronJob = owner.job;
+    }
+  }
   const trustedTraceContext = options.trustedTraceContext === true;
-  const metadata: InternalDiagnosticEventMetadata = {
-    ...(internal ? createInternalDiagnosticMetadata(trusted) : { trusted }),
+  const metadata: InternalDiagnosticEventMetadata = Object.freeze({
+    ...(internal ? { internal: true } : {}),
+    trusted,
     ...(options.toolExecutionLiveness
       ? { [TOOL_EXECUTION_LIVENESS_METADATA_KEY]: options.toolExecutionLiveness }
       : {}),
@@ -1292,7 +1308,7 @@ function emitDiagnosticEventWithTrust(
       ? { [CORE_SEMANTIC_RUN_PROGRESS_METADATA_KEY]: options.coreSemanticRunProgress }
       : {}),
     ...(trustedTraceContext ? { trustedTraceContext } : {}),
-  };
+  });
   const prepareTracePropagation =
     trusted && !options.queuedPhase && shouldPrepareDiagnosticTracePropagation(enriched);
 
@@ -1309,19 +1325,56 @@ function emitDiagnosticEventWithTrust(
         noteAsyncDiagnosticDrop(state, droppedEntry);
       }
     }
-    state.asyncQueue.push({ event: enriched, metadata, privateData, hostPluginId });
+    const entry: QueuedDiagnosticEvent = {
+      event: enriched,
+      metadata,
+      cronJob,
+      workerDatabase: options.workerDatabase,
+      privateData,
+      hostPluginId,
+      ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
+    };
+    const postgres = options.hostPostgres;
+    if (postgres) {
+      const slots = Math.max(1, postgres.statements.length);
+      const reservation = reservePostgres(state.postgresBudget, slots);
+      entry.hostPostgres = true;
+      entry.postgresReservation = reservation;
+      entry.privateData = {
+        postgres: reservation
+          ? postgres
+          : {
+              traceparent: postgres.traceparent,
+              failed: postgres.failed,
+              dropped: postgres.dropped + postgres.statements.length,
+              statements: [],
+              omitted: true,
+            },
+      };
+    }
+    const captured = captureQueuedDiagnosticEvent(entry, state.trustedListeners.values());
+    if (entry.postgresReservation && !entry.privateData) {
+      entry.postgresReservation.release();
+      entry.postgresReservation = undefined;
+    }
+    if (!captured) {
+      entry.postgresReservation?.release();
+      return;
+    }
+    enriched = entry.event;
+    state.asyncQueue.push(entry);
   }
 
   if (prepareTracePropagation) {
-    prepareDiagnosticTracePropagation(
-      cloneDiagnosticValueForListener(enriched),
-      createDiagnosticMetadataForListener(metadata),
-    );
+    if (!queued) {
+      enriched = cloneDiagnosticValueForListener(enriched, true);
+    }
+    prepareDiagnosticTracePropagation(cloneDiagnosticValueForListener(enriched), metadata);
   }
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
   }
 }
 
@@ -1339,57 +1392,63 @@ function isToolExecutionEventInput(
 function dispatchTrustedToolExecutionEvent(
   state: DiagnosticEventsGlobalState,
   event: TrustedToolExecutionEventInput,
-): void {
+): TrustedToolExecutionEvent | undefined {
   state.toolExecutionSeq += 1;
   if (state.toolExecutionListeners.size === 0) {
-    return;
+    return undefined;
   }
   let enriched: TrustedToolExecutionEvent;
   try {
-    enriched = cloneDiagnosticValueForListener({
-      ...event,
-      seq: state.toolExecutionSeq,
-      ts: Date.now(),
-    });
+    enriched = cloneDiagnosticValueForListener(
+      {
+        ...event,
+        seq: state.toolExecutionSeq,
+        ts: Date.now(),
+      },
+      true,
+    );
   } catch (error) {
     console.error(
       `[diagnostic-events] tool execution clone error type=${event.type}: ${String(error)}`,
     );
-    return;
+    return undefined;
   }
-  notifyListeners(state.toolExecutionListeners, enriched, (error) => {
-    console.error(
-      `[diagnostic-events] tool execution listener error type=${enriched.type} seq=${enriched.seq}: ${String(error)}`,
-    );
-  });
+  const eventForListener = createDiagnosticValueForListeners(enriched);
+  for (const listener of state.toolExecutionListeners) {
+    try {
+      listener(eventForListener());
+    } catch (error) {
+      console.error(
+        `[diagnostic-events] tool execution listener error type=${enriched.type} seq=${enriched.seq}: ${String(error)}`,
+      );
+    }
+  }
+  return enriched;
 }
 
-/** Emits an untrusted diagnostic event from external/plugin-facing code. */
 export function emitDiagnosticEvent(event: DiagnosticEventInput) {
   emitDiagnosticEventWithTrust(event, false);
 }
 
-/** Emits an untrusted event whose trace context came from OpenClaw-owned scope. */
 export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEventInput) {
   emitDiagnosticEventWithTrust(event, false, { trustedTraceContext: true });
 }
 
-/** Emits an untrusted internal diagnostic event; private listener-only payload data
- * stays off the public event payload and reaches trusted private-data listeners only. */
 export function emitInternalDiagnosticEvent(
-  event: DiagnosticEventInput,
+  event: InternalDiagnosticEventInput,
   privateData?: DiagnosticEventPrivateData,
 ): void {
   emitDiagnosticEventWithTrust(event, false, { internal: true, privateData });
 }
 
-/** Returns the latest diagnostic event sequence number assigned in this process. */
 export function getInternalDiagnosticEventSequence(): number {
   return diagnosticEventsState.seq;
 }
 
-/** Emits a trusted diagnostic event from core/runtime-owned instrumentation. */
 export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
+  if (event.type === "model.usage") {
+    recordDiagnosticModelUsageTimeline(event);
+  }
   const toolExecutionLiveness = consumeToolExecutionLivenessDiagnosticEvent(event);
   const hostPluginId = consumeHostPluginUsageDiagnosticEvent(event);
   const coreSemanticRunProgress = consumeCoreSemanticRunProgressDiagnosticEvent(event);
@@ -1400,26 +1459,37 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
   });
 }
 
-/** Queues runtime phase observations without changing synchronous startup phases. */
+export function emitWorkerRequestDiagnosticEvent(
+  event: DiagnosticWorkerRequestFields,
+  hostPostgres?: DiagnosticExporterPrivateData["postgres"],
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"],
+) {
+  emitDiagnosticEventWithTrust(event, true, { hostPostgres, workerDatabase });
+}
+
 export function createQueuedDiagnosticPhaseEmitter() {
   const state = diagnosticEventsState;
-  const interested = () => {
+  const interested = (traceInterval: boolean) => {
     if (!state.enabled) {
       return false;
     }
-    for (const interest of state.trustedListeners.values()) {
-      if (isInternalDiagnosticEventInterested(interest, "diagnostic.phase.completed", true)) {
+    for (const [listener, interest] of state.trustedListeners) {
+      if (
+        (!traceInterval || isTrustedOtelDiagnosticListener(listener)) &&
+        isInternalDiagnosticEventInterested(interest, "diagnostic.phase.completed", true)
+      ) {
         return true;
       }
     }
     return false;
   };
-  if (!interested()) {
+  if (!interested(false)) {
     return undefined;
   }
   const trace = getActiveDiagnosticTraceContext();
-  return (phase: DiagnosticPhaseSnapshot) => {
-    if (!interested()) {
+  return (phase: DiagnosticPhaseSnapshot, postgres?: DiagnosticExporterPrivateData["postgres"]) => {
+    const traceInterval = phase.details?.interval === true;
+    if (!interested(traceInterval)) {
       return;
     }
     emitDiagnosticEventWithTrust(
@@ -1427,16 +1497,17 @@ export function createQueuedDiagnosticPhaseEmitter() {
         ...phase,
         type: "diagnostic.phase.completed",
         trace,
-        details: phase.details ? { ...phase.details } : undefined,
+        details: phase.details,
       },
       true,
-      // Measurements do not establish outbound trace state before dispatch.
-      { queuedPhase: true },
+      {
+        queuedPhase: true,
+        ...(traceInterval ? { otelListenersOnly: true, hostPostgres: postgres } : {}),
+      },
     );
   };
 }
 
-/** Keeps trusted internal skill accounting alive when optional diagnostics are disabled. */
 export function emitTrustedSkillUsedDiagnosticEvent(
   event: TrustedSkillUsedEventInput,
   privateData?: DiagnosticEventPrivateData,
@@ -1448,7 +1519,7 @@ export function emitTrustedSkillUsedDiagnosticEvent(
   }
   const queued = {
     event: enrichDiagnosticEvent(state, event),
-    metadata: { trusted: true },
+    metadata: Object.freeze({ trusted: true }),
     privateData,
     trustedListenersOnly: true,
   } satisfies QueuedDiagnosticEvent;
@@ -1456,26 +1527,35 @@ export function emitTrustedSkillUsedDiagnosticEvent(
     noteAsyncDiagnosticDrop(state, queued);
     return;
   }
+  if (!captureQueuedDiagnosticEvent(queued, state.trustedListeners.values())) {
+    return;
+  }
   state.asyncQueue.push(queued);
   scheduleAsyncDiagnosticDrain(state);
 }
 
-/** Emits a trusted diagnostic event with private listener-only payload data. */
 export function emitTrustedDiagnosticEventWithPrivateData(
   event: DiagnosticEventInput,
   privateData?: DiagnosticEventPrivateData,
 ) {
   const coreModelRequestLifecycle = consumeCoreModelRequestLifecycleDiagnosticEvent(event);
   let sanitized = privateData;
-  if (privateData && Object.hasOwn(privateData, "hostPluginId")) {
-    // Host attribution is reserved for object-identity provenance, not private content.
+  if (
+    privateData &&
+    (Object.hasOwn(privateData, "cronJob") ||
+      Object.hasOwn(privateData, "hostPluginId") ||
+      Object.hasOwn(privateData, "postgres") ||
+      Object.hasOwn(privateData, "workerDatabase"))
+  ) {
     sanitized = { ...privateData };
+    Reflect.deleteProperty(sanitized, "cronJob");
     Reflect.deleteProperty(sanitized, "hostPluginId");
+    Reflect.deleteProperty(sanitized, "postgres");
+    Reflect.deleteProperty(sanitized, "workerDatabase");
   }
   emitDiagnosticEventWithTrust(event, true, { coreModelRequestLifecycle, privateData: sanitized });
 }
 
-/** Emits a trusted canonical security event from core-owned enforcement boundaries. */
 export function emitTrustedSecurityEvent(event: DiagnosticSecurityEventInput) {
   emitDiagnosticEventWithTrust(
     {
@@ -1488,7 +1568,6 @@ export function emitTrustedSecurityEvent(event: DiagnosticSecurityEventInput) {
   );
 }
 
-/** Emits a trusted model failover diagnostic event. */
 export function emitFailoverEvent(event: Omit<DiagnosticFailoverEvent, "seq" | "ts" | "type">) {
   emitTrustedDiagnosticEvent({
     type: "model.failover",
@@ -1496,7 +1575,6 @@ export function emitFailoverEvent(event: Omit<DiagnosticFailoverEvent, "seq" | "
   });
 }
 
-/** SDK subscriptions belong to the registering instance, even if it drops the handle. */
 function ownDiagnosticSubscription(unsubscribe: () => void): () => void {
   const instance = pluginInstanceInvocation.getStore()?.instance;
   if (!instance) {
@@ -1543,29 +1621,45 @@ function registerDiagnosticEventListener<
   });
 }
 
-/** Subscribes to diagnostic events with dispatcher metadata. */
 export function onInternalDiagnosticEvent(
   listener: DiagnosticEventListener,
-  filter?: InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]>,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
 ): () => void {
   const state = diagnosticEventsState;
-  return registerDiagnosticEventListener(state, state.listeners, listener, filter);
+  return registerDiagnosticEventListener(state, state.listeners, listener, {
+    ...filter,
+    exclude: [...(filter?.exclude ?? []), "audit.health"],
+  });
 }
 
-/** Subscribes to diagnostic events plus trusted private payload data. */
 export function onTrustedInternalDiagnosticEvent(
   listener: TrustedDiagnosticEventListener,
-  filter?: InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]>,
-  options?: TrustedDiagnosticEventListenerOptions,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
+  options?: Readonly<{ includePrivateData?: boolean }>,
 ): () => void {
-  const state = diagnosticEventsState;
-  return registerDiagnosticEventListener(state, state.trustedListeners, listener, {
-    ...filter,
+  return registerDiagnosticExporterListener(listener, filter, {
     includePrivateData: options?.includePrivateData,
   });
 }
 
-/** Subscribes to trusted metadata-only tool execution events, even when diagnostics are disabled. */
+export function registerDiagnosticExporterListener(
+  listener: TrustedDiagnosticEventListener,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
+  options?: TrustedDiagnosticEventListenerOptions,
+): () => void {
+  const state = diagnosticEventsState;
+  const onAuditHealth =
+    typeof options?.onAuditHealth === "function" ? options.onAuditHealth : undefined;
+  return registerDiagnosticEventListener(state, state.trustedListeners, listener, {
+    ...filter,
+    include:
+      onAuditHealth && filter?.include ? [...filter.include, "audit.health"] : filter?.include,
+    exclude: onAuditHealth ? filter?.exclude : [...(filter?.exclude ?? []), "audit.health"],
+    includePrivateData: options?.includePrivateData,
+    onAuditHealth,
+  });
+}
+
 export function onTrustedToolExecutionEvent(
   listener: TrustedToolExecutionEventListener,
 ): () => void {
@@ -1574,48 +1668,37 @@ export function onTrustedToolExecutionEvent(
   );
 }
 
-/** Checks currently queued async diagnostic events without draining the queue. */
 export function hasPendingInternalDiagnosticEvent(
-  predicate: (event: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) => boolean,
+  predicate: (event: PublicDiagnosticEventPayload, metadata: DiagnosticEventMetadata) => boolean,
 ): boolean {
   const state = diagnosticEventsState;
   for (const entry of state.asyncQueue) {
-    let event: DiagnosticEventPayload;
+    if (entry.event.type === "audit.health") {
+      continue;
+    }
+    let event: PublicDiagnosticEventPayload;
     try {
       event = cloneDiagnosticValueForListener(entry.event);
     } catch {
       continue;
     }
-    if (predicate(event, createDiagnosticMetadataForListener(entry.metadata))) {
+    if (predicate(event, entry.metadata)) {
       return true;
     }
   }
   return false;
 }
 
-/** Subscribes to public untrusted diagnostic events only. */
-export function onDiagnosticEvent(listener: (evt: DiagnosticEventPayload) => void): () => void {
-  return onInternalDiagnosticEvent((event) => listener(event), {
+export function onDiagnosticEvent(
+  listener: (evt: PublicDiagnosticEventPayload) => void,
+): () => void {
+  const state = diagnosticEventsState;
+  return registerDiagnosticEventListener(state, state.listeners, (event) => listener(event), {
     includeTrusted: [],
-    exclude: [
-      "log.record",
-      "gateway.rpc",
-      "gateway.ws.event",
-      "gateway.ws.connections",
-      "gateway.event_loop.sample",
-      "gateway.main_thread.stall",
-      "gateway.http.cancelled",
-      "diagnostic.gc",
-    ],
+    exclude: PUBLIC_EXCLUDED_DIAGNOSTIC_EVENT_NAMES,
   });
 }
 
-/** Returns whether listener metadata marks dispatcher-internal provenance. */
-export function isInternalDiagnosticEventMetadata(metadata: DiagnosticEventMetadata): boolean {
-  return metadata.internal === true;
-}
-
-/** Resets dispatcher state between tests. */
 export function resetDiagnosticEventsForTest(): void {
   const state = diagnosticEventsState;
   state.enabled = true;
@@ -1627,6 +1710,7 @@ export function resetDiagnosticEventsForTest(): void {
   state.toolExecutionSeq = 0;
   state.dispatchDepth = 0;
   state.asyncQueue = [];
+  state.postgresBudget = { used: 0 };
   state.asyncDrainScheduled = false;
   state.asyncDroppedEvents = 0;
   state.asyncDroppedTrustedEvents = 0;
@@ -1634,4 +1718,3 @@ export function resetDiagnosticEventsForTest(): void {
   state.asyncDroppedPriorityEvents = 0;
   resetDiagnosticTracePropagationForTest();
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

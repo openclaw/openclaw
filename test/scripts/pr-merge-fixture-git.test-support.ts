@@ -80,8 +80,10 @@ export function createMergeGitFixtureFactory(directory: string, gitEnv: NodeJS.P
   seed.git(["config", "user.name", "Merge Fixture"]);
   seed.git(["config", "user.email", "fixture@example.invalid"]);
   seed.git(["init", "-q", "--bare", remote]);
-  // Preserve the real protected publisher inputs in synthetic history so the
-  // exact-main owner check remains part of each admission fixture.
+  for (const repository of [repo, remote]) {
+    seed.git(["config", "maintenance.auto", "false"], undefined, repository);
+    seed.git(["config", "gc.auto", "0"], undefined, repository);
+  }
   const workflowPath = ".github/workflows/security-review.yml";
   const workflow = readFileSync(new URL(`../../${workflowPath}`, import.meta.url), "utf8");
   const publisher = parse(workflow);
@@ -90,12 +92,12 @@ export function createMergeGitFixtureFactory(directory: string, gitEnv: NodeJS.P
   );
   const sources: string[] = [
     workflowPath,
+    ".github/workflows/ci-build-artifacts-testbox.yml",
     ...checkout.with["sparse-checkout"]
       .trim()
       .split(/\r?\n/u)
       .map((path: string) => path.trim().replace(/^\//u, "")),
   ];
-  // Let Git build nested trees without touching the seed's checkout index.
   const indexEnv = { GIT_INDEX_FILE: join(root, "publisher.index") };
   const entries = sources
     .map((path) => {
@@ -147,6 +149,8 @@ export function createMergeGitFixtureFactory(directory: string, gitEnv: NodeJS.P
       git(
         [
           "clone",
+          "--config=maintenance.auto=false",
+          "--config=gc.auto=0",
           "--no-checkout",
           "--filter=blob:none",
           "--branch=topic",
@@ -163,7 +167,6 @@ export function createMergeGitFixtureFactory(directory: string, gitEnv: NodeJS.P
         ),
       ).toBe(true);
     }
-    // Production URLs still use real Git transport inside the private case.
     for (const suffix of ["", ".git"]) {
       git([
         "config",
@@ -185,7 +188,6 @@ export function createMergeGitFixtureFactory(directory: string, gitEnv: NodeJS.P
       promisor = false,
       sourceAuthor,
     ] = args;
-    // Attribution and filtered-clone cases still construct their own source history.
     if (sourceMessage !== undefined || sourceAuthor !== undefined || promisor) {
       return createSourceFixture(...args);
     }
@@ -198,8 +200,6 @@ export function createMergeGitFixtureFactory(directory: string, gitEnv: NodeJS.P
       preparedSources.set(sourceKey, prepared);
     }
     const paths = fixturePaths(fixtureRoot);
-    // Copies own refs, index and loose objects: corruption/GC cases must neither
-    // read a shared alternate nor mutate the seed or another case's objects.
     cpSync(prepared.repo, paths.repo, copyOptions);
     cpSync(prepared.remote, paths.remote, copyOptions);
     writeFileSync(

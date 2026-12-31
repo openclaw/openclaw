@@ -2,7 +2,13 @@ import { publishTranscriptUpdate } from "../../../config/sessions/session-access
 import { appendExpectedSessionTranscriptTurn } from "../../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
-import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
+import {
+  getRpcSourceForGateway,
+  getRpcSourceIdentity,
+  getRpcSourceLifecycleGeneration,
+  getRpcSourceProjectSessionActive,
+} from "../../../sessions/session-controller.rpc-sources.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
 import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
 import { registerClientVoiceConsultRun } from "../../../talk/client-voice-session.js";
@@ -13,6 +19,7 @@ import {
   prepareTalkAgentConsultTranscript,
 } from "../agent-consult-transcript.js";
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
+import { isTalkConsultSourceCurrent } from "../run-ownership.js";
 import {
   hasRelayAgentRunRegistrations,
   type RelayAgentRun,
@@ -93,24 +100,41 @@ export function createRelayAgentRunRegistration(
       previous?.sessionKey === params.sessionKey
         ? previous
         : { runId: params.runId, sessionKey: params.sessionKey };
-    const chat = session.context.chatAbortControllers.get(params.runId);
-    const chatGeneration = chat?.lifecycleGeneration;
+    const controllerTarget = captureSessionTarget({
+      storeScope: session.sessionTarget.storePath,
+      sessionKey: session.sessionTarget.canonicalKey,
+      agentId: session.sessionTarget.agentId,
+    });
+    const chat = getRpcSourceForGateway(
+      params.runId,
+      session.context.resolveGatewayContext,
+      controllerTarget,
+    );
+    let chatSessionId = chat && getRpcSourceIdentity(chat).sessionId;
+    const chatGeneration = chat && getRpcSourceLifecycleGeneration(chat);
     let installed = false;
     let transcriptSession: { sessionId: string; lifecycleRevision?: string } | undefined;
     const ownsSlot = () =>
       callId
         ? session.activeAgentToolCalls.get(callId) === registration
         : run.standalone === registration;
-    const ownsChat = () =>
-      session.context.chatAbortControllers.get(params.runId) === chat &&
-      (!chat ||
-        (!chat.controller.signal.aborted &&
-          chat.registrationCleanupRequested !== true &&
-          chat.lifecycleGeneration === chatGeneration &&
-          (chatGeneration === undefined ||
-            isAgentEventLifecycleGenerationCurrent(chatGeneration))));
-    const isCurrent = () =>
-      ownsChat() && session.activeAgentRuns.get(params.runId) === run && ownsSlot();
+    const ownsChat = (phase: "active" | "completion" = "active") =>
+      chat && chatSessionId
+        ? isTalkConsultSourceCurrent({
+            entry: chat,
+            connectionId: params.connId,
+            sessionId: chatSessionId,
+            sessionKey: params.sessionKey,
+            lifecycleGeneration: chatGeneration,
+            phase,
+          })
+        : getRpcSourceForGateway(
+            params.runId,
+            session.context.resolveGatewayContext,
+            controllerTarget,
+          ) === undefined;
+    const isCurrent = (phase: "active" | "completion" = "active") =>
+      ownsChat(phase) && session.activeAgentRuns.get(params.runId) === run && ownsSlot();
     const canReleaseVoice = () =>
       isCurrent() && !hasRelayAgentRunRegistrations(session, run, registration);
     const release = () => {
@@ -132,6 +156,29 @@ export function createRelayAgentRunRegistration(
     };
     const registration: RelayAgentRunRegistration = {
       run,
+      onSessionIdChanged(sessionId) {
+        if (
+          !chat ||
+          !ownsSlot() ||
+          session.activeAgentRuns.get(params.runId) !== run ||
+          getRpcSourceForGateway(
+            params.runId,
+            session.context.resolveGatewayContext,
+            controllerTarget,
+          ) !== chat ||
+          !isTalkConsultSourceCurrent({
+            entry: chat,
+            connectionId: params.connId,
+            sessionId,
+            sessionKey: params.sessionKey,
+            lifecycleGeneration: chatGeneration,
+            phase: "active",
+          })
+        ) {
+          throw new Error("Realtime relay successor registration is no longer current");
+        }
+        chatSessionId = sessionId;
+      },
       prepareTranscript(message, sourceText) {
         if (run.detached) {
           return message;
@@ -184,6 +231,7 @@ export function createRelayAgentRunRegistration(
               await publishTranscriptUpdate(target, {
                 message: appended.message,
                 messageId: appended.messageId,
+                ...(appended.anchor ? { anchor: appended.anchor } : {}),
               });
             }
           });
@@ -191,6 +239,15 @@ export function createRelayAgentRunRegistration(
         return prepareTalkAgentConsultTranscript(message, sourceText);
       },
       isCurrent,
+      isRunning: () => isCurrent() && getRpcSourceProjectSessionActive(chat) !== false,
+      onEnded: (report) => {
+        const settled = () => {
+          if (!chat?.input.abortSignal.aborted) {
+            report();
+          }
+        };
+        void chat?.input.settlement.promise.then(settled, settled);
+      },
       release,
       abortIfCurrent: () => {
         const uninstalled =
@@ -200,12 +257,17 @@ export function createRelayAgentRunRegistration(
         if (
           (canReleaseVoice() || uninstalled) &&
           chat &&
-          session.context.chatAbortControllers.get(params.runId) === chat
+          getRpcSourceForGateway(
+            params.runId,
+            session.context.resolveGatewayContext,
+            controllerTarget,
+          ) === chat
         ) {
           abortChatRunById(session.context, {
             runId: params.runId,
-            sessionKey: params.sessionKey,
+            expectedEntry: chat,
             stopReason: "voice session binding failed",
+            diagnosticReason: "talk",
           });
         }
       },
@@ -224,6 +286,9 @@ export function createRelayAgentRunRegistration(
       ) {
         throw new Error("Realtime provider cancelled the tool call before run registration");
       }
+      if (callId && session.toolCalls.isStopped(callId)) {
+        throw new Error("The chat was stopped before this voice request started");
+      }
     };
     const assertCurrent = () => {
       assertCallerCurrent();
@@ -235,6 +300,9 @@ export function createRelayAgentRunRegistration(
       const source = captureRelayVoiceSessionSource(session);
       return await withClientVoiceSessionSettlement(
         async () => {
+          if (callId && session.keptQueuedRunIds?.has(params.runId)) {
+            session.toolCalls.clearStopped(callId);
+          }
           assertCallerCurrent();
           if (callId && !session.toolCalls.tryAdmit([callId])) {
             throw new Error("Realtime relay tool-call session limit exceeded");
@@ -246,6 +314,7 @@ export function createRelayAgentRunRegistration(
             run.standalone = registration;
           }
           installed = true;
+          session.lateResults.follow(params.runId);
           if (!(await ensureRelayVoiceSession(session))) {
             throw new Error("Realtime relay voice session could not be created for agent consult");
           }

@@ -3,7 +3,6 @@ import {
   buildSessionEndHookPayload,
   buildSessionStartHookPayload,
 } from "../../auto-reply/reply/session-hooks.js";
-import { projectHarnessCompletionCompaction } from "../../config/sessions/harness-completion-compaction.js";
 import {
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
@@ -23,6 +22,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -43,7 +43,6 @@ import { captureSessionPlacementCompactionSuccessorAssertion } from "../session-
 import { resolveLegacyCompactionSessionKey } from "./legacy-compaction-session-key.js";
 import { log } from "./logger.js";
 
-/** Resolve a context engine's successor without letting it cross the active store binding. */
 export async function resolveContextEngineCompactionSuccessor(params: {
   config?: OpenClawConfig;
   currentSessionFile: string;
@@ -55,8 +54,6 @@ export async function resolveContextEngineCompactionSuccessor(params: {
   const target = result?.sessionTarget;
   const successorId = target?.sessionId ?? result?.sessionId;
   const successorFile = result?.sessionFile;
-  // Shipped pre-sessionTarget engines report rotation via the deprecated
-  // sessionFile field; honor it when no typed target is present.
   if (target) {
     if (result?.sessionId && target.sessionId && target.sessionId !== result.sessionId) {
       throw new Error("Context-engine successor identity is inconsistent");
@@ -113,6 +110,9 @@ export async function resolveContextEngineCompactionSuccessor(params: {
       ? await readSessionEntrySummariesInWorker({
           agentId: marker.agentId,
           storePath: marker.storePath,
+          sessionId: marker.sessionId,
+          sessionKeys: current.sessionKey ? [current.sessionKey] : [],
+          fields: [],
         })
       : [];
     const markerSessionKey = marker
@@ -189,7 +189,6 @@ export function requireCompactionWriterEntry(
   return entry;
 }
 
-/** Accepts a declared successor under the predecessor's exact host-owned claim. */
 export async function acceptCompactionSuccessor(params: {
   result: CompactResult;
   currentTarget: SessionTranscriptRuntimeTarget;
@@ -243,15 +242,12 @@ export async function acceptCompactionSuccessor(params: {
         requireCompactionWriterEntry(entry, expected);
         return {
           sessionId: successor.sessionId,
-          ...projectHarnessCompletionCompaction(entry, successor.sessionId),
         };
       },
       {
         skipMaintenance: true,
         ...sessionEntryCommitGuardOptions(assertCommitAllowed),
         onCommitted: (entry) => {
-          // Capture the actual commit before identity observers can abort the caller.
-          // This sink records facts only; no authority checks or lifecycle hooks.
           committed = {
             ...successor,
             entry,
@@ -267,12 +263,15 @@ export async function acceptCompactionSuccessor(params: {
               }),
             }),
           };
-          params.onCommitted?.(committed);
-          if (committed.admissionTransition) {
-            params.assertActive.onSessionCompactionCommitted?.(
-              committed.admissionTransition,
-              entry,
-            );
+          try {
+            params.onCommitted?.(committed);
+          } finally {
+            if (committed.admissionTransition) {
+              params.assertActive.onSessionCompactionCommitted?.(
+                committed.admissionTransition,
+                entry,
+              );
+            }
           }
         },
       },
@@ -328,7 +327,6 @@ function emitCompactionSessionLifecycleHooks(params: {
   }
   if (params.nextEntry.sessionId && params.storePath) {
     noteActiveSessionForShutdown({
-      cfg: params.cfg,
       sessionKey: params.sessionKey,
       sessionId: params.nextEntry.sessionId,
       storePath: params.storePath,
@@ -409,7 +407,10 @@ function assertSameSessionBinding(
   if (
     successorTarget.agentId !== currentTarget.agentId ||
     successorTarget.sessionKey !== currentTarget.sessionKey ||
-    path.resolve(successorTarget.storePath) !== path.resolve(currentTarget.storePath)
+    !sameSessionTranscriptStorePath(
+      path.resolve(successorTarget.storePath),
+      path.resolve(currentTarget.storePath),
+    )
   ) {
     throw new Error(`${label} successor target changed the active session binding`);
   }

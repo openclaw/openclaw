@@ -12,7 +12,6 @@ import type {
   SessionActorMemoryCollaborationReads,
   SessionActorMemoryCollaborationWrites,
 } from "./session-actor-memory-collaboration-contract.js";
-import type { SessionActorMemoryCompletionReads } from "./session-actor-memory-completion-contract.js";
 import type {
   SessionActorMemoryConversationReads,
   SessionActorMemoryConversationWrites,
@@ -28,10 +27,6 @@ import type {
   SessionActorMemoryForkWrites,
 } from "./session-actor-memory-fork-contract.js";
 import type { SessionActorMemoryHistoryReads } from "./session-actor-memory-history-contract.js";
-import type {
-  SessionActorMemoryMetadataReads,
-  SessionActorMemoryMetadataWrites,
-} from "./session-actor-memory-metadata-contract.js";
 import type {
   SessionActorMemoryPendingReads,
   SessionActorMemoryPendingWrites,
@@ -51,7 +46,7 @@ import type {
   SessionActorMemoryUsageWrites,
 } from "./session-actor-memory-usage-contract.js";
 import type { SessionActorAuthority, SessionActorHotState } from "./session-actor-state.types.js";
-import type { PendingInputCustodyCandidate } from "./session-pending-input-history.types.js";
+import type { SessionMetadataOperations } from "./session-manager-write-contract.js";
 import type { SessionLifecyclePatchEffects } from "./session-run-lifecycle-projection.js";
 import type { TranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 
@@ -65,11 +60,9 @@ export type SessionActorStorageReads = SessionActorMemoryConversationReads &
   SessionActorMemoryReportsReads &
   SessionActorMemoryUsageReads &
   SessionActorMemorySearchReads &
-  SessionActorMemoryCompletionReads &
   SessionActorMemoryEntryReads &
   SessionActorMemoryForkReads &
   SessionActorMemoryHistoryReads &
-  SessionActorMemoryMetadataReads &
   SessionActorMemoryPendingReads;
 export type SessionActorStorageWrites = SessionActorMemoryConversationWrites &
   SessionActorMemoryCollaborationWrites &
@@ -80,7 +73,7 @@ export type SessionActorStorageWrites = SessionActorMemoryConversationWrites &
   SessionActorMemoryUsageWrites &
   SessionActorMemoryEntryWrites &
   SessionActorMemoryForkWrites &
-  SessionActorMemoryMetadataWrites &
+  SessionMetadataOperations &
   SessionActorMemoryPendingWrites;
 
 export type SessionActorStorageQuery = {
@@ -123,11 +116,5 @@ export type SessionActorStorageOutcome<Value> =
     };
 
 export type SessionActorStorageAuthority = SessionActorAuthority & {
-  /** The host supplies CLI fork capabilities; memory entry patches travel with the command. */
   parentFork?: SessionActorMemoryParentForkCallbacks;
-  /** The existing live pending-input owner decides whether reconciliation may interrupt custody. */
-  isPendingInputProtected?(
-    candidate: PendingInputCustodyCandidate,
-    currentSessionId: string | undefined,
-  ): boolean;
 };

@@ -1,4 +1,3 @@
-// Verifies Slack config TypeScript contracts match the SecretRef-capable schema.
 import type { OpenClawConfig } from "../../src/config/types.js";
 
 void ({

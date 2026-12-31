@@ -8,24 +8,26 @@ import {
   reconcileSessionChanged,
   reconcileSessionHistory,
 } from "./reconcile.ts";
-import type {
-  GitHubPublicationBinding,
-  SessionCapability,
-  SessionConnectionOwner,
-  SessionGateway,
-} from "./session-capability.ts";
+import type { createSessionDeletions } from "./session-deletions.ts";
 import {
   isUiGlobalSessionKey,
   resolveUiConversationIdentity,
   scopedSessionArtifactKey,
 } from "./session-key.ts";
+import type {
+  GitHubPublicationBinding,
+  SessionConnectionOwner,
+  SessionGateway,
+} from "./session-types.ts";
 
 const MAX_RETAINED_PUBLICATIONS = 32;
 
 type Host = {
   connection: SessionConnectionOwner;
   snapshot: () => SessionGateway["snapshot"];
-  deletionState: (row: GatewaySessionRow) => ReturnType<SessionCapability["deletionState"]>;
+  deletionState: (
+    row: GatewaySessionRow,
+  ) => ReturnType<ReturnType<typeof createSessionDeletions>["deletionState"]>;
 };
 
 function invocationRow(row: GatewaySessionRow): GatewaySessionRow {
@@ -65,7 +67,6 @@ function identity(snapshot: SessionGateway["snapshot"]): string {
   ]);
 }
 
-/** Admitted operations outlive panes; acknowledgement, rejection or authority retirement releases them. */
 export function createSessionGitHubPublication(host: Host) {
   const entries = new Map<string, Entry>();
   type Entry = {
@@ -109,7 +110,6 @@ export function createSessionGitHubPublication(host: Host) {
   return {
     attach(
       row: GatewaySessionRow,
-      changed: () => void,
       Owner: typeof GitHubPublicationOwner,
     ): GitHubPublicationBinding | null {
       const connection = host.connection.capture();
@@ -126,11 +126,8 @@ export function createSessionGitHubPublication(host: Host) {
       }
       if (!entry) {
         const candidate: Entry = {
-          // Keep only invocation/authority facts, never a transcript or pane state.
           row: invocationRow({ ...row, key: route.sessionKey, agentId: route.agentId }),
           retained: false,
-          // Pending deletion can roll back; matches() fences actions without
-          // discarding custody before the deletion owner confirms retirement.
           current: () =>
             entries.get(key) === candidate &&
             host.connection.isCurrent(connection) &&
@@ -162,11 +159,10 @@ export function createSessionGitHubPublication(host: Host) {
           }),
         };
         entry = candidate;
-        // Split panes share idle state too; only admitted operations survive the last detach.
         entries.set(key, entry);
       }
       const operation = entry;
-      return Object.assign(operation.publication.bind(changed), {
+      return Object.assign(operation.publication.bind(), {
         matches: (next: GatewaySessionRow) =>
           operation.current() &&
           !host.deletionState(next) &&
@@ -196,7 +192,6 @@ export function createSessionGitHubPublication(host: Host) {
         return;
       }
       const event = readSessionChangedEvent(payload);
-      // Global events without an agent cannot identify which admitted operation they affect.
       if (!event || (isUiGlobalSessionKey(event.key) && !event.agentId)) {
         return;
       }
@@ -228,9 +223,6 @@ export function createSessionGitHubPublication(host: Host) {
         if (snapshot?.status !== "ready" || !Array.isArray(snapshot.pullRequests)) {
           continue;
         }
-        // The Gateway decides coverage. Recheck held failure on fresh PR evidence,
-        // even with the same head: an earlier coverage read may have been unavailable.
-        // Existing publication coalescing shares this read across presentations.
         if (entry.current() && entry.publication.result?.status === "failed") {
           entry.publication.invalidate();
         }

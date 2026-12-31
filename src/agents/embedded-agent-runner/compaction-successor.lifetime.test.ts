@@ -143,7 +143,6 @@ it("preserves the accepted successor and both hook lifetimes when an identity ob
     try {
       options.onCommitted?.(structuredClone(row));
     } finally {
-      // The entry owner publishes identity only after the committed-fact callback.
       emitSessionIdentityMutation({
         agentId: target.agentId,
         databaseIdentity,
@@ -171,7 +170,7 @@ it("preserves the accepted successor and both hook lifetimes when an identity ob
     hookSignals.push(getAsyncWorkSignal());
     await startGate.promise;
   });
-  noteActiveSessionForShutdown({ ...target, cfg: {} });
+  noteActiveSessionForShutdown(target);
   try {
     const accepted = await caller.track(() =>
       acceptCompactionSuccessor({
@@ -198,7 +197,6 @@ it("preserves the accepted successor and both hook lifetimes when an identity ob
     expect(accepted.previousSessionId).toBe(predecessorId);
     expect(row.sessionId).toBe(successorId);
     expect(edge.patch).toHaveBeenCalledOnce();
-    // Acceptance keeps its existing fire-and-forget hook completion convention.
     expect(edge.end).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         sessionId: predecessorId,

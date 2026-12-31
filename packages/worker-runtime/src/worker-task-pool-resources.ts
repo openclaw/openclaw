@@ -4,6 +4,7 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRetainedOperation, type RetainedOperation } from "./retained-operation.js";
 import type { WorkerLifecycle } from "./worker-lifecycle.js";
+import { workerTaskUnavailableError } from "./worker-task-error.js";
 import type { Slot, WorkerTaskPoolOwnerOptions } from "./worker-task-pool.types.js";
 
 export type WorkerResourceClosures = {
@@ -11,15 +12,28 @@ export type WorkerResourceClosures = {
   exit?: { waiters: Set<() => void>; receive: () => void };
 };
 
-/** Each existing slot retains its cleanup receipt; no result Promise controls custody. */
 export function startCloseWorkerPoolResources<Input, Output>(
   slots: ReadonlySet<Slot<Input, Output>>,
   resourceClosures: WeakMap<WorkerLifecycle, WorkerResourceClosures>,
-  retire: (slot: Slot<Input, Output>) => RetainedOperation<void>,
+  owner: {
+    retire: (slot: Slot<Input, Output>) => RetainedOperation<void>;
+    fail: (slot: Slot<Input, Output>, error: Error, source: "resource") => void;
+  },
+  runInPoolContext: <T>(operation: () => T) => T,
   key?: string,
   options?: WorkerTaskPoolOwnerOptions,
   observeReply?: () => void,
 ): RetainedOperation<void> {
+  const retire = (slot: Slot<Input, Output>) => {
+    if (slot.task && !slot.task.done) {
+      owner.fail(
+        slot,
+        workerTaskUnavailableError(slot, "worker resource cleanup closed without a receipt"),
+        "resource",
+      );
+    }
+    return owner.retire(slot);
+  };
   const operations = [...slots].map((slot) => {
     if (slot.retiring) {
       return slot.retiring;
@@ -37,7 +51,16 @@ export function startCloseWorkerPoolResources<Input, Output>(
     closure.pending++;
     resourceClosures.set(worker, closure);
     worker.ref();
-    return startCloseWorkerTaskResources(slot, worker, closure, key, options, retire, observeReply);
+    return startCloseWorkerTaskResources(
+      slot,
+      worker,
+      closure,
+      key,
+      options,
+      retire,
+      runInPoolContext,
+      observeReply,
+    );
   });
   const completion = createRetainedOperation<void>(() => {
     for (const operation of operations) {
@@ -66,7 +89,6 @@ export function startCloseWorkerPoolResources<Input, Output>(
   return completion.operation;
 }
 
-/** Concurrent resource closes share one listener until their last real receipt. */
 function observeResourceWorkerExit(
   worker: WorkerLifecycle,
   closures: WorkerResourceClosures,
@@ -105,10 +127,11 @@ function startCloseWorkerTaskResources<Input, Output>(
   key: string | undefined,
   options: WorkerTaskPoolOwnerOptions | undefined,
   retire: (slot: Slot<Input, Output>) => RetainedOperation<void>,
+  runInPoolContext: <T>(operation: () => T) => T,
   observeReply?: () => void,
 ): RetainedOperation<void> {
-  const { port1, port2 } = new MessageChannel();
-  const runInContext = AsyncLocalStorage.snapshot();
+  const { port1, port2 } = runInPoolContext(() => new MessageChannel());
+  let runInContext: typeof runInPoolContext = AsyncLocalStorage.snapshot();
   let settled = false;
   let awaitingRetirement = false;
   let selectedRetirement: RetainedOperation<void> | undefined;
@@ -157,28 +180,34 @@ function startCloseWorkerTaskResources<Input, Output>(
       } else {
         completion.resolve();
       }
+      runInContext = runInPoolContext;
     });
-  const receive = (reply: unknown) => {
-    observeReply?.();
-    try {
-      if (isRecord(reply) && reply.ok === true) {
-        finish();
-        return;
+  const receive = (reply: unknown) =>
+    runInContext(() => {
+      observeReply?.();
+      try {
+        if (isRecord(reply) && reply.ok === true) {
+          finish();
+          return;
+        }
+        const error =
+          isRecord(reply) && reply.detail !== undefined && options?.decodeResourceError
+            ? options.decodeResourceError(reply.detail)
+            : new Error(
+                isRecord(reply) && typeof reply.error === "string"
+                  ? reply.error
+                  : "Invalid worker resource cleanup receipt",
+              );
+        finish(error);
+      } catch (error) {
+        finish(toErrorObject(error, "Worker resource cleanup receipt could not be decoded"));
       }
-      const error =
-        isRecord(reply) && reply.detail !== undefined && options?.decodeResourceError
-          ? options.decodeResourceError(reply.detail)
-          : new Error(
-              isRecord(reply) && typeof reply.error === "string"
-                ? reply.error
-                : "Invalid worker resource cleanup receipt",
-            );
-      finish(error);
-    } catch (error) {
-      finish(toErrorObject(error, "Worker resource cleanup receipt could not be decoded"));
+    });
+  const stopObservingExit = observeResourceWorkerExit(worker, closures, () => {
+    if (!awaitingRetirement) {
+      finish();
     }
-  };
-  const stopObservingExit = observeResourceWorkerExit(worker, closures, () => finish());
+  });
   port1.once("message", receive);
   port1.once("messageerror", (error) =>
     finish(toErrorObject(error, "Worker resource cleanup receipt could not be decoded")),
@@ -187,12 +216,8 @@ function startCloseWorkerTaskResources<Input, Output>(
     if (settled) {
       return;
     }
-    const retirement = slot.retiring;
-    if (!retirement) {
-      finish(new Error("Worker resource cleanup closed without a receipt"));
-      return;
-    }
     awaitingRetirement = true;
+    const retirement = slot.retiring ?? retire(slot);
     selectedRetirement = retirement;
     void retirement.result.then(
       () => finish(),

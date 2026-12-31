@@ -23,7 +23,6 @@ type IdentityReadRuntime<Worker extends keyof IdentityReadWorkers, Result, Loade
   cached: LruCache<Loaded>;
 };
 
-/** Identity metadata and avatar bytes share admission and cache settlement, not file policy. */
 export function prepareCachedIdentityRead<
   Worker extends keyof IdentityReadWorkers,
   Result,
@@ -35,6 +34,7 @@ export function prepareCachedIdentityRead<
   key: () => string;
   input: (key: string, knownRevision: string | undefined) => IdentityReadWorkers[Worker]["input"];
   revision: (entry: Loaded) => string;
+  isCurrent?: (entry: Loaded) => Promise<boolean>;
   sizeOf: (entry: Loaded) => number;
   prepare: (
     snapshot: IdentityReadWorkers[Worker]["snapshot"],
@@ -72,15 +72,23 @@ export function prepareCachedIdentityRead<
     key,
     async () => {
       const previous = runtime.cached.peek(key);
+      if (previous && params.isCurrent) {
+        const current = await params.isCurrent(previous);
+        if (runtime.closing) {
+          throw new WorkerTaskError(`${params.readerName} is closing`, "unavailable");
+        }
+        if (current) {
+          runtime.cached.set(key, previous);
+          return previous;
+        }
+      }
       const pool = (runtime.pool ??= new WorkerTaskPool<
         IdentityReadWorkers[Worker]["input"],
         IdentityReadWorkers[Worker]["snapshot"]
       >({
         workerUrl: resolveRuntimeProcessEntrypointUrl(params.worker),
         workerClass: "file-reader",
-        // Identity and avatar refreshes can be several minutes apart.
         idleTimeoutMs: 10 * 60_000,
-        sharedCompute: true,
         maxPendingTasks: 256,
         maxPendingBytes: 1024 * 1024,
       }));

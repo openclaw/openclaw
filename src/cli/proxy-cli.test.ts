@@ -1,130 +1,128 @@
-// Proxy CLI tests cover proxy command registration and option parsing.
 import { Command } from "commander";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { registerProxyCli } from "./proxy-cli.js";
 
-const {
-  runDebugProxyCoverageCommand,
-  runDebugProxyQueryCommand,
-  runDebugProxySessionsCommand,
-  runDebugProxyStartCommand,
-  runProxyValidateCommand,
-} = vi.hoisted(() => ({
+const handlers = vi.hoisted(() => ({
   runDebugProxyCoverageCommand: vi.fn(),
+  runDebugProxyPurgeCommand: vi.fn(),
   runDebugProxyQueryCommand: vi.fn(),
   runDebugProxySessionsCommand: vi.fn(),
   runDebugProxyStartCommand: vi.fn(),
   runProxyValidateCommand: vi.fn(),
 }));
 
+// mock-isolation: exercise CLI routing without opening proxy listeners or capture stores.
 vi.mock("./proxy-cli.runtime.js", () => ({
-  runDebugProxyCoverageCommand,
-  runDebugProxyPurgeCommand: vi.fn(),
-  runDebugProxyQueryCommand,
-  runDebugProxyRunCommand: vi.fn(),
-  runDebugProxySessionsCommand,
-  runDebugProxyStartCommand,
-  runProxyValidateCommand,
-  readDebugProxyBlobCommand: vi.fn(),
+  ...handlers,
 }));
 
-describe("proxy cli", () => {
-  function createProgram() {
-    const program = new Command();
-    program.exitOverride();
-    program.configureOutput({
-      writeErr: () => undefined,
-      writeOut: () => undefined,
-    });
-    registerProxyCli(program);
-    return program;
-  }
-
-  beforeEach(() => {
-    runDebugProxyCoverageCommand.mockReset();
-    runDebugProxyQueryCommand.mockReset();
-    runDebugProxySessionsCommand.mockReset();
-    runDebugProxyStartCommand.mockReset();
-    runProxyValidateCommand.mockReset();
+function createProgram() {
+  const program = new Command().exitOverride().configureOutput({
+    writeErr: () => undefined,
+    writeOut: () => undefined,
   });
+  registerProxyCli(program);
+  return program;
+}
 
-  it("registers the debug proxy subcommands", () => {
-    const program = new Command();
-    registerProxyCli(program);
+beforeEach(() => vi.resetAllMocks());
 
-    const proxy = program.commands.find((command) => command.name() === "proxy");
-    expect(proxy?.commands.map((command) => command.name())).toEqual([
-      "start",
-      "run",
-      "validate",
-      "coverage",
-      "sessions",
-      "query",
-      "blob",
-      "purge",
-    ]);
+const argv = (...args: string[]) => ["node", "openclaw", "proxy", ...args];
+
+it.each(["", "help"])("prints help for proxy %s", async (subcommand) => {
+  const previousExitCode = process.exitCode;
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const program = new Command().exitOverride().configureOutput({
+    writeOut: (text) => stdout.push(text),
+    writeErr: (text) => stderr.push(text),
   });
-
-  it.each([
-    {
-      args: ["proxy", "coverage", "--json"],
-      invoke: runDebugProxyCoverageCommand,
-      expected: undefined,
-    },
-    {
-      args: ["proxy", "sessions", "--json", "--limit", "5"],
-      invoke: runDebugProxySessionsCommand,
-      expected: { json: true, limit: 5 },
-    },
-    {
-      args: ["proxy", "query", "--json", "--preset", "double-sends", "--session", "capture-1"],
-      invoke: runDebugProxyQueryCommand,
-      expected: { json: true, preset: "double-sends", sessionId: "capture-1" },
-    },
-  ])("passes --json through proxy reporting command $args", async ({ args, invoke, expected }) => {
-    const program = createProgram();
-
-    await program.parseAsync(["node", "openclaw", ...args]);
-
-    if (expected === undefined) {
-      expect(invoke).toHaveBeenCalledWith();
+  registerProxyCli(program);
+  try {
+    process.exitCode = subcommand ? undefined : 1;
+    const parsed = program.parseAsync(subcommand ? argv(subcommand) : argv());
+    if (subcommand) {
+      await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
     } else {
-      expect(invoke).toHaveBeenCalledWith(expected);
+      await parsed;
+      expect(process.exitCode).toBe(0);
     }
+    expect(stdout.join("")).toContain("Usage: openclaw proxy [options] [command]");
+    expect(stdout.join("")).toContain("  help [command]");
+    expect(stderr).toEqual([]);
+    expect(Object.values(handlers).some((handler) => handler.mock.calls.length)).toBe(false);
+  } finally {
+    process.exitCode = previousExitCode;
+  }
+});
+
+it("registers the debug proxy subcommands", () => {
+  const proxy = createProgram().commands.find((command) => command.name() === "proxy");
+  expect(proxy?.commands.map((command) => command.name())).toEqual(
+    "start run validate coverage sessions query blob purge".split(" "),
+  );
+});
+
+it.each([
+  {
+    args: ["coverage", "--json"],
+    invoke: handlers.runDebugProxyCoverageCommand,
+    expected: undefined,
+  },
+  {
+    args: ["sessions", "--json", "--limit", "5"],
+    invoke: handlers.runDebugProxySessionsCommand,
+    expected: { json: true, limit: 5 },
+  },
+  {
+    args: ["query", "--json", "--preset", "double-sends", "--session", "capture-1"],
+    invoke: handlers.runDebugProxyQueryCommand,
+    expected: { json: true, preset: "double-sends", sessionId: "capture-1" },
+  },
+  {
+    args: ["purge", "--json"],
+    invoke: handlers.runDebugProxyPurgeCommand,
+    expected: undefined,
+  },
+])("passes --json through proxy reporting command $args", async ({ args, invoke, expected }) => {
+  await createProgram().parseAsync(argv(...args));
+
+  if (expected === undefined) {
+    expect(invoke).toHaveBeenCalledWith();
+  } else {
+    expect(invoke).toHaveBeenCalledWith(expected);
+  }
+});
+
+it.each([
+  [["sessions", "--limit", "abc"], /--limit must be an integer/],
+  [["sessions", "--limit", "0"], /--limit must be a positive integer/],
+  [["start", "--port", "-1"], /--port must be between 0 and 65535/],
+  [["run", "--port", "65536"], /--port must be between 0 and 65535/],
+])("rejects invalid numeric option %s", (args, expected) => {
+  expect(() => createProgram().parse(argv(...args))).toThrow(expected);
+});
+
+it("normalizes signed decimal numeric options through the shared parser", async () => {
+  const program = createProgram();
+
+  await program.parseAsync(argv("start", "--port", "+08080"));
+  await program.parseAsync(argv("validate", "--timeout-ms", "+01000"));
+  await program.parseAsync(argv("sessions", "--limit", "+05"));
+
+  expect(handlers.runDebugProxyStartCommand).toHaveBeenCalledWith({
+    host: "127.0.0.1",
+    port: 8080,
   });
-
-  it.each([
-    [["proxy", "sessions", "--limit", "abc"], /--limit must be an integer/],
-    [["proxy", "sessions", "--limit", "0"], /--limit must be a positive integer/],
-    [["proxy", "start", "--port", "-1"], /--port must be between 0 and 65535/],
-    [["proxy", "run", "--port", "65536"], /--port must be between 0 and 65535/],
-  ])("rejects invalid numeric option %s", (args, expected) => {
-    const program = createProgram();
-
-    expect(() => program.parse(["node", "openclaw", ...args])).toThrow(expected);
+  expect(handlers.runProxyValidateCommand).toHaveBeenCalledWith({
+    allowedUrls: undefined,
+    apnsAuthority: undefined,
+    apnsReachability: undefined,
+    deniedUrls: undefined,
+    json: undefined,
+    proxyCaFile: undefined,
+    proxyUrl: undefined,
+    timeoutMs: 1000,
   });
-
-  it("normalizes signed decimal numeric options through the shared parser", async () => {
-    const program = createProgram();
-
-    await program.parseAsync(["node", "openclaw", "proxy", "start", "--port", "+08080"]);
-    await program.parseAsync(["node", "openclaw", "proxy", "validate", "--timeout-ms", "+01000"]);
-    await program.parseAsync(["node", "openclaw", "proxy", "sessions", "--limit", "+05"]);
-
-    expect(runDebugProxyStartCommand).toHaveBeenCalledWith({
-      host: "127.0.0.1",
-      port: 8080,
-    });
-    expect(runProxyValidateCommand).toHaveBeenCalledWith({
-      allowedUrls: undefined,
-      apnsAuthority: undefined,
-      apnsReachability: undefined,
-      deniedUrls: undefined,
-      json: undefined,
-      proxyCaFile: undefined,
-      proxyUrl: undefined,
-      timeoutMs: 1000,
-    });
-    expect(runDebugProxySessionsCommand).toHaveBeenCalledWith({ limit: 5 });
-  });
+  expect(handlers.runDebugProxySessionsCommand).toHaveBeenCalledWith({ limit: 5 });
 });

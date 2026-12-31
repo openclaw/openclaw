@@ -3,16 +3,25 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as mcpConfig from "../agents/agent-bundle-mcp-runtime-config.js";
 import { createMcpProofPluginRegistry } from "../agents/mcp-connection-resolver.test-fixtures.js";
+import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
+import * as doctorMetadata from "../commands/doctor/shared/plugin-metadata-snapshot-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as discovery from "../plugins/discovery.js";
 import * as manifests from "../plugins/manifest-registry.js";
+import {
+  getPluginCache,
+  getPluginCacheRetirementSignal,
+  type PluginCache,
+} from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import * as pluginMigrations from "../plugins/plugin-state-migration-readiness.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import * as pluginTools from "../plugins/tools.js";
 import { defaultRuntime } from "../runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { CORE_HEALTH_CHECKS } from "./doctor-core-checks.js";
+import type { HealthFinding } from "./health-checks.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -22,6 +31,8 @@ afterEach(() => {
 
 it.each([
   { mode: "doctor", fails: false, variant: "tools" },
+  { mode: "lint", fails: false, variant: "deferred" },
+  { mode: "lint", fails: false, variant: "rejected-deferral" },
   { mode: "lint", fails: true, variant: "tools" },
   { mode: "doctor", fails: false, variant: "missing-provider-collision" },
   { mode: "doctor", fails: false, variant: "provider-collision" },
@@ -37,7 +48,9 @@ it.each([
     const collision = variant.endsWith("collision");
     const withoutPluginTools = variant === "provider-without-tools";
     const toolName = collision ? "web_search" : "fleet_tool";
-    const providerOnly = variant !== "tools" && variant !== "missing-provider-collision";
+    const deferred = variant === "deferred" || variant === "rejected-deferral";
+    const providerOnly =
+      !deferred && variant !== "tools" && variant !== "missing-provider-collision";
     const providerFirst = variant === "early-duplicate-provider-collision";
     const providerPluginId = providerFirst ? "a-search-provider" : "z-search-provider";
     const duplicateProvider = variant === "duplicate-provider-collision" || providerFirst;
@@ -55,6 +68,18 @@ it.each([
         },
       },
       async (state) => {
+        const pendingPluginId = variant === "tools" && !fails ? "pending-tool" : undefined;
+        const migrationReason = "Package convergence must wait for the updating parent.";
+        if (pendingPluginId) {
+          vi.spyOn(pluginMigrations, "readPluginStateMigrationReadinessAsync").mockResolvedValue([
+            {
+              pluginId: pendingPluginId,
+              reason: migrationReason,
+              command: "openclaw update repair",
+              requiresStateMigration: true,
+            },
+          ]);
+        }
         const events = state.path("doctor-tool-events.jsonl");
         const unexpectedProbe = state.path("requester-server-probed");
         const ids = [
@@ -62,35 +87,32 @@ it.each([
           "fleet-tool",
           "failed-tool",
           "excluded-tool",
+          ...(pendingPluginId ? [pendingPluginId] : []),
           ...(providerOnly && !providerFirst ? [providerPluginId] : []),
         ];
         const paths = ids.map((id) => {
           const root = state.path("plugins", id);
           fs.mkdirSync(root, { recursive: true });
-          fs.writeFileSync(
-            path.join(root, "package.json"),
-            JSON.stringify({
-              name: id,
-              version: "1.0.0",
-              openclaw: { extensions: ["./index.cjs"] },
-            }),
-          );
-          fs.writeFileSync(
-            path.join(root, "openclaw.plugin.json"),
-            JSON.stringify({
-              id,
-              contracts: {
-                ...(id !== providerPluginId
-                  ? { tools: [id === "fleet-tool" ? toolName : id.replaceAll("-", "_")] }
-                  : {}),
-                ...((id === providerPluginId && variant !== "legacy-provider-collision") ||
-                (id === "fleet-tool" && duplicateProvider)
-                  ? { webSearchProviders: ["fixture-search"] }
-                  : {}),
-              },
-              configSchema: { type: "object", additionalProperties: false },
-            }),
-          );
+          const writeJson = (name: string, value: unknown) =>
+            fs.writeFileSync(path.join(root, name), JSON.stringify(value));
+          writeJson("package.json", {
+            name: id,
+            version: "1.0.0",
+            openclaw: { extensions: ["./index.cjs"] },
+          });
+          writeJson("openclaw.plugin.json", {
+            id,
+            contracts: {
+              ...(id !== providerPluginId
+                ? { tools: [id === "fleet-tool" ? toolName : id.replaceAll("-", "_")] }
+                : {}),
+              ...((id === providerPluginId && variant !== "legacy-provider-collision") ||
+              (id === "fleet-tool" && duplicateProvider)
+                ? { webSearchProviders: ["fixture-search"] }
+                : {}),
+            },
+            configSchema: { type: "object", additionalProperties: false },
+          });
           fs.writeFileSync(
             path.join(root, "index.cjs"),
             `
@@ -129,49 +151,39 @@ module.exports = { id, register(api) {
           );
           return root;
         });
+        const inspectedAgent = (id: string) => ({
+          workspace: state.path(id),
+          tools: {
+            allow: withoutPluginTools
+              ? ["web_search", "requester__*"]
+              : [
+                  toolName,
+                  "failed_tool",
+                  "requester__*",
+                  ...(pendingPluginId ? ["pending_tool"] : []),
+                ],
+          },
+        });
         const cfg: OpenClawConfig = {
           agents: {
             ownership: "explicit",
             defaults: { systemAgent: { agentId: "alpha" }, model: "fixture/local" },
             entries: {
-              alpha: {
-                workspace: state.path("alpha"),
-                tools: {
-                  allow: withoutPluginTools
-                    ? ["web_search", "requester__*"]
-                    : [toolName, "failed_tool", "requester__*"],
-                },
-              },
-              beta: {
-                workspace: state.path("beta"),
-                tools: {
-                  allow: withoutPluginTools
-                    ? ["web_search", "requester__*"]
-                    : [toolName, "failed_tool", "requester__*"],
-                },
-              },
+              alpha: inspectedAgent("alpha"),
+              beta: inspectedAgent("beta"),
               excluded: { workspace: state.path("excluded"), tools: { deny: ["group:plugins"] } },
             },
           },
-          models: {
-            providers: {
-              fixture: {
-                api: "openai-completions",
-                baseUrl: "http://127.0.0.1:1/v1",
-                models: [
-                  {
-                    id: "local",
-                    name: "Local fixture",
-                    reasoning: false,
-                    input: ["text"],
-                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                    contextWindow: 128000,
-                    maxTokens: 8192,
-                  },
-                ],
-              },
-            },
-          },
+          ...configFor("fixture", "http://127.0.0.1:1/v1", {
+            api: "openai-completions",
+            models: [
+              modelDefinition("local", {
+                name: "Local fixture",
+                reasoning: false,
+                contextWindow: 128000,
+              }),
+            ],
+          }),
           plugins: { allow: ids, load: { paths }, slots: { memory: "none" } },
           mcp: {
             servers: {
@@ -190,16 +202,35 @@ module.exports = { id, register(api) {
         );
         expect(check).toBeDefined();
         const caller = createMcpProofPluginRegistry();
+        const resolveRequester = vi.fn(() => {
+          throw new Error("Doctor has no authenticated requester");
+        });
         caller.apiFor("requester-owner").registerMcpServerConnectionResolver({
           serverName: "requester",
-          resolve: () => {
-            throw new Error("Doctor has no authenticated requester");
-          },
+          resolve: resolveRequester,
         });
         const detectorFailure = new Error("fixture detector failed after tool inspection");
         const rejectColdRead = vi.fn(() => {
           throw new Error("cold plugin metadata read after inspection preparation");
         });
+        const observedCaches = new Set<PluginCache>();
+        const deferredDisposals: Array<() => Promise<void>> = [];
+        const metadataAliveDuringRelease: boolean[] = [];
+        const deferralFailure = new Error("caller refused inspection disposal");
+        const createScope = doctorMetadata.createDoctorPluginMetadataSnapshotScope;
+        vi.spyOn(doctorMetadata, "createDoctorPluginMetadataSnapshotScope").mockImplementation(
+          (params) => {
+            const scope = createScope(params);
+            return {
+              ...scope,
+              run: (selection, operation) =>
+                scope.run(selection, () => {
+                  observedCaches.add(getPluginCache());
+                  return operation();
+                }),
+            };
+          },
+        );
         const acquireInspection = pluginTools.acquirePluginToolInspectionRegistry;
         const loadMcpConfig = mcpConfig.loadSessionMcpConfig;
         vi.spyOn(pluginTools, "acquirePluginToolInspectionRegistry").mockImplementation(
@@ -217,7 +248,18 @@ module.exports = { id, register(api) {
                 return loadMcpConfig(request);
               });
             }
-            return inspection;
+            const release = inspection.release;
+            return {
+              ...inspection,
+              release: async () => {
+                metadataAliveDuringRelease.push(
+                  [...observedCaches].every(
+                    (cache) => !getPluginCacheRetirementSignal(cache).aborted,
+                  ),
+                );
+                await release();
+              },
+            };
           },
         );
         const operation = withPluginRuntimeRegistryScope(caller.registry, () =>
@@ -226,19 +268,30 @@ module.exports = { id, register(api) {
             cfg,
             runtime: defaultRuntime,
             env: process.env,
+            ...(deferred
+              ? {
+                  deferInspectionDisposal: (dispose: () => Promise<void>) => {
+                    if (variant === "rejected-deferral") {
+                      throw deferralFailure;
+                    }
+                    deferredDisposals.push(dispose);
+                  },
+                }
+              : {}),
           }),
         );
-        if (fails) {
-          await expect(operation).rejects.toBe(detectorFailure);
+        if (fails || variant === "rejected-deferral") {
+          await expect(operation).rejects.toBe(fails ? detectorFailure : deferralFailure);
         } else {
           const findings = await operation;
-          expect(findings).toContainEqual(
-            expect.objectContaining({
-              severity: "info",
-              path: "mcp.servers.requester",
-              requirement: "authenticated requester context",
-            }),
-          );
+          const expectFinding = (fields: Partial<HealthFinding>) =>
+            expect(findings).toContainEqual(expect.objectContaining(fields));
+          expectFinding({
+            severity: "info",
+            path: "mcp.servers.requester",
+            requirement: "authenticated requester context",
+            fixHint: "Verify this server from an authenticated agent turn.",
+          });
           expect(findings.filter((finding) => finding.target === toolName)).toEqual(
             (withoutPluginTools || (collision && providerConfigured) ? [] : ["alpha", "beta"]).map(
               (agentId) =>
@@ -251,35 +304,59 @@ module.exports = { id, register(api) {
             ),
           );
           if (!withoutPluginTools) {
-            expect(findings).toContainEqual(
+            expectFinding({
+              target: "failed-tool",
+              message: expect.stringContaining("because registration failed"),
+              requirement: expect.stringContaining("fixture registration unavailable"),
+            });
+          }
+          if (pendingPluginId) {
+            expect(findings.filter((finding) => finding.target === pendingPluginId)).toEqual([
               expect.objectContaining({
-                target: "failed-tool",
-                requirement: expect.stringContaining("fixture registration unavailable"),
+                severity: "warning",
+                message:
+                  "Plugin pending-tool tool schemas were not inspected because its data/settings upgrade is unfinished.",
+                requirement: "plugin-state-migration",
+                fixHint: expect.stringContaining('Run "openclaw update repair"'),
               }),
-            );
+            ]);
           }
           if (variant === "cleanup-errors") {
-            expect(findings).toContainEqual(
-              expect.objectContaining({
-                message: "Runtime tool schema inspection could not confirm plugin cleanup.",
-                requirement: expect.stringContaining("Plugin tool inspection cleanup failed"),
-              }),
-            );
+            expectFinding({
+              message: "Runtime tool schema inspection could not confirm plugin cleanup.",
+              requirement: expect.stringContaining("Plugin tool inspection cleanup failed"),
+            });
           }
         }
+        if (variant === "deferred") {
+          try {
+            expect(deferredDisposals).toHaveLength(1);
+            expect(observedCaches.size).toBeGreaterThan(0);
+            for (const cache of observedCaches) {
+              expect(getPluginCacheRetirementSignal(cache).aborted).toBe(false);
+            }
+          } finally {
+            await Promise.all(deferredDisposals.map((dispose) => dispose()));
+          }
+        }
+        expect(metadataAliveDuringRelease).toEqual([true]);
+        for (const cache of observedCaches) {
+          expect(getPluginCacheRetirementSignal(cache).aborted).toBe(true);
+        }
         expect(rejectColdRead).not.toHaveBeenCalled();
+        expect(resolveRequester).not.toHaveBeenCalled();
         expect(fs.existsSync(unexpectedProbe)).toBe(false);
         const observed = fs
           .readFileSync(events, "utf8")
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
-        expect(
+        const eventIds = (kind: string) =>
           observed
-            .filter((row) => row.kind === "register")
+            .filter((row) => row.kind === kind)
             .map((row) => row.id)
-            .toSorted((left, right) => left.localeCompare(right)),
-        ).toEqual(registeredPluginIds);
+            .toSorted((left, right) => left.localeCompare(right));
+        expect(eventIds("register")).toEqual(registeredPluginIds);
         expect(observed.filter((row) => row.kind === "factory")).toEqual(
           (withoutPluginTools ? [] : ["alpha", "beta"]).map((agentId) => ({
             id: "fleet-tool",
@@ -288,12 +365,7 @@ module.exports = { id, register(api) {
             workspaceDir: state.path(agentId),
           })),
         );
-        expect(
-          observed
-            .filter((row) => row.kind === "dispose")
-            .map((row) => row.id)
-            .toSorted((left, right) => left.localeCompare(right)),
-        ).toEqual(registeredPluginIds);
+        expect(eventIds("dispose")).toEqual(registeredPluginIds);
       },
     );
   },

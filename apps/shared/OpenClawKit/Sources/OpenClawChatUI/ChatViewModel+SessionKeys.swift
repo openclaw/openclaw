@@ -5,9 +5,72 @@ struct ChatLiveRunState: Equatable, Sendable {
     var outputTokens: Int?
     var terminal = false
     var hasAgentAssistantText = false
+
+    var hasStarted: Bool {
+        self.sequence > 0 || self.outputTokens != nil || self.hasAgentAssistantText
+    }
 }
 
 extension OpenClawChatViewModel {
+    var resolvedMainSessionKey: String {
+        if let agentID = self.explicitSessionAgentID ?? OpenClawChatSessionKey.agentID(from: self.sessionKey) {
+            return self.mainSessionKey(forAgent: agentID)
+        }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.sessionDefaults?.mainSessionKey) ?? "main"
+    }
+
+    /// Sequence and token telemetry do not change which runs are active.
+    var liveRunStateByRunID: [String: ChatLiveRunState] {
+        self.access(keyPath: \.liveRunStateByRunID)
+        return self.liveRunStateStorage
+    }
+
+    var startedRunIDs: Set<String> {
+        self.access(keyPath: \.startedRunIDs)
+        return Set(self.liveRunStateStorage.filter(\.value.hasStarted).keys)
+    }
+
+    private func mutateLiveRunState(lifecycle: Bool, started: Bool, tokens: Bool, _ update: () -> Void) {
+        func publish(_ changed: Bool, _ keyPath: KeyPath<OpenClawChatViewModel, some Any>, _ update: () -> Void) {
+            if changed { self.withMutation(keyPath: keyPath, update) } else { update() }
+        }
+        publish(tokens, \.liveRunOutputTokens) {
+            publish(started, \.startedRunIDs) {
+                publish(lifecycle, \.liveRunStateByRunID, update)
+            }
+        }
+    }
+
+    private func setLiveRunState(_ state: ChatLiveRunState?, for runID: String) {
+        let previous = self.liveRunStateStorage[runID]
+        guard previous != state else { return }
+        self.mutateLiveRunState(
+            lifecycle: (previous?.terminal == true) != (state?.terminal == true),
+            started: (previous?.hasStarted == true) != (state?.hasStarted == true),
+            tokens: previous?.outputTokens != state?.outputTokens)
+        {
+            self.liveRunStateStorage[runID] = state
+        }
+    }
+
+    func clearLiveRunStates() {
+        guard !self.liveRunStateStorage.isEmpty else { return }
+        self.mutateLiveRunState(
+            lifecycle: self.liveRunStateStorage.values.contains(where: \.terminal),
+            started: self.liveRunStateStorage.values.contains(where: \.hasStarted),
+            tokens: self.liveRunStateStorage.values.contains { $0.outputTokens != nil })
+        {
+            self.liveRunStateStorage.removeAll()
+        }
+    }
+
+    func recordAgentAssistantText(for runID: String) {
+        var state = self.liveRunStateStorage[runID] ?? ChatLiveRunState()
+        guard !state.hasAgentAssistantText else { return }
+        state.hasAgentAssistantText = true
+        self.setLiveRunState(state, for: runID)
+    }
+
     func usesMutableContractRouting(sessionKey: String, contract: String?) -> Bool {
         if OpenClawChatSessionKey.agentID(from: sessionKey) == nil {
             return true
@@ -46,20 +109,40 @@ extension OpenClawChatViewModel {
         let activeSessionKey = self.sessionKey == "main" && mainSessionKey != "main"
             ? mainSessionKey
             : self.sessionKey
-        let currentSession = self.sessions.first(where: { $0.key == activeSessionKey }) ??
-            self.sessions.first(where: {
-                self.matchesCurrentSessionKey(incoming: $0.key, current: self.sessionKey)
-            })
+        let roster = self.indexedSessionRoster()
+        let index = roster.index.exact[activeSessionKey] ?? self.aliasIndex(for: self.sessionKey, in: roster.index)
+        let currentSession = index.map { roster.rows[$0] }
         self.contextUsageFraction = Self.chatContextUsageFraction(for: currentSession)
     }
 
     /// Session lists publish canonical agent keys even when the UI presents `main`.
     /// Keep visible model metadata on the same exact-then-alias read path.
     public func currentSessionEntry() -> OpenClawChatSessionEntry? {
-        self.sessions.first(where: { $0.key == self.sessionKey }) ??
-            self.sessions.first(where: {
-                self.matchesCurrentSessionKey(incoming: $0.key, current: self.sessionKey)
-            })
+        let draft = self.newChatDraft.flatMap { $0.key == self.sessionKey ? $0 : nil }
+        if let draft, !draft.settingsApplied { return draft.entry }
+        _ = self.openSessionRowRevision
+        let roster = self.indexedSessionRoster(observesRows: false)
+        let index = roster.index.exact[self.sessionKey] ?? self.aliasIndex(for: self.sessionKey, in: roster.index)
+        if index == nil, let draft { return draft.entry }
+        var entry = index.map { roster.rows[$0] }
+        if let started = self.startedChatTitle, started.key == self.sessionKey, entry?.derivedTitle == nil {
+            entry = entry ?? OpenClawChatSessionEntry(key: started.key)
+            entry?.derivedTitle = started.title
+        }
+        return entry
+    }
+
+    /// The open chat's row, including one the capped roster leaves out, such as an older chat.
+    public func activeSessionEntry() -> OpenClawChatSessionEntry? {
+        self.currentSessionEntry() ?? self.retainedActiveSession
+    }
+
+    func adoptOpenedRow() {
+        guard let row = self.openedRow, ChatComposerReplacement.replacesComposer(row),
+              !self.hasAppliedLiveHistory, self.activeSessionEntry() == nil,
+              self.matchesCurrentSessionKey(incoming: row.key, current: self.sessionKey)
+        else { return }
+        self.retainedActiveSession = row
     }
 
     /// Session opt-in; hosts also apply their local trace preference.
@@ -91,11 +174,12 @@ extension OpenClawChatViewModel {
     }
 
     var liveRunOutputTokens: Int? {
-        self.liveUsageRunID.flatMap { self.liveRunStateByRunID[$0]?.outputTokens }
+        self.access(keyPath: \.liveRunOutputTokens)
+        return self.liveUsageRunID.flatMap { self.liveRunStateStorage[$0]?.outputTokens }
     }
 
     var hasAdvertisedLiveRun: Bool {
-        !self.liveAdvertisedRunIDs.isEmpty
+        !self.liveAdvertisedRunIDs.isEmpty && !self.hasOnlyHeldRuns
     }
 
     func updateActiveSessionRunIDs(_ runIDs: [String]?) {
@@ -109,15 +193,11 @@ extension OpenClawChatViewModel {
             }
             return runID
         }
-        let authoritativeRunIDs = Set(normalized)
-        let removedStates = self.liveRunStateByRunID.filter { !authoritativeRunIDs.contains($0.key) }
-        for (runID, state) in removedStates where state.terminal || !self.pendingRuns.contains(runID) {
-            // Explicit absence releases a terminal tombstone, but the sequence
-            // stays monotonic if the gateway later reuses the same run ID.
-            self.liveRunStateByRunID[runID] = ChatLiveRunState(
-                sequence: state.sequence,
-                outputTokens: nil,
-                terminal: false)
+        for (runID, state) in self.liveRunStateStorage {
+            let released = ChatLiveRunState(sequence: state.sequence)
+            if state != released, !seen.contains(runID), state.terminal || !self.pendingRuns.contains(runID) {
+                self.setLiveRunState(released, for: runID)
+            }
         }
         guard normalized != self.activeSessionRunIDs else { return }
         self.activeSessionRunIDs = normalized
@@ -125,11 +205,18 @@ extension OpenClawChatViewModel {
     }
 
     func syncActiveSessionMetadata() {
+        let previous = self.retainedActiveSession
         let entry = self.currentSessionEntry()
         if let entry {
             self.retainedActiveSession = entry
         }
         self.updateActiveSessionRunIDs(entry?.activeRunIds ?? [])
+        guard let entry,
+              entry.hasActiveRun != previous?.hasActiveRun || entry.activeRunIds != previous?.activeRunIds
+        else { return }
+        self.updateActiveSessionRunWithoutChatSnapshot(
+            entry.hasActiveRun == true && self.activeSessionRunIDs.isEmpty && self.pendingRuns.isEmpty &&
+                Self.hasUnansweredLatestUser(in: self.conversationMessages))
     }
 
     func ownsLiveTelemetryRun(_ runID: String) -> Bool {
@@ -147,7 +234,7 @@ extension OpenClawChatViewModel {
         if let outputTokens {
             state.outputTokens = max(outputTokens, state.outputTokens ?? 0)
         }
-        self.liveRunStateByRunID[runID] = state
+        self.setLiveRunState(state, for: runID)
         return true
     }
 
@@ -157,19 +244,19 @@ extension OpenClawChatViewModel {
         // session snapshot releases their terminal tombstone.
         self.invalidateRunSnapshots()
         let previous = self.liveRunStateByRunID[runID]
-        self.liveRunStateByRunID[runID] = ChatLiveRunState(
-            sequence: previous?.sequence ?? 0,
-            outputTokens: previous?.outputTokens,
-            terminal: true)
+        self.setLiveRunState(
+            ChatLiveRunState(sequence: previous?.sequence ?? 0, outputTokens: previous?.outputTokens, terminal: true),
+            for: runID)
     }
 
     func clearLiveRunState(for runID: String) {
-        self.liveRunStateByRunID[runID] = nil
+        self.setLiveRunState(nil, for: runID)
     }
 
     func invalidateIncompleteLiveRunUsage() {
-        for (runID, state) in self.liveRunStateByRunID where !state.terminal && state.outputTokens != nil {
-            self.liveRunStateByRunID[runID]?.outputTokens = nil
+        for (runID, var state) in self.liveRunStateStorage where !state.terminal && state.outputTokens != nil {
+            state.outputTokens = nil
+            self.setLiveRunState(state, for: runID)
         }
     }
 
@@ -207,10 +294,14 @@ extension OpenClawChatViewModel {
     }
 
     func currentModelPatchTarget() -> ModelPatchTarget {
+        self.currentModelPatchTarget(entry: self.currentSessionEntry())
+    }
+
+    func currentModelPatchTarget(entry: OpenClawChatSessionEntry?) -> ModelPatchTarget {
         let session = self.currentSessionSnapshot()
         return self.modelPatchTarget(
             sessionKey: session.key,
-            canonicalSessionKey: self.currentSessionEntry()?.key,
+            canonicalSessionKey: entry?.key,
             agentID: session.deliveryAgentID,
             sessionRoutingContract: session.sessionRoutingContract)
     }
@@ -257,6 +348,26 @@ extension OpenClawChatViewModel {
             sessionRoutingContract: routeContract)
     }
 
+    func sessionSettingsPatchTarget(
+        in sessionKey: String,
+        canonicalSessionKey: String?,
+        agentID: String?,
+        sessionRoutingContract: String?) -> ModelPatchTarget
+    {
+        if canonicalSessionKey == nil,
+           agentID == nil,
+           sessionRoutingContract == nil,
+           sessionKey == self.sessionKey
+        {
+            return self.currentModelPatchTarget()
+        }
+        return self.modelPatchTarget(
+            sessionKey: sessionKey,
+            canonicalSessionKey: canonicalSessionKey,
+            agentID: agentID,
+            sessionRoutingContract: sessionRoutingContract)
+    }
+
     func sessionEntryForThinking(
         sessionKey: String,
         canonicalSessionKey: String?,
@@ -299,11 +410,10 @@ extension OpenClawChatViewModel {
     }
 
     func sessionIndexForModelState(sessionKey: String, exactMatchOnly: Bool = false) -> Int? {
-        let exact = self.sessions.firstIndex(where: { $0.key == sessionKey })
+        let roster = self.indexedSessionRoster()
+        let exact = roster.index.exact[sessionKey]
         guard exact == nil, !exactMatchOnly else { return exact }
-        return self.sessions.firstIndex(where: {
-            self.matchesCurrentSessionKey(incoming: $0.key, current: sessionKey)
-        })
+        return self.aliasIndex(for: sessionKey, in: roster.index)
     }
 
     func updateCurrentSessionModel(
@@ -313,6 +423,10 @@ extension OpenClawChatViewModel {
         agentID: String?,
         syncSelection: Bool)
     {
+        if self.newChatDraft?.key == sessionKey {
+            if syncSelection { self.syncSelectedModel() }
+            return
+        }
         let existingIndex = self.sessionIndexForModelState(sessionKey: sessionKey)
         var updated = existingIndex.map { self.sessions[$0] }
             ?? self.sidebarData?.row(key: sessionKey, agentID: self.currentSessionSnapshot().deliveryAgentID)
@@ -352,7 +466,7 @@ extension OpenClawChatViewModel {
         let now = Date().timeIntervalSince1970 * 1000
         let cutoff = now - (24 * 60 * 60 * 1000)
         let sorted = OpenClawChatSessionListOrganizer.organize(sessions)
-        let mainSessionKey = resolvedMainSessionKey
+        let mainSessionKey = self.resolvedMainSessionKey
 
         var result: [OpenClawChatSessionEntry] = []
         var included = Set<String>()
@@ -371,7 +485,7 @@ extension OpenClawChatViewModel {
             included.insert(entry.key)
         }
 
-        if !included.contains(sessionKey) {
+        if !self.isNewChatDraft, !included.contains(sessionKey) {
             result.append(sorted.first(where: { $0.key == self.sessionKey }) ?? .init(key: sessionKey))
         }
 
@@ -379,18 +493,19 @@ extension OpenClawChatViewModel {
     }
 
     func matchesCurrentSessionKey(incoming: String, current: String) -> Bool {
-        self.matchesCurrentSessionKey(
+        let roster = self.indexedSessionRoster()
+        return self.matchesCurrentSessionKey(
             incoming: incoming,
-            agentId: self.sessions.first(where: { $0.key == incoming })?.agentId,
+            agentId: roster.index.exact[incoming].flatMap { roster.rows[$0].agentId },
             current: current)
     }
 
-    func matchesCurrentSessionKey(incoming: String, agentId: String?, current: String) -> Bool {
+    public func matchesCurrentSessionKey(incoming: String, agentId: String?, current: String) -> Bool {
         Self.matchesCurrentSessionKey(
             incoming: incoming,
             agentId: agentId,
             current: current,
-            mainSessionKey: resolvedMainSessionKey,
+            mainSessionKey: self.resolvedMainSessionKey,
             activeAgentId: self.explicitSessionAgentID ?? activeAgentId,
             sessionRoutingContract: self.agentCatalog?.sessionRoutingContract ?? self.sessionRoutingContract)
     }
@@ -405,10 +520,8 @@ extension OpenClawChatViewModel {
         -> Bool
     {
         let routing = OpenClawChatSessionRoutingContract.parse(sessionRoutingContract)
-        let incomingNormalized = OpenClawChatSessionKey.comparisonKey(ChatSessionNavigation.comparisonKey(
-            incoming, agentID: agentId, scope: routing?.scope, mainKey: routing?.mainKey))
-        let currentNormalized = OpenClawChatSessionKey.comparisonKey(ChatSessionNavigation.comparisonKey(
-            current, agentID: activeAgentId, scope: routing?.scope, mainKey: routing?.mainKey))
+        let incomingNormalized = ChatSessionNavigation.normalizedKey(incoming, agentID: agentId, routing: routing)
+        let currentNormalized = ChatSessionNavigation.normalizedKey(current, agentID: activeAgentId, routing: routing)
         if incomingNormalized == currentNormalized {
             if OpenClawChatSessionKey.agentID(from: currentNormalized) == nil {
                 // `global` is always agent-ambiguous. Ordinary exact keys can
@@ -463,32 +576,19 @@ extension OpenClawChatViewModel {
         allowIncomingOwnerWhenCurrentUnknown: Bool = false) -> Bool
     {
         let currentAgentID = OpenClawChatSessionKey.agentID(from: currentKey) ?? self.normalizedAgentId(activeAgentId)
-        let payloadAgentID = self.normalizedAgentId(agentId)
-        let keyAgentID = OpenClawChatSessionKey.agentID(from: incomingKey)
-        if let payloadAgentID, let keyAgentID, payloadAgentID != keyAgentID {
+        guard let incomingOwner = ChatSessionNavigation.aliasOwner(key: incomingKey, agentID: agentId) else {
             return false
         }
-        let incomingAgentID = payloadAgentID ?? keyAgentID
         guard let currentAgentID else {
-            return allowIncomingOwnerWhenCurrentUnknown && incomingAgentID != nil
+            return allowIncomingOwnerWhenCurrentUnknown && incomingOwner != .unowned
         }
-        guard let incomingAgentID else { return true }
-        return incomingAgentID == currentAgentID
+        return incomingOwner == .unowned || incomingOwner == .agent(currentAgentID)
     }
 
     private static func matchesSelectedAgentWrapper(incoming: String, current: String) -> Bool {
         guard incoming != "global", current != "global" else { return false }
-        let incomingParts = incoming.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        if incomingParts.count == 3,
-           incomingParts[0] == "agent",
-           String(incomingParts[2]) == current
-        {
-            return true
-        }
-        let currentParts = current.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        return currentParts.count == 3 &&
-            currentParts[0] == "agent" &&
-            String(currentParts[2]) == incoming
+        return ChatSessionNavigation.unwrappedAlias(incoming) == current ||
+            ChatSessionNavigation.unwrappedAlias(current) == incoming
     }
 
     private static func matchesMainAlias(incoming: String, current: String, mainSessionKey: String) -> Bool {

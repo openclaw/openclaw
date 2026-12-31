@@ -1,4 +1,3 @@
-/** Auto-reply dispatch orchestration, hook composition, and foreground delivery fencing. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -17,9 +16,11 @@ import { logMessageReceived } from "../logging/diagnostic.js";
 import { createKeyedFifoLeaseRegistry, type KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
 import { observeAgentRunStart } from "./agent-run-start.js";
 import { resolveCommandTurnContext } from "./command-turn-context.js";
+import { resolveDetectedCommandTurnContext } from "./command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "./commands-registry.js";
 import { withReplyDispatcher } from "./dispatch-dispatcher.js";
 import { dispatchGroupThread } from "./group-thread-dispatch.js";
+import { getReplyPayloadMetadata } from "./reply-payload.js";
 import type { CommandSessionMetadataChange } from "./reply/command-session-metadata.js";
 import { dispatchReplyFromConfig } from "./reply/dispatch-from-config.js";
 import type {
@@ -38,9 +39,11 @@ import {
   markReplyDispatchBeforeDeliverDeadlineOwned,
   type ReplyDispatchBeforeDeliver,
   type ReplyDispatcherOptions,
-  type ReplyDispatcherWithTypingOptions,
 } from "./reply/reply-dispatcher.js";
-import type { ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
+import type {
+  ReplyDispatcher,
+  ReplyDispatcherWithTypingOptions,
+} from "./reply/reply-dispatcher.types.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   resolveReplyOperationRunState,
@@ -117,7 +120,6 @@ function resolveForegroundReplyOrderKey(finalized: FinalizedMsgContext): string 
     return undefined;
   }
 
-  // JSON keeps the composite key unambiguous across account/session/channel ids.
   return JSON.stringify([
     "foreground",
     channel,
@@ -132,11 +134,9 @@ function reserveForegroundReplyLease(
   finalized: FinalizedMsgContext,
   cfg: OpenClawConfig,
 ): KeyedFifoLease | undefined {
-  // Inspection/control commands are allowed beside an active run. They must
-  // not take a FIFO slot behind that run or /status stays silent until it ends.
   if (
     isActiveRunSafeCommandTurn({
-      commandTurn: resolveCommandTurnContext(finalized),
+      commandTurn: resolveDetectedCommandTurnContext(finalized, cfg),
       cfg,
       provider: finalized.Provider ?? finalized.Surface,
     })
@@ -184,7 +184,6 @@ function buildDispatchTimelineAttributes(ctx: MsgContext | FinalizedMsgContext) 
 type DispatchInboundResult = DispatchFromConfigResult;
 export { settleReplyDispatcher } from "./dispatch-dispatcher.js";
 
-/** Dispatches one finalized inbound message through reply resolution and queued delivery. */
 export async function dispatchInboundMessage(params: {
   ctx: MsgContext | FinalizedMsgContext;
   cfg: OpenClawConfig;
@@ -195,7 +194,6 @@ export async function dispatchInboundMessage(params: {
   dispatchReplyFromConfig?: DispatchReplyFromConfig;
   onSessionMetadataChanges?: (changes: CommandSessionMetadataChange[]) => void;
   replyPayloadRunState?: ReplyPayloadRunState;
-  /** Observe-only turns run the agent without entering outbound hook stages. */
   outboundHooks?: "enabled" | "disabled";
   onSettled?: () => void | Promise<void>;
 }): Promise<DispatchInboundResult> {
@@ -280,6 +278,7 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   const foregroundReplyLease = reserveForegroundReplyLease(finalized, params.cfg);
   const replyOperationRunState: ReplyOperationRunState =
     resolveReplyOperationRunState(params.replyOptions) ?? {};
+  let queueAdmissionNoticeDispatched = false;
   let settledDeliveries = Promise.resolve();
   const settleDeliveries = () =>
     (settledDeliveries = settledDeliveries.then(async () => {
@@ -287,7 +286,10 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
       if (!onSettled && !onFreshSettledDelivery) {
         return;
       }
-      const lease = replyOperationRunState.questionInputHandled ? undefined : foregroundReplyLease;
+      const lease =
+        replyOperationRunState.questionInputHandled || queueAdmissionNoticeDispatched
+          ? undefined
+          : foregroundReplyLease;
       await lease?.wait();
       await onSettled?.();
       await onFreshSettledDelivery?.();
@@ -300,8 +302,10 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   const beforeDeliver: ReplyDispatchBeforeDeliver | undefined =
     foregroundReplyLease || configuredBeforeDeliver
       ? markReplyDispatchBeforeDeliverDeadlineOwned(async (payload, info) => {
-          // A question response must not wait behind the turn waiting for that response.
-          if (!replyOperationRunState.questionInputHandled) {
+          const queueAdmissionNotice =
+            getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== undefined;
+          queueAdmissionNoticeDispatched ||= queueAdmissionNotice;
+          if (!replyOperationRunState.questionInputHandled && !queueAdmissionNotice) {
             await foregroundReplyLease?.wait();
           }
           return configuredBeforeDeliver ? await configuredBeforeDeliver(payload, info) : payload;
@@ -406,7 +410,6 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
   });
 }
 
-/** Creates a plain dispatcher, installs global send hooks, and dispatches the inbound message. */
 export async function dispatchInboundMessageWithDispatcher(
   params: Omit<PlainInboundDispatcherParams, "onSessionMetadataChanges">,
 ): Promise<DispatchInboundResult> {
@@ -415,7 +418,6 @@ export async function dispatchInboundMessageWithDispatcher(
 
 type ProjectedOptions = Omit<ReplyDispatcherOptions, "beforeDeliver" | "beforeDeliverOptions">;
 
-/** Creates a core-owned dispatcher whose modifiers fence projected output capture. */
 export async function dispatchInboundMessageWithProjectedDispatcher(
   params: Omit<PlainInboundDispatcherParams, "dispatcherOptions"> & {
     dispatcherOptions: ProjectedOptions;

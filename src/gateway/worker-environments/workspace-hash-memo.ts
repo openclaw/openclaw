@@ -4,7 +4,6 @@ import { z } from "zod";
 
 export type WorkspaceHashMetrics = {
   contentHashCount: number;
-  contentHashDurationMs: number;
   memoHitCount: number;
 };
 
@@ -28,10 +27,8 @@ const remoteWorkspaceManifestEnvelopeSchema = z
     metrics: z
       .object({
         contentHashCount: z.number().finite().nonnegative(),
-        contentHashDurationMs: z.number().finite().nonnegative(),
         memoHitCount: z.number().finite().nonnegative(),
         memoTruncatedCount: z.number().finite().nonnegative(),
-        totalDurationMs: z.number().finite().nonnegative(),
       })
       .strict(),
   })
@@ -45,7 +42,6 @@ export function parseRemoteWorkspaceManifestEnvelope(
   return remoteWorkspaceManifestEnvelopeSchema.parse(JSON.parse(stdout));
 }
 
-/** Replaces the memo's worker-owned entries with the latest capture's entries wholesale. */
 export function replaceWorkerWorkspaceHashMemoEntries(
   memo: WorkspaceHashMemo,
   entries: RemoteWorkspaceManifestEnvelope["memo"],
@@ -88,7 +84,6 @@ export async function withWorkspaceHashMemo<T>(
   );
 }
 
-/** Shares hashes validated on the node with its final manifest capture. */
 export async function withWorkerWorkspaceHashMemo<T>(
   memo: WorkspaceHashMemo,
   operation: () => Promise<T>,
@@ -106,23 +101,20 @@ export async function withoutWorkspaceHashContext<T>(operation: () => Promise<T>
   return await workspaceHashContext.exit(operation);
 }
 
-// A placement-lifetime memo self-bounds its worker entries (each remote capture
-// replaces them wholesale) but gateway entries accumulate as stat identities
-// change across turns. Reset the whole memo once its estimated footprint
-// crosses the shared byte cap so one placement cannot hold unbounded hash state.
 export function pruneWorkspaceHashMemo(memo: WorkspaceHashMemo): void {
   let bytes = 0;
-  for (const [identity, sha256] of memo) {
-    // Identities and digests are ASCII, so string length equals byte length.
+  memo.forEach((sha256, identity) => {
     bytes += identity.length + sha256.length;
-    if (bytes > MAX_WORKSPACE_HASH_MEMO_BYTES) {
-      memo.clear();
-      return;
+  });
+  for (const [identity, sha256] of memo) {
+    if (bytes <= MAX_WORKSPACE_HASH_MEMO_BYTES) {
+      break;
     }
+    memo.delete(identity);
+    bytes -= identity.length + sha256.length;
   }
 }
 
-/** Returns the placement-owned memo for a key, pruning it before each reuse. */
 export function takeWorkspaceHashMemo(
   store: Map<string, WorkspaceHashMemo>,
   key: string,
@@ -133,9 +125,12 @@ export function takeWorkspaceHashMemo(
   return memo;
 }
 
-// One source for host and standalone worker execution; transformed closures cannot
-// be serialized because their compiler-owned helpers stay in the parent module.
 export const WORKSPACE_HASH_MEMO_JS = String.raw`
+const WORKSPACE_CTIME_SAFETY_MARGIN_MS = 2000;
+function workspaceCtimeIsReusable(ctimeNs, startedAtMs) {
+  // Recent files cost another hash; a backwards clock keeps them outside the reuse window.
+  return ctimeNs >= 0n && ctimeNs < BigInt(startedAtMs - WORKSPACE_CTIME_SAFETY_MARGIN_MS) * 1000000n;
+}
 function workspaceStatIdentity(owner, stats) {
   return [owner, stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(":");
 }
@@ -162,9 +157,11 @@ function selectWorkerWorkspaceHashMemoEntries(memo, maxEntries, maxBytes) {
 }`;
 
 const {
+  workspaceCtimeIsReusable,
   workspaceStatIdentity,
   selectWorkerWorkspaceHashMemoEntries,
 }: {
+  workspaceCtimeIsReusable: (ctimeNs: bigint, startedAtMs: number) => boolean;
   workspaceStatIdentity: (
     owner: "gateway" | "worker",
     stats: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint },
@@ -175,10 +172,10 @@ const {
     maxBytes: number,
   ) => Array<[string, string]>;
 } = compileFunction(
-  `${WORKSPACE_HASH_MEMO_JS}\nreturn { workspaceStatIdentity, selectWorkerWorkspaceHashMemoEntries };`,
+  `${WORKSPACE_HASH_MEMO_JS}\nreturn { workspaceCtimeIsReusable, workspaceStatIdentity, selectWorkerWorkspaceHashMemoEntries };`,
 )();
 
-export { workspaceStatIdentity };
+export { workspaceCtimeIsReusable, workspaceStatIdentity };
 
 export function serializeRemoteWorkspaceHashMemo(
   memo: WorkspaceHashMemo,

@@ -2,9 +2,6 @@ import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-c
 import type { SsrFPolicy } from "./openclaw-runtime-network.js";
 import type { RemoteEmbeddingRequestAuth } from "./remote-http.js";
 
-// Common HTTP and grouping helpers for remote embedding batch clients.
-
-/** Minimal HTTP client config needed by batch providers. */
 export type BatchHttpClientConfig = {
   baseUrl?: string;
   headers?: Record<string, string>;
@@ -13,12 +10,10 @@ export type BatchHttpClientConfig = {
   resolveRequestHeaders?: RemoteEmbeddingRequestAuth;
 };
 
-/** Normalize batch API base URLs by removing one trailing slash. */
 export function normalizeBatchBaseUrl(client: BatchHttpClientConfig): string {
   return client.baseUrl?.replace(/\/$/, "") ?? "";
 }
 
-/** Build request headers, preserving caller auth and controlling JSON/form content type. */
 export function buildBatchHeaders(
   client: Pick<BatchHttpClientConfig, "headers">,
   params: { json: boolean },
@@ -49,7 +44,8 @@ export function splitBatchRequestsByLimits<T>(
   let current: T[] = [];
   let currentBytes = 0;
   for (const request of requests) {
-    const requestBytes = Buffer.byteLength(JSON.stringify(request) ?? "", "utf8");
+    const requestBytes =
+      maxJsonlBytes === undefined ? 0 : Buffer.byteLength(JSON.stringify(request) ?? "", "utf8");
     const separatorBytes = current.length === 0 ? 0 : 1;
     const wouldExceedRequests = current.length >= maxRequests;
     const wouldExceedBytes =

@@ -12,7 +12,7 @@ import {
 } from "../agents/prepared-model-runtime.js";
 import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
-import { getRuntimeConfig } from "../config/io.js";
+import { getRuntimeConfig, getRuntimeConfigSourceSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -22,15 +22,15 @@ import { PluginRuntimeApplicationError, getPluginRuntimeGeneration } from "../pl
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { ChannelKind, GatewayReloadPlan } from "./config-reload-plan.js";
-import { reloadPlanNeedsRecovery } from "./config-reload-recovery.js";
+import { reloadPlanNeedsRecovery, resolveRuntimeReloadPaths } from "./config-reload-recovery.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 import { commitHookTransformMappingReload } from "./hooks-mapping.js";
 import { resolveHooksConfig } from "./hooks.js";
-import type { GatewayCronExitWatcherHandoff } from "./server-cron.js";
+import type { GatewayCronExitWatcherHandoff } from "./server-cron-contract.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "./server-lanes.js";
 import { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "./server-reload-agent-databases.js";
-import { restartGatewayChannels } from "./server-reload-channel-restart.js";
+import * as channelReload from "./server-reload-channel-restart.js";
 import {
   assertReloadPublicationCurrent,
   createReloadCancellationError,
@@ -41,11 +41,7 @@ import {
   type GatewayRestartTransactionResult,
   type GatewayRuntimePublication,
 } from "./server-reload-contracts.js";
-import {
-  isCurrentGatewayReloadGeneration,
-  isGatewayReloadGenerationAborted,
-  nextGatewayReloadGeneration,
-} from "./server-reload-generation.js";
+import { beginGatewayReloadLifecycle } from "./server-reload-generation.js";
 import * as mrReload from "./server-reload-model-runtime-scope.js";
 import { createGatewayRestartCoordinator } from "./server-reload-restart.js";
 import {
@@ -55,11 +51,17 @@ import {
 import { startGatewayCronWithLogging } from "./server-runtime-services.js";
 import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 import { resolveHookClientIpConfig } from "./server/hook-client-ip-config.js";
+import { reconcileTailscaleSandboxRoute } from "./tailscale-published-origin.js";
 
 const MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS = 5_000;
 
-export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) {
-  const myGeneration = nextGatewayReloadGeneration();
+export function createGatewayReloadHandlers(
+  params: GatewayReloadHandlerParams & {
+    hasAcceptedRestart?: () => boolean;
+    onRecoveryRestartRequired?: (plan: GatewayReloadPlan, sourceConfig: OpenClawConfig) => void;
+  },
+) {
+  const reloadSignal = beginGatewayReloadLifecycle();
   const modelRuntimeReload = mrReload.createGatewayModelRuntimeReload();
   const restartRecoveryAvailable =
     params.restartRecoveryAvailable !== false && params.requestRecoveryRestart !== undefined;
@@ -70,18 +72,13 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     getActiveCounts,
     getDeferredChannelReloads,
     waitForActiveWorkBeforeChannelReload,
-  } = createGatewayActiveWorkTracker({ params, myGeneration });
+  } = createGatewayActiveWorkTracker({ params, reloadSignal });
 
-  const {
-    deferGatewayRestartDebt,
-    getLatestAcceptedRestartTarget,
-    hasRestartRequestTransaction,
-    isRestartRetryStopped,
-    ...restartCoordinator
-  } = createGatewayRestartCoordinator({
+  const { isRestartRetryStopped, ...restartCoordinator } = createGatewayRestartCoordinator({
     params,
-    myGeneration,
+    reloadSignal,
     restartRecoveryAvailable,
+    hasAcceptedRestart: params.hasAcceptedRestart,
     getActiveCounts,
     formatActiveDetails,
     formatDeferredWorkStatus,
@@ -89,16 +86,21 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
 
   const applyHotReload = async (
     plan: GatewayReloadPlan,
-    nextConfig: OpenClawConfig,
+    preparedConfig: OpenClawConfig,
     publication?: GatewayHotReloadPublication,
   ): Promise<GatewayHotReloadApplication> => {
+    let nextConfig = preparedConfig;
     publication?.assertInvokerOwned?.();
     assertIrreversibleReloadPlanHasRecoveryOwner(plan, restartRecoveryAvailable);
     const isCurrent = () => !isRestartRetryStopped() && (publication?.isCurrent?.() ?? true);
     const state = params.getState();
     const nextState = { ...state };
     const candidateEnv = publication?.runtimeEnv ?? process.env;
-    const modelRuntime = modelRuntimeReload.prepare(plan, getRuntimeConfig(), nextConfig);
+    const previousChannelConfig = getRuntimeConfig();
+    const previousChannelSource = plan.restartChannelAccounts?.size
+      ? (getRuntimeConfigSourceSnapshot() ?? undefined)
+      : undefined;
+    const modelRuntime = modelRuntimeReload.prepare(plan, previousChannelConfig, nextConfig);
     const refreshModelRuntimeSnapshots = (
       config: OpenClawConfig,
       isPublicationCurrent?: () => boolean,
@@ -106,7 +108,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
       withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
         mrReload.refreshModelRuntimeAfterHotReload({
           config,
-          agentIds: modelRuntime.agentIds,
+          ...modelRuntime.scope,
           pluginMetadataSnapshot: params.getPluginMetadataSnapshot?.(),
           ...(isPublicationCurrent ? { isPublicationCurrent } : {}),
         }),
@@ -132,9 +134,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     const assertCronReloadCurrent = () =>
       assertReloadPublicationCurrent(
         publication?.isCurrent() ?? true,
-        isRestartRetryStopped() ||
-          !isCurrentGatewayReloadGeneration(myGeneration) ||
-          isGatewayReloadGenerationAborted(myGeneration),
+        isRestartRetryStopped() || reloadSignal.aborted,
       );
     let cronExitWatcherHandoff:
       | { previous: GatewayCronExitWatcherHandoff; next: GatewayCronExitWatcherHandoff }
@@ -152,8 +152,6 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         deps: params.deps,
         broadcast: params.broadcast,
         env: candidateEnv,
-        // Without this a cron hot reload silently drops scheduler gateway
-        // context, so scheduled runs regress to contextless after any reload.
         resolveGatewayContext: params.resolveGatewayContext,
         resolvePluginRegistry: params.getPluginRegistry,
       });
@@ -218,7 +216,6 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         );
         drain.release();
       };
-      // Unfinished publication must cancel its acquisition before the plugin owner drains it.
       if (drain.pendingPublication) {
         retire();
       }
@@ -230,41 +227,29 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
           }
           await refreshModelRuntimeSnapshots(
             previousConfig,
-            () =>
-              isCurrentGatewayReloadGeneration(myGeneration) &&
-              !isLifecycleReloadAborted() &&
-              !isRestartRetryStopped(),
+            () => !reloadSignal.aborted && !isRestartRetryStopped(),
           );
         },
       };
     };
-    let activePluginChannelsAfterReload: ReadonlySet<ChannelKind> | null = null;
-    let pluginReloadAborted = false;
     let runtimeCommitted = false;
     let configCommitFailure: { error: unknown } | undefined;
     const failConfigCommit = (error: unknown): never => {
       configCommitFailure = { error };
       throw error;
     };
-    const isLifecycleReloadAborted = () => isGatewayReloadGenerationAborted(myGeneration);
+    const isLifecycleReloadAborted = () => reloadSignal.aborted;
     const ownsCron = () =>
-      isCurrentGatewayReloadGeneration(myGeneration) &&
       !isLifecycleReloadAborted() &&
       !isRestartRetryStopped() &&
       params.getState().cronState === nextState.cronState;
     const isPluginReloadAborted = () =>
-      pluginReloadAborted ||
-      (!runtimeCommitted && !isCurrent()) ||
-      isRestartRetryStopped() ||
-      isLifecycleReloadAborted();
+      (!runtimeCommitted && !isCurrent()) || isRestartRetryStopped() || isLifecycleReloadAborted();
     let preparedModelRuntimeReplacementGateId: PreparedModelRuntimeReplacementGateId | undefined;
     let releasePreparedModelRuntimeDrain: (() => void) | undefined;
     let recoveryRestartScheduled = false;
     const laneConcurrency = resolveGatewayLaneConcurrency(nextConfig);
-    // Use one candidate env snapshot before publication and through later channel starts.
     const shouldSkipChannelRestart = isChannelStartupSuppressedByEnvironment(candidateEnv);
-    const channelReloadTargets = () =>
-      new Set<ChannelKind>([...channelsToRestart, ...restartChannelAccounts.keys()]);
     const getChannelAutostartSuppression = () => params.getChannelAutostartSuppression?.() ?? null;
     const commitRuntime = async (runtime?: GatewayRuntimePublication) => {
       if (runtimeCommitted) {
@@ -275,19 +260,14 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         if (plan.restartCron) {
           assertCronReloadCurrent();
         }
-        // Plugin publication can reject its prepared registry. Keep config and
-        // secret rollback available until that selection succeeds.
         publication?.assertInvokerOwned?.();
-        runtime?.publish();
         if (runtime) {
+          runtime.publish();
           params.setState(nextState);
           runtimeCommitted = true;
         }
-        if (plan.restartHeartbeat) {
-          nextState.heartbeatRunner.updateConfig(nextConfig);
-        }
+        nextConfig = publication ? getRuntimeConfig() : nextConfig;
         if (modelRuntime.required) {
-          // Retire model/auth inputs together so requests cannot mix generations.
           preparedModelRuntimeReplacementGateId = markPreparedModelRuntimeSnapshotsStale(
             "prepared model runtime owner is stale before config publication",
             { waitForReplacement: true, ...modelRuntime.scope },
@@ -299,8 +279,6 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
           params.setState(nextState);
           runtimeCommitted = true;
         }
-        // Accepted config owns the remaining effects. A failure here must retain
-        // its secrets and report a committed operation instead of restoring old state.
         if (plan.reloadHooks) {
           commitHookTransformMappingReload();
         }
@@ -325,10 +303,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         }
         throw error;
       } finally {
-        // Committed runtime owners read the published plugin generation.
         await runAfterPluginLifecycleCommit(async () => {
-          // Commit removes the predecessor from runtime state. Drain it even if
-          // later publication fails or the replacement loses lifecycle ownership.
           try {
             if (runtimeCommitted && plan.restartCron) {
               if (ownsCron()) {
@@ -351,22 +326,11 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         });
       }
       await runAfterPluginLifecycleCommit(async () => {
-        if (plan.restartHeartbeat) {
-          await reviveAgentDatabasesAfterConfigCommit(listAgentIds(nextConfig), (message) =>
-            params.logReload.warn(message),
-          );
-        }
+        await reviveAgentDatabasesAfterConfigCommit(listAgentIds(nextConfig), (message) =>
+          params.logReload.warn(message),
+        );
         if (!ownsCron()) {
           return;
-        }
-        // Only accepted runtime state may own monitor writes and emitted events.
-        if (plan.reconcileSystemJobs) {
-          const result = await nextState.cronState.reconcileSystemJobs().catch(failConfigCommit);
-          if (result === "retry-scheduled") {
-            params.logReload.warn(
-              "cron system jobs pending; continuing hot reload with cron retry",
-            );
-          }
         }
         if (plan.restartCron && ownsCron()) {
           startGatewayCronWithLogging({
@@ -400,17 +364,24 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
       restartTransaction.settle("committed");
       recoveryRestartScheduled = true;
     };
+    const rejectGate = (error: unknown) => {
+      if (preparedModelRuntimeReplacementGateId) {
+        rejectPendingPreparedModelRuntimeReplacement(preparedModelRuntimeReplacementGateId, error);
+      }
+    };
     const scheduleRecoveryRestart = (surface: string, err?: unknown) => {
-      rejectPendingPreparedModelRuntimeReplacement(
-        preparedModelRuntimeReplacementGateId,
-        err ?? new Error(`prepared model runtime replacement stopped during ${surface}`),
-      );
-      if (plan.pluginLifecycle && !reloadPlanNeedsRecovery(remainingPlan)) {
+      rejectGate(err ?? new Error(`prepared model runtime replacement stopped during ${surface}`));
+      if (
+        plan.pluginLifecycle &&
+        !reloadPlanNeedsRecovery(remainingPlan) &&
+        !(err instanceof PluginRuntimeApplicationError && err.details.runtimeRestorationFailed)
+      ) {
+        const { metadata: _metadata, ...pluginLifecycle } = plan.pluginLifecycle;
         throw new PluginRuntimeApplicationError(
           `Plugin runtime application failed during ${surface}: ${formatErrorMessage(err)}`,
           {
-            ...plan.pluginLifecycle,
-            pluginIds: [...plan.pluginLifecycle.pluginIds],
+            ...pluginLifecycle,
+            pluginIds: [...pluginLifecycle.pluginIds],
             generation: getPluginRuntimeGeneration(),
             phase: runtimeCommitted ? "activate" : "prepare",
             committed: runtimeCommitted,
@@ -444,30 +415,8 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
       };
       if (!isCurrent()) {
         params.logReload.warn(
-          `${surface} failed after config supersession${detail}; recovery deferred to the newer config`,
+          `${surface} failed after config supersession${detail}; reapply the config or restart the Gateway if the newer reload does not recover it`,
         );
-        const target = getLatestAcceptedRestartTarget();
-        if (
-          !restartCoordinator.hasConfigCandidatePending() &&
-          !hasRestartRequestTransaction() &&
-          target
-        ) {
-          const restartTransaction = restartCoordinator.requestGatewayRestart(
-            recoveryPlan,
-            target.runtimeConfig,
-            {
-              retainDebtAcrossConfigChanges: true,
-              debtConfig: target.sourceConfig,
-              prepareRuntimeConfig: target.prepareRuntimeConfig,
-            },
-          );
-          settleRecoveryRestart(restartTransaction, surface);
-          return;
-        }
-        deferGatewayRestartDebt(recoveryPlan, nextConfig, {
-          retainDebtAcrossConfigChanges: true,
-          debtConfig: publication?.sourceConfig ?? nextConfig,
-        });
         return;
       }
       const commitState = runtimeCommitted ? "after config commit" : "before config commit";
@@ -476,20 +425,15 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         return;
       }
       try {
-        // Reuse the config-restart path to drain other work and fence restart delivery.
         const restartTransaction = restartCoordinator.requestGatewayRestart(
           recoveryPlan,
           nextConfig,
-          // Recovery debt represents a failed runtime surface, not every path
-          // in the hot plan. Keep it until a replacement restart commits.
           {
-            retainDebtAcrossConfigChanges: true,
-            debtConfig: publication?.sourceConfig ?? nextConfig,
             prepareRuntimeConfig: publication?.prepareRestartRuntimeConfig,
           },
         );
         settleRecoveryRestart(restartTransaction, surface);
-        // Keep the committed transaction accepted while emission recovery retries.
+        params.onRecoveryRestartRequired?.(recoveryPlan, publication?.sourceConfig ?? nextConfig);
       } catch (restartError) {
         params.logReload.warn(
           `failed to schedule post-commit gateway restart: ${formatErrorMessage(restartError)}`,
@@ -500,14 +444,13 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         throw new GatewayHotReloadRecoveryError(surface);
       }
     };
-    const isReloadOwnerActive = () =>
-      isCurrentGatewayReloadGeneration(myGeneration) && !isPluginReloadAborted();
+    const cancellationError = () =>
+      createReloadCancellationError(!runtimeCommitted && publication?.isCurrent() === false);
+    const isReloadOwnerActive = () => !isPluginReloadAborted();
     const reloadRetainedPluginServices = async () => {
       if (!remainingPlan.restartServices?.size || !isReloadOwnerActive()) {
         return;
       }
-      // Replaced plugin owners start their own services; this committed config
-      // still owns retained services even when a different plugin fails activation.
       try {
         if (!params.reloadPluginServices) {
           throw new Error("Plugin service reload owner is unavailable");
@@ -517,16 +460,16 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         params.logReload.warn(`plugin services reload failed: ${formatErrorMessage(err)}`);
       }
     };
-    let pluginRuntimeApplication: GatewayPluginReloadResult["runtime"] | undefined;
+    let pluginReload: GatewayPluginReloadResult | undefined;
     try {
       if (plan.reloadPlugins) {
-        // The plugin lifecycle owner drains and restores its own channel/service instances.
-        // This config transaction owns only publication and unrelated config effects.
-        const result = await params.reloadPlugins({
+        pluginReload = await params.reloadPlugins({
           nextConfig,
           sourceConfig: publication ? publication.sourceConfig : nextConfig,
-          changedPaths: plan.changedPaths,
+          changedPaths: resolveRuntimeReloadPaths(plan),
           reloadPluginIds: plan.reloadPluginIds,
+          drainedPluginInstances: plan.drainedPluginInstances,
+          restartServiceIds: plan.restartServices,
           pluginLifecycle: plan.pluginLifecycle,
           prepareConfigEffects,
           commitRuntime,
@@ -535,31 +478,10 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
           checkpoint: publication?.checkpoint,
           assertInvokerOwned: publication?.assertInvokerOwned,
         });
-        pluginReloadAborted = isPluginReloadAborted();
-        if (!pluginReloadAborted) {
-          pluginRuntimeApplication = result.runtime;
-          activePluginChannelsAfterReload = result.activeChannels;
-          params.pruneInactiveChannelAccountState(result.activeChannels);
+        if (isPluginReloadAborted()) {
+          throw cancellationError();
         }
-      }
-
-      const channelTargets = channelReloadTargets();
-      // Plugin replacement can admit new agent work while an account monitor stays live.
-      // Recheck that work here; durable ingress replay remains owned by the fresh monitor drain.
-      if (!pluginReloadAborted && channelTargets.size > 0 && !shouldSkipChannelRestart) {
-        const waitCancelled = await waitForActiveWorkBeforeChannelReload(
-          channelTargets,
-          isCurrent,
-          !runtimeCommitted,
-        );
-        // The committed owner finishes its channel/model tail before the next config runs.
-        pluginReloadAborted = waitCancelled && isPluginReloadAborted();
-      }
-      if (pluginReloadAborted) {
-        // Cancellation before commit leaves its receipt available to a queued successor.
-        throw createReloadCancellationError(
-          !runtimeCommitted && publication?.isCurrent() === false,
-        );
+        params.pruneInactiveChannelAccountState(pluginReload.activeChannels);
       }
     } catch (error) {
       if (
@@ -573,20 +495,23 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
       }
       try {
         if (
+          !runtimeCommitted &&
+          error instanceof PluginRuntimeApplicationError &&
+          error.details.runtimeRestorationFailed &&
+          isReloadOwnerActive()
+        ) {
+          scheduleRecoveryRestart("model/reply runtime restoration", error);
+        }
+        if (
           runtimeCommitted &&
           error instanceof PluginRuntimeApplicationError &&
           error.details.committed &&
           isReloadOwnerActive()
         ) {
-          // Failed activation leaves the committed registry authoritative. Restore its
-          // model/reply owners independently, without clearing the plugin failure.
           try {
             await refreshModelRuntimeSnapshots(nextConfig, isReloadOwnerActive);
           } catch (refreshError) {
-            rejectPendingPreparedModelRuntimeReplacement(
-              preparedModelRuntimeReplacementGateId,
-              refreshError,
-            );
+            rejectGate(refreshError);
             throw new PluginRuntimeApplicationError(
               `Plugin model/reply recovery failed: ${formatErrorMessage(refreshError)}. Retry the plugin reload or restart the Gateway. Original failure: ${formatErrorMessage(error)}`,
               error.details,
@@ -600,8 +525,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
           }
         }
       } finally {
-        // Service startup can acquire a model owner; settle its gate before joining that startup.
-        rejectPendingPreparedModelRuntimeReplacement(preparedModelRuntimeReplacementGateId, error);
+        rejectGate(error);
         releasePreparedModelRuntimeDrain?.();
         if (runtimeCommitted && error instanceof PluginRuntimeApplicationError) {
           await reloadRetainedPluginServices();
@@ -611,10 +535,60 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     } finally {
       releasePreparedModelRuntimeDrain?.();
     }
+    const waitBeforeCommit = !runtimeCommitted && !preparedModelRuntimeReplacementGateId;
+    const channelInput = {
+      previousConfig: previousChannelConfig,
+      previousSource: previousChannelSource,
+      nextSource: publication?.sourceConfig,
+      channelsToRestart,
+      restartChannelAccounts,
+      activePluginChannelsAfterReload: pluginReload?.activeChannels ?? null,
+      shouldSkipChannelRestart,
+    };
+    let preparedChannels: ReturnType<typeof channelReload.prepareGatewayChannelReload> | undefined;
+    const drained = new Set<ChannelKind>();
+    const waitForChannels = async () => {
+      const registry =
+        restartChannelAccounts.size && !shouldSkipChannelRestart
+          ? params.getPluginRegistry()
+          : undefined;
+      if (
+        preparedChannels &&
+        preparedChannels.config === nextConfig &&
+        preparedChannels.registry === registry
+      ) {
+        return preparedChannels;
+      }
+      preparedChannels = channelReload.prepareGatewayChannelReload(
+        { ...channelInput, nextConfig },
+        registry,
+      );
+      const pending = [...preparedChannels.drain].filter((channel) => !drained.has(channel));
+      if (pending.length) {
+        const waitCancelled = await waitForActiveWorkBeforeChannelReload(
+          pending,
+          isCurrent,
+          !runtimeCommitted,
+        );
+        if (waitCancelled && isPluginReloadAborted()) {
+          const error = cancellationError();
+          rejectGate(error);
+          throw error;
+        }
+        for (const channel of pending) {
+          drained.add(channel);
+        }
+      }
+      return preparedChannels;
+    };
+    if (waitBeforeCommit) {
+      await waitForChannels();
+    }
     try {
       await commitRuntime();
     } catch (err) {
       if (!runtimeCommitted) {
+        rejectGate(err);
         throw err;
       }
       scheduleRecoveryRestart("runtime commit", err);
@@ -632,8 +606,10 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
           modelRuntime.complete();
         }
       } catch (err) {
-        if (err instanceof PreparedModelRuntimePublicationSupersededError) {
-          // The successor rebuilds stale owners even when its own edit is model-neutral.
+        if (
+          err instanceof PreparedModelRuntimePublicationSupersededError &&
+          (publication?.isCurrent() === false || publication?.hasNewerSourceObservation?.())
+        ) {
           modelRuntime.defer();
           params.logReload.warn(
             `prepared model runtime reload superseded: ${formatErrorMessage(err)}; rebuilding with the newer config`,
@@ -646,6 +622,10 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         await reloadRetainedPluginServices();
       }
 
+      if (!waitBeforeCommit) {
+        await waitForChannels();
+      }
+
       if (plan.disposeMcpRuntimes) {
         await disposeMcpRuntimesWithTimeout({
           dispose: () =>
@@ -656,8 +636,11 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
             }),
           timeoutMs: MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS,
           onWarn: params.logReload.warn,
-          label: "bundle-mcp runtime disposal during config reload",
         });
+      }
+
+      if (plan.reconcileTailscaleSandbox) {
+        reconcileTailscaleSandboxRoute(nextConfig.mcp?.apps?.sandboxOrigin);
       }
 
       if (plan.restartGmailWatcher) {
@@ -695,16 +678,11 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         }
       }
 
-      await restartGatewayChannels({
+      await channelReload.restartGatewayChannels({
         params,
-        nextConfig,
-        channelsToRestart,
-        restartChannelAccounts,
-        activePluginChannelsAfterReload,
-        shouldSkipChannelRestart,
+        prepared: await waitForChannels(),
         isLifecycleReloadAborted,
         getChannelAutostartSuppression,
-        channelReloadTargets,
         scheduleRecoveryRestart,
       });
 
@@ -723,7 +701,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         );
       }
       const status = recoveryRestartScheduled ? "applied-restart-required" : "applied";
-      return pluginRuntimeApplication ? { status, runtime: pluginRuntimeApplication } : status;
+      return pluginReload?.runtime ? { status, runtime: pluginReload.runtime } : status;
     });
   };
 

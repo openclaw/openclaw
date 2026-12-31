@@ -1,82 +1,20 @@
-// Source-delivery plans decide whether final output is visible through the
-// message tool, direct fallback delivery, both, or neither.
-import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
+import { isProgressSend } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
+import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
+import type {
+  SourceDeliveryMessageToolTarget,
+  SourceDeliveryOutcome,
+  SourceDeliveryPlan,
+  SourceDeliveryTarget,
+} from "./source-delivery-plan.types.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 
-/** Owner responsible for making source delivery visible to the user. */
-type SourceVisibleDeliveryOwner =
-  | "automatic_source"
-  | "message_tool"
-  | "message_tool_then_direct_fallback"
-  | "direct_fallback"
-  | "none";
-
-/** Reason code explaining why source delivery policy took this shape. */
-type SourceDeliveryPlanReason =
-  | "config"
-  | "room_event"
-  | "cron_announce"
-  | "cron_webhook"
-  | "cron_none"
-  | "media_completion"
-  | "subagent_completion";
-
-/** Configured or inferred destination source delivery must satisfy. */
-type SourceDeliveryTarget = {
-  channel?: string;
-  to?: string;
-  accountId?: string;
-  threadId?: string | number;
-};
-
-/** Message-tool destination observed during a run. */
-type SourceDeliveryMessageToolTarget = {
-  tool?: string;
-  provider?: string;
-  accountId?: string;
-  to?: string;
-  threadId?: string;
-  threadImplicit?: boolean;
-  threadSuppressed?: boolean;
-  text?: string;
-  mediaUrls?: string[];
-};
-
-/** Visible message-tool delivery with target verification state. */
-export type SourceDeliveryVisibleDelivery = {
-  via: "message_tool";
-  target: SourceDeliveryMessageToolTarget;
-  verifiedTarget: boolean;
-};
-
-/** Resolved source-delivery satisfaction result after a run. */
-export type SourceDeliveryOutcome = {
-  visibleDeliveries: SourceDeliveryVisibleDelivery[];
-  verifiedMessageToolDelivery: boolean;
-  satisfiesSourceDelivery: boolean;
-  unverifiedMessageToolDelivery: boolean;
-};
-
-/** Policy contract that decides message-tool ownership and fallback delivery. */
-export type SourceDeliveryPlan = {
-  owner: SourceVisibleDeliveryOwner;
-  reason: SourceDeliveryPlanReason;
-  target: SourceDeliveryTarget;
-  normalFinal: "visible" | "private";
-  sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  messageTool: {
-    enabled: boolean;
-    force: boolean;
-    requireExplicitTarget: boolean;
-    requireExplicitTargetEvidence: boolean;
-  };
-  fallback: {
-    directDelivery: boolean;
-    skipWhenMessageToolSentToTarget: boolean;
-  };
-};
+export type {
+  SourceDeliveryOutcome,
+  SourceDeliveryPlan,
+  SourceDeliveryVisibleDelivery,
+} from "./source-delivery-plan.types.js";
 
 function normalizeDeliveryTarget(channel: string, to: string): string {
   const toTrimmed = to.trim();
@@ -98,7 +36,6 @@ function deliveryTargetsMatch(channel: string, targetTo: string, deliveryTo: str
     targetKind === deliveryKind &&
     ["channel", "conversation", "group", "user"].includes(targetKind)
   ) {
-    // Provider-owned ID comparison can bypass generic target normalization.
     const targetId = targetPrefixed?.[2]?.trim();
     const deliveryId = deliveryPrefixed?.[2]?.trim();
     const comparison = getChannelPlugin(channel)?.messaging?.targetIdComparison;
@@ -115,9 +52,6 @@ function deliveryTargetsMatch(channel: string, targetTo: string, deliveryTo: str
   );
 }
 
-const TOPIC_THREAD_SUFFIX = /:topic:(\d+)$/i;
-
-/** Compares a message-tool target with the required source delivery target. */
 export function sourceDeliveryTargetsMatch(
   target: SourceDeliveryMessageToolTarget,
   delivery: SourceDeliveryTarget,
@@ -133,31 +67,33 @@ export function sourceDeliveryTargetsMatch(
   if (delivery.accountId && target.accountId && target.accountId !== delivery.accountId) {
     return false;
   }
-  const targetTo = target.to.trim();
-  const deliveryTo = delivery.to.trim();
-  const targetTopic = TOPIC_THREAD_SUFFIX.exec(targetTo);
-  const deliveryTopic = TOPIC_THREAD_SUFFIX.exec(deliveryTo);
-  if (
-    !deliveryTargetsMatch(
-      channel,
-      targetTopic ? targetTo.slice(0, targetTopic.index) : targetTo,
-      deliveryTopic ? deliveryTo.slice(0, deliveryTopic.index) : deliveryTo,
-    )
-  ) {
+  const deliveryThreadId = stringifyRouteThreadId(delivery.threadId);
+  const explicitTargetThreadId = stringifyRouteThreadId(target.threadId);
+  const inheritsThread = target.threadImplicit === true && target.threadSuppressed !== true;
+  const sameConversation = deliveryRoutesShareConversation({
+    channel,
+    left: {
+      to: target.to.trim(),
+      threadId: explicitTargetThreadId ?? (inheritsThread ? deliveryThreadId : undefined),
+      transport: explicitTargetThreadId !== undefined,
+    },
+    right: { to: delivery.to.trim(), threadId: deliveryThreadId, transport: true },
+  });
+  if (sameConversation !== undefined) {
+    return sameConversation;
+  }
+  if (!deliveryTargetsMatch(channel, target.to, delivery.to)) {
     return false;
   }
-  const deliveryThreadId = stringifyRouteThreadId(delivery.threadId) ?? deliveryTopic?.[1];
-  const targetThreadId = stringifyRouteThreadId(target.threadId) ?? targetTopic?.[1];
-  if (!deliveryThreadId && !targetThreadId) {
+  if (!deliveryThreadId && !explicitTargetThreadId) {
     return true;
   }
-  if (deliveryThreadId && !targetThreadId) {
-    return target.threadImplicit === true && target.threadSuppressed !== true;
+  if (deliveryThreadId && !explicitTargetThreadId) {
+    return inheritsThread;
   }
-  return deliveryThreadId === targetThreadId;
+  return deliveryThreadId === explicitTargetThreadId;
 }
 
-/** Evaluates whether observed message-tool sends satisfy the source delivery plan. */
 export function resolveSourceDeliveryOutcome(
   plan: SourceDeliveryPlan,
   params: {
@@ -167,8 +103,6 @@ export function resolveSourceDeliveryOutcome(
 ): SourceDeliveryOutcome {
   const didSendViaMessageTool = params.didSendViaMessageTool === true;
   let sentTargets = params.messageToolSentTargets ?? [];
-  // Cron completion accounting needs concrete target evidence. Legacy
-  // message-tool-owned flows may still use the plan target as the implicit send.
   if (
     sentTargets.length === 0 &&
     didSendViaMessageTool &&
@@ -195,11 +129,14 @@ export function resolveSourceDeliveryOutcome(
   const hasVerifiedMessageToolDelivery = visibleDeliveries.some(
     (delivery) => didSendViaMessageTool && delivery.verifiedTarget,
   );
+  const hasVerifiedReport = visibleDeliveries.some(
+    (delivery) =>
+      didSendViaMessageTool && delivery.verifiedTarget && !isProgressSend(delivery.target),
+  );
   return {
     visibleDeliveries,
     verifiedMessageToolDelivery: hasVerifiedMessageToolDelivery,
-    satisfiesSourceDelivery:
-      plan.fallback.skipWhenMessageToolSentToTarget && hasVerifiedMessageToolDelivery,
+    satisfiesSourceDelivery: plan.fallback.skipWhenMessageToolSentToTarget && hasVerifiedReport,
     unverifiedMessageToolDelivery:
       didSendViaMessageTool && sentTargets.length > 0 && !hasVerifiedMessageToolDelivery,
   };

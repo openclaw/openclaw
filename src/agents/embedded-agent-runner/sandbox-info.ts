@@ -2,7 +2,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExecElevatedDefaults, ExecToolDefaults } from "../bash-tools.js";
 import { withPreparedExecDefaults } from "../exec-defaults.preparation.js";
-import type { resolveSandboxContext } from "../sandbox.js";
+import type { resolveSandboxContext } from "../sandbox/context.js";
 import {
   withPreparedToolConstruction,
   type ToolConstructionPreparationOptions,
@@ -16,7 +16,6 @@ type EmbeddedSandboxInfoExecOverrides = Pick<
   "host" | "security" | "ask" | "node"
 >;
 
-/** Computes whether elevated exec can provide full host access for an embedded turn. */
 export function resolveEmbeddedFullAccessState(params: {
   execElevated?: ExecElevatedDefaults;
   execPolicy?: EmbeddedFullAccessExecPolicy;
@@ -31,8 +30,6 @@ export function resolveEmbeddedFullAccessState(params: {
     params.execPolicy?.ask === "always" ||
     (params.hostPolicy?.security !== undefined && params.hostPolicy.security !== "full") ||
     params.hostPolicy?.ask === "always";
-  // Explicit exec/host policy wins over elevated availability. A configured elevated backend
-  // must not bypass ask/security restrictions chosen for this agent or session.
   const available =
     !blockedByPolicy &&
     (params.execElevated?.fullAccessAvailable ??

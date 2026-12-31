@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as hookRunnerGlobal from "../../../plugins/hook-runner-global.js";
@@ -8,8 +7,10 @@ import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint, createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRegistryContextCleanup } from "../registry/subagent-registry-context-cleanup.js";
 import * as registryDeps from "../registry/subagent-registry-deps.js";
+import { subagentRegistryLog } from "../registry/subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "../registry/subagent-registry-state.fixture.test-support.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
@@ -41,7 +42,7 @@ it.each(["transition", "complete"] as const)(
         handler: async () => {},
       });
       const hookRunner = createHookRunner(registry);
-      const hookReached = createDeferred();
+      const hookReached = createTestCheckpoint();
       const runtime = vi
         .spyOn(registryDeps, "loadSubagentRegistryPluginRuntimeHandle")
         .mockResolvedValue(registry);
@@ -49,19 +50,16 @@ it.each(["transition", "complete"] as const)(
         hookReached.resolve();
         return hookRunner;
       });
-      const warn = vi.fn();
+      using warn = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
       const cleanup = createSubagentRegistryContextCleanup({
         isEndedHookOwnerCurrent: (entry) =>
           isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry),
-        warn,
       });
-      const acknowledged = createDeferred();
-      const releaseAcknowledgement = createDeferred();
+      const acknowledgementGate = createEnteredGate();
       const worker = probe.command(stateWorker, async (command, executeOptions, scope) => {
         const receipt = await scope.execute(command, executeOptions);
         if (command.type === "sessionDelivery.mutateSubagentCompletion") {
-          acknowledged.resolve();
-          await releaseAcknowledgement.promise;
+          await acknowledgementGate.hold();
         }
         return receipt;
       });
@@ -85,21 +83,14 @@ it.each(["transition", "complete"] as const)(
       });
       let hook: Promise<void> | undefined;
       try {
-        await Promise.race([
-          acknowledged.promise,
-          publication.then(() => {
-            throw new Error("Requester wake returned before its held acknowledgement");
-          }),
-        ]);
+        await acknowledgementGate.waitForEntry(
+          publication,
+          "Requester wake returned before its held acknowledgement",
+        );
         hook = cleanup.emitSubagentEndedHookForRun({ entry: input.subagent });
-        await Promise.race([
-          hookReached.promise,
-          hook.then(() => {
-            throw new Error("Ended hook returned before reaching its producer");
-          }),
-        ]);
+        await hookReached.waitBefore(hook, "Ended hook returned before reaching its producer");
         expect.soft(input.subagent.endedHookEmittedAt).toBeUndefined();
-        releaseAcknowledgement.resolve();
+        acknowledgementGate.release();
         await expect(publication).resolves.toEqual({ applied: true, publication: "published" });
         await hook;
         expect(currentCompletionRun(input).endedHookEmittedAt).toEqual(expect.any(Number));
@@ -120,7 +111,7 @@ it.each(["transition", "complete"] as const)(
         }
         expect(warn).not.toHaveBeenCalled();
       } finally {
-        releaseAcknowledgement.resolve();
+        acknowledgementGate.release();
         await Promise.allSettled([publication, ...(hook ? [hook] : [])]);
         worker.mockRestore();
         hooks.mockRestore();

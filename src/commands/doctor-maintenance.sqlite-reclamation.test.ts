@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { readUpdatePhysicalDatabaseGenerations } from "../infra/update-database-generations.js";
+import { readUpdatePhysicalDatabaseGenerations } from "../infra/update-physical-database-generations.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -44,8 +44,6 @@ it("drains an admitted custom agent outside the state root and retains original 
     });
     try {
       await maintenance.acquire();
-      // A bootstrap handle under the owner but outside its resources scope must
-      // still settle. Root-filtered drainage alone cannot find this custom path.
       const held = maintenance.owner!.run(() =>
         openOpenClawAgentDatabase({
           agentId: "main",

@@ -1,7 +1,6 @@
 import { collectConfiguredModelRefValues } from "@openclaw/model-catalog-core/configured-model-refs";
-import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { createLazyRuntimeMethod, createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
-import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { OLLAMA_DEFAULT_API_KEY, OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
 import {
   isLocalOllamaBaseUrl,
@@ -12,6 +11,10 @@ import { readProviderBaseUrl } from "./provider-base-url.js";
 import { resolveOllamaApiBase } from "./provider-models.js";
 
 const loadOllamaUsage = createLazyRuntimeModule(() => import("./usage.js"));
+const resolveConfiguredSecretInputString = createLazyRuntimeMethod(
+  createLazyRuntimeModule(() => import("openclaw/plugin-sdk/secret-input-runtime")),
+  (runtime) => runtime.resolveConfiguredSecretInputString,
+);
 
 export function createOllamaUsageHooks(): Pick<
   ProviderPlugin,
@@ -27,7 +30,6 @@ export function createOllamaUsageHooks(): Pick<
           ref.toLowerCase().startsWith("ollama/"),
         )
       ) {
-        // Hosted credentials alone do not opt into the daemon's separate account.
         return { handled: true };
       }
       const baseUrl = readProviderBaseUrl(provider) ?? OLLAMA_DEFAULT_BASE_URL;
@@ -43,8 +45,6 @@ export function createOllamaUsageHooks(): Pick<
         return token ? { token } : { handled: true };
       }
 
-      // Resolve this endpoint's explicit key before ambient Cloud credentials,
-      // regardless of whether the configured server is local or public.
       const resolved = await resolveConfiguredSecretInputString({
         config: ctx.config,
         env: ctx.env,

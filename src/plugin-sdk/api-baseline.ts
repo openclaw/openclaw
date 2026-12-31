@@ -1,14 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import {
   SymbolFlags,
   type Checker,
   type Printer,
   type Program,
   type Symbol as CompilerSymbol,
-} from "typescript/unstable/sync";
+} from "typescript/sync";
 import { CompilerInputSnapshot } from "../../scripts/lib/compiler-input-snapshot.mts";
 import { createDeclarationFileSystem } from "../../scripts/lib/native-declaration-filesystem.mts";
 import { emitNativeDeclarationsInSubprocess } from "../../scripts/lib/native-declaration-subprocess.mts";
@@ -31,7 +31,6 @@ export {
   normalizePluginSdkApiSourcePath,
 } from "./api-baseline-normalization.js";
 
-/** Declaration kind recorded for each public SDK export in the API baseline. */
 type PluginSdkApiExportKind =
   | "class"
   | "const"
@@ -43,47 +42,29 @@ type PluginSdkApiExportKind =
   | "unknown"
   | "variable";
 
-/** Repo source location for a public SDK declaration or module. */
 type PluginSdkApiSourceLink = {
-  /** Repo-relative source file path. */
   path: string;
 };
 
-/** One named export captured from a public SDK entrypoint. */
 export type PluginSdkApiExport = {
-  /** Hash of repo-owned declarations reachable from this export. */
   closureHash: string | null;
-  /** References into the baseline's deduplicated declaration section pool. */
   closureSectionIds: number[] | null;
-  /** Normalized TypeScript declaration text, or null when TypeScript cannot print it. */
   declaration: string | null;
-  /** Exported symbol name as plugin authors import it. */
   exportName: string;
-  /** Coarse declaration kind used by docs and drift reports. */
   kind: PluginSdkApiExportKind;
-  /** Source location for the exported declaration when available. */
   source: PluginSdkApiSourceLink | null;
 };
 
-/** API baseline record for one public SDK module/subpath. */
 type PluginSdkApiModule = {
-  /** Documentation category used to group SDK entrypoints when documented. */
   category: PluginSdkDocCategory | null;
-  /** Canonical public SDK entrypoint. */
   entrypoint: string;
-  /** Public exports discovered from the TypeScript program. */
   exports: PluginSdkApiExport[];
-  /** Package specifier shown to plugin authors. */
   importSpecifier: string;
-  /** Repo source for the SDK entrypoint file. */
   source: PluginSdkApiSourceLink;
 };
 
-/** Full SDK API surface payload. */
 export type PluginSdkApiBaseline = {
-  /** Deduplicated repo-owned declarations reachable from public exports. */
   declarationSections: PluginSdkApiDeclarationSection[];
-  /** Public SDK modules included in the baseline. */
   modules: PluginSdkApiModule[];
 };
 type RenderedPluginSdkApiExport = Omit<PluginSdkApiExport, "closureSectionIds"> & {
@@ -120,9 +101,7 @@ async function createCompilerContext(
     declarationMap: false,
     emitDeclarationOnly: true,
     noEmit: false,
-    // Declaration diagnostics are checked explicitly; unrelated untyped external JS stays valid.
     noEmitOnError: false,
-    // Parallel emit can copy readonly flags from unrelated inferred union properties.
     singleThreaded: true,
     removeComments: true,
     sourceMap: false,
@@ -151,9 +130,8 @@ async function createCompilerContext(
       roots: fileNames,
       compilerOptions,
       diagnostics: "declarations",
+      compilerRoot: repoRoot,
     });
-    // Keep each emitted module at its source location so package scope, path mappings, and
-    // import attributes retain the compiler's original resolution conditions.
     declarations = createNativeTypeScriptProject({
       cwd: repoRoot,
       configFileName,
@@ -191,7 +169,6 @@ async function createCompilerContext(
   }
 }
 
-/** List canonical public SDK entrypoints included in the API baseline. */
 export function listPluginSdkApiBaselineEntrypoints(): string[] {
   return [...publicPluginSdkEntrypoints];
 }
@@ -391,13 +368,10 @@ function buildModuleSurface(params: {
   };
 }
 
-/** Render a public SDK API surface without writing generated artifacts. */
 export async function renderPluginSdkApiBaseline(params?: {
   repoRoot?: string;
   entrypoints?: readonly string[];
 }): Promise<PluginSdkApiBaseline> {
-  // Native declaration emission roots at the canonical checkout; a symlinked
-  // alias (macOS temporary directories) would place every source outside it.
   const repoRoot = fs.realpathSync.native(params?.repoRoot ?? resolveRepoRoot());
   const entrypoints = params?.entrypoints ?? listPluginSdkApiBaselineEntrypoints();
   if (params?.entrypoints === undefined) {

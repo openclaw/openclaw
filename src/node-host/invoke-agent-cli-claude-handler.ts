@@ -12,7 +12,8 @@ import {
 import { runClaudeCliNodeCommand } from "./invoke-agent-cli-claude.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke, resolveEffectiveSystemRunExecPolicy } from "./invoke-system-run.js";
-import type { NodeInvokeRequestPayload, RunResult, SkillBinsProvider } from "./invoke-types.js";
+import type { NodeInvokeRequestPayload, RunResult } from "./invoke-types.js";
+import type { SkillBinsProvider } from "./runtime-skill-bins.js";
 
 export type NodeHostInvokeRuntime = {
   claudePath?: string;
@@ -56,7 +57,6 @@ function prepareClaudeNodeSecretInput(params: {
     delete params.childEnv[key];
   }
   const value = params.requestEnv?.[selected.requestEnv]?.trim();
-  // An empty descriptor suppresses Claude's healthy native login.
   if (!value) {
     return { cleanup: () => {} };
   }
@@ -91,7 +91,7 @@ export async function handleClaudeCliNodeInvoke(params: {
     return;
   }
   const approvalCommand = [claudePath, ...request.argv];
-  const preparedApproval = buildSystemRunApprovalPlan({
+  const preparedApproval = await buildSystemRunApprovalPlan({
     command: approvalCommand,
     ...(request.cwd ? { cwd: request.cwd } : {}),
     ...(request.agentId ? { agentId: request.agentId } : {}),
@@ -116,9 +116,6 @@ export async function handleClaudeCliNodeInvoke(params: {
   };
   let runResult: RunResult | undefined;
   await handleSystemRunInvoke({
-    // The command-specific validator is the execution boundary. Approval sees
-    // every caller-supplied executable argument. The node adds its own prompt,
-    // verified resources, and invocation-only MCP proxy after approval.
     params: {
       command: approvalCommand,
       ...(request.cwd ? { cwd: request.cwd } : {}),

@@ -5,16 +5,24 @@ import { zstdCompress, zstdDecompress } from "node:zlib";
 import type { CodexAppServerClient } from "./client.js";
 import type { createCodexInferenceContext } from "./inference-context.js";
 import { readCodexInferenceMetadata, type CodexInferenceMetadata } from "./inference-metadata.js";
-import { createUploadBody, createRetryableUploadBody, MAX_BODY_BYTES } from "./inference-upload.js";
+import {
+  projectCodexInferenceRequest,
+  readCodexInferenceRawField,
+  rewriteCodexInferenceRequest,
+} from "./inference-request-wire.js";
+import { CODEX_INFERENCE_TRANSPORT_FAILURE as FAILURE } from "./inference-transport.js";
+import {
+  CODEX_INFERENCE_REQUEST_TOO_LARGE,
+  createUploadBody,
+  createRetryableUploadBody,
+  MAX_BODY_BYTES,
+} from "./inference-upload.js";
 import type {
   NativeModelSourceCapture,
   NativeModelSourceRequest,
 } from "./native-subagent-monitor-types.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
-export const CODEX_INFERENCE_TRANSPORT_FAILURE =
-  "Codex parent-local inference transport failed; retry on a fresh connection.";
-const FAILURE = CODEX_INFERENCE_TRANSPORT_FAILURE;
 const compress = promisify(zstdCompress);
 const decompress = promisify(zstdDecompress);
 
@@ -26,14 +34,34 @@ export type CodexInferenceModelExecution = Readonly<{
 
 export type CodexInferenceModelRequest = Readonly<{
   path: string;
-  body: JsonObject;
+  body: Partial<Pick<JsonObject, "model" | "type" | "generate" | "access_programs">>;
   headers: IncomingHttpHeaders;
   metadata: CodexInferenceMetadata;
   transport: "http" | "websocket";
   signal: AbortSignal;
 }>;
 
-/** Only host-owned authorization failures may cross the private transport boundary. */
+export function createCodexBoundedInferenceModelBinding(params: {
+  model: string;
+  assertCurrent: () => void;
+}) {
+  return (request: CodexInferenceModelRequest): CodexInferenceModelExecution => {
+    params.assertCurrent();
+    request.signal.throwIfAborted();
+    if (
+      request.path !== "/responses" ||
+      request.body.model !== params.model ||
+      request.metadata.requestKind !== "turn" ||
+      request.metadata.parentThreadId ||
+      request.metadata.subagent ||
+      request.metadata.subagentKind
+    ) {
+      throw new CodexInferenceAuthorizationError("owner");
+    }
+    return { assertCurrent: params.assertCurrent, release: () => {} };
+  };
+}
+
 export class CodexInferenceAuthorizationError extends Error {
   constructor(reason: "model" | "owner") {
     super(
@@ -59,7 +87,27 @@ export function authorizationFailure(error: unknown): string | undefined {
   });
 }
 
-/** The route supplies its selected provider; native custody supplies the execution's source. */
+export class CodexInferenceRequestTooLargeError extends Error {
+  constructor() {
+    super(CODEX_INFERENCE_REQUEST_TOO_LARGE);
+  }
+}
+
+export function requestTooLargeFailure(error: unknown): string | undefined {
+  if (!(error instanceof CodexInferenceRequestTooLargeError)) {
+    return undefined;
+  }
+  return JSON.stringify({
+    type: "error",
+    status: 400,
+    error: {
+      type: "invalid_request_error",
+      code: "request_too_large",
+      message: error.message,
+    },
+  });
+}
+
 export function createCodexInferenceModelBinding(params: {
   client: CodexAppServerClient;
   provider: string;
@@ -164,7 +212,6 @@ export function createCodexInferenceModelBinding(params: {
       throw new CodexInferenceAuthorizationError("owner");
     }
     const captured = acquired;
-    // Native Images failures return to the still-allowed parent; its turn owns other models too.
     const cancelNativeTurn = () => {
       if (!imageTurnId) {
         captured.cancel();
@@ -192,14 +239,27 @@ export function createCodexInferenceModelBinding(params: {
         }
         try {
           const mapping = captured.modelMapping;
-          model = bind(
+          const accessPrograms = body.access_programs;
+          if (accessPrograms !== undefined && !isJsonObject(accessPrograms)) {
+            throw new CodexInferenceAuthorizationError("model");
+          }
+          const cyber = isJsonObject(accessPrograms) ? accessPrograms.cyber : undefined;
+          if (
+            cyber !== undefined &&
+            cyber !== "standard" &&
+            cyber !== "daybreak_blue" &&
+            cyber !== "daybreak_red"
+          ) {
+            throw new CodexInferenceAuthorizationError("model");
+          }
+          const selection =
             params.modelPolicyEnforced === false
               ? undefined
               : mapping?.nativeModel.provider === provider &&
                   mapping.nativeModel.model === body.model
                 ? mapping.authorizedModel
-                : { provider, model: body.model },
-          );
+                : { provider, model: body.model };
+          model = bind(selection && { ...selection, cyberAccessProgram: cyber ?? "standard" });
         } catch {
           cancelNativeTurn();
           throw new CodexInferenceAuthorizationError("model");
@@ -240,7 +300,6 @@ export function createCodexInferenceModelBinding(params: {
   };
 }
 
-/** One preparation path binds both HTTP requests and reusable WebSocket frames. */
 export function createCodexInferenceDispatch(params: {
   requireAdmission?: boolean;
   context: ReturnType<typeof createCodexInferenceContext>;
@@ -268,13 +327,20 @@ export function createCodexInferenceDispatch(params: {
       }
     };
     try {
-      const value: unknown =
-        sampling || params.bindModelExecution ? JSON.parse(bytes.toString("utf8")) : undefined;
-      if ((sampling || params.bindModelExecution) && !isJsonObject(value)) {
-        throw new Error(FAILURE);
-      }
+      const needsEnvelope = sampling || params.bindModelExecution !== undefined;
+      const validUtf8 = !needsEnvelope || isUtf8(bytes);
+      const projected =
+        needsEnvelope && validUtf8 ? projectCodexInferenceRequest(bytes) : undefined;
+      const readBody = () => {
+        const value: unknown = JSON.parse(bytes.toString("utf8"));
+        if (!isJsonObject(value)) {
+          throw new Error(FAILURE);
+        }
+        return value;
+      };
+      const value = projected?.body ?? (needsEnvelope ? readBody() : undefined);
       let metadata: CodexInferenceMetadata | undefined;
-      if (isJsonObject(value)) {
+      if (value) {
         try {
           metadata = readCodexInferenceMetadata(value, headers, transport, path);
         } catch (error) {
@@ -283,9 +349,10 @@ export function createCodexInferenceDispatch(params: {
           }
           throw error;
         }
+        const { model, type, generate, access_programs } = value;
         execution = await params.bindModelExecution?.({
           path,
-          body: value,
+          body: { model, type, generate, access_programs },
           headers,
           metadata,
           transport,
@@ -293,28 +360,45 @@ export function createCodexInferenceDispatch(params: {
         });
       }
       signal.throwIfAborted();
-      // Instruction injection remains parent-only, independently of model authorization.
+      let materialized = false;
       const prepared =
-        sampling && isJsonObject(value)
-          ? context.prepare(value, metadata, params.requireAdmission)
+        sampling && value
+          ? context.prepare(
+              value,
+              metadata,
+              params.requireAdmission,
+              projected && {
+                readField: (key) => readCodexInferenceRawField(bytes, projected.wire, key),
+                materialize: () => {
+                  materialized = true;
+                  return readBody();
+                },
+              },
+            )
           : undefined;
+      const assertContext = prepared?.assertCurrent;
       const assertPrepared = () => {
         if (released) {
           throw new Error(FAILURE);
         }
         assertCurrent();
         signal.throwIfAborted();
-        prepared?.assertCurrent();
+        assertContext?.();
         execution?.assertCurrent();
       };
       assertPrepared();
-      // Preserve native bytes when instruction preparation left valid UTF-8 unchanged.
-      const rewritten =
-        prepared && (prepared.body !== value || !isUtf8(bytes))
-          ? Buffer.from(JSON.stringify(prepared.body))
-          : bytes;
+      let rewritten =
+        prepared && projected && !materialized
+          ? rewriteCodexInferenceRequest(bytes, projected.wire, projected.body, prepared.body)
+          : prepared && (prepared.body !== value || !validUtf8)
+            ? Buffer.from(JSON.stringify(prepared.body))
+            : bytes;
+      if (prepared && projected && !materialized && rewritten.length > MAX_BODY_BYTES) {
+        rewritten = Buffer.from(JSON.stringify({ ...readBody(), ...prepared.body }));
+      }
+      prepared?.retain?.(projected ? Math.max(bytes.length, rewritten.length) : rewritten.length);
       if (rewritten.length > MAX_BODY_BYTES) {
-        throw new Error(FAILURE);
+        throw new CodexInferenceRequestTooLargeError();
       }
       const requestSignal = AbortSignal.any([
         signal,
@@ -340,13 +424,23 @@ export function createCodexInferenceDispatch(params: {
     release: () => void,
     retryable = false,
   ) => {
-    const wire = await readProxyBody(req, MAX_BODY_BYTES);
+    const wire = await readProxyBody(
+      req,
+      MAX_BODY_BYTES,
+      () => new CodexInferenceRequestTooLargeError(),
+    );
     const encoding = req.headers["content-encoding"];
     if (encoding && encoding !== "identity" && encoding !== "zstd") {
       throw new Error(FAILURE);
     }
     const decoded =
-      encoding === "zstd" ? await decompress(wire, { maxOutputLength: MAX_BODY_BYTES }) : wire;
+      encoding === "zstd"
+        ? await decompress(wire, { maxOutputLength: MAX_BODY_BYTES }).catch((error: unknown) => {
+            throw error instanceof Error && "code" in error && error.code === "ERR_BUFFER_TOO_LARGE"
+              ? new CodexInferenceRequestTooLargeError()
+              : error;
+          })
+        : wire;
     signal.throwIfAborted();
     const prepared = await prepare(decoded, path, req.headers, signal, "http");
     try {
@@ -377,21 +471,58 @@ export function createCodexInferenceDispatch(params: {
   return { prepare, prepareHttp };
 }
 
-export async function readProxyBody(stream: IncomingMessage, maxBytes: number): Promise<Buffer> {
+export async function readProxyBody(
+  stream: IncomingMessage,
+  maxBytes: number,
+  oversized: () => Error = () => new Error(FAILURE),
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of stream) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += bytes.length;
     if (size > maxBytes) {
-      throw new Error(FAILURE);
+      throw oversized();
     }
     chunks.push(bytes);
   }
   return Buffer.concat(chunks);
 }
 
+const RESPONSE_PREFIX = Buffer.from('"response.');
+const DOT = ".".charCodeAt(0);
+const UNICODE_ESCAPE = Buffer.from("\\u");
+const TERMINAL_TYPES_BY_SECOND_BYTE = new Map(
+  ["completed", "failed", "incomplete"].map((suffix) => [
+    suffix.charCodeAt(1),
+    Buffer.from(`"response.${suffix}"`),
+  ]),
+);
+
 export function isTerminalResponse(bytes: Buffer): boolean {
+  if (!bytes.includes(UNICODE_ESCAPE)) {
+    let dot = bytes.indexOf(DOT);
+    if (dot === -1) {
+      return false;
+    }
+    for (;;) {
+      const type = TERMINAL_TYPES_BY_SECOND_BYTE.get(bytes[dot + 2] ?? -1);
+      const start = dot + 1 - RESPONSE_PREFIX.length;
+      if (
+        type &&
+        start >= 0 &&
+        start + type.length <= bytes.length &&
+        type.compare(bytes, start, start + type.length) === 0
+      ) {
+        break;
+      }
+      const index = bytes.indexOf(RESPONSE_PREFIX, dot + 1);
+      if (index === -1) {
+        return false;
+      }
+      dot = index + RESPONSE_PREFIX.length - 1;
+    }
+  }
   try {
     const event: unknown = JSON.parse(bytes.toString("utf8"));
     return (

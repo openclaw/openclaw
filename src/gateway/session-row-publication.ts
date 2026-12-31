@@ -1,71 +1,108 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
-import type { SessionEntrySelection, SessionListFilteredEntries } from "./session-list-filters.js";
+import { MAX_SESSION_ROW_AUDIENCES } from "../shared/session-list-limits.js";
+import { SessionListViewCache, sessionRowFactEncodingBytes } from "./session-list-view-cache.js";
+import type { createSessionMembershipProjection } from "./session-membership-projection.js";
 import type * as records from "./session-row-projection-record.js";
-import type { SessionRowProjection } from "./session-row-projection.js";
+import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
+import { sessionRowEncodingBytes } from "./session-row-serialization.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
+import type { SessionListRowContext } from "./session-utils-contracts.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
-type PublicationRows = WeakMap<
-  records.MaterializedRow["materialized"],
-  {
-    facts: readonly unknown[];
-    views: Map<string, Readonly<GatewaySessionRow>>;
-    target: SessionSharingTarget;
-  }
->;
-type PublicationList = {
-  rows?: GatewaySessionRow[];
-  rowHistory?: GatewaySessionRow[][];
-  sidebar?: boolean;
-  selection?: SessionEntrySelection;
-  selectedAt?: number;
-  activityExpiresAt?: number;
-  partitions?: WeakMap<object, SessionListFilteredEntries>;
+export type SessionRowView = {
+  facts: readonly unknown[];
+  row: Readonly<GatewaySessionRow>;
+  modelRows?: Readonly<GatewaySessionRow>[];
 };
+
+export function retainSessionRowView(
+  views: Map<string, SessionRowView[]>,
+  signature: string,
+  view: SessionRowView,
+) {
+  const variants = views.get(signature);
+  if (!variants) {
+    views.set(signature, [view]);
+    return;
+  }
+  if (variants.length === MAX_SESSION_ROW_AUDIENCES) {
+    variants.shift();
+  }
+  variants.push(view);
+}
+
 type Publication = {
   factsRevision: number;
-  rows: PublicationRows;
-  lists: Map<string, PublicationList>;
+  rows: WeakMap<
+    records.MaterializedRow["materialized"],
+    {
+      facts: readonly unknown[];
+      views: Map<string, SessionRowView[]>;
+      previousViews?: WeakRef<Map<string, SessionRowView[]>>;
+      target: SessionSharingTarget;
+    }
+  >;
+  previousViews: WeakMap<
+    records.MaterializedRow["materialized"]["publicationIdentity"],
+    WeakRef<Map<string, SessionRowView[]>>
+  >;
+  lists: SessionListViewCache;
 };
 export type PublicationView = () => Publication;
 
-export function hasSidebarBaseline(view: PublicationList): boolean {
-  return view.sidebar === true && (view.rows !== undefined || Boolean(view.rowHistory?.length));
-}
-
-function hasSidebarBaselines(lists: Publication["lists"]): boolean {
-  for (const view of lists.values()) {
-    if (hasSidebarBaseline(view)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-const SIDEBAR_ROW_HISTORY_LIMIT = 32;
-
-export function retainSidebarRows(rows: GatewaySessionRow[], history: GatewaySessionRow[][] = []) {
-  if (history.push(rows) > SIDEBAR_ROW_HISTORY_LIMIT) {
-    history.shift();
-    emitTrustedDiagnosticEvent({
-      type: "sessions.list.baseline.retired",
-      cause: "history-evicted",
-    });
-  }
-  return history;
-}
-
+type PublicationProjection = Pick<
+  ReturnType<typeof createSessionRowProjectionRevisions>,
+  "onSelectionChange" | "onFactsChange"
+> &
+  Pick<ReturnType<typeof createSessionMembershipProjection>, "onMembershipChange"> & {
+    state: {
+      cfg: OpenClawConfig;
+      revision: object | undefined;
+      rowContext: Pick<SessionListRowContext, "identityProjection">;
+    };
+  };
 const publications = new WeakMap<
-  SessionRowProjection,
+  PublicationProjection,
   {
     revision: object | undefined;
-    cfg: SessionRowProjection["state"]["cfg"];
+    cfg: OpenClawConfig;
     identityRevision: object | undefined;
   } & Publication
 >();
-/** Retained comparison witnesses follow the projection lifecycle, independently of readers. */
+
+export function unlistedSessionRowEncodingBytes(
+  projection: PublicationProjection,
+  rows: Iterable<records.Row>,
+): number {
+  const publication = publications.get(projection);
+  if (!publication) {
+    return 0;
+  }
+  const seen = new Set<GatewaySessionRow>();
+  let bytes = 0;
+  const addEncodingBytes = (row: GatewaySessionRow) => {
+    if (!publication.lists.accountsForRowEncoding(row) && !seen.has(row)) {
+      seen.add(row);
+      bytes += sessionRowEncodingBytes(row) + sessionRowFactEncodingBytes(row, false);
+    }
+  };
+  for (const { materialized } of rows) {
+    const view = materialized && publication.rows.get(materialized);
+    if (view) {
+      for (const variants of view.views.values()) {
+        for (const { row, modelRows } of variants) {
+          addEncodingBytes(row);
+          modelRows?.forEach(addEncodingBytes);
+        }
+      }
+    }
+  }
+  return bytes;
+}
+
 export function prepareSessionRowPublicationView(
-  projection: SessionRowProjection,
+  projection: PublicationProjection,
 ): PublicationView {
   return () => {
     const { revision, cfg, rowContext } = projection.state;
@@ -78,13 +115,15 @@ export function prepareSessionRowPublicationView(
         identityRevision,
         factsRevision: 0,
         rows: new WeakMap(),
-        lists: new Map(),
+        previousViews: new WeakMap(),
+        lists: new SessionListViewCache(),
       };
       publications.set(projection, publication);
       const retained = publication;
+      projection.onMembershipChange(() => retained.lists.invalidateSelections(true));
       projection.onSelectionChange((change) => {
         if (change.kind === "reset") {
-          if (hasSidebarBaselines(retained.lists)) {
+          if (retained.lists.hasRowBaselines()) {
             emitTrustedDiagnosticEvent({
               type: "sessions.list.baseline.retired",
               cause: "selection-reset",
@@ -93,44 +132,27 @@ export function prepareSessionRowPublicationView(
           retained.lists.clear();
           return;
         }
-        // Unaffected immutable vectors remain comparison witnesses after selection retires.
-        retained.revision = undefined;
-        for (const list of retained.lists.values()) {
-          list.selection = undefined;
+        if (change.factsChanged === false) {
+          return;
         }
+        retained.revision = undefined;
+        retained.lists.invalidateSelections(false, true);
       });
       projection.onFactsChange((change) => {
         retained.factsRevision++;
-        // Facts can change without retiring the view (for example, broad run activity).
-        // Keep its comparison history; selection/config/identity resets still retire the view.
-        for (const list of retained.lists.values()) {
-          if (change.kind === "reset" || list.rows?.some((row) => row.key === change.key)) {
-            if (list.rows?.[0]?.rowMode === "sidebar") {
-              list.rowHistory = retainSidebarRows(list.rows, list.rowHistory);
-            }
-            list.rows = undefined;
-          }
-        }
+        retained.lists.invalidateRows(change.kind === "reset" ? undefined : change.key);
       });
     } else {
-      // Exact row publications cannot mask a preceding profile/configuration invalidation.
-      if (
-        (publication.revision !== undefined && publication.revision !== revision) ||
-        publication.cfg !== cfg ||
-        publication.identityRevision !== identityRevision
-      ) {
-        if (hasSidebarBaselines(publication.lists)) {
+      if (publication.cfg !== cfg || publication.identityRevision !== identityRevision) {
+        if (publication.lists.hasRowBaselines()) {
           emitTrustedDiagnosticEvent({
             type: "sessions.list.baseline.retired",
-            cause:
-              publication.cfg !== cfg
-                ? "config"
-                : publication.identityRevision !== identityRevision
-                  ? "identity"
-                  : "projection-revision",
+            cause: publication.cfg !== cfg ? "config" : "identity",
           });
         }
         publication.lists.clear();
+      } else if (publication.revision !== undefined && publication.revision !== revision) {
+        publication.lists.invalidateSelections();
       }
       publication.revision = revision;
       publication.cfg = cfg;

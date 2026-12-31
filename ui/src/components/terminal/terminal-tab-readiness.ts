@@ -1,5 +1,7 @@
 import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 
+export const CATALOG_TERMINAL_READY_TIMEOUT_MS = 30_000;
+
 export type TerminalTabReadinessState = {
   awaitFirstOutput: boolean;
   readyTimer: ReturnType<typeof setTimeout> | null;
@@ -8,7 +10,6 @@ export type TerminalTabReadinessState = {
 type ReadyTab = TerminalPanelTab & TerminalTabReadinessState;
 
 export function createTerminalTabReadiness<T extends ReadyTab>(options: {
-  timeoutMs: () => number;
   isCurrent: (tab: T) => boolean;
   onReady: (tab: T) => void;
   onTimeout: (tab: T) => void;
@@ -34,8 +35,6 @@ export function createTerminalTabReadiness<T extends ReadyTab>(options: {
       if (tab.readyTimer || tab.status !== "connecting" || !tab.awaitFirstOutput) {
         return;
       }
-      // PTY creation only proves transport setup. Native CLIs are ready once they
-      // emit their first byte; otherwise a broken relay looks like a blank shell.
       tab.readyTimer = setTimeout(() => {
         tab.readyTimer = null;
         if (!options.isCurrent(tab) || tab.status !== "connecting" || !tab.awaitFirstOutput) {
@@ -43,7 +42,7 @@ export function createTerminalTabReadiness<T extends ReadyTab>(options: {
         }
         tab.awaitFirstOutput = false;
         options.onTimeout(tab);
-      }, options.timeoutMs());
+      }, CATALOG_TERMINAL_READY_TIMEOUT_MS);
     },
   };
 }

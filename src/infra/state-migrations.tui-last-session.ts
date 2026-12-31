@@ -1,12 +1,8 @@
-// Doctor-only import for the retired TUI last-session JSON store.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
-import {
-  openOpenClawStateDatabase,
-  runOpenClawStateWriteTransaction,
-} from "../state/openclaw-state-db.js";
+import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -24,6 +20,7 @@ import type {
   LegacyStateMigrationStepPlan,
   MigrationMessages,
 } from "./state-migrations.types.js";
+import { decodeUtf8Input, Utf8InputError } from "./utf8-input.js";
 
 type TuiLastSessionMigrationDatabase = Pick<OpenClawStateKyselyDatabase, "config_machine_state">;
 
@@ -36,7 +33,6 @@ type LegacyTuiLastSession = {
 const LEGACY_RECORD_KEYS = new Set(["sessionKey", "updatedAt"]);
 const TUI_LAST_SESSION_STATE_KEY_PREFIX = "tui.lastSession.";
 
-/** Detect retired TUI state only when an explicit doctor flow opts in. */
 export function detectLegacyTuiLastSessions(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -100,10 +96,17 @@ function readLegacyTuiSource(sourcePath: string) {
       label: "TUI last-session",
       followSymlinks: true,
     });
-    return { ok: true as const, snapshot, records: parseLegacyTuiLastSessions(snapshot.raw) };
+    return {
+      ok: true as const,
+      snapshot,
+      records: parseLegacyTuiLastSessions(
+        decodeUtf8Input(snapshot.buffer, "Legacy TUI last-session state"),
+      ),
+    };
   } catch (error) {
     return {
       ok: false as const,
+      recoverable: error instanceof Utf8InputError,
       refusal: {
         code: "step-refused",
         message: `Failed reading legacy TUI last-session state ${sourcePath}: ${String(error)}`,
@@ -112,7 +115,6 @@ function readLegacyTuiSource(sourcePath: string) {
   }
 }
 
-/** Report invalid input after an earlier refusal without admitting this owner's writes. */
 export function inspectLegacyTuiLastSessionRefusal(
   detected: LegacyStateDetection["tuiLastSessions"],
 ): LegacyStateMigrationStepPlan["refusal"] {
@@ -120,10 +122,9 @@ export function inspectLegacyTuiLastSessionRefusal(
     return undefined;
   }
   const source = readLegacyTuiSource(detected.sourcePath);
-  return source.ok ? undefined : source.refusal;
+  return source.ok || source.recoverable ? undefined : source.refusal;
 }
 
-/** Import, verify, and remove the retired JSON store during an explicit doctor repair. */
 export function migrateLegacyTuiLastSessions(params: {
   detected: LegacyStateDetection["tuiLastSessions"];
   stateDir: string;
@@ -141,7 +142,11 @@ export function migrateLegacyTuiLastSessions(params: {
   const source = readLegacyTuiSource(params.detected.sourcePath);
   if (!source.ok) {
     warnings.push(source.refusal.message);
-    return { changes, warnings };
+    return {
+      changes,
+      warnings,
+      ...(source.recoverable ? { warningDisposition: "recoverable" as const } : {}),
+    };
   }
   const { snapshot, records } = source;
 
@@ -149,11 +154,9 @@ export function migrateLegacyTuiLastSessions(params: {
     (record) => !record.sessionKey.toLowerCase().endsWith(":heartbeat"),
   );
   const discardedHeartbeatCount = records.length - activeRecords.length;
-  const expectedRows = new Map<string, LegacyTuiLastSession>();
   let importedCount = 0;
   let supersededCount = 0;
   try {
-    // No filesystem work belongs inside the synchronous SQLite commit section.
     assertLegacySourceUnchanged(params.detected.sourcePath, snapshot);
     runOpenClawStateWriteTransaction(
       ({ db }) => {
@@ -176,15 +179,9 @@ export function migrateLegacyTuiLastSessions(params: {
                   `scope ${record.scopeKey} has divergent JSON and SQLite pointers at the same timestamp`,
                 );
               }
-              expectedRows.set(record.scopeKey, record);
               continue;
             }
             if (existing.updated_at_ms > record.updatedAt) {
-              expectedRows.set(record.scopeKey, {
-                scopeKey: record.scopeKey,
-                sessionKey: existingSessionKey,
-                updatedAt: existing.updated_at_ms,
-              });
               supersededCount += 1;
               continue;
             }
@@ -202,7 +199,6 @@ export function migrateLegacyTuiLastSessions(params: {
                   .where("state_key", "=", stateKey)
               : tuiDb.insertInto("config_machine_state").values({ state_key: stateKey, ...values }),
           );
-          expectedRows.set(record.scopeKey, record);
           importedCount += 1;
         }
       },
@@ -215,26 +211,6 @@ export function migrateLegacyTuiLastSessions(params: {
 
   try {
     params.beforeVerify?.();
-    const database = openOpenClawStateDatabase({
-      env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir },
-    });
-    const tuiDb = getNodeSqliteKysely<TuiLastSessionMigrationDatabase>(database.db);
-    for (const expected of expectedRows.values()) {
-      const row = executeSqliteQueryTakeFirstSync(
-        database.db,
-        tuiDb
-          .selectFrom("config_machine_state")
-          .select(["value_json", "updated_at_ms"])
-          .where("state_key", "=", `${TUI_LAST_SESSION_STATE_KEY_PREFIX}${expected.scopeKey}`),
-      );
-      if (
-        !row ||
-        row.value_json !== JSON.stringify(expected.sessionKey) ||
-        row.updated_at_ms !== expected.updatedAt
-      ) {
-        throw new Error(`SQLite verification failed for scope ${expected.scopeKey}`);
-      }
-    }
     assertLegacySourceUnchanged(params.detected.sourcePath, snapshot);
   } catch (error) {
     warnings.push(`Failed verifying legacy TUI last-session migration: ${String(error)}`);

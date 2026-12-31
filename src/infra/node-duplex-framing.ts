@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createDeferredCore } from "../shared/deferred.js";
+import { materializeErrorStack } from "./error-graph-internal.js";
 
 const NODE_DUPLEX_FRAGMENT_BYTES = 8 * 1024;
 const NODE_DUPLEX_MAX_MESSAGE_BYTES = 100 * 1024 * 1024;
@@ -12,7 +13,6 @@ type NodeDuplexFrame = Readonly<
   | { v: 1; kind: "data"; message: number; index: number; last: boolean; data: string }
 >;
 
-/** Owns ordered, bounded binary messages carried by existing node-invoke string frames. */
 export function createNodeDuplexEndpoint(options: {
   sendFrame: (frame: NodeDuplexFrame) => Promise<void> | void;
   onReady?: () => void;
@@ -57,6 +57,7 @@ export function createNodeDuplexEndpoint(options: {
 
   const close = (reason = new Error("node duplex channel is closed")) => {
     closed = true;
+    materializeErrorStack(reason);
     drainClosed.reject(reason);
     listener = undefined;
     incomingFragments.length = 0;
@@ -75,7 +76,6 @@ export function createNodeDuplexEndpoint(options: {
 
   const enqueue = (task: () => Promise<void>): Promise<void> => {
     const operation = sendQueue.then(task);
-    // Keep rejected sends observed without allowing concurrent messages to interleave.
     sendQueue = operation.catch(() => {});
     return operation.catch((error: unknown) => {
       throw fail(error);

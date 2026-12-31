@@ -1,4 +1,3 @@
-/** Per-path ordered append writer for diagnostic logs. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { appendRegularFile } from "../infra/fs-safe.js";
@@ -6,14 +5,11 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 
 const log = createSubsystemLogger("agents/diagnostic-writer");
 
-/** Append writer handle shared by callers that target the same path. */
 export type QueuedFileWriter = {
   filePath: string;
   write: (line: string) => unknown;
-  flush: () => Promise<void>;
 };
 
-/** Returns the cached writer for a path or creates a new ordered append queue. */
 export function getQueuedFileWriter(
   writers: Map<string, QueuedFileWriter>,
   filePath: string,
@@ -46,10 +42,7 @@ export function getQueuedFileWriter(
           }),
         )
         .catch(reportFailure);
-      return "queued";
-    },
-    flush: async () => {
-      await queue;
+      return queue;
     },
   };
 

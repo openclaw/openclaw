@@ -2,6 +2,7 @@ import { setImmediate as yieldMacrotask } from "node:timers/promises";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import * as deviceTokens from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
@@ -79,6 +80,23 @@ function tokenRpc(
 }
 function sendRequest(ws: WebSocket, id: string, method: string, params: unknown) {
   ws.send(JSON.stringify({ type: "req", id, method, params }));
+}
+function observeResponses(ws: WebSocket) {
+  const frames: {
+    id: string;
+    ok: boolean;
+    payload?: { token?: string; tokenDelivery?: string };
+  }[] = [];
+  ws.on("message", (data) => {
+    const frame = JSON.parse(rawDataToString(data));
+    if (frame.type === "res") {
+      frames.push(frame);
+    }
+  });
+  const closed = new Promise<number>((resolve) => {
+    ws.once("close", resolve);
+  });
+  return { frames, closed };
 }
 function issueOperator(name: string, tokenScopes?: string[]) {
   return issueOperatorToken({
@@ -192,27 +210,13 @@ describe("gateway device.token.rotate/revoke ownership guard (IDOR)", () => {
       const device = await issueOperator(`self-${method}`, scopes);
       const before = await getPairedDevice(device.deviceId);
       const ws = await openDevice(device, scopes);
-      const frames: {
-        id: string;
-        ok: boolean;
-        payload?: { token?: string; tokenDelivery?: string };
-      }[] = [];
-      ws.on("message", (data) => {
-        const frame = JSON.parse(rawDataToString(data));
-        if (frame.type === "res") {
-          frames.push(frame);
-        }
-      });
-      const closed = new Promise<number>((resolve) => {
-        ws.once("close", resolve);
-      });
+      const { frames, closed } = observeResponses(ws);
       sendRequest(ws, "mutation", method, {
         deviceId: device.deviceId,
         ...(method === "device.pair.remove" ? {} : { role: "operator" }),
       });
       sendRequest(ws, "pipelined", "device.pair.list", {});
       expect(await closed).toBe(4001);
-      // Check only public response metadata: failures must never print bearer material.
       expect(frames.map(({ id, ok }) => ({ id, ok }))).toEqual([{ id: "mutation", ok: true }]);
       const after = await getPairedDevice(device.deviceId);
       if (method === "device.pair.remove") {
@@ -242,16 +246,14 @@ describe("gateway device.token.rotate/revoke ownership guard (IDOR)", () => {
 
   test("withholds an awaited self-rotation result after another client revokes its caller", async () => {
     const device = await issueOperator("self-rotation-revoked-during-await", ["operator.pairing"]);
-    const committed = createDeferredCore();
-    const release = createDeferredCore();
+    const committedGate = createEnteredGate();
     const finished = createDeferredCore();
     const rotate = deviceTokens.rotateDeviceToken;
     const spy = vi
       .spyOn(deviceTokens, "rotateDeviceToken")
       .mockImplementationOnce(async (params) => {
         const result = await rotate(params);
-        committed.resolve();
-        await release.promise;
+        await committedGate.hold();
         finished.resolve();
         return result;
       });
@@ -259,33 +261,24 @@ describe("gateway device.token.rotate/revoke ownership guard (IDOR)", () => {
     const adminWs = await openWs();
     try {
       await connectOk(adminWs, { token: "secret" });
-      const responses: string[] = [];
-      ws.on("message", (data) => {
-        const frame = JSON.parse(rawDataToString(data));
-        if (frame.type === "res") {
-          responses.push(frame.id);
-        }
-      });
-      const closed = new Promise<number>((resolve) => {
-        ws.once("close", resolve);
-      });
+      const { frames, closed } = observeResponses(ws);
       sendRequest(ws, "stale-rotation", "device.token.rotate", {
         deviceId: device.deviceId,
         role: "operator",
       });
-      await committed.promise;
+      await committedGate.entered;
       expect((await tokenRpc(adminWs, "revoke", device.deviceId)).ok).toBe(true);
       expect(await closed).toBe(4001);
-      release.resolve();
+      committedGate.release();
       await finished.promise;
       await yieldMacrotask();
       await yieldMacrotask();
-      expect(responses).toEqual([]);
+      expect(frames.map(({ id }) => id)).toEqual([]);
       expect((await getPairedDevice(device.deviceId))?.tokens?.operator?.revokedAtMs).toBeTypeOf(
         "number",
       );
     } finally {
-      release.resolve();
+      committedGate.release();
       spy.mockRestore();
       ws.close();
       adminWs.close();

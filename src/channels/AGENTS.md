@@ -1,35 +1,30 @@
 # Channels Boundary
 
-`src/channels/**` = core channel implementation. Plugin authors: no direct imports from tree.
+## Ownership
+
+- Core owns shared actions, message tools and dispatch. Channels own accounts, security, conversations and transport. Keep commands, approvals, URLs and actions typed until encoding. Never infer commands from strings.
+- Scope single-channel fields to relevant actions in `describeMessageTool`. Only shared fields belong in core.
 
 ## Public Contracts
 
-- Docs:
-  - `docs/plugins/sdk-channel-plugins.md`
-  - `docs/plugins/architecture.md`
-  - `docs/plugins/sdk-overview.md`
-- Definition files:
-  - `src/channels/plugins/types.plugin.ts`
-  - `src/channels/plugins/types.core.ts`
-  - `src/channels/plugins/types.adapters.ts`
-  - `src/plugin-sdk/core.ts`
-  - `src/plugin-sdk/channel-contract.ts`
+- Channel plugin types: `src/channels/plugins/types.{plugin,core,adapters}.ts`.
+
+## Durable Ingress
+
+`src/channels/message/ingress-drain.ts` and `ingress-monitor.ts` own ingress with claim and retry owners. Prove in `ingress-drain.test.ts`, `ingress-claim-owner.test.ts` and `ingress-retry-policy.test.ts`.
+
+- Tombstone with `complete()` at adoption, not settlement. Never delete. Supersede only before adoption. Core reply-run/queue interruption owns later stops.
+- Keep claims and watchdogs through deferral. Refresh every `claimLeaseMs / 3` during dispatch and deferral. Release or fail transient errors and timeouts through shared retry policy.
+- Ordinary failures require both attempts and age (default 8 and 24 hours). Runtime recovery counts two actual failures per live queue, excluding backoff. Replay at next owner eligibility before retaining failure.
 
 ## Boundary Rules
 
-- Extension-facing channel surfaces: `openclaw/plugin-sdk/*`, never direct `src/channels/**` imports.
-- Bundled/third-party channel needing new seam: typed SDK contract/facade first.
-- Hot import paths: `channel.ts`, `shared.ts`, `channel.setup.ts`, `gateway.ts`, `outbound.ts`. Never statically pull async-only surfaces (send, monitor, probe, directory-live, setup/login flows, large `runtime-api.ts` barrels) into them unless startup truly needs them.
-- Prefer small local seam (`channel-api.ts`, `*.runtime.ts`, `*.runtime-api.ts`) to keep heavy runtime off hot path.
-- Core discovery used by Gateway/agent tools: lightweight bundled-plugin artifacts first; full channel plugin loading only as fallback.
-- Test caller needing only already-registered plugin fixtures: offer loaded-plugin-only mode; never silently fall back to bundled runtime materialization.
-- Target parsing, thread-binding hints, native command descriptors, message tool descriptors, gateway auth bypass paths, setup-promotion hints: small plugin-owned helpers reused by full channel plugin + lightweight artifact.
-- Repeated test helper calls: install/reset test plugin registry in same lifecycle scope as runtime reset. `beforeAll` registry + `afterEach` runtime reset = later tests may fall through to bundled/default runtime loading.
-- Never mix static/dynamic imports for same heavy module family across channel boundary change. Lazy path: lazy end to end.
-- Shared channel changes affect built-in + extension channels. Check routing, pairing, allowlists, command gating, onboarding, reply behavior across full set.
+- Keep async operations and broad runtime barrels out of `channel.ts`, `shared.ts`, `channel.setup.ts`, `gateway.ts` and `outbound.ts` unless startup requires them. Prefer narrow local runtime modules.
+- Gateway/tool discovery reads light artifacts first for targets, thread hints, command/tool descriptors, auth bypass and setup promotion. For registered plugins only, pass `{ loadedOnly: true }` to `resolveChannelPluginRegistration` without bundled fallback.
+- Install/reset test registries on the same lifecycle as runtime resets.
+- Prove shared routing, pairing, allowlists, command gates, onboarding and replies across built-in and bundled channels.
 
 ## Verification
 
-- Hot channel entrypoint/lazy-loading seam changes: `pnpm build`.
 - Bundled plugin channel changes that can affect startup/import cost:
-  `OPENCLAW_LOCAL_CHECK=0 node --import tsx scripts/profile-extension-memory.mts --extension <id> --skip-combined --concurrency 1`
+  `pnpm test:extensions:memory -- --extension <id> --skip-combined --concurrency 1`

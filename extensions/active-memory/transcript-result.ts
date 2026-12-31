@@ -24,8 +24,6 @@ import {
   type TranscriptReadLimits,
 } from "./types.js";
 
-let timeoutPartialDataGraceMs = TIMEOUT_PARTIAL_DATA_GRACE_MS;
-
 export function readMemoryToolResultEvidence(params: {
   toolName: string;
   result: unknown;
@@ -96,13 +94,11 @@ export async function readPartialAssistantText(
         }
         texts.push(nextText);
         collectedChars += separatorChars + nextText.length;
-        // A surrogate backoff leaves spare code units; stop instead of skipping ahead.
         return nextText.length < text.length || collectedChars >= resolvedLimits.maxChars;
       }
       return false;
     },
   });
-  // Accepted chunks and separators are charged before append, so the join is already bounded.
   const joined = texts.join("\n").trim();
   return joined || null;
 }
@@ -147,7 +143,6 @@ async function waitForSubagentPartialTimeoutData(
   return await raceWithTimeout(
     subagentPromise.then(
       (result) => ({
-        // Cleanup may remove temporary transcripts before this result settles.
         ...result,
         settled: true as const,
       }),
@@ -156,7 +151,7 @@ async function waitForSubagentPartialTimeoutData(
         return { ...readPartialTimeoutData(error), settled: true as const };
       },
     ),
-    timeoutPartialDataGraceMs,
+    TIMEOUT_PARTIAL_DATA_GRACE_MS,
     () => ({ settled: false }),
     { ref: false },
   );
@@ -245,12 +240,4 @@ export function buildSubagentRecallResult(params: {
         ? "unavailable"
         : "no_relevant_memory";
   return { status, elapsedMs: params.elapsedMs, summary: null, searchDebug };
-}
-
-export function resetActiveMemoryTranscriptForTests(): void {
-  timeoutPartialDataGraceMs = TIMEOUT_PARTIAL_DATA_GRACE_MS;
-}
-
-export function setTimeoutPartialDataGraceMsForTests(value: number): void {
-  timeoutPartialDataGraceMs = Math.max(0, Math.floor(value));
 }

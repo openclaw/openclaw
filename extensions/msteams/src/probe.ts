@@ -33,11 +33,8 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
   if (parts.length < 2) {
     return null;
   }
-  const payload = parts[1] ?? "";
-  const padded = payload.padEnd(payload.length + ((4 - (payload.length % 4)) % 4), "=");
-  const normalized = padded.replace(/-/g, "+").replace(/_/g, "/");
   try {
-    const decoded = Buffer.from(normalized, "base64").toString("utf8");
+    const decoded = Buffer.from(parts[1] ?? "", "base64url").toString("utf8");
     const parsed = JSON.parse(decoded) as Record<string, unknown>;
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
@@ -79,8 +76,6 @@ export async function probeMSTeams(
   try {
     const { app } = await loadMSTeamsSdkWithAuth(creds, resolveMSTeamsSdkCloudOptions(cfg));
     const tokenProvider = createMSTeamsTokenProvider(app);
-    // Token-manager calls can outlive the SDK HTTP timeout, so keep both probe
-    // phases bounded by the shared Teams request deadline.
     const botTokenValue = await withMSTeamsRequestDeadline({
       label: "MS Teams Bot Framework token check",
       work: () => tokenProvider.getAccessToken("https://api.botframework.com"),

@@ -1,4 +1,3 @@
-// Bootstraps approval handlers from channel plugin capabilities.
 import { randomUUID } from "node:crypto";
 import { resolveChannelApprovalCapability } from "../channels/plugins/approvals.js";
 import type { ChannelRuntimeSurface } from "../channels/plugins/channel-runtime-surface.types.js";
@@ -43,7 +42,6 @@ function formatRetryableApprovalBootstrapStartError(error: unknown): string {
   return message;
 }
 
-/** Starts the native approval handler for a channel runtime context and returns its cleanup hook. */
 export async function startChannelApprovalHandlerBootstrap(params: {
   scheduler: GatewayScheduler;
   plugin: Pick<ChannelPlugin, "id" | "meta" | "approvalCapability">;
@@ -101,7 +99,6 @@ export async function startChannelApprovalHandlerBootstrap(params: {
     if (!handler) {
       return;
     }
-    // Starting subscribes to external approval delivery; require the live context here.
     if (context !== currentContext()) {
       await handler.stop();
       return;

@@ -1,12 +1,5 @@
-/** Keeps operator remediation separate from model-visible tool failures. */
-
 const TOOL_OPERATOR_HINT = Symbol.for("openclaw.toolOperatorHint");
 
-/**
- * Attach operator-facing remediation text to a tool failure. The first hint wins, so a
- * caller closer to the rejection keeps ownership of the wording. Non-extensible
- * errors are returned unchanged.
- */
 export function withToolOperatorHint<E>(error: E, hint: string): E {
   if (!(error instanceof Error) || !Object.isExtensible(error) || readToolOperatorHint(error)) {
     return error;
@@ -20,7 +13,6 @@ export function withToolOperatorHint<E>(error: E, hint: string): E {
   return error;
 }
 
-/** Read operator-facing remediation text from a tool failure, when one was attached. */
 export function readToolOperatorHint(error: unknown): string | undefined {
   if (!(error instanceof Error)) {
     return undefined;

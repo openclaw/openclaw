@@ -15,19 +15,12 @@ import {
   isDefinitiveRunLifecycle,
   type AgentRunTerminalOutcome,
 } from "../agents/agent-run-terminal-outcome.js";
-import {
-  resolveAgentDir,
-  resolveDefaultAgentId,
-  resolveSessionAgentId,
-} from "../agents/agent-scope.js";
+import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
+import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
-import { resolveActiveEmbeddedRunSessionId } from "../agents/embedded-agent-runner/active-run-projections.js";
-import {
-  claimPendingEmbeddedAgentQuestionAnswer,
-  queueEmbeddedAgentMessageWithOutcomeAsync,
-} from "../agents/embedded-agent-runner/runs.js";
-import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-question-dispatch.js";
-import { resolveThinkingDefault } from "../agents/model-selection.js";
+import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
+import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
+import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
   readPreparedModelCatalog,
@@ -41,12 +34,7 @@ import { resolveTextCommand } from "../auto-reply/commands-registry.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { executeSessionGoalCommand, parseGoalCommand } from "../auto-reply/reply/commands-goal.js";
 import { resolveQueueSettingsCore } from "../auto-reply/reply/queue/settings.js";
-import {
-  DEFAULT_QUEUE_CAP,
-  DEFAULT_QUEUE_DEBOUNCE_MS,
-  DEFAULT_QUEUE_DROP,
-} from "../auto-reply/reply/queue/state.js";
-import type { QueueSettings } from "../auto-reply/reply/queue/types.js";
+import { DEFAULT_QUEUE_DEBOUNCE_MS } from "../auto-reply/reply/queue/state.js";
 import { createDraftStreamLoop } from "../channels/draft-stream-loop.js";
 import { createDefaultDeps } from "../cli/deps.js";
 import {
@@ -61,27 +49,19 @@ import {
   resolveAssistantTextInput,
 } from "../gateway/agent-event-assistant-text.js";
 import { resolveEffectiveChatHistoryMaxChars } from "../gateway/chat-display-projection.js";
+import { getMaxChatHistoryMessagesBytes } from "../gateway/chat-history-budget.js";
 import {
   capLiveAssistantText,
   shouldSuppressAssistantEventForLiveChat,
 } from "../gateway/live-chat-projector.js";
-import { getMaxChatHistoryMessagesBytes } from "../gateway/server-constants.js";
-import {
-  CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES,
-  createChatHistoryActivityProjection,
-  createChatHistoryByteCounter,
-  replaceOversizedChatHistoryMessages,
-} from "../gateway/server-methods/chat-history-budget.js";
-import { readChatHistoryPage } from "../gateway/server-methods/chat-history-pages.js";
-import { enrichChatHistoryCompactionMarkers } from "../gateway/server-methods/chat-history-response-page.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
+import { createSessionPatchCatalogPreparation } from "../gateway/server-methods/sessions-patch-catalog-preparation.js";
 import { createGatewaySession } from "../gateway/session-create-service.js";
 import { performGatewaySessionReset } from "../gateway/session-reset-service.js";
 import {
   createSessionRowProjection,
   type SessionRowProjection,
 } from "../gateway/session-row-projection.js";
-import { capArrayByJsonBytes } from "../gateway/session-transcript-readers.js";
 import { projectSessionPatchResult } from "../gateway/session-utils-model.js";
 import {
   loadGatewaySessionEntryReadOnlyInWorker,
@@ -108,14 +88,18 @@ import {
   setEmbeddedQuestionBroker,
 } from "../infra/embedded-question-broker.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import type { ImageContent } from "../llm/types.js";
 import {
   agentSessionKeysMatchByRequestKey,
   isIncognitoSessionKey,
   normalizeAgentId,
 } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
+import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
-import { applyQueueDropPolicy, waitForQueueDebounce } from "../utils/queue-helpers.js";
+import { waitForQueueDebounce } from "../utils/queue-helpers.js";
 import {
   assistantChatMessage,
   payloadText,
@@ -123,15 +107,17 @@ import {
   resolveDeltaPayload,
   resolveTerminalChatState,
 } from "./embedded-chat-projection.js";
+import { readEmbeddedHistoryMessages } from "./embedded-history-messages.js";
 import { ensureEmbeddedHistoryRuntimePluginsLoaded } from "./embedded-history-runtime.js";
+import { enqueuePendingLocalMessage, findQueuedSessionRun } from "./embedded-local-queue.js";
 import {
   buildLocalQueuedPrompt,
   createLocalRunState,
+  isSameLocalRunScope,
   timeoutSecondsFromMs,
   waitForLocalRunShutdown,
   waitForQueuedLocalRun,
   type LocalRunState,
-  type QueuedSessionRun,
 } from "./embedded-local-run.js";
 import { EmbeddedPreparedModelRuntimeHost } from "./embedded-prepared-runtime.js";
 import { embeddedSessionStartupMigrationLog, silentRuntime } from "./embedded-runtime.js";
@@ -141,11 +127,13 @@ import {
   readEmbeddedHistorySessionInfo,
   readEmbeddedPrivateHistorySessionInfo,
 } from "./embedded-session-reader.js";
+import { steerEmbeddedSessionInput } from "./embedded-session-steering.js";
 import type {
   ChatSendOptions,
   TuiAgentsList,
   TuiApprovalDecision,
   TuiBackend,
+  TuiChatAttachment,
   TuiChatSendResult,
   TuiEvent,
   TuiModelChoice,
@@ -155,37 +143,49 @@ import type {
 } from "./tui-backend.js";
 import { formatTuiErrorMessage } from "./tui-formatters.js";
 
-type LocalPendingMessage = {
-  run: LocalRunState;
-  messageIndex: number;
-  message: string;
-};
+const BTW_NO_CONTEXT_MESSAGE = "/btw requires an active session with existing context.";
+
+function toEmbeddedImages(attachments?: readonly TuiChatAttachment[]): ImageContent[] | undefined {
+  const images = attachments
+    ?.filter((item) => item.type === "image" && item.content.length > 0 && item.mimeType)
+    .map((item) => ({
+      type: "image" as const,
+      data: item.content,
+      mimeType: item.mimeType,
+    }));
+  return images && images.length > 0 ? images : undefined;
+}
 
 export class EmbeddedTuiBackend implements TuiBackend {
   readonly connection = { url: "local embedded" };
 
   onEvent?: (evt: TuiEvent) => void;
   onConnected?: () => void;
-  onDisconnected?: (reason: string) => void;
-  onGap?: (info: { expected: number; received: number }) => void;
 
   private readonly deps = createDefaultDeps();
+  private readonly localSenderId = randomUUID();
   private readonly runs = new Map<string, LocalRunState>();
   private unsubscribe?: () => void;
   private previousRuntimeLog?: typeof defaultRuntime.log;
   private previousRuntimeError?: typeof defaultRuntime.error;
   private seq = 0;
   private readonly pendingLifecycleErrors = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly pluginApprovalBroker = new EmbeddedPluginApprovalBroker();
   private readonly scheduler = new GatewayScheduler();
-  private readonly questionBroker = new EmbeddedQuestionBroker(this.scheduler);
+  private readonly costWork = new AsyncWorkScope();
+  private readonly emitBrokerEvent = (event: { event: string; payload: unknown }) => {
+    if (!this.scheduler.signal.aborted) {
+      this.emit(event.event, event.payload);
+    }
+  };
+  private readonly pluginApprovalBroker = new EmbeddedPluginApprovalBroker(this.emitBrokerEvent);
+  private readonly questionBroker = new EmbeddedQuestionBroker(
+    this.scheduler,
+    this.emitBrokerEvent,
+  );
   private readonly preparedModelRuntime = new EmbeddedPreparedModelRuntimeHost();
-  private unsubscribePluginApprovals?: () => void;
-  private unsubscribeQuestions?: () => void;
   private unsubscribeConfigWrites?: () => void;
   private sessionProjection?: Promise<SessionRowProjection>;
   private unbindSessionProjection?: () => void;
-  // Store methods await migration and the shared resident session rows.
   private ready: Promise<void> = Promise.resolve();
   private readonly sessionReader = createEmbeddedSessionReader({
     ready: () => this.ready,
@@ -198,33 +198,22 @@ export class EmbeddedTuiBackend implements TuiBackend {
     }
     setEmbeddedMode(true);
     void ensureContextWindowCacheLoaded();
-    // Suppress console output from logError/logInfo that would pollute the TUI.
-    // File logger (getLogger()) still captures everything via logger.ts:35.
     this.previousRuntimeLog = defaultRuntime.log;
     this.previousRuntimeError = defaultRuntime.error;
     defaultRuntime.log = silentRuntime.log;
     defaultRuntime.error = silentRuntime.error;
-    // Keep this synchronous so the shared event bus can isolate listener failures.
     this.unsubscribe = onAgentEvent((evt) => this.handleAgentEvent(evt));
     setEmbeddedPluginApprovalBroker(this.pluginApprovalBroker);
-    this.unsubscribePluginApprovals = this.pluginApprovalBroker.subscribe((event) => {
-      this.emit(event.event, event.payload);
-    });
     setEmbeddedQuestionBroker(this.questionBroker);
-    this.unsubscribeQuestions = this.questionBroker.subscribe((event) => {
-      this.emit(event.event, event.payload);
-    });
-    // Local mode shares the Gateway's session-store readiness checks.
     this.sessionProjection = (async () => {
       const config = await captureRuntimeConfigAsyncReader()();
       const { runSessionStartupMigration } =
-        await import("../config/sessions/startup-migration.js");
+        await import("../config/sessions/startup-migration-runtime.js");
       await runSessionStartupMigration({
         cfg: config,
         env: process.env,
         log: embeddedSessionStartupMigrationLog,
       });
-      // Maintenance can retire auth read owners; publish only after it finishes.
       this.unsubscribeConfigWrites = registerConfigWriteListener((event) => {
         this.preparedModelRuntime.publish(event.runtimeConfig);
       });
@@ -241,12 +230,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async stop() {
     this.scheduler.beginClose();
+    this.costWork.beginClose();
     clearEmbeddedPluginApprovalBroker(this.pluginApprovalBroker);
-    this.unsubscribePluginApprovals?.();
-    this.unsubscribePluginApprovals = undefined;
     clearEmbeddedQuestionBroker(this.questionBroker);
-    this.unsubscribeQuestions?.();
-    this.unsubscribeQuestions = undefined;
     const maintenancePromises: Promise<void>[] = [];
     for (const run of this.runs.values()) {
       run.textUpdates?.stop();
@@ -269,9 +255,8 @@ export class EmbeddedTuiBackend implements TuiBackend {
         }
       }
     }
-    // Abort is a cancellation request, not settlement. Keep the runtime and
-    // session projection alive until every owned run finishes its cleanup.
     await Promise.allSettled([...this.runs.values()].flatMap((run) => run.promise ?? []));
+    await this.costWork.drain();
     this.unbindSessionProjection?.();
     this.unbindSessionProjection = undefined;
     const projection = this.sessionProjection;
@@ -283,10 +268,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
     this.unsubscribe = undefined;
     this.pendingLifecycleErrors.forEach(clearTimeout);
     this.pendingLifecycleErrors.clear();
-    for (const run of this.runs.values()) {
-      run.controller.abort();
-    }
-    this.runs.clear();
     defaultRuntime.log = this.previousRuntimeLog ?? defaultRuntime.log;
     defaultRuntime.error = this.previousRuntimeError ?? defaultRuntime.error;
     this.previousRuntimeLog = undefined;
@@ -295,14 +276,23 @@ export class EmbeddedTuiBackend implements TuiBackend {
     await this.preparedModelRuntime.waitUntilReady();
   }
 
-  async sendChat(opts: ChatSendOptions): Promise<TuiChatSendResult> {
+  async sendChat(options: ChatSendOptions): Promise<TuiChatSendResult> {
     await this.ready;
     await this.preparedModelRuntime.waitUntilReady();
     this.scheduler.signal.throwIfAborted();
-    const runId = opts.runId ?? randomUUID();
-    const sideCommand = /^\/(?:btw|side)(?::|\s)+(.*)$/i.exec(opts.message.trim());
-    const question = sideCommand?.[1]?.trim() || undefined;
-    const isQueueCommand = resolveTextCommand(opts.message)?.command.key === "queue";
+    const runId = options.runId ?? randomUUID();
+    const command = resolveTextCommand(options.message);
+    const explicitFollowup = command?.command.key === "followup";
+    const initialImages = toEmbeddedImages(options.attachments);
+    let opts = options;
+    if (explicitFollowup) {
+      if (!command.args && !initialImages?.length) {
+        throw new Error("Usage: /followup <message>");
+      }
+      opts = { ...options, message: command.args ?? "" };
+    }
+    const question = command?.command.key === "btw" ? command.args : undefined;
+    const isQueueCommand = !explicitFollowup && command?.command.key === "queue";
     const agentId = resolveSessionAgentId({
       sessionKey: opts.sessionKey,
       config: getRuntimeConfig(),
@@ -312,10 +302,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
       sessionKey: opts.sessionKey,
       agentId,
     };
-    // Readiness awaits follow synchronous run registration, so the same owned
-    // promise determines both stop admission and the next turn's queue predecessor.
-    const sessionRun = this.findQueuedSessionRunPromise(runScope);
-    const stopCommand = sessionRun !== undefined && isAbortRequestText(opts.message);
+    const sessionRun = findQueuedSessionRun(this.runs, runScope);
+    const stopCommand =
+      !explicitFollowup && sessionRun !== undefined && isAbortRequestText(opts.message);
     const queuedAfter = question || stopCommand || isQueueCommand ? undefined : sessionRun;
     if (stopCommand) {
       this.abortSessionRuns(runScope);
@@ -324,16 +313,31 @@ export class EmbeddedTuiBackend implements TuiBackend {
     let pendingQueue: LocalRunState["pendingQueue"];
     if (queuedAfter) {
       const loadOptions = opts.agentId ? { agentId: opts.agentId } : undefined;
-      const { cfg, canonicalKey, entry } = await loadGatewaySessionEntryReadOnlyInWorker({
+      const {
+        cfg,
+        canonicalKey,
+        entry,
+        storePath,
+        agentId: storedAgentId,
+      } = await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: getRuntimeConfig(),
         key: opts.sessionKey,
         ...loadOptions,
       });
       this.scheduler.signal.throwIfAborted();
-      const activeSessionId = resolveActiveEmbeddedRunSessionId(canonicalKey);
-      if (activeSessionId) {
+      const activeOperation = getSessionControllerOperation(
+        canonicalKey,
+        captureSessionTarget({
+          storeScope: storePath,
+          sessionKey: canonicalKey,
+          aliases: [opts.sessionKey],
+          agentId: storedAgentId,
+          incarnation: entry?.sessionId,
+        }),
+      );
+      if (activeOperation && !explicitFollowup && !initialImages?.length && opts.message.trim()) {
         const claimed = await claimPendingEmbeddedAgentQuestionAnswer(
-          activeSessionId,
+          activeOperation,
           opts.message,
         );
         if (claimed) {
@@ -345,24 +349,30 @@ export class EmbeddedTuiBackend implements TuiBackend {
         cfg,
         channel: INTERNAL_MESSAGE_CHANNEL,
         sessionEntry: entry,
+        ...(explicitFollowup
+          ? { inlineMode: "followup" as const }
+          : opts.queueMode
+            ? { inlineMode: opts.queueMode }
+            : {}),
       });
       if (queueSettings.mode === "steer") {
-        if (activeSessionId) {
-          const outcome = await queueEmbeddedAgentMessageWithOutcomeAsync(
-            activeSessionId,
-            opts.message,
-            {
-              steeringMode: "all",
-              debounceMs: queueSettings.debounceMs ?? DEFAULT_QUEUE_DEBOUNCE_MS,
-              isInboundUserMessage: true,
-            },
-          ).catch((error: unknown) => {
-            if (error instanceof QuestionAnswerUnconfirmedError) {
-              throw error;
-            }
-            return undefined;
+        if (activeOperation) {
+          const steer = await steerEmbeddedSessionInput({
+            operation: activeOperation,
+            text: opts.message,
+            ...(initialImages?.length ? { images: initialImages } : {}),
+            senderId: this.localSenderId,
+            sessionEntry: entry,
+            debounceMs: queueSettings.debounceMs ?? DEFAULT_QUEUE_DEBOUNCE_MS,
+            abortSignal: this.scheduler.signal,
           });
-          if (outcome?.queued) {
+          if (steer.status === "indeterminate") {
+            throw new Error(steer.errorMessage);
+          }
+          if (steer.status === "accepted") {
+            if (steer.result?.transcriptCommit === "unconfirmed") {
+              throw new Error(steer.result.errorMessage);
+            }
             return { runId: queuedAfter.runId };
           }
         }
@@ -372,12 +382,18 @@ export class EmbeddedTuiBackend implements TuiBackend {
       if (queueSettings.mode === "interrupt") {
         this.abortSessionRuns(runScope);
       } else {
-        const queued = this.enqueuePendingLocalMessage({
+        const queued = enqueuePendingLocalMessage(this.runs, {
           runScope,
           message: opts.message,
+          ...(initialImages?.length ? { images: initialImages } : {}),
           settings: queueSettings,
-          fallbackRunId: queuedAfter.runId,
         });
+        if (queued.kind === "rejected") {
+          if (explicitFollowup) {
+            throw new Error("Your followup was not queued because the session queue is full.");
+          }
+          return { runId: queuedAfter.runId };
+        }
         if (queued.kind === "handled") {
           return { runId: queued.runId };
         }
@@ -388,6 +404,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
       sessionKey: opts.sessionKey,
       agentId,
       question,
+      ...(explicitFollowup ? { explicitFollowup: true as const } : {}),
       ...(pendingQueue ? { pendingQueue } : {}),
       ...(queuedAfter ? { queuedAfter } : {}),
     });
@@ -396,12 +413,10 @@ export class EmbeddedTuiBackend implements TuiBackend {
     const runPromise = (run.promise = this.runTurn(runId, run, opts));
 
     if (isQueueCommand) {
-      // Queue directives are control-plane mutations. Complete them before
-      // admitting another local prompt so later sends cannot overtake the new mode.
       await runPromise;
     }
 
-    return { runId };
+    return { runId, ...(explicitFollowup && queuedAfter ? { status: "queued" } : {}) };
   }
 
   async abortChat(opts: { sessionKey: string; agentId?: string; runId?: string }) {
@@ -448,9 +463,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
     const max = Math.min(CHAT_HISTORY_MAX_ENTRIES, opts.limit ?? 200);
     const maxHistoryBytes = getMaxChatHistoryMessagesBytes();
     const effectiveMaxChars = resolveEffectiveChatHistoryMaxChars();
-    const historyPage = await readChatHistoryPage({
+    const { messages, activity } = await readEmbeddedHistoryMessages({
       entry,
-      provider: resolvedSessionModel.provider,
+      provider: resolvedSessionModel?.provider,
       sessionId,
       storePath,
       sessionAgentId,
@@ -461,20 +476,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
       offset: undefined,
       messageId: undefined,
     });
-    const normalized = enrichChatHistoryCompactionMarkers(historyPage.messages, entry);
-    const activity = createChatHistoryActivityProjection(normalized, historyPage.activity);
-    const byteCounter = createChatHistoryByteCounter(activity);
-    const perMessageHardCap = Math.min(CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES, maxHistoryBytes);
-    const replaced = replaceOversizedChatHistoryMessages({
-      messages: normalized,
-      byteCounter,
-      maxSingleMessageBytes: perMessageHardCap,
-    });
-    const messages = capArrayByJsonBytes(
-      replaced.messages,
-      maxHistoryBytes - byteCounter.framingBytes(replaced.messages),
-      byteCounter.messageBytes,
-    ).items;
     const newestInFlightRun = [...this.runs.entries()].findLast(
       ([, run]) =>
         !run.question &&
@@ -490,7 +491,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
       : undefined;
 
     let thinkingLevel = entry?.thinkingLevel;
-    if (!thinkingLevel) {
+    if (!thinkingLevel && resolvedSessionModel) {
       const catalog = await readPreparedModelCatalog({
         config: cfg,
         agentId: sessionAgentId,
@@ -505,7 +506,10 @@ export class EmbeddedTuiBackend implements TuiBackend {
       });
     }
 
-    const defaults = getSessionDefaults(cfg, undefined, { allowPluginNormalization: false });
+    const defaults = getSessionDefaults(cfg, undefined, {
+      agentId: sessionAgentId,
+      allowPluginNormalization: false,
+    });
     const projection = await this.sessionProjection;
     const target = {
       key: canonicalKey,
@@ -521,7 +525,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
             lifecycleRevision: entry.lifecycleRevision,
           })
         : undefined;
-    const verboseLevel = entry?.verboseLevel ?? cfg.agents?.defaults?.verboseDefault;
+    const verboseLevel = entry?.verboseLevel ?? resolveAgentVerboseDefault(cfg, sessionAgentId);
     if (sessionInfo) {
       sessionInfo.thinkingLevel = thinkingLevel;
       sessionInfo.verboseLevel = verboseLevel;
@@ -532,7 +536,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
       sessionId,
       messages,
       defaults,
-      activity: messages.flatMap((message) => activity.get(message) ?? []),
+      activity,
       ...(sessionInfo ? { sessionInfo } : {}),
       thinkingLevel,
       fastMode: entry?.fastMode,
@@ -560,6 +564,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
       key: opts.key,
       agentId: opts.agentId,
     });
+    const catalogs = createSessionPatchCatalogPreparation((agentId) =>
+      loadPreparedModelCatalogSnapshot({ config: cfg, agentId, readOnly: true }),
+    );
     const applied = await applySessionPatchProjection<{ ok: false; error: ErrorShape }>({
       ...(opts.label === undefined ? { sessionKeys: target.storeKeys } : {}),
       storePath: target.storePath,
@@ -581,12 +588,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
           storeKey: primaryKey,
           agentId: target.agentId,
           patch: opts,
-          loadGatewayModelCatalogSnapshot: () =>
-            loadPreparedModelCatalogSnapshot({
-              config: cfg,
-              agentId: target.agentId,
-              readOnly: true,
-            }),
+          loadGatewayModelCatalogSnapshot: () => catalogs.load(target.agentId),
         }),
     });
     if (!applied.ok) {
@@ -598,7 +600,10 @@ export class EmbeddedTuiBackend implements TuiBackend {
       cfg,
       entries: [{ agentId: target.agentId, sessionKey: canonicalKey, entry: applied.entry }],
     });
+    const catalog = await catalogs.available(target.agentId);
     const projected = projectSessionPatchResult({
+      modelCatalog: catalog?.entries,
+      modelCatalogRouteVariants: catalog?.routeVariants,
       canonicalKey,
       cfg,
       entry: applied.entry,
@@ -689,18 +694,30 @@ export class EmbeddedTuiBackend implements TuiBackend {
       key: params.sessionKey,
       ...loadOptions,
     });
-    if (!entry?.sessionId) {
-      throw new Error("/btw requires an active session with existing context.");
-    }
     const resolvedModel = resolveSessionModelRef(cfg, entry, sessionAgentId);
+    if (!entry?.sessionId || !resolvedModel) {
+      throw new Error(resolvedModel ? BTW_NO_CONTEXT_MESSAGE : NO_MODEL_CONFIGURED_MESSAGE);
+    }
     const timeoutSeconds = timeoutSecondsFromMs(params.timeoutMs);
-    const { runBtwSideQuestion } = await import("../agents/btw.js");
-    const reply = await runBtwSideQuestion({
+    const [{ runSessionSideFork }, { listReadOnlyCoreToolIds }] = await Promise.all([
+      import("../agents/session-side-fork.js"),
+      import("../agents/core-tool-facts.js"),
+    ]);
+    const reply = await runSessionSideFork({
+      owner: "btw",
+      concurrentOwner: true,
+      prompt: { sideQuestion: params.question },
+      tools: [],
+      optionalTools: listReadOnlyCoreToolIds(),
+      requester: {
+        messageChannel: INTERNAL_MESSAGE_CHANNEL,
+        messageProvider: INTERNAL_MESSAGE_CHANNEL,
+        senderId: this.localSenderId,
+      },
       cfg,
       agentId: sessionAgentId,
       agentDir: resolveAgentDir(cfg, sessionAgentId),
-      provider: resolvedModel.provider,
-      model: resolvedModel.model,
+      ...resolvedModel,
       question: params.question,
       sessionEntry: entry,
       sessionStore: store,
@@ -717,16 +734,13 @@ export class EmbeddedTuiBackend implements TuiBackend {
       messageChannel: INTERNAL_MESSAGE_CHANNEL,
       messageProvider: INTERNAL_MESSAGE_CHANNEL,
       currentChannelId: INTERNAL_MESSAGE_CHANNEL,
+      senderId: this.localSenderId,
     });
-    const text = reply?.text?.trim() ?? "";
+    const text = reply.text.trim();
     if (!text) {
       throw new Error("/btw produced no answer.");
     }
-    return {
-      sessionKey: canonicalKey,
-      text,
-      isError: reply?.isError === true,
-    };
+    return { sessionKey: canonicalKey, text };
   }
 
   async getGatewayStatus() {
@@ -757,7 +771,14 @@ export class EmbeddedTuiBackend implements TuiBackend {
     await this.ready;
     await this.preparedModelRuntime.waitUntilReady();
     const cfg = getRuntimeConfig();
-    const agentId = opts?.agentId ?? resolveDefaultAgentId(cfg);
+    const selected = opts?.sessionKey
+      ? await loadGatewaySessionEntryReadOnlyInWorker({
+          cfg,
+          key: opts.sessionKey,
+          agentId: opts.agentId,
+        })
+      : undefined;
+    const agentId = selected?.agentId ?? opts?.agentId ?? resolveDefaultAgentId(cfg);
     return await withPreparedModelCatalogOwner(
       { config: cfg, agentId, readOnly: true },
       async (snapshot) =>
@@ -771,6 +792,12 @@ export class EmbeddedTuiBackend implements TuiBackend {
               },
             },
             agentId,
+            readScope: selected && {
+              agentId,
+              sessionKey: selected.canonicalKey,
+              storePath: selected.storePath,
+              sessionEntry: selected.entry,
+            },
             params: { includeDetails: true },
           })
         ).models,
@@ -805,9 +832,17 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async runUsageCostCommand(opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0]) {
     await this.ready;
+    this.scheduler.signal.throwIfAborted();
+    return this.costWork.track(() => this.readUsageCostCommand(opts));
+  }
+
+  private async readUsageCostCommand(
+    opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0],
+  ) {
     const { cfg, agentId, canonicalKey, storePath, entry } =
       await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: getRuntimeConfig(),
+        signal: this.costWork.signal,
         key: opts.sessionKey,
         ...(opts.agentId ? { agentId: opts.agentId } : {}),
       });
@@ -824,127 +859,12 @@ export class EmbeddedTuiBackend implements TuiBackend {
     };
   }
 
-  private enqueuePendingLocalMessage(params: {
-    runScope: { sessionKey: string; agentId?: string };
-    message: string;
-    settings: QueueSettings;
-    fallbackRunId: string;
-  }):
-    | { kind: "handled"; runId: string }
-    | { kind: "enqueue"; queue: NonNullable<LocalRunState["pendingQueue"]> } {
-    const pendingMessages: LocalPendingMessage[] = [];
-    for (const run of this.runs.values()) {
-      if (this.isSameRunScope(run, params.runScope) && run.pendingQueue) {
-        run.pendingQueue.messages.forEach((message, messageIndex) => {
-          pendingMessages.push({ run, messageIndex, message });
-        });
-      }
-    }
-    const overflowQueue = {
-      items: [...pendingMessages],
-      cap: params.settings.cap ?? DEFAULT_QUEUE_CAP,
-      dropPolicy: params.settings.dropPolicy ?? DEFAULT_QUEUE_DROP,
-      droppedCount: 0,
-      summaryLines: [] as string[],
-    };
-    const admitted = applyQueueDropPolicy({
-      queue: overflowQueue,
-      summarize: (item) => item.message,
-    });
-    if (!admitted) {
-      return { kind: "handled", runId: params.fallbackRunId };
-    }
-
-    const retained = new Set(overflowQueue.items);
-    const droppedByRun = new Map<LocalRunState, number[]>();
-    for (const dropped of pendingMessages) {
-      if (retained.has(dropped)) {
-        continue;
-      }
-      const indices = droppedByRun.get(dropped.run) ?? [];
-      indices.push(dropped.messageIndex);
-      droppedByRun.set(dropped.run, indices);
-    }
-    const inheritedSummaryLines: string[] = [];
-    for (const [run, indices] of droppedByRun) {
-      for (const index of indices.toSorted((a, b) => b - a)) {
-        run.pendingQueue?.messages.splice(index, 1);
-      }
-      if (run.pendingQueue?.messages.length === 0) {
-        inheritedSummaryLines.push(...run.pendingQueue.summaryLines);
-        overflowQueue.droppedCount += run.pendingQueue.droppedCount;
-        run.controller.abort();
-      }
-    }
-    overflowQueue.summaryLines.unshift(...inheritedSummaryLines);
-    if (overflowQueue.summaryLines.length > overflowQueue.cap) {
-      overflowQueue.summaryLines.splice(0, overflowQueue.summaryLines.length - overflowQueue.cap);
-    }
-
-    const enqueuedAt = Date.now();
-    for (const run of this.runs.values()) {
-      if (!this.isSameRunScope(run, params.runScope) || !run.pendingQueue) {
-        continue;
-      }
-      run.pendingQueue.lastEnqueuedAt = enqueuedAt;
-      run.pendingQueue.debounceMs = params.settings.debounceMs ?? DEFAULT_QUEUE_DEBOUNCE_MS;
-    }
-
-    if (params.settings.mode === "collect") {
-      const target = [...this.runs.entries()].findLast(
-        ([, run]) => this.isSameRunScope(run, params.runScope) && run.pendingQueue,
-      );
-      const targetQueue = target?.[1].pendingQueue;
-      if (target && targetQueue?.mode === "collect" && !target[1].controller.signal.aborted) {
-        const [targetRunId] = target;
-        targetQueue.messages.push(params.message);
-        targetQueue.dropPolicy = params.settings.dropPolicy ?? DEFAULT_QUEUE_DROP;
-        targetQueue.droppedCount += overflowQueue.droppedCount;
-        targetQueue.summaryLines.push(...overflowQueue.summaryLines);
-        return { kind: "handled", runId: targetRunId };
-      }
-    }
-
-    return {
-      kind: "enqueue",
-      queue: {
-        mode: params.settings.mode === "collect" ? "collect" : "followup",
-        messages: [params.message],
-        debounceMs: params.settings.debounceMs ?? DEFAULT_QUEUE_DEBOUNCE_MS,
-        lastEnqueuedAt: enqueuedAt,
-        dropPolicy: params.settings.dropPolicy ?? DEFAULT_QUEUE_DROP,
-        droppedCount: overflowQueue.droppedCount,
-        summaryLines: overflowQueue.summaryLines,
-      },
-    };
-  }
-
-  private findQueuedSessionRunPromise(params: {
-    sessionKey: string;
-    agentId?: string;
-  }): QueuedSessionRun | undefined {
-    let queuedAfter: QueuedSessionRun | undefined;
-    for (const [runId, run] of this.runs) {
-      if (this.isSameRunScope(run, params) && !run.question && run.promise) {
-        queuedAfter = { runId, run, promise: run.promise };
-      }
-    }
-    return queuedAfter;
-  }
-
   private abortSessionRuns(params: { sessionKey: string; agentId?: string }) {
     for (const run of this.runs.values()) {
-      if (this.isSameRunScope(run, params) && !run.question && this.isAbortableRun(run)) {
+      if (isSameLocalRunScope(run, params) && !run.question && this.isAbortableRun(run)) {
         run.controller.abort();
       }
     }
-  }
-
-  private isSameRunScope(run: LocalRunState, params: { sessionKey: string; agentId?: string }) {
-    return (
-      run.sessionKey === params.sessionKey &&
-      (params.sessionKey !== "global" || run.agentId === params.agentId)
-    );
   }
 
   private isAbortableRun(run: LocalRunState): boolean {
@@ -1127,9 +1047,13 @@ export class EmbeddedTuiBackend implements TuiBackend {
       this.ensureRunRegistered(evt.runId, run);
     }
 
+    const explicitFollowupStarted = run.explicitFollowup && lifecyclePhase === "start";
+    if (explicitFollowupStarted) {
+      delete run.explicitFollowup;
+    }
     this.emitRun("agent", evt.runId, run, {
       stream: evt.stream,
-      data: evt.data,
+      data: explicitFollowupStarted ? { ...evt.data, explicitFollowup: true } : evt.data,
     });
 
     if (evt.stream === "assistant" || (evt.stream === "tool" && evt.data?.phase === "start")) {
@@ -1171,7 +1095,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
         (snapshot.appendedText !== undefined || run.lastBroadcastText === undefined) &&
         !assistantLiveChatInput.replace
       ) {
-        // Materialize snapshots at presentation cadence, before the TUI parses full messages.
         run.textUpdates ??= createDraftStreamLoop<boolean>({
           throttleMs: 75,
           coalesceInFlight: true,
@@ -1218,15 +1141,11 @@ export class EmbeddedTuiBackend implements TuiBackend {
   }
 
   private async runTurn(runId: string, run: LocalRunState, opts: ChatSendOptions) {
-    // This turn owns its state until finally; stop waits for owned promises before clearing runs.
     const { controller, queuedAfter } = run;
     try {
       if (queuedAfter) {
         try {
-          await Promise.race([
-            waitForQueuedLocalRun(queuedAfter, runId),
-            waitForAbortSignal(controller.signal),
-          ]);
+          await waitForAbortSignal(controller.signal, waitForQueuedLocalRun(queuedAfter, runId));
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
           this.emitChatTerminal(
@@ -1244,18 +1163,19 @@ export class EmbeddedTuiBackend implements TuiBackend {
       }
       delete run.queuedAfter;
       let message = opts.message;
+      let images = toEmbeddedImages(opts.attachments);
       if (run.pendingQueue) {
         await waitForQueueDebounce(run.pendingQueue, controller.signal);
         if (controller.signal.aborted) {
           this.emitChatTerminal(runId, run, "aborted");
           return;
         }
-        message = buildLocalQueuedPrompt(run.pendingQueue);
+        const queuedPrompt = buildLocalQueuedPrompt(run.pendingQueue);
+        message = queuedPrompt.message;
+        images = queuedPrompt.images;
         delete run.pendingQueue;
       }
       if (queuedAfter) {
-        // A turn may have queued behind another local run while a config write published a new
-        // generation. Recheck at actual model admission so it cannot use stale facts.
         await this.preparedModelRuntime.waitUntilReady();
         if (controller.signal.aborted) {
           this.emitChatTerminal(runId, run, "aborted");
@@ -1282,7 +1202,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
           agentId: run.agentId,
           question: run.question,
           text: result.text,
-          ...(result.isError ? { isError: true } : {}),
         });
         this.emitChatTerminal(runId, run, "final");
         return;
@@ -1295,11 +1214,8 @@ export class EmbeddedTuiBackend implements TuiBackend {
       });
       const result = await agentCommandFromIngress(
         {
-          // The per-message timestamp prefix is applied at the single LLM
-          // boundary (normalizeMessagesForLlmBoundary) from each message's own
-          // timestamp, so the current turn and historical turns carry identical
-          // bytes on the wire. See: https://github.com/openclaw/openclaw/issues/3658
           message,
+          ...(images?.length ? { images } : {}),
           sessionKey: canonicalKey,
           agentId,
           ...(entry?.sessionId ? { sessionId: entry.sessionId } : {}),
@@ -1308,6 +1224,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
           channel: INTERNAL_MESSAGE_CHANNEL,
           runContext: {
             messageChannel: INTERNAL_MESSAGE_CHANNEL,
+            senderId: this.localSenderId,
           },
           timeout: timeoutSecondsFromMs(opts.timeoutMs),
           runId,
@@ -1328,7 +1245,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
       if (run.terminalState !== "final") {
         const finalText = payloadText(result?.payloads);
-        // A completed response is authoritative; keep the stream only when it has no final text.
         if (finalText) {
           run.buffer = finalText;
         }
@@ -1338,7 +1254,12 @@ export class EmbeddedTuiBackend implements TuiBackend {
         this.emitChatTerminal(runId, run, "final", stopReason);
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage =
+        isAgentHarnessPreflightError(error) && error.userMessage
+          ? error.userMessage
+          : error instanceof Error
+            ? error.message
+            : String(error);
       const outcome = findAgentRunTerminalOutcome(error);
       this.projectTerminalOutcome(
         runId,
@@ -1353,4 +1274,3 @@ export class EmbeddedTuiBackend implements TuiBackend {
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

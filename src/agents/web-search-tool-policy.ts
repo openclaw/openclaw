@@ -2,13 +2,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { resolveEffectiveToolPolicy, resolveGroupToolPolicy } from "./agent-tools.policy.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
-import type { SandboxToolPolicy } from "./sandbox.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 import {
   resolveScheduledToolCallerContext,
   type ScheduledToolPolicyContext,
 } from "./scheduled-tool-policy.js";
 import { resolveSenderToolPolicy } from "./sender-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
+import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "./tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js";
 
@@ -46,7 +47,12 @@ type WebSearchToolPolicyResolution = {
   persistentAllowed: boolean;
 };
 
-/** Resolves current and sender-independent policy for the managed web_search tool. */
+export function resolveWebSearchToolPolicyAsync(
+  params: WebSearchToolPolicyParams,
+): Promise<WebSearchToolPolicyResolution> {
+  return withPreparedSessionCapabilityRead(() => resolveWebSearchToolPolicy(params));
+}
+
 export function resolveWebSearchToolPolicy(
   params: WebSearchToolPolicyParams,
 ): WebSearchToolPolicyResolution {
@@ -86,7 +92,6 @@ export function resolveWebSearchToolPolicy(
     messageProvider: callerContext.local
       ? params.messageProvider
       : (callerContext.channel ?? undefined),
-    groupId: params.groupId,
     groupChannel: params.groupChannel,
     groupSpace: params.groupSpace,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,
@@ -138,7 +143,6 @@ export function resolveWebSearchToolPolicy(
     requesterPolicies.inheritedToolPolicy,
   ];
   return {
-    // Runtime caps apply only to this turn; persistent policy keeps provider sessions reusable.
     allowed:
       isRuntimeToolAllowed("web_search", params.runtimeToolAllowlist) &&
       isToolAllowedByPolicies("web_search", [

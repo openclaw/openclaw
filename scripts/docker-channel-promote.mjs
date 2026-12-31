@@ -162,8 +162,6 @@ export function promoteDockerChannel(params, options = {}) {
   const verifyAttestationsImpl = options.verifyAttestationsImpl ?? verifyDockerAttestations;
   const plan = createDockerChannelPromotionPlan(params);
 
-  // Resolve every version-specific source before the first alias write. A missing
-  // release variant must not leave the channel partially promoted.
   const resolved = plan.promotions.map((promotion) => {
     const sourceDigest = inspectManifestDigest(promotion.sourceRef, execFileSyncImpl);
     return {
@@ -173,8 +171,6 @@ export function promoteDockerChannel(params, options = {}) {
     };
   });
 
-  // Attestation checks and writes share these digest refs so a concurrent tag
-  // rewrite cannot swap the content between verification and promotion.
   verifyAttestationsImpl({
     imageRefs: resolved.map((promotion) => promotion.sourceDigestRef),
     requiredPlatforms: REQUIRED_PLATFORMS,
@@ -188,8 +184,6 @@ export function promoteDockerChannel(params, options = {}) {
 
   for (const promotion of resolved) {
     const targetArgs = promotion.targetRefs.flatMap((targetRef) => ["--tag", targetRef]);
-    // Candidate publication carries the admission owner through all source and
-    // rollback reads. Standalone historical promotions retain their own gate.
     runDocker(
       [
         "buildx",

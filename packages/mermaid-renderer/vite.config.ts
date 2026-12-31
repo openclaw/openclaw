@@ -1,17 +1,16 @@
 import { copyFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
-import { mermaidClassicBundlePlugin } from "./vite-plugin.ts";
+import { peleClassicBundlePlugin } from "./vite-plugin.ts";
 
 const output = fileURLToPath(new URL("../../apps/shared/mermaid/assets/mermaid", import.meta.url));
 
 export default defineConfig({
   base: "./",
-  // Native builds run directly from source, before workspace dist files exist.
   resolve: { tsconfigPaths: true },
   worker: {
     format: "iife",
-    plugins: () => [mermaidClassicBundlePlugin()],
+    plugins: () => [peleClassicBundlePlugin()],
     rolldownOptions: {
       output: { codeSplitting: false },
     },
@@ -28,7 +27,7 @@ export default defineConfig({
     },
   },
   plugins: [
-    mermaidClassicBundlePlugin(),
+    peleClassicBundlePlugin(),
     {
       name: "native-mermaid-document",
       async closeBundle() {

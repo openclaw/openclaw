@@ -5,12 +5,11 @@ import { readExternalCliBootstrapCredential } from "./external-cli-sync.js";
 import { isSafeToAdoptBootstrapOAuthIdentity } from "./oauth-shared.js";
 import type { OAuthCredential } from "./types.js";
 
-export type OAuthBootstrapCredentialReader = (params: {
+type OAuthBootstrapCredentialReader = (params: {
   profileId: string;
   credential: OAuthCredential;
 }) => OAuthCredential | null;
 
-/** Select local OAuth unless a safe external bootstrap credential should win. */
 export function resolveEffectiveOAuthCredentialCore(params: {
   profileId: string;
   credential: OAuthCredential;

@@ -134,6 +134,9 @@
           "cacheWrite": 0,
           "total": 0
         },
+        "cacheTelemetry": {
+          "state": "unavailable"
+        },
         "contextUsage": {
           "state": "available",
           "promptTokens": 7,
@@ -276,6 +279,9 @@
           "cacheRead": 0,
           "cacheWrite": 0,
           "total": 0
+        },
+        "cacheTelemetry": {
+          "state": "unavailable"
         },
         "contextUsage": {
           "state": "available",

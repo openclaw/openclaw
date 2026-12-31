@@ -1,4 +1,3 @@
-/** Integration coverage for plugin status compatibility output and installed-index state. */
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
@@ -34,6 +33,7 @@ describe("plugin compatibility snapshot notices", () => {
     });
     const stateDir = makePluginLoaderTempDir();
     const config = {
+      agents: { entries: { main: { workspace: plugin.dir } } },
       plugins: {
         load: { paths: [plugin.file] },
         allow: [plugin.id],
@@ -42,14 +42,11 @@ describe("plugin compatibility snapshot notices", () => {
 
     withEnv({ OPENCLAW_STATE_DIR: stateDir }, () => {
       useNoBundledPlugins();
-      const params = { config, workspaceDir: plugin.dir, env: process.env };
+      const params = { config };
 
       expect(buildPluginCompatibilitySnapshotNotices(params)).toStrictEqual([]);
       expect(fs.existsSync(runtimeMarker)).toBe(false);
 
-      // Activate through the resolved runtime context like Gateway and CLI loads do:
-      // the load identity includes the resolved physical sources, and the snapshot
-      // path only reuses an active registry whose identity matches exactly.
       const registry = loadOpenClawPlugins(
         buildPluginRuntimeLoadOptions(resolvePluginRuntimeLoadContext(params), { cache: false }),
       );

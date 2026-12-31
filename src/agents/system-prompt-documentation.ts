@@ -7,29 +7,36 @@ export function buildDocumentationSection(params: {
 }): string[] {
   const docsPath = params.docsPath?.trim();
   const sourcePath = params.sourcePath?.trim();
-  const docsUnavailable =
-    params.sandboxed &&
-    !docsPath &&
-    !["web_fetch", "web_search", "browser"].some((name) => params.availableTools.has(name));
+  const webRetrieval = ["web_fetch", "web_search", "browser"].some((name) =>
+    params.availableTools.has(name),
+  );
+  const docsUnavailable = params.sandboxed && !docsPath && !webRetrieval;
+  const capabilityChecks = [
+    params.availableTools.has("session_status")
+      ? "`session_status` with `capabilities=true`"
+      : undefined,
+    webRetrieval
+      ? "the docs index https://docs.openclaw.ai/llms.txt"
+      : docsPath
+        ? "the local docs"
+        : undefined,
+  ].filter((check): check is string => check !== undefined);
   return [
     "## Documentation",
-    docsPath ? `Docs: ${docsPath}` : "Docs: https://docs.openclaw.ai",
-    docsPath ? "Mirror: https://docs.openclaw.ai" : undefined,
-    sourcePath ? `Source: ${sourcePath}` : "Source: https://github.com/openclaw/openclaw",
     docsPath
-      ? `OpenClaw behavior questions: docs first${params.readToolName ? ` via \`${params.readToolName}\`/local search` : " using available tools"}. AGENTS/project/workspace/profile/memory = instructions/user memory, not product design truth.`
+      ? `Docs: ${docsPath} (mirror: https://docs.openclaw.ai)`
+      : "Docs: https://docs.openclaw.ai",
+    sourcePath ? `Source: ${sourcePath}` : "Source: https://github.com/openclaw/openclaw",
+    "Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).",
+    docsPath
+      ? `OpenClaw behavior: read docs first${params.readToolName ? ` (\`${params.readToolName}\` or local search)` : ""}. AGENTS.md, workspace files, and memory are not product truth.${sourcePath ? " Read source when docs are silent or stale." : ""}`
       : docsUnavailable
-        ? "OpenClaw behavior questions: say docs could not be checked; mark recalled behavior as unverified. AGENTS/project/workspace/profile/memory = instructions/user memory, not product design truth."
-        : "OpenClaw behavior questions: docs mirror first when web exists. AGENTS/project/workspace/profile/memory = instructions/user memory, not product design truth.",
+        ? "OpenClaw behavior: say the docs could not be checked and mark recall as unverified. AGENTS.md, workspace files, and memory are not product truth."
+        : "OpenClaw behavior: read the docs mirror first when a web tool exists, then the GitHub source when docs are silent or stale. AGENTS.md, workspace files, and memory are not product truth.",
     params.availableTools.has("gateway")
-      ? "Config field: use `gateway(config.schema.lookup)` with an exact path only when that action is exposed by the tool schema. Otherwise use `docs/gateway/configuration.md` and `docs/gateway/configuration-reference.md`."
-      : "Configuration docs: `docs/gateway/configuration.md`, `docs/gateway/configuration-reference.md`.",
-    sourcePath
-      ? "If docs are silent/stale, say so and inspect local source."
-      : docsUnavailable
-        ? undefined
-        : "If docs are silent/stale, say so and inspect GitHub source.",
-    "Diagnosis: run `openclaw status` when possible; ask only if blocked.",
+      ? "Config fields: `gateway(config.schema.lookup)` when exposed, otherwise docs/gateway/configuration(-reference).md."
+      : "Config docs: docs/gateway/configuration(-reference).md.",
+    `A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, ${capabilityChecks.length ? `check ${capabilityChecks.join(", then ")}.` : "say what could not be checked."} Diagnose with \`openclaw status\` when possible.`,
     "",
   ].filter((line): line is string => line !== undefined);
 }

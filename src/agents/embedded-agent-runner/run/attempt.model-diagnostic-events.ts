@@ -1,3 +1,5 @@
+import { observeAsyncIterator } from "@openclaw/llm-core";
+import { getEventStreamEndTime } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -22,8 +24,6 @@ async function safeReturnIterator(
   trackCleanup: ReturnType<typeof captureAsyncWorkTracker>,
 ): Promise<void> {
   const returnResult = trackCleanup(() => iterator.return?.());
-  // Early consumer return should not hang diagnostic completion forever; give
-  // provider cleanup a short chance, then emit completion for the observed call.
   await settlesWithin(
     Promise.resolve(returnResult).catch(() => undefined),
     MODEL_CALL_STREAM_RETURN_TIMEOUT_MS,
@@ -41,9 +41,31 @@ function observeModelCallIterator<T>(
   observeSharedResult: () => Promise<unknown>,
 ): AsyncIterableIterator<T> {
   const trackCleanup = captureAsyncWorkTracker();
-  let started = false;
+  const observed = observeAsyncIterator({
+    iterator: () => iterator,
+    onEvent: (chunk) => lifecycle.observeChunk(chunk),
+    onDone() {
+      if (!lifecycle.observer.state.terminalError) {
+        void trackCleanup(observeSharedResult).catch(() => undefined);
+      } else {
+        lifecycle.emitCompleted();
+      }
+    },
+    onError: (error) => lifecycle.emitError(error),
+    onClose(_iterator, reason) {
+      if (reason === "return") {
+        return safeReturnIterator(iterator, trackCleanup).then(() => lifecycle.emitCompleted());
+      }
+      return undefined;
+    },
+    async onUnopenedReturn(value) {
+      await safeReturnIterator(iterator, trackCleanup);
+      lifecycle.emitCompleted();
+      return { done: true, value };
+    },
+  });
   let returning: Promise<IteratorResult<T>> | undefined;
-  const observed = observe();
+  const advance = () => observed.next();
   return {
     [Symbol.asyncIterator]() {
       return this;
@@ -52,67 +74,16 @@ function observeModelCallIterator<T>(
       if (returning) {
         return returning.then(() => ({ done: true as const, value: undefined }));
       }
-      started = true;
-      return lifecycle.runInTransportContext(() => observed.next());
+      return lifecycle.runInTransportContext(advance);
     },
     return(value) {
-      returning ??= lifecycle.runInTransportContext(() =>
-        started
-          ? observed.return(value)
-          : Promise.resolve().then(async () => {
-              // An unopened async generator skips its finally block. Forward closure
-              // explicitly so inner stream owners can settle their admitted repairs.
-              await safeReturnIterator(iterator, trackCleanup);
-              lifecycle.emitCompleted();
-              return { done: true as const, value };
-            }),
-      );
+      returning ??= lifecycle.runInTransportContext(() => observed.return(value));
       return returning;
     },
     throw(error) {
-      started = true;
       return lifecycle.runInTransportContext(() => observed.throw(error));
     },
   };
-
-  async function* observe(): AsyncGenerator<T> {
-    // Tracks whether the underlying iterator terminated on its own (done or threw).
-    // This is independent of state.terminalEventEmitted: result() can emit the
-    // terminal event first, but the abandoned iterator still needs return() cleanup.
-    let iteratorSettled = false;
-    try {
-      for (;;) {
-        const next = await iterator.next();
-        if (next.done) {
-          iteratorSettled = true;
-          break;
-        }
-        const chunk = next.value;
-        lifecycle.observeChunk(chunk);
-        yield chunk;
-      }
-      // EOF can precede result decorators' settlement. Retain that work through
-      // owner cleanup without delaying drain-only consumers or losing failures.
-      if (!lifecycle.observer.state.terminalError) {
-        void trackCleanup(observeSharedResult).catch(() => undefined);
-      } else {
-        lifecycle.emitCompleted();
-      }
-    } catch (err) {
-      iteratorSettled = true;
-      throwModelCallError(lifecycle, err);
-    } finally {
-      if (!iteratorSettled) {
-        // A consumer can stop reading before the provider emits done/error — e.g.
-        // the agent loop returns on the terminal event after awaiting result().
-        // Close the underlying iterator for provider cleanup (idle-timeout abort
-        // listeners, SSE readers) even when result() already emitted the terminal
-        // event; lifecycle completion self-dedupes via state.terminalEventEmitted.
-        await safeReturnIterator(iterator, trackCleanup);
-        lifecycle.emitCompleted();
-      }
-    }
-  }
 }
 
 function createSharedResultObserver(
@@ -120,20 +91,20 @@ function createSharedResultObserver(
   lifecycle: ModelCallLifecycle,
 ): MutableAssistantMessageEventStream["result"] {
   const resultFn = stream.result.bind(stream);
-  // The stream contract exposes one no-argument final result. Share observation
-  // across iterator exhaustion and explicit callers, including rejected results.
   let cached: ReturnType<MutableAssistantMessageEventStream["result"]> | undefined;
   return () => {
     if (!cached) {
       cached = Promise.resolve()
         .then(() => lifecycle.runInTransportContext(resultFn))
         .then((resolved) => {
+          if (lifecycle.observer.request.observeOutputTiming) {
+            lifecycle.observer.request.completionEndAt = getEventStreamEndTime(stream);
+          }
           lifecycle.observer.observeFinalResult(lifecycle.eventBase, lifecycle.startedAt, resolved);
           lifecycle.emitCompleted();
           return resolved;
         })
         .catch((err: unknown) => throwModelCallError(lifecycle, err));
-      // Drain-only consumers never await this promise; retain rejection for callers.
       void cached.catch(() => undefined);
     }
     return cached;
@@ -144,6 +115,7 @@ function observeModelCallStream(
   stream: MutableAssistantMessageEventStream,
   lifecycle: ModelCallLifecycle,
 ): MutableAssistantMessageEventStream {
+  lifecycle.bindStream(stream);
   const observedResult = createSharedResultObserver(stream, lifecycle);
   const observedIterator = () => {
     try {
@@ -157,7 +129,6 @@ function observeModelCallStream(
       throw error;
     }
   };
-  // StreamFn exposes iteration and its final result, not provider implementation methods.
   return {
     [Symbol.asyncIterator]: observedIterator,
     result: observedResult,
@@ -179,15 +150,17 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
     );
     const lifecycle = createModelLifecycle({
       ctx,
+      model,
       options,
       requestTimeoutMs,
-      createObserver: (capturePromptStats) =>
+      createObserver: (capturePromptStats, captureByteStats) =>
         createModelObserver({
-          config: ctx.config,
+          diagnosticOwner: ctx.diagnosticOwner,
           streamContext,
           contentCapture: ctx.contentCapture,
           suppressPluginHooks: ctx.suppressPluginHooks,
           capturePromptStats,
+          captureByteStats,
           measurePromptStats,
         }),
     });

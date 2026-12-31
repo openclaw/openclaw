@@ -4,6 +4,7 @@ import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-run
 import { makeProxyFetch } from "openclaw/plugin-sdk/fetch-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { asBoolean } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchWithTimeout, runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { normalizeTelegramBotInfo, type TelegramBotInfo } from "./bot-info.js";
 import {
@@ -44,11 +45,12 @@ export type TelegramProbeOptions = {
 
 const probeTransportCache = new Map<string, TelegramTransport>();
 const MAX_PROBE_TRANSPORT_CACHE_SIZE = 64;
-// Generous cap: Telegram Bot API responses for getMe/getWebhookInfo are always < 1 KiB.
-// 4 MiB guards against a misbehaving or hostile API endpoint streaming an oversized payload.
 const TELEGRAM_BOT_API_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
-function resolveProbeTransport(token: string, options?: TelegramProbeOptions): TelegramTransport {
+export function resolveProbeTransport(
+  token: string,
+  options?: TelegramProbeOptions,
+): TelegramTransport {
   const cacheIdentity = options?.accountId?.trim() || token;
   const cacheIdentityKind = options?.accountId?.trim() ? "account" : "token";
   const proxyKey = options?.proxyUrl?.trim() ?? "";
@@ -81,11 +83,10 @@ function resolveProbeTransport(token: string, options?: TelegramProbeOptions): T
   return transport;
 }
 
-function normalizeBoolean(value: unknown): boolean | null {
-  return typeof value === "boolean" ? value : null;
-}
-
-async function readTelegramDiagnosticJson(response: Response, timeoutMs: number): Promise<unknown> {
+export async function readTelegramDiagnosticJson(
+  response: Response,
+  timeoutMs: number,
+): Promise<unknown> {
   const body = await readResponseWithLimit(response, TELEGRAM_BOT_API_MAX_RESPONSE_BYTES, {
     timeoutMs,
     chunkTimeoutMs: timeoutMs / 2,
@@ -136,7 +137,6 @@ export async function probeTelegram(
       let meRes: Response | null = null;
       let fetchError: unknown = null;
 
-      // Retry loop for initial connection (handles network/DNS startup races)
       for (let i = 0; i < 3; i++) {
         const remainingBudgetMs = resolveRemainingBudgetMs();
         if (remainingBudgetMs <= 0 || abortSignal?.aborted) {
@@ -150,10 +150,6 @@ export async function probeTelegram(
           if (abortSignal?.aborted) {
             throw err;
           }
-          // On timeout or network error, promote the transport to its IPv4
-          // fallback dispatcher so the next retry (and all future probes
-          // sharing this cached transport) skip the stalled IPv6 path.
-          // Keep the original socket code in transport fallback diagnostics.
           transport.forceFallback?.("check timeout/network error", err);
           if (i < 2) {
             const remainingAfterAttemptMs = resolveRemainingBudgetMs();
@@ -197,21 +193,20 @@ export async function probeTelegram(
       }
       result.bot = {
         id: typeof bot.id === "number" ? bot.id : null,
-        isBot: normalizeBoolean(bot.is_bot),
+        isBot: asBoolean(bot.is_bot) ?? null,
         firstName: typeof bot.first_name === "string" ? bot.first_name : null,
         username: typeof bot.username === "string" ? bot.username : null,
-        canJoinGroups: normalizeBoolean(bot.can_join_groups),
-        canReadAllGroupMessages: normalizeBoolean(bot.can_read_all_group_messages),
-        canManageBots: normalizeBoolean(bot.can_manage_bots),
-        supportsInlineQueries: normalizeBoolean(bot.supports_inline_queries),
-        canConnectToBusiness: normalizeBoolean(bot.can_connect_to_business),
-        hasMainWebApp: normalizeBoolean(bot.has_main_web_app),
-        hasTopicsEnabled: normalizeBoolean(bot.has_topics_enabled),
-        allowsUsersToCreateTopics: normalizeBoolean(bot.allows_users_to_create_topics),
+        canJoinGroups: asBoolean(bot.can_join_groups) ?? null,
+        canReadAllGroupMessages: asBoolean(bot.can_read_all_group_messages) ?? null,
+        canManageBots: asBoolean(bot.can_manage_bots) ?? null,
+        supportsInlineQueries: asBoolean(bot.supports_inline_queries) ?? null,
+        canConnectToBusiness: asBoolean(bot.can_connect_to_business) ?? null,
+        hasMainWebApp: asBoolean(bot.has_main_web_app) ?? null,
+        hasTopicsEnabled: asBoolean(bot.has_topics_enabled) ?? null,
+        allowsUsersToCreateTopics: asBoolean(bot.allows_users_to_create_topics) ?? null,
       };
 
       if (includeWebhookInfo) {
-        // Try to fetch webhook info, but don't fail health if it errors.
         try {
           const webhookRemainingBudgetMs = resolveRemainingBudgetMs();
           if (webhookRemainingBudgetMs > 0) {
@@ -234,7 +229,6 @@ export async function probeTelegram(
           if (abortSignal?.aborted) {
             throw err;
           }
-          // ignore webhook errors for probe
         }
       }
 

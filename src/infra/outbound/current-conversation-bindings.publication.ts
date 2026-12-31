@@ -25,11 +25,11 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "../sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../sqlite-worker-operation-settlement.js";
 import type { SessionBindingRecord } from "./session-binding.types.js";
 
 type CurrentConversationBindingPublication = {
   receipt: SqliteCommitReceipt<SessionBindingRecord>;
-  /** Exact reverse-index scopes touched; these are invalidations, not complete set postimages. */
   sessionKeys: readonly string[];
 };
 
@@ -57,7 +57,6 @@ const state = resolveGlobalSingleton(
     capture: new AsyncLocalStorage<BindingChange[]>(),
     installingFacts: 0,
     facts: new Set<(publication: CurrentConversationBindingFactChange) => void>(),
-    observers: new Set<(publication: CurrentConversationBindingPublication) => void>(),
   }),
 );
 
@@ -134,23 +133,17 @@ function publicationState(publication: CurrentConversationBindingPublication) {
       installed = unknownPublication(publication);
       installFacts(installed);
     },
-    notify: () => notifyListeners(state.observers, installed),
+    notify() {},
   };
 }
 
-/** Owns binding-fact staging and observation; callers retain native/foreign authority guards. */
 export const currentConversationBindingPublication = {
   stage: stageCurrentConversationBindingChanges,
-  /** Install/invalidate prepared facts only; storage mutations belong in postcommit observers. */
   subscribeFacts(listener: (publication: CurrentConversationBindingFactChange) => void) {
     return registerListener(state.facts, listener);
   },
-  subscribe(listener: (publication: CurrentConversationBindingPublication) => void) {
-    return registerListener(state.observers, listener);
-  },
 };
 
-/** Called inside the owning write transaction using rows already read by its kernel. */
 function stageCurrentConversationBindingChanges(
   database: EngineConnection,
   changes: readonly BindingChange[],
@@ -171,7 +164,6 @@ function stageCurrentConversationBindingChanges(
   }
 }
 
-/** One receipt covers every changed row in this worker transaction, including mutating reads. */
 export function withCurrentConversationBindingWorkerReceipt<T>(
   database: EngineConnection,
   update: () => T,
@@ -181,7 +173,6 @@ export function withCurrentConversationBindingWorkerReceipt<T>(
     const changes = state.capture.getStore()!;
     if (changes.length) {
       const publication = capturePublication(database, changes);
-      // Even tombstone keys can exceed IPC limits; transport must not roll back a valid prune.
       deferSqliteWorkerCommitReceipt(
         database,
         serialize(publication).byteLength <= SQLITE_WORKER_MAX_MESSAGE_BYTES
@@ -213,7 +204,6 @@ function readPublication(value: unknown): CurrentConversationBindingPublication 
   };
 }
 
-/** Retain supersession until native settlement, independent of ordinary reply delivery. */
 export function withCurrentConversationBindingPublication(
   createAdmission: SqliteWorkerAdmissionFactory,
   identity: () => string,
@@ -267,28 +257,23 @@ export function withCurrentConversationBindingPublication(
       }
     });
     let finished = false;
-    const finish = owner.admission.finish.bind(owner.admission);
-    owner.admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        if (!finished) {
-          finished = true;
-          unsubscribe();
-          notifyListeners(state.facts, {
-            kind: "settled",
-            identity: identity(),
-            operation,
-            outcome:
-              !unknown && owner.admission.settlement?.kind === "completed"
-                ? published
-                  ? "published"
-                  : "unchanged"
-                : "unknown",
-          });
-        }
+    observeSqliteWorkerAdmissionFinish(owner.admission, () => {
+      if (!finished) {
+        finished = true;
+        unsubscribe();
+        notifyListeners(state.facts, {
+          kind: "settled",
+          identity: identity(),
+          operation,
+          outcome:
+            !unknown && owner.admission.settlement?.kind === "completed"
+              ? published
+                ? "published"
+                : "unchanged"
+              : "unknown",
+        });
       }
-    };
+    });
     observeSqliteWorkerCommittedFacts(owner.admission, ({ facts }) => {
       assertPublicationCurrent();
       if (isRecord(facts) && facts.kind === "unknown" && facts.identity === identity()) {

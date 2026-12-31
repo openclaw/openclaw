@@ -3,28 +3,20 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { GatewayRequestError } from "../../../ui/src/api/gateway.ts";
-import {
-  loadAgentFileContent,
-  saveAgentFile,
-  type AgentFilesState,
-} from "../../../ui/src/pages/agents/files.ts";
-import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.ts";
 import { createSandbox } from "../../agents/sandbox/fs-bridge.test-helpers.js";
 import { createRemoteShellSandboxFsBridge } from "../../agents/sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "../../agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { expectRpcFailure, expectRpcSuccess } from "../rpc-frame.test-support.js";
+import { callAgentHandler } from "./agents-mutate.test-support.js";
 import { agentsHandlers } from "./agents.js";
-import type { RespondFn } from "./types.js";
 
 function hashContent(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
-// The real remote scripts require GNU tools, as they do on the execution host.
 const hasGnuShell =
   process.platform !== "win32" &&
   spawnSync("stat", ["--version"], { encoding: "utf8" }).stdout?.includes("GNU coreutils");
@@ -69,13 +61,7 @@ function registerFileTests(storage: "local" | "remote") {
     method: "agents.files.list" | "agents.files.get" | "agents.files.set",
     params: Record<string, unknown>,
   ) {
-    const respond = vi.fn<RespondFn>();
-    await agentsHandlers[method]?.({
-      req: { type: "req", id: method, method, params: {} },
-      params,
-      client: null,
-      isWebchatConnect: () => false,
-      respond,
+    const respond = await callAgentHandler(agentsHandlers[method]!, method, params, {
       context: {
         getRuntimeConfig: () => ({ agents: { defaults: { workspace } } }),
         broadcast,
@@ -88,14 +74,14 @@ function registerFileTests(storage: "local" | "remote") {
 
   function setFile(
     content: string,
-    preconditions: { expectedHash?: string; expectedMissing?: boolean } = {},
+    preconditions: {
+      expectedHash?: string;
+      expectedMissing?: boolean;
+      expectedWorkspace?: string;
+    } = {},
     name = memory,
   ) {
     return invokeFiles("agents.files.set", { agentId: "main", name, content, ...preconditions });
-  }
-  function saveDraft(editor: AgentFilesState) {
-    const draft = expectDefined(editor.agentFileEditors[memory]?.draft, "editor draft");
-    return saveAgentFile(editor, "main", memory, draft);
   }
   function readFile(name = memory): string {
     return fs.readFileSync(path.join(storageDir, name), "utf8");
@@ -104,11 +90,21 @@ function registerFileTests(storage: "local" | "remote") {
     fs.writeFileSync(path.join(storageDir, name), content);
   }
 
-  it.each(["x", "é"])("bounds UTF-8 bytes (%s)", async (character) => {
-    const name = "AGENTS.md";
-    const accepted = character.repeat((2 * 1024 * 1024) / Buffer.byteLength(character));
+  it.each([
+    ["x", "AGENTS.md", 2],
+    ["é", "AGENTS.md", 2],
+    ["x", "IDENTITY.md", 4],
+  ] as const)("bounds UTF-8 bytes (%s, %s, %s MiB)", async (character, name, mebibytes) => {
+    const accepted = character.repeat((mebibytes * 1024 * 1024) / Buffer.byteLength(character));
     expect(await setFile(accepted, {}, name)).toMatchObject({ ok: true });
     expect(readFile(name)).toBe(accepted);
+    expect(await invokeFiles("agents.files.get", { agentId: "main", name })).toMatchObject({
+      ok: true,
+      payload: { file: { size: Buffer.byteLength(accepted) } },
+    });
+    expect(await setFile(accepted, { expectedHash: hashContent(accepted) }, name)).toMatchObject({
+      ok: true,
+    });
 
     await expect(setFile(`${accepted}x`, {}, name)).rejects.toThrow(
       "Workspace document exceeds its write bound",
@@ -140,44 +136,67 @@ function registerFileTests(storage: "local" | "remote") {
     }
   });
 
-  async function loadEditor(draft: string) {
-    const editor: AgentFilesState = {
-      client: createTestGatewayClient(async (method, params) => {
-        if ((method !== "agents.files.get" && method !== "agents.files.set") || !isRecord(params)) {
-          throw new Error(`Unexpected editor request: ${method}`);
+  it.each(
+    (
+      [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+      ] as const
+    ).flatMap((order) => [false, true].map((external) => ({ order, external }))),
+  )(
+    "preserves the creation winner (order=$order, external=$external)",
+    async ({ order, external }) => {
+      const contents = [...drafts, "# Memory\n- third operator\n"] as const;
+      const observations = await Promise.all(
+        order.map(() => invokeFiles("agents.files.get", { agentId: "main", name: memory })),
+      );
+      for (const observation of observations) {
+        expectRpcSuccess(observation, { workspace, file: { missing: true } });
+      }
+      const winner = external ? "# Memory\n- external editor\n" : contents[order[0]];
+      if (external) {
+        writeFile(winner);
+      }
+      const preconditions = { expectedMissing: true, expectedWorkspace: workspace };
+      for (const [position, index] of order.entries()) {
+        const result = await setFile(contents[index], preconditions);
+        if (!external && position === 0) {
+          expect(result).toMatchObject({ ok: true });
+        } else {
+          expectRpcFailure(result, { details: { type: "agent_file_conflict", name: memory } });
         }
-        const call = await invokeFiles(method, params);
-        if (call.error) {
-          throw new GatewayRequestError(call.error);
-        }
-        expect(call.ok).toBe(true);
-        return call.payload;
-      }),
-      connected: true,
-      requestGeneration: 0,
-      agents: { recordFile: () => null },
-      agentFilesLoading: false,
-      agentFilesError: null,
-      agentFileEditors: {},
-      agentFileConflict: null,
-      agentFileSaving: false,
-      agentFileWriteRevisions: new Map(),
-    };
-    expect(await loadAgentFileContent(editor, "main", memory)).toBe(true);
-    editor.agentFileEditors[memory] = { ...editor.agentFileEditors[memory], draft };
-    return editor;
-  }
+        expect(readFile()).toBe(winner);
+      }
+    },
+  );
 
-  it("preserves the first creation when two editors loaded a missing document", async () => {
-    const first = await loadEditor(drafts[0]);
-    const second = await loadEditor(drafts[1]);
-    expect(fs.existsSync(path.join(storageDir, memory))).toBe(false);
-    expect(await saveDraft(first)).toBe(true);
-    expect(readFile()).toBe(first.agentFileEditors[memory]?.draft);
-    expect(await saveDraft(second)).toBe(false);
-    expect(second.agentFileConflict).toBe(memory);
-    expect(second.agentFileEditors[memory]?.draft).toBe(drafts[1]);
+  it("rejects an old workspace binding even when the replacement matches the draft", async () => {
+    writeFile(original);
+    const originalStorage = storageDir;
+    const expectedWorkspace = workspace;
+    workspace = fs.realpathSync(tempDirs.make("openclaw-replacement-workspace-"));
+    storageDir = workspace;
+    writeFile(edited);
+    expectRpcFailure(
+      await setFile(edited, { expectedWorkspace, expectedHash: hashContent(original) }),
+      {
+        message: expect.stringContaining("workspace changed"),
+        details: { type: "agent_file_conflict", name: memory },
+      },
+    );
+    expect(readFile()).toBe(edited);
+    expect(
+      await setFile(drafts[0], {
+        expectedWorkspace: workspace,
+        expectedHash: hashContent(edited),
+      }),
+    ).toMatchObject({ ok: true });
     expect(readFile()).toBe(drafts[0]);
+    expect(fs.readFileSync(path.join(originalStorage, memory), "utf8")).toBe(original);
   });
 
   it.runIf(storage === "remote")("rejects unsupported create, permits blind writes", async () => {
@@ -190,10 +209,9 @@ function registerFileTests(storage: "local" | "remote") {
         stat: bridge.stat.bind(bridge),
       },
     });
-    const editor = await loadEditor("unsaved new memory");
-    expect(await saveDraft(editor)).toBe(false);
-    expect(editor.agentFilesError).toContain("Update its workspace provider");
-    expect(editor.agentFileEditors[memory]?.draft).toBe("unsaved new memory");
+    expectRpcFailure(await setFile("unsaved new memory", { expectedMissing: true }), {
+      message: expect.stringContaining("Update its workspace provider"),
+    });
     expect(fs.existsSync(path.join(storageDir, memory))).toBe(false);
 
     expect(await setFile("explicit blind write")).toMatchObject({ ok: true });

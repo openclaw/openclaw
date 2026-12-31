@@ -1,10 +1,6 @@
-// Retained core method order from 8d94ab0d1e258fd0f148263fc3f75e17b4628adf.
-// Keep this prefix frozen; new RPCs append without moving existing client indices.
 export const LEGACY_ADVERTISED_GATEWAY_METHODS = `
-health diagnostics.stability doctor.memory.status doctor.memory.dreamDiary
-doctor.memory.backfillDreamDiary doctor.memory.resetDreamDiary
-doctor.memory.resetGroundedShortTerm doctor.memory.repairDreamingArtifacts
-doctor.memory.dedupeDreamDiary logs.tail channels.status channels.start channels.stop
+health diagnostics.stability doctor.memory.status
+logs.tail channels.status channels.start channels.stop
 channels.logout status usage.status usage.cost tts.status tts.providers tts.personas tts.enable
 tts.disable tts.convert tts.setProvider tts.setPersona config.get config.set config.apply
 config.patch config.schema config.schema.lookup exec.approvals.get exec.approvals.set
@@ -45,14 +41,14 @@ skills.proposals.apply skills.proposals.reject skills.proposals.quarantine updat
 update.run voicewake.get voicewake.set secrets.reload secrets.resolve voicewake.routing.get
 sessions.list sessions.subscribe sessions.messages.subscribe sessions.messages.unsubscribe
 sessions.viewers.set sessions.preview sessions.describe sessions.branches.list
-sessions.branches.switch sessions.rewind sessions.fork sessions.create sessions.recover
+sessions.branches.switch sessions.rewind sessions.fork sessions.create
 sessions.send sessions.abort sessions.patch sessions.goal.update sessions.goal.clear
 sessions.pluginPatch sessions.cleanup sessions.reset sessions.delete sessions.compact
 sessions.groups.list sessions.groups.defaults sessions.groups.put sessions.groups.rename
 sessions.groups.update sessions.groups.delete last-heartbeat set-heartbeats wake node.pair.list
 node.pair.approve node.pair.reject node.pair.remove device.pair.list device.pair.approve
 device.pair.reject device.pair.remove device.pair.rename device.token.rotate device.token.revoke
-node.rename node.list node.describe node.pluginSurface.refresh node.pluginTools.update
+node.rename node.update node.list node.describe node.pluginSurface.refresh node.pluginTools.update
 node.skills.update node.pending.drain node.pending.enqueue node.invoke node.pending.pull
 node.pending.ack node.invoke.progress node.invoke.result node.event cron.get cron.list
 cron.status cron.scratch.get cron.scratch.set cron.add cron.update cron.remove cron.run

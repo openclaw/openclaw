@@ -4,15 +4,10 @@ import { urbitFetch } from "./fetch.js";
 
 const MAX_AUTH_BODY_DRAIN_BYTES = 64 * 1024;
 
-type UrbitAuthenticateOptions = Pick<
-  Parameters<typeof urbitFetch>[0],
-  "ssrfPolicy" | "lookupFn" | "fetchImpl" | "beforeRequest"
->;
-
 export async function authenticate(
   url: string,
   code: string,
-  options: UrbitAuthenticateOptions = {},
+  options: Pick<Parameters<typeof urbitFetch>[0], "ssrfPolicy" | "beforeRequest"> = {},
 ): Promise<string> {
   const { response, release } = await urbitFetch({
     baseUrl: url,
@@ -23,8 +18,6 @@ export async function authenticate(
       body: new URLSearchParams({ password: code }).toString(),
     },
     ssrfPolicy: options.ssrfPolicy,
-    lookupFn: options.lookupFn,
-    fetchImpl: options.fetchImpl,
     beforeRequest: options.beforeRequest,
     timeoutMs: 15_000,
     maxRedirects: 3,
@@ -36,7 +29,6 @@ export async function authenticate(
       throw new UrbitAuthError(`Login failed with status ${response.status}`);
     }
 
-    // Finish normal login responses for connection reuse, but cancel as soon as the cap is reached.
     await readResponseTextLimited(response, MAX_AUTH_BODY_DRAIN_BYTES).catch(() => undefined);
     const cookie = response.headers.get("set-cookie");
     if (!cookie) {

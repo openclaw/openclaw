@@ -1,15 +1,16 @@
-// Voice Call plugin entrypoint registers its OpenClaw integration.
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolvePluginServiceScheduler } from "openclaw/plugin-sdk/runtime";
 import {
   asNonArrayRecord as asParamRecord,
   asOptionalRecord,
+  isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { jsonResult as json } from "openclaw/plugin-sdk/tool-results";
@@ -19,35 +20,27 @@ import {
   type OpenClawPluginApi,
 } from "./api.js";
 import { VOICE_CALL_CLI_DESCRIPTOR } from "./cli-output-mode.js";
+import { voiceCallConfigSchema } from "./fast-context-api.js";
 import { createVoiceCallRuntime, type VoiceCallRuntime } from "./runtime-entry.js";
+import { resolveCallSessionCreation } from "./src/call-session-creation.js";
 import {
   createVoiceCallCommandService,
   VoiceCallCommandInputError,
 } from "./src/command-service.js";
-import {
-  normalizeVoiceCallConfig,
-  resolveVoiceCallConfig,
-  validateProviderConfig,
-  type VoiceCallConfig,
-} from "./src/config.js";
-import { createVoiceCallContinueOperationStore } from "./src/gateway-continue-operation.js";
-import { resolveActiveVoiceCallToolScope } from "./src/tool-call-scope.js";
-import { VoiceCallToolSchema } from "./src/tool-schema.js";
+import { resolveVoiceCallConfig, validateProviderConfig } from "./src/config.js";
+import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
+import { voiceCallOperationFields, VoiceCallToolSchema } from "./src/tool-schema.js";
 
+const VOICE_CALL_TOOL_ACTIONS = VoiceCallToolSchema.anyOf
+  .flatMap(({ properties }) => ("action" in properties ? [properties.action.const] : []))
+  .join(", ");
 const VOICE_CALL_WRITE_METHOD_SCOPE = { scope: "operator.write" as const };
 const VOICE_CALL_READ_METHOD_SCOPE = { scope: "operator.read" as const };
 
-const voiceCallConfigSchema = {
-  parse(value: unknown): VoiceCallConfig {
-    const config = asOptionalRecord(value) ?? {};
-    const enabled = typeof config.enabled === "boolean" ? config.enabled : true;
-    return normalizeVoiceCallConfig({
-      ...config,
-      enabled,
-      provider: config.provider ?? (enabled ? "mock" : undefined),
-    });
-  },
-};
+type VoiceCallContinueOperationResultPayload =
+  | { operationId: string; status: "pending"; pollTimeoutMs: number }
+  | { operationId: string; status: "completed"; result: { success: true; transcript?: string } }
+  | { operationId: string; status: "failed"; error: string };
 
 function isCliOnlyProcess(): boolean {
   return process.env.OPENCLAW_CLI === "1" && !process.argv.slice(2).includes("gateway");
@@ -55,70 +48,19 @@ function isCliOnlyProcess(): boolean {
 
 const VOICE_CALL_RUNTIME_COORDINATOR_KEY = Symbol.for("openclaw.voice-call.runtimeCoordinator");
 
-type VoiceCallRuntimeGeneration = {
-  retired: boolean;
+type VoiceCallRuntimeRegistration = {
   scheduler?: PluginServiceSchedulerV1;
   runInServiceContext?: <T>(run: () => T) => T;
   serviceHealth?: Parameters<
     Parameters<OpenClawPluginApi["registerService"]>[0]["start"]
   >[0]["serviceHealth"];
-};
-
-type VoiceCallRuntimeRegistration = {
-  generation: VoiceCallRuntimeGeneration;
   ensureRuntime: () => Promise<VoiceCallRuntime>;
-};
-
-type VoiceCallRuntimeSlot = {
-  owner: VoiceCallRuntimeGeneration;
-  promise: Promise<VoiceCallRuntime>;
-  stopPromise?: Promise<void>;
-};
-
-type VoiceCallRuntimeCoordinator = {
-  current?: VoiceCallRuntimeRegistration;
-  slot?: VoiceCallRuntimeSlot;
 };
 
 class VoiceCallRuntimeLifecycleError extends Error {}
 
-function getVoiceCallRuntimeCoordinator(): VoiceCallRuntimeCoordinator {
+function getVoiceCallRuntimeCoordinator(): { current?: VoiceCallRuntimeRegistration } {
   return resolveGlobalSingleton(VOICE_CALL_RUNTIME_COORDINATOR_KEY, () => ({}));
-}
-
-function activateVoiceCallRuntimeGeneration(
-  coordinator: VoiceCallRuntimeCoordinator,
-  registration: VoiceCallRuntimeRegistration,
-  generation: VoiceCallRuntimeGeneration,
-): void {
-  if (generation.retired) {
-    throw new VoiceCallRuntimeLifecycleError(
-      "Voice call runtime generation is retired; use the current plugin registration",
-    );
-  }
-  if (coordinator.current !== registration) {
-    if (coordinator.current) {
-      coordinator.current.generation.retired = true;
-    }
-    coordinator.current = registration;
-  }
-}
-
-function stopVoiceCallRuntimeGeneration(
-  coordinator: VoiceCallRuntimeCoordinator,
-  generation: VoiceCallRuntimeGeneration,
-): Promise<void> {
-  const ownedSlot = coordinator.slot?.owner === generation ? coordinator.slot : undefined;
-  if (!ownedSlot) {
-    return Promise.resolve();
-  }
-  return (ownedSlot.stopPromise ??= ownedSlot.promise
-    .then((runtime) => runtime.stop())
-    .finally(() => {
-      if (coordinator.slot === ownedSlot) {
-        coordinator.slot = undefined;
-      }
-    }));
 }
 
 export default definePluginEntry({
@@ -131,95 +73,94 @@ export default definePluginEntry({
     const validation = validateProviderConfig(config);
 
     const runtimeCoordinator = getVoiceCallRuntimeCoordinator();
-    const runtimeRegistration: VoiceCallRuntimeRegistration = {
-      generation: { retired: false },
-      ensureRuntime: () => ensureRegisteredRuntime(),
-    };
-    const continueOperationStore = createVoiceCallContinueOperationStore({
-      config,
-      coreConfig: api.config as OpenClawConfig,
+    let runtimePromise: Promise<VoiceCallRuntime> | undefined;
+    let markPublished = () => {};
+    const published = new Promise<void>((resolve) => {
+      markPublished = resolve;
     });
-    const activateRuntimeGeneration = (generation: VoiceCallRuntimeGeneration) =>
-      activateVoiceCallRuntimeGeneration(runtimeCoordinator, runtimeRegistration, generation);
-    const ensureRuntimeForGeneration = async (
-      runtimeGeneration: VoiceCallRuntimeGeneration,
-    ): Promise<VoiceCallRuntime> => {
-      activateRuntimeGeneration(runtimeGeneration);
-      if (!config.enabled) {
-        throw new Error("Voice call disabled in plugin config");
-      }
-      if (!validation.valid) {
-        throw new Error(validation.errors.join("; "));
-      }
-
-      if (
-        (config.reports.enabled || config.live.transcript) &&
-        !runtimeGeneration.runInServiceContext
-      ) {
-        throw new VoiceCallRuntimeLifecycleError(
-          "Voice call requester reporting requires service startup",
-        );
-      }
-
-      const previous = runtimeCoordinator.slot;
-      if (previous && (previous.owner !== runtimeGeneration || previous.stopPromise)) {
-        await stopVoiceCallRuntimeGeneration(runtimeCoordinator, previous.owner);
-        activateRuntimeGeneration(runtimeGeneration);
-      }
-      if (!runtimeCoordinator.slot) {
-        const scheduler = runtimeGeneration.scheduler;
+    let publicationWait: AbortController | undefined;
+    const waitForPublication = (signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        const abort = () =>
+          reject(new VoiceCallRuntimeLifecycleError("Voice call service is no longer running"));
+        if (signal.aborted) {
+          abort();
+          return;
+        }
+        signal.addEventListener("abort", abort, { once: true });
+        void published.then(() => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        });
+      });
+    const runtimeRegistration: VoiceCallRuntimeRegistration = {
+      ensureRuntime: async () => {
+        if (!config.enabled) {
+          throw new Error("Voice call disabled in plugin config");
+        }
+        if (!validation.valid) {
+          throw new Error(validation.errors.join("; "));
+        }
+        if (
+          (config.reports.enabled || config.live.transcript) &&
+          !runtimeRegistration.runInServiceContext
+        ) {
+          throw new VoiceCallRuntimeLifecycleError(
+            "Voice call requester reporting requires service startup",
+          );
+        }
+        const scheduler = runtimeRegistration.scheduler;
         if (!scheduler || scheduler.signal.aborted) {
           throw new VoiceCallRuntimeLifecycleError(
             "Voice call service is not running; start the Gateway and retry",
           );
         }
-        runtimeCoordinator.slot = {
-          owner: runtimeGeneration,
-          promise: createVoiceCallRuntime({
+        try {
+          runtimePromise ??= createVoiceCallRuntime({
             scheduler,
             config,
-            coreConfig: api.config as OpenClawConfig,
-            fullConfig: api.config,
+            coreConfig: api.config,
             agentRuntime: api.runtime.agent,
             stateRuntime: api.runtime.state,
             ttsRuntime: api.runtime.tts,
             deliveryRuntime: api.runtime,
-            runInServiceContext: runtimeGeneration.runInServiceContext,
+            runInServiceContext: runtimeRegistration.runInServiceContext,
+            whenPublished: publicationWait
+              ? waitForPublication.bind(undefined, publicationWait.signal)
+              : undefined,
             logger: api.logger,
-          }),
-        };
-      }
-      const slot = runtimeCoordinator.slot;
-      let runtime: VoiceCallRuntime;
-      try {
-        runtime = await slot.promise;
-      } catch (err) {
-        if (runtimeCoordinator.slot === slot && !slot.stopPromise) {
-          runtimeCoordinator.slot = undefined;
+          });
+          const runtime = await runtimePromise;
+          if (runtimeRegistration.scheduler !== scheduler || scheduler.signal.aborted) {
+            throw new VoiceCallRuntimeLifecycleError("Voice call service is no longer running");
+          }
+          runtimeRegistration.serviceHealth?.clearFailure();
+          return runtime;
+        } catch (error) {
+          if (!(error instanceof VoiceCallRuntimeLifecycleError)) {
+            runtimePromise = undefined;
+            runtimeRegistration.serviceHealth?.reportFailure(error);
+          }
+          throw error;
         }
-        throw err;
-      }
-      activateRuntimeGeneration(runtimeGeneration);
-      return runtime;
+      },
     };
-    const ensureRegisteredRuntime = async (
-      runtimeGeneration = runtimeRegistration.generation,
-    ): Promise<VoiceCallRuntime> => {
-      try {
-        const runtime = await ensureRuntimeForGeneration(runtimeGeneration);
-        runtimeGeneration.serviceHealth?.clearFailure();
-        return runtime;
-      } catch (err) {
-        if (!(err instanceof VoiceCallRuntimeLifecycleError)) {
-          runtimeGeneration.serviceHealth?.reportFailure(err);
-        }
-        throw err;
-      }
-    };
-
-    // Callers follow the service owner; only service.start may replace an existing owner.
+    const continueOperations = new Map<string, VoiceCallContinueOperationResultPayload>();
+    const continueCoreConfig = api.config;
     const ensureRuntime = () => (runtimeCoordinator.current ?? runtimeRegistration).ensureRuntime();
     const commands = createVoiceCallCommandService(ensureRuntime);
+    const resolveCreation = (params: {
+      client?: GatewayRequestHandlerOptions["client"];
+      requesterSessionKey?: string;
+      agentId?: string;
+    }) =>
+      resolveCallSessionCreation({
+        cfg: api.runtime.config.current({ clone: true }),
+        agentRuntime: api.runtime.agent,
+        agentId: params.agentId ?? normalizeAgentId(config.agentId),
+        client: params.client ?? undefined,
+        requesterSessionKey: params.requesterSessionKey,
+      });
     const registerGatewayCommand = (
       method: string,
       handler: (options: GatewayRequestHandlerOptions) => unknown,
@@ -244,18 +185,20 @@ export default definePluginEntry({
 
     registerGatewayCommand(
       "voicecall.initiate",
-      async ({ params }) => {
+      async ({ params, client }) => {
         const message = normalizeOptionalString(params?.message);
         if (!message) {
           throw new VoiceCallCommandInputError("message required");
         }
+        const requesterSessionKey = normalizeOptionalString(params?.requesterSessionKey);
         return await commands.initiate({
           to: normalizeOptionalString(params?.to),
           message,
           mode:
             params?.mode === "notify" || params?.mode === "conversation" ? params.mode : undefined,
           sessionKey: normalizeOptionalString(params?.sessionKey),
-          requesterSessionKey: normalizeOptionalString(params?.requesterSessionKey),
+          requesterSessionKey,
+          sessionCreation: await resolveCreation({ client, requesterSessionKey }),
           brief: params?.brief,
         });
       },
@@ -299,13 +242,48 @@ export default definePluginEntry({
 
     registerGatewayCommand(
       "voicecall.continue.start",
-      async ({ params }) =>
-        continueOperationStore.start(
-          await commands.prepareContinue(
-            normalizeOptionalString(params?.callId),
-            normalizeOptionalString(params?.message),
-          ),
-        ),
+      async ({ params }) => {
+        const request = await commands.prepareContinue(
+          normalizeOptionalString(params?.callId),
+          normalizeOptionalString(params?.message),
+        );
+        const operationId = randomUUID();
+        const ttsTimeoutMs =
+          request.rt.config.tts?.timeoutMs ??
+          config.tts?.timeoutMs ??
+          continueCoreConfig.tts?.timeoutMs ??
+          TELEPHONY_DEFAULT_TTS_TIMEOUT_MS;
+        const pollTimeoutMs = resolveTimerTimeoutMs(
+          request.rt.config.transcriptTimeoutMs + ttsTimeoutMs + 30_000,
+          30_000,
+        );
+        const operation: VoiceCallContinueOperationResultPayload = {
+          operationId,
+          status: "pending",
+          pollTimeoutMs,
+        };
+        continueOperations.set(operationId, operation);
+        void request
+          .run()
+          .then((result) => {
+            continueOperations.set(operationId, {
+              operationId,
+              status: "completed",
+              result: { success: true, transcript: result.transcript },
+            });
+          })
+          .catch((err: unknown) => {
+            continueOperations.set(operationId, {
+              operationId,
+              status: "failed",
+              error: formatErrorMessage(err),
+            });
+          })
+          .finally(() => {
+            setTimeout(() => continueOperations.delete(operationId), 5 * 60 * 1000).unref();
+          });
+        return operation;
+      },
       VOICE_CALL_WRITE_METHOD_SCOPE,
     );
 
@@ -316,11 +294,14 @@ export default definePluginEntry({
         if (!operationId) {
           throw new VoiceCallCommandInputError("operationId required");
         }
-        const operation = continueOperationStore.read(operationId);
-        if (!operation.ok) {
-          throw new VoiceCallCommandInputError(operation.error);
+        const operation = continueOperations.get(operationId);
+        if (operation && operation.status !== "pending") {
+          continueOperations.delete(operationId);
         }
-        return operation.payload;
+        if (!operation) {
+          throw new VoiceCallCommandInputError("operation not found");
+        }
+        return operation;
       },
       VOICE_CALL_READ_METHOD_SCOPE,
     );
@@ -379,6 +360,7 @@ export default definePluginEntry({
         if (!to) {
           throw new VoiceCallCommandInputError("to required");
         }
+        const requesterSessionKey = normalizeOptionalString(params?.requesterSessionKey);
         return await commands.initiate({
           to,
           message: normalizeOptionalString(params?.message),
@@ -386,7 +368,12 @@ export default definePluginEntry({
             params?.mode === "notify" || params?.mode === "conversation" ? params.mode : undefined,
           dtmfSequence: normalizeOptionalString(params?.dtmfSequence),
           sessionKey: normalizeOptionalString(params?.sessionKey),
-          requesterSessionKey: normalizeOptionalString(params?.requesterSessionKey),
+          requesterSessionKey,
+          sessionCreation: await resolveCreation({
+            client,
+            requesterSessionKey,
+            agentId: normalizedAgentId,
+          }),
           brief: params?.brief,
           agentId: normalizedAgentId,
         });
@@ -398,14 +385,14 @@ export default definePluginEntry({
       const activeCallBinding = asOptionalRecord(toolContext.toolBindings?.voice_call);
       const boundRuntimeRegistration =
         activeCallBinding?.kind === "active-call" ? runtimeCoordinator.current : undefined;
-      const boundRuntimeGeneration = boundRuntimeRegistration?.generation;
+      const boundScheduler = boundRuntimeRegistration?.scheduler;
       const assertActiveCallAuthority = () => {
         if (
           !boundRuntimeRegistration ||
-          !boundRuntimeGeneration ||
+          !boundScheduler ||
           runtimeCoordinator.current !== boundRuntimeRegistration ||
-          boundRuntimeRegistration.generation !== boundRuntimeGeneration ||
-          boundRuntimeGeneration.retired
+          boundRuntimeRegistration.scheduler !== boundScheduler ||
+          boundScheduler.signal.aborted
         ) {
           throw new VoiceCallCommandInputError(
             "The bound realtime call service is no longer active.",
@@ -415,67 +402,97 @@ export default definePluginEntry({
       return {
         name: "voice_call",
         label: "Voice Call",
-        description: "Make phone calls and have voice conversations via the voice-call plugin.",
+        description:
+          "Use initiate_call with a message to dial, or get_status with a callId to check a call. Without an action, dialing requires mode 'call' or an explicit to. Legacy status requires mode 'status' and sid.",
         parameters: VoiceCallToolSchema,
         async execute(_toolCallId, params, signal) {
           const rawParams = asParamRecord(params);
           const requesterSessionKey = normalizeOptionalString(toolContext.sessionKey);
-          // Agent ownership and requester lineage come from trusted tool context.
-          // Some harnesses omit agentId but retain its canonical session key.
           const contextAgentId =
             normalizeOptionalString(toolContext.agentId) ??
             parseAgentSessionKey(requesterSessionKey)?.agentId;
           const agentId = contextAgentId ? normalizeAgentId(contextAgentId) : undefined;
           try {
-            // Preserve tool error precedence: runtime availability is checked before model input.
             const rt = await ensureRuntime();
-            const callScope = await resolveActiveVoiceCallToolScope({
-              action: rawParams.action,
-              binding: toolContext.toolBindings?.voice_call,
-              requestedCallId: rawParams.callId,
-              runtime: rt,
-              assertAuthority: assertActiveCallAuthority,
-              signal,
-            });
+            const callScope = await (async () => {
+              const binding = toolContext.toolBindings?.voice_call;
+              if (!isRecord(binding)) {
+                return undefined;
+              }
+              const callId = normalizeOptionalString(binding.callId);
+              if (binding.kind !== "active-call" || !callId) {
+                return undefined;
+              }
+              if (rawParams.action !== "end_call") {
+                throw new VoiceCallCommandInputError("This realtime consult may only end_call.");
+              }
+              const requestedCallId = normalizeOptionalString(rawParams.callId);
+              if (requestedCallId && requestedCallId !== callId) {
+                throw new VoiceCallCommandInputError(
+                  `This realtime consult is bound to call ${callId}.`,
+                );
+              }
+              assertActiveCallAuthority();
+              signal?.throwIfAborted();
+              const activeCall = await rt.manager.getCallForStream(callId);
+              if (!activeCall || activeCall.callId !== callId) {
+                throw new VoiceCallCommandInputError(
+                  "The bound realtime call is no longer active.",
+                );
+              }
+              return {
+                callId,
+                execution: { runtime: rt, assertAuthority: assertActiveCallAuthority },
+              };
+            })();
+            const callTurnBinding = asOptionalRecord(toolContext.toolBindings?.voice_call);
+            const placingCallId =
+              callTurnBinding?.kind === "call-turn"
+                ? normalizeOptionalString(callTurnBinding.callId)
+                : undefined;
             const initiateParams = {
               to: normalizeOptionalString(rawParams.to),
               message: normalizeOptionalString(rawParams.message),
               dtmfSequence: normalizeOptionalString(rawParams.dtmfSequence),
-              sessionKey: normalizeOptionalString(rawParams.sessionKey),
               agentId,
               requesterSessionKey,
+              placingCallId,
+              senderIsOwner: toolContext.senderIsOwner,
               brief: rawParams.brief,
             };
-            if (typeof rawParams.action === "string") {
+            const placeCall = async () => {
+              if (rawParams.to !== undefined && !initiateParams.to) {
+                throw new VoiceCallCommandInputError("to must be a non-empty string");
+              }
+              return {
+                ...initiateParams,
+                sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
+              };
+            };
+            const { mode } = rawParams;
+            if ("action" in rawParams) {
+              if (typeof rawParams.action !== "string") {
+                throw new VoiceCallCommandInputError("action must be a string");
+              }
               switch (rawParams.action) {
                 case "initiate_call": {
-                  const message = initiateParams.message;
-                  if (!message) {
+                  if (!initiateParams.message) {
                     throw new VoiceCallCommandInputError("message required");
                   }
-                  return json(
-                    await commands.initiate({
-                      ...initiateParams,
-                      mode:
-                        rawParams.mode === "notify" || rawParams.mode === "conversation"
-                          ? rawParams.mode
-                          : undefined,
-                    }),
-                  );
+                  if (mode !== undefined && mode !== "notify" && mode !== "conversation") {
+                    throw new VoiceCallCommandInputError("mode must be notify or conversation");
+                  }
+                  return json(await commands.initiate({ ...(await placeCall()), mode }));
                 }
                 case "steer_call":
-                  if (
-                    rawParams.mode !== undefined &&
-                    rawParams.mode !== "say" &&
-                    rawParams.mode !== "guidance"
-                  ) {
+                  if (mode !== undefined && mode !== "say" && mode !== "guidance") {
                     throw new VoiceCallCommandInputError("mode must be say or guidance");
                   }
                   return json(
                     await commands.steer({
                       callId: normalizeOptionalString(rawParams.callId),
-                      message: normalizeOptionalString(rawParams.message),
-                      mode: rawParams.mode,
+                      message: initiateParams.message,
+                      mode,
                       requesterSessionKey,
                       assertCurrent: () => signal?.throwIfAborted(),
                     }),
@@ -484,14 +501,14 @@ export default definePluginEntry({
                   return json(
                     await commands.continueCall(
                       normalizeOptionalString(rawParams.callId),
-                      normalizeOptionalString(rawParams.message),
+                      initiateParams.message,
                     ),
                   );
                 case "speak_to_user":
                   return json(
                     await commands.speak({
                       callId: normalizeOptionalString(rawParams.callId),
-                      message: normalizeOptionalString(rawParams.message),
+                      message: initiateParams.message,
                     }),
                   );
                 case "send_dtmf":
@@ -518,10 +535,13 @@ export default definePluginEntry({
                   }
                   return json(await commands.status(callId));
                 }
+                default:
+                  throw new VoiceCallCommandInputError(
+                    `Unknown action: ${JSON.stringify(rawParams.action)}. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+                  );
               }
             }
 
-            const mode = rawParams.mode ?? "call";
             if (mode === "status") {
               const sid = normalizeOptionalString(rawParams.sid) ?? "";
               if (!sid) {
@@ -530,7 +550,21 @@ export default definePluginEntry({
               return json(await commands.status(sid));
             }
 
-            return json(await commands.initiate(initiateParams, "to required for call"));
+            if (mode !== undefined && mode !== "call") {
+              throw new VoiceCallCommandInputError(
+                "Without an action, mode must be call or status",
+              );
+            }
+            if (
+              mode === undefined &&
+              (!initiateParams.to || voiceCallOperationFields.some((key) => key in rawParams))
+            ) {
+              throw new VoiceCallCommandInputError(
+                `action required. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+              );
+            }
+
+            return json(await commands.initiate(await placeCall(), "to required for call"));
           } catch (err) {
             return json({
               error: formatErrorMessage(err),
@@ -548,7 +582,7 @@ export default definePluginEntry({
           config,
           coreConfig: api.config,
           ensureRuntime: () => {
-            runtimeRegistration.generation.scheduler = resolvePluginServiceScheduler();
+            runtimeRegistration.scheduler = resolvePluginServiceScheduler();
             return ensureRuntime();
           },
           stateRuntime: api.runtime.state,
@@ -557,6 +591,8 @@ export default definePluginEntry({
       { commands: ["voicecall"], descriptors: [VOICE_CALL_CLI_DESCRIPTOR] },
     );
 
+    api.on("gateway_start", () => markPublished());
+
     api.registerService({
       id: "voicecall",
       apiVersion: 2,
@@ -564,25 +600,12 @@ export default definePluginEntry({
         if (isCliOnlyProcess()) {
           return;
         }
-        try {
-          if (runtimeRegistration.generation.retired) {
-            if (runtimeCoordinator.current !== runtimeRegistration) {
-              throw new VoiceCallRuntimeLifecycleError(
-                "Voice call runtime generation was superseded; use the current plugin registration",
-              );
-            }
-            runtimeRegistration.generation = { retired: false };
-          }
-          runtimeRegistration.generation.scheduler = ctx.scheduler;
-          const serviceContext = AsyncLocalStorage.snapshot();
-          runtimeRegistration.generation.runInServiceContext = (run) => serviceContext(run);
-          runtimeRegistration.generation.serviceHealth = ctx.serviceHealth;
-          activateRuntimeGeneration(runtimeRegistration.generation);
-        } catch (err) {
-          ctx.serviceHealth?.reportFailure(err);
-          api.logger.error(`[voice-call] Failed to start runtime: ${formatErrorMessage(err)}`);
-          return;
-        }
+        runtimeRegistration.scheduler = ctx.scheduler;
+        const serviceContext = AsyncLocalStorage.snapshot();
+        runtimeRegistration.runInServiceContext = (run) => serviceContext(run);
+        runtimeRegistration.serviceHealth = ctx.serviceHealth;
+        publicationWait = new AbortController();
+        runtimeCoordinator.current = runtimeRegistration;
         if (!config.enabled) {
           return;
         }
@@ -592,7 +615,7 @@ export default definePluginEntry({
           api.logger.error(`[voice-call] Runtime not started: ${error.message}`);
           return;
         }
-        void ensureRegisteredRuntime().catch((err: unknown) => {
+        void runtimeRegistration.ensureRuntime().catch((err: unknown) => {
           if (err instanceof VoiceCallRuntimeLifecycleError) {
             return;
           }
@@ -601,13 +624,22 @@ export default definePluginEntry({
         });
       },
       stop: async () => {
-        const runtimeGeneration = runtimeRegistration.generation;
-        runtimeGeneration.retired = true;
+        const pending = runtimePromise;
+        runtimeRegistration.scheduler = undefined;
+        publicationWait?.abort();
+        publicationWait = undefined;
         try {
-          await stopVoiceCallRuntimeGeneration(runtimeCoordinator, runtimeGeneration);
+          const runtime = await pending?.catch((error: unknown) => {
+            if (error instanceof VoiceCallRuntimeLifecycleError) {
+              return undefined;
+            }
+            throw error;
+          });
+          await runtime?.stop();
         } finally {
-          runtimeGeneration.scheduler = undefined;
-          runtimeGeneration.serviceHealth = undefined;
+          runtimePromise = undefined;
+          runtimeRegistration.runInServiceContext = undefined;
+          runtimeRegistration.serviceHealth = undefined;
         }
       },
     });

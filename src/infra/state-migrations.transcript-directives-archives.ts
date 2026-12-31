@@ -4,10 +4,13 @@ import {
   SESSION_ARCHIVE_ZSTD_SUFFIX,
 } from "../config/sessions/archive-compression.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { renewAgentDatabaseMaintenanceAuthorityIfPresent } from "../state/openclaw-agent-db-lease.js";
 import { assertAgentDatabaseMaintenanceAuthority } from "../state/openclaw-agent-db-maintenance-authority.js";
+import { retainOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { SESSION_TRANSCRIPT_ARCHIVES_TABLE } from "../state/openclaw-agent-session-transcript-archive-schema.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db.js";
 import { sha256Hex } from "./crypto-digest.js";
 import {
@@ -21,8 +24,9 @@ import {
   MIGRATION_WARNING_EXAMPLE_LIMIT,
 } from "./migration-warning-summary.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import type { EngineConnection } from "./sql-connection.js";
 import { withPreparedSqliteSnapshot } from "./sqlite-readonly-location-cleanup.js";
-import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { prepareSqliteReadOnlyLocation } from "./sqlite-snapshot-source.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "./state-migrations.media-persistence-targets.js";
@@ -40,6 +44,7 @@ import {
 } from "./state-migrations.transcript-archive-publication.js";
 import { transformArchiveBytesIncrementally } from "./state-migrations.transcript-archive-stream.js";
 import { repairHistoricalTranscriptEventJson } from "./state-migrations.transcript-directives-transform.js";
+import { Utf8InputError } from "./utf8-input.js";
 
 export const TRANSCRIPT_DIRECTIVE_MIGRATION_BATCH_SIZE = TRANSCRIPT_ARCHIVE_MIGRATION_BATCH_SIZE;
 export const MEDIA_ARCHIVE_VERIFICATION_KEY = "media-transcript-archive-verification-v1";
@@ -52,7 +57,6 @@ type TranscriptArchiveMigrationDatabase = Pick<
 
 type ArchiveCursor = { generation: string; sessionId: string };
 
-/** Line transform for one archive row; the session id scopes recorded-fact lookups. */
 export type ArchiveSessionLineTransform = (
   line: string,
   owner: string,
@@ -61,19 +65,22 @@ export type ArchiveSessionLineTransform = (
 
 type ArchiveMigrationOptions = {
   agentId: string;
-  database: DatabaseSync;
   pathname: string;
   start: ArchiveCursor;
   signal?: AbortSignal;
   verification?: { key: string; prepared?: ReadonlySet<string>; collect?: Set<string> };
-  verifyOnly?: boolean;
+  prepareRewrite?: () => Promise<void>;
   beforeRewrite?: () => void;
   writeCursor?: (cursor: ArchiveCursor | { phase: "complete" }) => void;
-};
+} & (
+  | { database: EngineConnection; verifyOnly: true }
+  | { database: DatabaseSync; verifyOnly?: false }
+);
 
 type ArchiveMigrationResult = {
   rewrittenArchives: number;
   warnings: string[];
+  pending?: boolean;
 };
 
 type ArchiveRowPlan = {
@@ -119,17 +126,12 @@ function readArchiveEncoding(value: string, owner: string): "identity" | "zstd" 
   throw new Error(`${owner} has unsupported transcript archive encoding ${value}`);
 }
 
-function hasArchiveTable(database: DatabaseSync): boolean {
-  // The archive table was added lazily at agent schema v17, so valid v17 databases may omit it.
-  return Boolean(
-    database
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?")
-      .get(SESSION_TRANSCRIPT_ARCHIVES_TABLE),
-  );
+function hasArchiveTable(database: EngineConnection): boolean {
+  return tableExists(database, SESSION_TRANSCRIPT_ARCHIVES_TABLE);
 }
 
 async function listArchiveBatch(
-  database: DatabaseSync,
+  database: EngineConnection,
   cursor: ArchiveCursor | undefined,
   transformLine: ArchiveSessionLineTransform,
   options?: {
@@ -154,8 +156,6 @@ async function listArchiveBatch(
     .orderBy("generation", "asc")
     .limit(TRANSCRIPT_DIRECTIVE_MIGRATION_BATCH_SIZE);
   if (cursor) {
-    // Empty key parts still seek the composite key; only the first page has no cursor.
-    // Seek the composite key; OR branches rescan the visited prefix on every page.
     query = query.where((eb) =>
       eb(
         eb.refTuple("session_id", "generation"),
@@ -208,17 +208,23 @@ async function listArchiveBatch(
       if (options?.signal?.aborted && error === options.signal.reason) {
         throw error;
       }
+      if (error instanceof Utf8InputError) {
+        throw error;
+      }
       const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed migrating transcript archive ${archivePath} (${owner}): ${detail}`, {
-        cause: error,
-      });
+      throw new Error(
+        `Failed migrating transcript archive (${owner}): ${detail} [${archivePath}]`,
+        {
+          cause: error,
+        },
+      );
     }
   }
   return plans;
 }
 
 export async function transcriptDirectiveArchivesNeedMigration(
-  database: DatabaseSync,
+  database: EngineConnection,
   start: ArchiveCursor,
   transformLine: ArchiveSessionLineTransform = transformArchiveDirectiveLine,
 ): Promise<boolean> {
@@ -248,7 +254,7 @@ export async function transcriptDirectiveArchivesNeedMigration(
   }
 }
 
-export function transcriptDirectiveArchiveRecoveryPending(database: DatabaseSync): boolean {
+export function transcriptDirectiveArchiveRecoveryPending(database: EngineConnection): boolean {
   return readTranscriptArchiveRecoveryJournal(database) !== undefined;
 }
 
@@ -280,7 +286,6 @@ function finalizeArchiveCursor(params: {
   });
 }
 
-/** Repairs canonical blobs before their reconstructible files under maintenance authority. */
 export async function migrateCanonicalTranscriptArchives(
   params: ArchiveMigrationOptions & {
     onArchive?: (archivePath: string) => void;
@@ -320,8 +325,11 @@ export async function migrateCanonicalTranscriptArchives(
         pathname: params.pathname,
         signal,
       });
-  const write = <T>(operationLabel: string, operation: () => T): T =>
-    runSqliteImmediateTransactionSync(
+  const write = <T>(operationLabel: string, operation: () => T): T => {
+    if (params.verifyOnly) {
+      throw new Error("Archive verification cannot write database state");
+    }
+    return runSqliteImmediateTransactionSync(
       params.database,
       () => {
         signal?.throwIfAborted();
@@ -337,7 +345,11 @@ export async function migrateCanonicalTranscriptArchives(
         operationLabel,
       },
     );
+  };
   const checkpoint = params.verifyOnly ? undefined : params.writeCursor;
+  let verifyPending =
+    params.verifyOnly === true &&
+    readTranscriptArchiveRecoveryJournal(params.database) !== undefined;
   let missingCopies = 0;
   const missingCopyExamples: string[] = [];
   while (true) {
@@ -357,7 +369,9 @@ export async function migrateCanonicalTranscriptArchives(
         write("historical-transcript-archive.complete", () => checkpoint({ phase: "complete" }));
       }
       const verificationReceipt = [...observed].toSorted().join("\n");
-      if (verificationKey && !params.verifyOnly && verificationReceipt !== previousVerification) {
+      const receiptDrift =
+        verificationKey !== undefined && verificationReceipt !== previousVerification;
+      if (verificationKey && receiptDrift && !params.verifyOnly) {
         write("transcript-archive-verification.record", () => {
           const now = Date.now();
           executeSqliteQuerySync(
@@ -383,6 +397,7 @@ export async function migrateCanonicalTranscriptArchives(
       }
       return {
         rewrittenArchives,
+        ...(params.verifyOnly ? { pending: verifyPending || receiptDrift } : {}),
         warnings: [
           ...new Set([
             ...recoveryWarnings,
@@ -408,10 +423,9 @@ export async function migrateCanonicalTranscriptArchives(
         params.onArchive?.(transcriptArchivePathFor(archiveDirectory, planned.archiveName));
       }
       signal?.throwIfAborted();
-      // Persist the original publication timestamps with the rewritten blobs.
-      // Until file repair and cursor commit finish, changed rows remain pending.
       const needsRewrite = batch.some((planned) => planned.changed);
       if (!params.verifyOnly && needsRewrite) {
+        await params.prepareRewrite?.();
         write("historical-transcript-archive-directives", () => {
           params.beforeRewrite?.();
           const pending = new Map(
@@ -461,11 +475,10 @@ export async function migrateCanonicalTranscriptArchives(
           }
         });
       }
-      // Published files never point at rolled-back blobs: rewritten rows are
-      // committed as pending before an atomic replacement can touch a file.
       const filesCurrent = batch.map((planned) => {
         current = planned;
         if (params.verifyOnly && planned.changed) {
+          verifyPending = true;
           return false;
         }
         const archivePath = transcriptArchivePathFor(archiveDirectory, planned.archiveName);
@@ -487,6 +500,7 @@ export async function migrateCanonicalTranscriptArchives(
           });
         }
         if (!fileCurrent) {
+          verifyPending = true;
           missingCopies += 1;
           if (missingCopyExamples.length < MIGRATION_WARNING_EXAMPLE_LIMIT) {
             missingCopyExamples.push(`Missing canonical transcript archive copy: ${archivePath}`);
@@ -498,8 +512,6 @@ export async function migrateCanonicalTranscriptArchives(
         }
         return fileCurrent;
       });
-      // Cursor progress and verified timestamp restoration are atomic with
-      // removal of only the settled receipts. Missing files keep their receipts.
       if (!params.verifyOnly && (needsRewrite || checkpoint)) {
         write("historical-transcript-archive-cursor", () => {
           const journal = readTranscriptArchiveRecoveryJournal(params.database);
@@ -546,8 +558,6 @@ export async function migrateCanonicalTranscriptArchives(
         { cause: error },
       );
     }
-    // Archive planning and file publication are synchronous. Give the lease
-    // heartbeat a scheduling point before the next bounded batch begins.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -555,13 +565,37 @@ export async function migrateCanonicalTranscriptArchives(
   }
 }
 
-/** Read and transform retained archives before Doctor stops the managed writer. */
 export async function prepareCanonicalTranscriptArchiveMigrations(
   discovery: PreparedAgentDatabaseMigrationDiscovery,
 ): Promise<void> {
   const prepared = new Set<string>();
   discovery.preparedTranscriptArchives = prepared;
   for (const target of discovery.discovery.targets) {
+    const verify = (database: EngineConnection) =>
+      migrateCanonicalTranscriptArchives({
+        agentId: target.agentId,
+        pathname: target.path,
+        database,
+        start: { generation: "", sessionId: "" },
+        verifyOnly: true,
+        verification: { key: MEDIA_ARCHIVE_VERIFICATION_KEY, collect: prepared },
+        transformLine: transformMediaArchiveContent,
+      });
+    if (agentEngineInput()) {
+      const retained = retainOpenClawAgentDatabaseReadOnly({
+        agentId: target.agentId,
+        path: target.realPath,
+      });
+      if (!retained.found) {
+        throw new Error(`Agent database is unavailable for archive inspection: ${target.path}`);
+      }
+      try {
+        await verify(retained.database.db);
+      } finally {
+        retained.claim.release();
+      }
+      continue;
+    }
     const snapshot = await prepareSqliteReadOnlyLocation(target.realPath, {
       preserveSourceArtifacts: true,
       allowLiveOwner: true,
@@ -569,15 +603,7 @@ export async function prepareCanonicalTranscriptArchiveMigrations(
     await withPreparedSqliteSnapshot(snapshot, async (location) => {
       const database = openNodeSqliteDatabase(location, { readOnly: true });
       try {
-        await migrateCanonicalTranscriptArchives({
-          agentId: target.agentId,
-          pathname: target.path,
-          database,
-          start: { generation: "", sessionId: "" },
-          verifyOnly: true,
-          verification: { key: MEDIA_ARCHIVE_VERIFICATION_KEY, collect: prepared },
-          transformLine: transformMediaArchiveContent,
-        });
+        await verify(database);
       } finally {
         clearNodeSqliteKyselyCacheForDatabase(database);
         database.close();
