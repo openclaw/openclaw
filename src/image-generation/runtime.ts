@@ -99,6 +99,9 @@ async function runImageGeneration(
       const inputImageCount = params.inputImages?.length ?? 0;
       const model = candidate.model.trim();
       const capabilities = resolveImageGenerationModelCapabilities(provider, model);
+      function getOwnModelEntry<T>(record?: Readonly<Record<string, T>>): T | undefined {
+        return model && record && Object.hasOwn(record, model) ? record[model] : undefined;
+      }
       let prefixLimit: number | undefined;
       let prefixLength = -1;
       if (model) {
@@ -112,7 +115,7 @@ async function runImageGeneration(
         }
       }
       const maxInputImages =
-        (model ? capabilities.edit.maxInputImagesByModel?.[model] : undefined) ??
+        getOwnModelEntry(capabilities.edit.maxInputImagesByModel) ??
         prefixLimit ??
         capabilities.edit.maxInputImages;
       const referenceImageError = resolveReferenceImageCapabilityError({
@@ -134,12 +137,11 @@ async function runImageGeneration(
           providerDefaultTimeoutMs: provider.defaultTimeoutMs,
         });
         const geometry = capabilities.geometry;
-        const resolutions =
-          geometry?.resolutionsByModel?.[candidate.model] ?? geometry?.resolutions;
+        const resolutions = getOwnModelEntry(geometry?.resolutionsByModel) ?? geometry?.resolutions;
         const modeCapabilities = params.inputImages?.length
           ? capabilities.edit
           : capabilities.generate;
-        const supportsGeometry = modeCapabilities.supportsGeometryByModel?.[candidate.model];
+        const supportsGeometry = getOwnModelEntry(modeCapabilities.supportsGeometryByModel);
         if (
           supportsGeometry === false &&
           (params.size !== undefined ||
@@ -162,9 +164,8 @@ async function runImageGeneration(
           capabilities: {
             ...modeCapabilities,
             supportsResolution: modeCapabilities.supportsResolution && supportsResolution,
-            sizes: geometry?.sizesByModel?.[candidate.model] ?? geometry?.sizes,
-            aspectRatios:
-              geometry?.aspectRatiosByModel?.[candidate.model] ?? geometry?.aspectRatios,
+            sizes: getOwnModelEntry(geometry?.sizesByModel) ?? geometry?.sizes,
+            aspectRatios: getOwnModelEntry(geometry?.aspectRatiosByModel) ?? geometry?.aspectRatios,
             resolutions,
           },
           fallbackSizes: geometry?.sizes,
@@ -172,9 +173,9 @@ async function runImageGeneration(
         const ignoredOverrides: ImageGenerationIgnoredOverride[] = sanitized.ignoredOverrides;
         let { quality, outputFormat, background } = params;
         const output = capabilities.output;
-        const qualities = output?.qualitiesByModel?.[candidate.model] ?? output?.qualities;
-        const formats = output?.formatsByModel?.[candidate.model] ?? output?.formats;
-        const backgrounds = output?.backgroundsByModel?.[candidate.model] ?? output?.backgrounds;
+        const qualities = getOwnModelEntry(output?.qualitiesByModel) ?? output?.qualities;
+        const formats = getOwnModelEntry(output?.formatsByModel) ?? output?.formats;
+        const backgrounds = getOwnModelEntry(output?.backgroundsByModel) ?? output?.backgrounds;
         if (quality && !(qualities ?? []).includes(quality)) {
           ignoredOverrides.push({ key: "quality", value: quality });
           quality = undefined;
