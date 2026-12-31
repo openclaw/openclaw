@@ -26,8 +26,6 @@ import {
 
 const [providerId, modelId] = MODEL_REF.split("/");
 type ChatRequest = { messages: Array<{ role: string; content?: unknown; tool_call_id?: string }> };
-const text = (content: unknown) =>
-  typeof content === "string" ? content : JSON.stringify(content);
 
 it("finds the worker command before trailing context without replaying an answered turn", () => {
   const command = { role: "user", content: [{ type: "text", text: "PIN-EDIT" }] };
@@ -185,9 +183,11 @@ it.skipIf(process.platform === "win32")(
         await turn("pin-3", "Reply OK again");
         const third = requests.length;
         await turn("pin-4", "Reply OK once more");
-        const system = requests.map((request) => text(request.messages[0]?.content));
-        expect(system[0]).toContain("Be brief.");
-        expect(new Set(system).size).toBe(1);
+        const system = requests[0]!.messages[0];
+        expect(wireMessageText(system)).toContain("Be brief.");
+        for (const request of requests) {
+          expect(request.messages[0]).toEqual(system);
+        }
         const beforeEdit = requests[second - 1]!.messages;
         expect(
           requests[second]!.messages.slice(0, beforeEdit.length),
@@ -195,27 +195,30 @@ it.skipIf(process.platform === "win32")(
         ).toEqual(beforeEdit);
         const sent = requests[third - 1]!.messages;
         const header = "System prompt update. The sections below replace";
-        const updatesAfterEdit = (messages: ChatRequest["messages"]) =>
-          messages
-            .slice(beforeEdit.length)
-            .filter((message) => text(message.content).includes(header));
-        const carriers = updatesAfterEdit(sent);
+        const ruleUpdates = (messages: ChatRequest["messages"]) =>
+          messages.filter((message) => {
+            const content = wireMessageText(message);
+            return content.includes(header) && content.includes("PIN-RULE");
+          });
+        const carriers = ruleUpdates(sent);
         expect(carriers, "the edit arrives once").toHaveLength(1);
-        const carrier = text(carriers[0]!.content);
+        const carrier = wireMessageText(carriers[0]!);
         expect(carrier).toContain("OpenClaw runtime context:");
         expect(carrier).toContain("PIN-RULE");
         expect(carrier, "the update is never merged into user text").not.toContain(
           "Reply OK again",
         );
-        const user = sent.findIndex((message) => text(message.content).includes("Reply OK again"));
+        const user = sent.findIndex((message) =>
+          wireMessageText(message).includes("Reply OK again"),
+        );
         expect(
-          sent.filter((message) => text(message.content).includes("Reply OK again")),
+          sent.filter((message) => wireMessageText(message).includes("Reply OK again")),
         ).toHaveLength(1);
         expect(sent.indexOf(carriers[0]!), "the update follows the user prompt").toBeGreaterThan(
           user,
         );
         expect(
-          updatesAfterEdit(requests.at(-1)!.messages),
+          ruleUpdates(requests.at(-1)!.messages),
           "a later turn still sees the persisted update",
         ).toEqual(carriers);
         expect(requests.at(-1)!.messages.slice(0, sent.length)).toEqual(sent);
