@@ -157,6 +157,7 @@ struct ChatMessagePhotoGrid: View {
     private func loadPreview(_ page: ChatMessagePhotoAlbum.Page, ready: Bool) async {
         let id = page.item.artifactId
         guard !Task.isCancelled else { return }
+        if page.content.confirmedAlbumPreviewID != nil, self.previews[page.previewID] != nil { return }
         let local = ChatUserImageSource(page.content)?.local
         if local == nil, let display = self.gateway?.displayImage, await display(id, .thumbnail, { update in
             guard !Task.isCancelled else { return }

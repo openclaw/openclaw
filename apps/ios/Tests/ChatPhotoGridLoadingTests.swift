@@ -217,8 +217,17 @@ private final class AlbumConfirmationFixture {
                 return OpenClawChatMediaData(data: data, mimeType: "image/png")
             },
             displayImage: { source, _, receive in
-                guard self.offline, OpenClawChatInboundMedia.canonicalSource(source) != nil else { return false }
-                await receive(.unavailable)
+                guard OpenClawChatInboundMedia.canonicalSource(source) != nil else { return false }
+                self.thumbnailLoads.append(source)
+                if self.offline {
+                    await receive(.unavailable)
+                    return true
+                }
+                guard let photo = self.photos.first(where: { source == "media://inbound/\($0.fileName ?? "")" }),
+                      let data = photo.localImageData,
+                      let cgImage = ChatMediaImageDecoder.decode(data)?.cgImage
+                else { return false }
+                await receive(.image(cgImage, replacing: false))
                 return true
             })
     }
