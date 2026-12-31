@@ -5,6 +5,10 @@ import { readRecentSessionTranscriptHistoryEventsFromProjection } from "../confi
 import { readCurrentProjectionSnapshot } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import { readWithCanonicalSessionAdmission } from "../config/sessions/session-canonical-key.js";
 import {
+  isSessionPreviewComplete,
+  sessionPreviewReadLimits,
+} from "../config/sessions/session-transcript-preview-policy.js";
+import {
   SessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,
 } from "../config/sessions/session-transcript-projection-error.js";
@@ -16,26 +20,15 @@ import type { SessionPreviewItem } from "./session-utils.types.js";
 
 type PreviewPage = { items: SessionPreviewItem[]; hasOlderEvents: boolean };
 
-function previewReadLimits(maxItems: number) {
-  const initialMaxEvents = Math.min(256, Math.max(64, Math.ceil(maxItems) * 4));
-  return [
-    { maxEvents: initialMaxEvents, maxBytes: 1024 * 1024 },
-    {
-      maxEvents: Math.min(2048, Math.max(1024, initialMaxEvents * 8, Math.ceil(maxItems))),
-      maxBytes: 8 * 1024 * 1024,
-    },
-  ];
-}
-
 export async function readBoundedSessionPreviewItemsAsync(
   maxItems: number,
   readPage: (maxEvents: number, maxBytes: number) => Promise<PreviewPage>,
 ): Promise<SessionPreviewItem[]> {
   let items: SessionPreviewItem[] = [];
-  for (const { maxEvents, maxBytes } of previewReadLimits(maxItems)) {
+  for (const { maxEvents, maxBytes } of sessionPreviewReadLimits(maxItems)) {
     const page = await readPage(maxEvents, maxBytes);
     items = page.items;
-    if (items.length >= maxItems || !page.hasOlderEvents) {
+    if (isSessionPreviewComplete(items.length, maxItems, page.hasOlderEvents)) {
       break;
     }
   }
@@ -50,7 +43,7 @@ function readSessionDisplayPreviewItems(
   ) => ReturnType<typeof readRecentSessionTranscriptHistoryEventsFromProjection>,
 ): SessionPreviewItem[] {
   let items: SessionPreviewItem[] = [];
-  for (const { maxEvents, maxBytes } of previewReadLimits(maxItems)) {
+  for (const { maxEvents, maxBytes } of sessionPreviewReadLimits(maxItems)) {
     const page = readPage({ maxBytes, maxLines: maxEvents, maxMessages: maxEvents });
     items = buildSessionPreviewItems(
       page.events.map((entry) => asOptionalRecord(entry.event)?.message),
@@ -58,7 +51,7 @@ function readSessionDisplayPreviewItems(
       maxChars,
     );
     const hasOlderEvents = page.totalMessages > page.events.length;
-    if (items.length >= maxItems || !hasOlderEvents) {
+    if (isSessionPreviewComplete(items.length, maxItems, hasOlderEvents)) {
       break;
     }
   }

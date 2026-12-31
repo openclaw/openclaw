@@ -64,6 +64,10 @@ import type {
 } from "./session-transcript-hydration.types.js";
 import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintenance-suffix.js";
 import {
+  isSessionPreviewComplete,
+  sessionPreviewReadLimits,
+} from "./session-transcript-preview-policy.js";
+import {
   transcriptEventChargesContextBytes,
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
@@ -472,15 +476,8 @@ export function readSessionActorMemoryHistoryFacts(
     }
     case "session.history.preview": {
       const { maxItems, maxChars } = query.input;
-      const initialMaxEvents = Math.min(256, Math.max(64, Math.ceil(maxItems) * 4));
       let items: ReturnType<typeof buildSessionPreviewItems> = [];
-      for (const { maxEvents, maxBytes } of [
-        { maxEvents: initialMaxEvents, maxBytes: 1024 * 1024 },
-        {
-          maxEvents: Math.min(2048, Math.max(1024, initialMaxEvents * 8, Math.ceil(maxItems))),
-          maxBytes: 8 * 1024 * 1024,
-        },
-      ]) {
+      for (const { maxEvents, maxBytes } of sessionPreviewReadLimits(maxItems)) {
         const selected: SessionActorMemoryHistoryRow[] = [];
         let bytes = 0;
         for (
@@ -500,7 +497,8 @@ export function readSessionActorMemoryHistoryFacts(
           maxItems,
           maxChars,
         );
-        if (items.length >= maxItems || selected.length === navigation.visibleHistory.length) {
+        const hasOlderEvents = selected.length < navigation.visibleHistory.length;
+        if (isSessionPreviewComplete(items.length, maxItems, hasOlderEvents)) {
           break;
         }
       }
