@@ -61,6 +61,54 @@ describe("withModelProviderNetworkRemediation local refusal", () => {
     });
   });
 
+  it("keeps a mixed address-family failure generic when one socket refuses and another times out", () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED ::1:45000"), {
+      code: "ECONNREFUSED",
+      syscall: "connect",
+      address: "::1",
+      port: 45000,
+    });
+    const timedOut = Object.assign(new Error("connect ETIMEDOUT 127.0.0.1:45000"), {
+      code: "ETIMEDOUT",
+      syscall: "connect",
+      address: "127.0.0.1",
+      port: 45000,
+    });
+    const error = Object.assign(new TypeError("fetch failed"), {
+      cause: new AggregateError([refused, timedOut], ""),
+    });
+    const remediated = withModelProviderNetworkRemediation(error, {
+      baseUrl: "http://localhost:45000/v1",
+      providerId: "proofsrv",
+      url: "http://localhost:45000/v1/chat/completions",
+    });
+    expect(remediated).toBe(error);
+  });
+
+  it("marks a localhost refusal when every address-family attempt refuses", () => {
+    const refusedV6 = Object.assign(new Error("connect ECONNREFUSED ::1:45000"), {
+      code: "ECONNREFUSED",
+      syscall: "connect",
+      address: "::1",
+      port: 45000,
+    });
+    const refusedV4 = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:45000"), {
+      code: "ECONNREFUSED",
+      syscall: "connect",
+      address: "127.0.0.1",
+      port: 45000,
+    });
+    const error = Object.assign(new TypeError("fetch failed"), {
+      cause: new AggregateError([refusedV6, refusedV4], ""),
+    });
+    const remediated = withModelProviderNetworkRemediation(error, {
+      baseUrl: "http://localhost:45000/v1",
+      providerId: "proofsrv",
+      url: "http://localhost:45000/v1/chat/completions",
+    });
+    expect(remediated).toMatchObject({ code: REFUSED_CODE });
+  });
+
   it("leaves an aggregate refusal from a redirected loopback hop untouched", () => {
     const inner = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:45999"), {
       code: "ECONNREFUSED",

@@ -118,12 +118,29 @@ function completeProxyLifecycle(
   }
 }
 
+const ENV_PROXY_DISPATCH_ROUTE = Symbol.for("openclaw.env_proxy_dispatch_route");
+
+export function readEnvProxyDispatchRoute(dispatcher: unknown): boolean | undefined {
+  if (typeof dispatcher !== "object" || dispatcher === null) {
+    return undefined;
+  }
+  const route: unknown = Reflect.get(dispatcher, ENV_PROXY_DISPATCH_ROUTE);
+  if (typeof route === "object" && route !== null) {
+    const proxied: unknown = Reflect.get(route, "proxied");
+    if (typeof proxied === "boolean") {
+      return proxied;
+    }
+  }
+  return undefined;
+}
+
 export function createHttp1EnvHttpProxyAgent(
   options?: UndiciEnvHttpProxyAgentOptions,
   timeoutMs?: number,
   managedTlsEnv?: NodeJS.ProcessEnv,
 ): import("undici").EnvHttpProxyAgent {
   const { EnvHttpProxyAgent } = loadUndiciRuntimeDeps();
+  const route = { proxied: false };
   const httpProxy = options?.httpProxy ?? process.env.http_proxy ?? process.env.HTTP_PROXY;
   const httpsProxy =
     (options?.httpsProxy ?? process.env.https_proxy ?? process.env.HTTPS_PROXY) || httpProxy;
@@ -142,6 +159,7 @@ export function createHttp1EnvHttpProxyAgent(
     }),
   );
   if (proxies.size === 0) {
+    Reflect.set(dispatcher, ENV_PROXY_DISPATCH_ROUTE, route);
     return dispatcher;
   }
   const owned = [dispatcher, ...proxies.values()];
@@ -149,6 +167,9 @@ export function createHttp1EnvHttpProxyAgent(
   let closing: Promise<void[]> | undefined;
   return new Proxy(dispatcher, {
     get(target, property, receiver) {
+      if (property === ENV_PROXY_DISPATCH_ROUTE) {
+        return route;
+      }
       if (property === "destroyed") {
         return isDestroyed();
       }
@@ -162,9 +183,12 @@ export function createHttp1EnvHttpProxyAgent(
           const proxy = uri && proxies.get(uri);
           const bypassEnv =
             options?.noProxy === undefined ? process.env : { no_proxy: options.noProxy };
-          return proxy && origin && !matchesNoProxy(origin, bypassEnv)
-            ? proxy.dispatch(request, handler)
-            : target.dispatch(request, handler);
+          if (proxy && origin && !matchesNoProxy(origin, bypassEnv)) {
+            route.proxied = true;
+            return proxy.dispatch(request, handler);
+          }
+          route.proxied = false;
+          return target.dispatch(request, handler);
         };
       }
       if (property === "close") {

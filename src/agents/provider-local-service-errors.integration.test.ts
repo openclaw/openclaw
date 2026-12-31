@@ -187,9 +187,8 @@ it("points to the local model server when env-proxy NO_PROXY bypasses the loopba
 
 it("keeps generic guidance when env-proxy routes the refusal through the proxy", async () => {
   const modelPort = await fixture.claimPort();
-  const proxyPort = await fixture.claimPort();
-  vi.stubEnv("HTTP_PROXY", `http://127.0.0.1:${proxyPort}`);
-  vi.stubEnv("http_proxy", `http://127.0.0.1:${proxyPort}`);
+  vi.stubEnv("HTTP_PROXY", `http://127.0.0.1:${modelPort}`);
+  vi.stubEnv("http_proxy", `http://127.0.0.1:${modelPort}`);
   vi.stubEnv("NO_PROXY", "");
   vi.stubEnv("no_proxy", "");
   const target = attachModelProviderRequestTransport(model(`http://127.0.0.1:${modelPort}/v1`), {

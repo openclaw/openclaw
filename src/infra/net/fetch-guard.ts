@@ -42,7 +42,7 @@ import {
 } from "./ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "./undici-dispatcher-options.js";
 import { resolveUndiciAutoSelectFamilyConnectOptions } from "./undici-family-policy.js";
-import { createHttp1EnvHttpProxyAgent } from "./undici-runtime.js";
+import { createHttp1EnvHttpProxyAgent, readEnvProxyDispatchRoute } from "./undici-runtime.js";
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -482,7 +482,6 @@ async function fetchWithSsrFGuardInternal(
 
     let dispatcher: Dispatcher | null = null;
     let dispatcherLease: PinnedDispatcherLease | undefined;
-    let managedProxyBypassed = false;
     let response: Response | undefined;
     const requestController = new AbortController();
     const policyForUrl = resolveConfiguredLocalOriginLinkLocalHopPolicy({
@@ -552,7 +551,7 @@ async function fetchWithSsrFGuardInternal(
       } else if (canUseManagedProxy) {
         if (shouldCheckManagedProxyBypass) {
           const pinned = await resolvePinnedHostname();
-          managedProxyBypassed = shouldUseConfiguredLocalOriginManagedProxyBypass({
+          const managedProxyBypassed = shouldUseConfiguredLocalOriginManagedProxyBypass({
             url: parsedUrl,
             managedProxyBypass: params.managedProxyBypass,
             resolvedAddresses: pinned.addresses,
@@ -643,13 +642,6 @@ async function fetchWithSsrFGuardInternal(
         }
       }
 
-      const dispatchProxied =
-        canUseTrustedEnvProxy ||
-        (canUseManagedProxy && !managedProxyBypassed) ||
-        dispatcherPolicy?.mode === "explicit-proxy" ||
-        (dispatcherPolicy?.mode === "env-proxy" &&
-          shouldUseEnvHttpProxyForUrl(parsedUrl.toString(), params.proxyEnv));
-
       const init: DispatcherAwareRequestInit = {
         ...(currentInit ? { ...currentInit } : {}),
         redirect: "manual",
@@ -726,7 +718,8 @@ async function fetchWithSsrFGuardInternal(
         }
         attachGuardedFetchDispatchFailure(error, {
           url: parsedUrl.toString(),
-          proxied: dispatchProxied,
+          proxied:
+            readEnvProxyDispatchRoute(dispatcher) ?? dispatcherPolicy?.mode === "explicit-proxy",
         });
         throw error;
       }

@@ -151,15 +151,19 @@ export function withModelProviderNetworkRemediation(
     params.baseUrl
   ) {
     const baseUrl = params.baseUrl;
-    const refusalRecord = collectNestedErrorCandidates(error)
+    const endpointAttempts = collectNestedErrorCandidates(error)
       .map(asOptionalRecord)
-      .find(
-        (candidate) =>
-          candidate !== undefined &&
-          extractErrorCodeOrErrno(candidate) === "ECONNREFUSED" &&
-          refusalTargetsConfiguredEndpoint(candidate, baseUrl),
+      .filter(
+        (candidate): candidate is Record<string, unknown> =>
+          candidate !== undefined && refusalTargetsConfiguredEndpoint(candidate, baseUrl),
       );
-    if (refusalRecord) {
+    const refusalRecord = endpointAttempts.find(
+      (candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED",
+    );
+    if (
+      refusalRecord &&
+      endpointAttempts.every((candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED")
+    ) {
       const message =
         typeof refusalRecord.message === "string" && refusalRecord.message.trim()
           ? refusalRecord.message
