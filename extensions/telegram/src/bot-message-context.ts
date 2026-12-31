@@ -410,14 +410,20 @@ export const buildTelegramMessageContext = async ({
     },
   ): Promise<boolean> => {
     const signal = requestOptions?.signal;
-    const assertSignal = signal ? () => signal.throwIfAborted() : undefined;
+    const assertLookupSignal =
+      signal || requestOptions?.abortBeforeWriteSignal
+        ? () => {
+            signal?.throwIfAborted();
+            requestOptions?.abortBeforeWriteSignal?.throwIfAborted();
+          }
+        : undefined;
     if (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted) {
       return false;
     }
     const { variantsByEmoji } = ensureStatusReactionSetup();
     if (!allowedStatusReactionEmojisPromise) {
       const lookupPromise: Promise<Set<TelegramReactionEmoji> | null> =
-        runAuthorizedTelegramRequest(assertSignal, () =>
+        runAuthorizedTelegramRequest(assertLookupSignal, () =>
           resolveTelegramAllowedReactions({
             chat: msg.chat,
             chatId,
@@ -434,7 +440,7 @@ export const buildTelegramMessageContext = async ({
               : null,
           )
           .catch((err: unknown) => {
-            if (signal?.aborted) {
+            if (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted) {
               if (allowedStatusReactionEmojisPromise === lookupPromise) {
                 allowedStatusReactionEmojisPromise = null;
               }
@@ -448,7 +454,7 @@ export const buildTelegramMessageContext = async ({
       allowedStatusReactionEmojisPromise = lookupPromise;
     }
     const allowedStatusReactionEmojis = await allowedStatusReactionEmojisPromise;
-    if (signal?.aborted) {
+    if (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted) {
       return false;
     }
     const resolvedEmoji = resolveTelegramReactionVariant({
@@ -459,23 +465,42 @@ export const buildTelegramMessageContext = async ({
     if (!resolvedEmoji) {
       return false;
     }
-    if (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted) {
-      return false;
+    let admitted = false;
+    const markAdmitted = () => {
+      if (!admitted) {
+        admitted = true;
+        requestOptions?.onBeforeWrite?.();
+      }
+    };
+    const assertBeforeWrite =
+      signal || requestOptions?.abortBeforeWriteSignal || requestOptions?.onBeforeWrite
+        ? () => {
+            signal?.throwIfAborted();
+            requestOptions?.abortBeforeWriteSignal?.throwIfAborted();
+            markAdmitted();
+          }
+        : undefined;
+    try {
+      await runAuthorizedTelegramRequest(assertBeforeWrite, () =>
+        signal
+          ? bot.api.setMessageReaction(
+              chatId,
+              msg.message_id,
+              [{ type: "emoji", emoji: resolvedEmoji }],
+              undefined,
+              signal,
+            )
+          : bot.api.setMessageReaction(chatId, msg.message_id, [
+              { type: "emoji", emoji: resolvedEmoji },
+            ]),
+      );
+    } catch (err) {
+      if (!admitted && (signal?.aborted || requestOptions?.abortBeforeWriteSignal?.aborted)) {
+        return false;
+      }
+      throw err;
     }
-    requestOptions?.onBeforeWrite?.();
-    await runAuthorizedTelegramRequest(assertSignal, () =>
-      signal
-        ? bot.api.setMessageReaction(
-            chatId,
-            msg.message_id,
-            [{ type: "emoji", emoji: resolvedEmoji }],
-            undefined,
-            signal,
-          )
-        : bot.api.setMessageReaction(chatId, msg.message_id, [
-            { type: "emoji", emoji: resolvedEmoji },
-          ]),
-    );
+    markAdmitted();
     return true;
   };
   let plainAckPromise: Promise<boolean> | null = null;

@@ -1028,6 +1028,7 @@ it("restores initial status reaction after abortSignal cancels post-context disp
     expect(setMessageReaction).toHaveBeenCalledWith(chat.id, 919, [{ type: "emoji", emoji: "🤔" }]);
     controller.abort(new Error("cancelled while thinking response in flight"));
     const restorePromise = result?.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(setMessageReaction).toHaveBeenCalledTimes(2);
     finishThinking.resolve(true);
     await restorePromise;
@@ -1196,6 +1197,113 @@ it("retries plain ack post-body when pending early preflight ack is refused afte
   expect(setMessageReaction).toHaveBeenNthCalledWith(2, chat.id, 922, [
     { type: "emoji", emoji: "👀" },
   ]);
+});
+
+it("rejects a post-context status write queued in the account throttler after abortSignal fires", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const { getOrCreateAccountThrottler, releaseAccountThrottler } =
+    await import("./account-throttler.js");
+  const token = "test-throttler-admission-cancel-235895";
+  vi.useFakeTimers();
+  const throttler = getOrCreateAccountThrottler(token, () => ({
+    transformer: (prev, method, payload, signal) => prev(method, payload, signal),
+    dispose: async () => {},
+  }));
+  try {
+    const cfg = audioConfig();
+    cfg.messages = {
+      ackReaction: "👂",
+      ackReactionScope: "direct",
+      statusReactions: { enabled: true },
+    };
+    const transcriptionStarted = createDeferred<void>();
+    const ackSent = createDeferred<void>();
+    const finishTranscription = createDeferred<string>();
+    const networkPrev = vi.fn(async (method: string, payload: unknown) => {
+      if (method === "sendChatAction") {
+        return {
+          ok: false as const,
+          error_code: 429,
+          description: "Too Many Requests: retry after 2",
+          parameters: { retry_after: 2 },
+        };
+      }
+      if (method === "setMessageReaction") {
+        ackSent.resolve();
+      }
+      void payload;
+      return { ok: true as const, result: true };
+    });
+    const setMessageReaction = vi.fn(
+      async (
+        targetChatId: number,
+        messageId: number,
+        reaction: unknown,
+        _other?: unknown,
+        signal?: AbortSignal,
+      ) => {
+        const res = await throttler.transformer(
+          networkPrev as never,
+          "setMessageReaction",
+          { chat_id: targetChatId, message_id: messageId, reaction } as never,
+          signal,
+        );
+        if (!res.ok) {
+          throw new Error(res.description);
+        }
+        return true;
+      },
+    );
+    const controller = new AbortController();
+    transcribe.mockImplementation(async () => {
+      transcriptionStarted.resolve();
+      return await finishTranscription.promise;
+    });
+    const pending = buildTelegramMessageContextForTest({
+      message: { ...voiceMessage(false), chat, from, message_id: 923, message_thread_id: 77 },
+      allMedia: [
+        { kind: "audio", path: "/tmp/throttler-cancel-voice.ogg", contentType: "audio/ogg" },
+      ],
+      cfg,
+      botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+      ackReactionScope: "direct",
+      abortSignal: controller.signal,
+    });
+    await transcriptionStarted.promise;
+    await ackSent.promise;
+    finishTranscription.resolve("ready before flood pause");
+    const result = await pending;
+    expect(result?.statusReactionController).toBeTruthy();
+
+    await expect(
+      throttler.transformer(
+        networkPrev as never,
+        "sendChatAction",
+        { chat_id: chat.id, action: "typing" } as never,
+        undefined,
+      ),
+    ).rejects.toThrow("429");
+    void result?.statusReactionController?.setThinking();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const reactionCallsBeforeAbort = networkPrev.mock.calls.filter(
+      ([method]) => method === "setMessageReaction",
+    );
+    expect(reactionCallsBeforeAbort).toHaveLength(1);
+
+    controller.abort(new Error("cancelled during flood pause"));
+    const restorePromise = result?.statusReactionController?.restoreInitial();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await restorePromise;
+
+    const reactionCallsAfterAbort = networkPrev.mock.calls.filter(
+      ([method]) => method === "setMessageReaction",
+    );
+    expect(reactionCallsAfterAbort).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    await releaseAccountThrottler(token);
+  }
 });
 
 it("does not send group voice ack reaction before or after unmentioned transcription", async () => {
