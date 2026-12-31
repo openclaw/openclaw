@@ -946,14 +946,19 @@ fn generic_route(
                 continue;
             }
         }
-        // Generic openers can reach a sibling after skipping a missing
-        // command. Preserve a live selection if any copy works, but only
-        // promote a fallback that works in every directory order.
+        // A competing menu can stop at an earlier name-only command.
+        // Replay its lookup in shell order. For a new shared fallback,
+        // require delivery in every order and preserve any live selection.
         let mut found = None;
+        let mut menu = None;
         if nested_match(std::iter::once(dir), id, |child| {
             if let Some(value) = generic_command(child, id, check)? {
+                if check == RouteCheck::Menu {
+                    menu = delivery(value);
+                    return Ok(menu.is_some());
+                }
                 let previous = found.unwrap_or(value);
-                found = Some(if check != RouteCheck::Candidate {
+                found = Some(if check == RouteCheck::Selected {
                     // A name-only sibling must not erase a returning URL route.
                     std::cmp::max_by_key(previous, value, |s| (s.can_forward(), *s))
                 } else {
@@ -962,7 +967,7 @@ fn generic_route(
             }
             Ok(false)
         })? {
-            return Err(std::io::Error::other("Incomplete desktop search"));
+            return menu.ok_or_else(|| std::io::Error::other("Incomplete desktop search"));
         }
         if let Some(route) = found.and_then(&mut delivery) {
             return Ok(route);
@@ -1183,6 +1188,7 @@ fn any_desktop_file(
                 }
                 result => result?,
             };
+            let start = directories.len();
             for item in entries {
                 let item = item?;
                 count += 1;
@@ -1217,6 +1223,13 @@ fn any_desktop_file(
                     return Ok(true);
                 }
             }
+            // xdg-open recurses through */ in the shell's collation order.
+            // Reverse only this level because the stack pops the last child.
+            directories[start..].sort_by_cached_key(|path| {
+                std::cmp::Reverse(glib::CollationKey::from(
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                ))
+            });
         }
     }
     Ok(false)

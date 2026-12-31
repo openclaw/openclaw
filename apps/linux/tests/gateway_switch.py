@@ -1735,13 +1735,39 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
                     raise RuntimeError("The surviving shared router did not receive the full URL")
             if any(p.read_bytes() != data for p, data in unchanged.items()):
                 raise RuntimeError("Recovering the router edited a menu or saved choice")
+        # Both siblings have the same basename. The first readable
+        # command decides whether a returning drive can receive the URL.
+        drive = applications / "m-drive"
+        drive.mkdir()
+        remote = drive / quoted.name
+        quoted.rename(remote)
+        menu_entry.write_text(original)
+        for name, expected in (("a-viewer", "router"), ("z-viewer", "menu")):
+            viewer = applications / name
+            viewer.mkdir()
+            (viewer / quoted.name).write_text(original.replace("menu %u", "menu %c"))
+            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
+            os.environ["XDG_MENU_PREFIX"] = ""
+            menu_entry.rename(away)
+            try:
+                links.restart_for_registration()
+            finally:
+                away.rename(menu_entry)
+            os.environ["XDG_MENU_PREFIX"] = "xfce-"
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != f"{expected} openclaw://dashboard":
+                raise RuntimeError("A shadowed menu launcher changed the receiver")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A nested menu choice displaced the shared GIO router")
+            (viewer / quoted.name).unlink()
+            viewer.rmdir()
+        remote.unlink()
+        drive.rmdir()
         self.record("restart preserves the other menu and the shared GIO handler")
         if old_prefix is None:
             del os.environ["XDG_MENU_PREFIX"]
         else:
             os.environ["XDG_MENU_PREFIX"] = old_prefix
         menu.unlink()
-        quoted.unlink()
         menu_entry.unlink()
         menu_command.unlink()
         target.unlink()
