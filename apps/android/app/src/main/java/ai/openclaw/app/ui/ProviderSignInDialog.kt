@@ -1,10 +1,20 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.AUTH_TAB_DONE_SCHEME
 import ai.openclaw.app.ProviderAuthController
+import ai.openclaw.app.authTabBrowser
+import ai.openclaw.app.awaitLoopbackRedirect
+import ai.openclaw.app.bindLoopbackRedirect
+import ai.openclaw.app.canReportBrowserClose
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.providerDisplayName
+import ai.openclaw.app.providerLoopbackRedirect
 import ai.openclaw.app.ui.design.ClawTheme
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,8 +37,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,6 +48,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -51,6 +69,20 @@ internal fun ProviderSignInDialog(
 ) {
   val state by controller.state.collectAsState()
   val uriHandler = LocalUriHandler.current
+  val context = LocalContext.current
+  val step = state.wizard?.get("step")?.jsonObject
+  val signInScope = key(controller, step?.get("id")) { rememberCoroutineScope() }
+  var browserAttempt by remember(controller, step?.get("id")) { mutableStateOf<Job?>(null) }
+  var closeOnResume by remember(controller, step?.get("id")) { mutableStateOf(false) }
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+    if (closeOnResume) browserAttempt?.cancel()
+  }
+  val ordinaryBrowser =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { browserAttempt?.cancel() }
+  val authTab =
+    rememberLauncherForActivityResult(AuthTabIntent.AuthenticateUserResultContract()) { result ->
+      if (result.resultCode != AuthTabIntent.RESULT_OK) browserAttempt?.cancel()
+    }
   var apiKeyProvider by remember(controller) { mutableStateOf<String?>(null) }
   var apiKey by remember(controller) { mutableStateOf("") }
   var search by remember(controller) { mutableStateOf("") }
@@ -69,7 +101,6 @@ internal fun ProviderSignInDialog(
   }
   LaunchedEffect(controller) { controller.refresh() }
   DisposableEffect(controller) { onDispose { controller.close() } }
-  val step = state.wizard?.get("step")?.jsonObject
   val done =
     state.wizard?.let { wizard ->
       wizard["status"]?.jsonPrimitive?.content == "done" && wizard["done"]?.jsonPrimitive?.booleanOrNull == true
@@ -137,12 +168,57 @@ internal fun ProviderSignInDialog(
         }
         step?.let {
           it["title"]?.jsonPrimitive?.content?.let { title -> Text(title, style = ClawTheme.type.title) }
-          it["message"]?.jsonPrimitive?.content?.let { message -> Text(message) }
+          val loopback = providerLoopbackRedirect(state.activeAuthChoice, it)
+          if (loopback == null) it["message"]?.jsonPrimitive?.content?.let { message -> Text(message) }
           it["deviceCode"]?.jsonObject?.get("code")?.jsonPrimitive?.content?.let { code ->
             SelectionContainer { Text(code, style = ClawTheme.type.title) }
           }
           it["externalUrl"]?.jsonPrimitive?.content?.let { url ->
-            TextButton(onClick = { uriHandler.openUri(url) }) { Text(nativeString("Open sign-in page")) }
+            TextButton(enabled = browserAttempt == null, onClick = {
+              if (loopback == null) {
+                uriHandler.openUri(url)
+              } else if (browserAttempt == null) {
+                val attempt =
+                  signInScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                      val browser = authTabBrowser(context)
+                      val socket = bindLoopbackRedirect(loopback.port)
+                      if (socket == null) {
+                        uriHandler.openUri(url)
+                        return@launch
+                      }
+                      socket.use {
+                        if (browser != null) {
+                          val tab = AuthTabIntent.Builder().build()
+                          tab.intent.setPackage(browser)
+                          tab.launch(authTab, url.toUri(), AUTH_TAB_DONE_SCHEME)
+                        } else {
+                          val intent = Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+                          if (intent.canReportBrowserClose(context)) {
+                            ordinaryBrowser.launch(intent)
+                          } else {
+                            // A separate-task browser has no finish result. Returning to OpenClaw ends this attempt.
+                            closeOnResume = true
+                            uriHandler.openUri(url)
+                          }
+                        }
+                        socket.awaitLoopbackRedirect(loopback, closeAuthTab = browser != null)?.let { redirect ->
+                          controller.answerAppRedirect(loopback.stepId, redirect)
+                        }
+                      }
+                    } finally {
+                      closeOnResume = false
+                      browserAttempt = null
+                    }
+                  }
+                browserAttempt = attempt
+                attempt.start()
+              }
+            }) { Text(nativeString("Open sign-in page")) }
+            if (loopback != null) {
+              Text(nativeString("If sign-in doesn’t finish, paste the address from your browser."), style = ClawTheme.type.caption)
+              TextButton(enabled = browserAttempt == null, onClick = { uriHandler.openUri(url) }) { Text(nativeString("Open in browser")) }
+            }
           }
           if (it["executor"]?.jsonPrimitive?.content == "gateway") {
             CircularProgressIndicator()

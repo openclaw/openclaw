@@ -11,10 +11,48 @@ import {
   getUserMedia,
   installGatewayRelayTestFixture,
 } from "./gateway-relay.test-support.ts";
+import { audioFixture } from "./input.test-support.ts";
 import type { RealtimeTalkEvent } from "./shared.ts";
+
+function lifecycle(sessionId: string, type: "session.ready" | "session.closed") {
+  return {
+    id: `${sessionId}:1`,
+    type,
+    sessionId,
+    seq: 1,
+    timestamp: "2026-05-05T00:00:00.000Z",
+    mode: "realtime",
+    transport: "gateway-relay",
+    brain: "agent-consult",
+    payload: {},
+  } satisfies RealtimeTalkEvent;
+}
 
 describe("Gateway relay lifecycle callbacks", () => {
   installGatewayRelayTestFixture();
+
+  it.each([false, true])(
+    "completes a remotely ended relay with lifecycle metadata: %s",
+    async (withLifecycle) => {
+      const onTalkEvent = vi.fn();
+      const client = createClient();
+      const transport = await createTransport({ client, callbacks: { onTalkEvent } });
+      await startTransport(transport);
+      emitTalkEvent({
+        relaySessionId: "relay-1",
+        type: "close",
+        reason: "completed",
+        ...(withLifecycle ? { talkEvent: lifecycle("relay-1", "session.closed") } : {}),
+      });
+      expect(onTalkEvent).toHaveBeenCalledExactlyOnceWith({
+        type: "session.closed",
+        outcome: "completed",
+      });
+      await transport.stop();
+      expect(requestCallsFor(client, "talk.session.close")).toHaveLength(0);
+      expect(listeners.size).toBe(0);
+    },
+  );
 
   it.each([
     ["ready", "session.ready"],
@@ -27,17 +65,8 @@ describe("Gateway relay lifecycle callbacks", () => {
     const event = {
       relaySessionId: "relay-other",
       type,
-      talkEvent: {
-        id: "relay-other:1",
-        type: lifecycleType,
-        sessionId: "relay-other",
-        seq: 1,
-        timestamp: "2026-05-05T00:00:00.000Z",
-        mode: "realtime",
-        transport: "gateway-relay",
-        brain: "agent-consult",
-        payload: {},
-      } satisfies RealtimeTalkEvent,
+      ...(type === "close" ? { reason: "error" } : {}),
+      talkEvent: lifecycle("relay-other", lifecycleType),
     };
     emitTalkEvent(event);
 
@@ -45,7 +74,7 @@ describe("Gateway relay lifecycle callbacks", () => {
     emitTalkEvent({
       ...event,
       relaySessionId: "relay-1",
-      talkEvent: { ...event.talkEvent, id: "relay-1:1", sessionId: "relay-1" },
+      talkEvent: lifecycle("relay-1", lifecycleType),
     });
     expect(onTalkEvent).toHaveBeenCalledExactlyOnceWith({ type: lifecycleType });
     void transport.stop();
@@ -54,18 +83,17 @@ describe("Gateway relay lifecycle callbacks", () => {
   it.each(["talk event", "status"] as const)(
     "releases local resources when a close %s callback throws",
     async (callbackKind) => {
-      const stopTrack = vi.fn();
-      getUserMedia.mockResolvedValue({
-        getTracks: () => [Object.assign(new EventTarget(), { stop: stopTrack })],
-      } as unknown as MediaStream);
+      const { stream, track } = audioFixture();
+      getUserMedia.mockResolvedValue(stream);
       const throwingCallback = vi.fn();
+      const onTalkEvent = callbackKind === "talk event" ? throwingCallback : vi.fn();
       const client = createClient();
       const transport = await createTransport({
         client,
-        callbacks:
-          callbackKind === "talk event"
-            ? { onTalkEvent: throwingCallback }
-            : { onStatus: throwingCallback },
+        callbacks: {
+          onTalkEvent,
+          onStatus: callbackKind === "status" ? throwingCallback : undefined,
+        },
       });
 
       await startTransport(transport);
@@ -79,23 +107,13 @@ describe("Gateway relay lifecycle callbacks", () => {
           reason: "error",
           talkEvent:
             callbackKind === "talk event"
-              ? ({
-                  id: "relay-1:1",
-                  type: "session.closed",
-                  sessionId: "relay-1",
-                  seq: 1,
-                  timestamp: "2026-05-05T00:00:00.000Z",
-                  mode: "realtime",
-                  transport: "gateway-relay",
-                  brain: "agent-consult",
-                  payload: {},
-                  final: true,
-                } satisfies RealtimeTalkEvent)
+              ? { ...lifecycle("relay-1", "session.closed"), final: true }
               : undefined,
         }),
       ).toThrow("consumer failed");
 
-      expect(stopTrack).toHaveBeenCalledOnce();
+      expect(onTalkEvent).toHaveBeenCalledExactlyOnceWith({ type: "session.closed" });
+      expect(track.stop).toHaveBeenCalledOnce();
       expect(processors.at(-1)?.disconnect).toHaveBeenCalledOnce();
       expect(listeners.size).toBe(0);
       emitTalkEvent({ relaySessionId: "relay-1", type: "ready" });

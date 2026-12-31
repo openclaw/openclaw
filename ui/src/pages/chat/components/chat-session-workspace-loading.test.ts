@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
 import {
@@ -10,6 +12,8 @@ import {
   workspaceCatalogSearch,
   splitWorkspaceFilename,
 } from "./chat-session-workspace-catalog.ts";
+import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   getSessionWorkspace,
   loadSessionWorkspace,
@@ -20,8 +24,9 @@ import {
 } from "./chat-session-workspace-state.ts";
 import { textFile } from "./chat-session-workspace.test-support.ts";
 import {
-  createSessionWorkspaceProps,
   openSessionWorkspaceFile,
+  refreshSessionWorkspace,
+  resolveSessionDiffSidebarContent,
   type SessionWorkspaceHost,
 } from "./chat-session-workspace.ts";
 
@@ -218,6 +223,45 @@ describe("workspace catalog demand", () => {
     expect(getSessionWorkspace(state).artifacts?.loaded).toBe(true);
   });
 
+  it.each(["before", "after"] as const)(
+    "refreshes invalidated Outputs only when Details reopens %s the stale read settles",
+    async (reopen) => {
+      const { state, listFiles } = await fixture({ loadInitialListing: false });
+      const pending = createDeferred<ArtifactResult>();
+      const request = vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ artifacts: [artifact("fresh")] });
+      state.client = createGatewayBrowserClientFixture({ request });
+
+      const release = retainSessionWorkspaceArtifacts(state, "assistant");
+      const reading = loadSessionWorkspaceArtifacts(state, false, "assistant");
+      refreshSessionWorkspaceState(state, false);
+      release();
+      const workspace = getSessionWorkspace(state);
+      let close =
+        reopen === "before" ? retainSessionWorkspaceArtifacts(state, "assistant") : undefined;
+      expect(request).toHaveBeenCalledTimes(1);
+      pending.resolve({ artifacts: [artifact("stale")] });
+      await reading;
+
+      if (!close) {
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(workspace.assistantArtifacts).toMatchObject({
+          items: [],
+          loaded: false,
+          loading: false,
+        });
+        close = retainSessionWorkspaceArtifacts(state, "assistant");
+      }
+      await workspace.assistantArtifacts?.readResult;
+      close();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(workspace.assistantArtifacts?.items).toEqual([artifact("fresh")]);
+      expect(listFiles).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps assistant Outputs separate from Files and retains resolved data during refresh errors", async () => {
     const { state, listFiles } = await fixture({ loadInitialListing: false });
     const request = vi
@@ -398,6 +442,42 @@ it("keeps unresolved, project, external and artifact homonyms distinct", () => {
   expect(workspaceCatalogSearch(listing, "")).toEqual([]);
 });
 
+it("files literal ./ names under the root, not a separate dot folder", () => {
+  const catalog = projectWorkspaceCatalog(
+    catalogListing([workspaceFile("~/report.txt", "read", { workspacePath: "./~/report.txt" })], {
+      browser: {
+        path: "",
+        entries: [
+          { path: "./~", name: "~", kind: "directory" },
+          { path: "./@team", name: "@team", kind: "directory" },
+          { path: "report.txt", name: "report.txt", kind: "file" },
+        ],
+      },
+    }),
+  );
+  const children = workspaceCatalogChildren(catalog, "all");
+  expect(
+    children
+      .get("")
+      ?.map((entry) => entry.path)
+      .toSorted(),
+  ).toEqual(["./@team", "./~", "report.txt"]);
+  expect(children.get("./~")?.map((entry) => entry.workspacePath)).toEqual(["./~/report.txt"]);
+  expect(catalog.project.has(".")).toBe(false);
+});
+
+it("joins Files entries with the root's own separators", () => {
+  expect(workspaceBrowserFilePath("/work/", "docs\\archive/report.md")).toBe(
+    "/work/docs\\archive/report.md",
+  );
+  expect(workspaceBrowserFilePath("C:\\work", "docs/archive/report.md")).toBe(
+    "C:\\work\\docs\\archive\\report.md",
+  );
+  expect(workspaceBrowserFilePath("C:/work", "docs\\archive/report.md")).toBe(
+    "C:/work/docs/archive/report.md",
+  );
+});
+
 it("searches local Files candidates with sigma equivalence and literal separators", () => {
   const file = "ΕΛΕΓΧΟΣ/A  B.md";
   const listing = catalogListing([workspaceFile(file, "modified")], {
@@ -491,7 +571,7 @@ it("keeps flat catalog request identities, metadata and artifact search scope", 
       },
     },
   );
-  const flat = projectWorkspaceCatalog(listing, {}, "session");
+  const flat = projectWorkspaceCatalog(listing, [], "session");
   expect(flat.session[0]).toMatchObject({
     key: "file:nested/report.md",
     path: "nested/report.md",
@@ -518,4 +598,40 @@ it("keeps flat catalog request identities, metadata and artifact search scope", 
   expect(workspaceCatalogSearch(listing, "report", "session").map((entry) => entry.origin)).toEqual(
     ["session"],
   );
+});
+
+it("keeps accepted Changes totals through a same-workspace refresh, never across sessions", async () => {
+  const { state } = await fixture({ loadInitialListing: false });
+  const totals = (additions: number): SessionsDiffResult => ({
+    sessionKey: state.sessionKey,
+    files: [],
+    additions,
+    deletions: 84,
+  });
+  const stale = createDeferred<SessionsDiffResult>();
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(totals(4656))
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(totals(4700));
+  Object.assign(state, {
+    client: createGatewayBrowserClientFixture({ request }),
+    hello: gatewayHelloForMethods(["sessions.diff"], ["operator.read"]),
+    sessionWorkspaceReadDisabledReason: null,
+  });
+  const diff = () => {
+    const content = resolveSessionDiffSidebarContent(state);
+    return content?.kind === "session-diff" ? content : undefined;
+  };
+  const summary = { scope: "uncommitted" } as const;
+  await diff()?.load(summary, { summaryOnly: true });
+  const staleLoad = diff()?.load(summary, { summaryOnly: true, refresh: true });
+  refreshSessionWorkspace(state, false);
+  expect(diff()?.uncommitted?.additions).toBe(4656);
+  await diff()?.load(summary, { summaryOnly: true });
+  stale.resolve(totals(1));
+  await staleLoad;
+  expect(diff()?.uncommitted?.additions).toBe(4700);
+  state.sessionKey = "agent:main:other";
+  expect(diff()?.uncommitted).toBeUndefined();
 });

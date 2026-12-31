@@ -1,6 +1,3 @@
-/**
- * WebSocket handshake auth log limiter tests.
- */
 import { describe, expect, it } from "vitest";
 import { HandshakeAuthLogLimiter } from "./handshake-auth-log-limiter.js";
 

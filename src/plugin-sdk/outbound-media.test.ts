@@ -92,7 +92,6 @@ function prepare(
 function createClockedStateStore<T>(
   options: Parameters<typeof createPluginStateSyncKeyedStoreForTests>[1],
 ): PluginStateKeyedStore<T> {
-  // Native workers have a real clock; retention fixtures need SQLite and media on one fake clock.
   const store = createPluginStateSyncKeyedStoreForTests<T>("fixture-plugin", options);
   return {
     register: async (...args) => store.register(...args),
@@ -306,7 +305,6 @@ describe("createHostedOutboundMediaStore", () => {
     await store.cleanupExpired();
     expect(await metadataStore.entries()).toEqual([]);
     expect(await chunkStore.entries()).toEqual([]);
-    // Expired chunks must be deleted, not merely hidden by the backing store.
     expect(executeSqliteQuerySync(db, persistedRows).rows).toEqual([]);
   });
 
@@ -477,7 +475,6 @@ describe("hosted media bulk read error order", () => {
           });
         }
         const { db } = openOpenClawStateDatabase();
-        // Seed corruption before a keyed write receipt can cache a valid chunk.
         db.prepare(
           "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, NULL)",
         ).run("fixture-plugin", `bulk-${early}-chunks`, key(1), "invalid JSON", Date.now());

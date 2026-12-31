@@ -1,4 +1,3 @@
-// Control-plane facade; codecs, WebRTC sockets and packet clocks live in the worker.
 import type { Worker } from "node:worker_threads";
 import { toErrorObject, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -165,8 +164,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       request.reject(error);
     }
     this.requests.clear();
-    // Cooperative cleanup frees Opus and closes sockets. Termination also bounds
-    // shutdown if startup/import or a dependency never yields back to the worker.
     this.closeTimer = setTimeout(() => void this.worker.terminate(), 2_000);
     this.closeTimer.unref();
     this.post({ type: "close" });
@@ -186,8 +183,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
   }
 
   private post(command: QuicksilverAudioWorkerCommand, transfer: ArrayBuffer[] = []): void {
-    // Node Worker messages have no browser targetOrigin. Only freshly allocated
-    // audio storage is transferred; caller-owned and pooled buffers stay attached.
     this.worker.postMessage(command, transfer);
   }
 
@@ -229,8 +224,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       case "media-error":
         try {
           if (message.type === "audio") {
-            // A sideband clear can beat PCM already posted by the worker. Retire
-            // delivery here immediately, but always return its output credit below.
             if (message.generation !== this.outputGeneration) {
               return;
             }

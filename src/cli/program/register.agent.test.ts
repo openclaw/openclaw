@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
   bind: vi.fn(),
   delete: vi.fn(),
   list: vi.fn(),
-  exit: vi.fn(),
   verbose: vi.fn(),
   runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
 }));
@@ -24,7 +23,12 @@ const mocks = vi.hoisted(() => ({
 // mock-isolation: CLI parsing must not connect to a real Gateway or execute an agent.
 vi.mock("../../commands/agent-via-gateway.js", () => ({ agentCliCommand: mocks.agent }));
 // mock-isolation: CLI parsing must not execute local agent turns.
-vi.mock("../../commands/agent-exec.js", () => ({ agentExecCommand: mocks.exec }));
+vi.mock("../../commands/agent-exec.js", () => ({
+  prepareAgentExecCommand:
+    (...args: unknown[]) =>
+    () =>
+      mocks.exec(...args),
+}));
 // mock-isolation: CLI parsing must not create persisted agents.
 vi.mock("../../commands/agents.commands.add.js", () => ({ agentsAddCommand: mocks.add }));
 vi.mock("../../commands/agents.commands.bind.js", async (importOriginal) => ({
@@ -46,7 +50,7 @@ vi.mock("../../runtime.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: One-shot command output must not exit the test process.
-vi.mock("../one-shot-exit.js", () => ({ requestExitAfterOneShotOutput: mocks.exit }));
+vi.mock("../one-shot-exit.js", () => ({ requestExitAfterOneShotOutput: () => undefined }));
 
 const handlers = vi.hoisted(() => ({
   create: vi.fn(),
@@ -117,6 +121,14 @@ describe("agent command registration", () => {
       runtime,
     );
     expect(agent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["agent exec fix", undefined],
+    ["agent --timeout 30 exec fix", "30"],
+  ])("resolves agent exec's deadline for %s", async (args, timeout) => {
+    await runCli(args.split(" "));
+    expect(exec).toHaveBeenCalledWith("fix", expect.objectContaining({ timeout }), runtime);
   });
 
   it("selects agent creation posture", async () => {
@@ -229,6 +241,8 @@ describe("backup registration", () => {
       "--limit must be a positive integer.",
     ],
     ["verify x --namespace n --json", handlers.verify, ExpectedCliError],
+    ["verify x --namespace= --json", handlers.verify, ExpectedCliError],
+    ["restore x --target t --namespace= --json", handlers.restore, ExpectedCliError],
   ] as const)(
     "rejects invalid backup options before dispatch: %s",
     async (args, command, error) => {
@@ -236,6 +250,37 @@ describe("backup registration", () => {
       expect(command).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["", "help"])("prints help for backup %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerBackupCommand(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(subcommand ? ["backup", subcommand] : ["backup"], {
+        from: "user",
+      });
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw backup [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
 });
 
 const commands = vi.hoisted(() => ({
@@ -312,6 +357,13 @@ describe("registered migration routes", () => {
   it("inherits parent JSON into list", async () => {
     await runMigrate("--json list");
     expect(commands.migrateListCommand).toHaveBeenCalledExactlyOnceWith(runtime, { json: true });
+  });
+
+  it.each(["item", "skill", "plugin"])("rejects blank --%s before apply", async (flag) => {
+    await expect(runMigrate(`apply hermes --yes --overwrite --${flag}=`)).rejects.toThrow(
+      `--${flag} must not be blank`,
+    );
+    expect(commands.migrateApplyCommand).not.toHaveBeenCalled();
   });
 
   it("rejects a parent dry-run before apply can mutate", async () => {

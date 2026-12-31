@@ -241,6 +241,27 @@ describe("telegramPlugin gateway startup", () => {
     ).resolves.toMatchObject({ botInfo: startupBotInfo });
   });
 
+  it("starts from cached bot metadata without inventing a username", async () => {
+    installTelegramRuntime();
+    const botInfo = {
+      ...startupBotInfo,
+      supports_guest_queries: true,
+      active_usernames: ["secondary_bot"],
+      inline_query_placeholder: "Search",
+      needs_inline_query_location: true,
+      has_topic_sidebar: true,
+    };
+    delete botInfo.username;
+    await writeCachedTelegramBotInfo({ ...cachedAccount, botInfo });
+    failProbe();
+
+    const { ctx, task } = startTelegramAccount("ops");
+
+    await expect(task).resolves.toBeUndefined();
+    expect(latestMonitorOptions().botInfo).toEqual(botInfo);
+    expect(ctx.log?.info).toHaveBeenCalledWith("[ops] starting provider");
+  });
+
   it("refreshes cached startup botInfo before monitor startup", async () => {
     installTelegramRuntime();
     const refreshedBotInfo = {
@@ -328,29 +349,6 @@ describe("telegramPlugin gateway startup", () => {
     await expect(
       readTelegramUpdateOffset({ accountId: "ops", botToken: "123456:bad-token" }),
     ).resolves.toBe(42);
-  });
-
-  it("keeps cached startup botInfo when unrelated Telegram config changes", async () => {
-    installTelegramRuntime();
-    await writeCachedTelegramBotInfo({
-      accountId: "ops",
-      botToken: "123456:bad-token",
-      botInfo: startupBotInfo,
-    });
-
-    await telegramPlugin.lifecycle?.onAccountConfigChanged?.({
-      accountId: "ops",
-      prevCfg: createTelegramConfig("ops"),
-      nextCfg: createTelegramConfig("ops", { timeoutSeconds: 60 }),
-      runtime: createRuntimeSpies(),
-    });
-
-    await expect(
-      readCachedTelegramBotInfo({
-        accountId: "ops",
-        botToken: "123456:bad-token",
-      }),
-    ).resolves.toMatchObject({ botInfo: startupBotInfo });
   });
 
   it("deletes cached startup botInfo when the account is removed", async () => {

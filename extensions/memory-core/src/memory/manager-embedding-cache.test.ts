@@ -6,12 +6,12 @@ import {
 import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { describe, expect, it } from "vitest";
 import {
-  collectMemoryCachedEmbeddings,
   countMemoryEmbeddingCache,
   loadMemoryEmbeddingCache,
   pruneMemoryEmbeddingCache,
   upsertMemoryEmbeddingCache,
 } from "./manager-embedding-cache.js";
+import { collectMemoryCachedEmbeddings } from "./manager-embedding-vectors.js";
 
 describe("memory embedding cache", () => {
   const { DatabaseSync } = requireNodeSqlite();
@@ -188,7 +188,6 @@ describe("memory embedding cache", () => {
       dims: 1,
       updated_at: 2,
     });
-    // Below capacity the UPSERT replaces in place; at capacity replaced rows are reinserted.
     expect(readCache()).toEqual(
       reserved
         ? [...before.slice(1 + evicted), written("c", 3), written("a", 4)]
@@ -271,9 +270,6 @@ describe("memory embedding cache", () => {
   it("evicts unreferenced rows of the preferred identities older than every published chunk first", () => {
     using db = new DatabaseSync(":memory:");
     initialize(db);
-    // Live rows are the oldest, so plain oldest-first eviction would take them first.
-    // pending-at-fence is not older than the oldest published chunk: possibly a retry's
-    // or another sync's unpublished work.
     const remaining = seedEviction(
       db,
       [
@@ -292,13 +288,11 @@ describe("memory embedding cache", () => {
     );
     const preference = { identities: [{ provider: "openai", model: "m", providerKey: "k" }] };
 
-    // Seven rows against a cap of six: one eviction, the oldest preferred row.
     expect(pruneMemoryEmbeddingCache(db, { size: 7, exact: true }, 6, preference)).toEqual({
       size: 6,
       exact: true,
     });
     expect(remaining()).not.toContain("orphan-older");
-    // Two more evictions: one preferred row remains, then plain oldest-first.
     expect(pruneMemoryEmbeddingCache(db, { size: 6, exact: true }, 4, preference)).toEqual({
       size: 4,
       exact: true,
@@ -333,8 +327,6 @@ describe("memory embedding cache", () => {
       unreferencedFirst: { identities: [{ provider: "openai", model: "m", providerKey: "k" }] },
       now: 20,
     });
-    // Plain oldest-first would take the live row; the one reserved slot comes
-    // from the unreferenced row older than the published chunk.
     expect(remaining()).toEqual(["live", "new", "pending"]);
   });
 
@@ -357,10 +349,8 @@ describe("memory embedding cache", () => {
     };
     const a = identity("m", "k", "openai");
     const b = identity("m", "k2", "local");
-    // One eviction: plain oldest-first takes the live row unless a preferred row exists.
     expect(run([], true)).toEqual(["orphan-a", "orphan-b", "pending"]);
     expect(run([a, b], false)).toEqual(["orphan-a", "orphan-b", "pending"]);
-    // Two evictions: both listed identities are preferred before the live row.
     expect(run([a, b], true, 2)).toEqual(["live", "pending"]);
   });
 

@@ -318,7 +318,7 @@ struct OpenClawIDNodeTunnelTests {
             endpoint: endpoint,
             verifiedServerKey: { try await keys.next() },
             relayURL: #require(URL(string: "https://relay.example/")),
-            clock: OpenClawIDNodeClock(now: { 0 }, sleep: { _ in }))
+            clock: OpenClawIDNodeClock(now: { 0 }, sleep: { _ in try await NodeTestWaiter<Void>().wait() }))
         // The first dial is refused by the server; the redial follows the rotated, re-verified K_srv.
         await #expect(throws: OpenClawIDNodeTransportError.closed) { try await tunnel.openStream() }
         await #expect(throws: OpenClawIDNodeTransportError.closed) { try await tunnel.openStream() }
@@ -491,6 +491,13 @@ struct OpenClawIDNodeTunnelTests {
     }
 }
 
+/// Test connections answer keep-alives unless they override this.
+extension OpenClawIDNodeConnection {
+    func receivedDatagrams() async -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
+}
+
 private actor NodeTestStream: OpenClawIDNodeStream {
     var input: Data
     let chunk: Int
@@ -596,7 +603,7 @@ private final class NodeTestCounter: Sendable {
     }
 }
 
-private final class NodeTestWaiter<Value: Sendable>: Sendable {
+final class NodeTestWaiter<Value: Sendable>: Sendable {
     private struct State: Sendable {
         var result: Result<Value, Error>?
         var continuation: CheckedContinuation<Value, Error>?
@@ -637,7 +644,7 @@ private final class NodeTestWaiter<Value: Sendable>: Sendable {
     }
 }
 
-private actor NodeBlockedReadStream: OpenClawIDNodeStream {
+actor NodeBlockedReadStream: OpenClawIDNodeStream {
     nonisolated let readStarted = NodeTestWaiter<Void>()
     var resets = 0
     private var pendingRead: CheckedContinuation<Data?, Error>?

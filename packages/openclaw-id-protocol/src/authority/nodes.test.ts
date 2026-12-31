@@ -89,7 +89,6 @@ async function approve(state: AuthorityState, id = inviteId, key = peer) {
 
 beforeAll(async () => {
   world = await buildWorld();
-  // This fixture uses the invitee signing key itself as W, not its separate browser peer key.
   peer = formatIrohEndpointKey(world.invitee.signer.publicKey);
   proofKey = await deriveInviteProofKey(new Uint8Array(32).fill(8));
   cap = await nodeCap();

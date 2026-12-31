@@ -1,4 +1,3 @@
-// Anthropic Vertex tests cover provider policy api plugin behavior.
 import { describe, expect, it } from "vitest";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
 

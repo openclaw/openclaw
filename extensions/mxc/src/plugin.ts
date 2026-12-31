@@ -37,7 +37,6 @@ export function registerMxcPlugin(api: OpenClawPluginApi): void {
     manager: mxcSandboxBackendManager,
   });
 
-  // Eager CLI registrations must retire even if Gateway services never start.
   api.lifecycle.registerRuntimeLifecycle({
     id: "mxc-sandbox-cleanup",
     cleanup: ({ reason, sessionKey, runId }) => {

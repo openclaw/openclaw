@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { SemVer } from "semver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildMigrationProvider } from "../../migration-provider-api.js";
+import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions as StartOptions } from "./config-contracts.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import * as desktopAppPaths from "./desktop-app-paths.js";
@@ -15,12 +16,15 @@ import * as installedProbe from "./installed-probe.js";
 import {
   assertInstalledCodexAppServerVersion as assertVersion,
   INSTALLED_CODEX_PROBE_TIMEOUT_MS as PROBE_TIMEOUT,
+  InstalledCodexProbeError,
   rejectInstalledCodexAppServer as rejectInstalled,
   resolveManagedCodexAppServerStartOptions as resolveOptions,
-  resolveManagedCodexClientVersion as resolveVersion,
   resolveManagedCodexNativeCommand as nativeCommand,
   setManagedCodexPluginRoot as setPluginRoot,
 } from "./managed-binary.js";
+import { getSharedCodexAppServerClientState } from "./shared-client-lifecycle.js";
+import { resolveCodexAppServerSpawnInvocation } from "./transport-stdio.js";
+import { readCodexRuntimeUpdateFacts, resolveCodexPromptError } from "./usage-limit-error.js";
 import { CODEX_APP_SERVER_VERSION as VERSION } from "./version.js";
 
 // mock-isolation: Selection owns the synthetic handshake; native probe proof stays separate.
@@ -33,6 +37,7 @@ beforeEach(() => {
   root = tempDirs.make("openclaw-codex-");
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   setPluginRoot(undefined);
   vi.restoreAllMocks();
 });
@@ -95,6 +100,28 @@ async function writePackageLauncher(owner: string): Promise<string> {
 }
 
 describe("managed Codex app-server binary", () => {
+  it.each(["/host/node", undefined])(
+    "resolves the standalone Codex launcher with host Node %s",
+    async (node) => {
+      const launcher = await writePackageLauncher(root);
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+      const probe = vi.spyOn(runner, "resolveNodeRuntimeExecutableAsync").mockResolvedValue(node);
+      const start = await resolveStart({ preferInstalled: false });
+      expect(probe).toHaveBeenCalledOnce();
+      const invocation = () => resolveCodexAppServerSpawnInvocation(start, {});
+      if (!node) {
+        expect(invocation).toThrow(launcher);
+        expect(invocation).toThrow(/Install Node\.js or a native Codex/u);
+        return;
+      }
+      expect(invocation()).toMatchObject({
+        resolution: "node-entrypoint",
+        command: node,
+        argv: [launcher, ...start.args],
+      });
+      expect(probe).toHaveBeenCalledOnce();
+    },
+  );
   it("resolves native dependencies from the real package behind an isolated install shim", async () => {
     const platform = process.platform === "win32" ? "win32" : "linux";
     const modulesDir = path.join(root, "node_modules");
@@ -156,7 +183,6 @@ describe("managed Codex app-server binary", () => {
     const pluginRoot = path.join(generation, "node_modules", "@openclaw", "codex");
     await mkdir(pluginRoot, { recursive: true });
     const launcher = await writePackageLauncher(generation);
-    // The flat project and an ancestor shim do not own this plugin's dependency.
     await writePackageLauncher(path.join(root, "npm", "projects", "openclaw-codex-fixture"));
     await writeExecutable(managedCommandPath(root, platform));
 
@@ -253,13 +279,13 @@ describe("managed Codex app-server binary", () => {
   });
 });
 
-// Same slot test/setup.shared.ts seeds; managed-binary.ts captured this object.
 const installedState = (globalThis as Record<PropertyKey, unknown>)[
   Symbol.for("openclaw.codexInstalledAppServer")
 ] as {
   selection?: Promise<unknown>;
   selected?: { command: string; nativeCommand: string; version: string };
   rejected?: string;
+  skipped?: unknown;
 };
 
 const NATIVE_TRIPLES: Record<string, string> = {
@@ -275,7 +301,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
   beforeEach(async () => {
     bin = path.join(root, "prefix", "bin");
     await mkdir(bin, { recursive: true });
-    // Each case makes this process's first decision.
     delete installedState.selection;
   });
   afterEach(() => {
@@ -287,9 +312,9 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     installedState.selection = Promise.resolve(undefined);
     delete installedState.selected;
     delete installedState.rejected;
+    delete installedState.skipped;
   });
 
-  /** npm global layout: bin/codex -> lib/node_modules/@openai/codex/bin/codex.js. */
   async function installNpmCodex(versionScript = `echo "codex-cli ${NEWER}"`) {
     const target = `${process.platform}-${process.arch}`;
     const packageRoot = path.join(root, "prefix", "lib", "node_modules", "@openai", "codex");
@@ -302,7 +327,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     return { launcher, native };
   }
 
-  /** Makes this process's decision: what discovery reports and what managed starts use. */
   async function select(
     probes: {
       probeHandshake?: (command: string) => Promise<string | undefined>;
@@ -321,12 +345,12 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
         return { stdout, stderr: "", code: 0, signal: null, killed: false, termination: "exit" };
       });
     }
-    const clientVersion = await resolveVersion("package-first", { selectionTimeoutMs });
-    return { clientVersion, selected: installedState.selected };
+    await writePackageLauncher(root);
+    await resolveStart({ selectionTimeoutMs });
+    return installedState.selected;
   }
-  const BUNDLED = { clientVersion: VERSION, selected: undefined };
   const expectBundled = (probes?: Parameters<typeof select>[0]) =>
-    expect(select(probes)).resolves.toEqual(BUNDLED);
+    expect(select(probes)).resolves.toBeUndefined();
 
   function selectInstalled(command = "/opt/codex/bin/codex", nativePath = command) {
     const selected = { command, nativeCommand: nativePath, version: NEWER };
@@ -340,8 +364,9 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     const probeHandshake = vi.fn(async () => NEWER);
 
     await expect(select({ probeHandshake })).resolves.toEqual({
-      clientVersion: NEWER,
-      selected: { command: launcher, nativeCommand: native, version: NEWER },
+      command: launcher,
+      nativeCommand: native,
+      version: NEWER,
     });
     expect(probeHandshake).toHaveBeenCalledExactlyOnceWith(launcher);
   });
@@ -359,6 +384,115 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
 
     await expectBundled({ probeHandshake });
     expect(probeHandshake).not.toHaveBeenCalled();
+  });
+
+  function updateRequiredMessage(start: StartOptions) {
+    const client = { getServerVersion: () => VERSION } as unknown as CodexAppServerClient;
+    getSharedCodexAppServerClientState().startMetadata.set(client, {
+      requestedStartOptions: start,
+      startOptions: start,
+    });
+    const error = resolveCodexPromptError(
+      {
+        message:
+          "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
+        codexErrorInfo: "modelNotFound",
+      },
+      { model: "gpt-6.2-sol", ...readCodexRuntimeUpdateFacts(client) },
+    );
+    expect(error).toMatchObject({ code: "harness_update_required" });
+    return error instanceof Error ? error.message : undefined;
+  }
+  const bundledNeedsNewer = `gpt-6.2-sol needs a newer Codex than ${VERSION}, the version that ships with OpenClaw.`;
+  const whenNewerIsOut = `Once a stable Codex newer than ${VERSION} with the same major version is out, install it with "npm i -g @openai/codex" and restart the Gateway.`;
+
+  it.each([
+    {
+      installed: `${NEWER}-alpha.9`,
+      instruction: `OpenClaw skipped your installed Codex ${NEWER}-alpha.9 because it’s a prerelease, and OpenClaw switches automatically only to stable releases. To use it anyway, set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to its path, which the Gateway log shows, then restart the Gateway.`,
+    },
+    {
+      installed: VERSION,
+      instruction: `OpenClaw skipped your installed Codex ${VERSION} because it isn’t newer. ${whenNewerIsOut}`,
+    },
+    { installed: undefined, instruction: whenNewerIsOut },
+  ])(
+    "explains why the bundled Codex ran when installed is $installed",
+    async ({ installed, instruction }) => {
+      if (installed) {
+        await installNpmCodex(`echo "codex-cli ${installed}"`);
+      }
+      vi.stubEnv("PATH", bin);
+      await writePackageLauncher(root);
+
+      expect(updateRequiredMessage(await resolveStart())).toBe(
+        `${bundledNeedsNewer} ${instruction} Or choose another model.`,
+      );
+    },
+  );
+
+  const override =
+    "set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to its path, which the Gateway log shows, then restart the Gateway.";
+  it.each([
+    {
+      name: "managed requirements",
+      failure: () =>
+        new InstalledCodexProbeError(
+          "managed-requirements",
+          "managed Codex configuration prevents an isolated selection probe",
+        ),
+      instruction: `Codex requirements on the computer running OpenClaw block automatic selection of your installed Codex ${NEWER}. To use it anyway, ${override}`,
+    },
+    {
+      name: "timeout",
+      failure: () => new InstalledCodexProbeError("timed-out", "timed out after 4000 ms"),
+      instruction: `OpenClaw’s startup check of your installed Codex ${NEWER} ran out of time. Restart the Gateway to check it again.`,
+    },
+    {
+      name: "other failure",
+      failure: () => new Error("exited (1) before answering initialize"),
+      instruction: `OpenClaw didn’t use your installed Codex ${NEWER}. Check the Gateway log for why.`,
+    },
+  ])("matches the advice to a handshake $name", async ({ failure, instruction }) => {
+    await installNpmCodex();
+    await expectBundled({
+      probeHandshake: async () => {
+        throw failure();
+      },
+    });
+
+    expect(updateRequiredMessage(await resolveStart())).toBe(
+      `${bundledNeedsNewer} ${instruction} Or choose another model.`,
+    );
+  });
+
+  it("suggests a restart when the selected Codex times out during startup", async () => {
+    const { command } = selectInstalled();
+    rejectInstalled(command, new Error("codex app-server initialize timed out"), "timed-out");
+    await writePackageLauncher(root);
+
+    expect(updateRequiredMessage(await resolveStart())).toBe(
+      `${bundledNeedsNewer} OpenClaw’s startup check of your installed Codex ${NEWER} ran out of time. Restart the Gateway to check it again. Or choose another model.`,
+    );
+  });
+
+  it("gives neutral advice when the selected Codex is no longer executable", async () => {
+    selectInstalled(path.join(root, "missing", "codex"));
+    await writePackageLauncher(root);
+
+    expect(updateRequiredMessage(await resolveStart())).toBe(
+      `${bundledNeedsNewer} OpenClaw didn’t use your installed Codex ${NEWER}. Check the Gateway log for why. Or choose another model.`,
+    );
+  });
+
+  it("keeps calling a running installed Codex installed after another start rejects it", async () => {
+    const { command } = selectInstalled();
+    const start: StartOptions = { ...startOptions(), command, commandSource: "resolved-managed" };
+    rejectInstalled(command, new Error("spawn failed"));
+
+    expect(updateRequiredMessage(start)).toBe(
+      `gpt-6.2-sol needs a newer Codex than ${VERSION}. Update your global Codex with "npm i -g @openai/codex", then restart the Gateway. Or choose another model.`,
+    );
   });
 
   it("keeps the bundled package without a codex on PATH", async () => {
@@ -409,9 +543,12 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       );
       await entered.promise;
       await vi.advanceTimersByTimeAsync(100);
-      await expect(selected).resolves.toEqual(BUNDLED);
+      await expect(selected).resolves.toBeUndefined();
       completed.resolve(NEWER);
       await expectBundled();
+      expect(updateRequiredMessage(await resolveStart())).toBe(
+        `${bundledNeedsNewer} OpenClaw’s startup check of your installed Codex ran out of time. Restart the Gateway to check it again. Or choose another model.`,
+      );
     } finally {
       completed.resolve(NEWER);
     }
@@ -432,8 +569,9 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     const runVersion = vi.fn(async () => `codex-cli ${NEWER}\n`);
 
     await expect(select({ runVersion })).resolves.toEqual({
-      clientVersion: NEWER,
-      selected: { command: standalone, nativeCommand: standalone, version: NEWER },
+      command: standalone,
+      nativeCommand: standalone,
+      version: NEWER,
     });
     expect(runVersion).toHaveBeenCalledExactlyOnceWith(standalone);
   });
@@ -450,11 +588,9 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     vi.stubEnv("PATH", bin);
     Object.defineProperty(process, "platform", { value: "darwin" });
 
-    await expect(
-      resolveVersion("package-only", {
-        platform: "darwin",
-      }),
-    ).resolves.toBe(VERSION);
+    await writePackageLauncher(root);
+    await resolveStart({ platform: "darwin" });
+    expect(installedState.selected).toBeUndefined();
     expect(runVersion).not.toHaveBeenCalled();
     expect(probeHandshake).not.toHaveBeenCalled();
   });
@@ -484,24 +620,17 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       command: expect.stringContaining("Codex.app"),
       managedFallbackCommandPaths: expect.arrayContaining([packaged]),
     });
-    await expect(
-      resolveVersion("desktop-first", {
-        platform: "darwin",
-      }),
-    ).resolves.toBe(VERSION);
-    // Neither the start nor discovery began a PATH selection.
     expect(installedState.selection).toBeUndefined();
 
-    // Without the desktop app, desktop-first starts reach the installed Codex.
-    await installNpmCodex();
+    const { launcher, native } = await installNpmCodex();
     vi.stubEnv("PATH", bin);
     vi.spyOn(installedProbe, "probeCodexAppServerHandshake").mockResolvedValue(NEWER);
-    accessPath.mockResolvedValue(false);
-    await expect(
-      resolveVersion("desktop-first", {
-        platform: "darwin",
-      }),
-    ).resolves.toBe(NEWER);
+    accessPath.mockImplementation(async (command) =>
+      [packaged, launcher, native].includes(command),
+    );
+    await expect(resolveStart({ platform: "darwin" }, "desktop-first")).resolves.toMatchObject({
+      command: launcher,
+    });
   });
 
   it.each(["launcher", "native executable"])(
@@ -516,7 +645,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       vi.spyOn(pathExistence, "canAccess").mockImplementation(async (command) => command !== gone);
 
       await expect(resolveStart()).resolves.toMatchObject({ command: packaged });
-      await expect(resolveVersion("package-first")).resolves.toBe(VERSION);
     },
   );
 
@@ -528,7 +656,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     expect(rejectInstalled(selected.command, new Error("spawn EACCES"))).toBe(true);
     expect(rejectInstalled("/usr/bin/other-codex", new Error("boom"))).toBe(false);
     expect(warn).toHaveBeenCalledOnce();
-    // A concurrent start of the same launcher that initializes cleanly still yields.
     expect(() => assertVersion(selected.command, NEWER)).toThrow(
       "another start already rejected this installed Codex",
     );

@@ -15,6 +15,7 @@ import { handleGatewayRequest } from "../server-methods.js";
 import { createSessionGoalFixture } from "../session-goal.test-support.js";
 import * as sessionAuthorization from "../session-sharing-authorization-async.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { resolveGatewaySessionGoal } from "../session-utils-display.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import { sessionGoalHandlers } from "./sessions-goal.js";
 import { createSessionMutationTestClient } from "./sessions-mutations.owner.test-support.js";
@@ -46,7 +47,8 @@ function expectUnchanged(respond: ReturnType<typeof vi.fn>, error: Record<string
 }
 
 const resumeChat = vi.hoisted(() => vi.fn());
-vi.mock("./chat-send-handler.js", () => ({ handleSessionGoalResumeChat: resumeChat }));
+// mock-isolation: Resume cases observe the continuation request without starting a model turn.
+vi.mock("./chat-send-handler.js", () => ({ handleSessionGoalContinuationChat: resumeChat }));
 
 const sessionKey = "agent:main:goal-controls";
 const sessionId = "goal-controls-session";
@@ -107,12 +109,14 @@ async function invoke(
     client?: GatewayClient;
     commitGuard?: () => void;
     direct?: boolean;
+    dedupe?: Map<string, unknown>;
     sessionMutationAuthorization?: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   } = {},
 ) {
   const respond = vi.fn();
   const context = {
     getRuntimeConfig: () => cfg,
+    dedupe: options.dedupe ?? new Map(),
     getSessionEventSubscriberConnIds: () => new Set<string>(),
     broadcastToConnIds: vi.fn(),
     logGateway: { warn: vi.fn() },
@@ -200,7 +204,7 @@ it("leaves borrowed authorization with its dispatch owner", () =>
     assertNoRetainedSessionSharingReads();
   }, false));
 
-it("edits literal objectives in the writer without chat rows and rejects a changed retry", () =>
+it("edits literal objectives in the writer without chat rows and repeats a retry by state", () =>
   withGoalState(async () => {
     await seedSession();
     const objective = "clear the backlog\n/goal pause is part of the objective";
@@ -214,16 +218,13 @@ it("edits literal objectives in the writer without chat rows and rejects a chang
         status: "updated",
       },
     );
-    expectSuccess(await invoke(request), { ...first.mock.calls[0]?.[1], replayed: true });
-    expectFailure(await invoke({ ...request, objective: "different objective" }), {
-      details: { code: "GOAL_OPERATION_REJECTED", reason: "operation-conflict" },
-    });
+    expectSuccess(await invoke(request), first.mock.calls[0]?.[1]);
     expect(readGoal()?.objective).toBe(objective);
     expect(await loadTranscriptEvents({ ...scope, sessionId })).toEqual([]);
     expect(resumeChat).not.toHaveBeenCalled();
   }));
 
-it("replays a clear without deleting a replacement Goal", () =>
+it("rejects a retried clear without deleting a replacement Goal", () =>
   withGoalState(async () => {
     await seedSession();
     const request = operation("clear");
@@ -232,7 +233,9 @@ it("replays a clear without deleting a replacement Goal", () =>
     expect(readGoal()).toBeUndefined();
     await seedSession({ goal: { ...initialGoal(), id: "replacement-goal" } });
     const replay = await invoke(request, { method: "sessions.goal.clear" });
-    expectSuccess(replay, { ...first.mock.calls[0]?.[1], replayed: true });
+    expectFailure(replay, {
+      details: { code: "GOAL_OPERATION_REJECTED", reason: "goal-rebound" },
+    });
     expect(readGoal()?.id).toBe("replacement-goal");
   }));
 
@@ -309,15 +312,68 @@ it("rejects a plugin caller that does not own the session", () =>
     });
   }));
 
-it("does not activate a Goal before continuation admission succeeds", () =>
+it.each([
+  { case: "busy", reason: "goal-session-busy", ok: true },
+  { case: "refused", reason: "other", ok: false },
+])("keeps a resumed Goal active when its continuation is $case", ({ reason, ok }) =>
   withGoalState(async () => {
     await seedSession();
     resumeChat.mockImplementation(async (options: GatewayRequestHandlerOptions) => {
-      options.respond(false, undefined, { code: "UNAVAILABLE", message: "session busy" });
+      options.respond(false, undefined, {
+        code: "UNAVAILABLE",
+        message: "session busy",
+        details: { reason },
+      });
     });
     const result = await invoke(operation("resume"));
-    expectFailure(result, { message: "session busy" });
+    expect(result.mock.calls[0]?.slice(0, 3)).toEqual(
+      ok
+        ? [true, expect.objectContaining({ status: "updated" }), undefined]
+        : [false, undefined, expect.objectContaining({ message: "session busy" })],
+    );
+    expect(result.mock.calls[0]?.[1] ?? {}).not.toHaveProperty("runId");
     expect(resumeChat).toHaveBeenCalledOnce();
-    expect(readGoal()).toEqual(initialGoal());
+    expect(readGoal()?.status).toBe("active");
     expect(await loadTranscriptEvents({ ...scope, sessionId })).toEqual([]);
+  }),
+);
+
+it("replays a resumed Goal's run without reopening the Goal it completed", () =>
+  withGoalState(async () => {
+    await seedSession({ goal: { ...initialGoal(), status: "complete", completedAt: 5 } });
+    resumeChat.mockImplementation(async (options: GatewayRequestHandlerOptions) => {
+      options.respond(true, { runId: "goal-operation", status: "ok" }, undefined);
+    });
+    const dedupe = new Map([["chat:goal-operation", { ts: 1, ok: true, payload: {} }]]);
+    const result = await invoke(operation("resume"), { dedupe });
+    expect(result.mock.calls[0]?.slice(0, 3)).toEqual([
+      true,
+      expect.objectContaining({ status: "started", runId: "goal-operation" }),
+      undefined,
+    ]);
+    expect(readGoal()?.status).toBe("complete");
+  }));
+
+it("keeps resumed budget windows in storage and out of Goal responses", () =>
+  withGoalState(async () => {
+    await seedSession({
+      goal: {
+        ...initialGoal(),
+        status: "budget_limited",
+        tokenBudget: 50,
+        tokensUsed: 55,
+        budgetWindow: 3,
+      },
+    });
+    resumeChat.mockImplementation(async (options: GatewayRequestHandlerOptions) => {
+      options.respond(true, { runId: "goal-operation", status: "ok" }, undefined);
+    });
+    const respond = await invoke(operation("resume"));
+    const payload = respond.mock.calls[0]?.[1];
+    expect(payload).toMatchObject({ status: "started", goal: { status: "active", tokensUsed: 0 } });
+    expect(readGoal()).toMatchObject({ budgetWindow: 4, tokensUsed: 0 });
+    expect(payload.goal).not.toHaveProperty("budgetWindow");
+    expect(resolveGatewaySessionGoal(loadSessionEntry(scope), Date.now())).not.toHaveProperty(
+      "budgetWindow",
+    );
   }));

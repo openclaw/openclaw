@@ -26,6 +26,7 @@ import { activateSlashCommands } from "./slash-state.js";
 export async function registerMattermostMonitorSlashCommands(params: {
   client: MattermostClient;
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   runtime: RuntimeEnv;
   account: ResolvedMattermostAccount;
   baseUrl: string;
@@ -55,9 +56,7 @@ export async function registerMattermostMonitorSlashCommands(params: {
           `mattermost: slash commands callbackUrl resolved to ${slashCallbackUrl} (loopback) while baseUrl is ${params.baseUrl}. This MAY be unreachable depending on your deployment. If native slash commands don't work, set channels.mattermost.commands.callbackUrl to a URL reachable from the Mattermost server (e.g. your public reverse proxy URL).`,
         );
       }
-    } catch {
-      // Ignore malformed URLs and let the downstream registration fail naturally.
-    }
+    } catch {}
 
     const cfg = params.cfg;
     const runtime = params.runtime;
@@ -133,10 +132,10 @@ export async function registerMattermostMonitorSlashCommands(params: {
       }
     }
     activateSlashCommands({
-      account: params.account,
+      account: { ...params.account, baseUrl: params.client.baseUrl, botToken: params.client.token },
       registeredCommands: registered,
       triggerMap,
-      api: { cfg: params.cfg, runtime: params.runtime },
+      api: { cfg: params.cfg, readConfig: params.readConfig, runtime: params.runtime },
       log: (msg) => params.runtime.log?.(msg),
     });
 

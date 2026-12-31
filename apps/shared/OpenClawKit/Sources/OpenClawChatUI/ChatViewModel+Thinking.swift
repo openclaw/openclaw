@@ -12,7 +12,7 @@ extension OpenClawChatViewModel {
                 ?? "off")
             : (Self.normalizedThinkingLevel(level) ?? "off")
         if clearsOverride {
-            guard !self.thinkingOverrideIsInherited else { return }
+            guard !self.thinkingOverrideIsInherited || self.prefersExplicitThinkingLevel else { return }
         } else {
             guard next != preferredThinkingLevel || self.thinkingOverrideIsInherited else { return }
         }
@@ -50,16 +50,28 @@ extension OpenClawChatViewModel {
             level: next,
             isExplicit: !clearsOverride))
         self.reconcileThinkingPreferenceRequests()
-        enqueueSessionSettingsPatch(requestID: requestID, target: target) { [weak self] routeLease in
+        enqueueSessionSettingsPatch(
+            requestID: requestID,
+            target: target,
+            mayFinishAfterSend: true)
+        { [weak self] routeLease in
             guard let self else { return }
+            // Latest wins: a level that a newer pick replaced before its turn is never sent.
+            guard requestID == self.latestThinkingSelectionRequestIDsByTarget[target] else {
+                self.thinkingPreferenceRequests.removeValue(forKey: requestID)
+                self.reconcileThinkingPreferenceRequests()
+                return
+            }
             var patchError: Error?
             do {
                 guard let routeLease else { throw OpenClawChatTransportSendError.notDispatched }
-                let patchResult = try await routeLease.patchSessionSettings(
-                    target.canonicalSessionKey,
-                    target.agentID,
-                    OpenClawChatSessionSettingsPatch(
-                        thinkingLevel: .some(clearsOverride ? nil : next)))
+                let patchResult = try await Self.retryingOnce {
+                    try await routeLease.patchSessionSettings(
+                        target.canonicalSessionKey,
+                        target.agentID,
+                        OpenClawChatSessionSettingsPatch(
+                            thinkingLevel: .some(clearsOverride ? nil : next)))
+                }
                 let acceptedLevel = Self.normalizedThinkingLevel(patchResult?.thinkingLevel) ?? next
                 let acceptedResult = self.mergedThinkingPatchSuccess(
                     patchResult,
@@ -109,7 +121,18 @@ extension OpenClawChatViewModel {
                 // the gateway-confirmed rollback value.
                 self.thinkingLevel = acceptedLevel
                 self.updateCurrentSessionThinkingLevel(sessionLevel, sessionKey: sessionKey)
-                self.errorText = patchError.localizedDescription
+                #if os(iOS)
+                chatUILogger
+                    .error("sessions.patch(thinking) failed \(patchError.localizedDescription, privacy: .public)")
+                self.reportSettingsChangeFailure(String(localized: "Couldn’t change effort")) { [weak self] in
+                    self?.selectThinkingLevel(level)
+                }
+                #else
+                self.reportFailure(
+                    String(localized: "Couldn’t change the thinking level."),
+                    patchError,
+                    while: "select thinking level")
+                #endif
             }
         }
     }
@@ -224,7 +247,7 @@ extension OpenClawChatViewModel {
         let profile = OpenClawChatThinkingProfile.resolve(
             session: session, defaults: self.sessionDefaults, model: modelChoice)
         let options = profile?.levels ?? []
-        if modelChoice?.reasoning == false ||
+        if Self.reasoningOptOutForcesOff(modelChoice, options: options) ||
             (!options.isEmpty && options.allSatisfy { $0.id == "off" })
         {
             return "off"
@@ -238,7 +261,8 @@ extension OpenClawChatViewModel {
         return Self.normalizedThinkingLevel(
             storedLevel,
             options: options,
-            fallback: session?.thinkingLevel) ?? storedLevel
+            fallback: session?.effectiveThinkingLevel ?? session?.thinkingLevel,
+            defaultLevel: profile?.defaultLevel) ?? storedLevel
     }
 
     func syncThinkingLevelOptions() {
@@ -247,7 +271,8 @@ extension OpenClawChatViewModel {
         let profile = OpenClawChatThinkingProfile.resolve(
             session: currentSession, defaults: self.sessionDefaults, model: modelChoice)
         let options = profile?.levels ?? []
-        showsThinkingPicker = options.contains { $0.id != "off" } && modelChoice?.reasoning != false
+        showsThinkingPicker = options.contains { $0.id != "off" } &&
+            !Self.reasoningOptOutForcesOff(modelChoice, options: options)
         let target = currentModelPatchTarget()
         let preferredLevel = self.prefersExplicitThinkingLevel
             ? self.preferredThinkingLevel
@@ -257,7 +282,8 @@ extension OpenClawChatViewModel {
             Self.normalizedThinkingLevel(
                 preferredLevel,
                 options: options,
-                fallback: currentSession?.thinkingLevel)
+                fallback: currentSession?.effectiveThinkingLevel ?? currentSession?.thinkingLevel,
+                defaultLevel: profile?.defaultLevel)
         } else {
             self.thinkingLevelWithoutGatewayMetadata(
                 preferredLevel,
@@ -269,6 +295,16 @@ extension OpenClawChatViewModel {
             self.thinkingLevel = current
         }
         thinkingLevelOptions = options
+    }
+
+    /// A catalog `reasoning: false` row gates thinking to Off only when the Gateway's
+    /// thinking levels include Off. Runtimes with mandatory thinking (Claude CLI) keep
+    /// the opt-out on the row but advertise no Off level, and reject an Off override.
+    private static func reasoningOptOutForcesOff(
+        _ modelChoice: OpenClawChatModelChoice?,
+        options: [OpenClawChatThinkingLevelOption]) -> Bool
+    {
+        modelChoice?.reasoning == false && (options.isEmpty || options.contains { $0.id == "off" })
     }
 
     private func thinkingLevelWithoutGatewayMetadata(
@@ -305,26 +341,33 @@ extension OpenClawChatViewModel {
         return self.sessionModelChoice(for: currentSession)
     }
 
-    private func sessionModelChoice(
-        for currentSession: OpenClawChatSessionEntry?) -> OpenClawChatModelChoice?
+    func sessionModelChoice(
+        for currentSession: OpenClawChatSessionEntry?,
+        choicesByID: [String: OpenClawChatModelChoice]? = nil) -> OpenClawChatModelChoice?
     {
-        if ChatPayloadDecoding.trimmedNonEmptyString(currentSession?.model) != nil {
-            return self.modelChoice(modelID: currentSession?.model, provider: currentSession?.modelProvider)
-        }
-        return self.modelChoice(modelID: sessionDefaults?.model, provider: sessionDefaults?.modelProvider)
+        let useDefaults = ChatPayloadDecoding.trimmedNonEmptyString(currentSession?.model) == nil
+        return self.modelChoice(
+            modelID: useDefaults ? self.sessionDefaults?.model : currentSession?.model,
+            provider: useDefaults ? self.sessionDefaults?.modelProvider : currentSession?.modelProvider,
+            choicesByID: choicesByID)
     }
 
-    private func modelChoice(modelID: String?, provider: String?) -> OpenClawChatModelChoice? {
+    func modelChoice(
+        modelID: String?,
+        provider: String?,
+        choicesByID: [String: OpenClawChatModelChoice]? = nil) -> OpenClawChatModelChoice?
+    {
         guard let modelID = ChatPayloadDecoding.trimmedNonEmptyString(modelID) else { return nil }
-        if let provider = ChatPayloadDecoding.trimmedNonEmptyString(provider) {
-            let selectionID = Self.providerQualifiedModelSelectionID(modelID: modelID, provider: provider)
-            return modelChoices.first(where: {
-                $0.selectionID == selectionID ||
-                    ($0.modelID == modelID && $0.provider == provider)
-            })
+        let provider = ChatPayloadDecoding.trimmedNonEmptyString(provider)
+        let selectionID = provider.map { Self.providerQualifiedModelSelectionID(modelID: modelID, provider: $0) } ??
+            modelID
+        if let choicesByID {
+            if let exact = choicesByID[selectionID] { return exact }
+        } else if let exact = self.modelChoices.first(where: { $0.selectionID == selectionID }) {
+            return exact
         }
-
-        let matches = modelChoices.filter { $0.selectionID == modelID || $0.modelID == modelID }
+        guard provider == nil else { return nil }
+        let matches = self.modelChoices.filter { $0.modelID == modelID }
         return matches.count == 1 ? matches[0] : nil
     }
 
@@ -366,20 +409,27 @@ extension OpenClawChatViewModel {
     static func normalizedThinkingLevel(
         _ level: String?,
         options: [OpenClawChatThinkingLevelOption],
-        fallback: String? = nil) -> String?
+        fallback: String? = nil,
+        defaultLevel: String? = nil) -> String?
     {
         guard let normalized = normalizedThinkingLevel(level) else { return nil }
-        guard normalized == "ultra" else { return normalized }
         let advertised = options.compactMap { self.normalizedThinkingLevel($0.id) }
-        if advertised.contains("ultra") {
-            return "ultra"
-        }
+        if advertised.contains(normalized) { return normalized }
         if let fallback = normalizedThinkingLevel(fallback), advertised.contains(fallback) {
             return fallback
         }
-        return advertised
-            .filter { $0 != "off" }
-            .max { self.thinkingLevelRank($0) < self.thinkingLevelRank($1) }
+        guard !advertised.isEmpty else { return normalized }
+        let defaultLevel = self.normalizedThinkingLevel(defaultLevel).flatMap { advertised.contains($0) ? $0 : nil }
+        // A fresh chat stores Off before it receives the Gateway's mandatory levels.
+        if normalized == "off" || normalized == "persistent" { return defaultLevel ?? advertised.first }
+        if normalized == "adaptive", let defaultLevel, defaultLevel != "off" { return defaultLevel }
+        let requestedRank = self.thinkingLevelRank(normalized)
+        guard requestedRank >= 0 else { return normalized }
+        // Ultra and Persistent change how the agent works, so only a person picks them.
+        let ordinary = advertised
+            .filter { !["off", "ultra", "persistent"].contains($0) }
+            .sorted { self.thinkingLevelRank($0) < self.thinkingLevelRank($1) }
+        return ordinary.last { self.thinkingLevelRank($0) <= requestedRank } ?? ordinary.first ?? "off"
     }
 
     private static func thinkingLevelRank(_ level: String) -> Int {

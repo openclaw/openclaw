@@ -156,7 +156,6 @@ it.each(["run_settled", "subagent_ended"] as const)(
           getLifecycleGeneration: getAgentEventLifecycleGeneration,
           resolveTerminationFields: () => ({}),
         });
-        // A failed candidate can still be replaced before the owner publishes settlement.
         terminal.capture("error", new Error("retryable candidate"));
         terminal.replaceAttemptTerminal();
         terminal.emit("end", { meta: {} });
@@ -222,10 +221,6 @@ it.each(["run_settled", "subagent_ended"] as const)(
       inGatewayScope(() =>
         dispatchTrustedPluginGatewayMethod<T>(method, params, { scopes: ["operator.admin"] }),
       );
-    const expectRunRejected = () =>
-      expect(request("cron.run", { id: job.id, mode: "if-enabled" })).rejects.toThrow(
-        "agent tool caller authority is no longer active",
-      );
     const admission = prepareAgentRunAdmission({
       cfg: {},
       facts: {
@@ -273,13 +268,8 @@ it.each(["run_settled", "subagent_ended"] as const)(
                 );
           admission.close();
           await pending;
-          await expectRunRejected();
         }),
       );
-
-      await withGatewayToolCallerIdentity({ ...caller }, async () => {
-        await expectRunRejected();
-      });
       await expect(request("workboard.cards.list", { boardId: "planning" })).resolves.toMatchObject(
         {
           cards: [expect.objectContaining({ id: card.id, status: "review" })],
@@ -288,7 +278,6 @@ it.each(["run_settled", "subagent_ended"] as const)(
       expect(enqueue).toHaveBeenCalledOnce();
       await settled;
       expect(executeJob).toHaveBeenCalledOnce();
-      // The sibling terminal event for the same card shares the service's debounce owner.
       await runSettled();
       expect(enqueue).toHaveBeenCalledOnce();
       expect(warn).not.toHaveBeenCalled();

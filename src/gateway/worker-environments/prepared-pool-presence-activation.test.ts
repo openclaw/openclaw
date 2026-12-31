@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { PreparedPoolPresenceDemand } from "./prepared-pool-presence.types.js";
 import {
   PREPARATION_KEY,
@@ -46,7 +45,7 @@ describe("activation demand overlapping presence admission", () => {
         await fixture.ready(await fixture.seed("other-source", { projectKey: otherKey })),
       );
       const { entered, release } = fixture.gate();
-      const otherProgressed = createDeferredCore();
+      const otherProgressed = createTestCheckpoint();
       const prepareIntent = vi.fn<PoolOptions["prepareIntent"]>(async (_profileId, options) => {
         if (options.repository) {
           entered.resolve();
@@ -85,7 +84,6 @@ describe("activation demand overlapping presence admission", () => {
         },
       });
       if (activation === "expired") {
-        // The spare's later demand timestamp must not extend the 1,100 activation.
         fixture.nowMs = 2_100;
       }
       const running = owner.setHumanPresence(true);
@@ -93,13 +91,7 @@ describe("activation demand overlapping presence admission", () => {
       fixture.operations.add(settled);
       try {
         await entered.promise;
-        // Other-project reconciliation proves the inventory pass reached its effect phase
-        // without releasing held presence admission. All planned reserves commit first.
-        await awaitGateBeforeSettlement(
-          otherProgressed.promise,
-          running,
-          "Inventory made no progress",
-        );
+        await otherProgressed.waitBefore(running, "Inventory made no progress");
         if (failure === "rejected") {
           await settled;
         }

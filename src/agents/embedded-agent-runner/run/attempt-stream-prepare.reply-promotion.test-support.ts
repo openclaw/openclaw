@@ -12,10 +12,10 @@ import {
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import {
-  createAdmittedRunOperatorAuthority,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { registerPendingAgentQuestion } from "../../harness/gateway-question.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../harness/tool-authority.runtime.js";
 import { prepareOperatorModelPolicy } from "../../operator-model-policy.js";
@@ -38,13 +38,14 @@ type QuestionDispatcher = Extract<
   { version: 2 }
 >;
 
-/** Uses the owning stream suite's real registration and session lifecycle. */
 export function registerReplyPromotionTests() {
   it.each([
     ["required", "required", undefined],
     ["result-required", "result-required", undefined],
     ["collaborative-required", "required", undefined],
     ["collaborative-result-required", "result-required", undefined],
+    ["automatic", "required", undefined],
+    ["automatic-optional", "optional", undefined],
     ["hidden", "required", "input_visibility_mismatch"],
     ["closed", "required", "injection_unavailable"],
     ["wrong-authority", "required", "tool_authority_mismatch"],
@@ -55,14 +56,14 @@ export function registerReplyPromotionTests() {
       const sessionId = `session-${runId}`;
       const sessionKey = "agent:main:synthetic-human-reply";
       const collaborative = scenario.startsWith("collaborative-");
+      const resolvedExpectation = scenario === "automatic" ? "result-required" : expectation;
       const config = { session: { store: "/synthetic-workspace/sessions.sqlite" } };
       const operator = (profileId: string) =>
-        createAdmittedRunOperatorAuthority({
+        createTestOperatorAuthority({
           profileId,
           scopes: ["operator.read", "operator.write"],
           gatewayAccessGrant: null,
           modelPolicy: prepareOperatorModelPolicy({ cfg: config, policy: {} }),
-          assertCurrent() {},
         });
       const admission = prepareAgentRunAdmission({
         cfg: {},
@@ -131,6 +132,14 @@ export function registerReplyPromotionTests() {
               ...preparedAttempt,
               admittedRunContext,
               terminalReplyExpectation: "optional" as const,
+              ...(scenario.startsWith("automatic")
+                ? {
+                    inputProvenance: {
+                      kind: "internal_system" as const,
+                      sourceTool: "session_goal_continue",
+                    },
+                  }
+                : {}),
             };
             const prepared = prepareCatalogExecutor({
               activeSession: session,
@@ -163,7 +172,6 @@ export function registerReplyPromotionTests() {
                 "Answer this human correction.",
                 {
                   isInboundUserMessage: true,
-                  // This control is ordinary steering, not a hidden question answer.
                   ...(scenario === "hidden" ? { allowPendingUserInputAnswer: false as const } : {}),
                   terminalReplyExpectation: expectation,
                   ...(collaborative
@@ -190,12 +198,11 @@ export function registerReplyPromotionTests() {
               );
               const accepted = rejection === undefined;
               expect(await injection.acceptance).toBe(accepted);
-              // A copied retry must read the logical run's accepted input, not its old policy.
               expect(resolveReplyExpectation({ ...attempt })).toBe(
-                accepted ? expectation : "optional",
+                accepted ? resolvedExpectation : "optional",
               );
               expect(prepared.queueHandle.terminalReplyExpectation).toBe(
-                accepted ? expectation : "optional",
+                accepted ? resolvedExpectation : "optional",
               );
               if (collaborative) {
                 expect(answerQuestion).not.toHaveBeenCalled();
@@ -221,6 +228,13 @@ export function registerReplyPromotionTests() {
                 });
               }
               expect(session.getSteeringMessages()).toEqual([]);
+              if (scenario.startsWith("automatic")) {
+                clearAgentRunContext(runId);
+                expect(resolveReplyExpectation({ ...attempt })).toBe(resolvedExpectation);
+                expect(shouldDeliverMissingReplyNotice({ ...attempt })).toBe(
+                  scenario === "automatic",
+                );
+              }
             } finally {
               pendingQuestion?.dispose();
               held.release();

@@ -33,7 +33,6 @@ function parseRepeatedFlagValues(argv: string[], name: string): string[] | null 
     if (arg === name) {
       const next = args[i + 1];
       if (next === undefined || !isValueToken(next)) {
-        // Invalid fast-path shapes fall back to Commander so its normal errors and help text win.
         return null;
       }
       values.push(next);
@@ -99,7 +98,6 @@ function parseSinglePositional(
   return positionals[0] ?? null;
 }
 
-/** Parse `openclaw health` flags for the route-first status family. */
 function parseHealthRouteArgs(argv: string[]) {
   const positionals = getRoutedCommandPositionals(argv, {
     commandPath: ["health"],
@@ -120,7 +118,6 @@ function parseHealthRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw status` flags without registering the full command tree. */
 function parseStatusRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["status"],
@@ -146,7 +143,6 @@ function parseStatusRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw gateway status` RPC-only flags accepted by the fast route. */
 function parseGatewayStatusRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["gateway", "status"],
@@ -163,7 +159,6 @@ function parseGatewayStatusRouteArgs(argv: string[]) {
   if (!values) {
     return null;
   }
-  // SSH probe options need the full command because they resolve host aliases and identity files.
   if (
     values.get("--ssh") !== undefined ||
     values.get("--ssh-identity") !== undefined ||
@@ -186,7 +181,6 @@ function parseGatewayStatusRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse machine-readable `openclaw gateway health` calls for route-first execution. */
 function parseGatewayHealthRouteArgs(argv: string[]) {
   if (!hasFlag(argv, "--json")) {
     return null;
@@ -232,11 +226,10 @@ function parseGatewayHealthRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw sessions` filters for JSON/list route execution. */
 function parseSessionsRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["sessions"],
-    booleanFlags: ["--json", "--all-agents"],
+    booleanFlags: ["--json", "--all-agents", "--status-only"],
     valueFlags: ["--agent", "--store", "--active", "--limit"],
   });
   if (!values) {
@@ -244,6 +237,7 @@ function parseSessionsRouteArgs(argv: string[]) {
   }
   return {
     json: hasFlag(argv, "--json"),
+    ...(hasFlag(argv, "--status-only") ? { statusOnly: true } : {}),
     allAgents: hasFlag(argv, "--all-agents"),
     agent: values.get("--agent"),
     store: values.get("--store"),
@@ -252,7 +246,6 @@ function parseSessionsRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw agents list` display switches for route-first execution. */
 function parseAgentsListRouteArgs(argv: string[]) {
   const matches = [["agents", "list"], ["agents"]].some(
     (commandPath) =>
@@ -270,7 +263,6 @@ function parseAgentsListRouteArgs(argv: string[]) {
     : null;
 }
 
-/** Parse `openclaw config get <path>` while preserving root option handling. */
 function parseConfigGetRouteArgs(argv: string[]) {
   const path = parseSinglePositional(argv, {
     commandPath: ["config", "get"],
@@ -285,7 +277,6 @@ function parseConfigGetRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw config unset <path>` and its mutation guard flags. */
 function parseConfigUnsetRouteArgs(argv: string[]) {
   const path = parseSinglePositional(argv, {
     commandPath: ["config", "unset"],
@@ -304,7 +295,6 @@ function parseConfigUnsetRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw models list` filters for the lightweight model catalog route. */
 function parseModelsListRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["models", "list"],
@@ -323,7 +313,6 @@ function parseModelsListRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse both parent aliases and `openclaw models status` through one status owner. */
 function parseModelsStatusRouteArgs(argv: string[]) {
   const rootValues = parseRoutedValueFlags(argv, {
     commandPath: ["models"],
@@ -376,7 +365,6 @@ function parseModelsStatusRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw channels list` display flags for the route-first list path. */
 function parseChannelsListRouteArgs(argv: string[]) {
   const positionals = getRoutedCommandPositionals(argv, {
     commandPath: ["channels", "list"],
@@ -391,7 +379,6 @@ function parseChannelsListRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw channels status` probe flags without full CLI registration. */
 function parseChannelsStatusRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["channels", "status"],
@@ -409,7 +396,6 @@ function parseChannelsStatusRouteArgs(argv: string[]) {
   };
 }
 
-/** Parse `openclaw plugins list` flags for the metadata-only inventory path. */
 function parsePluginsListRouteArgs(argv: string[]) {
   const positionals = getRoutedCommandPositionals(argv, {
     commandPath: ["plugins", "list"],
@@ -423,6 +409,59 @@ function parsePluginsListRouteArgs(argv: string[]) {
     enabled: hasFlag(argv, "--enabled"),
     verbose: hasFlag(argv, "--verbose"),
   };
+}
+
+const TUI_ROUTE_COMMANDS = ["tui", "chat", "terminal"] as const;
+const TUI_ROUTE_BOOLEAN_FLAGS = ["--local", "--deliver"];
+const TUI_ROUTE_VALUE_FLAGS = [
+  "--url",
+  "--token",
+  "--password",
+  "--tls-fingerprint",
+  "--session",
+  "--thinking",
+  "--message",
+  "--timeout-ms",
+  "--history-limit",
+];
+
+function parseTuiRouteArgs(argv: string[]) {
+  for (const command of TUI_ROUTE_COMMANDS) {
+    const positionals = getRoutedCommandPositionals(argv, {
+      commandPath: [command],
+      booleanFlags: TUI_ROUTE_BOOLEAN_FLAGS,
+      valueFlags: TUI_ROUTE_VALUE_FLAGS,
+    });
+    if (!positionals || positionals.length > 1) {
+      continue;
+    }
+    const values = new Map<string, string | undefined>();
+    for (const flag of TUI_ROUTE_VALUE_FLAGS) {
+      const value = getFlagValue(argv, flag);
+      if (value === null) {
+        return null;
+      }
+      values.set(flag, value);
+    }
+    return {
+      invokedSubcommand: command,
+      target: positionals[0],
+      opts: {
+        local: hasFlag(argv, "--local"),
+        url: values.get("--url"),
+        token: values.get("--token"),
+        password: values.get("--password"),
+        tlsFingerprint: values.get("--tls-fingerprint"),
+        session: values.get("--session"),
+        deliver: hasFlag(argv, "--deliver"),
+        thinking: values.get("--thinking"),
+        message: values.get("--message"),
+        timeoutMs: values.get("--timeout-ms"),
+        historyLimit: values.get("--history-limit"),
+      },
+    };
+  }
+  return null;
 }
 
 function defineRoutedCommand<TArgs>(
@@ -505,9 +544,12 @@ const routedCommandDefinitions = {
     const { runPluginsListCommand } = await import("./plugins-list-command.js");
     await runPluginsListCommand(args, defaultRuntime);
   }),
+  tui: defineRoutedCommand(parseTuiRouteArgs, async (args) => {
+    const { runTuiCliCommand } = await import("./tui-cli.js");
+    await runTuiCliCommand(args.target, args.opts, args.invokedSubcommand);
+  }),
 };
 
-/** Bind validated arguments before startup; defer command imports and execution until afterward. */
 function findRoutedCommand(path: string[], argv: string[]): (() => Promise<void>) | null {
   for (const entry of cliCommandCatalog) {
     if (!entry.route || !matchesCommandPath(path, entry.commandPath, { exact: entry.exact })) {
@@ -574,7 +616,6 @@ export async function tryRouteCli(
   }
   const logLevel = resolveRoutedCliLogLevel(argv);
   if (logLevel === null) {
-    // Let Commander own the existing user-facing --log-level validation errors.
     return false;
   }
   if (logLevel) {

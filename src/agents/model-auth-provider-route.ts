@@ -22,20 +22,21 @@ export function resolveModelProviderAuthConfig(
 export function resolveModelProviderAuthConfig(
   params: ModelProviderAuthConfigParams,
 ): OpenClawConfig | undefined;
-/** Endpoint-conditioned aliases follow the selected model before any auth state mutation. */
 export function resolveModelProviderAuthConfig(
   params: ModelProviderAuthConfigParams,
 ): OpenClawConfig | undefined {
-  const modelBaseUrl =
-    params.modelBaseUrl ??
-    (params.modelId
-      ? findConfiguredProviderModel(
-          resolveMergedModelProviderConfig(params.config, params.provider),
-          params.provider,
-          params.modelId,
-          createProviderModelCatalogIdNormalizer(params.provider, params.metadataSnapshot),
-        )?.baseUrl?.trim()
-      : undefined);
+  let modelBaseUrl = params.modelBaseUrl;
+  if (modelBaseUrl == null && params.modelId) {
+    const configured = resolveMergedModelProviderConfig(params.config, params.provider);
+    if (configured?.models?.some((model) => model.baseUrl?.trim())) {
+      modelBaseUrl = findConfiguredProviderModel(
+        configured,
+        params.provider,
+        params.modelId,
+        createProviderModelCatalogIdNormalizer(params.provider, params.metadataSnapshot),
+      )?.baseUrl?.trim();
+    }
+  }
   if (typeof modelBaseUrl !== "string" || !modelBaseUrl) {
     return params.config;
   }

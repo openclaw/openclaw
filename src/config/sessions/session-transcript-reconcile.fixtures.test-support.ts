@@ -63,7 +63,6 @@ export function projectionSnapshot(db: SqlConnection, sessionId: string) {
     active: query(
       "SELECT * FROM session_transcript_active_events WHERE session_id = ? ORDER BY active_position",
     ),
-    // Keep orphan FTS rows visible as well as their mapping IDs.
     fts: query(`SELECT CAST(m.id AS TEXT) AS id, f.* FROM session_transcript_fts f
       LEFT JOIN session_transcript_fts_rows m ON m.id = f.rowid
       WHERE f.session_id = ? ORDER BY f.message_id`),
@@ -154,7 +153,6 @@ export function acquireReconcileGatewayOwner(
     : undefined;
 }
 
-// Intercept only execution; preserve the real operation's admission and lifetime arguments.
 export function interceptWorkerExecution(
   intercept: <Operations extends SqliteWorkerOperations>(
     execute: SqliteWorkerStore<Operations>["execute"],

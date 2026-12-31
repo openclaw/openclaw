@@ -350,8 +350,6 @@ async function main(): Promise<void> {
   });
 
   let childFinished = false;
-  // Keep escalation and mirror reads alive until descendants and output have joined.
-  // Capture rejection now so polling cannot leave a spawn/join failure unhandled.
   const childOutcome = completion
     .then(
       (result) => ({ result }),

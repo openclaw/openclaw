@@ -164,7 +164,6 @@ function createPluginBlobStoreInternal<TMetadata>(
     return {
       ...scope,
       key: normalizedKey,
-      // Registration reserves broker capacity before copying, still before its first await.
       bytes,
       metadataJson,
       ...(ttlMs !== undefined ? { ttlMs } : {}),
@@ -217,7 +216,6 @@ function createPluginBlobStoreInternal<TMetadata>(
   };
 }
 
-/** Opens an async blob namespace for a non-core plugin id. */
 export function createPluginBlobStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
@@ -225,7 +223,6 @@ export function createPluginBlobStore<TMetadata>(
   return createPluginBlobStoreInternal<TMetadata>(pluginId, options);
 }
 
-/** Test-only factory with an isolated state environment. */
 export function createPluginBlobStoreForTests<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
@@ -234,7 +231,6 @@ export function createPluginBlobStoreForTests<TMetadata>(
   return createPluginBlobStoreInternal<TMetadata>(pluginId, options, env);
 }
 
-/** Resets facade signatures and the shared state database handle for tests. */
 export function resetPluginBlobStoreForTests(options: { closeDatabase?: boolean } = {}): void {
   optionPolicy.clear();
   if (options.closeDatabase !== false) {

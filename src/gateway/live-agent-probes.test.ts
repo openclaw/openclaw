@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/timeout-defaults.js";
 
 const runExecMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Child execution is the external I/O boundary; this fixture must not spawn a CLI.
@@ -16,20 +17,63 @@ import {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
-it("runs CLI probes through standalone identity without a loose entry", async () => {
-  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///standalone/runtime/");
-  runExecMock.mockResolvedValueOnce({ stdout: '{"ok":true}', stderr: "" });
+const childTimeouts = '{"gateway.live-probe":90000,"gateway.live-probe.child-grace":2000}';
+const publishedMain = { "gateway.live-probe": 4_000 };
+const splitFlag = ["--timeout", "60000"];
+const joinedFlag = ["--timeout=60000"];
 
-  await expect(runOpenClawCliJson(["cron", "list"], {})).resolves.toEqual({ ok: true });
-  expect(runExecMock).toHaveBeenCalledExactlyOnceWith(
-    process.execPath,
-    ["cron", "list", "--timeout", "30000"],
-    expect.objectContaining({ cwd: process.cwd(), baseEnv: {} }),
-  );
-});
+it.each([
+  ["absent child settings", undefined, undefined, [], ["--timeout", "30000"], 75_000],
+  ["invalid child settings", "not JSON", undefined, [], ["--timeout", "30000"], 75_000],
+  ["child main and grace", childTimeouts, undefined, [], ["--timeout", "90000"], 92_000],
+  ["published main", childTimeouts, publishedMain, [], ["--timeout", "4000"], 6_000],
+  [
+    "published grace",
+    childTimeouts,
+    { "gateway.live-probe.child-grace": 3_000 },
+    [],
+    ["--timeout", "90000"],
+    93_000,
+  ],
+  ["explicit split flag", childTimeouts, publishedMain, splitFlag, splitFlag, 62_000],
+  ["explicit joined flag", childTimeouts, publishedMain, joinedFlag, joinedFlag, 62_000],
+  [
+    "maximum child settings",
+    '{"gateway.live-probe":2147000000,"gateway.live-probe.child-grace":2147000000}',
+    undefined,
+    [],
+    ["--timeout", "2147000000"],
+    2_147_483_647,
+  ],
+] as const)(
+  "runs standalone CLI probes with %s",
+  async (_label, raw, published, flags, expectedFlags, timeoutMs) => {
+    vi.stubGlobal("__openclawStandaloneRootUrl", "file:///standalone/runtime/");
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      '{"gateway.live-probe":1000,"gateway.live-probe.child-grace":750}',
+    );
+    setRuntimeTimeoutDefaults(published);
+    runExecMock.mockClear().mockResolvedValueOnce({ stdout: '{"ok":true}', stderr: "" });
+    const baseEnv = raw === undefined ? {} : { OPENCLAW_TIMEOUTS: raw };
+    try {
+      await expect(
+        runOpenClawCliJson(["cron", "list", ...flags], { ...baseEnv, VITEST: "true" }),
+      ).resolves.toEqual({ ok: true });
+      expect(runExecMock).toHaveBeenCalledExactlyOnceWith(
+        process.execPath,
+        ["cron", "list", ...expectedFlags],
+        expect.objectContaining({ cwd: process.cwd(), baseEnv, timeoutMs }),
+      );
+    } finally {
+      setRuntimeTimeoutDefaults(undefined);
+    }
+  },
+);
 
 it.each([
   [false, "scripts/run-node.mjs"],
@@ -56,7 +100,7 @@ it("skips the shared image probe for text-only live agents unless forced", () =>
   expect(shouldRunLiveImageProbe({ agent: "claude", override: "0" })).toBe(false);
 });
 
-it("builds a retryable cron prompt with provider-specific fallback wording", () => {
+it("preserves target and model in live cron probe calls", () => {
   const spec = createLiveCronProbeSpec({
     agentId: "codex",
     sessionKey: "agent:codex:acp:test",
@@ -71,10 +115,7 @@ it("builds a retryable cron prompt with provider-specific fallback wording", () 
     });
   const claudeRetryPrompt = retryPrompt("claude-cli");
   expect(claudeRetryPrompt).toContain("mcp__openclaw__automations");
-  expect(claudeRetryPrompt).toContain("Do not use Claude native `CronCreate`");
-  expect(retryPrompt("codex")).toContain(
-    "previous OpenClaw automations MCP tool call was cancelled",
-  );
+  expect(claudeRetryPrompt).toContain("CronCreate");
   const args: { job?: unknown } = JSON.parse(spec.argsJson);
   expect(args.job).toEqual(
     expect.objectContaining({

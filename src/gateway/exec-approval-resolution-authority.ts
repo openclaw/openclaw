@@ -5,7 +5,6 @@ import type {
   OperatorStandingGrantMintSpec,
 } from "./exec-approval-manager.types.js";
 
-/** A prepared standing grant is valid only while its request and tool owner still match. */
 export function assertExecApprovalStandingGrantCurrent<TPayload>(
   options: ExecApprovalManagerOptions<TPayload>,
   record: ExecApprovalRecord<TPayload> | undefined,
@@ -18,6 +17,8 @@ export function assertExecApprovalStandingGrantCurrent<TPayload>(
       JSON.stringify(standingGrantSpec) ||
       (standingGrantSpec.kind === "mcp-tool" && record.mcpToolApprovalActive?.() !== true))
   ) {
-    throw new ApprovalMutationRefusedError("approval standing grant authority is no longer active");
+    throw new ApprovalMutationRefusedError(
+      "Approval run or tool scope ended. Request approval again.",
+    );
   }
 }

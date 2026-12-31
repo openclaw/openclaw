@@ -7,7 +7,6 @@ import {
 } from "../turn/partial-delivery-error.js";
 import type { LiveMessageState, MessageReceipt, RenderedMessageBatch } from "./types.js";
 
-/** A transport-owned preview. discardPending must stop new work before awaiting in-flight work. */
 type LivePreviewFinalizerDraft<TId> = {
   flush: () => Promise<void>;
   id: () => TId | undefined;
@@ -35,7 +34,6 @@ type LivePreviewFinalizerResult<TPayload> = {
   deliveryResult?: LivePreviewDeliveryResult;
 };
 
-// Preserve the published literal shape: mapped types change contextual payload inference.
 type PublishedPreviewAdapter<TPayload, TId, TEdit> = {
   draft?: LivePreviewFinalizerDraft<TId>;
   buildFinalEdit: (payload: TPayload) => TEdit | undefined;
@@ -71,7 +69,6 @@ type PreviewDeliveryParams<TPayload, TId, TEdit> = FinalizableLivePreviewAdapter
   onNormalDelivered?: () => Promise<void> | void;
 };
 
-// Both interfaces execute the same delivery algorithm.
 type FinalizableLivePreviewAdapter<TPayload, TId, TEdit> = Omit<
   PublishedPreviewAdapter<TPayload, TId, TEdit>,
   "draft" | "buildFinalEdit" | "editFinal" | "deliverSupplemental"
@@ -137,7 +134,6 @@ function warnCleanupFailure(): void {
   console.warn("Live preview cleanup failed after delivery; a stale preview may remain");
 }
 
-/** The single promotion/replacement algorithm, shared by stateful and published stateless callers. */
 async function deliverPreview<TPayload, TId, TEdit>(
   params: PreviewDeliveryParams<TPayload, TId, TEdit>,
   owner?: PreviewDeliveryOwner<TPayload>,
@@ -177,7 +173,6 @@ async function deliverPreview<TPayload, TId, TEdit>(
       }
       throw error;
     }
-    // Published stateless SDK callers acknowledge a send by resolving void.
     const normalized = typeof result === "object" ? result : { visibleReplySent: result !== false };
     if (normalized.visibleReplySent) {
       accept(normalized);
@@ -207,8 +202,6 @@ async function deliverPreview<TPayload, TId, TEdit>(
     if (owner && !owner.isCurrent()) {
       return result("normal-skipped");
     }
-    // Promotion transfers custody to the durable answer. A later warning must not
-    // reach either the final edit or fallback cleanup, even if given the old handle.
     if (params.kind !== "final" || !params.draft || liveState.phase === "finalized") {
       return result(
         (await normal(params.payload, true)).visibleReplySent
@@ -303,8 +296,6 @@ async function deliverPreview<TPayload, TId, TEdit>(
     if (draft.discardPending) {
       await draft.discardPending();
     } else {
-      // Retained for the published legacy adapter contract. Modern adapters provide
-      // discardPending so no visible artifact is deleted before replacement lands.
       await draft.clear();
     }
     if (owner && !owner.isCurrent()) {
@@ -328,8 +319,6 @@ async function deliverPreview<TPayload, TId, TEdit>(
     }
   } catch (error) {
     if (accepted) {
-      // Only evidence captured at send/edit boundaries participates. An accepted
-      // progress flush error must never masquerade as an accepted final send.
       throw createChannelPartialDeliveryError(error, {
         ...accepted,
         visibleReplySent: true,
@@ -339,7 +328,6 @@ async function deliverPreview<TPayload, TId, TEdit>(
   }
 }
 
-/** Published adapter contract; shares the stateful owner's delivery implementation. */
 export async function deliverWithFinalizableLivePreviewAdapter<TPayload, TId, TEdit>(params: {
   kind: "tool" | "block" | "final";
   payload: TPayload;
@@ -392,7 +380,6 @@ export type LivePreviewLifecycle<TPayload, TId> = {
   reset: () => void;
 };
 
-/** Owns one admitted turn's final facts and preview custody, not provider wire semantics. */
 export function createLivePreviewLifecycle<TPayload, TId>(
   options: {
     draft?: LivePreviewDraft<TId>;

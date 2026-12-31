@@ -1,6 +1,8 @@
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { validateToolArguments } from "openclaw/plugin-sdk/llm";
 import { withEnv } from "openclaw/plugin-sdk/test-env";
+import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 
 function expectedDiscordActions(omitted: string[] = []): string[] {
@@ -157,6 +159,46 @@ describe("discordMessageActions", () => {
     });
   });
 
+  it("owns Discord-only message fields for the actions it advertises", () => {
+    const fieldsOf = (discovery: DiscordDiscovery) => {
+      const schema = discovery?.schema;
+      return (Array.isArray(schema) ? schema : schema ? [schema] : []).flatMap((entry) => {
+        expect(entry.actions?.some((action) => discovery?.actions?.includes(action))).toBe(true);
+        return Object.keys(entry.properties);
+      });
+    };
+    const defaults = discordMessageActions.describeMessageTool?.({
+      cfg: discordCfg({ token: "Bot token-main" }),
+    });
+    expect(fieldsOf(defaults)).toEqual(
+      expect.arrayContaining(["guildId", "authorIds", "emojiName", "stickerName", "position"]),
+    );
+    for (const field of ["roleId", "deleteDays", "durationMin", "until"]) {
+      expect(fieldsOf(defaults)).not.toContain(field);
+    }
+    const layout = [defaults?.schema ?? []]
+      .flat()
+      .find((entry) => Object.hasOwn(entry.properties, "categoryId"));
+    expect(layout).toMatchObject({
+      actions: expect.arrayContaining(["channel-move", "category-delete"]),
+      visibility: "all-configured",
+      properties: { categoryId: { type: "string" }, clearParent: { type: "boolean" } },
+    });
+
+    const admin = discordMessageActions.describeMessageTool?.({
+      cfg: discordCfg({ token: "Bot token-main", actions: { roles: true, moderation: true } }),
+    });
+    expect(fieldsOf(admin)).toEqual(
+      expect.arrayContaining(["roleId", "deleteDays", "durationMin", "until"]),
+    );
+    expect(
+      [admin?.schema ?? []].flat().find((entry) => Object.hasOwn(entry.properties, "deleteDays")),
+    ).toMatchObject({
+      actions: ["timeout", "kick", "ban"],
+      properties: { deleteDays: { minimum: 0, maximum: 7 } },
+    });
+  });
+
   it("keeps sticker-upload on local execution mode", () => {
     expect(discordMessageActions.resolveExecutionMode?.({ action: "sticker-upload" })).toBe(
       "local",
@@ -292,5 +334,40 @@ describe("discordMessageActions", () => {
     };
     await discordMessageActions.handleAction?.({ channel: "discord", ...forwarded });
     expect(handleDiscordMessageActionMock).toHaveBeenCalledWith(forwarded);
+  });
+});
+
+it("validates nonempty forum tag replacements for channel-edit", () => {
+  const discovery = discordMessageActions.describeMessageTool?.({
+    cfg: discordCfg({ token: "Bot token-main" }),
+  });
+  const schema = discovery?.schema;
+  const contributions = Array.isArray(schema) ? schema : schema ? [schema] : [];
+  const properties = Object.assign(
+    {},
+    ...contributions
+      .filter((entry) => entry.actions?.includes("channel-edit"))
+      .map((entry) => entry.properties ?? {}),
+  );
+  const tool = { name: "message", description: "", parameters: Type.Object(properties) };
+  const validate = (availableTags: unknown[]) =>
+    validateToolArguments(tool, {
+      type: "toolCall",
+      id: "edit",
+      name: tool.name,
+      arguments: { availableTags },
+    });
+  const tags = [
+    { id: "123", name: "active", emoji_id: "456", emoji_name: null },
+    { name: "new", emoji_id: null, emoji_name: "🟢" },
+  ];
+  expect(validate(tags)).toEqual({ availableTags: tags });
+  expect(() => validate([])).toThrow(/availableTags/);
+  expect(properties).toMatchObject({
+    availableTags: {
+      minItems: 1,
+      description: expect.stringMatching(/complete.*replacement.*IDs.*retain/i),
+      items: { required: ["name"], properties: { id: { type: "string" } } },
+    },
   });
 });

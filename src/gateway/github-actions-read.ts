@@ -15,7 +15,6 @@ import type { GatewayRequestContext, RespondFn } from "./server-methods/types.js
 const CACHE_TTL_MS = 30_000;
 const CACHE_LIMIT = 32;
 const MAX_CONCURRENT_READS = 32;
-// Thirty workflow runs include large repository objects before projection.
 const ACTIONS_MAX_RESPONSE_BYTES = 1024 * 1024;
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const shortText = z.string().max(256);
@@ -72,13 +71,11 @@ function actionsFailure(error: unknown): Error {
       );
     }
   }
-  // Never expose upstream bodies, transport errors, or credential subprocess diagnostics.
   return new Error(
     "GitHub Actions request failed or exceeded its response limit; retry with a smaller perPage or check GitHub availability.",
   );
 }
 
-/** Pinning and reads share the same source-config scrub, refresh, and current credential check. */
 export async function prepareBoardGitHubIdentity(
   context: GatewayRequestContext,
   authority: Pick<BoardCapabilityAuthority, "boardSession" | "assertActive"> &
@@ -136,8 +133,6 @@ export async function readBoardGitHubActions(
     const identity = await prepareBoardGitHubIdentity(context, authority);
     const key = JSON.stringify([identity.cacheScope, request.url]);
     const result = await identity.start(() => {
-      // Creation is synchronous, so the checked caller admits the fetch. Shared transport
-      // must not inherit that widget's lifetime; every caller gates delivery below.
       return cache.results.read(key, () =>
         context.trackExecution(async () => {
           const { value: raw } = await gitHubPublicApi.fetchGitHubJsonPage(
@@ -146,7 +141,6 @@ export async function readBoardGitHubActions(
             identity.token,
             {
               beforeRedirect: async () => {
-                // A redirect is a new target, not authority to read another repository or operation.
                 throw new BoardValidationError(
                   "invalid_operation",
                   "GitHub Actions redirected the request; verify the repository/workflow, update the widget grant if needed, and retry.",
@@ -178,15 +172,11 @@ export async function readBoardGitHubActions(
               throw new Error("Invalid Actions run URL");
             }
           }
-          // Internal, credential-scoped cache population is not delivery. No widget owns
-          // this transport result; every caller must validate its own authority below.
           return parsed.data;
         }),
       );
     });
     await identity.start(() => {
-      // The cache holds credential-scoped upstream data. Each delivery applies
-      // this widget's field restrictions under its current query grant.
       const fields = authority.query && new Set<string>(authority.query.fields);
       const value = fields
         ? {

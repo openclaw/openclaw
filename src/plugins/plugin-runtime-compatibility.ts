@@ -50,7 +50,6 @@ function isSourceFile(name: string): boolean {
   );
 }
 
-/** Scan only materialized package roots supplied by the install graph owner. */
 export async function scanPluginRuntimeCompatibility(
   graph: InstalledRuntimePackageGraph,
 ): Promise<PluginRuntimeCompatibilityReport> {

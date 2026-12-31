@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createCrabboxOfflineRuntimeSetup,
@@ -103,7 +103,6 @@ console.log("OpenClaw 2026.8.1");`,
     await expect(fs.stat(path.join(current.home, ".openclaw"))).rejects.toMatchObject({
       code: "ENOENT",
     });
-    // Reuse has no dependency on the transferred source files.
     await fs.unlink(current.nodeBootstrap.localPath);
     await fs.unlink(current.workerBundle.localPath);
     const reused = await current.execute(setup.command);
@@ -129,7 +128,6 @@ console.log("OpenClaw 2026.8.1");`,
         await current.execute(setup.command);
         await fs.rm(path.join(current.home, ".openclaw-worker/runtime-node"), { recursive: true });
         const archive = path.join(installed, current.workerBundle.packageRelativePath);
-        // A read-only probe must not prune another retained archive.
         await fs.writeFile(path.join(path.dirname(archive), `${"d".repeat(64)}.tgz`), "retained");
         if (scenario === "absent worker") {
           await fs.unlink(archive);

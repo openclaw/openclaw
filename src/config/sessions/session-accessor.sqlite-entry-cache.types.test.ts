@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { resolveSessionWorkStartError } from "./lifecycle.js";
 import {
+  readSessionEntryCreationDatabaseIdentity,
+  withSessionEntryCreationPublication,
+} from "./session-accessor.sqlite-entry-cache-publication.js";
+import {
   projectSessionSharingEntry,
   sessionSharingEntriesEqual,
 } from "./session-accessor.sqlite-entry-cache.types.js";
@@ -39,6 +43,17 @@ it.each(cases)(
     expect(resolveSessionWorkStartError(key, projectSessionSharingEntry(entry))).toBe(expected);
   },
 );
+
+it("detaches scalar sharing facts without deep-copying an already fresh record", () => {
+  const entry = { sessionId, updatedAt: 1, archivedAt: 2, visibility: "shared" as const };
+  using clone = vi.spyOn(globalThis, "structuredClone");
+  const retained = projectSessionSharingEntry(entry);
+  expect(clone).not.toHaveBeenCalled();
+  expect(sessionSharingEntriesEqual(entry, retained)).toBe(true);
+  retained.archivedAt = 3;
+  expect(entry.archivedAt).toBe(2);
+  expect(sessionSharingEntriesEqual(entry, retained, "session-access")).toBe(false);
+});
 
 it("retains independent nested lifecycle records after the source entry changes", () => {
   const review = {
@@ -95,7 +110,6 @@ it("captures inherited tool policy once and keeps both sides independently mutab
     inheritedToolAllow: ["read", "write"],
     inheritedToolDeny: ["exec"],
   };
-  // Array spreads iterate; the snapshot's structured clone already copies these arrays.
   using allowCopies = vi.spyOn(entry.inheritedToolAllow!, Symbol.iterator);
   using denyCopies = vi.spyOn(entry.inheritedToolDeny!, Symbol.iterator);
   const retained = projectSessionSharingEntry(entry);
@@ -114,3 +128,37 @@ it("captures inherited tool policy once and keeps both sides independently mutab
   expect(entry.inheritedToolAllow).toEqual(["read", "write", "edit"]);
   expect(entry.inheritedToolDeny).toEqual(["browser"]);
 });
+
+it.each(["file", "actor"] as const)(
+  "uses only the matching active %s creation for database identity",
+  async (kind) => {
+    const target = { agentId: "main", sessionKey: "agent:main:dashboard:creating" };
+    const file = {
+      kind,
+      path: "/fixture/session.sqlite",
+      agentId: target.agentId,
+      databaseIdentity: "admitted",
+      assertCurrent() {},
+    };
+    const completed = await withSessionEntryCreationPublication(
+      { ...target, file },
+      async (operation) => {
+        expect(readSessionEntryCreationDatabaseIdentity(operation, target)).toBe("admitted");
+        expect(
+          readSessionEntryCreationDatabaseIdentity(operation, { ...target, agentId: "other" }),
+        ).toBeUndefined();
+        expect(
+          readSessionEntryCreationDatabaseIdentity(operation, {
+            ...target,
+            sessionKey: "agent:main:other",
+          }),
+        ).toBeUndefined();
+        await withSessionEntryCreationPublication({ ...target, file }, async () => {
+          expect(readSessionEntryCreationDatabaseIdentity(operation, target)).toBeUndefined();
+        });
+        return operation;
+      },
+    );
+    expect(readSessionEntryCreationDatabaseIdentity(completed, target)).toBeUndefined();
+  },
+);

@@ -2,9 +2,9 @@
 import { createMemo } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -64,9 +64,7 @@ it.each([
       }
       if (method === "agents.files.set") {
         if (params.expectedMissing ? !mainMissing : params.expectedHash !== mainHash) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "File changed on disk",
+          throw gatewayRequestError("INVALID_REQUEST", "File changed on disk", {
             details: { type: "agent_file_conflict" },
           });
         }
@@ -185,9 +183,12 @@ it.each([
             expectedHash: "a".repeat(64),
           });
           expect(save().textContent).toContain("Saving");
-          expect(save().disabled).toBe(true);
+          expect(save().getAttribute("aria-disabled")).toBe("true");
         });
-        // The next user input starts in a new browser task, after the action's first frame.
+        save().click();
+        expect(request.mock.calls.filter(([method]) => method === "agents.files.set")).toHaveLength(
+          1,
+        );
         await new Promise((resolve) => {
           setTimeout(resolve, 0);
         });
@@ -198,6 +199,7 @@ it.each([
         await settle();
         expect(save().textContent).not.toContain("Saving");
         expect(textarea().disabled).toBe(false);
+        expect(textarea().value).toBe(draft);
         pendingSave.resolve();
         return;
       }

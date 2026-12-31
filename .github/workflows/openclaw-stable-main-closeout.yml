@@ -17,6 +17,10 @@ on:
       - "scripts/lib/changelog*.mjs"
   workflow_dispatch:
     inputs:
+      fast_track_request:
+        description: Optional exact copy of the published fast-track request; replay otherwise discovers the release asset
+        required: false
+        type: string
       tag:
         description: Stable OpenClaw tag to replay or repair, for example v2026.6.8 or v2026.6.8-2; every other input is optional
         required: false
@@ -34,10 +38,32 @@ on:
         required: false
         default: false
         type: boolean
+      recover_resumed_activation:
+        description: Verify completed GitHub activation separately while duplicate Docker approval waits
+        type: boolean
+        default: false
+      closeout_pr:
+        description: Initial resumed activation only — merged main closeout PR number
+        type: string
+      resume_original:
+        description: Resumed activation only — original run_id/attempt
+        type: string
+      resume_npm:
+        description: Resumed activation only — npm run_id/attempt
+        type: string
+      resume_docker:
+        description: Resumed activation only — docker run_id/attempt
+        type: string
+      resume_activation:
+        description: Resumed activation only — activation run_id/attempt
+        type: string
 
 permissions:
   actions: read
   contents: write
+
+env:
+  FAST_TRACK_REQUEST_JSON: ${{ inputs.fast_track_request }}
 
 concurrency:
   group: openclaw-stable-main-closeout-${{ github.event_name == 'workflow_dispatch' && (inputs.tag || github.run_id) || github.ref }}
@@ -46,6 +72,10 @@ concurrency:
 jobs:
   resolve:
     name: Resolve stable release closeout inputs
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -61,7 +91,8 @@ jobs:
       should_closeout: ${{ steps.inputs.outputs.should_closeout }}
       tag: ${{ steps.inputs.outputs.tag }}
     steps:
-      - name: Install GitHub API backoff helper
+      - &github-api-backoff
+        name: Install GitHub API backoff helper
         run: |
           cat > "$RUNNER_TEMP/github-api-backoff.sh" <<'BASH'
           gh_with_retry() {
@@ -70,8 +101,9 @@ jobs:
               if output="$(gh "$@" 2>&1)"; then
                 printf '%s\n' "$output"
                 return 0
+              else
+                status=$?
               fi
-              status=$?
               lower_output="${output,,}"
               if [[ "$lower_output" != *"rate limit"* && "$output" != *"HTTP 429"* ]]; then
                 printf '%s\n' "$output" >&2
@@ -97,6 +129,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
+          CLOSEOUT_PR: ${{ inputs.closeout_pr }}
+          RECOVER_RESUMED_ACTIVATION: ${{ inputs.recover_resumed_activation }}
           MANUAL_TAG: ${{ inputs.tag }}
           ROLLBACK_DRILL_DATE: ${{ inputs.rollback_drill_date || vars.RELEASE_ROLLBACK_DRILL_DATE }}
           ROLLBACK_DRILL_ID: ${{ inputs.rollback_drill_id || vars.RELEASE_ROLLBACK_DRILL_ID }}
@@ -106,20 +140,23 @@ jobs:
           . "$RUNNER_TEMP/github-api-backoff.sh"
           if [[ "$EVENT_NAME" == "push" ]]; then
             main_ref="$TRIGGER_SHA"
+            main_version="$(jq -r '.version // empty' package.json)"
             releases_file="$RUNNER_TEMP/published-releases.json"
             gh_with_retry release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 100 \
               --json tagName,isPrerelease,publishedAt > "$releases_file"
-            tag="$(RELEASES_FILE="$releases_file" node --input-type=module <<'NODE'
+            tag="$(MAIN_VERSION="$main_version" RELEASES_FILE="$releases_file" node --input-type=module <<'NODE'
           import { readFileSync } from "node:fs";
           import { classifyReleaseTrain, parseReleaseVersion } from "./scripts/lib/release-version.mjs";
 
+          const mainVersion = process.env.MAIN_VERSION;
           const releases = JSON.parse(readFileSync(process.env.RELEASES_FILE, "utf8"));
           const candidates = releases
-            .filter((release) => release?.isPrerelease === false)
+            .filter((release) => release?.isPrerelease === false && release.publishedAt)
             .filter((release) => {
               const tag = typeof release?.tagName === "string" ? release.tagName : "";
               const parsed = tag.startsWith("v") ? parseReleaseVersion(tag.slice(1)) : null;
-              return parsed !== null && classifyReleaseTrain(parsed) === "stable";
+              return parsed !== null && classifyReleaseTrain(parsed) === "stable" &&
+                (tag === `v${mainVersion}` || parsed.baseVersion === mainVersion);
             })
             .toSorted((left, right) => String(left.publishedAt).localeCompare(String(right.publishedAt)));
           process.stdout.write(candidates.at(-1)?.tagName ?? "");
@@ -246,12 +283,32 @@ jobs:
             ROLLBACK_DRILL_DATE="$existing_closeout_rollback_drill_date"
             repair_partial_closeout=true
           elif [[ "$EVENT_NAME" == "push" ]]; then
-            main_version="$(jq -r '.version // empty' package.json)"
             if [[ "$main_version" != "$release_package_version" &&
               "$main_version" != "$fallback_package_version" ]]; then
               echo "should_closeout=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+          elif [[ "$RECOVER_RESUMED_ACTIVATION" == "true" ]]; then
+            if [[ "$EVENT_NAME" != workflow_dispatch || "$GITHUB_REPOSITORY" != openclaw/openclaw ||
+              "$GITHUB_REF" != refs/heads/main || "$GITHUB_REF_PROTECTED" != true ||
+              ! "$CLOSEOUT_PR" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Initial resumed activation requires protected main and a merged closeout_pr number." >&2
+              exit 1
+            fi
+            # The PR identifies release data only. Never run tooling from its head.
+            main_ref="$(gh_with_retry api "repos/$GITHUB_REPOSITORY/pulls/$CLOSEOUT_PR" |
+              jq -er --arg repo "$GITHUB_REPOSITORY" --arg pr "$CLOSEOUT_PR" --arg version "$release_asset_version" '
+                select((.number | tostring) == $pr and .merged == true and
+                  .base.repo.full_name == $repo and .base.ref == "main" and
+                  .head.repo.full_name == $repo and .head.ref == "release/\($version)-main-closeout" and
+                  .title == "chore(release): close out \($version) on main") |
+                .merge_commit_sha | select(type == "string" and test("^[0-9a-f]{40}\\z"))
+              ')" || { echo "Expected a merged main closeout PR for $tag." >&2; exit 1; }
+            gh_with_retry api "repos/$GITHUB_REPOSITORY/compare/$main_ref...$TRIGGER_SHA?per_page=1" |
+              jq -e --arg sha "$main_ref" '
+                (.status == "ahead" or .status == "identical") and
+                .base_commit.sha == $sha and .merge_base_commit.sha == $sha
+              ' >/dev/null || { echo "Closeout merge is not on dispatch main." >&2; exit 1; }
           else
             main_ref="main"
           fi
@@ -303,10 +360,13 @@ jobs:
             exit 1
           fi
           if ! release_manifest_run_json="$(jq -ce '
+            (if .recovery != null then .recovery.producer else . end) as $producer |
             if .workflowName == "Full Release Validation" and
-              (.runId | type == "string" and test("^[1-9][0-9]*$")) and
-              (.runAttempt | type == "string" and test("^[1-9][0-9]*$"))
-            then {id: .runId, runAttempt: .runAttempt}
+              (.recovery != null or ($producer.runId | type) == "string") and
+              (.recovery != null or ($producer.runAttempt | type) == "string") and
+              ($producer.runId | tostring | test("^[1-9][0-9]*$")) and
+              ($producer.runAttempt | tostring | test("^[1-9][0-9]*$"))
+            then {id: ($producer.runId | tostring), runAttempt: ($producer.runAttempt | tostring)}
             else empty
             end
           ' "$release_manifest_path")"; then
@@ -386,7 +446,6 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .closeout-tooling
           fetch-depth: 1
-          sparse-checkout: scripts
           persist-credentials: false
 
       - name: Checkout shipped release tag
@@ -417,74 +476,48 @@ jobs:
             exit 1
           fi
 
-      - name: Install GitHub API backoff helper
-        run: |
-          cat > "$RUNNER_TEMP/github-api-backoff.sh" <<'BASH'
-          gh_with_retry() {
-            local attempt output status lower_output
-            for attempt in 1 2 3 4 5; do
-              if output="$(gh "$@" 2>&1)"; then
-                printf '%s\n' "$output"
-                return 0
-              fi
-              status=$?
-              lower_output="${output,,}"
-              if [[ "$lower_output" != *"rate limit"* && "$output" != *"HTTP 429"* ]]; then
-                printf '%s\n' "$output" >&2
-                return "$status"
-              fi
-              echo "::warning::GitHub API throttled stable closeout on attempt ${attempt}; retrying after backoff." >&2
-              sleep $((attempt * attempt * 5))
-            done
-            printf '%s\n' "$output" >&2
-            return "$status"
-          }
-          BASH
+      - *github-api-backoff
 
       - name: Set up Docker verification for manual recovery
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_failed_publish_recovery }}
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.allow_failed_publish_recovery || inputs.recover_resumed_activation) }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
+      - name: Setup trusted closeout dependencies
+        uses: ./.closeout-tooling/.github/actions/setup-release-verifier
+        with:
+          tooling-root: .closeout-tooling
+
       - name: Verify release workflow evidence
+        id: publication-evidence
         env:
+          CLOSEOUT_TOOLING_SHA: ${{ github.workflow_sha }}
           RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
           EVIDENCE_TAG: ${{ needs.resolve.outputs.evidence_tag }}
           FULL_RELEASE_VALIDATION_RUN_ID: ${{ needs.resolve.outputs.full_release_validation_run_id }}
           FULL_RELEASE_VALIDATION_RUN_ATTEMPT: ${{ needs.resolve.outputs.full_release_validation_run_attempt }}
           RELEASE_PUBLISH_RUN_ID: ${{ needs.resolve.outputs.release_publish_run_id }}
+          REPAIR_PARTIAL_CLOSEOUT: ${{ needs.resolve.outputs.repair_partial_closeout }}
+          RESUME_ORIGINAL: ${{ inputs.resume_original }}
+          RESUME_NPM: ${{ inputs.resume_npm }}
+          RESUME_DOCKER: ${{ inputs.resume_docker }}
+          RESUME_ACTIVATION: ${{ inputs.resume_activation }}
           ALLOW_FAILED_PUBLISH_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_failed_publish_recovery && 'true' || 'false' }}
+          RECOVER_RESUMED_ACTIVATION: ${{ github.event_name == 'workflow_dispatch' && inputs.recover_resumed_activation && 'true' || 'false' }}
         run: |
           set -euo pipefail
           . "$RUNNER_TEMP/github-api-backoff.sh"
           gh_with_retry api "repos/${GITHUB_REPOSITORY}/actions/runs/${FULL_RELEASE_VALIDATION_RUN_ID}/attempts/${FULL_RELEASE_VALIDATION_RUN_ATTEMPT}" \
             > "$RUNNER_TEMP/full-release-validation-run.json"
-          node --input-type=module - "$RUNNER_TEMP/full-release-validation-run.json" <<'NODE'
-          import { readFileSync } from "node:fs";
-          const run = JSON.parse(readFileSync(process.argv[2], "utf8"));
-          for (const [key, expected] of [
-            ["name", "Full Release Validation"],
-            ["event", "workflow_dispatch"],
-            ["status", "completed"],
-            ["conclusion", "success"],
-          ]) {
-            if (run[key] !== expected) {
-              throw new Error(`Full Release Validation must have ${key}=${expected}, got ${run[key] ?? "<missing>"}.`);
-            }
-          }
-          if (String(run.run_attempt ?? "") !== process.env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT) {
-            throw new Error(`Full Release Validation run attempt mismatch: expected ${process.env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT}, got ${run.run_attempt ?? "<missing>"}.`);
-          }
-          NODE
           publish_workflow_path="$(gh_with_retry api "repos/${GITHUB_REPOSITORY}/actions/runs/${RELEASE_PUBLISH_RUN_ID}" --jq .path)"
           gh_with_retry run view "$RELEASE_PUBLISH_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --json event,status,conclusion,headSha,jobs | \
+            --json event,status,conclusion,headSha,jobs,attempt | \
             jq --arg path "$publish_workflow_path" '. + {path: $path}' \
               > "$RUNNER_TEMP/release-publish-run.json"
 
@@ -499,24 +532,105 @@ jobs:
             --pattern "$manifest_checksum_asset" \
             --dir "$manifest_dir"
           node .closeout-tooling/scripts/verify-stable-main-closeout.mjs verify-checksum "$manifest_dir/$manifest_asset"
+          approval_asset="openclaw-${evidence_version}-fast-track-approval.json"
+          approval_count="$(gh_with_retry release view "$EVIDENCE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq ".assets | map(select(.name == \"${approval_asset}\")) | length")"
+          if [[ "$approval_count" == 1 ]]; then
+            gh_with_retry release download "$EVIDENCE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$approval_asset" --pattern "${approval_asset}.sha256" --dir "$manifest_dir"
+            node .closeout-tooling/scripts/verify-stable-main-closeout.mjs verify-checksum "$manifest_dir/$approval_asset"
+            published_approval="$(jq -c . "$manifest_dir/$approval_asset")"
+            if [[ -n "$FAST_TRACK_REQUEST_JSON" && "$(jq -Sc . <<< "$FAST_TRACK_REQUEST_JSON")" != "$(jq -Sc . <<< "$published_approval")" ]]; then
+              echo "Fast-track closeout must retain the exact published request." >&2
+              exit 1
+            fi
+            export FAST_TRACK_REQUEST_JSON="$published_approval"
+            export RELEASE_PUBLISH_RUN_ID
+            publication_job_id="$(jq -er '
+              [.jobs[] | select(.name == "Publish plugins, then OpenClaw") |
+                select(any(.steps[]?; .name == "Write release approval receipt" and .conclusion == "success"))] |
+              if length == 1 then .[0].databaseId else error("Expected one original publication admission job") end
+            ' "$RUNNER_TEMP/release-publish-run.json")"
+            export RELEASE_PUBLISH_RUN_ATTEMPT="$(gh_with_retry api \
+              "repos/${GITHUB_REPOSITORY}/actions/jobs/${publication_job_id}" --jq .run_attempt)"
+            printf 'RELEASE_PUBLISH_RUN_ID=%s\nRELEASE_PUBLISH_RUN_ATTEMPT=%s\n' \
+              "$RELEASE_PUBLISH_RUN_ID" "$RELEASE_PUBLISH_RUN_ATTEMPT" >> "$GITHUB_ENV"
+            printf 'FAST_TRACK_REQUEST_JSON=%s\n' "$FAST_TRACK_REQUEST_JSON" >> "$GITHUB_ENV"
+          elif [[ "$approval_count" != 0 || -n "$FAST_TRACK_REQUEST_JSON" ]]; then
+            echo "Fast-track closeout requires exactly one published request asset." >&2
+            exit 1
+          fi
           tag_sha="$(git -C "$GITHUB_WORKSPACE/release-tag" rev-parse HEAD)"
           jq -e \
             --arg tag_sha "$tag_sha" \
             --arg run_id "$FULL_RELEASE_VALIDATION_RUN_ID" \
             --arg run_attempt "$FULL_RELEASE_VALIDATION_RUN_ATTEMPT" '
+            (if .recovery != null then .recovery.producer else . end) as $producer |
             .workflowName == "Full Release Validation" and
-            .runId == $run_id and
-            .runAttempt == $run_attempt and
+            (if .recovery != null then ($producer.runId | tostring) else $producer.runId end) == $run_id and
+            (if .recovery != null then ($producer.runAttempt | tostring) else $producer.runAttempt end) == $run_attempt and
             .targetSha == $tag_sha
           ' "$manifest_dir/$manifest_asset" >/dev/null || {
             echo "Full Release Validation manifest does not contain the required stable release controls." >&2
             exit 1
           }
-          node .closeout-tooling/scripts/lib/release-publish-gates.mts \
+          SOURCE_SHA="$tag_sha" node --input-type=module - "$RUNNER_TEMP/full-release-validation-run.json" "$manifest_dir/$manifest_asset" <<'NODE'
+          import { readFileSync } from "node:fs";
+          import { createReleaseEvidenceClient, validateReleaseRunEvidence } from "./.closeout-tooling/scripts/release-ci-summary.mjs";
+          import { authenticateFullReleaseValidationEvidence } from "./.closeout-tooling/scripts/validate-full-release-validation-evidence.mjs";
+          const manifest = JSON.parse(readFileSync(process.argv[3], "utf8"));
+          const run = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const recovery = manifest.receiptRecovery ?? manifest.recovery;
+          const fastTrack = process.env.FAST_TRACK_REQUEST_JSON;
+          if (fastTrack) {
+            await authenticateFullReleaseValidationEvidence({
+              run, manifest, manifestPath: process.argv[3],
+              expectedRepository: process.env.GITHUB_REPOSITORY,
+              expectedRunId: process.env.FULL_RELEASE_VALIDATION_RUN_ID,
+              expectedRunAttempt: process.env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT,
+              expectedTargetSha: process.env.SOURCE_SHA,
+              expectedReleaseTag: process.env.EVIDENCE_TAG,
+              expectedTrustedWorkflowFullRef: 'refs/heads/main',
+              expectedTrustedWorkflowSha: process.env.CLOSEOUT_TOOLING_SHA,
+              verifierSourceSha: process.env.CLOSEOUT_TOOLING_SHA,
+              expectedCoreNpmPublication: { npmDistTag: 'latest' },
+            });
+          }
+          for (const [key, expected] of [
+            ...(!recovery ? [["name", "Full Release Validation"]] : []),
+            ["event", "workflow_dispatch"],
+            ["status", "completed"],
+            ...(!fastTrack ? [["conclusion", "success"]] : []),
+          ]) {
+            if (run[key] !== expected) {
+              throw new Error(`Full Release Validation must have ${key}=${expected}, got ${run[key] ?? "<missing>"}.`);
+            }
+          }
+          if (String(run.run_attempt ?? "") !== process.env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT) {
+            throw new Error(`Full Release Validation run attempt mismatch: expected ${process.env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT}, got ${run.run_attempt ?? "<missing>"}.`);
+          }
+          if (recovery && !fastTrack) {
+            // Recovery is a separate authenticated producer, never a renamed FRV.
+            // The shared owner binds this published manifest to its exact artifact,
+            // original C/Q receipts, successful seal, and current operator authority.
+            const evidence = await validateReleaseRunEvidence({
+              repository: process.env.GITHUB_REPOSITORY,
+              runId: process.env.FULL_RELEASE_VALIDATION_RUN_ID,
+              manifestPath: process.argv[3],
+              expectedTargetSha: process.env.SOURCE_SHA,
+              verifierSourceSha: process.env.CLOSEOUT_TOOLING_SHA,
+            }, createReleaseEvidenceClient(process.env.GITHUB_REPOSITORY));
+            if (String(evidence.current.runAttempt) !== process.env.FULL_RELEASE_VALIDATION_RUN_ATTEMPT) {
+              throw new Error("Recovery current attempt differs from published evidence.");
+            }
+          }
+          NODE
+          RELEASE_TAG="$EVIDENCE_TAG" RELEASE_NPM_DIST_TAG=latest EXPECTED_SHA="$tag_sha" \
+            node .closeout-tooling/scripts/lib/release-publish-gates.mts \
             --consumer stable-closeout --manifest "$manifest_dir/$manifest_asset"
 
           recovery_evidence="$manifest_dir/openclaw-${evidence_version}-postpublish-evidence.json"
-          if [[ "$ALLOW_FAILED_PUBLISH_RECOVERY" == "true" ]]; then
+          if [[ "$ALLOW_FAILED_PUBLISH_RECOVERY" == "true" || "$RECOVER_RESUMED_ACTIVATION" == "true" ]]; then
             gh_with_retry release download "$EVIDENCE_TAG" --repo "$GITHUB_REPOSITORY" \
               --pattern "$(basename "$recovery_evidence")" \
               --pattern "$(basename "$recovery_evidence").sha256" --dir "$manifest_dir"
@@ -526,46 +640,63 @@ jobs:
           import { verifyReleaseEvidenceChecksum } from "./.closeout-tooling/scripts/lib/stable-release-closeout.mjs";
           import { basename } from "node:path";
           const run = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const resumed = process.env.RECOVER_RESUMED_ACTIVATION === "true";
+          const settledReplay = resumed && process.env.REPAIR_PARTIAL_CLOSEOUT === "true" && run.status === "completed";
+          const inputs = {
+            original: process.env.RESUME_ORIGINAL, npm: process.env.RESUME_NPM,
+            docker: process.env.RESUME_DOCKER, activation: process.env.RESUME_ACTIVATION,
+          };
+          if (!resumed && Object.values(inputs).some(Boolean)) {
+            throw new Error("Resumed run inputs require manual resumed activation recovery.");
+          }
           for (const [key, expected] of [
             ["path", ".github/workflows/openclaw-release-publish.yml"],
             ["event", "workflow_dispatch"],
-            ["status", "completed"],
+            ["status", resumed && !settledReplay ? "waiting" : "completed"],
           ]) {
             if (run[key] !== expected) {
               throw new Error(`OpenClaw Release Publish must have ${key}=${expected}, got ${run[key] ?? "<missing>"}.`);
             }
           }
           const recoveryRequested = process.env.ALLOW_FAILED_PUBLISH_RECOVERY === "true";
+          if (resumed && (recoveryRequested || (settledReplay ? !["success", "failure", "cancelled"].includes(run.conclusion) : run.conclusion) || process.env.FAST_TRACK_REQUEST_JSON)) {
+            throw new Error("Resumed activation requires a waiting parent outside replay and a distinct recovery mode.");
+          }
           if (recoveryRequested && run.conclusion !== "failure") {
             throw new Error(
               `Failed-publish recovery requires conclusion=failure, got ${run.conclusion ?? "<missing>"}.`,
             );
           }
           const failedRecovery = recoveryRequested && run.conclusion === "failure";
-          if (run.conclusion !== "success" && !failedRecovery) {
+          if (!resumed && run.conclusion !== "success" && !failedRecovery) {
             throw new Error(
               `OpenClaw Release Publish must have conclusion=success, got ${run.conclusion ?? "<missing>"}.`,
             );
           }
           let recoveryEvidence = null;
-          if (failedRecovery) {
+          if (resumed || failedRecovery) {
             const bytes = readFileSync(process.argv[4]);
             const checksum = readFileSync(`${process.argv[4]}.sha256`, "utf8");
             verifyReleaseEvidenceChecksum({ assetName: basename(process.argv[4]), assetBytes: bytes, checksum });
             recoveryEvidence = JSON.parse(bytes);
           }
-          if (failedRecovery && (recoveryEvidence?.operatorRecovery?.npmPublishRunId !== undefined ||
-            recoveryEvidence?.operatorRecovery?.dockerPromotionRunId !== undefined)) {
+          if (resumed || (failedRecovery && (recoveryEvidence?.operatorRecovery?.npmPublishRunId !== undefined ||
+            recoveryEvidence?.operatorRecovery?.dockerPromotionRunId !== undefined))) {
             const { verifyStablePublishRecovery } = await import('./.closeout-tooling/scripts/lib/stable-publish-recovery.mjs');
             if (recoveryEvidence.releasePublishRunId !== process.env.RELEASE_PUBLISH_RUN_ID) {
               throw new Error("Recovery parent differs from resolved postpublish evidence.");
             }
             const recovery = await verifyStablePublishRecovery({
               evidence: recoveryEvidence,
+              resumedActivation: resumed ? inputs : undefined,
+              activationReplayConclusion: settledReplay ? run.conclusion : null,
               manifest: JSON.parse(readFileSync(process.argv[3], "utf8")),
               sourceSha: process.env.SOURCE_SHA,
               tag: process.env.RELEASE_TAG,
             });
+            if (resumed && (recovery.activation.toolingSha !== run.headSha || recovery.activation.runAttempt !== String(run.attempt))) {
+              throw new Error("Activation publisher identity changed.");
+            }
             writeFileSync(`${process.env.RUNNER_TEMP}/stable-publish-recovery.json`, JSON.stringify(recovery));
           } else if (failedRecovery) {
             // App failures cannot hold npm closeout; the Gateway distribution
@@ -588,6 +719,18 @@ jobs:
           }
           NODE
 
+          publisher_sha="$(jq -er '.headSha | select(test("^[0-9a-f]{40}$"))' "$RUNNER_TEMP/release-publish-run.json")"
+          echo "publisher_sha=$publisher_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout notes from the verified publisher run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.publication-evidence.outputs.publisher_sha }}
+          path: .publication-notes
+          sparse-checkout: CHANGELOG
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Verify stable state and write closeout manifest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -599,6 +742,7 @@ jobs:
           ROLLBACK_DRILL_DATE: ${{ needs.resolve.outputs.rollback_drill_date }}
           REPAIR_PARTIAL_CLOSEOUT: ${{ needs.resolve.outputs.repair_partial_closeout }}
           ALLOW_FAILED_PUBLISH_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_failed_publish_recovery && 'true' || 'false' }}
+          RECOVER_RESUMED_ACTIVATION: ${{ github.event_name == 'workflow_dispatch' && inputs.recover_resumed_activation && 'true' || 'false' }}
           CLOSEOUT_DIR: ${{ runner.temp }}/openclaw-stable-main-closeout
         run: |
           set -euo pipefail
@@ -648,7 +792,9 @@ jobs:
           node .closeout-tooling/scripts/verify-stable-main-closeout.mjs \
             --tag "$RELEASE_TAG" \
             --main-dir "$GITHUB_WORKSPACE" \
+            --dispatch-dir "$GITHUB_WORKSPACE/.closeout-tooling" \
             --tag-dir "$GITHUB_WORKSPACE/release-tag" \
+            --publication-tooling-root "$GITHUB_WORKSPACE/.publication-notes" \
             --release-json "$CLOSEOUT_DIR/github-release.json" \
             --full-release-validation-run-id "$FULL_RELEASE_VALIDATION_RUN_ID" \
             --full-release-validation-run-attempt "$FULL_RELEASE_VALIDATION_RUN_ATTEMPT" \
@@ -656,6 +802,7 @@ jobs:
             --rollback-drill-id "$ROLLBACK_DRILL_ID" \
             --rollback-drill-date "$ROLLBACK_DRILL_DATE" \
             --allow-stale-rollback-drill "$REPAIR_PARTIAL_CLOSEOUT" \
+            --recover-resumed-activation "$RECOVER_RESUMED_ACTIVATION" \
             --allow-failed-publish-recovery "$ALLOW_FAILED_PUBLISH_RECOVERY" \
             "${existing_manifest_args[@]}" \
             "${recovery_args[@]}" \
@@ -686,6 +833,13 @@ jobs:
             -f 'inputs[site_url]=https://openclaw.ai/' --jq '.workflow_run_id')"
           [[ "$run_id" =~ ^[1-9][0-9]*$ ]] || { echo "Website dispatch did not return a run ID." >&2; exit 1; }
           echo "Website verification: https://github.com/openclaw/openclaw.ai/actions/runs/$run_id" >> "$GITHUB_STEP_SUMMARY"
+          # A just-dispatched run can briefly return 404 for its jobs, which
+          # makes `gh run watch` fail before the run starts (v2026.11.8).
+          for attempt in 1 2 3 4 5 6; do
+            gh api "repos/openclaw/openclaw.ai/actions/runs/$run_id/jobs" --silent && break
+            (( attempt < 6 )) || { echo "Website run $run_id jobs did not become readable." >&2; exit 1; }
+            sleep 10
+          done
           gh run watch "$run_id" --repo openclaw/openclaw.ai --exit-status --interval 15
 
       - name: Attach immutable closeout evidence

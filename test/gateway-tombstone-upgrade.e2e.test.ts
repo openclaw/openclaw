@@ -16,7 +16,7 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { withinTest } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-it("upgrades a tombstoned root, resumes it, and completes a fresh Gateway chat turn", async ({
+it("refuses a tombstoned root without its requester and completes a fresh Gateway chat turn", async ({
   signal,
 }) => {
   let ordinal = 0;
@@ -98,7 +98,7 @@ it("upgrades a tombstoned root, resumes it, and completes a fresh Gateway chat t
           "chat.history",
           { sessionKey: scope.sessionKey, limit: 100 },
         );
-      const waitFinal = (text: string) =>
+      const waitForIdleHistory = (text: string) =>
         withinTest(
           vi.waitFor(
             async () => {
@@ -111,7 +111,7 @@ it("upgrades a tombstoned root, resumes it, and completes a fresh Gateway chat t
           ),
           signal,
         );
-      await waitFinal("RESUME_OK");
+      await waitForIdleHistory("The original requester's sign-in was not saved");
       expect(
         await client.request(
           "chat.send",
@@ -123,10 +123,12 @@ it("upgrades a tombstoned root, resumes it, and completes a fresh Gateway chat t
           { expectFinal: false },
         ),
       ).toMatchObject({ runId: expect.any(String) });
-      const result = await waitFinal("FRESH_OK");
-      expect(JSON.stringify(result.messages)).toContain("Keep this original transcript");
+      const result = await waitForIdleHistory("FRESH_OK");
+      const transcript = JSON.stringify(result.messages);
+      expect(transcript).toContain("Keep this original transcript");
+      expect(transcript).not.toContain("RESUME_OK");
       process.stdout.write(
-        "[tombstone-upgrade-proof] real Gateway + agent + synthetic HTTP model: startup resume completed; fresh chat.send completed; original transcript preserved\n",
+        "[tombstone-upgrade-proof] real Gateway + agent + synthetic HTTP model: source-less resume refused; fresh chat.send completed; original transcript preserved\n",
       );
     },
     () => client?.stopAndWait(),

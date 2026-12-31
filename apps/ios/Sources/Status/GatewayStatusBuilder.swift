@@ -1,6 +1,14 @@
 import Foundation
 import OpenClawKit
 
+extension GatewayConnectionProblem {
+    /// The host did not answer: a network failure the app retries on its own. Surfaces that follow a
+    /// live connection, such as the chat's status strip, say "Can’t reach …" for it.
+    var isUnreachable: Bool {
+        self.owner == .network && self.retryable && !self.pauseReconnect && !self.needsPairingApproval
+    }
+}
+
 enum GatewayDisplayState: Equatable {
     case connected
     case connecting
@@ -34,6 +42,10 @@ enum GatewayStatusSource: Equatable {
     /// A notice reports an action; the session it sits on still decides the state.
     case notice(String, GatewaySessionPhase)
     case phase(GatewaySessionPhase)
+
+    func offersReconnect(operatorConnected: Bool) -> Bool {
+        !operatorConnected || self.displayState != .connected
+    }
 
     var displayState: GatewayDisplayState {
         switch self {
@@ -77,6 +89,29 @@ enum GatewayStatusBuilder {
             connection: appModel.connection,
             lastGatewayProblem: appModel.lastGatewayProblem,
             progress: appModel.gatewayConnectionProgress)
+    }
+
+    @MainActor
+    static func reconnectSource(
+        appModel: NodeAppModel,
+        stableID: String?,
+        pendingID: String? = nil) -> GatewayStatusSource
+    {
+        if GatewayStableIdentifier.matches(stableID, pendingID) {
+            if let progress = appModel.gatewayConnectionProgress { return .progress(progress) }
+            if appModel.isManualGatewayConnectPending { return .progress(.connecting) }
+        }
+        if let failure = appModel.lookupFailure(for: stableID) { return .problem(failure) }
+        if let failure = appModel.gatewayPreconnectProblem,
+           GatewayStableIdentifier.matches(stableID, failure.stableID)
+        {
+            return .problem(failure.problem)
+        }
+        let route = appModel.activeGatewayConnectConfig?.effectiveStableID ?? appModel.connectedGatewayID
+        guard GatewayStableIdentifier.matches(stableID, route) else { return .phase(.idle) }
+        let connection = appModel.connection
+        if let problem = connection.pausedProblem ?? connection.sessionRetryProblem { return .problem(problem) }
+        return .phase(connection.reconnectPhase)
     }
 
     /// The one precedence every surface maps from. Any pause, the operator's included, stops both

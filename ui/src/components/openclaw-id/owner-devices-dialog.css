@@ -354,7 +354,6 @@
   font-size: calc(12px * var(--control-ui-text-scale, 1));
 }
 
-/* Keep a zero-height, inaccessible box so closing can animate the section's height. */
 .openclaw-id-devices__kit[hidden] {
   display: block;
   height: 0;
@@ -452,19 +451,6 @@
   .openclaw-id-devices__row {
     transition: none;
   }
-}
-
-.openclaw-id-approval__details {
-  min-height: 40px;
-  margin-top: 20px;
-  align-content: center;
-  color: var(--muted);
-  font-size: calc(12px * var(--control-ui-text-scale, 1));
-}
-
-.openclaw-id-approval__details > div {
-  margin-top: 4px;
-  overflow-wrap: anywhere;
 }
 
 .openclaw-id-owner-enter {

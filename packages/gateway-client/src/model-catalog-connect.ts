@@ -4,18 +4,33 @@ import type { GATEWAY_SERVER_CAPS, ConnectParams } from "@openclaw/gateway-proto
 const MODEL_CATALOG_SNAPSHOT: typeof GATEWAY_CLIENT_CAPS.MODEL_CATALOG_SNAPSHOT =
   "model-catalog-snapshot" satisfies typeof GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT;
 
-/** A requested snapshot opts in only after the server advertises its connect field. */
+type ModelCatalogConnect = Pick<
+  ConnectParams,
+  "modelCatalog" | "caps" | "knownModelCatalogRevision"
+>;
+
 export function resolveModelCatalogConnect(params: {
   modelCatalog?: ConnectParams["modelCatalog"];
+  knownModelCatalogRevision?: string;
   caps?: readonly string[];
   serverCapabilities: readonly string[];
-}): Pick<ConnectParams, "modelCatalog" | "caps"> {
-  const modelCatalog = params.serverCapabilities.includes(MODEL_CATALOG_SNAPSHOT)
-    ? params.modelCatalog
-    : undefined;
-  const caps = params.caps?.filter((cap) => cap !== MODEL_CATALOG_SNAPSHOT);
-  if (modelCatalog === undefined) {
-    return { caps };
+}): ModelCatalogConnect {
+  const result: ModelCatalogConnect = {
+    caps: params.caps?.filter((cap) => cap !== MODEL_CATALOG_SNAPSHOT),
+  };
+  if (params.serverCapabilities.includes(MODEL_CATALOG_SNAPSHOT)) {
+    const modelCatalog = params.modelCatalog;
+    if (modelCatalog !== undefined) {
+      result.modelCatalog = modelCatalog;
+      (result.caps ??= []).push(MODEL_CATALOG_SNAPSHOT);
+      if (
+        params.serverCapabilities.includes(
+          "model-catalog-revision" satisfies typeof GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+        )
+      ) {
+        result.knownModelCatalogRevision = params.knownModelCatalogRevision;
+      }
+    }
   }
-  return { modelCatalog, caps: [...(caps ?? []), MODEL_CATALOG_SNAPSHOT] };
+  return result;
 }

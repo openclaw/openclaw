@@ -31,7 +31,6 @@ function resolvePluginNodeCapabilityRouteSurface(
   };
 }
 
-/** Returns the highest-priority node-capability route for a plugin HTTP path. */
 export function findMatchingPluginNodeCapabilityRoute(
   registry: PluginRegistry,
   context: PluginRoutePathContext,
@@ -42,7 +41,6 @@ export function findMatchingPluginNodeCapabilityRoute(
     : undefined;
 }
 
-/** Lists unique node-capability surfaces, preferring the shortest TTL per surface. */
 export function listPluginNodeCapabilities(
   registry: PluginRegistry,
 ): PluginNodeCapabilitySurface[] {

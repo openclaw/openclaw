@@ -118,7 +118,6 @@ export async function requestFeishuApi<T>(
   errorPrefix: string,
   options: {
     includeNestedErrorLogId?: boolean;
-    /** Only message requests carrying a stable UUID may replay ambiguous failures. */
     retryTransient?: boolean;
   } = {},
 ): Promise<T> {
@@ -128,7 +127,6 @@ export async function requestFeishuApi<T>(
       async () => {
         assertSendAuthority?.();
         const result = await request();
-        // The SDK fulfills business errors; normalize retryable bodies to its rejection shape.
         if (isRetryableFeishuResponse(result, options.retryTransient)) {
           throw Object.assign(new Error("Request fulfilled with a retryable Feishu error"), {
             response: { status: 200, data: result },
@@ -137,7 +135,6 @@ export async function requestFeishuApi<T>(
         return result;
       },
       {
-        // Preserve the existing two retries at 500ms and 1000ms.
         attempts: 3,
         minDelayMs: 500,
         shouldRetry: (error) => {

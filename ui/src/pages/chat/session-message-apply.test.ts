@@ -9,6 +9,37 @@ function emitGatewayEvent(state: ChatPageHost, event: "session.message", payload
 
 afterEach(() => vi.restoreAllMocks());
 
+it("applies a native plugin notice during an active run without consuming its stream", () => {
+  const { state } = createSessionEventState({
+    chatRunId: "current-run",
+    chatStream: "Current partial reply",
+  });
+  const message = {
+    role: "assistant",
+    api: "openclaw-transcript",
+    provider: "openclaw",
+    model: "delivery-mirror",
+    content: [{ type: "text", text: "Checkpoint saved" }],
+    __openclaw: { id: "notice-42", seq: 2 },
+    openclawDeliveryMirror: {
+      kind: "plugin-notice",
+      pluginId: "review",
+      type: "checkpoint",
+      viewVersion: 1,
+      data: { recordId: "42" },
+    },
+  };
+  emitGatewayEvent(state, "session.message", {
+    sessionKey: state.sessionKey,
+    hasActiveRun: true,
+    messageId: "notice-42",
+    messageSeq: 2,
+    message,
+  });
+  expect(state.chatMessages).toEqual([message]);
+  expect(state.chatStream).toBe("Current partial reply");
+});
+
 it.each(["current-run", "other-run"])(
   "retires only the matching CLI reply when persistence precedes completion (key=%s)",
   (persistedRunId) => {
@@ -74,7 +105,7 @@ it("leaves the active run assistant message on the terminal stream path", () => 
 });
 
 it.each(
-  ["commentary", "tool image"].flatMap((kind) =>
+  ["commentary", "tool image", "tool text"].flatMap((kind) =>
     ["metadata", "conflicting envelope", "client correlation"].map((authority) => ({
       kind,
       authority,
@@ -101,7 +132,10 @@ it.each(
           role: "toolResult",
           toolCallId: "image-a",
           toolName: "read",
-          content: [{ type: "image", artifactId: "image-artifact", mimeType: "image/png" }],
+          content:
+            kind === "tool image"
+              ? [{ type: "image", artifactId: "image-artifact", mimeType: "image/png" }]
+              : [{ type: "text", text: "Completed script output" }],
         }),
     __openclaw: {
       id: "current-message",

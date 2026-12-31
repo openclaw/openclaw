@@ -49,6 +49,59 @@ struct RootSidebarModelSessionEventsTests {
         }
     }
 
+    @Test func `recent rows follow conversation activity`() async throws {
+        let appModel = NodeAppModel()
+        let model = RootSidebarModel()
+        func working(_ name: String, _ time: Double) -> OpenClawChatSessionEntry {
+            var row = Self.row(label: name)
+            row.key = "agent:main:\(name.lowercased())"
+            row.sessionId = name
+            row.updatedAt = time
+            row.lastActivityAt = time
+            row.hasActiveRun = true
+            return row
+        }
+        var outline = working("Outline", 100)
+        var draft = working("Draft", 200)
+        let review = working("Review", 300)
+        model.applyRoster(.init(sessions: [outline, review, draft], isCached: false))
+        func visibleKeys() -> [String] {
+            let sections = RootSidebarModel.sections(
+                sessions: model.sessions, query: "", currentSessionKey: "main", mainSessionKey: "main",
+                activeAgentID: "main", groups: [], rosterIsComplete: true)
+            return RootSidebar.sessionRows(in: RootSidebar.sessionLayout(sections).sections, collapsedParents: [])
+                .map(\.id)
+        }
+        let initial = [review.key, draft.key, outline.key]
+        #expect(visibleKeys() == initial)
+
+        // A lifecycle update changes the running row, but not either conversation clock.
+        outline.updatedAt = 400
+        outline.hasActiveSubagentRun = true
+        _ = try await model.handleSessionEvent(Self.event(reason: "lifecycle", row: outline), appModel: appModel)
+        #expect(visibleKeys() == initial)
+
+        // A newer metadata write on a different row must not outrank the finished reply below.
+        draft.updatedAt = 600
+        draft.model = "other-model"
+        _ = try await model.handleSessionEvent(Self.event(row: draft), appModel: appModel)
+        #expect(visibleKeys() == initial)
+
+        outline.updatedAt = 500
+        outline.lastActivityAt = 500
+        outline.hasActiveRun = false
+        outline.hasActiveSubagentRun = false
+        outline.unread = true
+        _ = try await model.handleSessionEvent(Self.event(reason: "lifecycle", row: outline), appModel: appModel)
+        #expect(visibleKeys() == [outline.key, review.key, draft.key])
+
+        // Sending a message counts immediately, without waiting for another reply or unread mark.
+        draft.lastInteractionAt = 700
+        draft.updatedAt = 700
+        _ = try await model.handleSessionEvent(Self.event(row: draft), appModel: appModel)
+        #expect(visibleKeys() == [draft.key, outline.key, review.key])
+    }
+
     func eventBurst() async throws {
         let appModel = NodeAppModel()
         let model = RootSidebarModel()
@@ -179,6 +232,55 @@ struct RootSidebarModelSessionEventsTests {
         #expect(loads.maximumActive == 1)
     }
 
+    @Test(arguments: ["lifecycle", "placement"], [
+        (nil, "direct", false, 0),
+        ("agent:main:parent", "direct", false, 1),
+        (nil, "direct", true, 1),
+        (nil, nil, false, 1),
+    ] as [(String?, String?, Bool, Int)])
+    func `an event older than its row reloads only when it can change the list`(
+        reason: String, change: (parent: String?, kind: String?, archived: Bool, loadCount: Int)) async throws
+    {
+        let appModel = NodeAppModel()
+        let model = RootSidebarModel()
+        let clock = Clock()
+        let loads = Loads()
+        self.configure(model, clock: clock, loads: loads)
+        await model.refreshSessions(appModel: appModel)
+        loads.rosters = 0
+
+        var started = Self.row(label: "Started")
+        started.updatedAt = 300
+        _ = try await model.handleSessionEvent(Self.event(row: started), appModel: appModel)
+        var older = Self.row(label: "Older")
+        older.updatedAt = 200
+        older.parentSessionKey = change.parent
+        older.kind = change.kind
+        older.archived = change.archived
+        _ = try await model.handleSessionEvent(Self.event(reason: reason, row: older), appModel: appModel)
+        if change.loadCount > 0 {
+            await self.settle(clock: clock, until: { loads.rosters == change.loadCount && !model.isRefreshing })
+        } else {
+            await Task.yield()
+            #expect(clock.sleepers.isEmpty)
+        }
+
+        #expect(loads.rosters == change.loadCount)
+        #expect(model.sessions.first?.label == "Started")
+    }
+
+    @Test func `an older event for a new session still replaces the row`() async throws {
+        let appModel = NodeAppModel()
+        let model = RootSidebarModel()
+        model.applyRoster(.init(sessions: [Self.row(label: "Previous")], isCached: false))
+        var next = Self.row(label: "Next")
+        next.updatedAt = 50
+        next.sessionId = "next-id"
+        _ = try await model.handleSessionEvent(Self.event(reason: "lifecycle", row: next), appModel: appModel)
+        #expect(model.sessions.first?.sessionId == "next-id")
+        #expect(model.sessions.first?.label == "Next")
+    }
+
     @Test func `in flight invalidations retain only one trailing roster load`() async throws {
         let appModel = NodeAppModel()
         let model = RootSidebarModel()
@@ -231,6 +333,29 @@ struct RootSidebarModelSessionEventsTests {
         #expect(model.sessions.first?.label == "Live row")
         #expect(model.sessions.first?.model == "new-model")
         #expect(loads.rosters == 1)
+    }
+
+    @Test func `a global event from another agent preserves the local patch during refresh`() async throws {
+        let appModel = NodeAppModel()
+        appModel.gatewayDefaultAgentId = "main"
+        let model = RootSidebarModel()
+        var row = OpenClawChatSessionEntry(
+            key: "global", kind: "global", agentId: "main", updatedAt: 100, sessionId: "local", label: "Original")
+        let snapshot = ChatSessionRosterSnapshot(sessions: [row], isCached: false)
+        model.applyRoster(snapshot, activeAgentID: "main")
+        row.label = "Updated"
+        let local = try Self.event(row: row)
+        let other = EventFrame(
+            type: "event",
+            event: "sessions.changed",
+            payload: AnyCodable(["sessionKey": "global", "agentId": "research", "reason": "patch"]))
+        model.testRosterLoad = { [weak model] in
+            _ = await model?.handleSessionEvent(local, appModel: appModel)
+            _ = await model?.handleSessionEvent(other, appModel: appModel)
+            return snapshot
+        }
+        await model.refreshSessions(appModel: appModel)
+        #expect(model.sessions.first?.label == "Updated")
     }
 
     @Test func `live observer updates survive an in flight roster snapshot`() async throws {

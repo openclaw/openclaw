@@ -3,6 +3,11 @@ import path from "node:path";
 import { summarizeGatewayServiceLayout } from "../../daemon/service-layout.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import {
+  isGitReleaseForwardingPackage,
+  resolveGitReleasePrefix,
+} from "../../infra/git-release-paths.js";
+import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
 import { pathEntryExists, realpathOrResolve } from "../../infra/path-existence.js";
 import { isPathStrictlyInside } from "../../infra/path-guards.js";
@@ -25,12 +30,12 @@ import {
   readManagedGatewayServiceForUpdate,
 } from "./update-command-service-plan.js";
 
-/** Inspect the same destination the package transaction will write after a Node switch. */
 export async function inspectNpmGlobalDestination(
   root: string,
   installTarget: ResolvedGlobalInstallTarget,
-  dryRun = false,
+  options: { dryRun?: boolean } = {},
 ) {
+  const dryRun = options.dryRun === true;
   const destination: Omit<UpdateDestinationFailure, "ownership" | "cause"> = {
     destinationKind: "unknown",
     prefix: null,
@@ -66,7 +71,6 @@ export async function inspectNpmGlobalDestination(
     destination.destinationKind = "npm-global";
     destination.prefix = prefix;
     destination.packageRoot = packageRoot;
-    // An update killed while replacing this checkout's npm link left the path empty.
     const interruptedLink = (await pathEntryExists(packageRoot))
       ? undefined
       : await restoreInterruptedNpmPackageRootLink(
@@ -76,7 +80,6 @@ export async function inspectNpmGlobalDestination(
           dryRun,
         );
     if (interruptedLink && dryRun) {
-      // A dry run moves nothing; the real run inspects the launcher once the link is back.
       return { kind: "owned" as const, interruptedLink };
     }
     const { launcher, launcherTarget } = await inspectNpmLauncher(destinationLayout);
@@ -95,15 +98,45 @@ export async function inspectNpmGlobalDestination(
       ? await readManagedGatewayServiceForUpdate(process.env)
       : null;
     const command = serviceInspection?.command ?? null;
+    const forwardsToThisInstall =
+      packageRootReal !== null &&
+      isGitReleaseForwardingPackage(packageRootReal, resolveGitReleasePrefix());
     const ownsPackage =
       packageRootReal !== null &&
-      ((await realpathOrResolve(root)) === packageRootReal ||
+      (forwardsToThisInstall ||
+        (await realpathOrResolve(root)) === packageRootReal ||
         (await gatewayServiceCommandUsesRoot({ root: packageRootReal, command })) === true);
     const ownsLauncher =
       !launcherPresent ||
       (packageRootReal !== null &&
         launcherTarget !== null &&
         isPathStrictlyInside(packageRootReal, launcherTarget));
+    const releaseSlot =
+      ownsPackage && ownsLauncher ? readPackageReleaseSlotSync(packageRoot) : null;
+    const releaseLayout = releaseSlot ? await summarizeGatewayServiceLayout(command) : undefined;
+    if (
+      releaseSlot &&
+      releaseLayout?.entrypoint &&
+      isPathStrictlyInside(releaseSlot.releaseRoot, path.resolve(releaseLayout.entrypoint))
+    ) {
+      const rebind = formatCliCommand("openclaw gateway install --force").replace(
+        /^openclaw\b/,
+        () => `node ${quote(path.join(packageRoot, "openclaw.mjs"))}`,
+      );
+      return {
+        kind: "owned" as const,
+        interruptedLink,
+        releaseBoundService: {
+          releaseRoot: releaseSlot.releaseRoot,
+          installTarget: {
+            ...installTarget,
+            globalRoot: path.dirname(releaseSlot.releaseRoot),
+            packageRoot: releaseSlot.releaseRoot,
+          },
+          warning: `The Gateway service starts ${releaseLayout.entrypoint}, inside the release ${releaseSlot.releaseRoot}, so this update replaces that release in place. If the restart does not bind the service to the package path ${packageRoot}, run \`${rebind}\`; the next update then switches releases.`,
+        },
+      };
+    }
     if (ownsPackage && ownsLauncher) {
       return { kind: "owned" as const, interruptedLink };
     }

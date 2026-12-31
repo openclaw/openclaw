@@ -19,7 +19,6 @@ it("consumes the prepared private-QA runtime without replacing its generation", 
   await prepareE2eVitestRuntime(process.env);
   await runE2eGlobalSetup(undefined, process.env);
 
-  // This private-only entry proves qaRuntime published usable QA artifacts.
   const { parseQaTarget } = await import(
     pathToFileURL(path.resolve("dist/plugin-sdk/qa-channel-protocol.js")).href
   );

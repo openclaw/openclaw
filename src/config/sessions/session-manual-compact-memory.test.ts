@@ -5,8 +5,6 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { runManagedCommand } from "../../../scripts/lib/managed-child-process.mts";
 
-// Eagerly reading 256 MiB of decoded rows and intermediate strings exhausts the
-// production 512 MiB worker. Only the actual accessor/worker boundary proves this.
 it("manually compacts without materializing the full decoded transcript", async () => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "openclaw-compact-memory-"));
   const seeded = path.join(temporary, "seeded");
@@ -36,7 +34,6 @@ it("manually compacts without materializing the full decoded transcript", async 
         });
       },
     });
-    // Distinguish a product memory failure from import/bootstrap/fixture failure.
     expect(await readFile(seeded, "utf8"), output).toBe("seeded");
     expect(result, output).toBe(0);
     expect(output).toContain("manual compact bounded-memory regression passed");

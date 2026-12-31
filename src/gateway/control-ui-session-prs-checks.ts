@@ -17,7 +17,6 @@ const FAILING_CHECK_CONCLUSIONS = new Set([
 ]);
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
-// Check and Actions metadata repeat verbose output/application/repository objects.
 const PAGE_BYTES = 1024 * 1024;
 const MAX_ACTIONS_SUITES = 20;
 const MAX_STEPS = 200;
@@ -56,7 +55,6 @@ function incomplete(): ControlUiGitHubError {
   );
 }
 
-/** One bounded pagination owner serves both the compact rollup and on-demand detail. */
 async function fetchSessionPullRequestCheckRuns(
   target: { owner: string; repo: string; headSha: string; apiBaseUrl: string },
   request: GitHubCheckRequest,
@@ -244,7 +242,6 @@ async function loadSuiteJobs(
     "workflow_runs",
     request,
   );
-  // A suite belongs to a single workflow run. Never guess using a check name or numeric ID.
   if (
     runs.length !== 1 ||
     runs[0]?.check_suite_id !== suiteId ||
@@ -254,8 +251,6 @@ async function loadSuiteJobs(
   }
   const runId = positiveId(runs[0].id);
   const attempt = runs[0].run_attempt === undefined ? undefined : positiveId(runs[0].run_attempt);
-  // "all" includes successful jobs retained from earlier attempts of a failed-job-only rerun.
-  // Only jobs whose documented check_run_url matches the current check inventory can join.
   const jobs = await fetchPages(`${base}/actions/runs/${runId}/jobs?filter=all`, "jobs", request);
   const wanted = new Map(
     checks
@@ -302,7 +297,6 @@ async function loadSuiteJobs(
   return result;
 }
 
-/** Checks remain useful when Actions permissions, history, or the bounded detail budget fail. */
 export async function fetchSessionPullRequestCheckDetails(
   target: SessionPullRequestCheckTarget,
   request: GitHubCheckRequest,
@@ -334,7 +328,6 @@ export async function fetchSessionPullRequestCheckDetails(
       }
     } catch (failure) {
       error = failure;
-      // The API boundary owns cooldown. Do not repeatedly enter it for the rest of the suites.
       if (failure instanceof gitHubPublicApi.ControlUiGitHubError && failure.statusCode === 429) {
         break;
       }

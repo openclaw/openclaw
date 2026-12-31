@@ -1,4 +1,7 @@
-import { createUnionActionGate } from "openclaw/plugin-sdk/channel-actions";
+import {
+  createUnionActionGate,
+  optionalNonNegativeIntegerSchema,
+} from "openclaw/plugin-sdk/channel-actions";
 import type {
   ChannelMessageActionAdapter,
   ChannelMessageActionName,
@@ -11,7 +14,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 import { inspectDiscordAccount } from "./account-inspect.js";
 import { createDiscordActionGate, listDiscordAccountIds } from "./accounts.js";
 import { coerceDiscordComponentParam, readDiscordComponentSpec } from "./components.js";
@@ -71,6 +74,99 @@ const discordActionGroups: ReadonlyArray<{
   { gate: "presence", actions: ["set-presence"], defaultEnabled: false },
 ];
 
+const optionalStringSchema = (description?: string) =>
+  Type.Optional(Type.String(description === undefined ? undefined : { description }));
+const optionalBooleanSchema = (description?: string) =>
+  Type.Optional(Type.Boolean(description === undefined ? undefined : { description }));
+const actionFields = (
+  actions: readonly ChannelMessageActionName[],
+  properties: Record<string, TSchema>,
+): ChannelMessageToolSchemaContribution => ({ actions, properties, visibility: "all-configured" });
+const channelLayoutActions: readonly ChannelMessageActionName[] = [
+  "channel-create",
+  "channel-edit",
+  "channel-move",
+  "category-create",
+  "category-edit",
+  "category-delete",
+];
+const moderationActions: readonly ChannelMessageActionName[] = ["timeout", "kick", "ban"];
+
+const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[] = [
+  actionFields(
+    [
+      "search",
+      "thread-list",
+      "thread-create",
+      "thread-reply",
+      "channel-info",
+      "channel-list",
+      "channel-delete",
+      ...channelLayoutActions,
+      "permissions",
+      "member-info",
+      "role-info",
+      "role-add",
+      "role-remove",
+      "event-create",
+      "event-list",
+      ...moderationActions,
+      "emoji-list",
+      "emoji-upload",
+      "sticker-upload",
+      "voice-status",
+    ],
+    { guildId: optionalStringSchema() },
+  ),
+  actionFields(["role-add", "role-remove"], { roleId: optionalStringSchema() }),
+  actionFields(["search"], { authorIds: Type.Optional(Type.Array(Type.String())) }),
+  actionFields(["emoji-upload"], {
+    emojiName: optionalStringSchema("Name for an uploaded custom emoji."),
+    roleIds: Type.Optional(Type.Array(Type.String())),
+  }),
+  actionFields(["sticker-upload"], {
+    stickerName: optionalStringSchema(),
+    stickerDesc: optionalStringSchema(),
+    stickerTags: optionalStringSchema(),
+  }),
+  actionFields(moderationActions, {
+    deleteDays: optionalNonNegativeIntegerSchema({ maximum: 7 }),
+    durationMin: optionalNonNegativeIntegerSchema(),
+    until: optionalStringSchema(),
+  }),
+  actionFields(channelLayoutActions, {
+    channelType: Type.Optional(
+      Type.Integer({
+        minimum: 0,
+        description: "Numeric channel type; avoids schema type collision.",
+      }),
+    ),
+    position: optionalNonNegativeIntegerSchema(),
+    nsfw: optionalBooleanSchema(),
+    rateLimitPerUser: optionalNonNegativeIntegerSchema(),
+    categoryId: optionalStringSchema(),
+    clearParent: optionalBooleanSchema("Clear parent/category when supported."),
+  }),
+  actionFields(["channel-edit"], {
+    availableTags: Type.Optional(
+      Type.Array(
+        Type.Object({
+          id: optionalStringSchema(),
+          name: Type.String(),
+          emoji_name: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          emoji_id: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          moderated: Type.Optional(Type.Boolean()),
+        }),
+        {
+          minItems: 1,
+          description:
+            "Complete, nonempty replacement list of forum/media tags. Include IDs for tags to retain.",
+        },
+      ),
+    ),
+  }),
+];
+
 export const discordMessageActions: ChannelMessageActionAdapter = {
   providerOwnedReadGates: true,
   readAuthorityActions: [
@@ -89,9 +185,6 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
     "event-list",
   ],
   writeAuthorityActions: ["channel-edit", "delete", "edit", "pin", "unpin"],
-  // Credential-only Discord actions run in the gateway when one is available.
-  // Send/file-style actions stay local because core owns their thread, media,
-  // component, and client-local payload semantics.
   resolveExecutionMode: ({ action }) => (localExecutionActions.has(action) ? "local" : "gateway"),
   describeMessageTool: ({ cfg, accountId }) => {
     const accounts = (accountId ? [accountId] : listDiscordAccountIds(cfg))
@@ -160,6 +253,11 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
         ),
       },
     });
+    for (const contribution of discordActionFieldSchemas) {
+      if (contribution.actions?.some((action) => actions.has(action))) {
+        schema.push(contribution);
+      }
+    }
     return {
       actions: Array.from(actions),
       capabilities: ["presentation"],

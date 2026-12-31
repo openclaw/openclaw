@@ -1,17 +1,17 @@
-/** Test-only Copilot boundary for host/plugin integration suites. */
 import {
   CopilotClient,
   CopilotRequestHandler,
   CopilotSession,
   type AssistantMessageEvent,
-  type ResumeSessionConfig,
-  type SessionConfig,
+  type ResumeSessionOptions,
+  type CreateSessionOptions,
   type SessionEvent,
   type Tool,
-} from "@github/copilot-sdk";
+} from "@microsoft/copilot-sdk";
 import { createCopilotAgentHarness, type CopilotSessionBinding } from "./harness.js";
 import { createCopilotClientPool, type CopilotClientPool } from "./src/runtime.js";
 
+export { createCopilotAgentHarness };
 export { makeUserTurnRecorder } from "./src/attempt.test-support.js";
 
 export type CopilotSessionBindingForTest = CopilotSessionBinding;
@@ -23,11 +23,13 @@ type CopilotSessionConfigProbe = {
 };
 
 function projectSessionConfig(
-  config: SessionConfig | ResumeSessionConfig,
+  config: CreateSessionOptions | ResumeSessionOptions,
 ): CopilotSessionConfigProbe {
-  const tools = config.tools ?? [];
+  const tools = config.tools?.definitions ?? [];
   return {
-    availableTools: Array.isArray(config.availableTools) ? [...config.availableTools] : undefined,
+    availableTools: Array.isArray(config.tools?.availableTools)
+      ? [...config.tools.availableTools]
+      : undefined,
     toolNames: tools.map((tool) => tool.name),
     writeHandler: typeof tools.find((tool) => tool.name === "write")?.handler === "function",
   };
@@ -48,43 +50,40 @@ function createProbeSession(params: {
   sessionId: string;
 }): CopilotSession {
   const listeners = new Map<string, Array<(event: SessionEvent) => void>>();
-  const session: CopilotSession = Object.assign(Object.create(CopilotSession.prototype), {
-    abort: async () => undefined,
-    disconnect: async () => undefined,
-    on(eventType: string, handler: (event: SessionEvent) => void) {
-      listeners.set(eventType, [...(listeners.get(eventType) ?? []), handler]);
+  const session: CopilotSession = Object.assign(
+    Object.create(CopilotSession.prototype, { sessionId: { value: params.sessionId } }),
+    {
+      abort: async () => undefined,
+      disconnect: async () => undefined,
+      on(eventType: string, handler: (event: SessionEvent) => void) {
+        listeners.set(eventType, [...(listeners.get(eventType) ?? []), handler]);
+      },
+      send: async () => "sdk-user",
+      async sendAndWait() {
+        await params.onSend();
+        const event = createAssistantMessageEvent(`assistant-${params.sessionId}`);
+        for (const listener of listeners.get(event.type) ?? []) {
+          listener(event);
+        }
+        return event;
+      },
     },
-    send: async () => "sdk-user",
-    async sendAndWait() {
-      await params.onSend();
-      const event = createAssistantMessageEvent(`assistant-${params.sessionId}`);
-      for (const listener of listeners.get(event.type) ?? []) {
-        listener(event);
-      }
-      return event;
-    },
-    sessionId: params.sessionId,
-  });
+  );
   return session;
 }
 
-/**
- * Creates the real Copilot harness and tool bridge around an in-memory SDK transport probe.
- * The probe executes an exposed `write` handler so host integration tests can observe the
- * final filesystem boundary without requiring a provider account.
- */
 export function createCopilotToolPolicyHarnessFixtureForTest(outputPath: string) {
   const createConfigs: CopilotSessionConfigProbe[] = [];
   const resumeConfigs: CopilotSessionConfigProbe[] = [];
   const writeResults: unknown[] = [];
   let sessionCount = 0;
 
-  const runWriteIfExposed = async (config: SessionConfig | ResumeSessionConfig) => {
-    const write = config.tools?.find((tool): tool is Tool => tool.name === "write");
+  const runWriteIfExposed = async (config: CreateSessionOptions | ResumeSessionOptions) => {
+    const write = config.tools?.definitions?.find((tool): tool is Tool => tool.name === "write");
     if (
       !write?.handler ||
-      !Array.isArray(config.availableTools) ||
-      !config.availableTools.includes("write")
+      !Array.isArray(config.tools?.availableTools) ||
+      !config.tools?.availableTools.includes("write")
     ) {
       return;
     }
@@ -100,7 +99,7 @@ export function createCopilotToolPolicyHarnessFixtureForTest(outputPath: string)
       ),
     );
   };
-  const createSession = async (config: SessionConfig) => {
+  const createSession = async (config: CreateSessionOptions) => {
     createConfigs.push(projectSessionConfig(config));
     const sessionId = `sdk-session-${++sessionCount}`;
     return createProbeSession({
@@ -110,7 +109,7 @@ export function createCopilotToolPolicyHarnessFixtureForTest(outputPath: string)
       },
     });
   };
-  const resumeSession = async (sessionId: string, config: ResumeSessionConfig) => {
+  const resumeSession = async (sessionId: string, config: ResumeSessionOptions) => {
     resumeConfigs.push(projectSessionConfig(config));
     return createProbeSession({
       sessionId,
@@ -220,21 +219,28 @@ class NativePolicyRequestHandler extends CopilotRequestHandler {
   }
 }
 
-function withNativeFixtureProvider(config: SessionConfig): SessionConfig;
-function withNativeFixtureProvider(config: ResumeSessionConfig): ResumeSessionConfig;
+function withNativeFixtureProvider(config: CreateSessionOptions): CreateSessionOptions;
+function withNativeFixtureProvider(config: ResumeSessionOptions): ResumeSessionOptions;
 function withNativeFixtureProvider(
-  config: SessionConfig | ResumeSessionConfig,
-): SessionConfig | ResumeSessionConfig {
-  const { gitHubToken: _gitHubToken, ...configWithoutGitHubToken } = config;
+  config: CreateSessionOptions | ResumeSessionOptions,
+): CreateSessionOptions | ResumeSessionOptions {
+  const id = "gpt-5.4-mini";
   return {
-    ...configWithoutGitHubToken,
-    provider: {
-      type: "openai",
-      wireApi: "completions",
-      baseUrl: "https://copilot-policy-fixture.invalid/v1",
-      apiKey: "copilot-policy-fixture-key",
-      modelId: "gpt-5.4-mini",
-      wireModel: "gpt-5.4-mini",
+    ...config,
+    model: `fixture/${id}`,
+    github: { capi: { enabled: false } },
+    inference: {
+      ...config.inference,
+      providers: [
+        {
+          name: "fixture",
+          type: "openai",
+          wireApi: "completions",
+          baseUrl: "https://copilot-policy-fixture.invalid/v1",
+          apiKey: "copilot-policy-fixture-key",
+        },
+      ],
+      models: [{ id, provider: "fixture", modelId: id, wireModel: id }],
     },
   };
 }
@@ -243,19 +249,18 @@ function createNativePolicyPool(requests: NativeModelRequestProbe[]): CopilotCli
   const activeClients = new Set<CopilotClient>();
   return {
     async acquire(key, options) {
-      const { copilotHome, gitHubToken: _gitHubToken, ...clientOptions } = options;
       const client = new CopilotClient({
-        ...clientOptions,
-        baseDirectory: copilotHome,
-        requestHandler: new NativePolicyRequestHandler(requests),
-        useLoggedInUser: false,
+        mode: options.mode ?? "coding-agent",
+        runtime: { kind: "spawned-stdio", baseDirectory: options.copilotHome },
+        models: { requestHandler: new NativePolicyRequestHandler(requests) },
+        github: { useLoggedInUser: false },
       });
       activeClients.add(client);
       const pooledClient: CopilotClient = Object.assign(Object.create(CopilotClient.prototype), {
-        createSession: (config: SessionConfig) =>
+        createSession: (config: CreateSessionOptions) =>
           client.createSession(withNativeFixtureProvider(config)),
         deleteSession: (sessionId: string) => client.deleteSession(sessionId),
-        resumeSession: (sessionId: string, config: ResumeSessionConfig) =>
+        resumeSession: (sessionId: string, config: ResumeSessionOptions) =>
           client.resumeSession(sessionId, withNativeFixtureProvider(config)),
         stop: () => client.stop(),
       });
@@ -276,7 +281,6 @@ function createNativePolicyPool(requests: NativeModelRequestProbe[]): CopilotCli
   };
 }
 
-/** Runs the real Copilot CLI and SDK against a deterministic model-layer request handler. */
 export function createNativeCopilotPolicyHarnessFixtureForTest(sessionStore: {
   delete(key: string): Promise<boolean>;
   lookup(key: string): Promise<CopilotSessionBinding | undefined>;

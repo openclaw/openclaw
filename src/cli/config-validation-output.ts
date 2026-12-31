@@ -6,14 +6,7 @@ import { shortenHomePath } from "../utils.js";
 import { formatInvalidConfigRepairHint } from "./config-recovery-hints.js";
 import { formatCliJsonFailure } from "./failure-output.js";
 
-/** Render one failure document; the caller retains its existing exit and recovery policy. */
-export function writeInvalidConfigCliJson(
-  runtime: RuntimeEnv,
-  snapshot: Pick<
-    ConfigFileSnapshot,
-    "path" | "valid" | "issues" | "warnings" | "legacyIssues" | "readError"
-  >,
-): void {
+export function writeInvalidConfigCliJson(runtime: RuntimeEnv, snapshot: ConfigFileSnapshot): void {
   writeRuntimeJson(runtime, {
     ...formatCliJsonFailure(`${configFailureHeading(snapshot)}: ${shortenHomePath(snapshot.path)}`),
     repairHint: formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),

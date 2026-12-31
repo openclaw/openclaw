@@ -24,7 +24,6 @@ export function registerConfigWriteWarningTests({
       const staleConfig = {
         plugins: { entries: { demo: { enabled: true } } },
       };
-      // An existing file keeps first-write catalog opt-outs out of these literal rewrites.
       await writeConfigFixture(home, {});
 
       await io.writeConfigFile(staleConfig);

@@ -1,5 +1,3 @@
-// The link ceremony's caller guard (OCF-511) is checked at the durable write: an admin who loses
-// their authority while the ceremony runs pins no root and admits no owner device.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";

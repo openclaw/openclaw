@@ -145,7 +145,6 @@ describe("worker placement workspace journal", () => {
   it("captures streamed journal bytes and owner before asynchronous admission", async () => {
     const { owner, journal } = await seedJournal();
     await store.abortWorkspaceReconciliation(owner);
-    // Cross the broker's message boundary while retaining the journal's existing pack contract.
     journal.basePack = new Uint8Array(33 * 1024 * 1024).fill(7);
     journal.basePackSha256 = sha256(journal.basePack);
     const { basePack: _basePack, ...expectedPlan } = journal;
@@ -294,7 +293,6 @@ describe("worker placement workspace journal", () => {
     ]);
     expect(store.validateTurnClaim(claim)).toBe(outcome !== "unknown");
     if (outcome === "unknown") {
-      // An uncertain receipt must be reloaded before the durable claim can authorize work.
       expect((await store.getAsync(claim.sessionId))?.turnClaim).toMatchObject(expectedClaim);
       expect(store.validateTurnClaim(claim)).toBe(true);
     }

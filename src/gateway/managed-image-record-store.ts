@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-// Canonical shared-SQLite store for managed outgoing image metadata.
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -130,20 +129,17 @@ function mutateManagedImageRecords(
           ) {
             throw error;
           }
-          // A lost ordinary reply cannot revoke the exact mutation's native commit.
           applied = committed.facts.result;
         }
         result = applied && result;
       }
       return result;
     } finally {
-      // The broker joins native settlement before the next attachment or cleanup may enter.
       lease?.release();
     }
   });
 }
 
-/** The file owner records this commit before separately fencing result disclosure. */
 export async function insertManagedImageRecord(
   record: ManagedImageRecord,
   stateDir?: string,
@@ -156,7 +152,6 @@ export async function insertManagedImageRecord(
   );
 }
 
-/** Reserve every referenced record before yielding; each promotion keeps its own transaction. */
 export async function attachManagedImageRecordsToMessage(params: {
   attachments: readonly Pick<ManagedImageRecordAttachment, "attachmentId" | "sessionKey">[];
   messageId: string;

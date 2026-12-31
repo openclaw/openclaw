@@ -1,7 +1,6 @@
 // @vitest-environment node
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAIRealtimeVoiceProvider } from "../extensions/openai/api.js";
 import { setRuntimeConfigSnapshot } from "../src/config/runtime-snapshot.js";
@@ -10,6 +9,7 @@ import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { withLocalGatewayRequestScope } from "../src/gateway/local-request-context.js";
 import { bindSessionRowProjection } from "../src/gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../src/gateway/session-row-projection.js";
+import { createTalkHandlerCaller } from "../src/gateway/talk/handlers/handler-invocation.test-support.js";
 import { talkHandlers } from "../src/gateway/talk/handlers/index.js";
 import { getPluginRuntimeGatewayRequestScope } from "../src/plugins/runtime/gateway-request-scope.js";
 import type { RealtimeVoiceProviderPlugin } from "../src/plugins/types.js";
@@ -19,7 +19,6 @@ import type { GatewayBrowserClient } from "../ui/src/api/gateway.js";
 import { useRealtimeTalkMicrophoneFixture } from "../ui/src/pages/chat/talk/input.test-support.js";
 import { RealtimeTalkSession } from "../ui/src/pages/chat/talk/session.js";
 import type { RealtimeTalkTransport } from "../ui/src/pages/chat/talk/shared.js";
-import { createDeferred } from "./helpers/promise.js";
 
 const mocks = vi.hoisted(() => ({
   providers: [] as RealtimeVoiceProviderPlugin[],
@@ -64,59 +63,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
 vi.mock("../src/agents/realtime-bootstrap-context.js", () => ({
   resolveRealtimeVoiceAgentContextInstructions: async () => "Agent context.",
 }));
-vi.mock("../src/gateway/talk/client-agent-consult.js", () => ({
-  createTalkClientAgentConsultRunner: () => ({
-    runArgs: async () => ({ text: "Done" }),
-    runOwnedArgs: async () => ({ text: "Done" }),
-    runPrompt: async () => ({ text: "Done" }),
-    getToolAuthorityOverlay: () => undefined,
-  }),
-}));
-vi.mock("../src/gateway/talk/client-gateway-control.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/gateway/talk/client-gateway-control.js")>()),
-  createTalkClientGatewayControlOwner: () => {
-    const lifetime = new AbortController();
-    return {
-      signal: lifetime.signal,
-      control: { bindBridge: () => undefined },
-      runAgentConsult: async () => ({ text: "Done" }),
-      assertOpen: () => undefined,
-      adoptProvider: async () => undefined,
-      activate: () => undefined,
-      close: async () => lifetime.abort(),
-    };
-  },
-}));
-vi.mock("../src/talk/client-voice-session-read.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/talk/client-voice-session-read.js")>()),
-  resolveClientVoiceAgentSessionId: () => undefined,
-}));
-vi.mock("../src/talk/client-voice-session-write.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/talk/client-voice-session-write.js")>();
-  return {
-    ...actual,
-    ensureClientVoiceAgentSessionEntry: async () => "test-agent-session",
-  };
-});
-vi.mock("../src/talk/client-voice-session-source.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../src/talk/client-voice-session-source.js")>();
-  return {
-    ...actual,
-    // Creation is mocked here; preserve its source without acquiring a database writer.
-    captureClientVoiceSessionWriter: ({
-      physicalSource,
-    }: Parameters<typeof actual.captureClientVoiceSessionWriter>[0]) => ({
-      source: expectDefined(physicalSource, "Mocked voice creation requires its admitted source"),
-      release: () => {},
-    }),
-  };
-});
-vi.mock("../src/talk/client-voice-session.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/talk/client-voice-session.js")>()),
-  createOrResumeClientVoiceSession: () => "test-voice-session",
-  closeStaleClientVoiceSessions: async () => 0,
-}));
 vi.mock("../ui/src/pages/chat/talk/transport.runtime.js", () => ({
   createRealtimeTalkTransport: (): RealtimeTalkTransport => ({
     start: async () => "ready",
@@ -124,6 +70,8 @@ vi.mock("../ui/src/pages/chat/talk/transport.runtime.js", () => ({
     setVideoEnabled: async () => undefined,
   }),
 }));
+
+const callTalkHandler = createTalkHandlerCaller(talkHandlers);
 
 useRealtimeTalkMicrophoneFixture();
 beforeEach(() => {
@@ -185,7 +133,6 @@ describe("OpenAI browser Talk catalog defaults", () => {
           },
         });
         provider.aliases = ["openai-voice"];
-        let catalogReleased = createDeferred<"settled" | "reset">();
         mocks.providers = [
           provider,
           {
@@ -195,7 +142,7 @@ describe("OpenAI browser Talk catalog defaults", () => {
               expectDefined(
                 captureGatewayRootWorkReleaseObserver(),
                 "catalog refresh must own root work admission",
-              )(catalogReleased.resolve);
+              );
               return providerConfig.model === model;
             },
             createBridge: () => {
@@ -205,22 +152,11 @@ describe("OpenAI browser Talk catalog defaults", () => {
         ];
         const catalogs: TalkCatalogResult[] = [];
         const request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-          if (method === "talk.client.close") {
-            return {} as T;
-          }
-          const handler = talkHandlers[method];
-          if (!handler) {
-            throw new Error(`Unexpected method ${method}`);
-          }
           if (method === "talk.client.create") {
             mocks.createSession(params);
           }
           let payload: unknown;
           let failure: string | undefined;
-          let warming = false;
-          if (method === "talk.catalog") {
-            catalogReleased = createDeferred<"settled" | "reset">();
-          }
           await withLocalGatewayRequestScope(
             { deps: {}, getRuntimeConfig: () => cfg },
             async () => {
@@ -229,55 +165,31 @@ describe("OpenAI browser Talk catalog defaults", () => {
                 throw new Error("Local Gateway context was not installed");
               }
               bindSessionRowProjection(context, () => projection);
-              const invoke = async () =>
-                handler({
-                  req: { type: "req", id: method, method },
-                  params,
-                  client: {
-                    connId: "camera-defaults",
-                    connect: {
-                      minProtocol: 3,
-                      maxProtocol: 3,
-                      client: {
-                        id: "openclaw-control-ui",
-                        version: "test",
-                        platform: "web",
-                        mode: "webchat",
-                      },
-                      scopes: ["operator.admin"],
+              context.getClientConnIds = () => new Set(["camera-defaults"]);
+              await callTalkHandler(method, {
+                params,
+                client: {
+                  connId: "camera-defaults",
+                  connect: {
+                    minProtocol: 3,
+                    maxProtocol: 3,
+                    client: {
+                      id: "openclaw-control-ui",
+                      version: "test",
+                      platform: "web",
+                      mode: "webchat",
                     },
+                    scopes: ["operator.admin"],
                   },
-                  isWebchatConnect: () => false,
-                  respond: (ok, value, error) => {
-                    warming =
-                      method === "talk.catalog" &&
-                      error?.code === "UNAVAILABLE" &&
-                      error.retryable === true &&
-                      asOptionalRecord(error.details)?.reason === "talk-catalog-warming";
-                    if (!ok) {
-                      failure = error?.message ?? "Talk request failed";
-                    }
-                    payload = value;
-                  },
-                  context,
-                  sessionMutationAuthorization: {
-                    talkSessionTarget: {
-                      agentId: "main",
-                      sessionKey: "agent:main:main",
-                      canonicalKey: "agent:main:main",
-                      storePath: state.sessionsDir(),
-                      assertCurrent: () => undefined,
-                    },
-                    assertCurrent: () => undefined,
-                    assertTargetCurrent: () => undefined,
-                  },
-                });
-              await invoke();
-              if (warming) {
-                expect(await catalogReleased.promise).toBe("settled");
-                failure = undefined;
-                await invoke();
-              }
+                },
+                respond: (ok, value, error) => {
+                  if (!ok) {
+                    failure = error?.message ?? "Talk request failed";
+                  }
+                  payload = value;
+                },
+                context,
+              });
             },
           );
           if (failure) {

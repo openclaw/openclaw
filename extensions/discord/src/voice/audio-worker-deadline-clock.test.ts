@@ -12,7 +12,6 @@ defineDiscordVoiceTests(
   }) => {
     it("ignores wall-clock skew when budgeting the voice connection readiness timeout", async () => {
       const timeout = vi.spyOn(AbortSignal, "timeout");
-      // Seed the deadline before applying the wall-clock rewind.
       let firstCall = true;
       const dateNow = vi.spyOn(Date, "now").mockImplementation(() => {
         if (firstCall) {

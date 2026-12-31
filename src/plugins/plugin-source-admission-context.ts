@@ -4,7 +4,6 @@ import type { PluginSourceAdmissionPublication } from "./plugin-source-admission
 type AdmissionPublisher = (publication: PluginSourceAdmissionPublication) => Promise<boolean>;
 const publisherContext = new AsyncLocalStorage<AdmissionPublisher | undefined>();
 
-/** Capture workers receive publication authority from their host, never from its database. */
 export function withPluginSourceAdmissionPublisher<T>(
   publisher: AdmissionPublisher | undefined,
   run: () => T,
