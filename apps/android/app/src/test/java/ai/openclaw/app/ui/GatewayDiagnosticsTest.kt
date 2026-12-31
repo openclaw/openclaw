@@ -31,6 +31,24 @@ class GatewayDiagnosticsTest {
   }
 
   @Test
+  fun recoveryNamesWhoHasToAct() {
+    val causes =
+      mapOf(
+        "AUTH_TOKEN_MISMATCH" to GatewayIssueCause.GatewayLogin,
+        "AUTH_TOKEN_NOT_CONFIGURED" to GatewayIssueCause.LoginNotConfigured,
+        "AUTH_PASSWORD_NOT_CONFIGURED" to GatewayIssueCause.LoginNotConfigured,
+        "PROXY_AUTH_REQUIRED" to GatewayIssueCause.ProxyLogin,
+        "TLS_FINGERPRINT_MISMATCH" to GatewayIssueCause.Certificate,
+        "PAIRING_REQUIRED" to GatewayIssueCause.Unknown,
+      )
+    causes.forEach { (code, cause) -> assertEquals(code, cause, gatewayIssueCause(authProblem(code))) }
+    val outdated = authProblem("PROTOCOL_MISMATCH").copy(clientMinProtocol = 4, clientMaxProtocol = 5, expectedProtocol = 3)
+    assertEquals(GatewayIssueCause.UpdateGateway, gatewayIssueCause(outdated))
+    val report = gatewayRecoveryDiagnosticText("Offline", "Studio", false, false, false, outdated) { it }
+    assertTrue(report.contains("app protocols v4-v5, gateway protocol v3"))
+  }
+
+  @Test
   fun diagnosticsReportIncludesSupportContext() {
     val report =
       buildGatewayDiagnosticsReport(

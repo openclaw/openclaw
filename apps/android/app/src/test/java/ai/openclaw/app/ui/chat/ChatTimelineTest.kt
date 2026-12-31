@@ -368,7 +368,13 @@ class ChatTimelineTest {
       ),
       timeline.items.map(::chatTimelineItemKey),
     )
-    assertEquals("Gateway restarted", timeline.items.filterIsInstance<ChatTimelineItem.SystemDivider>().single().label)
+    assertEquals(
+      "Gateway restarted",
+      timeline.items
+        .filterIsInstance<ChatTimelineItem.SystemDivider>()
+        .single()
+        .label,
+    )
   }
 
   @Test
