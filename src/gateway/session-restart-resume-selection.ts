@@ -70,7 +70,6 @@ export type SessionIdentity = {
   interruptedOperation?: ReplyOperation;
   chatRecorder?: UserTurnTranscriptRecorder;
   independentRuns?: Map<string, IndependentExecution>;
-  completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
   sourcePolicy?: unknown;
 };
@@ -245,7 +244,6 @@ export async function selectLiveRestartResumeSessions(
       selected.sourcePolicy = input.sourcePolicy;
       selected.interruptedOperation = input.interruptedOperation;
       selected.chatRecorder = input.chatRecorder;
-      selected.completionInput = input.completionInput;
       independentRoots.add(key);
     } else if (!independentRoots.has(key) && root.sourceChildRunId) {
       const children = promotedChildRuns.get(key) ?? new Set<string>();
@@ -315,7 +313,6 @@ export async function selectLiveRestartResumeSessions(
       sourceRunId,
       chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
       interruptedOperation: operation,
-      ...(input?.continuationCaller ? { completionInput: true as const } : {}),
       directChat: Boolean(directChat),
       scheduledAutomation,
       needsResume,

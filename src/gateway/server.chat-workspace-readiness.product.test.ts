@@ -21,8 +21,8 @@ import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import type { CreateManagedWorktreeParams } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { waitForSessionRunEnd } from "../sessions/session-controller.native-runtime.js";
 import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import { waitForSessionRunEnd } from "../sessions/session-controller.run-end.test-support.js";
 import type { Deferred } from "../shared/deferred.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import {

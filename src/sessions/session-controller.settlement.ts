@@ -4,7 +4,6 @@ import { settlesWithin } from "../shared/settle-within.js";
 import { runWithSessionControllerCleanup } from "./session-controller.cleanup-context.js";
 import type { ReplyOperation } from "./session-controller.contracts.js";
 import { REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS } from "./session-controller.contracts.js";
-import { resolveReplyRunForCurrentSessionId } from "./session-controller.identity.js";
 import { producerCompletionByOperation } from "./session-controller.storage.js";
 
 export function waitForReplyOperationSourceRelease(operation: ReplyOperation): Promise<unknown> {
@@ -69,25 +68,4 @@ export async function waitForReplyOperationOwnerSettlement(
   return await runWithSessionControllerCleanup(() =>
     settlesWithin(operation.ownerSettlement, resolveTimerTimeoutMs(timeoutMs, 100, 100)),
   );
-}
-
-export function waitForReplyRunEndBySessionId(
-  sessionId: string,
-  timeoutMs?: number | null,
-): Promise<boolean> {
-  const resolution = resolveReplyRunForCurrentSessionId(sessionId);
-  if (resolution.kind === "none") {
-    return Promise.resolve(true);
-  }
-  const operations = resolution.kind === "one" ? [resolution.operation] : resolution.operations;
-  return Promise.all(
-    operations.map((operation) =>
-      timeoutMs === null
-        ? operation.ownerSettlement.then(() => true)
-        : waitForReplyOperationOwnerSettlement(
-            operation,
-            timeoutMs ?? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
-          ),
-    ),
-  ).then((outcomes) => outcomes.every(Boolean));
 }

@@ -13,7 +13,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
-import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.run-end.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";

@@ -69,14 +69,11 @@ const runEmbeddedAgent = vi.hoisted(() =>
 // mock-isolation: the Gateway boundary fixture replaces the embedded producer while using real control owners.
 vi.mock("../../embedded-agent.js", async () => {
   const { abortEmbeddedAgentRun } = await import("../../embedded-agent-runner/runs.js");
-  const { waitForSessionRunEnd } =
-    await import("../../../sessions/session-controller.native-runtime.js");
   const { isSessionRunActive } = await import("../../../sessions/session-controller.queries.js");
   return {
     abortEmbeddedAgentRun,
     isSessionRunActive,
     runEmbeddedAgent,
-    waitForSessionRunEnd,
   };
 });
 

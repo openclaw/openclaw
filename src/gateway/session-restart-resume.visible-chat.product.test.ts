@@ -14,7 +14,7 @@ import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { captureNodePairingGeneration } from "../infra/device-pairing-node-state.js";
 import { approveNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
-import { waitForSessionRunEnd } from "../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../sessions/session-controller.run-end.test-support.js";
 import { deleteTestEnvValue } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";

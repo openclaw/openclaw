@@ -62,7 +62,6 @@ import { isCronSessionKey, parseAgentSessionKey } from "../routing/session-key.j
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
-import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { registerWaitingRestartTurn } from "../sessions/session-restart-waiting-turns.js";
 import type { OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -231,16 +230,10 @@ async function persistRunningSessions(
               );
               continue;
             }
-            const retainedRequesterRunId = session.completionInput
-              ? entry.lifecycleRunId
-              : resolveSessionYieldedRequesterRunId(entry);
+            const retainedRequesterRunId = resolveSessionYieldedRequesterRunId(entry);
             const ownsCurrentRequester =
               restartResumeSelectionOwnsRetainedRun(session, retainedRequesterRunId) ||
-              (session.interruptedOperation &&
-                (!session.completionInput ||
-                  (retainedRequesterRunId &&
-                    findSessionControllerOperationByRunId(retainedRequesterRunId) ===
-                      session.interruptedOperation)));
+              session.interruptedOperation;
             const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
             const marker = createLiveRestartResumeMarker(entry, {
               stagedWriter: Boolean(

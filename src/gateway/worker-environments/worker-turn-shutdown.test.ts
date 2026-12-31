@@ -6,7 +6,7 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
-import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.run-end.test-support.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import * as fixture from "./worker-turn-launcher.test-support.js";
 

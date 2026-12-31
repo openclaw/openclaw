@@ -14,7 +14,7 @@ import {
 import { MediaReferenceError } from "../../media/inbound-media-uri.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { saveMediaBuffer } from "../../media/store.js";
-import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.run-end.test-support.js";
 import type {
   PersistedUserTurnMessage,
   UserTurnInput,

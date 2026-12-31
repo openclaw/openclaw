@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.run-end.test-support.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
 import * as worker from "./worker-turn-launcher.test-support.js";

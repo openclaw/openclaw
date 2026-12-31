@@ -24,7 +24,6 @@ import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-reque
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { Deferred, createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
-import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
   ReplyOperationState,
   ReplyOperationActivePhase,
@@ -530,10 +529,6 @@ export type SessionControllerInput = {
   chatAwaitsResult?: () => boolean;
   /** Its turn was already put back once before it started. */
   putBack?: boolean;
-  readonly continuationCaller?: Readonly<{
-    deliveryRoute?: DeliveryContext;
-    run<T>(run: () => Promise<T>): Promise<T>;
-  }>;
   phase: "preparing" | "waiting" | "injecting" | "claimed" | "replying" | "consumed";
   readonly injectionOrder: {
     readonly resolved: boolean;

@@ -26,9 +26,9 @@ import {
   beginReplyMessageInjectionTarget,
   captureReplyMessageInjectionTarget,
 } from "./session-controller.message-injection.js";
-import { waitForSessionRunEnd } from "./session-controller.native-runtime.js";
 import { createReplyOperation } from "./session-controller.operation.js";
 import { getActiveSessionRunCount, isSessionRunActive } from "./session-controller.queries.js";
+import { waitForSessionRunEnd } from "./session-controller.run-end.test-support.js";
 import {
   finishReplyOperationBackend,
   getAttachedBackend,

@@ -20,7 +20,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
-import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.run-end.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import {

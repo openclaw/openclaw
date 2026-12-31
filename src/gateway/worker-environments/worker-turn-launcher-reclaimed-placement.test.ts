@@ -22,7 +22,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { getDiagnosticSessionActivitySnapshot } from "../../logging/diagnostic-run-activity.js";
 import { setCommandLaneConcurrency } from "../../process/command-queue.js";
-import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.run-end.test-support.js";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
 import {
   appendNativeRunnerReply,
