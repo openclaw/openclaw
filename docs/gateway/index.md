@@ -249,7 +249,9 @@ The service is a Scheduled Task named `OpenClaw Gateway`, or `OpenClaw Gateway (
 
 For a new unit, copy the user example to `/etc/systemd/system/openclaw-gateway[-<profile>].service`. In `[Service]`, set `User=` to the non-root account that owns the Gateway state and config (`gateway` in the examples). For repairs, keep the existing `User=`.
 
-For a **root-owned global npm install**, use the direct runtime instructions below before enabling the unit. For other installs, including [Bun-only](/install/bun#bun-only-installs), replace `ExecStart=` with the absolute path to the service account's installed `openclaw` command and the Gateway arguments:
+For a **root-owned global npm install**, use the npm section below.
+
+**For other installs**, including [Bun-only](/install/bun#bun-only-installs), replace `ExecStart=` with the absolute path to the service account's installed `openclaw` command and the Gateway arguments:
 
 ```ini
 [Service]
@@ -257,20 +259,7 @@ User=gateway
 ExecStart="/path/to/openclaw" gateway --port 18789
 ```
 
-<Warning>
-Use a non-root account. Without `User=`, the Gateway and every command its agents run would run as root.
-</Warning>
-
-OpenClaw reads state and config from that account's home. For other locations, set `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` in the unit.
-
-Do not install a user service for the same profile or port too. Set `OPENCLAW_SERVICE_REPAIR_POLICY=external` so that Doctor leaves services alone. To repair, stop the unit with `sudo systemctl stop`, run `openclaw doctor --fix` as the `User=` account, then start the unit again.
-
-After setting `ExecStart=`, enable a new unit as root (substitute your unit name):
-
-```bash
-systemctl daemon-reload &&
-  systemctl enable --now openclaw-gateway.service
-```
+For root updates of any root-owned package (including shared Bun or pnpm installs), start `ExecStart=` with an absolute Node or compatible Bun path instead of the launcher.
 
 **Root-owned global npm installs only**
 
@@ -302,7 +291,26 @@ User=gateway
 ExecStart="/usr/local/bin/node" "/usr/local/lib/node_modules/openclaw/openclaw.mjs" gateway run --port 18789
 ```
 
-For a new unit, return to the enable step above. If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the existing unit as above, keeping its arguments. Retry as root with the same quoted paths. For routine updates, run only the last command. Substitute your unit name and preserve any `OPENCLAW_SYSTEMD_UNIT`, profile and update options:
+**All installs**
+
+<Warning>
+Use a non-root account. Without `User=`, the Gateway and every command its agents run would run as root.
+</Warning>
+
+OpenClaw reads state and config from that account's home. For other locations, set `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` in the unit.
+
+Do not install a user service for the same profile or port too. Set `OPENCLAW_SERVICE_REPAIR_POLICY=external` so that Doctor leaves services alone. To repair, stop the unit with `sudo systemctl stop`, run `openclaw doctor --fix` as the `User=` account, then start the unit again.
+
+After setting `ExecStart=`, enable a new unit as root (substitute your unit name):
+
+```bash
+systemctl daemon-reload &&
+  systemctl enable --now openclaw-gateway.service
+```
+
+**Repair and updates: root-owned global npm installs only**
+
+If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the existing unit as above, keeping its arguments. Retry as root with the same quoted paths. For routine updates, run only the last command. Substitute your unit name and preserve any `OPENCLAW_SYSTEMD_UNIT`, profile and update options:
 
 ```bash
 systemctl daemon-reload &&

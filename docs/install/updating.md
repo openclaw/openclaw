@@ -121,7 +121,7 @@ from `plugins.load.paths` yourself.
 | Docker, Podman, Kubernetes                                            | Replace the image. The first start migrates supported state.                                                                 |
 | [Standalone builds](/install/standalone#update-the-complete-artifact) | Update the desktop app that contains it, or replace the complete directory.                                                  |
 | Distro packages, bootc, rpm-ostree                                    | See [System-package and image-based installs](/install/updating/update-methods#system-package-and-image-based-installs).     |
-| Linux system service (root-owned npm install)                         | See [below](#linux-system-service-run-by-another-account).                                                                   |
+| Linux system service (root-owned package)                             | See [below](#linux-system-service-run-by-another-account).                                                                   |
 
 For the macOS app, official container images, and standalone builds, `openclaw update`
 and `openclaw update repair` change nothing and print how to update. Packagers mark an
@@ -205,8 +205,10 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-Update root-owned global npm packages as root. Service state stays in the
+Update root-owned packages as root. Service state stays in the
 service account's `HOME` or `OPENCLAW_STATE_DIR`. `--tag <version>` selects a version.
+
+For global npm installs:
 
 - Standard prefix: `sudo openclaw update --yes`. For multiple units, use
   `sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
