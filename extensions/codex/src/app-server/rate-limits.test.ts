@@ -132,8 +132,8 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     });
 
     expect(buildCodexAppServerUsageSnapshot(payload).windows).toEqual([
-      { label: "5h", usedPercent: 100, resetAt: primaryReset * 1000 },
-      { label: "Week", usedPercent: 100, resetAt: weeklyReset * 1000 },
+      { label: "5h", usedPercent: 100, resetAt: primaryReset * 1000, durationMs: 18_000_000 },
+      { label: "Week", usedPercent: 100, resetAt: weeklyReset * 1000, durationMs: 604_800_000 },
     ]);
     expect(summarizeCodexAccountUsage(payload, nowMs)?.usageLine).toBe(
       "weekly 100% \u00b7 short-term 100%",

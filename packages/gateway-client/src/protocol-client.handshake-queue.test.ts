@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { GatewayProtocolRequestOptions } from "./browser.js";
+import type { GatewayClientRequestOptions } from "./index.js";
 import type { GatewayProtocolSocketHandlers } from "./protocol-client.js";
 import {
   createProtocolClient,
@@ -174,6 +176,15 @@ it("pipelines only the first cursor subscription on each advertising socket", as
     await vi.advanceTimersToNextTimerAsync();
   }
 });
+
+it("narrows opening history options from both public clients", () => {
+  type Mode = GatewayProtocolRequestOptions["initialHistoryResponseWindow"];
+  expectTypeOf<GatewayClientRequestOptions["initialHistoryResponseWindow"]>().toEqualTypeOf<Mode>();
+  const beforeHelloMs = (mode: Mode) =>
+    mode && mode !== true && mode !== "afterHello" ? mode.beforeHelloMs : undefined;
+  expectTypeOf(beforeHelloMs).returns.toEqualTypeOf<number | undefined>();
+});
+
 const helloLimit = { beforeHelloMs: 20 };
 function startCursorWindow(supported = true, cutoff?: typeof helloLimit, ms: number | null = 10) {
   const acceptance = createDeferred();

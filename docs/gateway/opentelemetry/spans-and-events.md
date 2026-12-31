@@ -16,7 +16,10 @@ When a span references a local parent and the exporter cannot find that parent o
 
 ### Gateway spans
 
-- HTTP server spans use the request method as their name, such as `GET` or `POST`. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Attributes include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. The span does not include the URL, headers or body.
+- HTTP server spans include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. They omit raw paths, query strings, headers and bodies.
+  - For hooks, OpenAI-compatible endpoints and plain plugin paths, the Gateway sets `http.route` only after a successful 2xx response finishes. The span name combines the method and template, for example `POST /hooks/wake` or `GET /v1/models/{id}`. Rejected, unmatched and interrupted requests keep the method alone, even when a handler returns a 404 for a missing resource.
+  - Channel webhooks can share a normalized routing key or a legacy port. The plugin decides which callback matches, so even a successful callback can have a method-only span with no `http.route`. WebSocket handshakes and other requests without a stable template also omit it. Unknown methods use `HTTP` and `http.request.method=_OTHER`.
+  - To include all POST requests in a dashboard or alert, filter on `http.request.method=POST` instead of the exact span name `POST`. Filter on `http.route` to narrow the results by template. Plugin templates group exact matches under `/{pluginRoute}` and prefix matches under `/{pluginRoute}/{path}`. They cannot identify individual plugins or endpoints because registered paths can contain secrets.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
   - `node.event`, `health`, `connect` and `system-event` emit these spans only when the request has a caller trace. [RPC metrics](/gateway/opentelemetry/model-calls-and-metrics#gateway-rpc) still count these requests.
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
@@ -71,6 +74,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`
 - `openclaw.harness.run`
+  - When the Gateway resumes an interrupted run, follow the span link to the previous harness run. The Gateway must save the context of a sampled, recording span before shutdown. This works with the built-in exporter or a preloaded OpenTelemetry SDK. The previous span is visible only if your exporter sent it to the collector.
   - `openclaw.harness.id`, `openclaw.harness.plugin`, `openclaw.outcome`, `openclaw.provider`, `openclaw.model`, `openclaw.channel`, optional `openclaw.agent`
   - On completion: `openclaw.harness.result_classification`, `openclaw.harness.yield_detected`, `openclaw.harness.items.started`, `openclaw.harness.items.completed`, `openclaw.harness.items.active`
   - On error: `openclaw.harness.phase`, `openclaw.errorCategory`, optional `openclaw.harness.cleanup_failed`
@@ -112,6 +116,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - Optional `openclaw.skill.fingerprint`: SHA-256 of the skill instructions the agent read
 - `openclaw.exec`
   - Host and sandbox processes follow the trace active at launch, even if they finish in the background. If the launch span is unavailable, an exported ancestor may be used. Filter for `openclaw.exec.root=true` to find standalone processes. If no local parent or ancestor is available, the span is marked `openclaw.parent_missing=true` instead.
+  - When a background command wakes the agent, look for the follow-up run under the tool that launched it. A result recovered after a Gateway restart can start a new trace, including when a durable command survives the restart. If the Gateway stopped the command and saved the sampled launch context, follow the link on `openclaw.harness.run` back to the tool.
   - `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`, `openclaw.exec.command_length`, `openclaw.exec.exit_code`, `openclaw.exec.exit_signal`, `openclaw.exec.timed_out`
 
 ### Channel and health spans

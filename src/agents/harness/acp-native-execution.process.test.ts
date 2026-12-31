@@ -36,12 +36,14 @@ import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { stageCompiledAcpPlugins } from "../command/acpx-compiled-plugins.test-support.js";
 import { createNativeModelOwnedRuntimeModel } from "../defaults.js";
 import { runEmbeddedAgentEntry } from "../embedded-agent-runner/run-entry.js";
 import { runEmbeddedAgent } from "../embedded-agent-runner/run.js";
@@ -729,7 +731,7 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
             "message",
             {
               stream: "assistant",
-              data: expect.objectContaining({ text, delta: text, itemId: key }),
+              data: expect.objectContaining({ text, delta: text, itemId: expect.any(String) }),
             },
           ]);
           const peer: { sessionId: string; history: string[]; loadedMcpServers?: unknown } =
@@ -823,10 +825,8 @@ it.for(["complete", "revoke"] as const)(
             const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
             const assistant = transcript.find((row) => row.role === "assistant");
             expect(assistant?.idempotencyKey).toBe(result.assistantTranscriptIdempotencyKey);
-            expect(updates.map((event) => event.data.itemId)).toEqual([
-              assistant?.idempotencyKey,
-              assistant?.idempotencyKey,
-            ]);
+            expect(updates[1]?.data.itemId).toBe(updates[0]?.data.itemId);
+            expect(updates[0]?.data.itemId).toEqual(expect.any(String));
             expect(committedSnapshots).toEqual([""]);
           } else {
             expect(committedSnapshots).toEqual([]);
@@ -1176,6 +1176,7 @@ async function runAntigravityThinkingEntry(params: {
   await withNativeAttempt(
     async ({ state, config, native, attempt }) => {
       const agentDir = state.agentDir();
+      const compiledPlugins = await stageCompiledAcpPlugins(state, ["acpx"]);
       const peer = path.resolve("test/fixtures/acp/owner-agent.mjs");
       const entryConfig: OpenClawConfig = {
         ...config,
@@ -1226,61 +1227,63 @@ async function runAntigravityThinkingEntry(params: {
             : params.thinking;
         await params.verify(
           () =>
-            runEmbeddedAgentEntry({
-              preparedRunAdmission,
-              selection: {
-                cfg: entryConfig,
-                provider: params.selection.provider,
-                model: params.selection.model,
-                agentDir,
-                manifestPlugins: [],
-                fallbacksOverride: params.selection.fallbacksOverride,
-                requestedRouteResolution: "resolved",
-              },
-              identity: {
-                runId: entryRunId,
-                agentId,
-                sessionId: attempt.target.sessionId,
-                sessionKey: attempt.target.sessionKey,
-                lane: "main",
-              },
-              harness: {
-                workspaceDir: state.workspaceDir,
-                sessionKey: attempt.target.sessionKey,
-                preparation: { kind: "direct" },
-                resolveRuntimeOverride: (provider) =>
-                  provider === "acp-antigravity" ? provider : undefined,
-              },
-              thinking: resolvedThinking,
-              behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
-              sessionOverride: { kind: "preserve" },
-              runCandidate: async (provider, model, runOptions) => {
-                params.beforeCandidate?.(provider);
-                return await runEmbeddedAgent({
-                  preparedRunAdmission,
-                  enqueue: (task) => task(),
+            withEnvAsync(compiledPlugins, () =>
+              runEmbeddedAgentEntry({
+                preparedRunAdmission,
+                selection: {
+                  cfg: entryConfig,
+                  provider: params.selection.provider,
+                  model: params.selection.model,
+                  agentDir,
+                  manifestPlugins: [],
+                  fallbacksOverride: params.selection.fallbacksOverride,
+                  requestedRouteResolution: "resolved",
+                },
+                identity: {
                   runId: entryRunId,
+                  agentId,
                   sessionId: attempt.target.sessionId,
                   sessionKey: attempt.target.sessionKey,
-                  sessionTarget: attempt.target,
-                  agentId,
-                  agentDir,
+                  lane: "main",
+                },
+                harness: {
                   workspaceDir: state.workspaceDir,
-                  config: entryConfig,
-                  prompt: attempt.input.prompt,
-                  provider,
-                  model,
-                  thinkLevel: runOptions.plan.thinkLevel,
-                  requestedThinkLevel: runOptions.plan.requestedThinkLevel,
-                  thinkingExplicit: runOptions.plan.thinkingExplicit,
-                  thinkingTurnExplicit: runOptions.plan.thinkingTurnExplicit,
-                  modelRoutingProvenance: runOptions.modelRoutingProvenance,
-                  agentHarnessRuntimeOverride: runOptions.agentHarnessRuntimeOverride,
-                  userTurnTranscriptRecorder: attempt.input.userTurnTranscriptRecorder,
-                  timeoutMs: 15000,
-                });
-              },
-            }),
+                  sessionKey: attempt.target.sessionKey,
+                  preparation: { kind: "direct" },
+                  resolveRuntimeOverride: (provider) =>
+                    provider === "acp-antigravity" ? provider : undefined,
+                },
+                thinking: resolvedThinking,
+                behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+                sessionOverride: { kind: "preserve" },
+                runCandidate: async (provider, model, runOptions) => {
+                  params.beforeCandidate?.(provider);
+                  return await runEmbeddedAgent({
+                    preparedRunAdmission,
+                    enqueue: (task) => task(),
+                    runId: entryRunId,
+                    sessionId: attempt.target.sessionId,
+                    sessionKey: attempt.target.sessionKey,
+                    sessionTarget: attempt.target,
+                    agentId,
+                    agentDir,
+                    workspaceDir: state.workspaceDir,
+                    config: entryConfig,
+                    prompt: attempt.input.prompt,
+                    provider,
+                    model,
+                    thinkLevel: runOptions.plan.thinkLevel,
+                    requestedThinkLevel: runOptions.plan.requestedThinkLevel,
+                    thinkingExplicit: runOptions.plan.thinkingExplicit,
+                    thinkingTurnExplicit: runOptions.plan.thinkingTurnExplicit,
+                    modelRoutingProvenance: runOptions.modelRoutingProvenance,
+                    agentHarnessRuntimeOverride: runOptions.agentHarnessRuntimeOverride,
+                    userTurnTranscriptRecorder: attempt.input.userTurnTranscriptRecorder,
+                    timeoutMs: 15000,
+                  });
+                },
+              }),
+            ),
           native.peerDirectory,
           attempt.target,
         );

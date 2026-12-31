@@ -108,7 +108,7 @@ export async function suspendOpenClawIdJobs(
       jobMutation: { kind: "suspend-openclaw-id", lineage },
       jobMutationSnapshot: {
         nowMs: state.deps.nowMs(),
-        scheduler: await captureCronSchedulerSnapshot(state),
+        scheduler: captureCronSchedulerSnapshot(state),
       },
       afterCommit() {
         for (const job of state.store!.jobs) {
@@ -447,7 +447,7 @@ async function prepareUpdate(params: {
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
       watchedCommandExited: opts?.watchedCommandExited,
-      offerOwnerProfileId: opts?.offerOwnerProfileId,
+      retireTemporary: opts?.retireTemporary,
       expectedOfferedOwner: opts?.expectedOfferedOwner,
       reauthorizeOpenClawId: opts?.reauthorizeOpenClawId,
       adoptPersonalOwner: opts?.adoptPersonalOwner,
@@ -620,7 +620,7 @@ export async function remove(state: CronServiceState, id: string, opts?: CronRem
       jobMutation: { kind: "remove", ids: [id], systemOwned: opts?.systemOwned },
       jobMutationSnapshot: {
         nowMs: state.deps.nowMs(),
-        scheduler: await captureCronSchedulerSnapshot(state),
+        scheduler: captureCronSchedulerSnapshot(state),
       },
       suppressScheduledJobId: id,
       afterCommit: () => {
@@ -749,7 +749,7 @@ export async function removeAgentJobsTransactional<T>(
         jobMutation: { kind: "remove", ids: [...removedJobIds], systemOwned: true },
         jobMutationSnapshot: {
           nowMs: state.deps.nowMs(),
-          scheduler: await captureCronSchedulerSnapshot(state),
+          scheduler: captureCronSchedulerSnapshot(state),
         },
         afterCommit() {
           for (const job of removedJobs) {

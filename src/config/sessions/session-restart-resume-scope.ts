@@ -2,6 +2,13 @@ import type { InternalSessionEntry } from "./types.js";
 
 type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
+const personOf = (source: RestartResumeMarker["operatorSource"]) =>
+  source?.kind === "channel-owner"
+    ? source.sender.senderId
+    : source?.kind === "unavailable"
+      ? undefined
+      : source?.snapshot.profileId;
+
 export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,
@@ -104,6 +111,7 @@ export type PendingSessionShellCalls = {
     threadId?: string | number;
     replyToId?: string;
     operatorSource?: RestartResumeMarker["operatorSource"];
+    sourcePolicy?: RestartResumeMarker["sourcePolicy"];
   };
 };
 
@@ -129,6 +137,7 @@ export function createLiveRestartResumeMarker(
   >,
   {
     sourceRunId: liveRunId,
+    traceparent: liveTraceparent,
     stagedWriter,
     ...marker
   }: Omit<RestartResumeMarker, "scope"> & {
@@ -150,11 +159,16 @@ export function createLiveRestartResumeMarker(
     sourceRunId = undefined;
   }
   const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
+  const traceparent =
+    (sourceRunId && sourceRunId === liveRunId ? liveTraceparent : undefined) ?? exact?.traceparent;
   const captured = exact?.admittedSource ?? exact?.operatorSource;
+  const person = personOf(marker.operatorSource);
+  const earlier = personOf(captured ?? previous?.operatorSource);
 
   return createRestartResumeMarker(
     {
       ...marker,
+      ...(traceparent && { traceparent }),
       ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
@@ -165,6 +179,9 @@ export function createLiveRestartResumeMarker(
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),
+      sourcePolicy:
+        marker.sourcePolicy ??
+        (person && earlier && person !== earlier ? undefined : previous?.sourcePolicy),
     },
     scope,
   );

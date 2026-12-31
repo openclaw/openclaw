@@ -586,6 +586,7 @@ export function emitCronDefinitionChanges(
         inventoryChanged ||=
           previous.state.retiredAtMs !== next.state.retiredAtMs ||
           previous.state.oneShotEnded !== next.state.oneShotEnded ||
+          Boolean(previous.state.lastRunStatus && !next.state.lastRunStatus) ||
           previous.pendingOwnerProfileId !== next.pendingOwnerProfileId ||
           previous.state.review?.reviewedAtMs !== next.state.review?.reviewedAtMs ||
           Boolean(previous.state.review?.offer) !== Boolean(next.state.review?.offer);
@@ -667,12 +668,12 @@ export type CronUpdateOptions = Pick<
   | "streamSandbox"
   | "sessionEntryCurrent"
 > & {
-  offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
   reauthorizeOpenClawId?: true;
   editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;
+  retireTemporary?: true;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 };

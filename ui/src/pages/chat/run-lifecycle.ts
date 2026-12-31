@@ -3,6 +3,8 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import { isExcludedFromModelReplay } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
 import {
@@ -20,6 +22,8 @@ import {
   type ChatRunError,
 } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionAwaitingResult, isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
@@ -74,14 +78,33 @@ export type ChatHistoryRunObservation = {
   isCurrent: () => boolean;
 };
 
+function latestTurnEntry(messages: readonly unknown[]) {
+  return messages.findLast((entry) => !isExcludedFromModelReplay(entry));
+}
+
 export function chatFailureRunId(
   error: ChatRunError | null | undefined,
   session: GatewaySessionRow | undefined,
+  messages?: readonly unknown[],
 ) {
   return (
     error?.runId ??
-    (session?.status === "failed" || session?.status === "timeout" ? session.lastRunId : undefined)
+    (session?.status === "failed" || session?.status === "timeout"
+      ? (session.lastRunId ?? (messages && readRunFailureNotice(latestTurnEntry(messages))?.runId))
+      : undefined)
   );
+}
+
+export function canRetryChatRun(messages: readonly unknown[], runId: string) {
+  const latest = latestTurnEntry(messages);
+  const receipt = readRunFailureNotice(latest);
+  const last = readChatThreadMessageIdentity(latest);
+  if (!receipt && last?.role === "assistant" && last.runId === runId) {
+    return false;
+  }
+  const input = messages.findLast(isRealUserInput);
+  const inputRunId = readChatThreadMessageIdentity(input)?.runId;
+  return inputRunId ? inputRunId === runId : Boolean(input && !receipt?.cause);
 }
 
 export type ChatRunUiStatus = {
