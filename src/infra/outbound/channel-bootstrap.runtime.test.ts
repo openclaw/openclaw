@@ -16,7 +16,9 @@ import {
 
 const loaderMocks = vi.hoisted(() => ({
   loadPluginRegistryHandle: vi.fn(),
-  resolveDiscoverableScopedChannelPluginIds: vi.fn(() => ["discord"]),
+  resolveDiscoverableScopedChannelPluginIds: vi.fn(
+    ({ channelIds }: { channelIds: string[] }) => channelIds,
+  ),
 }));
 
 vi.mock("../../plugins/channel-plugin-ids.js", () => ({
@@ -168,16 +170,30 @@ describe("bootstrapOutboundChannelPlugin", () => {
     const fallback = { ...createChannelTestPluginBase({ id: "fallback" }), outbound };
     setActivePluginRegistry(registry(fallback, "fallback"));
     const actions = { supportsAction: vi.fn(() => false), handleAction: vi.fn() };
-    loadDiscord({ actions });
-    const selection = { ...discordParams, action: "send", fallbackChannel: fallback.id } as const;
+    // A bundled channel can resolve a real sender before discovery runs.
+    const cold = createChannelTestPluginBase({ id: "cold-archive" });
+    const loadCold = (fields: object) =>
+      loaderMocks.loadPluginRegistryHandle.mockReturnValue(
+        registry({ ...cold, ...fields }, cold.id),
+      );
+    loadCold({ actions });
+    const selection = {
+      channel: cold.id,
+      cfg: { channels: { [cold.id]: {} } },
+      action: "send",
+      fallbackChannel: fallback.id,
+    } as const;
 
     await expect(resolveMessageChannelSelection(selection)).rejects.toThrow(
-      "Message action send not supported for channel discord.",
+      "Message action send not supported for channel cold-archive.",
+    );
+    expect(loaderMocks.loadPluginRegistryHandle).toHaveBeenCalledWith(
+      expect.objectContaining({ onlyPluginIds: [cold.id] }),
     );
     expect(actions.supportsAction).toHaveBeenCalledWith({ action: "send" });
     expect(getActivePluginRegistry()?.channels[0]?.plugin).toBe(fallback);
 
-    loadDiscord({
+    loadCold({
       actions: {
         ...actions,
         supportsAction: () => {
@@ -187,9 +203,9 @@ describe("bootstrapOutboundChannelPlugin", () => {
     });
     await expect(resolveMessageChannelSelection(selection)).rejects.toThrow("action unavailable");
 
-    loadDiscord({ actions, outbound });
+    loadCold({ actions, outbound });
     await expect(resolveMessageChannelSelection(selection)).resolves.toMatchObject({
-      channel: "discord",
+      channel: cold.id,
       plugin: { outbound },
     });
   });
