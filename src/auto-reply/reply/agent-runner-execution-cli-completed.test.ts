@@ -46,17 +46,20 @@ it("delivers a completed reply with previews and block streaming off", async () 
 });
 
 it.each([false, true])(
-  "waits for prior commentary before completed delivery (start-order=%s)",
+  "settles completed delivery before continuing progress (start-order=%s)",
   async (preserveProgressCallbackStartOrder) => {
     mockCliEvents(
       [
         ["item", { kind: "preamble", itemId: "prior-commentary", progressText: "Checking." }],
         ["assistant", { completedText: "Done.", assistantMessageIndex: 0 }],
+        ["tool", { phase: "start", name: "Bash", toolCallId: "next-tool", args: {} }],
       ],
       [{ text: "Done." }],
     );
     const started = createDeferred();
     const release = createDeferred();
+    const completedStarted = createDeferred();
+    const releaseCompleted = createDeferred();
     const order: string[] = [];
     const onBlockReply: NonNullable<GetReplyOptions["onBlockReply"]> = async (payload) => {
       order.push(payload.text ?? "");
@@ -64,12 +67,22 @@ it.each([false, true])(
         started.resolve();
         await release.promise;
         order.push("commentary delivered");
+      } else {
+        completedStarted.resolve();
+        await releaseCompleted.promise;
+        order.push("answer delivered");
       }
     };
     const run = executeCliTurn({
       onBlockReply,
       commentaryPayloadsEnabled: true,
       preserveProgressCallbackStartOrder,
+      onAssistantMessageStart: () => {
+        order.push("next answer");
+      },
+      onToolStart: () => {
+        order.push("next tool");
+      },
     });
     try {
       await Promise.race([
@@ -80,10 +93,26 @@ it.each([false, true])(
       ]);
       await Promise.resolve();
       expect(order).toEqual(["Checking."]);
+      release.resolve();
+      await Promise.race([
+        completedStarted.promise,
+        run.then(() => {
+          throw new Error("CLI completed before answer delivery started");
+        }),
+      ]);
+      expect(order).toEqual(["Checking.", "commentary delivered", "Done."]);
     } finally {
       release.resolve();
+      releaseCompleted.resolve();
       await Promise.allSettled([run]);
     }
-    expect(order).toEqual(["Checking.", "commentary delivered", "Done."]);
+    expect(order).toEqual([
+      "Checking.",
+      "commentary delivered",
+      "Done.",
+      "answer delivered",
+      "next answer",
+      "next tool",
+    ]);
   },
 );

@@ -363,6 +363,7 @@ export async function runCliFallbackCandidate(
             assertSettlementCurrent();
             const reply = prepareCliReplyPayload(text, cliCurrentMessageId, assistantMessageIndex);
             await params.presentation.blockReplyHandler?.(reply, { completed: true });
+            await turn.opts?.onAssistantMessageStart?.();
           },
           onReasoningText: createCliReasoningStreamBridge(turn.opts?.onReasoningStream),
           onPlanUpdate: turn.opts?.onPlanUpdate,

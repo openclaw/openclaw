@@ -113,6 +113,8 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           expect(http.texts()).toContain("First answer.");
           expect(http.texts()).not.toContain("Still checking.");
           await options?.onAssistantMessageStart?.();
+          await tool(options, "exec", "next-tool", "start", { command: "printf continued-work" });
+          await http.waitForContaining("continued-work", "sendMessage");
           expect(http.texts()).toContain("First answer.");
           const { replyPayloads } = await buildReplyPayloads({
             payloads: finalReply,
@@ -123,9 +125,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           });
           finalReply.splice(0, finalReply.length, ...replyPayloads);
         },
-        { mode: "progress", toolProgress: false, finalReply },
+        { mode: "progress", toolProgress: true, finalReply },
       );
-      expect(sentTexts()).toEqual(["First answer.", "Second answer."]);
+      expect(sentTexts().filter((text) => text === "First answer.")).toHaveLength(1);
       expect(http.texts()).toEqual(["First answer.", "Second answer."]);
     } finally {
       typing.cleanup();
