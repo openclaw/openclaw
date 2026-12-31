@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { listAgentIds, resolveAgentDir } from "../../agents/agent-scope-config.js";
 import {
   type AuthProfileCredential,
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   listProfilesForProvider,
   loadAuthProfileStoreWithoutExternalProfilesAsync,
   removeAuthProfilesAcrossOwnerStores,
+  resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "../../agents/auth-profiles.js";
 import type { AuthProfileRemovalScope } from "../../agents/auth-profiles/profiles.js";
 import {
@@ -307,6 +309,26 @@ export async function removeModelAuthCredentials(params: {
   return undefined;
 }
 
+async function listOtherAgentsUsingProfile(
+  cfg: OpenClawConfig,
+  agentId: string,
+  profileId: string,
+): Promise<string[]> {
+  const resolveOwner = (id: string) =>
+    resolvePersistedAuthProfileOwnerAgentDirAsync({
+      agentDir: resolveAgentDir(cfg, id),
+      profileId,
+    });
+  const owner = await resolveOwner(agentId);
+  const others: string[] = [];
+  for (const id of listAgentIds(cfg)) {
+    if (id !== agentId && (await resolveOwner(id)) === owner) {
+      others.push(id);
+    }
+  }
+  return others;
+}
+
 export async function modelsAuthLogoutCommand(
   opts: { profileId: string; agent?: string; yes?: boolean },
   runtime: RuntimeEnv,
@@ -329,14 +351,16 @@ export async function modelsAuthLogoutCommand(
   }
 
   const description = `${profileId} (${credential.provider}/${credential.type})`;
+  const otherAgents = (await listOtherAgentsUsingProfile(cfg, agentId, profileId)).join(", ");
+  const scope = otherAgents ? ` It is shared and will also be removed for: ${otherAgents}.` : "";
   if (!opts.yes) {
     if (!process.stdin.isTTY) {
       throw new Error(
-        `Refusing to remove auth profile ${description} without confirmation. Pass --yes to remove it non-interactively.`,
+        `Refusing to remove auth profile ${description} without confirmation.${scope} Pass --yes to remove it non-interactively.`,
       );
     }
     const proceed = await createClackPrompter().confirm({
-      message: `Remove auth profile ${description} from agent ${agentId}?`,
+      message: `Remove auth profile ${description} from agent ${agentId}?${scope}`,
       initialValue: false,
     });
     if (!proceed) {
@@ -357,6 +381,9 @@ export async function modelsAuthLogoutCommand(
 
   runtime.log(`Agent: ${agentId}`);
   runtime.log(`Removed auth profile: ${description}`);
+  if (otherAgents) {
+    runtime.log(`Also removed for: ${otherAgents} (shared profile)`);
+  }
   const remaining = listProfilesForProvider(store, credential.provider).filter(
     (id) => id !== profileId,
   );

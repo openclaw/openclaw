@@ -293,6 +293,8 @@ openclaw models auth order clear --provider <id>
 | `paste-token`          | Saves a token to `<provider>:manual` or `--profile-id`. `--expires-in <duration>` sets an expiry such as `365d` or `12h`.                    |
 | `order`                | Overrides `auth.order.<provider>` per agent. `set --json` and `clear --json` show the resulting order, including any inherited order.        |
 
+`logout` names the other agents that lose a shared profile.
+
 `login` options:
 
 | Flag                | Effect                                                                                                                                                             |
