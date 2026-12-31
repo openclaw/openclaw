@@ -310,6 +310,16 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await (await admit(scope)).databaseClaim.release();
     expect(opens.mock.calls.flatMap((call) => call[3]?.postgresWriter ?? [])).toHaveLength(1);
   });
+  it("keeps sequential chats on the most recently released writer", async () => {
+    const indices: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const held = await reserve();
+      indices.push(held.index);
+      held.release();
+      await held.done;
+    }
+    expect(new Set(indices).size).toBe(1);
+  });
   it("hands off twice after releasing the original borrower", async () => {
     const { entry: previous, databaseClaim: first } = await admit(chat().scope);
     const current = { sessionId: randomUUID() };

@@ -31,7 +31,6 @@ import {
 } from "../infra/worker-request-diagnostics.js";
 import { getChildLogger } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { fnv1aUtf16 } from "../shared/fnv1a.js";
 import { runStoreWriterAcquisitions } from "../shared/store-writer-acquisitions.js";
 import {
   captureStoreWriterOwnership,
@@ -95,7 +94,6 @@ async function withAvailableWriter<T>(
   run: () => T | Promise<T>,
   signal?: AbortSignal,
   selection?: PostgresWriterSelection,
-  chatKey?: string,
 ): Promise<T> {
   signal?.throwIfAborted();
   const { writer } = admission;
@@ -116,9 +114,7 @@ async function withAvailableWriter<T>(
         available: [...postgresWriterIndices],
         waiting: [],
       });
-  const preferred =
-    (typeof selection === "function" ? selection() : undefined) ??
-    (chatKey ? fnv1aUtf16(chatKey) % postgresWriterIndices.length : undefined);
+  const preferred = typeof selection === "function" ? selection() : undefined;
   const position =
     required !== undefined
       ? available.indexOf(required)
@@ -584,13 +580,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
               return readWriter !== "history" &&
                 ((worker && getDatabaseEngineInput("agent")) ||
                   (observed.operation === "ordered-read" && (keys || readWriter !== undefined)))
-                ? await withAvailableWriter(
-                    storePath,
-                    dispatch,
-                    signal,
-                    readWriter,
-                    keys?.[0]?.startsWith("session:") ? keys[0] : undefined,
-                  )
+                ? await withAvailableWriter(storePath, dispatch, signal, readWriter)
                 : await dispatch();
             } finally {
               if (holders.at(-1) === holder) {
