@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
-import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isRecord, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForLiveQaChannelAccount } from "../shared/live-channel-status.js";
 
 type TelegramGatewayClient = {
@@ -8,6 +9,66 @@ type TelegramGatewayClient = {
 };
 
 const TELEGRAM_QA_DEFAULT_READY_TIMEOUT_MS = 45_000;
+const TELEGRAM_GROUP_ROLES = [
+  "creator",
+  "administrator",
+  "member",
+  "restricted",
+  "left",
+  "kicked",
+] as const;
+
+async function readTelegramBotApi(url: string, body: Record<string, string>) {
+  try {
+    const { response, release } = await fetchWithSsrFGuard({
+      url,
+      policy: { allowPrivateNetwork: true },
+      auditContext: "qa-lab-telegram-group-access",
+      timeoutMs: 10_000,
+      init: {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    });
+    try {
+      const reply: unknown = await response.json();
+      return isRecord(reply) && isRecord(reply.result) ? reply.result : undefined;
+    } finally {
+      await release();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+export async function describeTelegramBotGroupAccess(params: {
+  apiRoot: string;
+  botId: string;
+  groupId: string;
+  token: string;
+}): Promise<string> {
+  const api = `${params.apiRoot}/bot${params.token}`;
+  const [bot, member] = await Promise.all([
+    readTelegramBotApi(`${api}/getMe`, {}),
+    readTelegramBotApi(`${api}/getChatMember`, {
+      chat_id: params.groupId,
+      user_id: params.botId,
+    }),
+  ]);
+  const readsAll = bot?.can_read_all_group_messages;
+  const role = TELEGRAM_GROUP_ROLES.find((candidate) => candidate === member?.status);
+  const privacy = readsAll === true ? "off" : readsAll === false ? "on" : "unavailable";
+  const withheld = readsAll === false && role !== "administrator" && role !== "creator";
+  return [
+    `bot group access=[privacy mode=${privacy}, role=${role ?? "unavailable"}]`,
+    ...(withheld
+      ? [
+          "Telegram may withhold plain mentions from this bot; ask the credential pool owner to turn its privacy mode off",
+        ]
+      : []),
+  ].join("; ");
+}
 
 export function buildTelegramQaConfig(params: {
   apiRoot?: string;
