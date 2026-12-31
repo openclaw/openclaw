@@ -243,7 +243,7 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.width ? { width: fact.width } : {}),
       ...(fact.height ? { height: fact.height } : {}),
       ...(fact.nativeAudio ? { nativeAudio: true } : {}),
-      ...(fact.directUpload ? { directUpload: true } : {}),
+      ...(fact.directUpload && isVideoMediaFact(fact) ? { directUpload: true } : {}),
       ...(fact.audioUpload ? { audioUpload: true } : {}),
       ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),

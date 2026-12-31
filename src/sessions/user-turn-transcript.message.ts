@@ -82,7 +82,12 @@ function normalizeStructuredMediaEntryForTranscript(
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
     ...(media.nativeAudio === true ? { nativeAudio: true } : {}),
-    ...(media.directUpload === true && !media.source ? { directUpload: true } : {}),
+    ...(media.directUpload === true &&
+    !media.source &&
+    resolveMediaFactKind({ kind, contentType, path: mediaPath, url: mediaUrl, fileName }) ===
+      "video"
+      ? { directUpload: true }
+      : {}),
     ...(media.audioUpload === true ? { audioUpload: true } : {}),
     ...(media.audioCaption ? { audioCaption: media.audioCaption } : {}),
     ...(media.transcribed === true ? { transcribed: true } : {}),

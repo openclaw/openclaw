@@ -1,5 +1,7 @@
+import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
 import { projectSessionEntryMessage } from "../../../packages/agent-core/src/harness/session/session.js";
@@ -1260,3 +1262,89 @@ it("keeps legacy mixed video replay unprivileged after retirement", async () => 
   expect(retry.message).toEqual(accepted);
   await finish(retry);
 });
+it("keeps retired messages readable without moving authority to reordered attachments", async () => {
+  const { buildPersistedUserTurnMessage: build } =
+    await import("../../sessions/user-turn-transcript.message.js");
+  const { restoreAttachmentSources } = await import("./transcript-attachment-sources.js");
+  const id = "retired-marked-pair";
+  const first = {
+    kind: "video" as const,
+    contentType: "video/mp4",
+    url: "media://inbound/direct.mp4",
+  };
+  const second = { ...first, url: "media://inbound/quoted.mp4" };
+  const current = build({
+    text: "check",
+    idempotencyKey: id + ":user",
+    media: [
+      { ...first, directUpload: true },
+      { ...second, source: "quote" },
+    ],
+  });
+  const accepted = await stage(id, { message: current });
+  await promote(accepted);
+  await finish(accepted);
+  expect(pendingRows("input_id")).toEqual([]);
+  await close();
+  const events = await loadTranscriptEvents(scope());
+  const event = events.find(
+    (e) => isRecord(e) && isRecord(e.message) && e.message.idempotencyKey === id + ":user",
+  );
+  assert(isRecord(event) && isRecord(event.message));
+  const legacy = { ...current, __openclaw: { media: [first, second] } };
+  expect(event.message).toEqual(legacy);
+  expect(await readSessionSubmittedInput(scope(), id + ":user")).toEqual(current);
+  const swapped = { ...legacy, __openclaw: { media: [second, first] } };
+  expect(restoreAttachmentSources(event, swapped)).toEqual(swapped);
+  const retry = await stage(id, { trackCompletion: true, message: current });
+  expect(retry.message).toEqual(current);
+  await finish(retry);
+});
+it.each([
+  ["image", "image/jpeg", "pic.jpg"],
+  ["document", "application/pdf", "note.pdf"],
+  ["sticker", "image/webp", "badge.webp"],
+] as const)(
+  "preserves a quoted %s without changing a legacy message",
+  async (kind, contentType, name) => {
+    const { separateAttachmentSources, restoreAttachmentSources } =
+      await import("./transcript-attachment-sources.js");
+    const item = { kind, contentType, url: `media://inbound/${name}` };
+    const legacy = { ...message("quoted-only"), __openclaw: { media: [item] } };
+    expect(separateAttachmentSources(legacy)).toBeUndefined();
+    const quoted = { ...legacy, __openclaw: { media: [{ ...item, source: "quote" as const }] } };
+    const event = separateAttachmentSources(quoted);
+    assert(event);
+    expect(event.message).toEqual(legacy);
+    expect(restoreAttachmentSources(event, event.message)).toEqual(quoted);
+  },
+);
+it.each([false, true])(
+  "keeps audio replay independent of runtime directUpload (initial: %s)",
+  async (initial) => {
+    const { buildPersistedUserTurnMessage: build } =
+      await import("../../sessions/user-turn-transcript.message.js");
+    const id = "same-note";
+    const make = (flag: boolean) =>
+      build({
+        text: "check",
+        idempotencyKey: id + ":user",
+        media: [
+          {
+            kind: "audio",
+            contentType: "audio/ogg",
+            url: "media://inbound/note.ogg",
+            ...(flag ? { directUpload: true as const } : {}),
+          },
+        ],
+      });
+    const original = await stage(id, { message: make(initial) });
+    await promote(original);
+    await finish(original);
+    expect(pendingRows("input_id")).toEqual([]);
+    await close();
+    const retry = await stage(id, { trackCompletion: true, message: make(!initial) });
+    expect(retry.message).toEqual(original.message);
+    await finish(retry);
+  },
+);
