@@ -23,6 +23,7 @@ internal fun UnifiedChatShellScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit,
+  onOpenSessions: () -> Unit = onOpenSidebar,
   chatUnobscured: Boolean,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
@@ -50,6 +51,7 @@ internal fun UnifiedChatShellScreen(
         }
       },
       onOpenDashboard = onOpenDashboard,
+      onOpenSessions = onOpenSessions,
       onOpenGatewaySettings = onOpenGatewaySettings,
       onOpenProvidersModels = onOpenProvidersModels,
       chatUnobscured = chatUnobscured,

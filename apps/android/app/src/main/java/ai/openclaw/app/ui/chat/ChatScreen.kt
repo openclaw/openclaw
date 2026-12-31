@@ -13,6 +13,7 @@ import ai.openclaw.app.chat.ChatFastMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatPlacementNotice
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
@@ -22,6 +23,7 @@ import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.chatPlacementBlocksSend
+import ai.openclaw.app.chat.chatPlacementNotice
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
@@ -159,6 +161,7 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
+  onOpenSessions: () -> Unit = onOpenSidebar,
   chatUnobscured: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
@@ -1029,6 +1032,13 @@ internal fun ChatScreen(
       if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
+    if (chatPlacementNotice(activeSession?.placement, activeSession?.sessionId?.let(workspaceStarts::get)) == ChatPlacementNotice.Unavailable) {
+      Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+        if (!tabletop) conversationStatus()
+        PlacementStrip(ChatPlacementNotice.Unavailable, onOpenSessions = onOpenSessions)
+      }
+      return@ChatMessageList
+    }
     ChatComposer(
       owner = composerOwner,
       onInputPositioned = { composerAnchor = it },
