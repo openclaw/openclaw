@@ -248,6 +248,7 @@ internal fun ChatComposer(
   offlineNotice: ChatOfflineNoticeKind,
   offlineStatus: String,
   activeRunCount: Int,
+  stopping: Boolean,
   shareStaging: Boolean,
   sendInFlight: Boolean,
   shareImportNotice: NativeText?,
@@ -598,8 +599,10 @@ internal fun ChatComposer(
             ChatComposerPrimaryAction.Stop -> {
               ClawActionButton(
                 icon = ImageVector.vectorResource(R.drawable.ic_symbol_stop),
-                contentDescription = nativeString("Stop response"),
+                contentDescription = nativeString(if (stopping) "Stopping…" else "Stop response"),
                 neutral = true,
+                enabled = !stopping,
+                loading = stopping,
                 onClick = {
                   if (replacementActionReady()) {
                     lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()

@@ -2166,6 +2166,7 @@ class MainViewModel internal constructor(
               thinking = thinking,
               attachments = outgoing,
               idempotencyKey = request.commandId,
+              onSaved = { chatComposerState.completeSend(request, accepted = true) },
             )
           }.getOrDefault(false)
       } finally {

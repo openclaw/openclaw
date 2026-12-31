@@ -313,6 +313,7 @@ internal fun ChatScreen(
       ownerAgentId = composerOwner.agentId,
       messages = messages,
     )
+  val sendingMessageIds = remember(outboxItems) { chatSendingMessageIds(outboxItems) }
   val renameWarnings =
     buildMap {
       for (item in currentSessionOutboxItems) {
@@ -930,6 +931,10 @@ internal fun ChatScreen(
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
     waitingForApproval = pendingApproval != null,
+    replyPhase = chatReplyPhase(selectedActiveRun, sendingMessageIds),
+    messageDelivery = { message ->
+      if (message.idempotencyKey?.removeSuffix(":user") in sendingMessageIds) ({ ChatSendingLabel() }) else null
+    },
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
@@ -1050,6 +1055,7 @@ internal fun ChatScreen(
       offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
       offlineStatus = offlineStatus,
       activeRunCount = selectedActiveRun.count,
+      stopping = selectedActiveRun.stopping,
       shareStaging = shareStaging,
       sendInFlight = sendInFlight,
       shareImportNotice = shareImportNotice,

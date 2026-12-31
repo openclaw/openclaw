@@ -13,6 +13,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import android.icu.text.BreakIterator
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -121,6 +122,7 @@ internal fun ChatBubble(
   senderLabel: String? = null,
   metadata: List<Pair<String, String>> = emptyList(),
   interrupted: Boolean = false,
+  delivery: (@Composable () -> Unit)? = null,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
@@ -322,6 +324,7 @@ internal fun ChatBubble(
         ChatMessageLinkPreview(messageId = messageId, role = normalizedRole, content = attachmentMessage.linkPreviewContent, excludedUrls = sourcePreviews.flatMap { it.aliases }.toSet())
       }
       disclosure()
+      delivery?.let { Box(Modifier.align(Alignment.End).padding(top = 2.dp)) { it() } }
       if (interrupted) {
         Text(text = nativeString("Interrupted"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
       }

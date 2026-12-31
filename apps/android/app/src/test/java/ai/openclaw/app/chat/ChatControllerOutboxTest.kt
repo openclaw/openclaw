@@ -2184,6 +2184,7 @@ class ChatControllerOutboxTest {
       chat.load("agent:main:main")
       advanceUntilIdle()
 
+      var saved = false
       val send =
         async {
           chat.sendMessageAwaitAcceptance(
@@ -2196,9 +2197,11 @@ class ChatControllerOutboxTest {
                 agentId = "main",
                 sessionKey = "agent:main:main",
               ),
+            onSaved = { saved = true },
           )
         }
       runCurrent()
+      assertTrue("The editor is free before the Gateway answers", saved)
       chat.switchSession("agent:other:main")
       gateway.sendGate?.complete(Unit)
       assertTrue(send.await())

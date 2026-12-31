@@ -2541,7 +2541,8 @@ class ChatComposerLayoutTest {
     } finally {
       composeRule.unregisterIdlingResource(send)
     }
-    assertFalse("The admitted send must finish normally", checkNotNull(sendJob.get()).isCancelled)
+    // The next send releases the editor before its own request starts, so an old job must not settle it.
+    assertFalse("The admitted send must finish normally", checkNotNull(sendJob.getAndSet(null)).isCancelled)
   }
 
   @Test
@@ -6639,7 +6640,8 @@ class ChatComposerLayoutTest {
         assertTrue("The focused editor must consume Enter up", root.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)))
       }
       composeRule.waitUntil(timeoutMillis = 5_000) {
-        composeRule.runOnIdle { owner !in viewModel.chatComposerState.sendStates.value }
+        // The editor is free once the message is saved, before its request leaves.
+        composeRule.runOnIdle { owner !in viewModel.chatComposerState.sendStates.value && sent.size >= expectedSends }
       }
       assertEquals(List(expectedSends) { JsonPrimitive(draft) }, sent.map { it["message"] })
       editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(if (expectedSends == 0) draft else "")))

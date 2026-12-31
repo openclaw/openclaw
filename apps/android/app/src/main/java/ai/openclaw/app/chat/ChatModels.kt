@@ -438,6 +438,8 @@ internal data class ChatActiveRunPresentation(
   val runId: String? = null,
   val clockKey: String? = null,
   val outputTokens: Long? = null,
+  /** Stop was requested for this run and the reply has not ended yet. */
+  val stopping: Boolean = false,
 )
 
 /**

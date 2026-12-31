@@ -6122,6 +6122,7 @@ class NodeRuntime internal constructor(
     attachments: List<OutgoingAttachment>,
     idempotencyKey: String,
     canAdmit: () -> Boolean = { true },
+    onSaved: () -> Unit = {},
   ): Boolean =
     chat.sendMessageAwaitAcceptance(
       message = message,
@@ -6130,6 +6131,7 @@ class NodeRuntime internal constructor(
       expectedOwner = owner,
       idempotencyKey = idempotencyKey,
       canAdmit = canAdmit,
+      onSaved = onSaved,
     )
 
   internal suspend fun openConversationNotificationTarget(

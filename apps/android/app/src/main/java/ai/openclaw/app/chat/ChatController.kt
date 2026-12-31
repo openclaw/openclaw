@@ -605,6 +605,11 @@ class ChatController internal constructor(
     val readerKey: String,
   )
 
+  private class RunStop(
+    val snapshot: SessionActionSnapshot,
+    val runId: String?,
+  )
+
   private data class RunLifecycleOwner(
     val identity: ChatRunOwner,
     val awaitingCanonicalTerminal: Boolean = true,
@@ -907,6 +912,7 @@ class ChatController internal constructor(
   }
 
   private val pendingRuns = mutableSetOf<String>()
+  private var requestedStop: RunStop? = null
   private val liveRunTelemetryLock = Any()
   private val liveRunTelemetryByRunId = mutableMapOf<String, LiveRunTelemetryState>()
   private val disconnectedPendingRunIds = mutableSetOf<String>()
@@ -3663,6 +3669,7 @@ class ChatController internal constructor(
     expectedOwner: ChatComposerOwner? = null,
     idempotencyKey: String? = null,
     canAdmit: () -> Boolean = { true },
+    onSaved: () -> Unit = {},
   ): Boolean {
     val sendCacheScope = currentCacheScope()
     val sendSelectionGeneration = chatSelectionGeneration.value
@@ -3741,6 +3748,8 @@ class ChatController internal constructor(
       publishOutbox()
       return !deleted
     }
+    // The phone owns the message from here on, so the editor is free for the next one.
+    onSaved()
     if (!_healthOk.value) {
       // Captured for reconnect: the queued bubble is visible and flush delivers it later.
       return true
@@ -3856,11 +3865,11 @@ class ChatController internal constructor(
       val telemetry = synchronized(liveRunTelemetryLock) { liveRunTelemetryByRunId.toMap() }
       val liveLocalRunIds = localRunIds.filterTo(mutableSetOf()) { telemetry[it]?.terminal != true }
       val liveAdvertisedRunIds = rawAdvertisedRunIds.filter { telemetry[it]?.terminal != true }
+      // An input the Gateway still holds is not the reply that Stop or the clock describes.
+      val waitingRunIds = latestAppliedRunSnapshot?.pendingInputIds.orEmpty()
       val selectedRunId =
-        resolvePreferredActiveRunId(
-          localRunIds = liveLocalRunIds,
-          advertisedRunIds = liveAdvertisedRunIds,
-        )
+        resolvePreferredActiveRunId(liveLocalRunIds - waitingRunIds, liveAdvertisedRunIds - waitingRunIds)
+          ?: resolvePreferredActiveRunId(liveLocalRunIds, liveAdvertisedRunIds)
       val hasUnknownAdvertisedRun =
         session?.hasActiveRun == true &&
           (rawAdvertisedRunIds.isEmpty() || liveAdvertisedRunIds.isNotEmpty())
@@ -3870,6 +3879,11 @@ class ChatController internal constructor(
           advertisedRunIds = liveAdvertisedRunIds,
           hasAdvertisedRun = hasUnknownAdvertisedRun,
         )
+      val stop = requestedStop
+      val stopSelected = stop != null && stop.snapshot.sessionKey == _sessionKey.value && stop.snapshot.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)?.trim()?.lowercase()
+      val stopping = stopSelected && activeCount > 0 && stop.runId == selectedRunId
+      // Another chat keeps its Stop for the way back. A finished run or a new connection retires it.
+      if ((stopSelected && !stopping) || stop?.snapshot?.gatewayScope != currentCacheScope()) requestedStop = null
       val clockKey =
         when {
           selectedRunId != null && selectedRunId in liveLocalRunIds -> {
@@ -3895,6 +3909,7 @@ class ChatController internal constructor(
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
+          stopping = stopping,
         )
     }
   }
@@ -4234,47 +4249,52 @@ class ChatController internal constructor(
     requestOutboxFlush()
   }
 
-  /** Stops the captured selection's active runs, even if navigation happens during a request. */
+  /** Stops only the presented reply. Messages waiting behind it keep their place. */
   fun abort() {
-    val queuedWorkerRunId: String?
-    val (snapshot, runIds) =
+    val (snapshot, stop, stopQueuedWorker) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
+        val active = selectedActiveRunPresentationState.value
+        if (active.count == 0 || active.stopping) return
         val session = currentSelectedSession()
-        val advertised = advertisedRunIds(session)
-        queuedWorkerRunId =
-          if (session?.swarmGroupId != null && session.subagentRunState == "active" && session.status == "queued") advertised.singleOrNull() else null
-        val localChatRunIds = synchronized(pendingRuns) { pendingRuns.filterNot { it == queuedWorkerRunId } }
-        val knownRunIds = (localChatRunIds + advertised).distinct()
-        snapshot to
-          when {
-            knownRunIds.isNotEmpty() -> knownRunIds
-            selectedActiveRunPresentationState.value.count > 0 -> listOf(null)
-            else -> return
-          }
+        val queuedWorker = session?.swarmGroupId != null && session.subagentRunState == "active" && session.status == "queued"
+        val stop = RunStop(snapshot, active.runId)
+        requestedStop = stop
+        publishRunPresentation()
+        Triple(snapshot, stop, queuedWorker && active.runId != null && active.runId == advertisedRunIds(session).singleOrNull())
       }
     scope.launch {
-      for (runId in runIds) {
-        runCatchingCancellable {
-          val stopQueuedWorker = runId != null && runId == queuedWorkerRunId
-          val params =
-            buildJsonObject {
-              put(if (stopQueuedWorker) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
-              put("agentId", JsonPrimitive(snapshot.ownerAgentId))
-              if (runId != null) put("runId", JsonPrimitive(runId))
-            }
-          val method = if (stopQueuedWorker) "sessions.abort" else "chat.abort"
-          requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
-        }.onFailure { err ->
-          synchronized(gatewayScopeApplyLock) {
-            if (isCurrentSessionAction(snapshot)) {
-              updateLocalizedErrorText(
-                err.message?.let(::verbatimText) ?: nativeText("Could not stop the response. Refresh and try again."),
-              )
-            }
+      val params =
+        buildJsonObject {
+          put(if (stopQueuedWorker) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+          put("agentId", JsonPrimitive(snapshot.ownerAgentId))
+          stop.runId?.let { put("runId", JsonPrimitive(it)) }
+        }
+      runCatchingCancellable {
+        val response = requestGatewayBound(snapshot.gatewayScope?.gatewayId, if (stopQueuedWorker) "sessions.abort" else "chat.abort", params.toString())
+        // Nothing was left to stop: release the control and let history say how the reply ended.
+        if (json.parseToJsonElement(response).asObjectOrNull()?.get("aborted") == JsonPrimitive(false)) {
+          releaseStop(stop)
+          if (isCurrentSessionAction(snapshot)) refreshCurrentHistoryBestEffort()
+        }
+      }.onFailure { err ->
+        synchronized(gatewayScopeApplyLock) {
+          releaseStop(stop)
+          if (isCurrentSessionAction(snapshot)) {
+            updateLocalizedErrorText(
+              err.message?.let(::verbatimText) ?: nativeText("Could not stop the response. Refresh and try again."),
+            )
           }
         }
       }
+    }
+  }
+
+  private fun releaseStop(stop: RunStop) {
+    synchronized(gatewayScopeApplyLock) {
+      if (requestedStop !== stop) return
+      requestedStop = null
+      publishRunPresentation()
     }
   }
 
@@ -10497,7 +10517,7 @@ internal fun resolvePreferredActiveRunId(
   advertisedRunIds: List<String>,
 ): String? =
   advertisedRunIds.firstOrNull(localRunIds::contains)
-    ?: localRunIds.minOrNull()
+    ?: localRunIds.firstOrNull()
     ?: advertisedRunIds.firstOrNull()
 
 internal fun resolveSelectedActiveRunCount(
