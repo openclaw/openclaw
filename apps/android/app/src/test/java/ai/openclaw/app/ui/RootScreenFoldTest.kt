@@ -368,7 +368,11 @@ class RootScreenFoldTest {
       composeRule.waitForIdle()
       composeRule.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
       val clip = transcript.fetchSemanticsNode().boundsInRoot
-      val headerBottom = composeRule.onNodeWithContentDescription("Jump to latest").fetchSemanticsNode().boundsInRoot.bottom + 8f
+      val headerBottom =
+        composeRule
+          .onNodeWithContentDescription("Jump to latest")
+          .fetchSemanticsNode()
+          .boundsInRoot.bottom + 8f
       val before = renderedText(text)
       val character =
         text.indices.first { index ->
