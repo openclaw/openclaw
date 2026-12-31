@@ -166,6 +166,17 @@ async function resolveAppProfileTraits(
   }
 }
 
+function hasUnsignedThinking(context: Context): boolean {
+  return context.messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some(
+        (block) =>
+          block.type === "thinking" && block.thinking.trim() && !block.thinkingSignature?.trim(),
+      ),
+  );
+}
+
 type BedrockContentBlock = Record<string, unknown>;
 type BedrockMessage = { role?: string; content?: BedrockContentBlock[] };
 
@@ -409,21 +420,14 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
         resolveBedrockRegion(config, provider) ??
         extractRegionFromBaseUrl(model?.baseUrl) ??
         currentPluginConfig?.discovery?.region;
-      const mayNeedCacheInjection =
-        isBedrockAppInferenceProfile(modelId) && !resolveBedrockPromptCachePolicy(modelRef);
+      const isAppProfile = isBedrockAppInferenceProfile(modelId);
+      const mayNeedCacheInjection = isAppProfile && !resolveBedrockPromptCachePolicy(modelRef);
       const shouldOmitTemperature = requiresClaudeDefaultSampling(modelRef);
       const shouldPatchMaxThinking = supportsNativeMax && thinkingLevel === "max";
       const shouldPatchPayload = shouldOmitTemperature || shouldPatchMaxThinking;
-      const needsProfileIdentity =
-        isBedrockAppInferenceProfile(modelId) && !canonicalModelId.startsWith("claude-");
+      const needsProfileIdentity = isAppProfile && !canonicalModelId.startsWith("claude-");
 
-      if (
-        !region &&
-        !mayNeedCacheInjection &&
-        !needsProfileIdentity &&
-        !shouldOmitTemperature &&
-        !shouldPatchMaxThinking
-      ) {
+      if (!region && !isAppProfile && !shouldOmitTemperature && !shouldPatchMaxThinking) {
         return wrapped;
       }
 
@@ -468,6 +472,13 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
           }
           return originalOnPayload?.(payload, payloadModel);
         };
+        const withReasoningReplay = ({ reasoningReplay }: BedrockAppProfileTraits) => ({
+          ...merged,
+          reasoningReplay:
+            reasoningReplay && reasoningReplay !== "unknown"
+              ? reasoningReplay
+              : resolveReasoningReplay(streamModel),
+        });
         if (needsProfileIdentity) {
           return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
             (traits) => {
@@ -477,13 +488,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
               } else if (shouldPatchPayload) {
                 merged.onPayload = patchPayload;
               }
-              const profileOptions = {
-                ...merged,
-                reasoningReplay:
-                  traits.reasoningReplay && traits.reasoningReplay !== "unknown"
-                    ? traits.reasoningReplay
-                    : resolveReasoningReplay(streamModel),
-              };
               return underlying(
                 traits.canonicalModelId
                   ? {
@@ -492,7 +496,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
                     }
                   : streamModel,
                 context,
-                profileOptions,
+                withReasoningReplay(traits),
               );
             },
           );
@@ -506,6 +510,11 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
             );
         } else if (shouldPatchPayload) {
           merged.onPayload = patchPayload;
+        }
+        if (isAppProfile && hasUnsignedThinking(context)) {
+          return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
+            (traits) => underlying(streamModel, context, withReasoningReplay(traits)),
+          );
         }
         return underlying(streamModel, context, merged);
       };

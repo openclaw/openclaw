@@ -632,6 +632,8 @@ describe("amazon-bedrock provider plugin", () => {
     [denied, "sig", undefined, [signed]],
     [denied, "", kimi, [native]],
     [[gptOss], "", kimi, []],
+    [[claude], "", "claude-opus-4-8", [wireText("private notes")]],
+    [[gptOss], "", "claude-opus-4-8", []],
     [denied, "", "claude-opus-4-8", []],
     [denied, "sig", "claude-opus-4-8", [signed]],
   ])(
@@ -674,6 +676,8 @@ describe("amazon-bedrock provider plugin", () => {
         );
         await stream?.result();
         expect(messages?.[0]?.content, name).toEqual([...expected, wireText("visible")]);
+        const skipsLookup = canonicalModelId?.startsWith("claude-") && thinkingSignature;
+        expect(inferenceProfileGetResults).toHaveLength(skipsLookup ? 1 : 0);
       }
     },
   );
