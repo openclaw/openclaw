@@ -69,7 +69,8 @@ vi.mock("./entry.respawn.js", async (importOriginal) => ({
     boundary.events.push("spawn");
   },
 }));
-vi.mock("./entry.version-fast-path.js", () => ({
+vi.mock("./entry.version-fast-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./entry.version-fast-path.js")>()),
   tryHandleRootVersionFastPath: () => process.argv.includes("--version"),
 }));
 vi.mock("./cli/update-cli/update-command-admit.js", () => ({
