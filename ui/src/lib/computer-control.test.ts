@@ -73,9 +73,9 @@ it.each([
   ["setup", "busy", "UNAVAILABLE", "SETUP_ADMISSION_BUSY"],
   ["setup", "expired", "INVALID_REQUEST", "WIZARD_NOT_FOUND"],
   ["setup", "unknown", "FORBIDDEN", "MISSING_SCOPE"],
-  ["setup", "failed"],
-  ["test", "failed"],
-  ["off", "offFailed"],
+  ["setup", "failed", undefined, undefined],
+  ["test", "failed", undefined, undefined],
+  ["off", "offFailed", undefined, undefined],
 ] as const)("refreshes %s once without replay after %s", async (action, message, code, detail) => {
   const request = vi.fn(async (method: string) => {
     if (method === "computer.status") {
