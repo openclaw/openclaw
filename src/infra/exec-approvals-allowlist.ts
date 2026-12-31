@@ -930,11 +930,8 @@ async function evaluateAuthorizationPlan(params: {
         requireArguments: requiresArguments,
       });
       match = evaluation?.match ?? null;
-      if (
-        evaluation?.relativeScript ||
-        evaluation?.matches.some((entry) => isCwdBoundHashedArgPattern(entry.argPattern))
-      ) {
-        (result.cwdBoundSegments ??= new Set()).add(candidate.sourceSegment);
+      if (evaluation?.relativeScript || isCwdBoundHashedArgPattern(match?.argPattern)) {
+        (result.cwdBoundSegments ??= new Set()).add(index);
       }
       if (evaluation) {
         result.allowlistMatches.push(...evaluation.matches);
@@ -1002,7 +999,7 @@ export async function evaluateExecAllowlist(
 
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
   uncertainCwd?: boolean;
-  cwdBoundSegments?: Set<ExecCommandSegment>;
+  cwdBoundSegments?: Set<number>;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
   authorizationPlan?: ExecAuthorizationPlan;

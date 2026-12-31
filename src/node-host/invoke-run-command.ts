@@ -62,8 +62,9 @@ export async function runCommand(
     const launch = resolveShellCommandLaunch(argv);
     if (guardCwdAt !== undefined && cwd) {
       launch.argv = [...argv];
+      const dispatch = carriesLoginPath(argv, env) ? "command" : "builtin";
       launch.argv[guardCwdAt] =
-        `command test . -ef ${quoteCliArg(cwd)} || { command echo 'Shell startup changed the approved directory. Run directly in the approved directory.' >&2; exit 126; }; ${argv[guardCwdAt]}`;
+        `${dispatch} test . -ef ${quoteCliArg(cwd)} || { ${dispatch} echo 'Shell startup changed the approved directory. Run directly in the approved directory.' >&2; exit 126; }; ${argv[guardCwdAt]}`;
     }
     const servicePath = env?.PATH;
     let childEnv: NodeJS.ProcessEnv | undefined = env;

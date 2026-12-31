@@ -708,7 +708,7 @@ async function evaluateSystemRunPolicyPhase(
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
-    cwdBoundSegments: allowlistEvaluation.cwdBoundSegments,
+    cwdBoundSegments: policy.approvedByAsk ? undefined : allowlistEvaluation.cwdBoundSegments,
     delegated:
       opts.preferMacAppExecHost &&
       (security === "allowlist" ||
@@ -748,7 +748,7 @@ async function revalidateSystemRunApprovedPathBindings(
       receivers: undefined,
       delegatedArgv: undefined,
       lookupName: undefined,
-      guardBash: false,
+      guardStartup: false,
       guardLogin: false,
       unguardedLogin: false,
       delegatedBuiltin: false,
@@ -763,7 +763,7 @@ async function revalidateSystemRunApprovedPathBindings(
     bindOperand,
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
     reviewed: phase.policy.approvedByAsk,
-    cwdBoundSegments: phase.policy.approvedByAsk ? undefined : phase.cwdBoundSegments,
+    cwdBoundSegments: phase.cwdBoundSegments,
     authorizationPlan: phase.authorizationPlan,
   });
   if (!files.ok) {
@@ -792,6 +792,8 @@ async function revalidateSystemRunApprovedPathBindings(
 type PreparedLaunchers = {
   receivers?: readonly SystemRunReceiver[];
   delegatedArgv?: string[];
+  guardStartup?: boolean;
+  guardLogin?: boolean;
 };
 
 async function resolveLauncherAccess(
@@ -800,6 +802,7 @@ async function resolveLauncherAccess(
   execArgv: string[],
   allowlist: NodeExecPolicy["approvals"]["allowlist"],
   delegated: boolean,
+  reviewed = false,
 ) {
   const check = (argv: string[], pin: boolean) =>
     resolveSystemRunFiles({
@@ -809,6 +812,7 @@ async function resolveLauncherAccess(
       cwd: command.cwd,
       env: command.env,
       bindOperand: false,
+      reviewed,
       delegated: pin,
     });
   let files = prepared;
@@ -820,8 +824,8 @@ async function resolveLauncherAccess(
     files = rendered;
   }
   const argv = files.delegatedArgv ?? execArgv;
-  if (files.receivers?.length && argv !== execArgv) {
-    const pinned = await check(argv, false);
+  if (argv !== execArgv) {
+    const pinned = await check(argv, delegated);
     if (!pinned.ok) {
       return pinned;
     }
@@ -830,6 +834,8 @@ async function resolveLauncherAccess(
   return {
     ok: true as const,
     argv,
+    guardStartup: files.guardStartup || prepared.guardStartup,
+    guardLogin: files.guardLogin || prepared.guardLogin,
     launcher:
       files.receivers?.length && command.shellPayload
         ? matchSystemRunLaunchers(files.receivers ?? [], allowlist, command.cwd)
@@ -857,7 +863,13 @@ export async function prepareLauncherAccess(
   });
   const access =
     execArgv &&
-    (await resolveLauncherAccess(command, files, execArgv, policy.approvals.allowlist, delegated));
+    (await resolveLauncherAccess(
+      { ...command, cwdBoundSegments: evaluation.cwdBoundSegments },
+      files,
+      execArgv,
+      policy.approvals.allowlist,
+      delegated,
+    ));
   return access?.ok ? access.launcher : null;
 }
 
@@ -883,6 +895,7 @@ async function executeSystemRunPhase(
     planned,
     phase.approvals.allowlist,
     phase.delegated,
+    phase.policy.approvedByAsk,
   );
   if (!access.ok) {
     await phase.deny(access.message, "execution-plan-miss");
@@ -913,7 +926,7 @@ async function executeSystemRunPhase(
     phase.allowlistMatches.push(...launcher.matches);
   }
 
-  const requireLoginCwd = files.guardLogin || (requiresLocalAllowlist && launcher?.guardLogin);
+  const requireLoginCwd = access.guardLogin || (requiresLocalAllowlist && launcher?.guardLogin);
   const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
   if (requireLoginCwd && (!phase.cwd || !canGuardLogin)) {
     await phase.deny(
@@ -1107,7 +1120,7 @@ async function executeSystemRunPhase(
   }
   const guardSavedCwd = canGuardLogin && allowAlwaysDecision?.kind === "patterns";
   let guardCwdAt: number | undefined;
-  if (files.guardBash || requireLoginCwd || guardSavedCwd) {
+  if (access.guardStartup || requireLoginCwd || guardSavedCwd) {
     const payload = resolvePosixShellPayload(execArgv);
     if (!payload || !phase.cwd || execArgv[payload.index]?.trim() !== payload.command) {
       await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");

@@ -109,8 +109,10 @@ export async function evaluateSystemRunAllowlist(params: {
       analysisOk: analysis.ok,
       segments: analysis.segments,
     };
-    if (evaluation.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern))) {
-      evaluation.cwdBoundSegments = new Set(analysis.segments);
+    for (const [index, match] of evaluation.segmentAllowlistEntries.entries()) {
+      if (isCwdBoundHashedArgPattern(match?.argPattern)) {
+        (evaluation.cwdBoundSegments ??= new Set()).add(index);
+      }
     }
   }
   return {
