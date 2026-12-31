@@ -554,6 +554,51 @@ describe("session organizer destructive confirmations", () => {
     restoreDialogPolyfill();
   });
 
+  it.each(["one chat", "several chats"] as const)(
+    "shows only the lost-connection message when it ends the pause for %s",
+    async (selection) => {
+      const h = createHarness({
+        ...destructiveHarness,
+        methods: [...destructiveHarness.methods, "cron.list", "cron.update"],
+      });
+      const job = {
+        id: "backup",
+        name: "Nightly backup",
+        enabled: true,
+        canManage: true,
+        sessionRelation: "source",
+        configRevision: "reviewed",
+        schedule: { kind: "every", everyMs: 86_400_000 },
+        state: {},
+      };
+      h.request.mockImplementation(async (method) => {
+        if (method === "cron.list") {
+          return { jobs: [job], total: 1, hasMore: false };
+        }
+        Object.assign(h.scope.gateway.snapshot, { phase: "reconnecting" });
+        h.retireScope();
+        throw new Error("connection closed");
+      });
+      const pending =
+        selection === "one chat"
+          ? h.remove()
+          : deleteSessionsBatch(h.host, [sessionRow(0), sessionRow(1)], h.scope);
+      answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+      await pending;
+      expect(vi.mocked(showToast).mock.calls).toEqual([
+        [
+          {
+            severity: "warning",
+            message: expect.stringContaining("because the connection was lost"),
+            durationMs: null,
+          },
+        ],
+      ]);
+      expect(h.deleteOne).not.toHaveBeenCalled();
+      expect(h.deleteMany).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps a preservation notice when optimistic navigation unmounts the initiating header", async () => {
     const h = createHarness(destructiveHarness);
     const response = createDeferred<SessionDeleteOutcome>();
