@@ -29,7 +29,8 @@ struct ControlUIAppearanceSelection: Codable, Equatable {
               let current = json["current"] as? [String: Any],
               let themeID = current["id"] as? String
         else { return nil }
-        let definition = (json["definition"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+        let definition = (json["definition"] as? [String: Any])
+            .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
         let preferenceJSON = preferences.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let entries = preferenceJSON?["status"] as? String == "ok" ? preferenceJSON?["entries"] as? [String: Any] : nil
         return ControlUIAppearanceSelection(

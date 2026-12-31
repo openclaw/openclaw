@@ -289,7 +289,8 @@ public enum OpenClawChatTheme {
     }
 
     static func resourceSurface(in scheme: ColorScheme, accent: Color?) -> Color {
-        (scheme == .dark ? Color(uiColor: OpenClawIOSBrand.mutedSurface.resolvedColor(with: self.traits(scheme))) : .white)
+        let surface = OpenClawIOSBrand.mutedSurface.resolvedColor(with: self.traits(scheme))
+        return (scheme == .dark ? Color(uiColor: surface) : .white)
             .mix(with: accent ?? self.accent, by: scheme == .dark ? 0.08 : 0.1, in: .device)
     }
 

@@ -33,7 +33,9 @@ struct OpenClawThemeAppearanceTests {
     }
 
     @Test func `every built-in theme has a palette and default faces`() {
-        let ids = ["claw", "knot", "dash", "absolutely", "tide", "beacon", "phosphor", "crt", "manuscript", "rose", "miami"]
+        let ids = [
+            "claw", "knot", "dash", "absolutely", "tide", "beacon", "phosphor", "crt", "manuscript", "rose", "miami",
+        ]
         #expect(Set(OpenClawThemePalette.builtins.keys) == Set(ids))
         #expect(Set(OpenClawThemeTypography.builtinDefaults.keys) == Set(ids))
     }

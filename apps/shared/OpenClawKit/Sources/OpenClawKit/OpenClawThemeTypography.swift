@@ -46,7 +46,9 @@ public struct OpenClawFontFace: Hashable, Sendable {
             let staticName = self == .jetBrainsMono ? Self.jetBrainsMonoName(weight: weight) : name
             return UIFont(name: staticName, size: size) ?? system
         }
-        var variations: [NSNumber: CGFloat] = [Self.weightAxis: min(max(weight, weights.lowerBound), weights.upperBound)]
+        var variations: [NSNumber: CGFloat] = [
+            Self.weightAxis: min(max(weight, weights.lowerBound), weights.upperBound),
+        ]
         if let opticalSizes {
             variations[Self.opticalSizeAxis] = min(max(size, opticalSizes.lowerBound), opticalSizes.upperBound)
         }

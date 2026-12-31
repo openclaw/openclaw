@@ -5,7 +5,10 @@ import Testing
 
 struct ControlUIAppearanceTests {
     @Test func `decodes the theme selection and typeface preferences`() throws {
-        let theme = Data(#"{"current":{"id":"user/ocean","mode":"system","scope":"profile","overrides":{}},"theme":{"id":"user/ocean"},"definition":{"name":"Ocean"}}"#.utf8)
+        let theme = Data(#"""
+        {"current":{"id":"user/ocean","mode":"system","scope":"profile","overrides":{}},
+         "theme":{"id":"user/ocean"},"definition":{"name":"Ocean"}}
+        """#.utf8)
         let preferences = Data(#"{"status":"ok","entries":{"ui.fontUi":"geist","ui.fontChat":"lora"}}"#.utf8)
         let selection = try #require(ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences))
         #expect(selection.themeID == "user/ocean")
