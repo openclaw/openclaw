@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   captureExecRequestOwners,
   type ExecRequestOwner,
@@ -9,6 +9,7 @@ import {
   buildAgentHookContextExecRequestFields,
   buildAgentHookContextIdentityFields,
 } from "./hook-agent-context.js";
+import type { PluginHookAgentContext } from "./hook-agent-context.types.js";
 
 describe("buildAgentHookContextChannelFields", () => {
   it("keeps provider and conversation id separate", () => {
@@ -210,4 +211,10 @@ describe("exec request owners on agent hook contexts", () => {
     expect(identity("event")).toEqual({});
     expect(buildAgentHookContextExecRequestFields()).toEqual({});
   });
+});
+
+it("keeps the deprecated turnTainted field readable for compiled plugins", () => {
+  expectTypeOf<PluginHookAgentContext["turnTainted"]>().toEqualTypeOf<
+    boolean | "unknown" | undefined
+  >();
 });
