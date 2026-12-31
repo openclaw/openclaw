@@ -6114,10 +6114,12 @@ of the session and sequence index. A large backward jump and frequent long
 strides in both samples suggest that several index pages per session compete
 for space. The reader checks how many rows survive within the first, middle
 and last qualifying gaps at each end. It shifts memory from the mapping to
-the cache only when the estimated working set fits the larger cache. Row IDs
-can differ from physical page order. Grouped events, sparse samples, missing
-indexes and small copies keep the ordinary settings. Both checks still
-verify the full database and its foreign keys.
+the cache only when the estimated working set fits the larger cache and the
+source fits in available memory. On a cold copy larger than available memory,
+fewer read calls can still take longer. Row IDs can differ from physical
+page order. Grouped events, sparse samples, missing indexes and small copies
+keep the ordinary settings. Both checks still verify the full database and
+its foreign keys.
 
 To compare with an older revision that lacks the snapshot command, use two
 disposable checkouts with dependencies installed. Copy the candidate's

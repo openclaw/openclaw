@@ -953,6 +953,15 @@ describe("createVerifiedSqliteSnapshot", () => {
     memory.mockReturnValue({ availableBytes: 1024 * mib, limitBytes: 2 ** 64 });
     configureSqliteSnapshotReadCache(reader, image);
     expect(cacheSize()).toBe(-65536);
+    configureSqliteSnapshotReadCache(reader, {
+      ...image,
+      sourceBytes: 2048 * mib,
+      sourceDiskReadBytes: 4096 * mib,
+    });
+    expect(
+      cacheSize(),
+      "measured rereads still qualify when the source exceeds available memory",
+    ).toBe(-65536);
     for (const sample of [
       { availableBytes: undefined, limitBytes: Infinity },
       { availableBytes: 512 * mib, limitBytes: Infinity },
@@ -993,6 +1002,10 @@ describe("createVerifiedSqliteSnapshot", () => {
     expect(memory).not.toHaveBeenCalled();
     memory.mockReturnValueOnce({ availableBytes: 2 ** 30, limitBytes: 2 ** 31 });
     expect(cache()).toBe(-16384);
+    expect(cache(2 ** 30 + 1), "an oversized cold source can slow down despite fewer reads").toBe(
+      -16384,
+    );
+    expect(cache(2 ** 30)).toBe(-65536);
     expect(cache(), "a declared _RowId_ leaves other physical row aliases available").toBe(-65536);
 
     for (const edge of ["session_id < 6", "session_id >= 2994"]) {

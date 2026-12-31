@@ -67,9 +67,12 @@ export type { SqliteSnapshotValidator } from "./sqlite-snapshot.types.js";
 
 const SNAPSHOT_MMAP_BYTES = 256 * 1024 ** 2;
 
-function hasSnapshotCacheHeadroom(): boolean {
+function hasSnapshotCacheHeadroom(unmeasuredSourceBytes = 0): boolean {
   const { availableBytes, limitBytes } = readProcessMemory();
-  return limitBytes > Number.MAX_SAFE_INTEGER && (availableBytes ?? 0) >= 1024 ** 3;
+  return (
+    limitBytes > Number.MAX_SAFE_INTEGER &&
+    (availableBytes ?? 0) >= Math.max(1024 ** 3, unmeasuredSourceBytes)
+  );
 }
 
 const SNAPSHOT_CACHE_KIB = 16 * 1024;
@@ -173,7 +176,8 @@ export function configureSqliteSnapshotReadCache(
     sample &&
     sample.sourceBytes > SNAPSHOT_MMAP_BYTES &&
     ("index" in sample
-      ? hasSnapshotCacheHeadroom() && hasScatteredIndexReads(database, sample.index)
+      ? hasSnapshotCacheHeadroom(sample.sourceBytes) &&
+        hasScatteredIndexReads(database, sample.index)
       : sample.publishedBytes > SNAPSHOT_MMAP_BYTES &&
         sample.sourceDiskReadBytes >= 2 * sample.sourceBytes &&
         hasSnapshotCacheHeadroom());
