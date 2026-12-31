@@ -23,8 +23,8 @@ import {
 import { assertRequiredCompletionCustody } from "./subagent-completion-batch-authority.js";
 import {
   cancelLateExecCompletion,
-  pendingLateExecRunId,
   clearDeliveryState,
+  isRequesterAnnouncementWithheld,
   normalizeSubagentRunState,
   resultsBeingRead,
 } from "./subagent-delivery-state.js";
@@ -311,6 +311,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     runTimeoutSeconds?: number;
     allowEndedSource?: boolean;
     preserveCompletedRun?: boolean;
+    announceToRequester?: false;
     refreshCompletionAuthority?: true;
     sessionEntry?: SubagentRunRecord["childSessionIdentity"];
     preserveFrozenResultFallback?: boolean;
@@ -442,6 +443,8 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             source.childAgentId,
           );
           const spawnMode = source.spawnMode === "session" ? "session" : "run";
+          const completionRequired =
+            source.expectsCompletionMessage === true || isRequesterAnnouncementWithheld(source);
           const runTimeoutSeconds =
             replaceParams.runTimeoutSeconds ?? source.runTimeoutSeconds ?? 0;
           const preserveFrozenResultFallback = replaceParams.preserveFrozenResultFallback === true;
@@ -481,6 +484,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             requesterTurnRunId: preserveCompletedRun ? undefined : source.requesterTurnRunId,
             requesterTurnYielded: preserveCompletedRun ? undefined : source.requesterTurnYielded,
             retireAfterSettle: preserveCompletedRun ? undefined : source.retireAfterSettle,
+            ...(preserveCompletedRun && completionRequired
+              ? { expectsCompletionMessage: replaceParams.announceToRequester !== false }
+              : {}),
             task: nextTask,
             generation,
             createdAt: now,
@@ -520,7 +526,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             },
             swarmLaunchPending: false,
             completion: {
-              required: source.expectsCompletionMessage === true,
+              required: completionRequired,
               reviewedFinal: replaceParams.reviewedFinal || undefined,
               ...(!preserveFrozenResultFallback && getHeldSubagentReply(source)
                 ? {

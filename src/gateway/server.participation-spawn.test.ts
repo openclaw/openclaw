@@ -301,7 +301,7 @@ it("carries a real invitee's native child and grandchild ceiling through yielded
         const stopReset = subscribeSubagentRunChanges("persistence", observeReset);
         try {
           await sender.request(
-            "chat.send",
+            "agent",
             {
               agentId: "main",
               sessionKey: child.childSessionKey,

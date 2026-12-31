@@ -11,6 +11,7 @@ import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import { hasSubagentKill, isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
 import {
   hasQueuedSubagentCompletion,
+  isRequesterAnnouncementWithheld,
   isSubagentRetirementSettled,
 } from "./subagent-delivery-state.js";
 import { trackSubagentProgressYield } from "./subagent-progress-draft.js";
@@ -46,6 +47,29 @@ import {
 } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRetainedUnendedSubagentRun } from "./subagent-run-liveness.js";
 import { getSubagentSessionStartedAt } from "./subagent-session-metrics.js";
+
+export async function announceSteeredSubagentRun(params: {
+  runId: string;
+  requesterSessionKey: string;
+  requesterAgentId: string;
+}): Promise<void> {
+  await mutateSubagentRuns([params.runId], (rows) => {
+    const entry = rows.get(params.runId);
+    if (
+      !entry ||
+      !isRequesterAnnouncementWithheld(entry) ||
+      hasSubagentRunEnded(entry) ||
+      entry.requesterSessionKey !== params.requesterSessionKey ||
+      resolveRecordedRequester(entry) !== params.requesterAgentId
+    ) {
+      return { value: undefined };
+    }
+    const next = structuredClone(entry);
+    next.expectsCompletionMessage = true;
+    next.delivery = { status: "pending" };
+    return { value: undefined, postimages: new Map([[entry.runId, next]]) };
+  });
+}
 
 export type RequesterInitialTransfer = (params: {
   entries: readonly SubagentRunRecord[];
@@ -411,8 +435,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return (
       spawn !== undefined &&
       hasRequesterTurn(entry, requesterTurnRunId) &&
-      entry.childSessionKey === spawn.childSessionKey &&
-      (!requesterYielded || !owesRequesterCompletion(entry) || hasRequesterTurnYielded(entry))
+      entry.childSessionKey === spawn.childSessionKey
     );
   };
   const receipts = [...boundEntries, ...retiredReceipts];
@@ -459,6 +482,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
           );
         }
         if (requesterYielded && isOpen(entry)) {
+          entry.requesterTurnYielded = true;
           continue;
         }
         entry.requesterTurnRunId = undefined;

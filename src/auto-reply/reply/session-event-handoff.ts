@@ -895,10 +895,14 @@ export function enqueueSessionEventForHost(
           },
         ));
     const facts = sameChat ? stored.routeContext : undefined;
+    const threadId = sameChat ? stored.threadId : undefined;
     const room = facts && {
       groupSpace: facts.guildId ?? facts.teamId,
       groupParentId: facts.parentPeerId,
-      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+      groupChannel:
+        facts.parentPeerId || (threadId && facts.peerId === threadId)
+          ? undefined
+          : target.groupChannel,
     };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({

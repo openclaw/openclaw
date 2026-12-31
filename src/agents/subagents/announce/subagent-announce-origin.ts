@@ -18,7 +18,7 @@ import type { ConversationRef } from "../../../infra/outbound/session-binding-se
 import type { SessionDeliveryRoute } from "../../../infra/session-delivery-queue.records.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-import { normalizeAccountId } from "../../../routing/session-key.js";
+import { classifySessionKeyShape, normalizeAccountId } from "../../../routing/session-key.js";
 import { deriveSessionChatTypeFromKey } from "../../../sessions/session-chat-type-shared.js";
 import { deliveryContextFromSession } from "../../../utils/delivery-context.read.js";
 import {
@@ -117,9 +117,10 @@ export function resolveAnnounceOrigin(
   entry?: Pick<SessionEntry, "delivery">,
   requesterOrigin?: DeliveryContext,
 ): DeliveryContext | undefined {
-  const normalizedRequester = normalizeDeliveryContext(requesterOrigin);
-  const normalizedEntry = deliveryContextFromSession(entry);
-  return mergeAnnounceDeliveryContext(normalizedRequester, normalizedEntry);
+  return mergeAnnounceDeliveryContext(
+    dropSessionKeyTarget(requesterOrigin),
+    dropSessionKeyTarget(deliveryContextFromSession(entry)),
+  );
 }
 
 function resolveBoundConversationOrigin(params: {
@@ -202,7 +203,7 @@ export async function resolveSubagentCompletionOrigin(params: {
   spawnMode?: SpawnSubagentMode;
   expectsCompletionMessage: boolean;
 }): Promise<DeliveryContext | undefined> {
-  const requesterOrigin = normalizeDeliveryContext(params.requesterOrigin);
+  const requesterOrigin = dropSessionKeyTarget(params.requesterOrigin);
   const boundOrigin = await resolveBoundCompletionOrigin(
     [params.requesterSessionKey, params.childSessionKey],
     requesterOrigin,
@@ -248,6 +249,20 @@ function stripNonDeliverableChannel(context?: DeliveryContext): DeliveryContext 
   return normalizeDeliveryContext(rest);
 }
 
+function dropSessionKeyTarget(context?: DeliveryContext): DeliveryContext | undefined {
+  const normalized = normalizeDeliveryContext(context);
+  if (
+    !normalized?.to ||
+    !normalized.channel ||
+    !isDeliverableMessageChannel(normalized.channel) ||
+    classifySessionKeyShape(normalized.to) !== "agent"
+  ) {
+    return normalized;
+  }
+  const { to: _to, threadId: _threadId, ...rest } = normalized;
+  return normalizeDeliveryContext(rest);
+}
+
 function inferDeliveryTargetChatType(target: {
   channel?: string;
   to?: string;
@@ -286,8 +301,11 @@ export function resolveGeneratedMediaSessionDeliveryRoute(params: {
   requesterSessionOrigin?: DeliveryContext;
 }): { route: SessionDeliveryRoute; deliveryContext?: DeliveryContext } {
   const deliveryContext = mergeAnnounceDeliveryContext(
-    stripNonDeliverableChannel(params.completionDirectOrigin),
-    mergeAnnounceDeliveryContext(params.directOrigin, params.requesterSessionOrigin),
+    stripNonDeliverableChannel(dropSessionKeyTarget(params.completionDirectOrigin)),
+    mergeAnnounceDeliveryContext(
+      dropSessionKeyTarget(params.directOrigin),
+      dropSessionKeyTarget(params.requesterSessionOrigin),
+    ),
   );
   const channel = deliveryContext?.channel;
   const to = deliveryContext?.to;

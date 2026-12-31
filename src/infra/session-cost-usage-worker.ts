@@ -100,6 +100,7 @@ import {
 } from "./session-cost-usage-worker-refresh.js";
 import { projectUsageCostSessionsInWorker } from "./session-cost-usage-worker-report.js";
 import type {
+  UsageCostPendingFile,
   UsageCostWorkerDatabase,
   UsageCostWorkerHostEffects,
   UsageCostWorkerInput,
@@ -400,7 +401,11 @@ export async function executeUsageCostWorker(
     });
 
   if (operation.kind === "summary" || operation.kind === "overview") {
-    return projectUsageCostQuartersInWorker({
+    const uncovered =
+      operation.kind === "summary" && operation.recheckArchives?.length
+        ? new Set(operation.recheckArchives)
+        : undefined;
+    const result = await projectUsageCostQuartersInWorker({
       operation,
       access,
       inventory: async () =>
@@ -409,7 +414,10 @@ export async function executeUsageCostWorker(
             ...access,
             storePath: location.storePath,
           })
-        ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
+        ).map((source) => {
+          uncovered?.delete(source.sessionId ?? source.sourcePath);
+          return { sessionFile: source.sourcePath, sessionId: source.sessionId };
+        }),
       readFreshness,
       isCacheStore,
       readCache: readCacheOrEmpty,
@@ -421,9 +429,12 @@ export async function executeUsageCostWorker(
       },
       throwIfCancelled: checkProgress,
     });
+    return result.kind === "summary" && uncovered?.size
+      ? { ...result, archiveCoverageLost: true }
+      : result;
   }
   if (operation.kind === "sessions") {
-    return projectUsageCostSessionsInWorker({
+    const result = await projectUsageCostSessionsInWorker({
       operation,
       sessionPaths: sessionPaths ?? [],
       access,
@@ -437,6 +448,12 @@ export async function executeUsageCostWorker(
       },
       throwIfCancelled: checkProgress,
     });
+    if (result.kind === "sessions" && sessionPaths?.includes(undefined)) {
+      result.missingSessionIndexes = sessionPaths.flatMap((file, index) =>
+        file === undefined ? [index] : [],
+      );
+    }
+    return result;
   }
 
   const readPage = (scope: UsageCostRollupPageScope) =>
@@ -470,11 +487,16 @@ export async function executeUsageCostWorker(
   }
   const decodeEnvelope = (row: SessionCostUsageRollupRow) =>
     decodeUsageCostRollupEnvelope(row.valueJson, operation.pricingFingerprint);
+  const missingArchivePaths = new Map<string, string | undefined>();
   const selectedFiles = operation.sessionFiles
-    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
+    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, {
+        ...access,
+        deferredArchives: operation.deferredArchives,
+        missingArchivePaths,
+      })
     : [];
 
-  const disappearedDuringScan: string[] = [];
+  const disappearedDuringScan = new Set<string>();
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
   const sources = operation.sessionFiles
     ? []
@@ -802,6 +824,7 @@ export async function executeUsageCostWorker(
     livePaths.add(file.filePath);
   }
   const unreadable = new Map<string, unknown>();
+  const unreadableRollups = new Set<string>();
   const retainedArchiveKeys = new Set<string>();
   const remaining: typeof files = [];
   const tailWrites = new Map<string, { file: (typeof files)[number]; updatedAt: number }>();
@@ -956,20 +979,23 @@ export async function executeUsageCostWorker(
       cp: Parameters<typeof isUsageCostRollupFresh>[0]["checkpoint"],
     ): boolean =>
       isUsageCostRollupFresh({ checkpoint: cp, file }) && sameUsageCostSqliteRewrite(cp, file);
+    const carriedCurrent = isCarriedArchiveCurrent(checkpoint, file);
     const outdated =
       sqliteCheckpoints !== undefined
         ? recount ||
           behindRebuild.has(filePath) ||
           !sqliteFacts ||
-          (!isCarriedArchiveCurrent(checkpoint, file) &&
-            (!sqliteFacts.includesTimedUsage || !isFreshRollup(checkpoint)))
+          (!carriedCurrent && (!sqliteFacts.includesTimedUsage || !isFreshRollup(checkpoint)))
         : rebuild ||
-          (!isCarriedArchiveCurrent(checkpoint, file) &&
+          (!carriedCurrent &&
             (!envelope?.projection ||
               (operation.sessionFiles !== undefined && !envelope.includesTimedUsage) ||
               !isFreshRollup(checkpoint)));
     const backfill = !outdated && row && quarterGaps.has(filePath);
     if ((!outdated || old) && !backfill && !recount) {
+      if (carriedCurrent && operation.sessionFiles) {
+        unreadableRollups.add(filePath);
+      }
       continue;
     }
     if (
@@ -1020,6 +1046,9 @@ export async function executeUsageCostWorker(
           await flush();
         }
         changed = true;
+        if (carriedCurrent && operation.sessionFiles) {
+          unreadableRollups.add(filePath);
+        }
         continue;
       }
       rebuild = true;
@@ -1191,11 +1220,12 @@ export async function executeUsageCostWorker(
         error.path === sourcePath &&
         hasErrnoCode(error, "ENOENT")
       ) {
-        disappearedDuringScan.push(sourcePath);
+        disappearedDuringScan.add(sourcePath);
         retainedArchiveKeys.add(filePath);
         continue;
       }
       if (file.kind === "sqlite" && error instanceof SessionTranscriptColdError) {
+        unreadableRollups.add(filePath);
         unreadable.set(
           file.sourcePath,
           "Its history is not in the database and it has no cold archive record. To recover it, restore the agent database and its cold/ directory from a verified backup.",
@@ -1205,6 +1235,7 @@ export async function executeUsageCostWorker(
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {
         throw error;
       }
+      unreadableRollups.add(filePath);
       unreadable.set(file.sourcePath, error);
       if (!checkedLegacy && archiveIndex && sqliteCheckpoints !== undefined) {
         await readCacheOrEmpty(
@@ -1384,40 +1415,107 @@ export async function executeUsageCostWorker(
   }
   await pruner.flush();
   await settleReadPacing();
-  const refreshResult = {
-    kind: "refresh" as const,
-    changed,
-    ...(disappearedDuringScan.length ? { disappearedDuringScan } : {}),
-    ...(operation.sessionFiles && requestedFiles.length !== operation.sessionFiles.length
-      ? { missingTranscripts: operation.sessionFiles.filter((_, index) => !selectedFiles[index]) }
-      : {}),
-  };
-  const unreadableFiles = unreadable.size
-    ? {
-        unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
-          sessionFile,
-          message: formatErrorMessage(error),
-        })),
+  const missingTranscripts: string[] = [];
+  const unreadableSelectors: string[] = [];
+  const archiveSources = new Map<string, string>();
+  const archiveSessionIds = new Map<string, string>();
+  const remainingFiles: UsageCostPendingFile[] = [];
+  if (operation.sessionFiles) {
+    const displaced = new Map<string, string>();
+    const defer = (sessionFile: string, file: (typeof files)[number], reselected = false) => {
+      remainingFiles.push({
+        sessionFile,
+        ...(reselected ? { reselected: true } : {}),
+        rollupId: file.filePath,
+        ...(file.kind === "jsonl" && file.sourcePath !== sessionFile
+          ? { sourcePath: file.sourcePath }
+          : {}),
+      });
+    };
+    for (const [index, sessionFile] of operation.sessionFiles.entries()) {
+      const file = selectedFiles[index];
+      if (!file) {
+        const previous = operation.deferredArchives?.get(sessionFile);
+        if (previous) {
+          archiveSources.set(sessionFile, previous);
+        }
+        missingTranscripts.push(sessionFile);
+        continue;
       }
-    : {};
-  const pendingForks = forkRecountPending?.length ? { forkRecount: forkRecountPending } : {};
-  if (remaining.length === 0 && deferredSources.length === 0) {
-    return { ...refreshResult, ...unreadableFiles, ...pendingForks };
+      if (remainingPaths.has(file.filePath)) {
+        defer(sessionFile, file);
+        continue;
+      }
+      const winner = filesByPath.get(file.filePath)!;
+      if (winner.kind === "jsonl") {
+        if (winner.sourcePath !== sessionFile) {
+          archiveSources.set(sessionFile, winner.sourcePath);
+        }
+        if (winner.sessionId) {
+          archiveSessionIds.set(winner.sourcePath, winner.sessionId);
+        }
+      }
+      if (unreadableRollups.has(file.filePath)) {
+        unreadableSelectors.push(sessionFile);
+      } else if (disappearedDuringScan.has(winner.sourcePath)) {
+        if (winner.sourcePath !== sessionFile) {
+          displaced.set(sessionFile, winner.sourcePath);
+        }
+      } else if (missingArchivePaths.size) {
+        const previous = operation.deferredArchives?.get(sessionFile);
+        if (previous) {
+          for (const candidate of [sessionFile, previous]) {
+            if (missingArchivePaths.has(candidate)) {
+              missingArchivePaths.set(candidate, winner.sourcePath);
+            }
+          }
+        }
+      }
+    }
+    if (displaced.size) {
+      const selectors = [...displaced.keys()];
+      const survivors = await resolveUsageCostTranscriptFiles(selectors, {
+        ...access,
+        deferredArchives: displaced,
+      });
+      for (const [index, sessionFile] of selectors.entries()) {
+        const survivor = survivors[index];
+        if (survivor) {
+          defer(sessionFile, survivor, true);
+        } else {
+          missingTranscripts.push(sessionFile);
+        }
+      }
+    }
+  } else {
+    for (const file of remaining) {
+      remainingFiles.push({ sessionFile: file.sourcePath, rollupId: file.filePath });
+    }
+    for (const [rollupId, source] of deferredSources) {
+      remainingFiles.push({ sessionFile: source.sourcePath, rollupId });
+    }
   }
   return {
-    ...refreshResult,
-    ...unreadableFiles,
-    ...pendingForks,
-    remainingFiles: [
-      ...(operation.sessionFiles
-        ? requestedFiles.filter((file) => remainingPaths.has(file.filePath))
-        : remaining
-      ).map((file) => ({ sessionFile: file.sourcePath, rollupId: file.filePath })),
-      ...deferredSources.map(([rollupId, source]) => ({
-        sessionFile: source.sourcePath,
-        rollupId,
-      })),
-    ],
+    kind: "refresh",
+    changed,
+    ...(disappearedDuringScan.size ? { disappearedDuringScan: [...disappearedDuringScan] } : {}),
+    ...(missingTranscripts.length ? { missingTranscripts } : {}),
+    ...(archiveSources.size || missingArchivePaths.size || archiveSessionIds.size
+      ? { archiveSources }
+      : {}),
+    ...(archiveSessionIds.size ? { archiveSessionIds } : {}),
+    ...(missingArchivePaths.size ? { missingArchivePaths } : {}),
+    ...(unreadableSelectors.length ? { unreadableSelectors } : {}),
+    ...(unreadable.size
+      ? {
+          unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
+            sessionFile,
+            message: formatErrorMessage(error),
+          })),
+        }
+      : {}),
+    ...(forkRecountPending?.length ? { forkRecount: forkRecountPending } : {}),
+    ...(remainingFiles.length ? { remainingFiles } : {}),
   };
 }
 

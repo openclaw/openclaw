@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.23",
+  "version": "2026.12.24",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -2598,7 +2598,7 @@
     "@vitest/browser-playwright": "5.1.2",
     "@vitest/coverage-v8": "5.1.2",
     "@zip.js/zip.js": "2.28.0",
-    "acpx": "0.27.2",
+    "acpx": "0.28.0",
     "ajv": "8.20.0",
     "apache-arrow": "21.2.0",
     "baileys": "7.0.1",
@@ -2628,7 +2628,7 @@
     "string-width": "8.3.0",
     "stylelint": "18.2.0",
     "stylelint-config-recommended": "19.1.0",
-    "tar": "8.0.5",
+    "tar": "8.1.12",
     "tinyglobby": "0.2.17",
     "tree-sitter-bash": "0.25.1",
     "tsdown": "0.23.4",

@@ -169,6 +169,15 @@ export async function dispatchSessionsSendFollowup(
     };
   }
   try {
+    if (start.ok && start.steeredRunId && options.ownChild && sameRequester) {
+      const { announceSteeredSubagentRun } =
+        await import("../subagents/registry/subagent-registry-requester-yield.js");
+      await announceSteeredSubagentRun({
+        runId: start.steeredRunId,
+        requesterSessionKey: options.requesterSessionKey,
+        requesterAgentId: options.requesterAgentId,
+      });
+    }
     if (start.ok && registryTurn) {
       const accepted = start;
       const claim = async (): Promise<AcceptedSessionSpawn> => {

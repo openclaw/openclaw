@@ -20,6 +20,7 @@ decides what to tell you.
 - **Where the answer goes:** to the chat the requester's turn came from.
 - **Nothing to say:** the requester may stay silent (`NO_REPLY`). A child that ends with only `NO_REPLY` does not wake it, unless it is waiting for that child.
 - **No report wanted:** runs spawned with `expectsCompletionMessage: false` report nothing.
+- **Your own message to a finished sub-agent:** the answer stays in that sub-agent's chat. The requester gets it only if it messages that sub-agent while the turn is still running.
 
 A child that ends without a visible answer reaches the requester as `(no output)`.
 Children should return a meaningful result or say exactly what blocks them.

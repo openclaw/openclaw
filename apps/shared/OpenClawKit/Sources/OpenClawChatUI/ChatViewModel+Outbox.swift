@@ -371,17 +371,23 @@ extension OpenClawChatViewModel {
             var pending = Dictionary(
                 grouping: commands.filter { $0.status != .failed && self.needsScopeReconciliation($0) },
                 by: Self.outboxBranchScope(for:))
-                .compactMap { scope, commands in commands.first.map { (scope, $0) } }
+                .compactMap { scope, commands in
+                    commands.first.map { (scope, $0, commands.contains(where: Self.canDispatchOutboxCommand)) }
+                }
                 .sorted { $0.1.createdAt < $1.1.createdAt }[...]
             guard !pending.isEmpty else { return }
             await withTaskGroup(of: Void.self) { group in
                 for _ in 0..<OpenClawChatSQLiteTranscriptCache.maxConcurrentSends {
-                    guard let (scope, command) = pending.popFirst() else { break }
-                    group.addTask { await self.reconcileOutboxScope(scope, command: command, in: outbox) }
+                    guard let (scope, command, sending) = pending.popFirst() else { break }
+                    group.addTask {
+                        await self.reconcileOutboxScope(scope, command: command, sending: sending, in: outbox)
+                    }
                 }
                 while await group.next() != nil, !Task.isCancelled {
-                    guard let (scope, command) = pending.popFirst() else { continue }
-                    group.addTask { await self.reconcileOutboxScope(scope, command: command, in: outbox) }
+                    guard let (scope, command, sending) = pending.popFirst() else { continue }
+                    group.addTask {
+                        await self.reconcileOutboxScope(scope, command: command, sending: sending, in: outbox)
+                    }
                 }
             }
         }
@@ -390,15 +396,18 @@ extension OpenClawChatViewModel {
     private func reconcileOutboxScope(
         _ scope: OpenClawChatOutboxScope,
         command: OpenClawChatOutboxCommand,
+        sending: Bool,
         in outbox: any OpenClawChatCommandOutbox) async
     {
         let state = await self.outboxBranchState(for: scope, in: outbox)
         guard !Task.isCancelled else { return }
         guard let state else { return self.holdOutboxScope(scope, afterAttempts: 1) }
         do {
-            let response = try await self.requestSessionBranchListing(
-                sessionKey: command.deliverySessionKey,
-                agentID: command.agentID)
+            let response = try await GatewayChannelActor.$preparingChatSend.withValue(sending) {
+                try await self.requestSessionBranchListing(
+                    sessionKey: command.deliverySessionKey,
+                    agentID: command.agentID)
+            }
             guard !Task.isCancelled else { return }
             _ = await self.reconcileOutboxBranchScope(scope, branches: response.branches, previousState: state)
         } catch {
@@ -1431,10 +1440,11 @@ extension OpenClawChatViewModel {
         let sendable = initialCommands.filter {
             $0.status == .failed || self.reconciledOutboxBranchScopes.contains(Self.outboxBranchScope(for: $0))
         }
-        guard sendable.contains(where: {
-            $0.status == .queued || $0.status == .sending || Self.needsOutboxDeliveryReconciliation($0)
-        }) else { return }
-        let routeResult = await self.transport.acquireOutboxRouteLease()
+        let sending = sendable.contains(where: Self.canDispatchOutboxCommand)
+        guard sending || sendable.contains(where: { Self.needsOutboxDeliveryReconciliation($0) }) else { return }
+        let routeResult = await GatewayChannelActor.$preparingChatSend.withValue(sending) {
+            await self.transport.acquireOutboxRouteLease()
+        }
         guard case let .available(routeLease) = routeResult else {
             // The store owner no longer matches the active gateway route.
             // Leave every row queued; the replacement view model owns the
@@ -1923,6 +1933,10 @@ extension OpenClawChatViewModel {
         self.applyTransportHealth(false)
         guard update == .updated else { return .stop }
         return .stopAndReconcile(Self.deliveryTarget(for: command))
+    }
+
+    private nonisolated static func canDispatchOutboxCommand(_ command: OpenClawChatOutboxCommand) -> Bool {
+        command.status == .queued || command.status == .sending
     }
 
     private static func needsOutboxDeliveryReconciliation(_ command: OpenClawChatOutboxCommand) -> Bool {

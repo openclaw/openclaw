@@ -16,10 +16,12 @@ import {
   parseFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
+const HOUR_MS = 3_600_000;
+
 function readClaudeWindow(
   value: unknown,
   label: string,
-  includeReset = false,
+  durationMs?: number,
 ): UsageWindow | undefined {
   const window = isRecord(value) ? value : undefined;
   const utilization = parseFiniteNumber(window?.utilization);
@@ -29,15 +31,15 @@ function readClaudeWindow(
   return {
     label,
     usedPercent: clampPercent(utilization),
-    ...(includeReset ? { resetAt: parseUsageResetAt(window?.resets_at) } : {}),
+    ...(durationMs ? { resetAt: parseUsageResetAt(window?.resets_at), durationMs } : {}),
   };
 }
 
 function parseClaudeUsage(value: unknown) {
   const usage = isRecord(value) ? value : {};
   const windows = [
-    readClaudeWindow(usage.five_hour, "5h", true),
-    readClaudeWindow(usage.seven_day, "Week", true),
+    readClaudeWindow(usage.five_hour, "5h", 5 * HOUR_MS),
+    readClaudeWindow(usage.seven_day, "Week", 7 * 24 * HOUR_MS),
     readClaudeWindow(usage.seven_day_sonnet, "Sonnet") ??
       readClaudeWindow(usage.seven_day_opus, "Opus"),
   ].filter((window) => window !== undefined);

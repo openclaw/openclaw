@@ -405,6 +405,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolHookContext = {
     getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
     awaitSessionDiffBaseline,
+    settleSandboxWorkspace: params.setup.sandbox?.workspaceSync?.settle,
     watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
     agentId: params.setup.sessionAgentId,
     config: toolConfig,
@@ -437,6 +438,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         exactToolGrant: exact,
         getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
+        settleSandboxWorkspace: toolHookContext.settleSandboxWorkspace,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,
         pluginExecutionSkillsSnapshot,

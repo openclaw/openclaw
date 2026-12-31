@@ -27,6 +27,12 @@ function setup(options: Parameters<typeof createSessionsYieldTool>[0]) {
 }
 
 describe("sessions_yield tool", () => {
+  it("documents waiting for already-started work in a subsequent tool batch", () => {
+    const { tool } = setup({});
+    expect(tool.description).toContain("call in a subsequent tool batch");
+    expect(tool.description).toContain("never alongside exec/sessions_spawn");
+  });
+
   it("defers without error or yielding when earlier async results are unobserved", async () => {
     const claimYield = vi.fn(() => true);
     const { onYield, tool } = setup({ claimYield });

@@ -238,6 +238,20 @@ console.log("headless-read-ok");`,
     expect(onReadAudio).not.toHaveBeenCalled();
   });
 
+  it("explains how to open a WebM container instead of paging it as text", async () => {
+    const header = Buffer.from(
+      "1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810442858102",
+      "hex",
+    );
+    const name = "recording.bin";
+    const { tool } = await fileFixture(name, Buffer.concat([header, Buffer.alloc(1024 * 1024)]));
+    const text = textContent(await executeRead(tool, { path: name }));
+    expect(text.length).toBeLessThan(200);
+    expect(text).toBe(
+      "Read cannot open this media container as text [video/webm]. For a voice recording, convert it to WAV or MP3 and attach the converted audio for transcription.",
+    );
+  });
+
   it("streams text when the attachment prefix ends inside a UTF-8 character", async () => {
     const { tool } = await fileFixture(
       "split.txt",

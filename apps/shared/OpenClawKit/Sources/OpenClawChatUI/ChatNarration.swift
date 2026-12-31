@@ -108,6 +108,17 @@ struct ChatNarration {
         return changed
     }
 
+    static func insertionIndex(for note: OpenClawChatMessage, in messages: [OpenClawChatMessage]) -> Int {
+        let owner = (note.transcriptRunID ?? note.streamFallback?.runId).flatMap { run in
+            messages.firstIndex {
+                $0.role.lowercased() == "user" && ($0.transcriptRunID == run || $0.idempotencyKey == "\(run):user")
+            }
+        }
+        let start = owner.map { messages.index(after: $0) } ?? messages.startIndex
+        guard let timestamp = note.timestamp else { return messages.endIndex }
+        return messages[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true } ?? messages.endIndex
+    }
+
     func projecting(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         var result = messages
         var currentRunID: String?
@@ -130,6 +141,9 @@ struct ChatNarration {
                 result[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true }
             } ?? result.endIndex
             result.insert(segment.message, at: index)
+            #if os(iOS)
+            result[index].isTransientNarration = true
+            #endif
         }
         return result
     }
@@ -164,6 +178,7 @@ struct ChatNarration {
             // Retire the transient copy while preserving the canonical Markdown
             // and the live row's SwiftUI identity across the handoff.
             messages[index].id = segment.message.id
+            messages[index].isTransientNarration = false
             return true
         }
         return (messages, self.segments.count != previousCount)

@@ -349,9 +349,9 @@ export async function prepareAgentRunUserTurn(params: {
         },
       });
       const recoveryEntry =
-        params.sessionEntry?.createdIndependently &&
         params.inputProvenance?.kind === "inter_session" &&
         params.inputProvenance.sourceTool === "sessions_send" &&
+        !params.request.deliver &&
         !caller?.workerMessageOwner
           ? params.sessionEntry
           : undefined;

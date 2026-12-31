@@ -321,6 +321,30 @@ describe("claimSteeredHelper", () => {
 });
 
 describe("settleRequesterTurnAfterSessionSpawns", () => {
+  it.each(["running", "complete"] as const)(
+    "waits for a %s child that registered after the yield mark",
+    async (state) => {
+      const earlier = runningRun("earlier-child", { requesterTurnRunId: "earlier-turn" });
+      const late = {
+        ...makeRun("late-child", false),
+        ...(state === "running"
+          ? { execution: { status: "running" as const, startedAt: 1_000 } }
+          : {}),
+        delivery: { status: "pending" as const },
+      };
+      const runs = runMap(earlier);
+      expect(await markYielded(runs)).toBe(0);
+      runs.set(late.runId, late);
+
+      expect(await settleRuns([late], { runs })).toBe(true);
+      expect(runs.get(late.runId)).toMatchObject({
+        requesterTurnRunId: REQUESTER_TURN,
+        requesterTurnYielded: true,
+      });
+      expect(runs.get(earlier.runId)).toEqual(earlier);
+    },
+  );
+
   it.each(["not_required", "delivered"] as const)(
     "settles a reused-session cohort after committed %s children are cleaned",
     async (status) => {
