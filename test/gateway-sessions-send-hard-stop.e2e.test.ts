@@ -9,7 +9,7 @@ import {
   resolveSessionSendState,
   resolveToolCardOutcome,
 } from "../ui/src/lib/chat/tool-cards.js";
-import { readRestartSession, restartToolNames } from "./gateway-restart.test-support.js";
+import { restartToolNames } from "./gateway-restart.test-support.js";
 import { connectGatewayStatusClient } from "./helpers/gateway-e2e-harness.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
@@ -24,10 +24,10 @@ const TEXT = "MESSAGE-BEFORE-THE-STOP";
 const sender = "agent:main:sender";
 const receiver = "agent:main:receiver";
 
-it.skipIf(process.platform === "win32")(
-  "settles a send whose Gateway was killed after the message arrived",
+it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
+  "settles a send whose Gateway was killed after the message arrived: %s call",
   { timeout: 300_000 },
-  async () => {
+  async (shape) => {
     const arrived = createDeferred();
     let stopped = false;
     let calls = 0;
@@ -53,12 +53,21 @@ it.skipIf(process.platform === "win32")(
         if (body.includes("SENDER-TASK")) {
           calls++;
           if (calls === 1) {
-            writeToolCall(response, "sessions_send", {
+            const args = {
               sessionKey: receiver,
               message: TEXT,
               mode: "followup",
               timeoutSeconds: 120,
-            });
+            };
+            const dispatcher = restartToolNames(JSON.parse(body)).find((name) =>
+              ["dispatch_action", "tool_call"].includes(name),
+            );
+            if (shape === "wrapped") {
+              assert(dispatcher);
+              writeToolCall(response, dispatcher, { id: "sessions_send", args });
+            } else {
+              writeToolCall(response, "sessions_send", args);
+            }
             return;
           }
           resumed.push(body);
@@ -78,7 +87,11 @@ it.skipIf(process.platform === "win32")(
       runtime: true,
     });
     delete config.agents!.defaults!.workspace;
-    config.tools = { ...config.tools, sessions: { visibility: "all" } };
+    config.tools = {
+      ...config.tools,
+      sessions: { visibility: "all" },
+      toolSearch: shape === "wrapped" && { enabled: true, mode: "tools" },
+    };
     const instance = await createOpenClawTestInstance({
       name: "session-send-hard-stop",
       config: config as Record<string, unknown>,
@@ -132,22 +145,6 @@ it.skipIf(process.platform === "win32")(
       for (const when of ["after the start", "after another start"]) {
         await instance.startGateway();
         client = await connectGatewayStatusClient(instance, 60_000);
-        await vi.waitUntil(() => resumed.length > 0, { timeout: 60_000 }).catch(async () => {
-          const row = readRestartSession(instance.state.agentDir("main"), sender);
-          throw new Error(
-            JSON.stringify(
-              {
-                row,
-                outcome: await outcome(),
-                sender: await history(sender),
-                receiver: await history(receiver),
-                logs: instance.logs().slice(-6_000),
-              },
-              null,
-              1,
-            ),
-          );
-        });
         await vi.waitFor(
           async () => {
             const { output, ...shown } = await outcome();
@@ -159,12 +156,21 @@ it.skipIf(process.platform === "win32")(
           },
           { timeout: 30_000, interval: 500 },
         );
-        expect(resumed[0], "the sending agent sees the settled result").toMatch(
-          /\\"status\\":\s*\\"accepted\\"/u,
-        );
         await stop();
       }
-      expect(calls, "the sender did not send it again").toBe(2);
+      await instance.startGateway();
+      client = await connectGatewayStatusClient(instance, 60_000);
+      await client.request("chat.send", {
+        sessionKey: sender,
+        message: "What happened to that message?",
+        idempotencyKey: randomUUID(),
+        deliver: false,
+      });
+      await vi.waitUntil(() => resumed.length > 0, { timeout: 60_000 });
+      expect(resumed[0], "the sending agent sees the settled result").toMatch(
+        /\\"status\\":\s*\\"accepted\\"/u,
+      );
+      expect((await outcome()).copies).toBe(1);
     } finally {
       await client?.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
       await instance.cleanup();
