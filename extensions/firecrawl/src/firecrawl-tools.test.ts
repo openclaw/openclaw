@@ -56,10 +56,10 @@ describe("firecrawl tools", () => {
     ssrfMock = mockPinnedHostnameResolution(["127.0.0.1"]);
   }
 
-  function providerTool(kind: "paid" | "fetch") {
+  function providerTool(kind: "paid" | "fetch", config = credentialConfig) {
     const provider =
       kind === "fetch" ? createFirecrawlWebFetchProvider() : createFirecrawlWebSearchProvider();
-    const tool = provider.createTool({ config: credentialConfig });
+    const tool = provider.createTool({ config });
     assert(tool, "Expected tool definition");
     return tool;
   }
@@ -366,9 +366,57 @@ describe("firecrawl tools", () => {
       tbs: "qdr:w",
       location: "Germany",
       country: "DE",
+      lang: "en-US",
       scrapeOptions: { formats: ["markdown"] },
     });
     expect(result.details).toMatchObject({ provider: "firecrawl", results: [] });
+  });
+
+  it.each([
+    ["explicit tool", "lang", undefined, undefined, "en-US"],
+    ["generic provider", "language", "en-GB", undefined, "en-GB"],
+    ["explicit tool", "lang", " en-AU ", "en-GB", "en-AU"],
+    ["generic provider", "language", undefined, "en-GB", "en-GB"],
+    ["explicit tool", "lang", "   ", "en-GB", "en-GB"],
+    ["generic provider", "language", 42, "en-GB", "en-GB"],
+  ] as const)(
+    "resolves search language through the %s: %s=%s config=%s",
+    async (entry, argument, value, configuredLang, expected) => {
+      const cfg = firecrawlConfig(
+        { webSearch: { apiKey: "firecrawl-key", lang: configuredLang } },
+        { tools: { web: { search: { cacheTtlMinutes: 0 } } } },
+      );
+      const response = mockJsonResponse({ success: true, data: [] });
+      if (entry === "explicit tool") {
+        const tool = captureFirecrawlTools(cfg)("firecrawl_search");
+        const result = await tool.execute("lang-test", {
+          query: "language precedence",
+          [argument]: value,
+        });
+        expect(response.body().lang).toBe(expected);
+        expect(result.details).toMatchObject({ provider: "firecrawl", results: [] });
+      } else {
+        const tool = providerTool("paid", cfg);
+        const result = await tool.execute({
+          query: "language precedence",
+          [argument]: value,
+        });
+        expect(response.body().lang).toBe(expected);
+        expect(result).toMatchObject({ provider: "firecrawl", results: [] });
+      }
+    },
+  );
+
+  it("advertises the language argument on both Firecrawl search tool schemas", () => {
+    const explicit = captureFirecrawlTools(credentialConfig)("firecrawl_search");
+    const generic = providerTool("paid");
+    expect(explicit.parameters).toMatchObject({
+      properties: { lang: { type: "string" } },
+    });
+    expect(generic.parameters).toMatchObject({
+      properties: { language: { type: "string" } },
+    });
+    expect(generic.parameters).toHaveProperty("additionalProperties", false);
   });
 
   it.each([

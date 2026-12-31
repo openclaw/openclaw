@@ -38,12 +38,17 @@ describe("Firecrawl search cache", () => {
     await closed;
   });
 
-  async function search(query: string, cacheTtlMinutes: number, apiKey = "cache-test-key") {
+  async function search(
+    query: string,
+    cacheTtlMinutes: number,
+    apiKey = "cache-test-key",
+    lang?: string,
+  ) {
     const tool = captureFirecrawlTools({
       tools: { web: { search: { cacheTtlMinutes } } },
       plugins: { entries: { firecrawl: { config: { webSearch: { baseUrl, apiKey } } } } },
     })("firecrawl_search");
-    return (await tool.execute("cache-test", { query })).details;
+    return (await tool.execute("cache-test", { query, ...(lang ? { lang } : {}) })).details;
   }
 
   function expectResult(result: unknown, content: string, calls: number, cached?: boolean) {
@@ -139,6 +144,18 @@ describe("Firecrawl search cache", () => {
     }
     body = "reenabled";
     expectResult(await search(query, 15), ttl > 0 ? "original" : "reenabled", ttl > 0 ? 3 : 4);
+  });
+
+  it("scopes cached results to the requested search language", async () => {
+    const query = "language-scoped Firecrawl result reuse";
+    body = "english";
+    expectResult(await search(query, 15, "cache-test-key", "en-US"), "english", 1);
+
+    body = "british";
+    expectResult(await search(query, 15, "cache-test-key", "en-GB"), "british", 2);
+    expectResult(await search(query, 15, "cache-test-key", "en-US"), "english", 2, true);
+    expectResult(await search(query, 15, "cache-test-key", "en-GB"), "british", 2, true);
+    expect(authorizations).toEqual(["Bearer cache-test-key", "Bearer cache-test-key"]);
   });
 
   it("honors a shorter reader TTL and does not extend the replacement entry's expiry", async () => {
