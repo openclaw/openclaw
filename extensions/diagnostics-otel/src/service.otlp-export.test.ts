@@ -1092,6 +1092,77 @@ test("links channel deliveries to their exported turn or marks a missing parent"
   }
 });
 
+test("resumes direct dispatch before exporting its first delivery", async () => {
+  const { service, ctx } = await startOtelService({ traces: true });
+  await sendOtelBufferedReply("discord", false, {
+    beforeResolver: async () => {
+      await service.start(ctx);
+      await deliverTestPayload("discord");
+      await waitForDiagnosticEventsDrained();
+    },
+  });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const turns = spans.filter((s) => s.name === "openclaw.message.processed");
+  expect(turns).toHaveLength(2);
+  const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
+  expect(deliveries.map((s) => s.parentSpanContext?.spanId)).toEqual([
+    turns[1]?.spanContext().spanId,
+    turns[1]?.spanContext().spanId,
+  ]);
+});
+
+test.each([false, true])(
+  "records a participant rejection without changing sibling delivery (skipped: %s)",
+  async (skipped) => {
+    await startOtelService({ traces: true });
+    const failure = new Error("synthetic private participant exception");
+    await sendOtelBufferedReply("discord", true, {
+      beforeResolver: async (agentId) => {
+        if (agentId === "alice") {
+          if (skipped) {
+            logMessageProcessed({
+              channel: "discord",
+              agentId,
+              outcome: "skipped",
+              reason: "duplicate",
+            });
+          }
+          throw failure;
+        }
+      },
+    });
+    await waitForDiagnosticEventsDrained();
+    const spans = sdk.exporter.getFinishedSpans();
+    const turns = spans.filter((s) => s.name === "openclaw.message.processed");
+    const parent = turns.find((s) => !s.parentSpanContext);
+    expect(parent).toBeDefined();
+    const participants = turns.filter(
+      (s) => s.parentSpanContext?.spanId === parent?.spanContext().spanId,
+    );
+    expect(
+      participants.map((s) => [
+        s.attributes["openclaw.agent"],
+        s.attributes["openclaw.outcome"],
+        s.status.code,
+      ]),
+    ).toEqual([
+      skipped
+        ? ["alice", "skipped", SpanStatusCode.UNSET]
+        : ["alice", "error", SpanStatusCode.ERROR],
+      ["bob", "completed", SpanStatusCode.UNSET],
+    ]);
+    expect(JSON.stringify(participants.map((s) => [s.attributes, s.status]))).not.toContain(
+      failure.message,
+    );
+    expect(
+      spans
+        .filter((s) => s.name === "openclaw.message.delivery")
+        .map((s) => s.parentSpanContext?.spanId),
+    ).toEqual([parent?.spanContext().spanId]);
+  },
+);
+
 test.each(["group", "direct-group", "remote-group"] as const)(
   "keeps participant processing separate from the shared delivery parent: %s",
   async (phase) => {
@@ -1140,15 +1211,16 @@ test.each(["direct", "group", "batch", "nested", "after-dispatch"] as const)(
         () =>
           Promise.all(
             channels.map((channel) =>
-              sendOtelBufferedReply(channel, mode !== "direct", () =>
-                emit({
-                  type: "message.delivery.completed",
-                  channel,
-                  deliveryKind: "text",
-                  resultCount: 1,
-                  durationMs: 1,
-                }),
-              ),
+              sendOtelBufferedReply(channel, mode !== "direct", {
+                onSettled: () =>
+                  emit({
+                    type: "message.delivery.completed",
+                    channel,
+                    deliveryKind: "text",
+                    resultCount: 1,
+                    durationMs: 1,
+                  }),
+              }),
             ),
           ),
       );
@@ -1686,9 +1758,11 @@ test("exports the recorded processing result when the exporter reloads during se
     endpoint: "http://127.0.0.1:" + port,
     traces: true,
   });
-  await sendOtelBufferedReply("telegram", false, async () => {
-    await waitForDiagnosticEventsDrained();
-    await service.start(ctx);
+  await sendOtelBufferedReply("telegram", false, {
+    onSettled: async () => {
+      await waitForDiagnosticEventsDrained();
+      await service.start(ctx);
+    },
   });
   expect(receiver.capturedSpans).toMatchObject([
     {

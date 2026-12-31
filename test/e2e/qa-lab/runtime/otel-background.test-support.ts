@@ -309,21 +309,28 @@ export async function sendOtelChannelReply(
                     phase === "terminal-error"
                       ? new Error("synthetic terminal failure")
                       : new ReplySessionInitConflictError(routeSessionKey);
-                  return await sendOtelBufferedReply(
-                    channel,
-                    false,
-                    restart?.when === "settling" ? restart.run : undefined,
+                  return await sendOtelBufferedReply(channel, false, {
                     ctxPayload,
-                    {
-                      error,
-                      beforeError: restart?.when === "attempt" ? restart.run : undefined,
+                    onSettled: restart?.when === "settling" ? restart.run : undefined,
+                    beforeResolver: async () => {
+                      if (restart?.when === "attempt") {
+                        await restart.run();
+                      }
+                      logMessageProcessed({
+                        channel,
+                        sessionKey,
+                        outcome: "error",
+                        reason: phase === "terminal-error" ? "terminal" : "conflict",
+                        error: error.message,
+                      });
+                      throw error;
                     },
-                  );
+                  });
                 }
                 if (phase === "retry-rejected") {
                   throw new Error("synthetic preparation failure on retry");
                 }
-                await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
+                await sendOtelBufferedReply(channel, false, { ctxPayload });
                 return { ...result, attempts };
               },
               {
@@ -338,23 +345,21 @@ export async function sendOtelChannelReply(
             );
           }
           if (phase === "group") {
-            await sendOtelBufferedReply(channel, true, undefined, ctxPayload);
+            await sendOtelBufferedReply(channel, true, { ctxPayload });
             return result;
           }
           if (phase === "nested") {
-            await sendOtelBufferedReply(
-              channel,
-              false,
-              async () => {
+            await sendOtelBufferedReply(channel, false, {
+              onSettled: async () => {
                 await deliverTestPayload(channel);
                 await sendOtelBufferedReply("slack", false);
               },
               ctxPayload,
-            );
+            });
             return result;
           }
           if (phase === "after-dispatch") {
-            await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
+            await sendOtelBufferedReply(channel, false, { ctxPayload });
             await sendOtelBufferedReply("slack", false);
             return result;
           }
@@ -419,7 +424,7 @@ export async function dispatchCopiedTurn(store: string) {
         cfg: { session: { store } },
         ctxPayload,
         runDispatchLifecycle: { turnAdoptionLifecycle: undefined, onDispatchSkipped: () => {} },
-        runDispatch: () => sendOtelBufferedReply("discord", false, undefined, ctxPayload),
+        runDispatch: () => sendOtelBufferedReply("discord", false, { ctxPayload }),
       }),
     },
   });
@@ -470,12 +475,15 @@ export async function dispatchWithoutDiagnostics() {
 export async function sendOtelBufferedReply(
   channel: string,
   group = true,
-  onSettled?: () => void | Promise<void>,
-  ctxPayload: Parameters<typeof runPreparedChannelTurnCore>[0]["ctxPayload"] = bufferedContext(
-    channel,
-    group,
-  ),
-  failure?: { error: Error; beforeError?: () => void | Promise<void> },
+  {
+    onSettled,
+    ctxPayload = bufferedContext(channel, group),
+    beforeResolver,
+  }: {
+    onSettled?: () => void | Promise<void>;
+    ctxPayload?: Parameters<typeof runPreparedChannelTurnCore>[0]["ctxPayload"];
+    beforeResolver?: (agentId: string | undefined) => Promise<void>;
+  } = {},
 ) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
@@ -496,16 +504,8 @@ export async function sendOtelBufferedReply(
       onSettled,
     },
     dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
-      if (failure) {
-        await failure.beforeError?.();
-        logMessageProcessed({
-          channel,
-          sessionKey: ctx.SessionKey,
-          outcome: "error",
-          reason: failure.error instanceof ReplySessionInitConflictError ? "conflict" : "terminal",
-          error: failure.error.message,
-        });
-        throw failure.error;
+      if (beforeResolver) {
+        await beforeResolver(ctx.AgentId);
       }
       logMessageDispatchStarted({ channel, sessionKey: ctx.SessionKey, source: "replyResolver" });
       dispatcher.sendFinalReply({ text: "Synthetic reply" });

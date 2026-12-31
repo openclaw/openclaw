@@ -517,7 +517,7 @@ export function createDiagnosticsTraceRuntime(
     span.setStatus({ code: SpanStatusCode.ERROR });
   };
 
-  const startChannelTurn = (scope: DiagnosticTraceContext, channel: string) => {
+  const startChannelTurn = (scope: DiagnosticTraceContext, channel: string, agentId?: string) => {
     const id = scope.spanId;
     if (!areDiagnosticsEnabledForProcess() || !id) {
       return undefined;
@@ -531,7 +531,10 @@ export function createDiagnosticsTraceRuntime(
       active ??
       spanWithDuration(
         "openclaw.message.processed",
-        { "openclaw.channel": normalizeDiagnosticValue(channel) },
+        {
+          "openclaw.channel": normalizeDiagnosticValue(channel),
+          ...(agentId ? { "openclaw.agent": normalizeDiagnosticValue(agentId) } : {}),
+        },
         undefined,
         {
           parentContext:
