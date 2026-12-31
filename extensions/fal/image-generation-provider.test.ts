@@ -567,25 +567,41 @@ describe("fal image-generation provider", () => {
     },
   );
 
-  it("routes 10 GPT Image 2 references through /edit with image_urls", async () => {
-    const inputImages = Array.from({ length: 10 }, (_, index) =>
-      sourceImage(`ref-${index}`, index % 2 ? "image/jpeg" : "image/png"),
-    );
-    await expectImageRequest(
-      {
-        model: "openai/gpt-image-2",
-        aspectRatio: "16:9",
-        inputImages,
-      },
-      "https://fal.run/openai/gpt-image-2/edit",
-      {
-        image_size: "landscape_16_9",
-        image_urls: inputImages.map(
-          (image) => `data:${image.mimeType};base64,${image.buffer.toString("base64")}`,
-        ),
-      },
-    );
-  });
+  it.each([
+    { model: "openai/gpt-image-2", resolution: undefined, imageSize: "landscape_16_9" },
+    {
+      model: "openai/gpt-image-2",
+      resolution: "1K" as const,
+      imageSize: { width: 1024, height: 576 },
+    },
+    {
+      model: "openai/gpt-image-2",
+      resolution: "2K" as const,
+      imageSize: { width: 2048, height: 1152 },
+    },
+    {
+      model: "openai/gpt-image-2/edit",
+      resolution: "2K" as const,
+      imageSize: { width: 2048, height: 1152 },
+    },
+  ])(
+    "routes 10 $model references with $resolution resolution",
+    async ({ model, resolution, imageSize }) => {
+      const inputImages = Array.from({ length: 10 }, (_, index) =>
+        sourceImage(`ref-${index}`, index % 2 ? "image/jpeg" : "image/png"),
+      );
+      await expectImageRequest(
+        { model, aspectRatio: "16:9", resolution, inputImages },
+        "https://fal.run/openai/gpt-image-2/edit",
+        {
+          image_size: imageSize,
+          image_urls: inputImages.map(
+            (image) => `data:${image.mimeType};base64,${image.buffer.toString("base64")}`,
+          ),
+        },
+      );
+    },
+  );
 
   it("routes Nano Banana 2 text generation with native resolution", async () => {
     await expectImageRequest(

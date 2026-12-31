@@ -360,7 +360,11 @@ function resolveFalImageSize(
         : 1024
     : undefined;
   if (normalizedAspectRatio) {
-    if (edge && !hasInputImages) {
+    if (
+      edge &&
+      (!hasInputImages ||
+        ["openai/gpt-image-2", "openai/gpt-image-2/edit"].includes(req.model?.trim() ?? ""))
+    ) {
       return aspectRatioToDimensions(normalizedAspectRatio, edge);
     }
     return (
