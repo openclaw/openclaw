@@ -83,7 +83,6 @@ type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
 type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] & {
   providerRegistry: ProviderRegistry;
   capability: MediaUnderstandingCapability;
-  nativeCapabilityModel?: ActiveMediaModel;
 };
 type LazyProviderRegistry = ProviderRegistry | (() => ProviderRegistry);
 
@@ -572,14 +571,11 @@ async function runCapabilityForAttachments(
       },
     };
   };
-  const handOffToNativeModel = async (
-    provider: string,
-    nativeModel: ActiveMediaModel | undefined = params.activeModel,
-  ): Promise<RunCapabilityResult> => {
+  const handOffToNativeModel = async (provider: string): Promise<RunCapabilityResult> => {
     const attempt = {
       type: "provider" as const,
       provider,
-      model: nativeModel?.model?.trim() || undefined,
+      model: params.activeModel?.model?.trim() || undefined,
       outcome: "skipped" as const,
       reason: "primary model supports vision natively",
     };
@@ -669,19 +665,17 @@ async function runCapabilityForAttachments(
     });
   }
   if (!automaticAudio && resolvedEntries.length === 0) {
-    const videoNativeModel = params.nativeCapabilityModel ?? params.activeModel;
-    const videoNativeProvider = videoNativeModel?.provider?.trim();
     if (
       capability === "video" &&
-      videoNativeProvider &&
+      activeProvider &&
       configuredModelSupportsNativeVideo({
         cfg,
-        provider: videoNativeProvider,
-        modelId: videoNativeModel?.model ?? "",
-        api: videoNativeModel?.api,
+        provider: activeProvider,
+        modelId: params.activeModel?.model ?? "",
+        api: params.activeModel?.api,
       })
     ) {
-      return await handOffToNativeModel(videoNativeProvider, videoNativeModel);
+      return await handOffToNativeModel(activeProvider);
     }
     return await buildResult(
       "skipped",

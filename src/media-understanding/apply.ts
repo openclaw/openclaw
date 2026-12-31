@@ -55,7 +55,6 @@ export async function applyMediaUnderstanding(params: {
   workspaceDir?: string;
   providers?: Record<string, MediaUnderstandingProvider>;
   activeModel?: ActiveMediaModel;
-  nativeCapabilityModel?: ActiveMediaModel;
   execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
@@ -109,7 +108,6 @@ export async function applyMediaUnderstanding(params: {
           providerRegistry,
           config: cfg.tools?.media?.[capability],
           activeModel: params.activeModel,
-          nativeCapabilityModel: params.nativeCapabilityModel,
           execution: params.execution,
         };
         try {
@@ -308,6 +306,12 @@ export async function applyMediaUnderstanding(params: {
         decision.nativeVisionActive !== false &&
         disposition?.kind !== "failed"
       ) {
+        return [];
+      }
+      // The outbound request layer owns native video delivery against the final attempt model
+      // and emits its own omission placeholder; an early no-model notice would misreport session
+      // pins and inline /model selections that are resolved later in the reply pipeline.
+      if (capability === "video" && disposition?.kind === "no-model") {
         return [];
       }
       const text = disposition ? renderMediaAttachmentDisposition(capability, disposition) : null;

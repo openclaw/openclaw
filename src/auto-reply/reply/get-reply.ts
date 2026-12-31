@@ -418,34 +418,6 @@ async function resolveReplyFromConfig(
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
     if (mediaUnderstandingRequested) {
-      let nativeMediaProvider = provider;
-      let nativeMediaModel = model;
-      if (
-        preprocessingState?.sessionEntry &&
-        resolveSessionModelOverrideSource(preprocessingState.sessionEntry) === "user" &&
-        !hasResolvedTurnModelOverride &&
-        !utilityModelSelectionLocked
-      ) {
-        const { modelOverride: storedMediaModelOverride } = await resolveReplyStoredModelSelection({
-          sessionEntry: preprocessingState.sessionEntry,
-          sessionStore: {},
-          sessionKey: preprocessingState.sessionKey,
-          parentSessionKey:
-            preprocessingState.sessionEntry.parentSessionKey ??
-            finalized.ModelParentSessionKey ??
-            finalized.ParentSessionKey,
-          defaultProvider,
-          defaultModel,
-          primaryProvider: provider,
-          primaryModel: model,
-          sessionModelSelectionLocked: utilityModelSelectionLocked,
-          hasResolvedTurnModelOverride,
-        });
-        if (storedMediaModelOverride) {
-          nativeMediaProvider = storedMediaModelOverride.provider;
-          nativeMediaModel = storedMediaModelOverride.model;
-        }
-      }
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
@@ -453,11 +425,6 @@ async function resolveReplyFromConfig(
             optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,
           ...workspaceContext,
           activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
-          nativeCapabilityModel: resolveActiveMediaModel(
-            nativeMediaProvider,
-            nativeMediaModel,
-            preparedModelCatalog?.entries,
-          ),
           selfServeLocalPaths: false,
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),
