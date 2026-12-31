@@ -1,6 +1,12 @@
 .openclaw-native-android {
+  --native-scrim: color-mix(in srgb, black 80%, transparent);
+
+  &[data-theme-mode="light"] {
+    --native-scrim: color-mix(in srgb, black 56%, transparent);
+  }
+
   .confirm-dialog--compact {
-    --openclaw-modal-backdrop-color: color-mix(in srgb, var(--text-strong) 60%, transparent);
+    --openclaw-modal-backdrop-color: var(--native-scrim);
     --overlay-modal-radius: 28px;
     --overlay-modal-title-size: 21px;
 
@@ -48,13 +54,5 @@
     .oc-modal-dialog .oc-dialog__footer .btn.danger {
       color: var(--danger);
     }
-  }
-
-  &:not([data-theme-mode="light"]) .confirm-dialog--compact {
-    --openclaw-modal-backdrop-color: color-mix(
-      in srgb,
-      color-mix(in srgb, var(--bg), black 55%) 80%,
-      transparent
-    );
   }
 }
