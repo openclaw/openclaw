@@ -53,7 +53,6 @@ type DeliveryRecoveryEntry = {
   id: string;
   enqueuedAt: number;
   retryCount: number;
-  reconciliationRetryCount?: number;
   lastAttemptAt?: number;
   availableAt?: number;
   connectionRetryAt?: number;
@@ -90,9 +89,8 @@ export function isDeliveryRecoveryRetryEligible(
   if (now < availableAt) {
     return { eligible: false, remainingBackoffMs: availableAt - now };
   }
-  const retryCount = entry.retryCount + (entry.reconciliationRetryCount ?? 0);
-  const backoff = computeBackoffMs(retryCount);
-  if (backoff <= 0 || (retryCount === 0 && entry.lastAttemptAt === undefined)) {
+  const backoff = computeBackoffMs(entry.retryCount);
+  if (backoff <= 0 || (entry.retryCount === 0 && entry.lastAttemptAt === undefined)) {
     return { eligible: true };
   }
   const lastAttemptAt = entry.lastAttemptAt;
