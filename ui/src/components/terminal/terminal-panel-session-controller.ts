@@ -572,8 +572,11 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       closeEmptyPanel();
     },
     switchTo(tabId: string, focus = true): void {
-      updateState({ activeId: tabId });
       const tab = state.tabs.find((entry) => entry.id === tabId);
+      if (!tab) {
+        return;
+      }
+      updateState({ activeId: tabId });
       void focusTerminalSession(tab, host.updateComplete, focus);
     },
   };

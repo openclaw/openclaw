@@ -20,7 +20,6 @@ const enTerminal = {
     statusPaused: "Input paused",
     statusUnread: "New output",
     allSessions: "All sessions",
-    allSessionsCount: "All sessions, {count}",
     showKeyboard: "Show keyboard",
     hideKeyboard: "Hide keyboard",
     noSessionsHeading: "No terminal sessions",

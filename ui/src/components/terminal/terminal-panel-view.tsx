@@ -338,9 +338,11 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
             role="tabpanel"
             aria-hidden={props.view().embedded && props.view().picker.open() ? "true" : "false"}
             aria-labelledby={
-              props.view().activeId && !props.view().hosted
-                ? `${idPrefix}-tab-${props.view().activeId}`
-                : undefined
+              !props.view().activeId || props.view().hosted
+                ? undefined
+                : props.view().toolbar && props.view().tabs.length === 1
+                  ? `${idPrefix}-title`
+                  : `${idPrefix}-tab-${props.view().activeId}`
             }
             aria-label={props.view().hosted ? t("terminal.title") : undefined}
             onTouchStart={startReplayTouch}

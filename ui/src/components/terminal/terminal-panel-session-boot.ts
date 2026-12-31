@@ -222,6 +222,9 @@ export async function bootTerminalPanelSession(params: {
             if (data) {
               params.onReady(tab);
             }
+            if (data.length > newlyObservedFrom) {
+              params.onOutput(tab);
+            }
           }
         });
       }
