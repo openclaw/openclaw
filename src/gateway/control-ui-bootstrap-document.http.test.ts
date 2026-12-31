@@ -112,6 +112,10 @@ it.each([false, true])(
     expect(anonymous.res.statusCode).toBe(200);
     expect(anonymous.body).not.toContain(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
     expect(anonymous.body).not.toContain("alert(1)");
+    expect(anonymous.setHeader).toHaveBeenCalledWith(
+      "X-OpenClaw-Saved-Page-Wait-Ms",
+      catalogFails ? 3_000 : 5_000,
+    );
     const probe = await request("/control/", false, false, "HEAD");
     expect(probe.setHeader).toHaveBeenCalledWith(
       "X-OpenClaw-Saved-Page-Wait-Ms",

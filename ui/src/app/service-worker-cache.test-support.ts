@@ -218,13 +218,30 @@ export function createFetchServiceWorker(
       });
       await Promise.all(pendingWrites);
     },
-    probe(offlinePrecache?: { saveData?: boolean; effectiveType?: string }, signedIn = true) {
+    probe(
+      offlinePrecache?: { saveData?: boolean; effectiveType?: string },
+      signedIn = true,
+      sourceUrl?: string,
+    ) {
       const start = pendingWrites.length;
       listeners.get("message")?.({
         data: { type: "sw-version-probe", signedIn, offlinePrecache },
+        source: sourceUrl ? { ...windowClients[0], url: sourceUrl } : windowClients[0],
         ports: [{ postMessage: probeReply }],
         request: createLifecycleRequest(),
         clientId: "requesting-window",
+        respondWith: vi.fn(),
+        waitUntil,
+      });
+      return Promise.all(pendingWrites.slice(start));
+    },
+    retireEarlyOpen(windowIndex = 0) {
+      const start = pendingWrites.length;
+      listeners.get("message")?.({
+        data: { type: "openclaw-retire-early-open" },
+        source: windowClients[windowIndex],
+        request: createLifecycleRequest(),
+        clientId: "",
         respondWith: vi.fn(),
         waitUntil,
       });

@@ -946,9 +946,15 @@ describe("Control UI offline app shell", () => {
             }),
       );
       for (const signedIn of copy === "signed-out" ? [true, false] : [true]) {
-        const preparation = worker.probe({ saveData: false }, signedIn);
-        await vi.runAllTimersAsync();
+        worker.fetch.mockClear();
+        const preparation = worker.probe({ saveData: false }, signedIn, `${worker.scope}chat/main`);
+        await vi.advanceTimersByTimeAsync(1_000);
         await preparation;
+        if (!signedIn) {
+          expect(
+            worker.fetch.mock.calls.filter(([, options]) => options?.credentials === "omit"),
+          ).toHaveLength(0);
+        }
       }
       worker.fetch.mockClear();
       worker.fetch.mockImplementation(
@@ -969,6 +975,68 @@ describe("Control UI offline app shell", () => {
       expect(worker.fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(await (await pending)?.text()).toBe("shell");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves delayed destination sign-in challenges and published chats after forgetting this browser", async () => {
+    vi.useFakeTimers();
+    const delayed =
+      (response: Response, delayMs: number) => (_request: unknown, options?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(response), delayMs);
+          options?.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(new DOMException("timeout", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+    const okAsset = async () =>
+      new Response("build asset", {
+        status: 200,
+        headers: { "X-OpenClaw-Saved-Page-Wait-Ms": "1500" },
+      });
+    try {
+      const worker = createFetchServiceWorker();
+      worker.cache.set(worker.scope + "__offline_shell__", new Response("shell"));
+      worker.fetch.mockImplementation(okAsset);
+      const rootPrep = worker.probe({ saveData: false }, true, worker.scope);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await rootPrep;
+
+      worker.fetch.mockImplementation(
+        delayed(
+          new Response("Sign in", { status: 401, headers: { "WWW-Authenticate": "Basic" } }),
+          5_000,
+        ),
+      );
+      const protectedNav = worker.dispatch({ url: `${worker.scope}chat/main`, mode: "navigate" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const redirected = await protectedNav;
+      expect(redirected?.status).toBe(302);
+      expect(redirected?.headers.get("Location")).toBe(
+        `${worker.scope}chat/main?openclaw_http_auth=1`,
+      );
+      expect(worker.cache.has(`${worker.scope}__early_open__`)).toBe(false);
+
+      worker.fetch.mockImplementation(okAsset);
+      const sessionEntry = `${worker.scope}__openclaw__/session-entry`;
+      const chatPath = encodeURIComponent(`${new URL(worker.scope).pathname}chat/main`);
+      const chatPrep = worker.probe({ saveData: false }, true, `${sessionEntry}?path=${chatPath}`);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await chatPrep;
+      expect(worker.cache.has(`${worker.scope}__early_open__`)).toBe(true);
+
+      await worker.retireEarlyOpen();
+      worker.fetch.mockImplementation(delayed(new Response("published chat"), 5_000));
+      const publishedNav = worker.dispatch({ url: `${worker.scope}chat/main`, mode: "navigate" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await (await publishedNav)?.text()).toBe("published chat");
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

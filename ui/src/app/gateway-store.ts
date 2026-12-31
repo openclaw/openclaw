@@ -65,6 +65,7 @@ import type {
 } from "./gateway.ts";
 import { readHelloPluginCapabilities } from "./plugin-capabilities.ts";
 import {
+  deriveDefaultGatewayUrl,
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
@@ -813,6 +814,14 @@ export function createApplicationGateway(
         forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.offlineRecoveryScope);
         credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();
+        const sw = typeof navigator !== "undefined" ? navigator.serviceWorker?.controller : null;
+        if (
+          sw &&
+          gatewayCredentialScope(connection.gatewayUrl) ===
+            gatewayCredentialScope(deriveDefaultGatewayUrl().pageUrl)
+        ) {
+          sw.postMessage({ type: "openclaw-retire-early-open" }, []);
+        }
         deferredIntents.discard();
         everConnected = false;
         connectionRevision += 1;

@@ -244,6 +244,10 @@ async function readTrialReleaseAsset(
   return undefined;
 }
 
+export function resolveControlUiSavedPageWaitMs(config?: OpenClawConfig): number {
+  return resolveTimeoutMs("control-ui.saved-page", 3_000, config);
+}
+
 export async function handleControlUiHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -430,6 +434,9 @@ export async function handleControlUiHttpRequest(
       path.basename(fileRel) === "index.html" ||
       path.basename(asset.file.path) === "index.html"
     ) {
+      const savedPageWaitMs = resolveControlUiSavedPageWaitMs(
+        opts?.getRuntimeConfig?.() ?? opts?.config,
+      );
       if (req.method === "HEAD") {
         using diagnostics = startControlUiDocumentDiagnostics(startedAt);
         using _ = diagnostics?.scope("render");
@@ -438,14 +445,7 @@ export async function handleControlUiHttpRequest(
           respondControlUiNotAcceptable(res);
           return true;
         }
-        res.setHeader(
-          "X-OpenClaw-Saved-Page-Wait-Ms",
-          resolveTimeoutMs(
-            "control-ui.saved-page",
-            3_000,
-            opts?.getRuntimeConfig?.() ?? opts?.config,
-          ),
-        );
+        res.setHeader("X-OpenClaw-Saved-Page-Wait-Ms", savedPageWaitMs);
         respondHeadForControlUiFile(res, "index.html", {
           encoding: encoding === "identity" ? undefined : encoding,
         });
@@ -455,6 +455,7 @@ export async function handleControlUiHttpRequest(
         asset = await readControlUiRootAsset(rootState, fileRel, true);
         continue;
       }
+      res.setHeader("X-OpenClaw-Saved-Page-Wait-Ms", savedPageWaitMs);
       using diagnostics = startControlUiDocumentDiagnostics(startedAt);
       const bootstrap = opts?.auth
         ? await prepareControlUiBootstrapConfig(
