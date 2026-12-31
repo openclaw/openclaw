@@ -23,14 +23,17 @@ import {
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
 import {
   boundExecApprovalVisibleText,
+  EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalDisplayTextWithStatus,
   sanitizeExecApprovalWarningText,
 } from "../../infra/exec-approval-text-sanitize.js";
 import {
+  hasCompleteLoginApprovalWarning,
   hasLoginApprovalWarning,
   LOGIN_APPROVAL_WARNING,
-  LOGIN_REVIEW_REQUIRED,
+  LOGIN_WARNING_INCOMPLETE,
+  loginReviewError,
   normalizeExecAsk,
   normalizeExecSecurity,
 } from "../../infra/exec-approvals-core.js";
@@ -223,12 +226,20 @@ export function createExecApprovalHandlers(
           host === "gateway" ? p.loginOperation : approvalContext.plan?.loginOperation;
         const warning = normalizeOptionalString(p.warningText);
         const sanitizedWarning = warning ? sanitizeExecApprovalWarningText(warning) : null;
-        const warningText =
+        const notice =
           loginOperation && !hasLoginApprovalWarning(sanitizedWarning)
             ? sanitizeExecApprovalWarningText(
                 [LOGIN_APPROVAL_WARNING, sanitizedWarning].filter(Boolean).join("\n"),
               )
             : sanitizedWarning;
+        const warningText =
+          loginOperation && !hasCompleteLoginApprovalWarning(notice)
+            ? [
+                LOGIN_APPROVAL_WARNING,
+                EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
+                LOGIN_WARNING_INCOMPLETE,
+              ].join("\n\n")
+            : notice;
         const runtimeConfig = context.getRuntimeConfig();
         const commandHighlighting = resolveExecCommandHighlighting({
           config: runtimeConfig,
@@ -346,6 +357,8 @@ export function createExecApprovalHandlers(
           commandSpans,
           unavailableDecisions: unavailableDecisions.length > 0 ? unavailableDecisions : undefined,
           allowedDecisions: resolveExecApprovalRequestAllowedDecisions({
+            loginOperation,
+            warningText,
             ask: p.ask ?? null,
             unavailableDecisions,
           }),
@@ -554,14 +567,16 @@ export function createExecApprovalHandlers(
         reviewer,
         exposeAmbiguousPrefixError: true,
         validateDecision: (snapshot) => {
-          if (
-            snapshot.request.loginOperation &&
-            decision !== "deny" &&
-            (params.reviewedOperation !== "dynamic-login" ||
-              (client?.internal?.approvalRuntime === true &&
-                (!reviewer || client.internal.agentRuntimeIdentity)))
-          ) {
-            return { message: LOGIN_REVIEW_REQUIRED };
+          if (snapshot.request.loginOperation && decision !== "deny") {
+            const message = loginReviewError(
+              snapshot.request.warningText,
+              params.reviewedOperation === "dynamic-login" &&
+                (client?.internal?.approvalRuntime !== true ||
+                  (Boolean(reviewer) && !client.internal.agentRuntimeIdentity)),
+            );
+            if (message) {
+              return { message };
+            }
           }
           const autoReviewIdentity =
             client?.internal?.approvalRuntime === true

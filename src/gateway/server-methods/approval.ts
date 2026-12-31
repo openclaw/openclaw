@@ -11,7 +11,7 @@ import {
   validateApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
-import { LOGIN_REVIEW_REQUIRED } from "../../infra/exec-approvals-core.js";
+import { loginReviewError } from "../../infra/exec-approvals-core.js";
 import type {
   ExecApprovalDecision,
   ExecApprovalRequestPayload,
@@ -416,20 +416,21 @@ export function createApprovalHandlers(
         : resolveApprovalResolver(client);
       const localResolvedBy = resolveLegacyApprovalLabel(client);
       const requestedDecision = resolveParams?.decision ?? null;
-      if (
-        record.kind === "exec" &&
-        requestedDecision &&
-        requestedDecision !== "deny" &&
-        params.execApprovalManager.getLiveSnapshot(record.id)?.request.loginOperation &&
-        (resolveParams?.reviewedOperation !== "dynamic-login" ||
-          (client?.internal?.approvalRuntime === true &&
-            (!custody || client.internal.agentRuntimeIdentity)))
-      ) {
-        respond(false, undefined, {
-          code: ErrorCodes.INVALID_REQUEST,
-          message: LOGIN_REVIEW_REQUIRED,
-        });
-        return;
+      const execRequest =
+        record.kind === "exec" && requestedDecision && requestedDecision !== "deny"
+          ? params.execApprovalManager.getLiveSnapshot(record.id)?.request
+          : undefined;
+      if (execRequest?.loginOperation) {
+        const message = loginReviewError(
+          execRequest.warningText,
+          resolveParams?.reviewedOperation === "dynamic-login" &&
+            (client?.internal?.approvalRuntime !== true ||
+              (Boolean(custody) && !client.internal.agentRuntimeIdentity)),
+        );
+        if (message) {
+          respond(false, undefined, { code: ErrorCodes.INVALID_REQUEST, message });
+          return;
+        }
       }
       const decisionAllowed =
         requestedDecision === "deny" ||

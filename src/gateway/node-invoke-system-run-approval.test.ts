@@ -336,6 +336,35 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
     expectRejectedForwardingResult(result, "APPROVAL_SOURCE_MISMATCH");
   });
 
+  test.each(["allow-once", "ask-fallback", "current"] as const)(
+    "preserves the untimed probe reserve for a bound login on %s",
+    async (source) => {
+      const command = ["/bin/sh", "-lc", "echo ok"];
+      const record = makeTimedOutRecord("echo ok", command);
+      const plan = { ...record.request.systemRunPlan!, loginOperation: "a".repeat(64) };
+      record.request.systemRunPlan = plan;
+      if (source === "allow-once") {
+        record.decision = source;
+      }
+      const raw =
+        source === "current"
+          ? { command, systemRunPlan: plan }
+          : source === "ask-fallback"
+            ? fallbackRunParams({ command })
+            : approvedRunParams({ command });
+      const result = await sanitizeSystemRunParamsForForwarding({
+        nodeId: "node-1",
+        client,
+        execApprovalManager: manager(record),
+        rawParams: { ...raw, timeoutMs: 0, companionInvokeReserveMs: 65_000 },
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        params: { timeoutMs: 0, companionInvokeReserveMs: 65_000, systemRunPlan: plan },
+      });
+    },
+  );
+
   test.each([
     ["allow-always", 65_000, 65_000],
     ["allow-once", 65_000, undefined],

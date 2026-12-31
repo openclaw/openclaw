@@ -294,7 +294,9 @@ export function buildNodeSystemRunInvoke(params: {
       request.timeoutSec,
       request.defaultTimeoutSec,
       prepared.execHost,
-      params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+      prepared.plan.loginOperation || params.approvalDecision === "allow-always"
+        ? prepared.companionProbeMs
+        : undefined,
     );
   const machine = params.target.machine;
   if (machine) {
@@ -811,21 +813,26 @@ export async function analyzeNodeApprovalRequirement(params: {
       login || inspection.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv)),
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
-    allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
-      loginOperation,
-      agentId: params.prepared.agentId,
-      segments: baseAllowlistEval.segments,
-      commandText: approvalCommand,
-      cwd: approvalCwd,
-      env: analysisEnv,
-      platform: params.target.platform,
-      strictInlineEval: params.request.strictInlineEval,
-      authorizationPlan: baseAllowlistEval.authorizationPlan,
-      runtimePayload: inlineEvalHit !== null,
-      uncertainCwd,
-      preparedCoverage: params.prepared.allowAlwaysCoverage,
-      unverifiedCompanion: params.prepared.unverifiedCompanion,
-    }),
+    allowAlwaysPersistence:
+      login &&
+      params.prepared.execHost === "app" &&
+      params.prepared.plan.policySnapshot?.security !== "allowlist"
+        ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
+        : await resolveAllowAlwaysPersistenceDecision({
+            loginOperation,
+            agentId: params.prepared.agentId,
+            segments: baseAllowlistEval.segments,
+            commandText: approvalCommand,
+            cwd: approvalCwd,
+            env: analysisEnv,
+            platform: params.target.platform,
+            strictInlineEval: params.request.strictInlineEval,
+            authorizationPlan: baseAllowlistEval.authorizationPlan,
+            runtimePayload: inlineEvalHit !== null,
+            uncertainCwd,
+            preparedCoverage: params.prepared.allowAlwaysCoverage,
+            unverifiedCompanion: params.prepared.unverifiedCompanion,
+          }),
     autoReviewArgv,
   };
 }

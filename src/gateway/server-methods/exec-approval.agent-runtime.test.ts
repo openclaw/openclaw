@@ -18,6 +18,7 @@ import {
   type ApprovalDecisionEvent,
 } from "../../infra/approval-decision-events.js";
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
+import { LOGIN_APPROVAL_WARNING } from "../../infra/exec-approvals-core.js";
 import type { ExecApprovalRequestPayload } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -225,9 +226,18 @@ describe("exec approval signed agent runtime", () => {
     );
   });
 
-  it.for(["approval.resolve", "exec.approval.resolve"] as const)(
-    "keeps login approval pending for a legacy client and accepts a reviewed decision via %s",
-    async (method, testContext) => {
+  it.for([
+    { method: "approval.resolve", extra: "A separate warning", complete: true },
+    { method: "exec.approval.resolve", extra: LOGIN_APPROVAL_WARNING, complete: true },
+    {
+      method: "approval.resolve",
+      extra: LOGIN_APPROVAL_WARNING + "\n" + "w".repeat(17_000),
+      complete: false,
+    },
+    { method: "exec.approval.resolve", extra: "w".repeat(300_000), complete: false },
+  ] as const)(
+    "requires complete disclosure and review via $method (complete=$complete)",
+    async ({ method, extra, complete }, testContext) => {
       await withApproval(testContext, async (fixture) => {
         const opts = requestOptions(identity(false));
         Object.assign(opts.params, {
@@ -235,15 +245,19 @@ describe("exec approval signed agent runtime", () => {
           command: "/bin/sh -lc 'echo ok'",
           cwd: "/work",
           loginOperation: "a".repeat(64),
-          warningText: method === "approval.resolve" ? "A separate warning" : "w".repeat(300_000),
+          warningText: extra,
           timeoutMs: 60_000,
         });
         const { pending } = await requestApproval(fixture, opts);
         const record = await pendingRecord(fixture);
-        expect(record.request.warningText).toContain("files the agent can edit");
-        expect(record.request.warningText).toContain(
-          method === "approval.resolve" ? "A separate warning" : "full text suppressed",
-        );
+        expect(record.request.warningText?.split(LOGIN_APPROVAL_WARNING)).toHaveLength(2);
+        if (complete) {
+          expect(record.request.warningText).toContain(extra);
+        } else {
+          expect(record.request.allowedDecisions).toEqual(["deny"]);
+          expect(record.request.warningText).toContain("full review");
+          expect(record.request.warningText).toContain("full text suppressed");
+        }
         const handlers =
           method === "approval.resolve"
             ? createApprovalHandlers({
@@ -281,15 +295,16 @@ describe("exec approval signed agent runtime", () => {
             commandText: record.request.command,
             cwd: "/work",
             warningText: record.request.warningText,
+            allowedDecisions: record.request.allowedDecisions,
             expiresAtMs: record.expiresAtMs,
             sessionKey: record.request.sessionKey,
             runId: record.request.runId,
           },
         });
-        const decide = async (reviewed: boolean) => {
+        const decide = async (reviewed: boolean, decision = "allow-once") => {
           const params = {
             id: record.id,
-            decision: "allow-once",
+            decision,
             ...(method === "approval.resolve" ? { kind: "exec" } : {}),
             ...(reviewed ? { reviewedOperation: "dynamic-login" } : {}),
           };
@@ -309,7 +324,18 @@ describe("exec approval signed agent runtime", () => {
           2: { message: expect.stringContaining("still pending") },
         });
         expect((await pendingRecord(fixture)).id).toBe(record.id);
-        expect(await decide(true)).toMatchObject({ 0: true });
+        if (complete) {
+          expect(await decide(true)).toMatchObject({ 0: true });
+        } else {
+          for (const decision of ["allow-once", "allow-always"]) {
+            expect(await decide(true, decision)).toMatchObject({
+              0: false,
+              2: { message: expect.stringContaining("shorter warning") },
+            });
+            expect((await pendingRecord(fixture)).id).toBe(record.id);
+          }
+          expect(await decide(false, "deny")).toMatchObject({ 0: true });
+        }
         await pending;
       });
     },

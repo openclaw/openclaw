@@ -225,6 +225,7 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   const wantsApprovalOverride = approved || requestedDecision !== null || approvalSource !== null;
 
   const next = pickSystemRunParams(p);
+  const reserve = p.timeoutMs === 0 ? asPositiveSafeInteger(p.companionInvokeReserveMs) : undefined;
   if (p.pty === true && opts.caps?.includes(NODE_SYSTEM_RUN_PTY_CAPABILITY)) {
     next.pty = true;
   }
@@ -240,6 +241,17 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
         message: cmdTextResolution.message,
         details: cmdTextResolution.details,
       };
+    }
+    if (reserve !== undefined && p.systemRunPlan) {
+      const context = resolveSystemRunApprovalRuntimeContext({ plan: p.systemRunPlan });
+      if (
+        context.ok &&
+        context.plan?.loginOperation &&
+        context.argv.length === cmdTextResolution.argv.length &&
+        context.argv.every((arg, i) => arg === cmdTextResolution.argv[i])
+      ) {
+        next.companionInvokeReserveMs = reserve;
+      }
     }
     return { ok: true, params: next };
   }
@@ -401,6 +413,12 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   }
 
   const approvalDecision = snapshot.decision;
+  if (
+    reserve !== undefined &&
+    (runtimeContext.plan?.loginOperation || approvalDecision === "allow-always")
+  ) {
+    next.companionInvokeReserveMs = reserve;
+  }
   if (approvalDecision === "allow-once" || approvalDecision === "allow-always") {
     if (approvalSource !== null) {
       return systemRunApprovalGuardError(
@@ -431,12 +449,6 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     } else {
       next.approved = true;
       next.approvalDecision = approvalDecision;
-      if (approvalDecision === "allow-always" && p.timeoutMs === 0) {
-        const reserve = asPositiveSafeInteger(p.companionInvokeReserveMs);
-        if (reserve !== undefined) {
-          next.companionInvokeReserveMs = reserve;
-        }
-      }
     }
     return {
       ok: true,

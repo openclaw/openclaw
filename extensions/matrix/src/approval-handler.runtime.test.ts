@@ -313,6 +313,9 @@ it("keeps Matrix reaction metadata deny-only alongside the reviewed command", as
     nowMs: 100,
     view: {
       ...execView,
+      commandText: "echo " + "x".repeat(5_000) + " end",
+      host: "node",
+      nodeId: "node-east",
       warningText,
       actions: [
         ...execView.actions,
@@ -321,7 +324,10 @@ it("keeps Matrix reaction metadata deny-only alongside the reviewed command", as
     },
   });
   expect(payload.text).toContain(warningText);
-  expect(payload.text).toContain("/approve --reviewed-login req-1 allow-once");
+  const [details, action] = payload.text.split("/approve --reviewed-login req-1 allow-once");
+  expect(action).toBeDefined();
+  expect(details).toContain(" end");
+  expect(details).toContain("Node: node-east");
   expect(payload.allowedDecisions).toEqual(["deny"]);
   expect(JSON.stringify(payload.extraContent)).not.toContain("allow-once");
 });

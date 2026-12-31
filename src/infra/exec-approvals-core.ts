@@ -8,6 +8,7 @@ import type {
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
+import { isIncompleteExecApprovalWarning } from "./exec-approval-text-sanitize.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
 
 export const LOGIN_APPROVAL_WARNING =
@@ -215,9 +216,22 @@ function completeApprovalText(value: string | null | undefined) {
 
 export function hasLoginApprovalWarning(value: string | null | undefined): boolean {
   return (
-    value === LOGIN_APPROVAL_WARNING ||
-    (value?.startsWith(LOGIN_APPROVAL_WARNING + "\n") === true && !value.endsWith("…[truncated]"))
+    value === LOGIN_APPROVAL_WARNING || value?.startsWith(LOGIN_APPROVAL_WARNING + "\n") === true
   );
+}
+
+export function hasCompleteLoginApprovalWarning(value: string | null | undefined): boolean {
+  return value != null && hasLoginApprovalWarning(value) && !isIncompleteExecApprovalWarning(value);
+}
+
+export const LOGIN_WARNING_INCOMPLETE =
+  "Deny this request and ask for a shorter warning for full review.";
+
+export function loginReviewError(warningText: string | null | undefined, reviewed: boolean) {
+  if (!hasCompleteLoginApprovalWarning(warningText)) {
+    return `This request is still pending. ${LOGIN_WARNING_INCOMPLETE}`;
+  }
+  return reviewed ? null : LOGIN_REVIEW_REQUIRED;
 }
 
 export function resolveLoginReview(params: {
@@ -233,7 +247,7 @@ export function resolveLoginReview(params: {
     (params.host === "gateway" ||
       (params.host === "node" && completeApprovalText(params.nodeId))) &&
     completeApprovalText(params.command) &&
-    hasLoginApprovalWarning(params.warningText) &&
+    hasCompleteLoginApprovalWarning(params.warningText) &&
     params.expiresAtMs !== undefined &&
     params.expiresAtMs > (params.nowMs ?? Date.now())
     ? ("dynamic-login" as const)

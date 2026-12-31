@@ -336,14 +336,14 @@ export function buildExecApprovalPendingReplyPayload(
   if (params.loginOperation && !review) {
     lines.push("Review the full request in OpenClaw to approve.");
   }
+  const actions = review ? [] : lines;
   if (primaryAction) {
-    lines.push("Run:");
-    lines.push(formatFencedCodeBlock(primaryAction.command, "txt"));
+    actions.push("Run:", formatFencedCodeBlock(primaryAction.command, "txt"));
   }
   lines.push("Pending command:");
   lines.push(formatFencedCodeBlock(params.command, "sh"));
   if (secondaryActions.length > 0) {
-    lines.push(
+    actions.push(
       "Other options:",
       formatFencedCodeBlock(
         secondaryActions.map((descriptor) => descriptor.command).join("\n"),
@@ -372,6 +372,9 @@ export function buildExecApprovalPendingReplyPayload(
   }
   info.push(`Full id: \`${params.approvalId}\``);
   lines.push(info.join("\n"));
+  if (review) {
+    lines.push(...actions);
+  }
 
   return {
     text: lines.join("\n\n"),

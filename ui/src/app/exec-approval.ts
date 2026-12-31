@@ -9,6 +9,7 @@ import type {
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import {
+  hasCompleteLoginApprovalWarning,
   hasLoginApprovalWarning,
   type ExecApprovalCommandSpan,
 } from "../../../src/infra/exec-approvals-core.ts";
@@ -317,7 +318,7 @@ export function reviewedLoginOperation(
   decision: string,
   warningText: string | null | undefined,
 ) {
-  return decision !== "deny" && requiresLoginReview(kind, warningText)
+  return decision !== "deny" && kind === "exec" && hasCompleteLoginApprovalWarning(warningText)
     ? { reviewedOperation: "dynamic-login" as const }
     : {};
 }

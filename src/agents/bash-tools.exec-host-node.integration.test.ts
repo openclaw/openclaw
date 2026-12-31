@@ -1005,6 +1005,57 @@ it.each([
 );
 
 it.each([
+  { security: "allowlist", timeoutSec: 60, deadline: 100_000 },
+  { security: "full", timeoutSec: 0, deadline: 80_000 },
+] as const)(
+  "reserves a login recheck for Allow once with $security companion policy",
+  async ({ security, timeoutSec, deadline }) => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([], { security, ask: "on-miss" });
+    setRuntimeConfigSnapshot({
+      timeouts: { "exec.node-prepare": 15_000, "exec.companion-probe": 10_000 },
+    });
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockImplementation(async ({ timeoutMs }) => (timeoutMs >= 6_000 ? true : null));
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    resolveDecision({ decision: "allow-once" });
+    for (let i = 0; i < 2; i++) {
+      const result = await executeWithApproval({
+        command: "/bin/bash -lc 'echo ok'",
+        timeoutSec,
+        defaultTimeoutSec: 60,
+      });
+      expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+    }
+    const approvals = rpc.mock.calls.filter(([method]) => method === "exec.approval.request");
+    expect(approvals).toHaveLength(2);
+    for (const call of approvals) {
+      const approval = call[2];
+      expect(approval.systemRunPlan).toHaveProperty("loginOperation");
+      expect(approval.unavailableDecisions).toEqual(
+        security === "full" ? ["allow-always"] : undefined,
+      );
+    }
+    expect(capability).toHaveBeenCalledTimes(4);
+    expect(companion).toHaveBeenCalledTimes(2);
+    expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+      approvalDecision: "allow-once",
+      timeoutMs: timeoutSec * 1000,
+    });
+    const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+    expect(run?.[2].timeoutMs).toBe(deadline);
+    expect(run?.[2].params.companionInvokeReserveMs).toBe(timeoutSec ? undefined : 65_000);
+  },
+);
+
+it.each([
   { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
   { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
   { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
