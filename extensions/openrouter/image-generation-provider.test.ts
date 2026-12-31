@@ -157,46 +157,51 @@ describe("openrouter image generation provider", () => {
     expect(postJsonRequestMock).toHaveBeenCalledOnce();
   });
 
+  const stable = "google/gemini-3.1-flash-image";
+  const missing = `The model '${stable}' does not exist.`;
+  const proxy = "x".repeat(800);
   it.each([
-    { edit: false, flat: false, metadata: {} },
-    { edit: true, flat: false, metadata: { code: 404 } },
-    { edit: false, flat: true, metadata: { code: 404 } },
-    { edit: true, flat: true, metadata: { code: 404 } },
-    { edit: false, flat: false, metadata: { code: "404" } },
-    { edit: true, flat: false, metadata: { type: "invalid_request_error" } },
-    { edit: false, flat: true, metadata: { type: "invalid_request_error" } },
-    { edit: true, flat: true, metadata: { code: "404", type: "invalid_request_error" } },
-  ])(
-    "recovers a preview-only custom default (edit=$edit, flat=$flat, metadata=$metadata)",
-    async ({ edit, flat, metadata }) => {
-      const stable = "google/gemini-3.1-flash-image";
-      const error = { message: `The model '${stable}' does not exist.`, ...metadata };
-      postJsonRequestMock.mockResolvedValueOnce({
-        response: Response.json(flat ? error : { error }, { status: 404 }),
-        release: vi.fn(async () => {}),
-      });
-      respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
-      const result = await imageRuntime()({
-        cfg: customConfig(),
-        inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
-      });
-      expect(result.images[0]?.buffer).toEqual(Buffer.from("png"));
-      expect(result.model).toBe(`${stable}-preview`);
-      expect(postJsonRequestMock.mock.calls).toMatchObject([
-        [{ body: { model: stable } }],
-        [{ body: { model: `${stable}-preview` } }],
-      ]);
-    },
-  );
+    { edit: false, payload: { error: { message: missing } } },
+    { edit: true, payload: { error: { message: missing, code: 404 } } },
+    { edit: false, payload: { message: missing, code: 404 } },
+    { edit: true, payload: { message: missing, code: 404 } },
+    { edit: false, payload: { error: { message: missing, code: "404" } } },
+    { edit: true, payload: { error: { message: missing, type: "invalid_request_error" } } },
+    { edit: false, payload: { message: missing, type: "invalid_request_error" } },
+    { edit: true, payload: { message: missing, code: "404", type: "invalid_request_error" } },
+    { edit: false, payload: { proxy, error: { message: missing, code: "404" } } },
+    { edit: true, payload: { proxy, error: { message: missing, type: "invalid_request_error" } } },
+    { edit: false, payload: { detail: missing } },
+    { edit: true, payload: { detail: missing, proxy } },
+  ])("recovers a preview-only custom default (case %#, edit=$edit)", async ({ edit, payload }) => {
+    postJsonRequestMock.mockResolvedValueOnce({
+      response: Response.json(payload, { status: 404 }),
+      release: vi.fn(async () => {}),
+    });
+    respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
+    const result = await imageRuntime()({
+      cfg: customConfig(),
+      inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
+    });
+    expect(result.images[0]?.buffer).toEqual(Buffer.from("png"));
+    expect(result.model).toBe(`${stable}-preview`);
+    expect(postJsonRequestMock.mock.calls).toMatchObject([
+      [{ body: { model: stable } }],
+      [{ body: { model: `${stable}-preview` } }],
+    ]);
+  });
 
   it.each([
-    { code: "permission_denied" },
-    { type: "permission_error" },
-    { type: "authentication_error" },
-  ])("does not retry an explicit access denial: %j", async (metadata) => {
-    const message = "The model 'google/gemini-3.1-flash-image' does not exist.";
+    { error: { message: missing, code: "permission_denied" } },
+    { error: { message: missing, type: "permission_error" } },
+    { error: { message: missing, type: "authentication_error" } },
+    { proxy, detail: missing, code: 403 },
+    { proxy, detail: missing, code: "permission_denied" },
+    { proxy, detail: "The model 'other' does not exist." },
+    { proxy, detail: "Route not found", metadata: missing },
+  ])("does not retry an unrelated rejection or denial (case %#)", async (payload) => {
     postJsonRequestMock.mockResolvedValueOnce({
-      response: Response.json({ error: { message, ...metadata } }, { status: 404 }),
+      response: Response.json(payload, { status: 404 }),
       release: vi.fn(async () => {}),
     });
     await expect(imageRuntime()({ cfg: customConfig() })).rejects.toThrow("404");

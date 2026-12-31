@@ -1,6 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   buildCapabilityProviderDefaultRefs,
@@ -29,7 +28,7 @@ import {
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
 import { isOperatorModelAliasDenied } from "../agents/operator-model-policy.js";
-import { ProviderHttpError } from "../agents/provider-http-errors.js";
+import { ProviderHttpError, readProviderHttpRejection } from "../agents/provider-http-errors.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -153,26 +152,19 @@ function rejectedDefaultModel(error: unknown, model: string): boolean {
   if (error.code === "model_not_found") {
     return true;
   }
-  if (!error.errorBody || (error.code && error.code !== String(error.status))) {
+  const rejection = readProviderHttpRejection(error);
+  if (
+    !rejection ||
+    (error.code && error.code !== String(error.status)) ||
+    (rejection.numericCode !== undefined && rejection.numericCode !== error.status)
+  ) {
     return false;
   }
-  try {
-    const payload = asOptionalRecord(JSON.parse(error.errorBody));
-    const subject =
-      asOptionalRecord(payload?.error) ?? asOptionalRecord(payload?.detail) ?? payload;
-    const message =
-      normalizeOptionalString(subject?.message) ?? normalizeOptionalString(payload?.message);
-    if (!message || (typeof subject?.code === "number" && subject.code !== error.status)) {
-      return false;
-    }
-    const match =
-      /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (?:does not exist|(?:was )?not found)[.!]?$/i.exec(
-        message,
-      );
-    return match?.[1] === model;
-  } catch {
-    return false;
-  }
+  const match =
+    /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (?:does not exist|(?:was )?not found)[.!]?$/i.exec(
+      rejection.message,
+    );
+  return match?.[1] === model;
 }
 
 type PreparedMediaGenerationCandidate<TResult> =

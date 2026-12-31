@@ -9,6 +9,7 @@ import {
   createProviderHttpError as createError,
   formatProviderErrorPayload as formatPayload,
   readProviderBinaryResponse as readBinary,
+  readProviderHttpRejection,
   readProviderJsonResponse as readJson,
   readProviderJsonObjectResponse as readJsonObject,
   readProviderTextResponse as readText,
@@ -203,6 +204,27 @@ it("preserves the request timeout that interrupts an error body", async () => {
   const response = streamResponse({ start: (controller) => controller.error(timeout) }, 503);
 
   await expect(assertProviderOk(response, label)).rejects.toBe(timeout);
+});
+
+it("keeps the decoded rejection redacted and out of serialized diagnostics", async () => {
+  const credential = "synthetic-private-request-token";
+  const response = Response.json(
+    {
+      proxy: "x".repeat(800),
+      detail: `Rejected ${credential}`,
+      code: 404,
+      type: "invalid_request_error",
+    },
+    { status: 404 },
+  );
+  const error = await createError(response, "Image request failed", {
+    requestHeaders: { "X-Proxy-Auth": credential },
+  });
+  expect(readProviderHttpRejection(error)).toEqual({ message: "Rejected ***", numericCode: 404 });
+  expect(error.errorBody).not.toContain("Rejected");
+  expect(error.message).not.toContain(credential);
+  expect(JSON.stringify(error)).not.toContain("Rejected");
+  expect(Reflect.ownKeys(error)).not.toContain("rejection");
 });
 
 it("redacts reflected request credentials before extracting provider error metadata", async () => {

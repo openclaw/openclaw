@@ -7,7 +7,7 @@ import {
   prepareOperatorModelPolicy,
   restoreOperatorModelPolicySnapshot,
 } from "../agents/operator-model-policy.js";
-import { ProviderHttpError } from "../agents/provider-http-errors.js";
+import { createProviderHttpError, ProviderHttpError } from "../agents/provider-http-errors.js";
 import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
 
@@ -190,29 +190,41 @@ describe("image-generation runtime", () => {
     },
   );
 
-  it("checks the admitted policy before trying a legacy default", async () => {
-    const { run, requests } = imageRuntime({
-      id: "sample",
-      defaultModel: "stable",
-      resolveLegacyDefault: () => "preview",
-      async generateImage() {
-        throw new ProviderHttpError("model missing", { status: 404, code: "model_not_found" });
-      },
-    });
-    const authority = createTestOperatorAuthority({
-      profileId: "guest",
-      scopes: ["operator.write"],
-      modelPolicy: prepareOperatorModelPolicy({
-        cfg: {},
-        policy: { sourceAgent: "main", deny: ["sample/preview"] },
-        manifestPlugins: [],
-      }),
-    });
-    await expect(
-      run({ cfg: imageConfig("sample/stable"), implicitModel: true }, authority),
-    ).rejects.toThrow("model missing");
-    expect(requests.map((request) => request.model)).toEqual(["stable"]);
-  });
+  it.each(["code", "detail"])(
+    "checks the admitted policy before trying a legacy default (%s)",
+    async (shape) => {
+      const { run, requests } = imageRuntime({
+        id: "sample",
+        defaultModel: "stable",
+        resolveLegacyDefault: () => "preview",
+        async generateImage() {
+          if (shape === "detail") {
+            throw await createProviderHttpError(
+              Response.json(
+                { proxy: "x".repeat(800), detail: "The model 'stable' does not exist." },
+                { status: 404 },
+              ),
+              "model missing",
+            );
+          }
+          throw new ProviderHttpError("model missing", { status: 404, code: "model_not_found" });
+        },
+      });
+      const authority = createTestOperatorAuthority({
+        profileId: "guest",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: {},
+          policy: { sourceAgent: "main", deny: ["sample/preview"] },
+          manifestPlugins: [],
+        }),
+      });
+      await expect(
+        run({ cfg: imageConfig("sample/stable"), implicitModel: true }, authority),
+      ).rejects.toThrow("model missing");
+      expect(requests.map((request) => request.model)).toEqual(["stable"]);
+    },
+  );
 
   it.each(["grok-imagine-image-unknown", "xai/"])(
     "rejects unknown explicit model %s",
