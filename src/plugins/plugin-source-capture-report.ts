@@ -192,6 +192,7 @@ export async function pruneUnreferencedPluginNativeCaptures(
   env?: NodeJS.ProcessEnv,
   options: {
     startup?: boolean;
+    preview?: boolean;
     installedIndex?: Awaited<ReturnType<typeof preparePersistedInstalledPluginIndexCacheEntry>>;
   } = {},
 ) {
@@ -243,9 +244,33 @@ export async function pruneUnreferencedPluginNativeCaptures(
       stateDir,
       retainedPaths,
       assertCleanupCurrent,
-      { startup: options.startup },
+      { startup: options.startup, preview: options.preview },
     );
   } catch (error) {
     return { removed: [], warnings: [`Native capture cleanup skipped: ${String(error)}`] };
   }
+}
+
+export async function hasPrunablePluginNativeCaptures(
+  stateDir: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const options = { startup: true, preview: true };
+  const assertCurrent = () => {};
+  const unretained = await prunePluginNativeCaptureDirectories(
+    stateDir,
+    new Set(),
+    assertCurrent,
+    options,
+  );
+  if (unretained.removed.length === 0 && unretained.warnings.length === 0) {
+    return false;
+  }
+  const pending = await pruneUnreferencedPluginNativeCaptures(
+    stateDir,
+    assertCurrent,
+    env,
+    options,
+  );
+  return pending.removed.length > 0 || pending.warnings.length > 0;
 }

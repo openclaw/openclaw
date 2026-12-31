@@ -29,6 +29,7 @@ import {
   interceptPluginCaptureReclamation,
   sweepPluginSourceCapturesForTest,
 } from "./plugin-source-capture-directory.test-support.js";
+import { hasPrunablePluginNativeCaptures } from "./plugin-source-capture-report.js";
 import { writeArtifact as write } from "./public-surface.test-support.js";
 
 const temp = useAutoCleanupTempDirTracker((cleanup) =>
@@ -566,6 +567,7 @@ it.each(["managed", "fallback"] as const)(
     advanceAge();
     await using _ = cleanupStack([releaseWarm, () => live.root.dispose()]);
     inspectProcesses.mockReturnValue({ error: "fixture unreadable host argv" });
+    await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(true);
     const output = await duringMaintenance(runCaptureReport);
     expect(output).toContain("Removed 1 unreferenced native plugin capture root(s).");
     expectExists(orphan.root.directory);
@@ -580,6 +582,7 @@ it.each(["managed", "fallback"] as const)(
     other.expectRetained();
     expectBytes(legacyFile, "unqualified legacy payload");
     tokenless.expectRetained();
+    await expect(hasPrunablePluginNativeCaptures(stateDir)).resolves.toBe(false);
   },
 );
 

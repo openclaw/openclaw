@@ -215,6 +215,8 @@ async function reclaimInstances(
         };
         if (collect) {
           collect(candidate);
+        } else if (nativeMaintenance?.preview) {
+          nativeMaintenance.removed.push(canonical);
         } else {
           await nativeMaintenance?.assertCurrent();
           await reclaimLegacyPluginCapture(candidate);
@@ -306,7 +308,7 @@ export async function prunePluginNativeCaptureDirectories(
   stateDir: string,
   retainedPaths: ReadonlySet<string>,
   assertCurrent: () => void | Promise<void>,
-  options: { startup?: boolean } = {},
+  options: { startup?: boolean; preview?: boolean } = {},
 ) {
   const removed: string[] = [];
   const warnings: string[] = [];

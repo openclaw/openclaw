@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createSnapshot } from "../config/mutate.test-support.js";
 import { GatewayLockError } from "../infra/gateway-lock.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
+import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
 import { resolvePluginSourceCaptureFallbackPrefix } from "../plugins/plugin-source-capture-path.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { DoctorSqliteMaintenanceLockUnavailableError } from "./doctor-sqlite-maintenance-lock.js";
@@ -44,7 +45,8 @@ vi.mock("./doctor-sqlite-maintenance-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-sqlite-maintenance-lock.js")>()),
   withDoctorSqliteMaintenanceLock: mocks.maintenance,
 }));
-vi.mock("../plugins/plugin-source-capture-report.js", () => ({
+vi.mock("../plugins/plugin-source-capture-report.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/plugin-source-capture-report.js")>()),
   pruneUnreferencedPluginNativeCaptures: mocks.prune,
 }));
 vi.mock("./doctor-config-preflight-plugin-verification.js", () => ({
@@ -60,12 +62,17 @@ vi.mock("../infra/state-migrations.messages.js", () => ({
 const temp = useAutoCleanupTempDirTracker(afterEach);
 let stateDir: string;
 
+async function createCaptureInstance(directory: string) {
+  await fs.mkdir(path.join(directory, "captures"), { recursive: true });
+  return acquireSqliteStagingToken(directory, "create", { exclusiveCreate: true });
+}
+
 beforeEach(async () => {
   vi.resetAllMocks();
   mocks.preserving = false;
   stateDir = temp.make("startup-capture-cleanup-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  await fs.mkdir(path.join(stateDir, "tmp", "plugin-captures"), { recursive: true });
+  (await createCaptureInstance(path.join(stateDir, "tmp", "plugin-captures", "abandoned")))();
   mocks.read.mockResolvedValue({
     snapshot: createSnapshot({
       hash: "fixture",
@@ -103,6 +110,24 @@ it.each(["gateway", "observe", "artifact-preserving"])(
     expect(mocks.prune).not.toHaveBeenCalled();
   },
 );
+
+it("takes exclusive maintenance only while a capture can be reclaimed", async () => {
+  const captures = path.join(stateDir, "tmp", "plugin-captures");
+  await fs.rm(captures, { recursive: true });
+  await fs.mkdir(captures);
+  await cleanupStartupPluginSourceCaptures();
+  const directory = path.join(captures, "instance");
+  const release = await createCaptureInstance(directory);
+  try {
+    await cleanupStartupPluginSourceCaptures();
+    expect(mocks.maintenance).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
+  await cleanupStartupPluginSourceCaptures();
+  expect(mocks.maintenance).toHaveBeenCalledOnce();
+  expect(mocks.warning).not.toHaveBeenCalled();
+});
 
 it("cleans up for CLI startup only after its state-preparation guard accepts", async () => {
   const guard = vi.fn(async () => false);
@@ -164,9 +189,11 @@ it.each(["selected", "other", "absent"])(
     const selected = profile === "absent" ? path.join(stateDir, "absent") : stateDir;
     if (profile !== "absent") {
       const owner = profile === "selected" ? stateDir : path.join(stateDir, "other-profile");
-      await fs.mkdir(
-        path.join(systemTmp, `${resolvePluginSourceCaptureFallbackPrefix(owner)}fixture`),
-      );
+      (
+        await createCaptureInstance(
+          path.join(systemTmp, `${resolvePluginSourceCaptureFallbackPrefix(owner)}fixture`),
+        )
+      )();
     }
     await cleanupStartupPluginSourceCaptures({ OPENCLAW_STATE_DIR: selected });
     if (profile === "absent") {
