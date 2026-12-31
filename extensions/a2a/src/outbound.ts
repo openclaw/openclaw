@@ -11,6 +11,18 @@ import { resolveA2aChannelAccount } from "./accounts.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 
+const peerId = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((id) => id !== "unknown" && id !== "suppressed");
+const A2aAcknowledgementSchema = z.union([
+  z.object({ task: z.object({ id: peerId }) }),
+  z.object({ message: z.object({ messageId: peerId }) }),
+  z.object({ kind: z.literal("task"), id: peerId }),
+  z.object({ kind: z.literal("message"), messageId: peerId }),
+]);
+
 const A2aOutboundResponseSchema = z.object({
   error: z
     .object({
@@ -19,7 +31,7 @@ const A2aOutboundResponseSchema = z.object({
     })
     .optional(),
   result: z
-    .object({
+    .looseObject({
       task: z
         .object({
           id: z.string().optional(),
@@ -125,11 +137,13 @@ export async function sendA2aChannelText(params: {
         throw new Error(`peer ${peerName} returned an A2A response without a result`);
       }
 
-      const taskId = parsed.data.result.task?.id;
+      const result = parsed.data.result;
       return {
         to: params.to,
-        messageId: taskId ?? messageId,
-        ...(!taskId?.trim() ? { meta: { deliveryUnconfirmed: true } } : {}),
+        messageId: result.task?.id ?? messageId,
+        ...(A2aAcknowledgementSchema.safeParse(result).success
+          ? {}
+          : { meta: { deliveryUnconfirmed: true } }),
       };
     } finally {
       await release();

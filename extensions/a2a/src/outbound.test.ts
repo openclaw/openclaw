@@ -122,16 +122,30 @@ describe("A2A outbound channel delivery", () => {
     expect(fetchMock).toHaveBeenCalledTimes(attempts);
   });
 
-  it("returns its generated message ID when the peer omits a task ID", async () => {
-    fetchMock.mockResolvedValue(Response.json({ jsonrpc: "2.0", result: {} }));
-
-    const result = await send();
-    const request = parseA2aRequestBody(fetchMock.mock.calls[0]?.[1]?.body) as {
-      params: { message: { messageId: string } };
-    };
-    expect(result.messageId).toBe(request.params.message.messageId);
-    expect(result).toMatchObject({ meta: { deliveryUnconfirmed: true } });
-  });
+  it.each([
+    ["empty result", {}, false, false],
+    ["direct message", { message: { messageId: "reply-1" } }, false, true],
+    ["legacy task", { kind: "task", id: "task-2" }, true, true],
+    ["legacy message", { kind: "message", messageId: "reply-2" }, true, true],
+    ["untyped ID", { id: "unrelated" }, true, false],
+    ["malformed message", { message: { messageId: 1 } }, false, false],
+    ["placeholder", { message: { messageId: "unknown" } }, false, false],
+  ] as const)(
+    "keeps the request ID separate from peer confirmation: %s",
+    async (_name, response, legacy, confirmed) => {
+      if (legacy) {
+        fetchMock.mockResolvedValueOnce(rpcError());
+      }
+      fetchMock.mockResolvedValueOnce(Response.json({ jsonrpc: "2.0", result: response }));
+      const result = await send();
+      const request = parseA2aRequestBody(fetchMock.mock.calls.at(-1)?.[1]?.body);
+      expect(request).toMatchObject({
+        method: legacy ? "message/send" : "SendMessage",
+        params: { message: { messageId: result.messageId } },
+      });
+      expect(result.meta?.deliveryUnconfirmed).toBe(confirmed ? undefined : true);
+    },
+  );
 
   it("rejects missing outbound peer URLs as a permanent pre-dispatch rejection", async () => {
     const failure = await send(createA2aOutboundConfig({ url: undefined })).catch(
