@@ -11,6 +11,7 @@ import { isSensitiveEnvName } from "../secrets/secret-env-name.js";
 import type { SecretStoreValidationError } from "../secrets/store/secret-store.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 import { runSecretsCommand } from "./secrets-cli-output.js";
 
 type OutputOptions = { json?: boolean; plain?: boolean; scope?: string };
@@ -153,6 +154,7 @@ export function registerSecretStoreCli(secrets: Command): void {
     .command("store")
     .description("Manage the team-scoped SQLite secret and environment store")
     .addHelpText("after", () => formatDocsHelp("/cli/secrets"));
+  applyParentDefaultHelpAction(store.helpCommand(true));
 
   store
     .command("list")

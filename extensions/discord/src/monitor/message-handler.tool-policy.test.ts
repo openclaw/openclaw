@@ -5,6 +5,7 @@ import type {
 } from "openclaw/plugin-sdk/config-contracts";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, expect, it, vi } from "vitest";
+import { discordPlugin } from "../../channel-plugin-api.js";
 import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
@@ -22,6 +23,24 @@ import {
 installDiscordIngressTestRuntime();
 
 afterEach(() => setDiscordPolicyBindings("default", []));
+
+type ProcessContext = NonNullable<Awaited<ReturnType<typeof buildDiscordMessageProcessContext>>>;
+
+// Same order core uses when the turn starts: a prepared snapshot first, then current config.
+function turnPolicy(cfg: OpenClawConfig, payload: ProcessContext["ctxPayload"], groupId: string) {
+  return (
+    payload.ConversationToolPolicy ??
+    discordPlugin.groups?.resolveToolPolicy?.({
+      cfg,
+      accountId: payload.AccountId,
+      groupId,
+      groupParentId: payload.ThreadParentId,
+      groupChannel: payload.GroupPolicyChannel ?? payload.GroupChannel,
+      groupSpace: payload.GroupSpace,
+      senderId: payload.SenderId,
+    })
+  );
+}
 
 it.each([
   { name: "text-channel thread", parentType: ChannelType.GuildText },
@@ -113,6 +132,100 @@ it.each([
   });
 });
 
+const serverDeny = { tools: { deny: ["exec"] } };
+const granted = { ...serverDeny, toolsBySender: { "id:111": { allow: ["exec"] } } };
+
+it.each<{
+  name: string;
+  parentId?: string;
+  arrival: DiscordGuildEntry;
+  own?: DiscordGuildChannelConfig;
+  parentByName?: DiscordGuildChannelConfig;
+  expected: ReturnType<typeof turnPolicy>;
+}>([
+  { name: "a known parent", parentId: "246", arrival: serverDeny, expected: { deny: ["exec"] } },
+  { name: "an unknown parent", arrival: serverDeny, expected: { deny: ["exec"] } },
+  {
+    name: "a known parent and an unchanged sender permission",
+    parentId: "246",
+    arrival: granted,
+    expected: { allow: ["exec"] },
+  },
+  {
+    name: "an unknown parent and an unchanged sender permission",
+    arrival: granted,
+    expected: { allow: ["exec"] },
+  },
+  {
+    name: "a parent entry matched by name",
+    parentId: "246",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "its own entry and an unknown parent",
+    arrival: serverDeny,
+    own: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+])("uses the current tool rules in a thread with $name", async (row) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = (server: DiscordGuildEntry): OpenClawConfig => ({
+      session: { store: state.path("sessions.json") },
+      channels: {
+        discord: {
+          guilds: {
+            "*": {
+              ...server,
+              requireMention: false,
+              channels: {
+                "*": { includeThreadStarter: false },
+                focus: { tools: { allow: ["*"] } },
+                ...(row.parentByName ? { general: row.parentByName } : {}),
+                ...(row.own ? { "357": row.own } : {}),
+              },
+            },
+          },
+        },
+      },
+    });
+    const cfg = config(row.arrival);
+    const message = createDiscordMessage({
+      id: "1001",
+      channelId: "357",
+      content: "Please run this.",
+      author: { id: "111", username: "member", bot: false },
+    });
+    const preflight = await preflightDiscordMessage({
+      ...createDiscordPreflightArgs({
+        cfg,
+        discordConfig: cfg.channels?.discord,
+        client: createThreadClient({ threadId: "357", parentId: row.parentId }),
+        data: createGuildEvent({
+          channelId: "357",
+          guildId: "145",
+          author: message.author,
+          message,
+        }),
+      }),
+      guildEntries: cfg.channels?.discord?.guilds,
+      groupPolicy: "allowlist",
+    });
+    const result = await buildDiscordMessageProcessContext({
+      ctx: preflight!,
+      text: preflight!.messageText,
+      mediaList: [],
+    });
+    const payload = result!.ctxPayload;
+    expect(payload).toMatchObject({ GroupChannel: "#focus", GroupSubject: "#focus" });
+    expect(turnPolicy(cfg, payload, "357")).toEqual(row.expected);
+    if (row.arrival === granted) {
+      expect(turnPolicy(config(serverDeny), payload, "357")).toEqual({ deny: ["exec"] });
+    }
+  });
+});
+
 type ThreadOpenerCase = {
   name: string;
   arrival: Record<string, DiscordGuildChannelConfig>;
@@ -134,6 +247,13 @@ it.each<ThreadOpenerCase>([
     name: "a resolved name key",
     arrival: { general: { autoThread: true, tools: { deny: ["exec"] } } },
     bindings: [{ guildKey: "145", channelKey: "general", channelId: "246" }],
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "an unresolved name key",
+    arrival: { general: { autoThread: true, tools: { deny: ["exec"] } } },
+    guildTools: { allow: ["*"] },
+    bindings: [],
     expected: { deny: ["exec"] },
   },
   {
@@ -204,18 +324,7 @@ it.each<ThreadOpenerCase>([
     });
     const payload = result!.ctxPayload;
     expect(payload.From).toBe("discord:channel:777");
-    // Same order core uses when the turn starts: a prepared snapshot first, then current config.
-    const policy =
-      payload.ConversationToolPolicy ??
-      resolveDiscordGroupToolPolicy({
-        cfg: row.current ? config(row.current) : cfg,
-        accountId: payload.AccountId,
-        groupId: "777",
-        groupParentId: payload.ThreadParentId,
-        groupChannel: payload.GroupChannel,
-        groupSpace: payload.GroupSpace,
-        senderId: payload.SenderId,
-      });
-    expect(policy).toEqual(row.expected);
+    const current = row.current ? config(row.current) : cfg;
+    expect(turnPolicy(current, payload, "777")).toEqual(row.expected);
   });
 });

@@ -29,6 +29,7 @@ const promptGateUrl = process.argv
   .find((value) => value.startsWith("--prompt-gate-url="))
   ?.slice("--prompt-gate-url=".length);
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
+const captureRefreshLaunchId = process.argv.slice(3).includes("--capture-refresh-launch-id");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const antigravity = process.argv.slice(3).includes("--antigravity");
 const generationError = process.argv
@@ -311,7 +312,15 @@ agent()
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text: holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state }),
+          text: holdPromptReply
+            ? "First chunk"
+            : JSON.stringify({
+                sessionId,
+                ...state,
+                ...(captureRefreshLaunchId && {
+                  refreshLaunchId: process.env.ACPX_REFRESH_LAUNCH_ID ?? null,
+                }),
+              }),
         },
       },
     });
