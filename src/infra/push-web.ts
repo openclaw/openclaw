@@ -103,7 +103,13 @@ const lookupWebPushEndpoint: LookupFunction = (hostname, options, callback) => {
   );
 };
 
-const webPushEndpointAgent = new https.Agent({ keepAlive: true, lookup: lookupWebPushEndpoint });
+const WEB_PUSH_IDLE_SOCKET_TIMEOUT_MS = 15_000;
+
+const webPushEndpointAgent = new https.Agent({
+  keepAlive: true,
+  timeout: WEB_PUSH_IDLE_SOCKET_TIMEOUT_MS,
+  lookup: lookupWebPushEndpoint,
+});
 
 function assertLegacyWebPushMigrationComplete(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();

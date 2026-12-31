@@ -227,7 +227,11 @@ describe("application session placement startup", () => {
     await flushStartupMicrotasks();
 
     expect(loader).toHaveBeenCalledOnce();
-    expect(factory).toHaveBeenCalledWith(expect.anything(), expect.any(Function));
+    expect(factory).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Function),
+      expect.any(Function),
+    );
     expect(fake.runtime.start).toHaveBeenCalledWith(expect.objectContaining(input));
     startup.dispose();
   });

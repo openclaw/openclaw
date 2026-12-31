@@ -8,6 +8,10 @@ extension GatewayConnection {
         await self.sourceResourceLoader()?.loadContext()
     }
 
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage? {
+        await self.sourceResourceLoader()?.loadProfileAvatar(id: id, revision: revision)
+    }
+
     func loadSourceFavicon(host: String) async -> CGImage? {
         await self.sourceResourceLoader()?.loadFavicon(host: host)
     }

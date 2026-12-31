@@ -14,6 +14,7 @@ import {
 } from "../../infra/exec-request-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
+import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
 import {
   type ReplyOperation,
   waitForReplyBarrierSettlement,
@@ -227,7 +228,8 @@ export function createDispatchReplyOperationCoordinator(
       isNativeCommandTurn(commandTurn) ||
       activeRunSafe ||
       (resolveCommandTurnTargetSessionKey(params.ctx) &&
-        resolveCommandTurnTargetSessionKey(params.ctx) !== params.dispatchOperationSessionKey)
+        resolveCommandTurnTargetSessionKey(params.ctx) !==
+          params.operationSessionStoreEntry.routedSessionKey)
     ) {
       assertRequestCurrent();
       if (
@@ -298,7 +300,7 @@ export function createDispatchReplyOperationCoordinator(
             : undefined,
         );
     const explicitQueueCommandTurn =
-      isExplicitSteerCommandTurn(params.ctx) || isExplicitFollowupCommandTurn(params.ctx);
+      isExplicitSteerCommandTurn(commandTurn) || isExplicitFollowupCommandTurn(params.ctx);
     const commandRequiresTurn =
       (isExplicitCommandTurnContext(params.ctx, params.cfg) ||
         isUnauthorizedTextSlashCommand(params.ctx)) &&
@@ -341,6 +343,15 @@ export function createDispatchReplyOperationCoordinator(
       lifecycleOnlyAbortController?.abort();
     };
     if (input && (input.custody.enqueued || input.phase === "consumed" || input.injection)) {
+      return { status: "ready" };
+    }
+    if (
+      input &&
+      !input.claim &&
+      allowQueuePreparation &&
+      !dispatchResetTriggered &&
+      waitsForChatResult(input)
+    ) {
       return { status: "ready" };
     }
     let mailboxClaim = input ? tryClaimSessionControllerTask(input, replyTurnKind) : undefined;

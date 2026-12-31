@@ -496,8 +496,8 @@ it.each([
       );
     }
     const spawnInput = requireSupervisorSpawnInput();
-    assert("input" in spawnInput);
-    const prompt = spawnInput.input ?? "";
+    assert("input" in spawnInput && typeof spawnInput.input === "string");
+    const prompt = spawnInput.input;
     expect(prompt).toContain("[Screenshot 1]");
     expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
     const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>

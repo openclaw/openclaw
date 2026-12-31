@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -119,6 +120,39 @@ describe("video generation invocation QA", () => {
         sizeBytes: mp4.byteLength,
       }),
     ]);
+  });
+
+  it("keeps managed and inline references without starting another render", async () => {
+    const root = tempDirs.make("openclaw-qa-video-references-");
+    const managed = path.join(root, "state", "media", "clip.mp4");
+    await fs.mkdir(path.dirname(managed), { recursive: true });
+    await fs.writeFile(managed, mp4);
+    const mib = 1024 * 1024;
+    const large = Buffer.alloc(2 * mib);
+    mp4.copy(large);
+    const inline = (bytes: Buffer) => `data:video/mp4;base64,${bytes.toString("base64")}`;
+    const urls = [pathToFileURL(managed).href, inline(large), inline(large.subarray(0, mib / 2))];
+    const primary = provider("qa-primary", "primary-v1", {
+      generateVideo: async () => ({
+        videos: [
+          video("managed.mp4", { url: urls[0] }),
+          video("inline.mp4", { url: urls[1] }),
+          video("copy.mp4", { buffer: large, url: urls[2] }),
+        ],
+      }),
+    });
+    const fallback = provider("qa-fallback", "fallback-v1", {
+      generateVideo: vi.fn(async () => ({ videos: [video("extra.mp4", { buffer: mp4 })] })),
+    });
+    const config = createConfig("qa-primary/primary-v1", ["qa-fallback/fallback-v1"]);
+    config.agents!.defaults!.mediaMaxMb = 1;
+    const details = await generate(root, config, [primary, fallback], {
+      prompt: "Generate QA clips.",
+    });
+    expect(fallback.generateVideo).not.toHaveBeenCalled();
+    expect(details.provider).toBe("qa-primary");
+    expect(details.paths).toEqual(urls);
+    expect(details.attachments).toMatchObject(urls.map((url) => ({ type: "video", url })));
   });
 
   it("preserves provider order through managed storage and URL fallback", async () => {
