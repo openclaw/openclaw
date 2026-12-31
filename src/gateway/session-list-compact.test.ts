@@ -748,10 +748,10 @@ it("reuses archived title selections only for the same viewer and query", async 
     expect(filter).not.toHaveBeenCalled();
     expect(await list()).toEqual(warm);
     expect(filter).not.toHaveBeenCalled();
-    const toolPage = { ...request };
+    const toolPage = { ...request, agentId: "main" };
     sessionToolListPages.add(toolPage);
     await listSessions({ context, client, request: toolPage });
-    expect(filter).toHaveBeenCalled();
+    expect(filter.mock.calls.at(-1)?.[0]).toMatchObject({ pageOnly: true });
     replaceSessionEntrySync(second, { ...loadSessionEntry(second)!, label: "Review notes" });
     expect(await list()).toMatchObject({
       sessions: [{ key: first.sessionKey }, { key: second.sessionKey }],

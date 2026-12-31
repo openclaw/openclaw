@@ -464,10 +464,16 @@ function readProviderUsageWindow(
   if (window.usedPercent === undefined && window.resetsAtMs <= 0) {
     return undefined;
   }
+  const label = formatProviderUsageWindowLabel(entry, entries);
+  const minutes =
+    label === "Week" && window.windowDurationMins === DAY_WINDOW_MINUTES
+      ? WEEKLY_WINDOW_MINUTES
+      : window.windowDurationMins;
   return {
-    label: formatProviderUsageWindowLabel(entry, entries),
+    label,
     usedPercent: clampPercent(window.usedPercent ?? 0),
     resetAt: window.resetsAtMs > 0 ? window.resetsAtMs : undefined,
+    ...(minutes ? { durationMs: minutes * 60_000 } : {}),
   };
 }
 

@@ -413,7 +413,8 @@ suite.define(() => {
           expect(messageId).not.toBeNull();
           const recoveredIndex = Number(messageId!.slice("sizing-message-".length));
           const nextMessageId = `sizing-message-${recoveredIndex + 1}`;
-          const bubble = page.locator(`.chat-bubble[data-entry-id="${messageId}"]`);
+          const bubbleSelector = `.chat-bubble[data-entry-id="${messageId}"]`;
+          const bubble = page.locator(bubbleSelector);
           const requestMatcher = expect.objectContaining({
             params: expect.objectContaining({ messageId }),
           });
@@ -540,11 +541,13 @@ suite.define(() => {
             await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
           }
           await expect
-            .poll(async () => {
-              const box = (await bubble.count()) ? await bubble.boundingBox() : null;
-              const view = (await thread.boundingBox())!;
-              return box !== null && box.y < view.y + view.height && box.y + box.height > view.y;
-            })
+            .poll(() =>
+              thread.evaluate((scroller, selector) => {
+                const box = scroller.querySelector(selector)?.getBoundingClientRect();
+                const view = scroller.getBoundingClientRect();
+                return box !== undefined && box.top < view.bottom && box.bottom > view.top;
+              }, bubbleSelector),
+            )
             .toBe(false);
           const returned = await showAdjacency();
           expect(returned.height).toBe(final.height);
