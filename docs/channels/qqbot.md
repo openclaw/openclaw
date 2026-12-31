@@ -324,7 +324,13 @@ Plugin versions 2.0.3 and 2.0.5 look up a group's `toolPolicy` by its lowercase 
 You can also set `toolPolicy` under `"*"` for every group. When Doctor migrates an older `tools` limit to `none`, it adds the policy under the lowercase ID too. If it turns tools off under `"*"`, it does the same with `full` for groups that were allowed all tools. If that entry already has its own policy or can't be read, Doctor leaves it alone and names it.
 
 `commandLevel` is no longer supported, and Doctor removes it. If a group used
-`safety` or `strict`, Doctor also sets `groupPolicy: "disabled"` for that account.
+`safety` or `strict`, the people who can use commands now get the answer in the
+group instead of being sent to a private chat. Everyone in the group can read
+these answers, including longer ones such as `/context`. If the list of those people
+(`commands.allowFrom`, or `allowFrom` when that isn't set) is empty or contains
+`"*"` or an access group, Doctor sets `groupPolicy: "disabled"` for that account.
+It does the same if `commands.allowFrom` isn't set and `groupSenderAllowFrom`
+lists someone who isn't in `allowFrom`.
 Check your group settings before you turn groups back on.
 
 When several people post in a group at once, the agent can receive those messages

@@ -118,7 +118,13 @@ it("pages retained cold branches and resets without changing cursor identity or 
       messageEvent("off-path", { role: "assistant", content: "Other branch" }, "old-user"),
       messageEvent("kept-user", { role: "user", content: "Keep this" }, "old-answer"),
       messageEvent("kept-answer", { role: "assistant", content: "雪🦞".repeat(2048) }, "kept-user"),
-      { type: "reset", id: "reset", parentId: "kept-answer", firstKeptEntryId: "kept-user" },
+      {
+        type: "reset",
+        id: "reset",
+        parentId: "kept-answer",
+        firstKeptEntryId: "kept-user",
+        timestamp: "2026-10-11T00:00:00.000Z",
+      },
       messageEvent("new-user", { role: "user", content: "New question" }, "reset"),
       messageEvent("new-answer", { role: "assistant", content: "New answer" }, "new-user"),
       messageEvent(
@@ -217,6 +223,33 @@ it("pages retained cold branches and resets without changing cursor identity or 
     expect(await reader.readSessionMessageByIdAsync(transcript, "off-path")).toMatchObject({
       found: false,
     });
+    const messageIds = [
+      "human-answer",
+      "old-answer",
+      "off-path",
+      "kept-user",
+      "reset",
+      "worker-answer",
+      "missing",
+    ];
+    const lookupOptions = { historyVisibility: { requireVisible: true } };
+    const expected = await Promise.all(
+      messageIds.map((id) => reader.readSessionMessageByIdAsync(transcript, id, lookupOptions)),
+    );
+    const batch = await reader.readSessionMessagesByIdsAsync(transcript, {
+      messageIds,
+      options: lookupOptions,
+    });
+    expect(batch).toEqual(expected);
+    expect(batch).toMatchObject([
+      { found: true, seq: 9 },
+      { found: true, seq: 2 },
+      { found: false },
+      { found: true, seq: 1 },
+      { found: true, seq: 3 },
+      { found: false, historyHidden: true },
+      { found: false },
+    ]);
     expect(readSessionColdTranscript(database.db, transcript.sessionId)).toEqual(archive);
     const chunk = readSessionColdChunks(database.db, archive!)[0] ?? archive!;
     const archivePath = resolveSessionColdArchivePath(database.path, chunk.archive_name);

@@ -13870,7 +13870,6 @@
 ["updates.history.errorOutput","Error output","エラー出力","2026-12-04T22:51:06.741Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","以前のバージョンに戻す","2026-12-07T10:17:41.848Z"]
 ["updates.history.facts.installedAs","Installed as","インストール形式","2026-12-07T10:17:41.848Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{branch} の {kind}","2026-12-07T10:17:41.848Z"]
 ["updates.history.facts.typical","Typical update","通常の更新時間","2026-12-07T10:17:41.848Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","ゲートウェイのオフライン時間：約 {downtime}","2026-12-07T14:38:24.729Z"]
 ["updates.history.facts.typicalValue","About {total}","約{total}","2026-12-07T10:17:41.848Z"]
