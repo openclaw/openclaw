@@ -2,9 +2,14 @@ import Foundation
 
 enum ChatReplyAvatarSource: Equatable, Sendable {
     case assistant
+    case agent(String)
     case profile(id: String, revision: String)
 
     init?(_ message: OpenClawChatMessage) {
+        if let id = message.openingAgentID {
+            self = .agent(id)
+            return
+        }
         if message.role.lowercased() == "assistant" {
             guard message.senderSession == nil, !message.isForwardedTurnBoundary,
                   message.provenance?.sourceSessionKey == nil else { return nil }
@@ -128,7 +133,13 @@ extension OpenClawChatViewModel {
             avatar: ChatReplyAvatarSource(message))
     }
 
+    func openingAgentName(_ id: String) -> String {
+        self.agentPresentation?(id)?.name ?? self.agentChoices.first { $0.id == id }?.name ??
+            id.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
     func replySenderLabel(for message: OpenClawChatMessage, assistantName: String?) -> String {
+        if let id = message.openingAgentID { return self.openingAgentName(id) }
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let name = assistantName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sender = message.chatSender

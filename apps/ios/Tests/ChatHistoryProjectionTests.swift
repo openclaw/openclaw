@@ -195,6 +195,19 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(model.forwardedSource(for: legacy), ChatForwardedSource(name: "Field notes", link: nil))
         let unnamed = try message(#""provenance":{"kind":"inter_session","sourceTool":"sessions_send"}"#)
         XCTAssertEqual(model.forwardedSource(for: unnamed), ChatForwardedSource(name: nil, link: nil))
+
+        model.agentCatalog = .init(defaultId: "main", agents: [.init(id: "scout", name: "Trail Scout")])
+        for tool in ["sessions_spawn", "sessions_create"] {
+            let opening = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"user","content":"Check the trail","__openclaw":{"senderId":"agent:scout"},
+            "provenance":{"kind":"inter_session","sourceTool":"\(tool)","sourceSessionKey":"agent:scout:main"}}
+            """.utf8))
+            let peers = ChatPeerAuthorship.placements(in: [.message(opening)], model: model)
+            XCTAssertNil(opening.chatSender)
+            XCTAssertEqual(peers[opening.presentationID]?.author.name, "Trail Scout")
+            model.setReplyTarget(opening, assistantName: "Molty")
+            XCTAssertEqual(model.replyTarget?.senderLabel, "Trail Scout")
+        }
     }
 
     func testForwardedSourceResolvesRosterTitleWithoutChangingTheLink() throws {

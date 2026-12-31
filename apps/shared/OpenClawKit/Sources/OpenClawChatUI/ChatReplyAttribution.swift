@@ -84,6 +84,9 @@ enum ChatReplyAttribution {
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
         let avatar = original.flatMap(ChatReplyAvatarSource.init)
         let sender = original?.chatSender?.name
+        if case let .agent(id) = avatar {
+            return ChatReplyLine(name: id, targetID: original?.presentationID, avatar: avatar)
+        }
         let name = if case .profile = avatar {
             sender ?? recorded
         } else {
@@ -99,13 +102,14 @@ struct ChatReplyAttributionLine: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawChatUserAccent) private var userAccent
     @Environment(\.openClawAssistantRunContent) private var isRunContent
+    @Environment(OpenClawChatViewModel.self) private var model: OpenClawChatViewModel?
     let line: ChatReplyLine?
     let showsAssistantAvatar: Bool
     let isAssistant: Bool
     let open: ((UUID) -> Void)?
 
     var body: some View {
-        if let line {
+        if let line = self.resolvedLine {
             Group {
                 if let target = line.targetID, let open {
                     Button { open(target) } label: { self.label(line, isLink: true) }
@@ -121,6 +125,11 @@ struct ChatReplyAttributionLine: View {
             // Agent text starts after the avatar column on wide layouts; the line starts with it.
             .padding(.leading, self.isAssistant && self.showsAssistantAvatar && !self.isRunContent ? 38 : 0)
         }
+    }
+
+    private var resolvedLine: ChatReplyLine? {
+        guard let line, case let .agent(id) = line.avatar, let model else { return self.line }
+        return ChatReplyLine(name: model.openingAgentName(id), targetID: line.targetID, avatar: line.avatar)
     }
 
     private func label(_ line: ChatReplyLine, isLink: Bool = false) -> some View {
@@ -154,6 +163,12 @@ struct ChatReplyAvatar: View {
             switch self.source {
             case .assistant:
                 ChatReplyAssistantAvatar(name: self.name)
+            case let .agent(id):
+                #if os(iOS)
+                ChatOpeningAgentAvatar(id: id, size: 16)
+                #else
+                Self.initial(self.name)
+                #endif
             case let .profile(id, revision):
                 ChatReplyProfileAvatar(id: id, revision: revision, name: self.name)
             case nil:
