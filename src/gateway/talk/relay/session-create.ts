@@ -250,13 +250,14 @@ export function createTalkRealtimeRelaySession(
     provider: outputOwnership.bind(
       params.provider,
       params.controlSource === "none" ? undefined : runAgentConsult,
+      params.quotedHistory,
     ),
     capabilities: params.capabilities,
     cfg: params.cfg,
     agentId: relayAgentId,
     providerConfig: params.providerConfig,
     audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
-    instructions: params.instructions,
+    instructions: params.instructions + (params.quotedHistory ?? ""),
     language: params.language,
     autoRespondToAudio: params.forceAgentConsultOnFinalTranscript !== true,
     interruptResponseOnInputAudio: resolveRealtimeVoiceInterruptResponseOnInputAudio(

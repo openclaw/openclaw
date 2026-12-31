@@ -8,6 +8,7 @@ import type {
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket } from "ws";
+import { DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS } from "../realtime-defaults.js";
 import type { CallRecord } from "../types.js";
 import { connectWs, startUpgradeWsServer, waitForClose } from "../websocket-test-support.js";
 import { makeBridge, makeCall, makeHandler } from "./realtime-call-control.test-helpers.js";
@@ -207,6 +208,29 @@ async function finishUnansweredCheckIn(call: Awaited<ReturnType<typeof connectCa
   await call.acknowledgePlayback();
   await expectReplyWindow(call.endCall);
 }
+it.each([
+  { base: "default", nativeConsult: false },
+  { base: "default", nativeConsult: true },
+  { base: "customized", nativeConsult: true },
+])("words the $base prompt for native consult=$nativeConsult", async ({ base, nativeConsult }) => {
+  const configured =
+    base === "default"
+      ? DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS
+      : `${DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS} Always speak Spanish.`;
+  const { request } = await connectCall("CA-base-prompt", {
+    nativeConsult,
+    instructions: configured,
+    agentContext: "Agent context.",
+  });
+  if (base === "default" && nativeConsult) {
+    expect(request.instructions).toMatch(
+      /delegate it to OpenClaw before answering\.\n\nAgent context\./,
+    );
+    expect(request.instructions).not.toMatch(/openclaw_agent_consult|openclaw_end_call/);
+  } else {
+    expect(request.instructions?.startsWith(`${configured}\n\nAgent context.`)).toBe(true);
+  }
+});
 it("pauses speech-idle hang-up while an agent consult is in flight", async () => {
   const call = await connectCall("CA-idle", { idleHangupMs: 1_000 });
   const { handler, endCall, request } = call;

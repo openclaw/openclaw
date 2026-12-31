@@ -631,6 +631,43 @@ describe("GPT-Live browser session lifecycle", () => {
     await realtime.broker.cancelBrowserSession(reservation);
   });
 
+  it("sends ChatGPT call instructions before speech requested ahead of session start", async () => {
+    const socket = new FakeSocket("manual");
+    const { realtime, runAgentConsult } = makeBroker({ socketFactory: () => socket });
+    const bindControl = vi.fn<NonNullable<RealtimeVoiceGatewayControl["bindControl"]>>();
+    const reservation = await reserve(realtime, {
+      ...nativeRequest(runAgentConsult, {
+        ownerConnId: "early-speech-owner",
+        gatewayControl: { bindBridge: vi.fn(), bindControl },
+      }),
+      instructions: "Your name is Orion.",
+    });
+    const { handling } = startOffer(realtime, {
+      token: reservation.clientSecret,
+      body: AUDIO_ONLY_SDP,
+    });
+    await vi.waitFor(() => expect(socket.listenerCount("open")).toBeGreaterThan(0));
+    socket.readyState = 1;
+    socket.emit("open");
+    await handling;
+    bindControl.mock.calls[0]![0].sendUserMessage?.("Good morning");
+    emitSideband(socket, { type: "session.started", session: {} });
+
+    expect(parseSent(socket)).toEqual([
+      {
+        type: "session.context.append",
+        channel: "commentary",
+        content: [{ type: "input_text", text: expect.stringMatching(/^Your name is Orion\./) }],
+      },
+      {
+        type: "session.context.append",
+        channel: "speakable",
+        content: [{ type: "input_text", text: "Good morning" }],
+      },
+    ]);
+    await realtime.broker.cancelBrowserSession(reservation);
+  });
+
   it("sends the explicit Live 1.1 selector and fences native control callbacks", async () => {
     const socket = new FakeSocket("manual");
     const fetchImpl = vi.fn<typeof fetch>(async () => createCallResponse());

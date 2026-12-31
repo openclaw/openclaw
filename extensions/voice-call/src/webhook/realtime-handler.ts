@@ -45,6 +45,7 @@ import {
   REALTIME_VOICE_END_CALL_TOOL_NAME,
   resolveVoiceCallSessionPolicy,
 } from "../realtime-call-control.js";
+import { resolveNativeDelegationInstructions } from "../realtime-defaults.js";
 import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from "../types.js";
 import type { WebhookResponsePayload } from "../webhook.types.js";
 import { createRealtimeCallPlayback } from "./realtime-call-playback.js";
@@ -739,12 +740,15 @@ export class RealtimeCallHandler {
     }
     const {
       agentId,
-      instructions,
+      instructions: registeredInstructions,
       provider: realtimeProvider,
       providerConfig,
       capabilities,
     } = registration;
     const { handlesAgentConsult, toolPolicy } = sessionPolicy;
+    const instructions = handlesAgentConsult
+      ? resolveNativeDelegationInstructions(registeredInstructions, this.config.instructions)
+      : registeredInstructions;
     if (
       this.coreConfig &&
       sessionPolicy.canConsult &&

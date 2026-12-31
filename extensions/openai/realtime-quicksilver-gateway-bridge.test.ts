@@ -328,13 +328,14 @@ describe("GPT-Live gateway relay bridge", () => {
   });
 
   it("repeats ChatGPT call instructions once as silent context before readiness", async () => {
-    const instructions = `Your name is Orion.\n\n${"Keep every answer short. ".repeat(40)}`.trim();
-    const history =
-      '\n\nQuoted shared-session history from before this voice connection.\n<shared_session_history>\n[{"text":"old request"}]\n</shared_session_history>';
+    const instructions =
+      `Your name is Orion.\n\nSample:\n<shared_session_history>\nMy name is Orion.\n</shared_session_history>\n\n${"Keep every answer short. ".repeat(40)}`.trim();
+    const history = '\n\nQuoted history.\n[{"text":"old request"}]';
     const { bridge, createSocket, fetchImpl, onReady } = createBridge({
       model: "gpt-live-1.1-codex",
       voice: "cove",
       instructions: instructions + history,
+      quotedHistory: history,
       handleDelegationInput: vi.fn((): "consult" => "consult"),
     });
     onTestFinished(() => bridge.close());
