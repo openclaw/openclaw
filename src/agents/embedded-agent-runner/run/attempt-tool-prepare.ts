@@ -44,6 +44,7 @@ import {
 import { supportsModelTools } from "../../model-tool-support.js";
 import { resolveNativeWebSearchRoute } from "../../native-web-search.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "../../prepared-model-runtime-auth.js";
+import { createReadAudioReceiver } from "../../read-audio.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { prepareRunSessionPermissionPolicy } from "../../session-permission-policy.js";
 import { resolveSessionPlacementComputer } from "../../session-placement-computer.js";
@@ -285,6 +286,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
+  const audioEnabled = attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
+  const onReadAudio = createReadAudioReceiver(
+    params.runAbortController.signal,
+    audioEnabled,
+    "pending",
+  );
   const buildConversationContext = () => ({
     ...toolRunContext,
     requireExplicitMessageTarget,
@@ -442,11 +449,15 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           : {}),
         sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         ...buildConversationContext(),
+        onReadAudio,
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
           ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
-            ? createConversationScribeToolBindings(() => completionCheck.conversationScribe)
+            ? createConversationScribeToolBindings(
+                () => completionCheck.conversationScribe,
+                () => constructedToolsRaw.find((tool) => tool.name === "sessions_history"),
+              )
             : {}),
         },
         exec: {

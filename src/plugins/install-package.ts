@@ -191,12 +191,19 @@ async function installBundleFromSourceDir(
     : installed;
 }
 
-export async function installPluginFromSourceDir(
+export async function installPluginFromSourceDir<
+  TFailure extends { ok: false; error: string; code?: string } = never,
+>(
   params: {
     sourceDir: string;
+    verifyNativePackage?: ((manifest: PackageManifest | undefined) => TFailure | null) | null;
   } & InternalPackageInstallCommonParams,
-): Promise<InstallPluginResult> {
+): Promise<InstallPluginResult | NoInfer<TFailure>> {
   const nativePackageManifest = await detectNativePackageInstallSource(params.sourceDir);
+  const packageRejection = params.verifyNativePackage?.(nativePackageManifest);
+  if (packageRejection) {
+    return packageRejection;
+  }
   if (!nativePackageManifest && !params.repairDependencies) {
     const bundleResult = await installBundleFromSourceDir(params);
     if (bundleResult) {
@@ -343,6 +350,7 @@ async function processPluginArchive<
   params: {
     archivePath: string;
     verification?: ExtractedArchiveVerification<TFailure>;
+    verifyNativePackage?: ((manifest: PackageManifest | undefined) => TFailure | null) | null;
   } & InternalPackageInstallCommonParams,
 ): Promise<InstallPluginResult | NoInfer<TFailure>> {
   const runtime = await loadPluginInstallRuntime();
@@ -371,10 +379,11 @@ async function processPluginArchive<
     verification: params.verification,
     rootMarkers: PLUGIN_ARCHIVE_ROOT_MARKERS,
     onExtracted: async (sourceDir) =>
-      await installPluginFromSourceDir(
+      await installPluginFromSourceDir<TFailure>(
         copyPluginInstallTransactionRequest(params, {
           sourceDir,
           sourceArchivePath: archivePath,
+          verifyNativePackage: params.verifyNativePackage,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           extensionsDir: params.extensionsDir,
           timeoutMs,
@@ -464,6 +473,7 @@ export async function installPluginFromArchive<
   params: {
     archivePath: string;
     verification?: ExtractedArchiveVerification<TFailure>;
+    verifyNativePackage?: ((manifest: PackageManifest | undefined) => TFailure | null) | null;
   } & PackageInstallCommonParams &
     Pick<InternalPackageInstallCommonParams, "repairDependencies">,
 ): Promise<InstallPluginResult | NoInfer<TFailure>> {

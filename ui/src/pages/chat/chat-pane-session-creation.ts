@@ -6,6 +6,7 @@ import { isArchiveHeld, undoHeldArchive } from "../../components/session-archive
 import { t } from "../../i18n/index.ts";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
@@ -288,7 +289,11 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     };
   }
 
-  protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {
+  protected readonly createSession = async (
+    harnessUpdateSummary?: string,
+    newCommandText?: string,
+    newCommandAttachments?: readonly ChatAttachment[],
+  ): Promise<boolean> => {
     const state = this.state;
     if (
       !state ||
@@ -360,6 +365,8 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         preservesBoard,
         createParams,
         harnessUpdateSummary,
+        newCommandText,
+        newCommandAttachments,
         readCreateAccess,
         signal,
         isCurrent,

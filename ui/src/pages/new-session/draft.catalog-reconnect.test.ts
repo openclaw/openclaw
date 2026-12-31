@@ -10,6 +10,31 @@ import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flo
 
 afterEach(resetSubmissionMocks);
 
+it("keeps a picker opened during page start and closes it on a later reconnect", () => {
+  const source = createApplicationGateway();
+  source.gateway.setSessionKey = vi.fn();
+  const hello = gatewayHelloForMethods([], ["operator.read"]);
+  hello.auth!.recoveryScope = "test-recovery-scope";
+  const client = createTestGatewayClient(async () => ({}));
+  source.publish({ ...source.gateway.snapshot, client, phase: "connecting", hello: null });
+  const fixture = createDraftFixture({ gateway: source.gateway });
+  const draft = createTestDraft(fixture.context);
+  try {
+    draft.gateway.synchronize(source.gateway);
+    draft.browser.popoverCallbacks("where").onPopoverShow();
+    source.publish({ ...source.gateway.snapshot, phase: "connected", hello });
+    draft.gateway.synchronize(source.gateway);
+    expect(draft.browser.popoverOpen("where")).toBe(true);
+
+    source.publish({ ...source.gateway.snapshot, phase: "reconnecting", hello: null });
+    draft.gateway.synchronize(source.gateway);
+    expect(draft.browser.popoverOpen("where")).toBe(false);
+  } finally {
+    draft.disconnect();
+    fixture.flow.disconnect();
+  }
+});
+
 it.each([false, true])(
   "reconciles workspace defaults without replacing the agent or draft (retry: %s)",
   async (retry) => {

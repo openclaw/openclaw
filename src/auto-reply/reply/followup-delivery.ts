@@ -242,7 +242,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
-  const unchangedSent = await omitRewrittenSentMedia(result);
+  const unchangedSent = await omitRewrittenSentMedia(result, sourcePayloads);
   let payloads = preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
@@ -318,6 +318,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
     yielded: result.meta?.yielded === true,
     yieldAcknowledgment: result.meta?.yieldAcknowledgment,
+    runId: execution.runId,
     hasVisibleMessageDelivery:
       hasCommittedSourceReplyDeliveryEvidence(result) ||
       hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
@@ -327,9 +328,10 @@ export async function resolveFollowupDeliveryDecision(params: {
   const waitingStatusPayload = terminalRunFailed
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
-  if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
+  if (waitingStatusPayload) {
     await attachWaitingStatusProgressContinuation({
       payload: waitingStatusPayload,
+      runId: execution.runId,
       acceptedSessionSpawns: result.acceptedSessionSpawns,
       operation: turn.operation,
     });
@@ -360,26 +362,29 @@ export async function resolveFollowupDeliveryDecision(params: {
   if (accounting.diagnosticsPayload && payloads.length > 0) {
     payloads.push(...preparePayloads([accounting.diagnosticsPayload]));
   }
-  const responseUsageLine = await resolveResponseUsageLine({
-    preparePricing: accounting.preparePricing,
-    config: turn.config,
-    sessionRaw: turn.session.current()?.responseUsage,
-    channel: resolveOriginMessageProvider({
-      originatingChannel: turn.queued.originatingChannel,
-      provider: turn.queued.run.messageProvider,
-    }),
-    usage: accounting.usage,
-    provider: accounting.providerUsed,
-    model: accounting.modelUsed,
-    preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
-    replyUsageState: accounting.replyUsageState,
-  });
+  const completedSourceUsageFooter =
+    sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" && completedSourceDelivery;
+  const skipEmptyPendingUsageFooter =
+    payloads.length === 0 && completion.outcome === "pending" && !completedSourceUsageFooter;
+  const responseUsageLine = skipEmptyPendingUsageFooter
+    ? undefined
+    : await resolveResponseUsageLine({
+        preparePricing: accounting.preparePricing,
+        config: turn.config,
+        sessionRaw: turn.session.current()?.responseUsage,
+        channel: resolveOriginMessageProvider({
+          originatingChannel: turn.queued.originatingChannel,
+          provider: turn.queued.run.messageProvider,
+        }),
+        usage: accounting.usage,
+        provider: accounting.providerUsed,
+        model: accounting.modelUsed,
+        preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
+        replyUsageState: accounting.replyUsageState,
+      });
   let sourceUsageFooter: ReplyPayload | undefined;
   if (responseUsageLine) {
-    if (
-      sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" &&
-      hasCompletedSourceReplyDeliveryEvidence(result)
-    ) {
+    if (completedSourceUsageFooter) {
       sourceUsageFooter = markReplyPayloadForSourceSuppressionDelivery({
         text: responseUsageLine,
         isStatusNotice: true,
@@ -486,7 +491,10 @@ export async function deliverFollowupDecision(params: {
   const kind = params.kind ?? "final";
   const observe = (payload: ReplyPayload) =>
     onObservedReplyDelivery?.(
-      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload),
+      kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        !isHostNoticePayload(payload) &&
+        !getReplyPayloadMetadata(payload)?.continuationStatus,
     );
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;

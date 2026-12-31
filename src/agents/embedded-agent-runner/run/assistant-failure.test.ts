@@ -20,6 +20,7 @@ import {
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
 } from "../../../llm/types.js";
 import type { OpenClawPluginDefinition } from "../../../plugins/types.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import { buildRealtimeVoiceAgentErrorProviderResult } from "../../../talk/agent-run-control.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
@@ -986,17 +987,20 @@ describe("handleEmbeddedAssistantFailure", () => {
     expectNoRecovery(fixture);
   });
 
-  it("retries a blank runtime failure and advances to fallback when its budget is spent", async () => {
-    const fixture = makeExhaustedCredentialFailureInput();
-    const assistant = buildEmbeddedRunnerAssistant({
+  const blankFailure = (errorMessage: string) =>
+    buildEmbeddedRunnerAssistant({
       api: "github-copilot",
       provider: "anthropic",
       model: "mock-1",
       stopReason: "error",
-      errorMessage: "No API provider registered for api: github-copilot",
+      errorMessage,
       content: [{ type: "text", text: "" }],
       usage: createMockUsage(0, 0),
     });
+
+  it("retries a blank runtime failure and advances to fallback when its budget is spent", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = blankFailure("No API provider registered for api: github-copilot");
     setAttempt(fixture.input, assistant);
     fixture.input.emptyErrorRetries = 0;
 
@@ -1013,6 +1017,23 @@ describe("handleEmbeddedAssistantFailure", () => {
       rawError: assistant.errorMessage,
     });
     expect(fixture.advanceAuthProfile).not.toHaveBeenCalled();
+  });
+
+  it("moves a failed history summary to the fallback without retrying it", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    setAttempt(fixture.input, blankFailure(HISTORY_SUMMARY_FAILED_MESSAGE));
+    fixture.input.emptyErrorRetries = 0;
+
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).rejects.toMatchObject({
+      reason: "unknown",
+      rawError: HISTORY_SUMMARY_FAILED_MESSAGE,
+    });
+
+    fixture.input.runInput.fallbackConfigured = false;
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).resolves.toMatchObject({
+      action: "proceed",
+      emptyErrorRetries: 0,
+    });
   });
 
   it.each([

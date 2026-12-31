@@ -31,6 +31,7 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
     motionSettled() {},
     endAnchor: new TranscriptEndAnchor(() => {}),
     canFollowEnd: () => true,
+    followEnd() {},
     isProgrammaticScroll: () => false,
     cancelScroll() {
       state.scrollCommand = null;

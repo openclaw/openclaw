@@ -247,18 +247,34 @@ export function resolveModelDirectiveSelection(params: {
     return { selection: explicitSelection };
   }
 
-  if (rawTrimmed.includes("/")) {
+  const deniedExplicit = rawTrimmed.includes("/") && !permitted;
+  const deniedDeclared =
+    deniedExplicit &&
+    (hasExactConfiguredProviderModel({ cfg: params.cfg, ...resolved.ref }) ||
+      policy.catalog.some(
+        (entry) =>
+          normalizeProviderId(entry.provider) === resolved.ref.provider &&
+          entry.id === resolved.ref.model,
+      ));
+
+  if (deniedExplicit && !deniedDeclared) {
     const slash = rawTrimmed.indexOf("/");
     const provider = normalizeProviderId(rawTrimmed.slice(0, slash).trim());
     const fragment = rawTrimmed.slice(slash + 1).trim();
     const fuzzy = resolveFuzzy({ provider, fragment });
-    if (fuzzy) {
+    if (
+      fuzzy &&
+      (fuzzy.model === fragment ||
+        modelKey(fuzzy.provider, fuzzy.model) === fragment ||
+        (fuzzy.model.length > fragment.length &&
+          fuzzy.model.toLowerCase().includes(fragment.toLowerCase())))
+    ) {
       return { selection: fuzzy };
     }
   }
 
-  const selection = resolveFuzzy({ fragment: rawTrimmed });
-  if (selection) {
+  const selection = deniedDeclared ? undefined : resolveFuzzy({ fragment: rawTrimmed });
+  if (selection && (!deniedExplicit || selection.model === rawTrimmed)) {
     return { selection };
   }
   if (params.requireKnownModel && !isExactSelection) {

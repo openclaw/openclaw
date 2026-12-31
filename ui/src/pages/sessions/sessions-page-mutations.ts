@@ -1,7 +1,10 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { requestCloudWorkerStop } from "../../components/cloud-worker-stop.runtime.ts";
+import {
+  discardUnsavedGeneration,
+  requestCloudWorkerStop,
+  stopCloudWorkerMessage,
+} from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import {
@@ -14,7 +17,7 @@ import {
 } from "../../components/session-workspace-recovery.runtime.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
-import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import { resolveSessionDisplayName, resolveSessionRowTitle } from "../../lib/session-display.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccessRequest,
@@ -164,7 +167,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       only && rows.length === 1
         ? {
             title: t("sessionsView.deleteSessionTitle", {
-              session: normalizeOptionalString(only.label) ?? only.key,
+              session: resolveSessionRowTitle(only),
             }),
             message: sessionDeleteConfirmationMessage(rows),
           }
@@ -202,7 +205,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         sessions: rows.map((row) => ({
           key: row.key,
           agentId: sessionAgentId(row.key, scope.context),
-          label: normalizeOptionalString(row.label) ?? row.key,
+          label: resolveSessionRowTitle(row),
           hasAutomation: currentAutomationFlag(row),
         })),
         gateway: scope.gateway,
@@ -265,7 +268,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
               action: "delete",
               session: {
                 ...row,
-                label: row.label || row.displayName || row.key,
+                label: resolveSessionRowTitle(row),
                 agentId: requests[0]!.agentId,
               },
               scope,
@@ -343,7 +346,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   }
 
   async function deleteSessionFromMenu(row: GatewaySessionRow) {
-    const label = normalizeOptionalString(row.label) ?? row.key;
+    const label = resolveSessionRowTitle(row);
     const scope = captureRequestScope({ allowDeferred: true });
     if (
       !scope ||
@@ -369,11 +372,12 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     }
     const scope = captureRequestScope();
     const session = resolveSessionDisplayName(row.key, row);
+    const discardGeneration = discardUnsavedGeneration(row);
     if (
       !scope ||
       !(await confirmMutation({
         title: t(`${stopAction.copyKey}Confirm`, { session }),
-        message: t(`${stopAction.copyKey}Description`),
+        message: stopCloudWorkerMessage(stopAction, discardGeneration),
         details: t("sessionsView.stopCloudWorkerTarget", { session }),
         confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
         signal: scope.signal,
@@ -382,6 +386,13 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       mutationAccessError(scope, stopAction)
     ) {
       return;
+    }
+    const current = state.result?.sessions.find((entry) => entry.key === row.key);
+    if (
+      discardGeneration !== undefined &&
+      discardUnsavedGeneration(current) !== discardGeneration
+    ) {
+      return publishRequestError(scope, t("sessionsView.stopCloudWorkerStale", { session }));
     }
     return sessionMutations.run(scope, async () => {
       const agentId = resolveUiSessionRowAgentId(row, sessionPathAgentId(row.key, scope.context));
@@ -392,6 +403,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
           ...(agentId ? { agentId } : {}),
         },
         scope.context.placementStartup,
+        discardGeneration,
       );
       if (isRequestScopeCurrent(scope)) {
         await refreshSessionList(scope);

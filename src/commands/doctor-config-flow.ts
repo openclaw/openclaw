@@ -615,7 +615,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       referenceSource?.installedPluginIdRecovery,
     );
 
-  await noteConfigAdvisories(cfg, runWithCurrentPluginMetadata);
+  await noteConfigAdvisories(cfg, runWithCurrentPluginMetadata, preflight.rosterMigrationSource);
 
   const migrationResult = await finalizeMigrationResult({
     cfg,

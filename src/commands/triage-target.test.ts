@@ -37,7 +37,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import * as agentExec from "./agent-exec.js";
+import * as agentExec from "./agent-exec.test-support.js";
 import { renderTriagePrompt } from "./triage-prompt.js";
 import { createTriageRuntime, withTriageTerminal } from "./triage.test-support.js";
 

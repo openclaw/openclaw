@@ -246,7 +246,10 @@ async function runQaPerformanceCell(
       const value = await operation();
       phase = sampler.stop(metrics?.(value));
       const endedAtEpochMs = sampler.startedAtEpochMs + phase.durationMs;
-      candidateTransport?.sync();
+      if (role === "gateway-tree") {
+        candidateTransport?.sync();
+      }
+      const phasePids = new Set(phase.resources.map((row) => row.rootPid));
       const runtimeText = await fs.readFile(runtimeSamplesPath, "utf8").catch((error: unknown) => {
         if (extractErrorCode(error) === "ENOENT") {
           return "";
@@ -261,7 +264,8 @@ async function runQaPerformanceCell(
         .filter(isRecord)
         .filter(
           (row) =>
-            row.pid === currentPid &&
+            typeof row.pid === "number" &&
+            phasePids.has(row.pid) &&
             typeof row.atEpochMs === "number" &&
             row.atEpochMs >= sampler.startedAtEpochMs &&
             row.atEpochMs <= endedAtEpochMs,

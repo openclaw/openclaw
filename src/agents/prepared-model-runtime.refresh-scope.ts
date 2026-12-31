@@ -14,6 +14,7 @@ import {
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import {
+  getPreparedModelRuntimeHostThawEpoch,
   PreparedModelRuntimeClosedError,
   retirePreparedModelRuntimeGeneration,
 } from "./prepared-model-runtime.lifecycle.js";
@@ -316,12 +317,31 @@ export function createPreparedModelRuntimeRecovery(host: {
       return;
     }
     const assertLifetime = host.captureLifetime();
+    const thawEpoch = getPreparedModelRuntimeHostThawEpoch();
     if (recovery.pending) {
       assertPreparedModelRuntimeAdmissionCanWait();
-      if (demand === "scheduled") {
+      const pending = recovery.pending;
+      const attemptThawEpoch = recovery.thawEpoch;
+      if (
+        demand === "scheduled" &&
+        (attemptThawEpoch === undefined || attemptThawEpoch === thawEpoch)
+      ) {
         recovery.scheduledAttempted = true;
       }
-      await racePromiseWithAbortSignal(recovery.pending, abortSignal);
+      try {
+        await racePromiseWithAbortSignal(pending, abortSignal);
+      } catch (error) {
+        if (
+          demand !== "scheduled" ||
+          abortSignal?.aborted ||
+          attemptThawEpoch === undefined ||
+          attemptThawEpoch === getPreparedModelRuntimeHostThawEpoch()
+        ) {
+          throw error;
+        }
+        assertLifetime();
+        return await ensureGatewayPreparedModelRuntimeReady({ agentId, demand, abortSignal });
+      }
       assertLifetime();
       return;
     }
@@ -339,6 +359,12 @@ export function createPreparedModelRuntimeRecovery(host: {
       }
       return await ensureGatewayPreparedModelRuntimeReady({ agentId, demand, abortSignal });
     }
+    const currentThawEpoch = getPreparedModelRuntimeHostThawEpoch();
+    const isStaleThawEpoch =
+      recovery.thawEpoch !== undefined && recovery.thawEpoch !== currentThawEpoch;
+    if (isStaleThawEpoch) {
+      recovery.scheduledAttempted = false;
+    }
     if (
       !owner.needsRefresh ||
       owner.refreshError !== recovery.error ||
@@ -349,13 +375,17 @@ export function createPreparedModelRuntimeRecovery(host: {
     const now = Date.now();
     const retryAfter = hasPendingGatewayRestart()
       ? now + CATALOG_RECOVERY_DEMAND_COOLDOWN_MS
-      : recovery.retryAfter;
+      : demand === "scheduled" && isStaleThawEpoch
+        ? 0
+        : recovery.retryAfter;
     if (now < retryAfter) {
       throw new PreparedModelRuntimeRecoveryError(agentId, "backoff", retryAfter, {
         cause: recovery.error,
       });
     }
     assertPreparedModelRuntimeAdmissionCanWait(owner);
+    const attemptThawEpoch = currentThawEpoch;
+    recovery.thawEpoch = attemptThawEpoch;
     if (demand === "scheduled") {
       recovery.scheduledAttempted = true;
     }
