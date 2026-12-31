@@ -113,7 +113,11 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    each set to its distinct `run_id/attempt`. Do not enable failed-parent recovery.
    This requires supported pinned workflow sources, successful approval and activation
    jobs, the original failed publisher, and independent successful npm and Docker proof.
-   The duplicate approval supplies no publication proof. For checksum repair, repeat
+   Leave the activation run's duplicate `docker-release` gate waiting until the
+   stable closeout manifest is recorded. Do not approve, reject, or cancel it:
+   initial closeout requires a waiting parent. This exception to prompt approval
+   applies only to the duplicate gate, which supplies no publication proof.
+   For checksum repair, repeat
    the same inputs even if that approval has settled. Only existing-manifest replay
    accepts a completed parent with a matching duplicate approval outcome; the job
    IDs and recorded recovery must remain unchanged. Replay requires successful
