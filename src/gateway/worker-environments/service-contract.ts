@@ -179,6 +179,11 @@ export type WorkerEnvironmentServiceContract = {
     | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
+  resolveNodeRuntimeTarget?(
+    profileId: string,
+    machineClass?: string,
+    os?: string,
+  ): { platform: string; arch?: string } | undefined;
   sandboxExecTargetError?(
     profileId: string,
     machineClass?: string,
@@ -287,6 +292,7 @@ export type WorkerPlacementMoveDestination = Pick<
 
 export type WorkerPlacementReclaimRequest = WorkerSessionPlacementIdentity & {
   recoverToGateway?: SessionsReclaimParams["recoverToGateway"];
+  discardUnsaved?: SessionsReclaimParams["discardUnsaved"];
 };
 
 export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
@@ -335,5 +341,6 @@ export type WorkerPlacementDispatchContract = {
     onCleanupError?: (error: unknown) => void,
     authorize?: () => void,
   ): Promise<WorkerEnvironmentServiceRecord>;
+  cancelEnvironmentSetup?(environmentId: string): void;
   reconcileActive?(environmentId?: string): Promise<void>;
 };

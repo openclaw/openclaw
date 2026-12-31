@@ -45,9 +45,8 @@ Selecting a person does not mean that they asked for or approved the action.
 
 ## Creating an independent session
 
-`sessions_create` starts a normal, visible session that you can return to. Use it when
-someone asks for a new session or task. It does not report back to the session that
-created it.
+`sessions_create` starts a visible session with no parent. It does not report back, and
+stays when its creator is archived or deleted.
 
 | Parameter   | Meaning                                                                   |
 | ----------- | ------------------------------------------------------------------------- |
@@ -60,13 +59,16 @@ created it.
 | `user`      | Person to act for. Ignored for a channel sender without a linked profile. |
 
 The result has `sessionKey`, `sessionId`, and `runStarted`, plus `runId` when a turn
-started. If the session was created but the turn failed to start, `runError` explains
-why and the session remains. Check it before you retry.
+started. If `runError` says the turn failed to start, the session remains. Check it
+before retrying.
 
 The new session inherits the requester's sandbox requirement, permission mode, and tool
 limits. The `subagents` limits on agents, depth, and children apply. To give a different
 agent its own tools, use a
 [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent).
+
+A sandboxed requester, or a non-main one with `tree` [visibility](#visibility), cannot
+reach it later: put everything in `message`.
 
 Related tools:
 
@@ -76,9 +78,8 @@ Related tools:
 ### Let one agent start sessions as you
 
 <Warning>
-With this option the agent can speak as you and start workers with tools you denied it,
-even when another agent's message prompted it.
-Enable it only for an agent you trust to both start workers and message them as you.
+Reports or events can prompt the trusted agent to message writable chats under
+your name, including shared chats, or start workers with tools you denied it.
 </Warning>
 
 Start the Gateway with the ID of one existing agent, such as `research`:
@@ -104,12 +105,13 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 - Without `sessions_send`, `sessions_create` offers `message` under the worker's permissions. Workers reply in their chats unless older calls wait for replies.
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
-- The option is the authorization. The agent can create and message workers as you no matter what woke it.
 - For the named agent, `sessions_create` always starts a top-level worker as you. The agent cannot choose a child session instead.
-- `sessions_send` from that agent reaches the independent workers it started. OpenClaw refuses other targets, `notify` and `resume`.
-- Sandboxed turns and turns started by anyone but the Gateway owner cannot act as you.
+- `sessions_send` reaches chats you can write to, except incognito, its own and supervised children. `notify` and `resume` are refused.
+- Personal accounts need current access. For background sends, first message the coordinator from the Control UI.
+- Turning off or replacing a shared token does not stop sends as Gateway owner.
+- Sandboxed turns and messages from outside channels without a verified sign-in cannot act as you.
 
-To turn this off, restart without the option.
+This option is the only switch. To turn it off, restart without it.
 
 ## Listing and reading sessions
 
@@ -313,21 +315,25 @@ action.
 
 ### Communication preferences
 
-Open **Advanced** in the session menu to choose **Always**, **Ask**, or **Never** for
-**Send messages** and **Receive messages**. **Ask** shows a question to an authorized
-person in the Control UI first. A refused or expired request starts no work. **Reset**
-follows [`session.communication`](/gateway/config-agents/sessions#communication-defaults).
-Both default to **Always**.
+In the session menu, open **Advanced** to set **Send messages** and **Receive messages**
+to **Always** (default), **Ask**, or **Never**. **Reset** restores
+[`session.communication`](/gateway/config-agents/sessions#communication-defaults).
 
-Only the session's creator or a Gateway administrator can change these. They never grant
-extra access, do not block people from writing, and do not stop work that is running.
+**Ask** prompts an authorized person in the Control UI. Explicitly choosing **Full access**
+preapproves only that session's side. Defaults don't count. For automatic send approval, the turn
+must retain full access. Codex applies changes on the next turn.
+
+A recipient set to **Ask** needs separate approval. Ancestors still prompt for **Ask**.
+**Never**, refusal, or expiration blocks delivery.
+
+Only the creator or a Gateway administrator can change these settings. They don't grant
+access, block people from writing, or interrupt ongoing work.
 
 ### Send a message
 
-`sessions_send` sends `message` to another session, chosen by `sessionKey`, `label`, or
-`agentId`. It does not post to a channel; use `message` for that. A missing target
-session is created. An optional `description` (280 characters) is shown as the preview in
-the Control UI.
+`sessions_send` sends `message` by `sessionKey`, `label`, or `agentId` and creates missing
+target sessions. The Control UI previews the optional `description` (280 characters).
+For channel posts, use `message`.
 
 | `timeoutSeconds` | Behavior                                                                                       |
 | ---------------- | ---------------------------------------------------------------------------------------------- |
@@ -336,35 +342,36 @@ the Control UI.
 
 | `mode`     | Behavior                                                                                                               |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `steer`    | Joins the active run when it can. Otherwise starts a turn.                                                             |
+| `steer`    | Joins the active run [after its current step](/concepts/queue-steering#runtime-boundary). Otherwise starts a turn.     |
 | `followup` | Always starts its own turn after active work.                                                                          |
 | `notify`   | Adds context without starting a turn. The target reads it on its next turn. Fails when 20 notices are already waiting. |
 | `resume`   | Continues a paused child task. Sending to your own paused child without `mode` does the same.                          |
 
-A `mode: "followup"` send to a child that paused with `waitFor: "message"` answers it, and
-the task ends without an announcement. `mode: "resume"` does not accept a positive wait.
-A resumed task returns the new `runId`, the original `taskRunId`, and
-`completion: "task"`; its result arrives once, when the task ends.
+A `followup` answers a child paused with `waitFor: "message"`, ending the task without announcement.
+`resume` requires zero wait and returns a new `runId`, the original `taskRunId` and
+`completion: "task"`. The result arrives once at completion.
 
 Some targets behave differently:
 
-- **Your own busy child:** the message joins its run, whatever the timeout is.
-- **The sending session itself:** starts a new turn, unless you pass `mode: "steer"`.
-- **A target with broader permissions than the sender:** the message starts its own turn. See [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
-- **A supervised child to its parent:** never starts a parent turn and returns no reply. The parent reads the message in its current or next turn.
+- **Your busy child:** joins its run regardless of timeout.
+- **Your own session:** starts a turn unless you specify `steer`.
+- **[A target with broader permissions](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session):** starts a separate turn.
+- **Supervised child to parent:** no new turn or reply. The parent reads it this turn or next.
 - **[Swarm collectors](/tools/swarm#how-collector-children-behave):** refuse `sessions_send`. Collect their results with `agents_wait`.
-- **Thread sessions (`:thread:<id>`):** refused unless `tools.sessions.allowThreadTargets: true`. Use the parent channel session.
+- **Threads and topics:** require [`tools.sessions.allowThreadTargets: true`](/gateway/config-tools/sessions-and-subagents), even for a follow-up in the same thread.
 - **Scheduled jobs:** `cron:<jobId>` reaches only the latest run. See [isolated jobs](/automation/cron-jobs/payloads#what-fresh-session-means-for-isolated-jobs).
 - **Archived or replaced sessions**, and sessions you cannot see: refused.
 
 ### Read the result
 
+Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can include `runId`.
+
 | Field                | Meaning                                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `targetDisposition`  | `steered`: joined the active run. `queued`: starts its own turn.                                                   |
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
-| `status: "no_reply"` | The turn ended without text, or the target already answered directly.                                              |
-| `replyTruncated`     | The full reply was not available. Ask the target for the missing part or a file.                                   |
+| `status: "no_reply"` | No text, or the target replied directly.                                                                           |
+| `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                                                      |
 | `note`               | Sent, not confirmed as read yet. Do not resend during that run.                                                    |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
 | `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
@@ -373,16 +380,17 @@ Some targets behave differently:
 Timeouts and errors can follow delivery. Check `sessions_history` before resending.
 </Warning>
 
-A peer's reply comes back only while you wait. After that, read it with
-`sessions_history`. Accepting a message takes at most 30 seconds; `timeoutSeconds` limits
-only the wait for the reply. The Gateway RPC `sessions.send` is different: its `timeoutMs`
-limits how long the receiver runs. See
-[`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
+Read late replies in `sessions_history`. Acceptance takes at most 30 seconds.
+`timeoutSeconds` limits the reply wait. Gateway RPC `sessions.send` limits receiver runtime
+with `timeoutMs`. See [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
 A steered message is withdrawn if the run it joined is canceled, fails, or is cut off by a
-restart. After a restart, the Gateway delivers other unread messages again when both
-sessions still exist and access still allows it. `endpoint-replaced` means that the target
-session was replaced.
+restart. If the receiver had already taken the message when the Gateway restarted,
+OpenClaw cannot tell whether it arrived. The sending agent then gets a note that it
+may not have been delivered. Check with the recipient before sending it again.
+
+After restart, the Gateway redelivers other unread messages if both sessions exist
+and access permits. `endpoint-replaced` means the target session was replaced.
 
 ### Authority
 
@@ -401,7 +409,8 @@ agent-to-agent, incognito, and sandbox restrictions still apply. See
 A send-only caller gets a reply only while it waits. Send-only access does not protect you
 from what a target with more privileges does.
 
-Removing access does not cancel a message that the target already accepted.
+Removing access does not cancel a message that the target already accepted. The exception is a
+message sent as you that a running turn has not read yet, where the runtime can withdraw it.
 
 An operator with `operator.sessions.write` can use `steer` and `notify` for sessions they
 created.
@@ -457,7 +466,7 @@ not work for [Swarm collectors](/tools/swarm); use `agents_wait` or `agents.run(
 | `sandbox: "require"` | Require a sandbox for the child.                                                                                                                                                   |
 | `worktree: true`     | Give the child its own [managed checkout](/concepts/managed-worktrees), with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Not for ACP.                             |
 | `cleanup`            | `"delete"` snapshots and removes the checkout when the session is deleted. `"keep"` keeps it.                                                                                      |
-| `context`            | `"isolated"` starts clean. `"fork"` copies the current transcript; same agent only. Default: isolated, or `threadBindings.defaultSpawnContext` (`fork`) for thread-bound children. |
+| `context`            | `"isolated"` starts clean. `"fork"` continues the current context; same agent only. Default: isolated, or `threadBindings.defaultSpawnContext` (`fork`) for thread-bound children. |
 | `visible: true`      | Create a visible child that you can open and steer. `group`, `projectGitUrl`, and cloud placement profiles need this.                                                              |
 
 A visible spawn returns a `sessionUrl` and an `owner`. When the agent announces it in a

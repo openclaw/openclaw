@@ -16,6 +16,8 @@ const COMMAND = "acpx";
 const LIST_LIMIT = 10;
 const SAFE_SESSION_ID = /^[A-Za-z0-9._:-]+$/;
 const USAGE = [
+  `Usage: /${COMMAND} binding`,
+  `Usage: /${COMMAND} refresh <revision> <operation-id>`,
   `Usage: /${COMMAND} threads [filter] [--agent <id>]`,
   `Usage: /${COMMAND} resume <session-id> [--fork] [--agent <id>]`,
 ].join("\n");
@@ -166,24 +168,73 @@ export function createAcpxNativeSessionCommand(params: {
     ) {
       return `A turn is running in this chat. Run /${COMMAND} resume again when it finishes.`;
     }
-    const sessionId = fork
-      ? (await agent.controls.fork(chat, target, AbortSignal.timeout(120_000))).sessionId
-      : target;
-    ctx.assertOwnerCurrent?.();
-    try {
-      await agent.controls.bind(chat, sessionId);
-    } catch (error) {
-      if (!fork) {
-        throw error;
+    const attach = async (assertCurrent = ctx.assertOwnerCurrent) => {
+      if (fork) {
+        if ((await agent.controls.binding(chat))?.pending) {
+          throw new Error("A native session refresh is pending.");
+        }
+        assertCurrent?.();
       }
-      return `Forked into ${escapeText(sessionId)}, but attaching it failed: ${escapeText(error instanceof Error ? error.message : String(error))}. Run /${COMMAND} resume ${sessionId}${agentFlag} to attach the fork.`;
+      const sessionId = fork
+        ? (await agent.controls.fork(chat, target, AbortSignal.timeout(120_000))).sessionId
+        : target;
+      try {
+        assertCurrent?.();
+        await agent.controls.bind(chat, sessionId);
+      } catch (error) {
+        if (!fork) {
+          throw error;
+        }
+        return `Forked into ${escapeText(sessionId)}, but attaching it failed: ${escapeText(error instanceof Error ? error.message : String(error))}. Run /${COMMAND} resume ${sessionId}${agentFlag} to attach the fork.`;
+      }
+      const attached = fork
+        ? `Forked ${agent.label} session ${escapeText(target)} into ${escapeText(sessionId)} and attached this OpenClaw session to the fork. The original session is unchanged.`
+        : `Attached this OpenClaw session to ${agent.label} session ${escapeText(sessionId)}.`;
+      return `${attached} Messages continue it while this chat uses ${agent.label}.${
+        agent.containedTurns ? ` Restricted turns still use a private session store.` : ""
+      }`;
+    };
+    return fork && ctx.runtimeContext?.withIdleSession
+      ? await ctx.runtimeContext.withIdleSession(attach)
+      : await attach();
+  }
+
+  async function refreshBinding(ctx: PluginCommandContext, args: string[], refresh: boolean) {
+    if (
+      ctx.senderIsOwner !== true ||
+      !ctx.assertOwnerCurrent ||
+      !ctx.runtimeContext?.withIdleSession
+    ) {
+      return "Native session refresh requires an authorized chat owner.";
     }
-    const attached = fork
-      ? `Forked ${agent.label} session ${escapeText(target)} into ${escapeText(sessionId)} and attached this OpenClaw session to the fork. The original session is unchanged.`
-      : `Attached this OpenClaw session to ${agent.label} session ${escapeText(sessionId)}.`;
-    return `${attached} Messages continue it while this chat uses ${agent.label}.${
-      agent.containedTurns ? ` Restricted turns still use a private session store.` : ""
-    }`;
+    if (refresh ? args.length !== 2 : args.length !== 0) {
+      return USAGE;
+    }
+    return ctx.runtimeContext.withIdleSession(async (assertCurrent) => {
+      const resolved = await resolveChat(ctx, []);
+      if (typeof resolved === "string") {
+        return resolved;
+      }
+      const { chat, agent } = resolved;
+      const [revision, operationId] = args;
+      const binding =
+        refresh && revision && operationId
+          ? await agent.controls.refresh(chat, revision, operationId, assertCurrent)
+          : await agent.controls.binding(chat);
+      assertCurrent();
+      if (!binding) {
+        return "Native session refresh is unavailable.";
+      }
+      return [
+        `Native binding ${binding.revision}.`,
+        binding.committed ? `Refresh ${binding.committed.operationId} committed.` : undefined,
+        binding.pending
+          ? `Refresh ${binding.pending.operationId} is queued for the next turn.`
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    });
   }
 
   return {
@@ -195,6 +246,9 @@ export function createAcpxNativeSessionCommand(params: {
     handler: async (ctx) => {
       const [subcommand = "", ...args] = (ctx.args ?? "").trim().split(/\s+/).filter(Boolean);
       try {
+        if (subcommand === "binding" || subcommand === "refresh") {
+          return { text: await refreshBinding(ctx, args, subcommand === "refresh") };
+        }
         if (subcommand === "threads") {
           return { text: await listSessions(ctx, args) };
         }
@@ -210,6 +264,11 @@ export function createAcpxNativeSessionCommand(params: {
         ) {
           return {
             text: `This agent does not support ${subcommand === "threads" ? "listing" : args.includes("--fork") ? "forking" : "resuming"} its sessions.`,
+          };
+        }
+        if (subcommand === "refresh" || subcommand === "binding") {
+          return {
+            text: `/${COMMAND} ${subcommand} failed: ${escapeText(error instanceof Error ? error.message : String(error))}`,
           };
         }
         return {

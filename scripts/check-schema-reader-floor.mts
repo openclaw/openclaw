@@ -12,6 +12,7 @@ import { withAgentDatabaseMaintenanceLease } from "../src/state/openclaw-agent-d
 import { persistAgentSchemaMetadata } from "../src/state/openclaw-agent-db-metadata-write.ts";
 import { ensureOpenClawAgentDatabaseSchema } from "../src/state/openclaw-agent-db-schema.ts";
 import { getOpenClawAgentMigrationSchema } from "../src/state/openclaw-agent-schema-history.ts";
+import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import {
@@ -180,9 +181,8 @@ async function importBaseModules(
         : []),
     ]),
   ];
-  const copies = new Map(
-    files.map((file) => [file, path.join(directory, file.replace(/\.ts$/u, ".mts"))]),
-  );
+  const copyPath = (file: string) => path.join(directory, file.replace(/\.ts$/u, ".mts"));
+  const copies = new Map(files.map((file) => [file, copyPath(file)]));
   const modules: Modules = new Map();
   for (const file of files) {
     const source =
@@ -198,6 +198,13 @@ async function importBaseModules(
       (_match, lead: string, specifier: string) => {
         const target = path.posix.join(path.posix.dirname(file), specifier);
         const typescript = target.replace(/\.js$/u, ".ts");
+        const inHead = [target, typescript].some((entry) =>
+          fs.existsSync(path.join(repoRoot, entry)),
+        );
+        if (!inHead && !copies.has(typescript)) {
+          files.push(typescript);
+          copies.set(typescript, copyPath(typescript));
+        }
         const resolved =
           copies.get(typescript) ??
           path.join(repoRoot, fs.existsSync(path.join(repoRoot, target)) ? target : typescript);
@@ -329,6 +336,7 @@ export async function simulateAgentReaderFloors(base: FloorSide, headVersion: nu
       }
     });
   } finally {
+    await closeOpenClawStateDatabaseAsync();
     fs.rmSync(directory, { recursive: true, force: true });
   }
   return { messages, seconds: (performance.now() - started) / 1000 };

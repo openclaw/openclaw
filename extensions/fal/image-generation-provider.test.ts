@@ -1,5 +1,6 @@
 import type { ImageGenerationRequest } from "openclaw/plugin-sdk/image-generation";
 import { generateImage } from "openclaw/plugin-sdk/image-generation-runtime";
+import { encodePngRgba } from "openclaw/plugin-sdk/media-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
@@ -136,37 +137,102 @@ describe("fal image-generation provider", () => {
     );
   });
 
-  it.each([
+  it.each<{
+    model: string;
+    outputFormat: "jpeg" | "png";
+    requested?: string;
+    size?: string;
+    resolution?: "2K";
+    applied?: string;
+    output?: Buffer<ArrayBuffer>;
+    mode: "generate" | "style" | "edit";
+  }>([
     {
       model: "krea/v2/medium/text-to-image",
+      outputFormat: "jpeg",
+      size: "1024 x 1536",
+      mode: "generate",
+    },
+    {
+      model: "krea/v2/medium/text-to-image",
+      outputFormat: "jpeg",
       requested: "21:9",
       applied: "2.35:1",
       mode: "generate",
     },
     {
       model: "krea/v2/large/text-to-image",
+      outputFormat: "png",
       requested: "21:9",
       applied: "2.35:1",
       mode: "style",
     },
     {
       model: "fal-ai/nano-banana-2",
+      outputFormat: "jpeg",
       requested: "2.35:1",
       applied: "21:9",
       mode: "generate",
     },
     {
       model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
       requested: "2.35:1",
       applied: "21:9",
       mode: "edit",
     },
-  ])("normalizes unsupported $model geometry before provider submission", async (testCase) => {
+    {
+      model: "fal-ai/nano-banana-2",
+      outputFormat: "png",
+      size: "1080x1350",
+      applied: "4:5",
+      mode: "generate",
+      output: Buffer.from(encodePngRgba(Buffer.alloc(4 * 5 * 4, 255), 4, 5)),
+    },
+    {
+      model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
+      size: "1080x1350",
+      applied: "4:5",
+      mode: "edit",
+    },
+    {
+      model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
+      size: "1080x1350",
+      requested: "16:9",
+      applied: "16:9",
+      mode: "edit",
+    },
+    {
+      model: "fal-ai/nano-banana-2",
+      outputFormat: "png",
+      size: "1200x1800",
+      requested: "2:3",
+      applied: "2:3",
+      mode: "generate",
+      output: Buffer.from(encodePngRgba(Buffer.alloc(1024 * 1536 * 4), 1024, 1536)),
+    },
+    {
+      model: "fal-ai/nano-banana-2",
+      outputFormat: "png",
+      size: "1024 x 1536",
+      applied: "2:3",
+      mode: "generate",
+    },
+    {
+      model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
+      size: "auto",
+      resolution: "2K",
+      mode: "edit",
+    },
+  ])("applies geometry for $model (size=$size)", async (testCase) => {
     const image = sourceImage("reference");
     const inputImages = testCase.mode === "generate" ? undefined : [image];
     fetchWithSsrFGuardMock
       .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
-      .mockResolvedValueOnce(releasedImage(Buffer.from("png-data")));
+      .mockResolvedValueOnce(releasedImage(testCase.output ?? Buffer.from("png-data")));
 
     const result = await generateImage(
       {
@@ -179,6 +245,9 @@ describe("fal image-generation provider", () => {
         },
         prompt: "preserve the closest native image shape",
         aspectRatio: testCase.requested,
+        size: testCase.size,
+        resolution: testCase.resolution,
+        outputFormat: testCase.outputFormat,
         ...(inputImages ? { inputImages } : {}),
       },
       {
@@ -187,31 +256,32 @@ describe("fal image-generation provider", () => {
       },
     );
 
-    expect(result.normalization?.aspectRatio).toEqual({
-      requested: testCase.requested,
-      applied: testCase.applied,
-    });
+    const krea = testCase.model.startsWith("krea/");
+    const referenceUrl = `data:image/png;base64,${image.buffer.toString("base64")}`;
+    expect(result.ignoredOverrides).toEqual(
+      krea ? [{ key: "outputFormat", value: testCase.outputFormat }] : [],
+    );
+    expect(result.normalization?.aspectRatio).toEqual(
+      testCase.requested && testCase.requested !== testCase.applied
+        ? { requested: testCase.requested, applied: testCase.applied }
+        : testCase.size && !testCase.requested && testCase.applied
+          ? { applied: testCase.applied, derivedFrom: "size" }
+          : undefined,
+    );
     expectFalJsonPost({
       url: `https://fal.run/${testCase.model}`,
       body: {
         prompt: "preserve the closest native image shape",
-        aspect_ratio: testCase.applied,
+        ...(testCase.applied ? { aspect_ratio: testCase.applied } : {}),
+        ...(testCase.resolution ? { resolution: testCase.resolution } : {}),
+        ...(krea
+          ? { creativity: "medium" }
+          : { num_images: 1, output_format: testCase.outputFormat }),
         ...(testCase.mode === "style"
-          ? {
-              creativity: "medium",
-              image_style_references: [
-                { image_url: `data:image/png;base64,${image.buffer.toString("base64")}` },
-              ],
-            }
+          ? { image_style_references: [{ image_url: referenceUrl }] }
           : testCase.mode === "edit"
-            ? {
-                num_images: 1,
-                output_format: "png",
-                image_urls: [`data:image/png;base64,${image.buffer.toString("base64")}`],
-              }
-            : testCase.model.startsWith("krea/")
-              ? { creativity: "medium" }
-              : { num_images: 1, output_format: "png" }),
+            ? { image_urls: [referenceUrl] }
+            : {}),
       },
     });
   });

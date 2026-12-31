@@ -27,9 +27,13 @@ import {
   lowerResponsesServiceTier,
   nextResponsesServiceTier,
 } from "./openai-responses-service-tier.js";
+import {
+  decodeResponsesSseEvents,
+  ignoredResponsesFrame,
+} from "./openai-responses-sse-decoder-internal.js";
 import { responsesSseRecordCounts } from "./openai-responses-stream-observer-internal.js";
 import { log } from "./openai-transport-shared.js";
-import { coalesceSseReadEvents, decodeSseFrames } from "./transport-stream-shared.js";
+import { coalesceSseReadEvents } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
 
 type ResponsesClientLike = ReturnType<typeof createOpenAIResponsesClient>;
@@ -184,8 +188,6 @@ export async function resolveNextResponsesEncryptedContentAttempt<
     : { kind: "reasoning-stripped", request: reasoningStripped };
 }
 
-const ignoredResponsesFrame = Symbol("ignored Responses SSE frame");
-
 type ResponsesSseTextDelta = Record<string, unknown> & { delta: string };
 
 function isResponsesSseTextDelta(event: unknown): event is ResponsesSseTextDelta {
@@ -222,90 +224,6 @@ function mergeResponsesSseTextDeltas(
   previous.delta += current.delta;
   responsesSseRecordCounts.set(previous, (responsesSseRecordCounts.get(previous) ?? 1) + 1);
   return true;
-}
-
-function* decodeResponsesSseEvents(
-  response: Response,
-): Generator<unknown, void, ReadableStreamReadResult<Uint8Array>> {
-  let firstFrame = true;
-  const decoder = decodeSseFrames((frame) => frame);
-  for (let next = decoder.next(); !next.done;) {
-    if (next.value === undefined) {
-      next = decoder.next(yield undefined);
-      continue;
-    }
-    const frame = next.value;
-    let eventName: string | null = null;
-    let data: string | undefined;
-    let start = 0;
-    let cr = frame.indexOf("\r");
-    let lf = frame.indexOf("\n");
-    let emitted = false;
-    while (start < frame.length) {
-      const end = cr < 0 ? (lf < 0 ? frame.length : lf) : lf < 0 ? cr : Math.min(cr, lf);
-      const bom = !(firstFrame && start === 0) && frame.charCodeAt(start) === 0xfeff;
-      const lineStart = bom ? start + 1 : start;
-      start = end + (frame[end] === "\r" && frame[end + 1] === "\n" ? 2 : 1);
-      if (cr >= 0 && cr < start) {
-        cr = frame.indexOf("\r", start);
-      }
-      if (lf >= 0 && lf < start) {
-        lf = frame.indexOf("\n", start);
-      }
-      if (lineStart < end) {
-        const fieldLength = frame.startsWith("data", lineStart)
-          ? 4
-          : frame.startsWith("event", lineStart)
-            ? 5
-            : 0;
-        const colon = lineStart + fieldLength;
-        if (fieldLength && (colon === end || frame[colon] === ":")) {
-          const value =
-            colon === end ? "" : frame.slice(colon + (frame[colon + 1] === " " ? 2 : 1), end);
-          if (fieldLength === 5) {
-            eventName = value;
-          } else {
-            data = data === undefined ? value : `${data}\n${value}`;
-          }
-        }
-        if (start < frame.length) {
-          continue;
-        }
-      }
-      if (!eventName && data === undefined) {
-        continue;
-      }
-      if (data === "[DONE]") {
-        return;
-      }
-      let event: unknown;
-      try {
-        event = JSON.parse(data ?? "");
-      } catch {
-        throw new SyntaxError("Error reading response: malformed server-sent event JSON.");
-      }
-      if (eventName?.startsWith("thread.")) {
-        event = { event: eventName, data: event };
-      } else if (eventName === "error" || (isRecord(event) && event.error)) {
-        throw new APIError(
-          undefined,
-          // @ts-expect-error SDK SSE also passes arbitrary JSON; preserve scalar/null error payloads.
-          isRecord(event) ? (event.error ?? event) : event,
-          undefined,
-          response.headers,
-        );
-      }
-      emitted = true;
-      yield event;
-      eventName = null;
-      data = undefined;
-    }
-    if (!emitted) {
-      yield ignoredResponsesFrame;
-    }
-    firstFrame = false;
-    next = decoder.next();
-  }
 }
 
 export async function createResponsesStreamWithRecovery(params: {

@@ -396,6 +396,12 @@ it.each(["state", "configured"])(
       state.stateDir,
       location === "configured" ? state.path("configured") : undefined,
     );
+    // Fixtures can override the state directory or open a database by path.
+    // Both handles must retire before the fixture removes its parent.
+    const nested = openOpenClawStateDatabase({
+      env: { ...state.env, OPENCLAW_STATE_DIR: state.path("other-state") },
+    });
+    const explicit = openOpenClawStateDatabase({ path: state.path("other.sqlite") });
     const unrelated = open(sibling);
     const admitted = () =>
       describeAdmittedDatabaseStores({}).map(({ path: storePath }) => storePath);
@@ -411,6 +417,7 @@ it.each(["state", "configured"])(
     };
     const expectClosed = () => {
       expectOwner(fixture, false);
+      expectOpen(false, nested.db, explicit.db);
       expectOwner(unrelated, true);
     };
     const remove = fs.rm;
@@ -426,6 +433,7 @@ it.each(["state", "configured"])(
     };
     await sessionCleanup.cleanupSessionStateForTest();
     expectOwner(fixture, true);
+    expectOpen(true, nested.db, explicit.db);
     expectOwner(unrelated, true);
     await state.cleanup();
     expect(process.env.OPENCLAW_STATE_DIR).toBe(previousStateDir);

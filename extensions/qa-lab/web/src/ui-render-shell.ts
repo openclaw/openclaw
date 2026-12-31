@@ -1,4 +1,4 @@
-import { findScenarioOutcome } from "./ui-render-scenario.js";
+import type { ScenarioOutcomeLookup } from "./ui-render-scenario.js";
 import { badgeHtml, esc, formatIso } from "./ui-render-utils.js";
 import type { TabId, UiState } from "./ui-types.js";
 
@@ -29,7 +29,7 @@ export function renderHeader(state: UiState): string {
     </header>`;
 }
 
-export function renderSidebar(state: UiState): string {
+export function renderSidebar(state: UiState, findOutcome: ScenarioOutcomeLookup): string {
   const scenarios = state.bootstrap?.scenarios ?? [];
   const selection = state.runnerDraft ?? state.bootstrap?.runner.selection ?? null;
   const runner = state.bootstrap?.runner ?? null;
@@ -153,7 +153,7 @@ export function renderSidebar(state: UiState): string {
                 <div class="scenario-scroll">
                   ${scenarios
                     .map((s) => {
-                      const outcome = findScenarioOutcome(state, s);
+                      const outcome = findOutcome(s);
                       const status = outcome?.status ?? "pending";
                       return `
                         <label class="scenario-item">

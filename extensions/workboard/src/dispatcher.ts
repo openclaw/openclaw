@@ -22,11 +22,7 @@ import {
 } from "./dispatcher-workspace.js";
 import { workboardSessionKeyForCard } from "./session-link.js";
 import { cardBoardId } from "./store-card-helpers.js";
-import {
-  workboardBoardOwnerSlotLimit,
-  workboardCardConsumesOwnerSlot,
-  workboardCardSlotOwner,
-} from "./store-constants.js";
+import { workboardBoardOwnerSlotLimit, workboardCardSlotOwner } from "./store-constants.js";
 import { WorkboardStore, type WorkboardDispatchResult } from "./store.js";
 import {
   assertCanonicalWorkboardRootAccess,
@@ -152,14 +148,14 @@ async function runWorkboardDispatch(
   );
   const started: WorkboardStartedRun[] = [];
   const startFailures: WorkboardStartFailure[] = [];
-  const cards = await params.store.list();
+  const activeByOwner =
+    maxStarts > 0 ? await params.store.countActiveByOwner(now) : new Map<string, number>();
   const candidates = directCard ? [directCard] : await params.store.list({ boardId });
   const ownerOverride = params.options?.ownerId?.trim() || undefined;
   const { boards } = await params.store.listBoards();
   const boardsById = new Map(boards.map((board) => [board.id, board]));
   const ownerSlotLimit = (card: WorkboardCard) =>
     workboardBoardOwnerSlotLimit(boardsById.get(cardBoardId(card)));
-  const activeByOwner = new Map<string, number>();
   const ownerHasRoom = (owner: string, card: WorkboardCard) =>
     (activeByOwner.get(owner) ?? 0) < ownerSlotLimit(card);
   const maxAttempts = maxStarts * 2;
@@ -169,13 +165,6 @@ async function runWorkboardDispatch(
   const selection = ((): { cards: WorkboardCard[]; rejection?: WorkboardStartFailure } => {
     if (maxStarts <= 0) {
       return { cards: [] };
-    }
-    for (const card of cards) {
-      if (!workboardCardConsumesOwnerSlot(card, now)) {
-        continue;
-      }
-      const owner = workboardCardSlotOwner(card);
-      activeByOwner.set(owner, (activeByOwner.get(owner) ?? 0) + 1);
     }
     const selected: WorkboardCard[] = [];
     const fallback: WorkboardCard[] = [];

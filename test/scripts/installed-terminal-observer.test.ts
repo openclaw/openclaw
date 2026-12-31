@@ -987,11 +987,11 @@ it("bounds suppressed Worker callbacks by actual enclosing native teardown", () 
       operation: 0,
       time: String(BigInt(bound.time) + 1n),
     };
-    rewrite((events) =>
-      events[0]?.pid === leafStart.pid && events[0]?.thread === leafStart.thread
-        ? [...events, late]
-        : events,
-    );
+    const leafName = `${leafStart.pid}-${leafStart.thread}.jsonl`;
+    const leafRows = original.get(leafName);
+    assert(leafRows);
+    const leafLog = path.join(f.spec.directory, leafName);
+    rewriteLog(leafLog, [...leafRows, late]);
     expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow(
       "exceeds enclosing native bound",
     );
@@ -1018,17 +1018,12 @@ it("bounds suppressed Worker callbacks by actual enclosing native teardown", () 
     )) {
       expect(row.lifetimeBound).toMatchObject({ reason: "candidate-subtree" });
     }
-    rewrite((events) =>
-      events[0]?.pid === leafStart.pid && events[0]?.thread === leafStart.thread
-        ? [...events, { ...leafStart, event: "sqlite-intent", operation: 0 }]
-        : events,
-    );
+    rewriteLog(leafLog, [...leafRows, { ...leafStart, event: "sqlite-intent", operation: 0 }]);
     expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow("observation interrupted");
-    rewrite((events) =>
-      events[0]?.pid === leafStart.pid && events[0]?.thread === leafStart.thread
-        ? [...events, { ...leafStart, event: "spawn", spawnId: 0, child: 999999, nodeChild: false }]
-        : events,
-    );
+    rewriteLog(leafLog, [
+      ...leafRows,
+      { ...leafStart, event: "spawn", spawnId: 0, child: 999999, nodeChild: false },
+    ]);
     expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow("no unique native exit");
   }
 });

@@ -2,35 +2,13 @@ import { expect, it } from "vitest";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
-import { resolveCronOperatorExecutionRevision } from "../service/jobs-tool-policy.js";
 import { requiresCronRecreation } from "../service/openclaw-id-impact.js";
-import {
-  makeCronStreamOperatorSnapshot,
-  makeCronStreamSandboxTarget,
-} from "../stream-sandbox.test-support.js";
+import { makeCronStreamSandboxTarget } from "../stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../types.js";
 import { planCronJobMutation } from "./job-mutations.js";
 
 it("checks each reviewed definition again inside the recovery transaction", () => {
-  const source = {
-    kind: "gateway",
-    version: 1,
-    agentId: "main",
-    sourceRunId: "new",
-    snapshot: makeCronStreamOperatorSnapshot(),
-  } as const;
   const lineage = { v: 2, clawId: "test", generation: "previous" } as const;
-  const previousSource = {
-    ...source,
-    sourceRunId: "old",
-    snapshot: makeCronStreamOperatorSnapshot({
-      openclawIdPrincipal: {
-        kind: "owner",
-        peerKey: `iroh:${"af".repeat(32)}`,
-        authority: { ...lineage, grantId: "old" },
-      },
-    }),
-  };
   const original: CronStoredJob = {
     id: "timer",
     name: "timer",
@@ -43,7 +21,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
     payload: { kind: "agentTurn", message: "test" },
     schedule: { kind: "every", everyMs: 60000 },
     state: {},
-    operatorSource: { source: previousSource, executionRevision: "old" },
+    ownerProfileId: "profile-ada",
     openClawIdSuspension: { ...lineage, wasEnabled: true },
   };
   const jobs: CronStoredJob[] = [
@@ -65,13 +43,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
     {
       ...original,
       id: "different",
-      operatorSource: {
-        source: {
-          ...previousSource,
-          snapshot: { ...previousSource.snapshot, profileId: "elsewhere" },
-        },
-        executionRevision: "old",
-      },
+      ownerProfileId: "elsewhere",
     },
     {
       ...original,
@@ -79,15 +51,14 @@ it("checks each reviewed definition again inside the recovery transaction", () =
       schedule: { kind: "stream", command: ["echo"] },
       streamSandbox: makeCronStreamSandboxTarget(),
     },
-    { ...original, id: "no-process-source", schedule: { kind: "stream", command: ["echo"] } },
+    { ...original, id: "stream", schedule: { kind: "stream", command: ["echo"] } },
     { ...original, id: "disabled", openClawIdSuspension: { ...lineage, wasEnabled: false } },
   ];
   expect(jobs.filter(requiresCronRecreation).map((job) => job.id)).toEqual(["sandbox"]);
   const reviewed = jobs.map((job) => ({
     id: job.id,
     revision: resolveCronJobConfigRevision(job),
-    operatorSource: source,
-    operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(job),
+    saver: { profileId: "profile-ada" },
   }));
   const current = structuredClone(jobs);
   for (const job of current) {
@@ -112,7 +83,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
       { id: "running", reason: "running" },
       { id: "different", reason: "unavailable" },
       { id: "sandbox", reason: "approval-required" },
-      { id: "no-process-source", reason: "approval-required" },
+      { id: "stream", reason: "approval-required" },
     ],
   });
   expect(plan.next.jobs[0]?.state.nextRunAtMs).toBeGreaterThan(10);

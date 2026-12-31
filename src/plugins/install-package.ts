@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { ExtractedArchiveVerification } from "../infra/install-flow.js";
 import {
   inspectBundlePluginArtifact,
@@ -18,6 +20,7 @@ import {
   resolvePreparedDirectoryInstallTarget,
   runInstallSourceScan,
   sourceFamilyForInstallPolicyKind,
+  type PluginInstallRuntime,
   type PreparedInstallTarget,
 } from "./install-shared.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
@@ -40,6 +43,70 @@ const PLUGIN_ARCHIVE_ROOT_MARKERS = [
   ".cursor-plugin/plugin.json",
   "plugin.json",
 ];
+
+const PLUGIN_ARCHIVE_SUFFIX =
+  /\.(?:zip|tgz|tar\.gz|tar|tbz2|tbz|tar\.bz2|tzst|tar\.zst|tar\.zstd)$/iu;
+
+async function resolvePluginArchiveRootDir(params: {
+  runtime: PluginInstallRuntime;
+  archivePath: string;
+  extractDir: string;
+}): Promise<string> {
+  const { runtime, extractDir } = params;
+  let packedRootDir: string | undefined;
+  let layoutError: unknown;
+  try {
+    packedRootDir = await runtime.resolvePackedRootDir(extractDir, {
+      rootMarkers: PLUGIN_ARCHIVE_ROOT_MARKERS,
+    });
+  } catch (err) {
+    layoutError = err;
+  }
+  if (packedRootDir === extractDir) {
+    return packedRootDir;
+  }
+  if (packedRootDir && (await claimsPluginArchiveRoot(runtime, packedRootDir))) {
+    return packedRootDir;
+  }
+  if (runtime.detectBundleManifestFormat(extractDir) === "claude") {
+    return await stageFlatBundleRootUnderArchiveName(params);
+  }
+  if (packedRootDir) {
+    return packedRootDir;
+  }
+  throw layoutError;
+}
+
+async function claimsPluginArchiveRoot(
+  runtime: PluginInstallRuntime,
+  dir: string,
+): Promise<boolean> {
+  for (const ownManifest of ["openclaw.plugin.json", "HOOK.md"]) {
+    if (await runtime.fileExists(path.join(dir, ownManifest))) {
+      return true;
+    }
+  }
+  const packageManifest = await readOptionalPackageManifest({ runtime, packageDir: dir });
+  if (!packageManifest.ok || packageManifest.manifest?.openclaw) {
+    return true;
+  }
+  return runtime.detectBundleManifestFormat(dir) !== null;
+}
+
+async function stageFlatBundleRootUnderArchiveName(params: {
+  archivePath: string;
+  extractDir: string;
+}): Promise<string> {
+  const stem = path.basename(params.archivePath).replace(PLUGIN_ARCHIVE_SUFFIX, "");
+  if (!stem || stem === "." || stem === "..") {
+    return params.extractDir;
+  }
+  const namedParentDir = path.join(path.dirname(params.extractDir), "flat-bundle");
+  const namedRootDir = path.join(namedParentDir, stem);
+  await fs.mkdir(namedParentDir);
+  await fs.rename(params.extractDir, namedRootDir);
+  return namedRootDir;
+}
 
 function installPolicyRequestForPath(
   params: PackageInstallCommonParams & { path: string },
@@ -191,12 +258,19 @@ async function installBundleFromSourceDir(
     : installed;
 }
 
-export async function installPluginFromSourceDir(
+export async function installPluginFromSourceDir<
+  TFailure extends { ok: false; error: string; code?: string } = never,
+>(
   params: {
     sourceDir: string;
+    verifyNativePackage?: ((manifest: PackageManifest | undefined) => TFailure | null) | null;
   } & InternalPackageInstallCommonParams,
-): Promise<InstallPluginResult> {
+): Promise<InstallPluginResult | NoInfer<TFailure>> {
   const nativePackageManifest = await detectNativePackageInstallSource(params.sourceDir);
+  const packageRejection = params.verifyNativePackage?.(nativePackageManifest);
+  if (packageRejection) {
+    return packageRejection;
+  }
   if (!nativePackageManifest && !params.repairDependencies) {
     const bundleResult = await installBundleFromSourceDir(params);
     if (bundleResult) {
@@ -343,6 +417,7 @@ async function processPluginArchive<
   params: {
     archivePath: string;
     verification?: ExtractedArchiveVerification<TFailure>;
+    verifyNativePackage?: ((manifest: PackageManifest | undefined) => TFailure | null) | null;
   } & InternalPackageInstallCommonParams,
 ): Promise<InstallPluginResult | NoInfer<TFailure>> {
   const runtime = await loadPluginInstallRuntime();
@@ -369,12 +444,14 @@ async function processPluginArchive<
     workTimeoutMs,
     logger,
     verification: params.verification,
-    rootMarkers: PLUGIN_ARCHIVE_ROOT_MARKERS,
+    resolveRootDir: async (extractDir) =>
+      await resolvePluginArchiveRootDir({ runtime, archivePath, extractDir }),
     onExtracted: async (sourceDir) =>
-      await installPluginFromSourceDir(
+      await installPluginFromSourceDir<TFailure>(
         copyPluginInstallTransactionRequest(params, {
           sourceDir,
           sourceArchivePath: archivePath,
+          verifyNativePackage: params.verifyNativePackage,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           extensionsDir: params.extensionsDir,
           timeoutMs,
@@ -464,6 +541,7 @@ export async function installPluginFromArchive<
   params: {
     archivePath: string;
     verification?: ExtractedArchiveVerification<TFailure>;
+    verifyNativePackage?: ((manifest: PackageManifest | undefined) => TFailure | null) | null;
   } & PackageInstallCommonParams &
     Pick<InternalPackageInstallCommonParams, "repairDependencies">,
 ): Promise<InstallPluginResult | NoInfer<TFailure>> {

@@ -262,6 +262,9 @@ it.for([
     try {
       const reuse = context.reusableCliSession;
       expect(reuse.mode).toBe(resumed ? "reuse" : "none");
+      if (resumed) {
+        context.openClawHistoryPrompt = "Replayed history";
+      }
       expect(context.systemPromptReport).toMatchObject({
         source: "run",
         modelProfile: {
@@ -282,6 +285,7 @@ it.for([
     expect(captured.includes("--resume")).toBe(resumed);
     if (resumed) {
       expect(captured[captured.indexOf("--resume") + 1]).toBe("profile-gemini");
+      expect(prompt).not.toContain("Replayed history");
     }
     expect(prompt.split(caller)).toHaveLength(2);
     expect(prompt.split(message)).toHaveLength(2);

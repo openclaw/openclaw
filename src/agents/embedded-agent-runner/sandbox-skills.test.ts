@@ -101,6 +101,29 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     expect(runtime.skillUsagePaths).toEqual([{ ...original, readPath: deliveredPath("demo") }]);
   });
 
+  it.each([
+    ["docker", "/openclaw"],
+    ["podman", "/openclaw"],
+    ["openshell", "/agent"],
+  ])(
+    "advertises prepared skills for a read-only /agent workdir on %s under %s",
+    (backendId, root) => {
+      const original = usagePath("demo", "/agent-workspace/skills/demo/SKILL.md");
+      const runtime = resolveRuntime({
+        enabled: true,
+        backendId,
+        workspaceAccess: "ro",
+        containerWorkdir: "/agent",
+        skillsWorkspaceDir: "/state/sandbox-skills",
+        skillUsagePaths: [original],
+      });
+      expect(runtime.skillsPromptWorkspaceDir).toBe(root);
+      expect(runtime.skillUsagePaths).toEqual([
+        { ...original, readPath: `${root}/skills/demo/SKILL.md` },
+      ]);
+    },
+  );
+
   it("refuses a session catalog that appears twice instead of keeping host locations", () => {
     const twice = { ...snapshot, prompt: `${snapshot.prompt}\n${snapshot.prompt}` };
     expect(() =>

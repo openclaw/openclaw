@@ -14,26 +14,34 @@ export type ContextCompactProps = {
   warning?: boolean;
 };
 
-export function ContextCompactButton(props: ContextCompactProps) {
+export function createContextCompactRequest(onCompact: () => ContextCompactProps["onCompact"]) {
   const [requesting, setRequesting] = createSignal(false);
+  return {
+    available: () => Boolean(onCompact()),
+    requesting,
+    async run() {
+      setRequesting(true);
+      try {
+        await onCompact()?.();
+      } finally {
+        setRequesting(false);
+      }
+    },
+  };
+}
+
+export function ContextCompactButton(
+  props: Omit<ContextCompactProps, "onCompact"> & {
+    request: ReturnType<typeof createContextCompactRequest>;
+  },
+) {
   const compacting = () =>
-    requesting() ||
+    props.request.requesting() ||
     props.compactionStatus?.phase === "active" ||
     props.compactionStatus?.phase === "retrying";
   const disabled = () => !props.connected || props.busy || props.runActive || compacting();
-  const compact = async () => {
-    if (disabled()) {
-      return;
-    }
-    setRequesting(true);
-    try {
-      await props.onCompact?.();
-    } finally {
-      setRequesting(false);
-    }
-  };
   return (
-    <Show when={props.onCompact}>
+    <Show when={props.request.available()}>
       <button
         type="button"
         class={["chat-context__compact", { "chat-context__compact--high": props.warning }]}
@@ -44,7 +52,11 @@ export function ContextCompactButton(props: ContextCompactProps) {
             ? "chat.composer.contextUsage.compactAfterRun"
             : "chat.composer.contextUsage.compactDescription",
         )}
-        onClick={() => void compact()}
+        onClick={() => {
+          if (!disabled()) {
+            void props.request.run();
+          }
+        }}
       >
         <Show when={compacting()}>
           <span class="btn__spinner" aria-hidden="true" />

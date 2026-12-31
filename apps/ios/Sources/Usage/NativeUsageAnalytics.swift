@@ -103,14 +103,14 @@ struct NativeUsageAnalytics: View {
         let day = selected.flatMap { stack in
             self.report.aggregates.costDaily?.first { Self.calendarDate.date(from: $0.date) == stack.date }
         }
-        let tokens = (day?.totalTokens ?? self.report.totals.totalTokens).formatted()
+        let tokens = day?.totalTokens ?? self.report.totals.totalTokens
         let cost = (selected == nil ? self.report.totals.recordedCost : day?.recordedCost).map(Self.dollars)
         let layout = self.typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         return VStack(alignment: .leading, spacing: 0) {
             layout {
-                self.total("Tokens", value: tokens, selected: !self.isCost)
+                self.total("Tokens", value: Self.tokens(tokens), spoken: tokens.formatted(), selected: !self.isCost)
                     .accessibilityIdentifier("Usage.Headline")
                 if self.report.totals.recordedCost != nil {
                     self.total(
@@ -159,10 +159,16 @@ struct NativeUsageAnalytics: View {
         .animation(self.reduceMotion ? nil : .easeOut(duration: 0.28), value: self.shown)
     }
 
-    private func total(_ title: LocalizedStringKey, value: String, selected: Bool) -> some View {
+    private func total(
+        _ title: LocalizedStringKey,
+        value: String,
+        spoken: String? = nil,
+        selected: Bool) -> some View
+    {
         VStack(alignment: .leading, spacing: 1) {
             Text(title).font(OpenClawType.footnote).foregroundStyle(.secondary)
             Text(verbatim: value).font(OpenClawType.title1).monospacedDigit()
+                .accessibilityLabel(Text(verbatim: spoken ?? value))
                 .lineLimit(1).minimumScaleFactor(0.55)
                 .foregroundStyle(selected ? Color.primary : Color(uiColor: .tertiaryLabel))
                 .contentTransition(.numericText())
@@ -267,14 +273,17 @@ struct NativeUsageAnalytics: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: name.isEmpty ? String(localized: "Unknown") : name)
                     .font(OpenClawType.body).lineLimit(self.typeSize.isAccessibilitySize ? 2 : 1)
-                Text(verbatim: self.detail(share)).font(OpenClawType.footnote).foregroundStyle(.secondary)
+                Text(verbatim: self.detail(share, tokens: Self.tokens(share.tokens)))
+                    .font(OpenClawType.footnote).foregroundStyle(.secondary)
                     .monospacedDigit().lineLimit(2)
+                    .accessibilityLabel(Text(verbatim: self.detail(share, tokens: share.tokens.formatted())))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            let value = self.isCost ? share.cost.map(Self.dollars) : share.tokens.formatted()
+            let value = self.isCost ? share.cost.map(Self.dollars) : Self.tokens(share.tokens)
+            let spoken = self.isCost ? value : share.tokens.formatted()
             Text(verbatim: value ?? "—")
                 .font(OpenClawType.subheadSemiBold).monospacedDigit()
-                .accessibilityLabel(value.map { Text(verbatim: $0) } ?? Text("Unknown pricing"))
+                .accessibilityLabel(spoken.map { Text(verbatim: $0) } ?? Text("Unknown pricing"))
             if opens {
                 Image(systemName: "chevron.right").font(OpenClawType.footnoteSemiBold)
                     .foregroundStyle(Color(uiColor: .tertiaryLabel)).accessibilityHidden(true)
@@ -285,11 +294,10 @@ struct NativeUsageAnalytics: View {
     }
 
     /// The second line carries the share and the metric that is not selected.
-    private func detail(_ share: NativeUsageReport.Share) -> String {
+    private func detail(_ share: NativeUsageReport.Share, tokens: String) -> String {
         let fraction = share.fraction > 0 && share.fraction < 0.01
             ? "<" + 0.01.formatted(.percent.precision(.fractionLength(0)))
             : share.fraction.formatted(.percent.precision(.fractionLength(0)))
-        let tokens = share.tokens.formatted()
         guard self.report.totals.recordedCost != nil else {
             return String(format: String(localized: "%@ of tokens"), fraction)
         }
@@ -408,6 +416,10 @@ struct NativeUsageAnalytics: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .textCase(nil)
         .padding(.bottom, 4)
+    }
+
+    static func tokens(_ value: Int) -> String {
+        value.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))
     }
 
     static func dollars(_ value: Double) -> String {

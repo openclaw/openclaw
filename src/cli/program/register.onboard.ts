@@ -4,7 +4,7 @@ import { formatAuthChoiceChoicesForCli } from "../../commands/auth-choice-option
 import type { OnboardOptions } from "../../commands/onboard-types.js";
 import { resolveProviderOnboardAuthFlags } from "../../plugins/provider-auth-choices.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import { runCommandWithRuntime } from "../cli-utils.js";
+import { formatErrorMessage, runCommandWithRuntime } from "../cli-utils.js";
 import { formatCliCommand } from "../command-format.js";
 import { inheritOptionFromParent, listExplicitOptionFlagsExcept } from "../command-options.js";
 import { parseGatewayPortOption } from "../gateway-port-option.js";
@@ -174,19 +174,26 @@ export async function runOnboardCommand(
   command: Command,
   runtime: RuntimeEnv,
 ): Promise<void> {
+  const { parseOnboardingGatewayBindDisplay, rejectOnboardingOption } =
+    await import("../../commands/onboard-options.js");
   if (opts.customImageInput === true && opts.customTextInput === true) {
-    const { rejectOnboardingOption } = await import("../../commands/onboard-options.js");
     const message = "Use either --custom-image-input or --custom-text-input, not both.";
     rejectOnboardingOption({ json: opts.json === true }, runtime, message);
     return;
   }
-  const { parseOnboardingGatewayBindDisplay } = await import("../../commands/onboard-options.js");
   const gatewayBindDisplay = parseOnboardingGatewayBindDisplay(
     opts.gatewayBindDisplay,
     { json: Boolean(opts.json) },
     runtime,
   );
   if (gatewayBindDisplay === false) {
+    return;
+  }
+  let gatewayPort: number | undefined;
+  try {
+    gatewayPort = parseGatewayPortOption(opts.gatewayPort, "--gateway-port");
+  } catch (error) {
+    rejectOnboardingOption({ json: opts.json === true }, runtime, formatErrorMessage(error));
     return;
   }
   const onboardingOptions: OnboardOptions = {
@@ -216,7 +223,7 @@ export async function runOnboardCommand(
     customCompatibility: opts.customCompatibility as OnboardOptions["customCompatibility"],
     customImageInput:
       opts.customTextInput === true ? false : opts.customImageInput === true ? true : undefined,
-    gatewayPort: parseGatewayPortOption(opts.gatewayPort, "--gateway-port"),
+    gatewayPort,
     gatewayBind: opts.gatewayBind as OnboardOptions["gatewayBind"],
     gatewayBindDisplay,
     gatewayAuth: opts.gatewayAuth as OnboardOptions["gatewayAuth"],

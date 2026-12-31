@@ -31,6 +31,7 @@ import {
 type RequesterCronAuthority = {
   managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
   personalProfileId?: string;
+  personalScopes?: readonly string[];
   requesterSessionKey: string;
   requesterSessionId: string;
   requesterAgentId: string;
@@ -269,6 +270,7 @@ export function prepareRequesterCronAuthority(params: {
         requesterSessionId: capture.sessionId,
         managementEntitlement: capture.managementEntitlement,
         personalProfileId: capture.personalProfileId,
+        personalScopes: capture.personalScopes,
         lifecycleGeneration: capture.lifecycleGeneration,
         sessionLifecycleRevision: session.entry.lifecycleRevision,
         sessionFacts,
@@ -560,6 +562,7 @@ export function captureRequesterFollowupAuthority(params: {
     ...params,
     managementEntitlement: capture.managementEntitlement,
     personalProfileId: capture.personalProfileId,
+    personalScopes: capture.personalScopes,
     lifecycleGeneration: capture.lifecycleGeneration,
     isFollowupCurrent: params.isCurrent,
     releaseFollowup: params.release,
@@ -622,6 +625,7 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
       callerOrigin: { kind: "unknown" };
       managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
       personalProfileId?: string;
+      personalScopes?: readonly string[];
       isCurrent: () => boolean;
       bindRunScope: (scope: CronCreatorAuthorityCapability) => void;
       release?: () => void;
@@ -649,6 +653,7 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
     callerOrigin: { kind: "unknown" },
     managementEntitlement: dispatch.authority.managementEntitlement,
     personalProfileId: dispatch.authority.personalProfileId,
+    personalScopes: dispatch.authority.personalScopes,
     isCurrent: dispatch.isCurrent,
     ...(dispatch.pause
       ? {

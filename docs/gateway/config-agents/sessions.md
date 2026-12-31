@@ -24,15 +24,22 @@ Configure whether sessions may initiate or accept messages from other sessions:
 }
 ```
 
-Both accept `always` (default), `ask`, or `never`. `ask` requires a human decision
-for each message. Existing access restrictions still apply to `always`.
+Both accept `always` (default), `ask`, or `never`. With `ask`, an explicit **Full access**
+choice can [satisfy that session's approval](/concepts/session-tool#communication-preferences).
+Existing access restrictions still apply to `always`.
 
 To override either direction for one session, open its menu in the Control UI and
 select **Advanced**. **Reset** removes the override. New child sessions and forks
 inherit it. Changes apply to new messages, not ones already accepted.
 
+A session that an agent creates starts with a copy of the creating session's overrides. Its
+messages also follow the creating session's current settings, so changing the new session
+can't loosen them. For `ask`, whoever can answer in the session that set it decides. If the
+creating session is deleted, the new session and any created from it can't exchange messages
+with other sessions. To continue, start a new session yourself.
+
 These settings do not replace `tools.sessions.visibility`, human sharing, or
-`sendPolicy`. See [Session tools](/concepts/session-tool#communication-preferences).
+`sendPolicy`.
 
 Older versions do not enforce these keys. Before downgrading, remove them from the config
 and restrict sessions with tool and session policy instead.
@@ -123,12 +130,13 @@ Gateway and run `openclaw doctor --fix`. It backs up and merges the sessions.
 
 ### Reset policy
 
-| Key              | Default              | Description                                                                                                                                                  |
-| ---------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `reset.mode`     | `none`               | `none` never resets automatically. `daily` resets at `atHour` local time. `idle` resets after `idleMinutes`. With both limits set, the first to expire wins. |
-| `resetByType`    | unset                | Overrides for `direct`, `group`, and `thread`.                                                                                                               |
-| `resetByChannel` | unset                | Overrides by channel id. A match wins over `resetByType` and `reset`.                                                                                        |
-| `resetTriggers`  | `["/new", "/reset"]` | Messages that reset the session. Matching ignores case. Text after the trigger is kept.                                                                      |
+| Key                 | Default              | Description                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reset.mode`        | `none`               | `none` never resets automatically. `daily` resets at `atHour` local time. `idle` resets after `idleMinutes`. With both limits set, the first to expire wins.                                                                                                                                                                                                                                                        |
+| `resetByType`       | unset                | Overrides for `direct`, `group`, and `thread`.                                                                                                                                                                                                                                                                                                                                                                      |
+| `resetByChannel`    | unset                | Overrides by channel id. A match wins over `resetByType` and `reset`.                                                                                                                                                                                                                                                                                                                                               |
+| `transcriptStorage` | `v1`                 | Storage format for new chats. `v2` (experimental) lets forks share history with the original chat instead of copying it. Existing chats keep their format. After you turn on `v2`, older OpenClaw versions [refuse the database](/reference/database-schemas/versioning), so back up first. Plugins that still use [synchronous session calls](/plugins/sdk-migration/sqlite-async) cannot open or change V2 chats. |
+| `resetTriggers`     | `["/new", "/reset"]` | Messages that reset the session. Matching ignores case. Text after the trigger is kept.                                                                                                                                                                                                                                                                                                                             |
 
 `/new` and `/reset` work in every mode and clear earlier conversation history.
 Automatic resets can carry over recent messages. Heartbeats, automations, and

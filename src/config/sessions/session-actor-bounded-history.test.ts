@@ -84,7 +84,11 @@ it.each([1, 40])("retains settings outside the payload window with %s events", (
     snapshot.events.reduce<number>((sum, event) => sum + bytes(event), 0),
   );
   expect(snapshot.serializedBytes).toBeLessThanOrEqual(maxBytes);
-  expect(snapshot.firstKeptRanges.get("boundary")).toEqual({ startIndex: 3, endIndex: 3 });
+  expect(snapshot.firstKeptRanges.get("boundary")).toEqual({
+    startIndex: 3,
+    endIndex: 3,
+    truncated: true,
+  });
   expect(snapshot.truncated).toBe(true);
 });
 
@@ -322,4 +326,123 @@ it.each([
   // Navigation only: this snapshot is cloned out of memory storage, so a payload would be copied on every read.
   const navigation = { ...prompt("prompt-1", "second"), data: { restart: false } };
   expect(snapshot.skippedPromptCheckpoints).toEqual([{ rawSeq: 2, event: navigation }]);
+});
+
+it.each([
+  { maxEvents: 5, truncated: undefined },
+  { maxEvents: 3, truncated: true },
+])(
+  "reports lost kept history only when $maxEvents events cannot reach it",
+  ({ maxEvents, truncated }) => {
+    const prompt = (id: string, parentId: string) => ({
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp,
+      data: { restart: false },
+    });
+    const events = [
+      message("old", null),
+      message("question", "old"),
+      prompt("prompt-1", "question"),
+      message("answer", "prompt-1"),
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "answer",
+        firstKeptEntryId: "prompt-1",
+        summary: "Earlier work.",
+        tokensBefore: 100,
+        timestamp,
+      },
+      message("next", "summary"),
+      prompt("prompt-2", "next"),
+    ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+    const { snapshot } = readSessionActorBoundedHistory(
+      { hot: hotState(6), events },
+      { maxBytes: 4096, maxEvents },
+    );
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.firstKeptRanges.get("summary")?.truncated).toBe(truncated);
+  },
+);
+
+it.each([
+  { maxEvents: 4, truncated: undefined },
+  { maxEvents: 2, truncated: true },
+])(
+  "compares chat order when $maxEvents events load a reply stored before its question",
+  ({ maxEvents, truncated }) => {
+    const events = [
+      message("old", null),
+      { ...message("answer", "question"), appendMode: "side" },
+      { ...message("question", "old"), appendMode: "side" },
+      {
+        type: "leaf",
+        id: "selected",
+        parentId: "answer",
+        targetId: "answer",
+        appendParentId: "answer",
+        timestamp,
+      },
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "answer",
+        firstKeptEntryId: "question",
+        summary: "Earlier work.",
+        tokensBefore: 100,
+        timestamp,
+      },
+      message("next", "summary"),
+    ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+    const { snapshot } = readSessionActorBoundedHistory(
+      { hot: hotState(5), events },
+      { maxBytes: 4096, maxEvents },
+    );
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.firstKeptRanges.get("summary")?.truncated).toBe(truncated);
+  },
+);
+
+it("keeps a summary-only checkpoint restored at the event limit", () => {
+  const prompt = (id: string, parentId: string) => ({
+    type: "custom",
+    customType: "openclaw.system-prompt",
+    id,
+    parentId,
+    timestamp,
+    data: { restart: false },
+  });
+  const events = [
+    message("old", null),
+    {
+      type: "compaction",
+      id: "summary",
+      parentId: "old",
+      firstKeptEntryId: "summary",
+      summary: "Earlier work.",
+      tokensBefore: 100,
+      timestamp,
+    },
+    message("question", "summary"),
+    message("answer", "question"),
+    prompt("prompt-1", "answer"),
+    prompt("prompt-2", "prompt-1"),
+    prompt("prompt-3", "prompt-2"),
+    prompt("prompt-4", "prompt-3"),
+  ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+  const { snapshot } = readSessionActorBoundedHistory(
+    { hot: hotState(7), events },
+    { maxBytes: 4096, maxEvents: 6 },
+  );
+  expect(snapshot.events.map((event) => (event as { id: string }).id)).toEqual([
+    "summary",
+    "question",
+    "answer",
+    "prompt-4",
+  ]);
+  expect(snapshot.truncated).toBe(true);
+  expect(snapshot.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
 });

@@ -228,6 +228,8 @@ In the Control UI, widget scripts can call the global `sendPrompt(text)` functio
 
 The widget cannot read the agent's reply.
 
+Links inside HTML widgets and embedded canvases in chat do not open a new tab. Ask the agent to put the link in its reply. If the card offers **Pin to dashboard**, you can also pin it and open the link from the [dashboard](/web/dashboards).
+
 ## Dashboard capabilities
 
 The [session permission mode](/gateway/permission-modes) decides how a pinned widget's declared capabilities are approved. Without one, the equivalent exec approval policy applies.
@@ -255,7 +257,7 @@ The tool schema lists active plugin read bindings and action verbs.
 
 Network access is separate. Put exact HTTPS origins in `capabilities.netOrigins`; wildcards, credentials, paths, and query strings are not allowed, and a port must be part of the declared origin.
 
-User-clicked links open in a new tab with `target="_blank"` or a middle click. Script-initiated `window.open` does not work.
+In pinned widgets, user-clicked links open in a new tab with `target="_blank"` or a middle click. Script-initiated `window.open` does not work.
 
 ### Read GitHub Actions runs
 

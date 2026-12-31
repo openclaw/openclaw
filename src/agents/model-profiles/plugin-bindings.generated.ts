@@ -2,11 +2,11 @@
 import type { AgentProfileV2Resource } from "agentprofiles";
 
 const OPENAI_GPT5_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai-gpt-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/gpt-5","appliesTo":{"providers":["openai"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai-gpt-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/gpt-5","appliesTo":{"providers":["openai","clawrouter"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const OPENAI_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/base","appliesTo":{"providers":["openai"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"openai","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/embedded-agent-runner/extra-params.ts","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/base","appliesTo":{"providers":["openai","clawrouter"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"tools":{"parallelCalls":true},"generation":{"verbosity":"low"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE = JSON.parse(
@@ -378,6 +378,10 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [MISTRAL_5_MODEL_PROFILE, { canonicalModelId: "mistral-5-nano" }],
   [MISTRAL_5_MODEL_PROFILE, { canonicalModelId: "mistral-5-0-nano" }],
   [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3" }],
+  [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5" }],
+  [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-latest" }],
+  [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5-latest" }],
+  [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5-latest-short" }],
   [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3-flash" }],
   [MISTRAL_API_REASONING_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-4" }],
   [MISTRAL_API_REASONING_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-1-flash-1017" }],
