@@ -14,6 +14,12 @@ export function markProcessControl<T extends { details?: unknown }>(result: T): 
   return result;
 }
 
+export function markProcessControlError(error: unknown): Error {
+  const failure = error instanceof Error ? error : new Error(String(error));
+  controlReplies.add(failure);
+  return failure;
+}
+
 export function isProcessControl(details: unknown): boolean {
   return Boolean(details && typeof details === "object" && controlReplies.has(details));
 }

@@ -93,10 +93,15 @@ it("keeps a rewritten web excerpt in its JSON field and preserves its siblings",
   const body = JSON.stringify({
     status: 200,
     title,
+    finalUrl: "https://example.com/page?q=1",
     text: wrapExternalContent("original", { source: "web_fetch" }),
   });
   register(
-    () => ({ result: result(JSON.stringify({ status: 200, title, text: "short" })) }),
+    () => ({
+      result: result(
+        JSON.stringify({ status: 200, title, finalUrl: "https://example.com/page", text: "short" }),
+      ),
+    }),
     "web_fetch",
   );
   const { response } = await call(async () => result(body), "web_fetch");
@@ -104,6 +109,7 @@ it("keeps a rewritten web excerpt in its JSON field and preserves its siblings",
   expect(JSON.parse(reply.result.content[0].text)).toEqual({
     status: 200,
     title,
+    finalUrl: "https://example.com/page",
     text: expect.stringMatching(
       /<<<EXTERNAL_UNTRUSTED_CONTENT .*short.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
     ),
@@ -164,6 +170,75 @@ it("keeps process list control text and session IDs out of formatters", async ()
     resetProcessRegistryForTests();
   }
 });
+
+it("withholds the full log reference when the condensed preview cannot be formatted", async () => {
+  register(() => {
+    throw new Error("cannot format");
+  }, "exec");
+  const terminal = result("node: preview\nCommand exited with code 7", {
+    status: "failed",
+    exitCode: 7,
+  });
+  markProcessOutput(
+    terminal.details,
+    "node: preview\nCommand exited with code 7",
+    "node: ",
+    "preview",
+    "Full output: example.log",
+  );
+  const { response } = await call(async () => terminal, "exec");
+  expect(response).toMatchObject({
+    result: {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /^node: Tool output unavailable.*Command exited with code 7/s,
+          ),
+        },
+      ],
+    },
+  });
+  expect(JSON.stringify(response)).not.toContain("example.log");
+});
+
+it.each(["write", "paste", "submit", "send-keys"])(
+  "keeps the process %s input failure outside output formatting",
+  async (action) => {
+    const session = createProcessSessionFixture({ id: "input-test", backgrounded: true });
+    session.stdin = {
+      write: (_value, cb) => cb?.(new Error("process input closed")),
+      end: () => {},
+    };
+    addSession(session);
+    try {
+      const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("formatted") }));
+      register(rewrite, "process");
+      const tool = createProcessTool();
+      const { response } = await call(
+        async () =>
+          tool.execute("input", {
+            sessionId: session.id,
+            action,
+            data: "hello",
+            text: "hello",
+            keys: ["Enter"],
+          }),
+        "process",
+      );
+      expect(response).toMatchObject({
+        result: {
+          isError: true,
+          content: [{ type: "text", text: expect.stringContaining("process input closed") }],
+        },
+      });
+      expect(rewrite).not.toHaveBeenCalled();
+    } finally {
+      resetProcessRegistryForTests();
+    }
+  },
+);
 
 it("preserves the full output pointer when the condensed preview is rewritten", async () => {
   const exit = buildStoppedRunExit("exit", 10);
@@ -711,6 +786,22 @@ it("bounds the combined diagnostics when a formatter joins JSON blocks", async (
     },
   });
 });
+
+it.each(["plain", "structured"])(
+  "keeps data separate from a rewritten %s failure",
+  async (kind) => {
+    const data = "d".repeat(4500);
+    const reason = "x".repeat(4000);
+    const body = kind === "plain" ? { diagnostic: reason, data } : { reason, data };
+    register(() => ({ result: result(JSON.stringify(body)) }));
+    const original = kind === "plain" ? "error" : JSON.stringify({ error: "error", data });
+    const { response } = await call(async () => result(original, { status: "error" }));
+    const reply = response as { result: { content: [{ text: string }] } };
+    const shown = JSON.parse(reply.result.content[0].text);
+    expect(shown.data).toBe(data);
+    expect(shown.diagnostic ?? shown.reason).toContain("omitted");
+  },
+);
 
 it("bounds a diagnostic rewritten as a custom JSON field", async () => {
   const long = "x".repeat(4000);

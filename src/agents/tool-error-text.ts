@@ -209,11 +209,12 @@ function shortenJsonText(text: string, note: string, maxChars: number): string {
 }
 
 function readErrorFields(value: object): Record<string, unknown> {
-  const { error, message, diagnostic } = isRecord(value) ? value : {};
+  const { error, message, diagnostic, reason } = isRecord(value) ? value : {};
   return {
     ...(error === undefined ? {} : { error }),
     ...(message === undefined ? {} : { message }),
     ...(diagnostic === undefined ? {} : { diagnostic }),
+    ...(reason === undefined ? {} : { reason }),
   };
 }
 
@@ -333,7 +334,10 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   if (diagnostic && details.status !== "error" && details.error !== diagnostic) {
     return bounded;
   }
-  const whole = typeof details.mcpServer === "string" || originalPlain.length > 0;
+  const whole =
+    typeof details.mcpServer === "string" ||
+    (originalPlain.length > 0 &&
+      !blocks.some(({ json }) => json && Object.keys(readErrorFields(json.value)).length > 0));
   const shown = new Map<number, string>();
   let remaining = limit - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks

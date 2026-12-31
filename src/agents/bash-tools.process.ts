@@ -41,7 +41,11 @@ import {
   renderExecExitLabel,
 } from "./bash-tools.exec-output.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
-import { markProcessControl, markProcessOutput } from "./bash-tools.process-output.js";
+import {
+  markProcessControl,
+  markProcessControlError,
+  markProcessOutput,
+} from "./bash-tools.process-output.js";
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
@@ -128,15 +132,19 @@ function isWritableStdin(stdin: ManagedRunStdin | undefined): stdin is ManagedRu
 }
 
 async function writeProcessStdin(stdin: ManagedRunStdin, data: string | Buffer) {
-  await new Promise<void>((resolve, reject) => {
-    stdin.write(data, (err) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      stdin.write(data, (err) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      });
     });
-  });
+  } catch (error) {
+    throw markProcessControlError(error);
+  }
 }
 
 function resolvePollWaitMs(value: unknown) {

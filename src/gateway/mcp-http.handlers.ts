@@ -66,7 +66,13 @@ function presentExternalRewrite(
   }
   function frame(before: unknown, after: unknown): unknown {
     if (typeof after === "string") {
-      return before === after ? after : wrap(after);
+      if (
+        typeof before === "string" &&
+        (before === after || findExternalContentFrames(before).length === 0)
+      ) {
+        return after;
+      }
+      return wrap(after);
     }
     if (Array.isArray(after)) {
       return after.map((value, index) =>
@@ -298,7 +304,7 @@ export async function handleMcpJsonRpc(params: {
       if (segment && result !== raw) {
         const first = content[0];
         const last = content.at(-1);
-        const footer = segment.recovery;
+        const footer = details?.middlewareError === true ? undefined : segment.recovery;
         const suffix =
           footer && !content.some((block) => block.type === "text" && block.text.includes(footer))
             ? "\n\n[" + footer + "]" + segment.suffix
@@ -526,6 +532,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       invoked &&
       !isExecLikeToolName(toolName) &&
       !params.signal?.aborted &&
+      !isProcessControl(error) &&
       !isTrustedToolExecutionPreflightError(error) &&
       !readToolExecutionRefusal(error);
     return {
