@@ -224,8 +224,8 @@ unit's profile and state settings, **never as root**. Updates by another non-roo
 are refused.
 
 - `runuser` from util-linux must be installed.
-- After restart, the CLI waits up to 20 minutes for [`/startupz`](/gateway/health#http-checks).
-  On timeout it restores the previous package, not migrated state. If that version
+- After restart, OpenClaw waits up to 20 minutes for [`/startupz`](/gateway/health#http-checks).
+  If startup fails, it restores the previous package, not migrated state. If that version
   cannot start, restore your backup.
 - With `--no-restart`, only the package changes; restart the unit yourself.
 - Automatic core updates do not start when the service account cannot write the
