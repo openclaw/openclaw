@@ -15,7 +15,7 @@ const skillRoot = path.resolve("skills/meme-maker");
 const scriptPath = path.join(skillRoot, "scripts/meme.mjs");
 const template = templates.find((entry) => entry.id === "two-buttons")!;
 
-function renderFixture(format: "svg" | "png", isolated = false) {
+function renderFixture(format: "svg" | "png", isolated = false, texts = ["Fish & chips"]) {
   const root = createTempDir("openclaw-meme-maker-");
   const cache = path.join(root, "cache");
   const imageDir = path.join(cache, "openclaw/meme-maker");
@@ -39,8 +39,6 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
     script = path.join(root, "skill/scripts/meme.mjs");
   }
   const out = path.join(root, `meme.${format}`);
-  const fish = "\u001b]8;;https://example.test/a+b\u0007Fish\u001b]8;;\u0007";
-  const chips = "\u009d8;;https://example.test/c+d\u009cchips\u009d8;;\u009c";
   const result = execFileAsync(
     testNodeExecPath,
     [
@@ -49,8 +47,7 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
       script,
       "render",
       template.id,
-      "--text",
-      `\u001b7\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f\u001b8${chips}\uffff`,
+      ...texts.flatMap((text) => ["--text", text]),
       "--out",
       out,
     ],
@@ -60,8 +57,21 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
 }
 
 describe("meme-maker local rendering", () => {
+  it("rejects captions that exceed the template's available boxes", async () => {
+    const { out, result } = renderFixture("svg", true, ["First", "Second", "Third", "Extra"]);
+    await expect(result).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("has 3 caption boxes, but got 4 captions"),
+    });
+    expect(fs.existsSync(out)).toBe(false);
+  });
+
   it("writes a self-contained SVG with escaped, box-centered text without optional rendering dependencies", async () => {
-    const { image, out, result } = renderFixture("svg", true);
+    const fish = "\u001b]8;;https://example.test/a+b\u0007Fish\u001b]8;;\u0007";
+    const chips = "\u009d8;;https://example.test/c+d\u009cchips\u009d8;;\u009c";
+    const { image, out, result } = renderFixture("svg", true, [
+      `\u001b7\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f\u001b8${chips}\uffff`,
+    ]);
     const { stdout } = await result;
     const svg = fs.readFileSync(out, "utf8");
     expect(stdout).toContain(out);
