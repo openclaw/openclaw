@@ -38,8 +38,10 @@ internal fun ChatActivityLine(
   live: Boolean = false,
   @DrawableRes icon: Int = R.drawable.ic_symbol_layers,
   spokenDetail: String? = null,
+  /** False when the line names something other than the agent’s work. */
+  activity: Boolean = true,
 ) {
-  val description = listOfNotNull(nativeString("Activity: \$summary", label), spokenDetail?.takeIf(String::isNotEmpty)).joinToString(". ")
+  val description = listOfNotNull(if (activity) nativeString("Activity: \$summary", label) else label, spokenDetail?.takeIf(String::isNotEmpty)).joinToString(". ")
   val state = expanded?.let { if (it) nativeString("Expanded") else nativeString("Collapsed") }
   Row(
     modifier =

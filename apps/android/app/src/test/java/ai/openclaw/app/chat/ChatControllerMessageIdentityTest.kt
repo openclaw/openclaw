@@ -275,7 +275,7 @@ class ChatControllerMessageIdentityTest {
           .toolActivity
           ?.toolCallId,
       )
-      assertEquals(listOf("Alex (Slack)", null, null, null, null, null, null, null), controller.messages.value.map { it.senderLabel })
+      assertEquals(listOf("Alex (Slack)", null, null, null, null, null, null, null), controller.messages.value.map { it.sender?.name })
     }
 
   @Test

@@ -4144,6 +4144,7 @@ class ChatController internal constructor(
       timestampMs = System.currentTimeMillis(),
       idempotencyKey = "$runId:user",
       runId = runId,
+      sender = ChatMessageSender(local = true),
     )
   }
 
@@ -9015,7 +9016,8 @@ class ChatController internal constructor(
           (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + CHAT_HISTORY_TRUNCATION_SUFFIX.length && it.text.endsWith(CHAT_HISTORY_TRUNCATION_SUFFIX) }),
       provenance = parseChatMessageProvenance(obj["provenance"]),
       transcriptMarker = parseChatTranscriptMarker(obj, role),
-      senderLabel = obj["senderLabel"].asJsonStringOrNull()?.trim()?.takeIf { role == "user" && it.isNotEmpty() },
+      sender = parseChatMessageSender(obj, role),
+      origin = parseChatMessageOrigin(obj, role),
       provider = obj["provider"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       model = obj["model"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       deliveryMirror = parseChatDeliveryMirror(obj["openclawDeliveryMirror"]),
@@ -9623,6 +9625,16 @@ class ChatController internal constructor(
       publishOutbox()
     }
   }
+
+  /** Whether this reader can still open the chat a message came from. */
+  internal suspend fun canReadSession(sessionKey: String): Boolean =
+    try {
+      fetchSessionDescription(sessionKey) { method, params -> requestGateway(method, params) } != null
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      false
+    }
 
   private suspend fun fetchSessionDescription(
     sessionKey: String,

@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.parseChatMessageContent
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -367,12 +368,7 @@ class ChatMessageViewsTest {
             resolveInlineWidgetResource = { _, _ -> null },
             loadImageArtifact = { null },
             loadMediaArtifact = { _, _, _ -> null },
-            senderLabel =
-              when (body) {
-                "peer body" -> "  Alex (Slack)  "
-                "assistant body", "system body", "live body" -> "Spoofed sender"
-                else -> null
-              },
+            peer = ChatPeer("alex", "Alex (Slack)").takeIf { body == "peer body" },
           )
         }
       }
@@ -380,7 +376,6 @@ class ChatMessageViewsTest {
 
     val userBubble = composeRule.onNode(hasContentDescription("You") and hasText("user body")).assertExists()
     composeRule.onNode(hasContentDescription("Alex (Slack)") and hasText("peer body")).assertExists()
-    composeRule.onNodeWithText("Alex (Slack)", useUnmergedTree = true).assertIsDisplayed()
     val assistantBubble = composeRule.onNode(hasContentDescription("OpenClaw") and hasText("assistant body")).assertExists()
     composeRule.onNode(hasContentDescription("System") and hasText("system body")).assertExists()
     composeRule.onNode(hasContentDescription("OpenClaw") and hasText("live body")).assertExists()
@@ -391,7 +386,6 @@ class ChatMessageViewsTest {
     }
     composeRule.onAllNodesWithText("You", useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("OpenClaw", useUnmergedTree = true).assertCountEquals(0)
-    composeRule.onAllNodesWithText("Spoofed sender", useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("System", useUnmergedTree = true).assertCountEquals(1)
     composeRule.onAllNodesWithText("OpenClaw · Live", useUnmergedTree = true).assertCountEquals(0)
 

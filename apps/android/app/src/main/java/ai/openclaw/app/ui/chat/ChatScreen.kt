@@ -19,6 +19,7 @@ import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
+import ai.openclaw.app.chat.chatMessagePeers
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
@@ -157,6 +158,7 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
+  onOpenAutomation: ((jobId: String) -> Unit)? = null,
   chatUnobscured: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
@@ -853,6 +855,19 @@ internal fun ChatScreen(
       },
     )
   }
+  val peers =
+    remember(messages, reactionViewerId, activeSession?.sharingRole) {
+      chatMessagePeers(messages, reactionViewerId, viewerOwnsChat = activeSession?.sharingRole.let { it == null || it == "owner" })
+    }
+  val origins =
+    rememberChatOriginNavigation(
+      viewModel = viewModel,
+      owner = composerOwner,
+      chatTitle = activeSession?.takeIf { it.peerKind == "group" || it.peerKind == "channel" }?.let { activeSessionTitle },
+      origins = remember(messages) { messages.mapNotNull { it.origin }.distinct() },
+      backEnabled = chatUnobscured,
+      onOpenAutomation = onOpenAutomation,
+    )
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
@@ -914,6 +929,8 @@ internal fun ChatScreen(
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
+    peers = peers,
+    origins = origins,
     onReact =
       if (canReact) {
         { messageId, emoji, remove ->

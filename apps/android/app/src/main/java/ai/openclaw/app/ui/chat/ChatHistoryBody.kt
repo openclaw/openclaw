@@ -9,6 +9,7 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
@@ -92,6 +93,8 @@ internal fun ChatMessageList(
   sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
+  peers: Map<String, ChatPeer>,
+  origins: ChatOriginNavigation,
   onReact: ((String, String, Boolean) -> Unit)?,
   historyLoading: Boolean,
   historyAccess: ChatHistoryAccess,
@@ -175,11 +178,21 @@ internal fun ChatMessageList(
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
       historyPaging = historyPaging,
+      arriving = origins.arriving,
+      onArrived = origins.onArrived,
       onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(ChatHistoryPart.Older) },
     )
 
   val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest }
   val density = LocalDensity.current
+  val listState = readerScroll.listState
+
+  fun peerOf(item: ChatTimelineItem?): ChatPeer? = (item as? ChatTimelineItem.Message)?.let { peers[it.message.id] }
+
+  fun returnPoint(item: ChatTimelineItem): ChatReturnPoint {
+    val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == chatTimelineItemKey(item) }
+    return ChatReturnPoint(sessionKey, fullMessageOwner.agentId, item.sourceEntryId, row?.offset ?: 0)
+  }
   val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
   val minimumHeaderHeight =
@@ -215,6 +228,49 @@ internal fun ChatMessageList(
             key(fullMessageOwner, selectionGeneration, sessionKey) {
               rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
+          val messageBubble: @Composable (ChatTimelineItem.Message) -> Unit = { item ->
+            ChatBubble(
+              codeReaders = codeReaderFor(item),
+              messageId = item.message.id,
+              entryId = item.message.entryId,
+              role = item.message.role,
+              live = false,
+              content = visibleContent(item.message).filter { it.toolActivity == null },
+              timestampMs = item.message.timestampMs,
+              metadata = chatMessageMetadata(item.message),
+              interrupted = item.message.interrupted,
+              reactions = messageReactions[item.message.entryId].orEmpty(),
+              reactionViewerId = reactionViewerId,
+              onReact = onReact,
+              onReplyMessage = onReplyMessage,
+              sessionActionsEnabled = sessionActionsEnabled,
+              onRewindMessage = onRewindMessage,
+              onForkMessage = onForkMessage,
+              speechState = speechState,
+              onToggleListen = onToggleListen,
+              inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+              inlineWidgetResolverReady = healthOk,
+              resolveInlineWidgetResource = resolveInlineWidgetResource,
+              loadImageArtifact = loadImageArtifact,
+              loadMediaArtifact = loadMediaArtifact,
+              sourcePreviews =
+                remember(messages, item.message, sourcePreviewConfig, activeRunId) {
+                  if (item.message.runId == activeRunId || item.hasUnresolvedTools) {
+                    emptyList()
+                  } else {
+                    extractChatSourcePreviews(
+                      messages,
+                      item.message,
+                      ChatSourceLinkContext(sourcePreviewConfig?.gatewayUrl, sourcePreviewConfig?.basePath.orEmpty(), sourcePreviewConfig?.publicOrigin),
+                    )
+                  }
+                },
+              sourcePreviewConfig = sourcePreviewConfig,
+              loadSourceFavicon = loadSourceFavicon,
+              peer = peers[item.message.id],
+              disclosure = { disclosure(item.message) },
+            )
+          }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
               modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
@@ -232,60 +288,40 @@ internal fun ChatMessageList(
                 }
               }
               itemsIndexed(items = timeline.items, key = { _, item -> chatTimelineItemKey(item) }) { index, item ->
-                val spacing = chatRowSpacing(timeline.items.getOrNull(index + 1), item, startsList = !historyPaging.hasOlder && !historyPaging.olderComplete)
+                val spacing = chatRowSpacing(timeline.items.getOrNull(index + 1), item, startsList = !historyPaging.hasOlder && !historyPaging.olderComplete, peer = peerOf(item) != null)
                 ChatTimelineRow(chatTimelineItemKey(item), spacing) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
-                      val messageBubble: @Composable () -> Unit = {
-                        ChatBubble(
-                          codeReaders = codeReaderFor(item),
-                          messageId = item.message.id,
-                          entryId = item.message.entryId,
-                          role = item.message.role,
-                          live = false,
-                          content = visibleContent(item.message).filter { it.toolActivity == null },
-                          timestampMs = item.message.timestampMs,
-                          metadata = chatMessageMetadata(item.message),
-                          interrupted = item.message.interrupted,
-                          reactions = messageReactions[item.message.entryId].orEmpty(),
-                          reactionViewerId = reactionViewerId,
-                          onReact = onReact,
-                          onReplyMessage = onReplyMessage,
-                          sessionActionsEnabled = sessionActionsEnabled,
-                          onRewindMessage = onRewindMessage,
-                          onForkMessage = onForkMessage,
-                          speechState = speechState,
-                          onToggleListen = onToggleListen,
-                          inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
-                          inlineWidgetResolverReady = healthOk,
-                          resolveInlineWidgetResource = resolveInlineWidgetResource,
-                          loadImageArtifact = loadImageArtifact,
-                          loadMediaArtifact = loadMediaArtifact,
-                          sourcePreviews =
-                            remember(messages, item.message, sourcePreviewConfig, activeRunId) {
-                              if (item.message.runId == activeRunId || item.hasUnresolvedTools) {
-                                emptyList()
-                              } else {
-                                extractChatSourcePreviews(
-                                  messages,
-                                  item.message,
-                                  ChatSourceLinkContext(sourcePreviewConfig?.gatewayUrl, sourcePreviewConfig?.basePath.orEmpty(), sourcePreviewConfig?.publicOrigin),
-                                )
-                              }
-                            },
-                          sourcePreviewConfig = sourcePreviewConfig,
-                          loadSourceFavicon = loadSourceFavicon,
-                          senderLabel = item.message.senderLabel,
-                          disclosure = { disclosure(item.message) },
-                        )
+                      val message: @Composable () -> Unit = {
+                        val origin = item.message.origin
+                        val peer = peerOf(item)
+                        when {
+                          origin != null -> {
+                            Column(verticalArrangement = Arrangement.spacedBy((-2).dp)) {
+                              ChatOriginLine(origin, origins) { returnPoint(item) }
+                              messageBubble(item)
+                            }
+                          }
+
+                          peer != null && peer.key != peerOf(timeline.items.getOrNull(index + 1))?.key -> {
+                            Column {
+                              ChatPeerName(peer, origins)
+                              messageBubble(item)
+                            }
+                          }
+
+                          else -> {
+                            messageBubble(item)
+                          }
+                        }
                       }
                       key(fullMessageOwner, selectionGeneration) {
                         val answer = sideAnswers[item.message.id]
                         if (answer == null) {
-                          messageBubble()
+                          message()
                         } else {
                           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            messageBubble()
+                            message()
                             val label = nativeString("Side answer")
                             ChatBubbleContainer(
                               user = false,
@@ -298,6 +334,10 @@ internal fun ChatMessageList(
                           }
                         }
                       }
+                    }
+
+                    is ChatTimelineItem.IncomingMessages -> {
+                      key(fullMessageOwner, selectionGeneration) { ChatIncomingMessages(item, origins, { returnPoint(item) }, messageBubble) }
                     }
 
                     is ChatTimelineItem.OutboxCommand -> {
