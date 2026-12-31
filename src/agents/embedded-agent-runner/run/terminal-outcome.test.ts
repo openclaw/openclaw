@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it } from "vitest";
 import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
-import { addSession } from "../../bash-process-registry.js";
+import { addSession, type ProcessSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import {
@@ -455,12 +455,13 @@ describe("silent model with background work", () => {
       requesterRunId,
       status: "running",
     });
-  const startCommand = (notifyOnExit: boolean) =>
+  const startCommand = (facts: Partial<ProcessSession>) =>
     addSession(
       Object.assign(createProcessSessionFixture({ id: "command", backgrounded: true }), {
         sessionKey: "agent:main:main",
         startedByRunId: "run-1",
-        notifyOnExit,
+        notifyOnExit: true,
+        ...facts,
       }),
     );
   const child = {
@@ -472,7 +473,12 @@ describe("silent model with background work", () => {
 
   it.each([
     { name: "a picture", start: () => startPicture("run-1"), yields: true },
-    { name: "a command", start: () => startCommand(true), yields: true },
+    { name: "a command", start: () => startCommand({ replyOnExit: true }), yields: true },
+    {
+      name: "a service the user is waiting for",
+      start: () => startCommand({ replyOnExit: true, independentService: true }),
+      yields: true,
+    },
     { name: "a sub-agent", spawns: [child], yields: true },
     { name: "nothing", yields: false },
     { name: "another run's picture", start: () => startPicture("run-0"), yields: false },
@@ -492,11 +498,11 @@ describe("silent model with background work", () => {
       },
       yields: false,
     },
-    { name: "a command that will not report", start: () => startCommand(false), yields: false },
+    { name: "a command nobody is waiting for", start: () => startCommand({}), yields: false },
     { name: "a one-shot CLI run", spawns: [child], run: { oneShotCliRun: true }, yields: false },
     {
       name: "an automation's command",
-      start: () => startCommand(true),
+      start: () => startCommand({ replyOnExit: true }),
       run: { jobId: "job-1" },
       yields: false,
     },

@@ -6,7 +6,7 @@ import {
   projectAgentRunAttemptTerminal,
   type AgentRunTerminalOutcome,
 } from "../../agent-run-terminal-outcome.js";
-import { hasPendingExecResultFromRun } from "../../bash-process-registry.js";
+import { hasAwaitedExecResultFromRun } from "../../bash-process-registry.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import { hasPendingMediaGenerationFromRun } from "../../media-generation-activity.js";
 import { copyCoreTtsAttemptResultProvenance } from "../../tools/tts-tool-result-provenance.js";
@@ -98,7 +98,7 @@ export function yieldSilentTurnToOwedResult(
     !(
       hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) ||
       hasPendingMediaGenerationFromRun(run.runId) ||
-      hasPendingExecResultFromRun(run.runId)
+      hasAwaitedExecResultFromRun(run.runId)
     )
   ) {
     return { attempt, terminalState };

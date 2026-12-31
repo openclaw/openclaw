@@ -344,6 +344,12 @@ export function listAwaitedExitsInDelivery(): ProcessSession[] {
   );
 }
 
+export function hasAwaitedExecResultFromRun(runId: string): boolean {
+  return [...listRunningSessions(), ...listAwaitedExitsInDelivery()].some(
+    (session) => session.startedByRunId === runId && isExitResultAwaited(session),
+  );
+}
+
 export function hasExecYieldWake(chat: ExecChat): boolean {
   if (
     hasPendingExitWake(chat) ||
