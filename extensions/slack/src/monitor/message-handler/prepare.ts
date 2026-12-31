@@ -1305,6 +1305,7 @@ export async function prepareSlackMessage(params: {
     channelConfig,
     replyTarget,
     ctxPayload,
+    queuedMessage: resolvedMessageContent.queuedMessage,
     readQueuedThreadStarter: refreshThreadContext
       ? async (signal) => {
           const latest =
