@@ -15,11 +15,15 @@ import androidx.compose.ui.res.vectorResource
 /** The release the Gateway announced, or null when it runs that release or announced none. */
 internal val GatewayUpdateAvailableSummary.newerVersion: String? get() = latestVersion?.takeIf { it != currentVersion }
 
+/** A Gateway that follows the source branch can be behind without its version changing. */
+internal val GatewayUpdateAvailableSummary.isBehind: Boolean get() = newerVersion != null || (commitsBehind ?: 0) > 0
+
 /** Shows what the Gateway runs. Updating it happens on its computer or web dashboard, never on this phone. */
 @Composable
 internal fun GatewayUpdateScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
   onOpenTab: (Tab) -> Unit,
 ) {
   val connected by viewModel.isConnected.collectAsState()
@@ -32,7 +36,7 @@ internal fun GatewayUpdateScreen(
   SettingsPage(title = SettingsRoute.GatewayUpdate.title.resolveNativeTextResource(), onBack = onBack) {
     when {
       !connected -> {
-        GatewayOfflineStatus(viewModel)
+        GatewayOfflineStatus(viewModel) { onOpenRoute(SettingsRoute.Gateway) }
       }
 
       runtime == null -> {
@@ -47,12 +51,13 @@ internal fun GatewayUpdateScreen(
             value =
               when {
                 newer != null -> nativeString("\$version available", newer)
+                update?.isBehind == true -> nativeString("Update available")
                 update != null -> nativeString("Up to date")
                 else -> nativeString("None reported")
               },
           )
         }
-        if (newer != null) SettingsCopy(nativeString("Update \$gatewayName from the web dashboard or command line.", name))
+        if (update?.isBehind == true) SettingsCopy(nativeString("Update \$gatewayName from the web dashboard or command line.", name))
         SettingsList {
           SettingsRow(
             title = nativeString("Open dashboard"),
@@ -65,20 +70,25 @@ internal fun GatewayUpdateScreen(
   }
 }
 
-/** Says the Gateway cannot be reached and offers to try again. */
+/** Says why the Gateway cannot be used: try again when it is offline, or [onOpenGateway] when it needs something first. */
 @Composable
-internal fun GatewayOfflineStatus(viewModel: MainViewModel) {
+internal fun GatewayOfflineStatus(
+  viewModel: MainViewModel,
+  onOpenGateway: () -> Unit,
+) {
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val name = settingsGatewayName(viewModel)
+  val state = gatewaySummary(connection)
+  val offline = state == nativeString("Not connected")
   SettingsStatus {
     if (connection.statusText.contains("connecting", ignoreCase = true)) {
       ClawStatusStrip(nativeString("Reconnecting to \$gatewayName", name))
     } else {
       ClawStatusStrip(
-        text = nativeString("\$gatewayName is offline", name),
+        text = if (offline) nativeString("\$gatewayName is offline", name) else state,
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
-        actionLabel = nativeString("Retry"),
-        onAction = viewModel::refreshGatewayConnection,
+        actionLabel = if (offline) nativeString("Retry") else nativeString("Open Gateway"),
+        onAction = if (offline) viewModel::refreshGatewayConnection else onOpenGateway,
       )
     }
   }

@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,9 +74,11 @@ internal fun AboutSettingsScreen(
         )
       }
     }
+    val copyBuildDetails = nativeString("Copy build details")
     SettingsGroup(nativeString("App")) {
       SettingsRow(
         title = nativeString("Build"),
+        modifier = Modifier.semantics { onClick(label = copyBuildDetails, action = null) },
         value = BuildConfig.VERSION_CODE.toString(),
         onClick = {
           context.copyTextWithConfirmation(
@@ -120,7 +123,7 @@ private fun AboutGatewayRow(
     }
 
     !connected -> {
-      GatewayOfflineStatus(viewModel)
+      GatewayOfflineStatus(viewModel) { onOpenRoute(SettingsRoute.Gateway) }
     }
 
     runtime == null -> {
@@ -132,7 +135,7 @@ private fun AboutGatewayRow(
         title = name,
         icon = icon,
         detail = nativeString("Gateway runtime \$version", runtime),
-        value = nativeString("Update available").takeIf { update?.newerVersion != null },
+        value = nativeString("Update available").takeIf { update?.isBehind == true },
         onClick = { onOpenRoute(SettingsRoute.GatewayUpdate) },
       )
     }

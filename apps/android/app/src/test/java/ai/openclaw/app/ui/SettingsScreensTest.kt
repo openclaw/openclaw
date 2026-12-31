@@ -8,7 +8,12 @@ import ai.openclaw.app.GatewayUsageProviderSummary
 import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
+import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.verbatimText
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -257,6 +262,15 @@ class SettingsScreensTest {
 
     assertEquals(listOf("Theme default", "Yellow", "Red", "Coral", "Amber", "Mint", "Teal", "Blue", "Violet", "Pink"), descriptions)
     assertEquals("#267C93", appearanceAccentName(0xFF267C93))
+  }
+
+  @Test
+  fun gatewayBehindItsSourceBranchHasAnUpdateEvenWithTheSameVersion() {
+    fun isBehind(details: String) = parseGatewayUpdateAvailableSummary(Json.parseToJsonElement("""{"currentVersion":"1.0.0",$details}""").jsonObject)?.isBehind
+
+    assertEquals(true, isBehind(""""latestVersion":"1.0.0","commitsBehind":3"""))
+    assertEquals(true, isBehind(""""latestVersion":"1.0.1""""))
+    assertEquals(false, isBehind(""""latestVersion":"1.0.0","commitsBehind":0"""))
   }
 
   private fun settingsSource(fileName: String): String {
