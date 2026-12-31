@@ -58,7 +58,8 @@ import { authorizeExistingGatewayDevice } from "./connect-existing-device.js";
 import {
   checkNodeIdentityHolder,
   formatNodeIdentityConflictMessage,
-  formatNodeIdentityReplacementMessage,
+  formatNodeIdentityConflictRefusal,
+  formatNodeIdentityReplacementAttemptMessage,
   nodeIdentityPeerFromSession,
 } from "./connect-node-identity-conflict.js";
 import { startGatewayNodePairingSshApproval } from "./connect-node-pairing-ssh.js";
@@ -695,31 +696,39 @@ export async function authorizeGatewayConnectDevice(
             platform: connectParams.client.platform,
             deviceFamily: connectParams.client.deviceFamily,
           },
+          pinned: { platform: paired.platform, deviceFamily: paired.deviceFamily },
         });
         if (holderCheck.kind === "conflict") {
-          const message = formatNodeIdentityConflictMessage({
+          const peers = {
             deviceId: device.id,
             holder: nodeIdentityPeerFromSession(holderCheck.holder),
             refused: incoming,
-          });
-          logGateway.warn(message);
+          };
+          logGateway.warn(formatNodeIdentityConflictMessage(peers));
           setHandshakeState("failed");
           setCloseCause("device-identity-in-use", {
             deviceId: device.id,
             holderConnId: holderCheck.holder.connId,
           });
-          sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, message, {
-            details: { code: ConnectErrorDetailCodes.DEVICE_IDENTITY_IN_USE, deviceId: device.id },
-          });
+          sendHandshakeErrorResponse(
+            ErrorCodes.UNAVAILABLE,
+            formatNodeIdentityConflictRefusal(peers),
+            {
+              details: {
+                code: ConnectErrorDetailCodes.DEVICE_IDENTITY_IN_USE,
+                deviceId: device.id,
+              },
+            },
+          );
           close(1008, "device identity in use by another live node");
           return undefined;
         }
         if (holderCheck.kind === "replacement") {
           logGateway.info(
-            formatNodeIdentityReplacementMessage({
+            formatNodeIdentityReplacementAttemptMessage({
               deviceId: device.id,
               previous: nodeIdentityPeerFromSession(holderCheck.holder),
-              replacement: incoming,
+              incoming,
             }),
           );
         }

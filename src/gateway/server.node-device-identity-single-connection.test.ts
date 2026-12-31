@@ -26,7 +26,7 @@ import { installGatewayTestHooks, startServer } from "./test-helpers.js";
 installGatewayTestHooks({ scope: "suite" });
 
 type Client = Awaited<ReturnType<typeof connectGatewayClient>>;
-type Platform = { platform: string; deviceFamily: string };
+type Platform = { platform: string; deviceFamily?: string };
 const gatewayVersion = resolveRuntimeServiceVersion(process.env);
 const linuxNode: Platform = { platform: "linux", deviceFamily: "Linux" };
 const macNode: Platform = { platform: "macos", deviceFamily: "Mac" };
@@ -37,7 +37,11 @@ describe("one device identity, two live nodes", () => {
   const clients: Client[] = [];
   const cleanups: (() => Promise<void>)[] = [];
 
-  async function sharedIdentity(label: string) {
+  async function sharedIdentity(
+    label: string,
+    pin: Platform = linuxNode,
+    clientId: string = GATEWAY_CLIENT_NAMES.NODE_HOST,
+  ) {
     const state = await createOpenClawTestState({ label, applyEnv: false });
     cleanups.push(state.cleanup);
     const identity = loadOrCreateDeviceIdentity({ env: state.env });
@@ -46,14 +50,14 @@ describe("one device identity, two live nodes", () => {
       publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
       role: "node",
       scopes: [],
-      clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
+      clientId,
       clientMode: GATEWAY_CLIENT_MODES.NODE,
-      ...linuxNode,
+      ...pin,
     });
     await approveDevicePairing(request.request.requestId, { callerScopes: [] });
     const { request: nodeRequest } = await requestNodePairing({
       nodeId: identity.deviceId,
-      ...linuxNode,
+      ...pin,
       commands: [],
     });
     await approveNodePairing(nodeRequest.requestId, {
@@ -62,12 +66,17 @@ describe("one device identity, two live nodes", () => {
     return identity;
   }
 
-  async function connectNode(identity: DeviceIdentity, displayName: string, platform: Platform) {
+  async function connectNode(
+    identity: DeviceIdentity,
+    displayName: string,
+    platform: Platform,
+    clientName: string = GATEWAY_CLIENT_NAMES.NODE_HOST,
+  ) {
     const client = await connectGatewayClient({
       url: `ws://127.0.0.1:${port}`,
       token: "secret",
       role: "node",
-      clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
+      clientName,
       clientDisplayName: displayName,
       clientVersion: gatewayVersion,
       // A copied state directory copies the node id the host reports as its instance.
@@ -99,9 +108,10 @@ describe("one device identity, two live nodes", () => {
 
   function expectIdentityInUse(deviceId: string, holder: string, refused: string) {
     return expect.objectContaining({
+      // The holder's address, connection id and connection time stay in the Gateway log.
       message: expect.stringMatching(
         new RegExp(
-          `device identity already in use.*device=${deviceId}.*holder=\\[name=${holder} .*refused=\\[name=${refused} `,
+          `^(?!.*(?: ip=| conn=| since=))device identity already in use.*device=${deviceId}.*holder=\\[name=${holder} .*refused=\\[name=${refused} `,
         ),
       ),
       details: expect.objectContaining({
@@ -133,6 +143,16 @@ describe("one device identity, two live nodes", () => {
     await connectNode(identity, "node-a", linuxNode);
 
     await connectNode(identity, "node-a-replacement", linuxNode);
+    expect((await connectedNode(identity.deviceId))?.displayName).toBe("node-a-replacement");
+  });
+
+  test("a reconnect the approved pin admits replaces the holder, even when the holder reported more", async () => {
+    // The iOS pairing pinned no device family; the holder reports one and the reconnect omits it.
+    const ios = GATEWAY_CLIENT_NAMES.IOS_APP;
+    const identity = await sharedIdentity("unpinned-family", { platform: "iOS 18.1" }, ios);
+    await connectNode(identity, "node-a", { platform: "iOS 18.1", deviceFamily: "iPhone" }, ios);
+
+    await connectNode(identity, "node-a-replacement", { platform: "iOS 18.1" }, ios);
     expect((await connectedNode(identity.deviceId))?.displayName).toBe("node-a-replacement");
   });
 

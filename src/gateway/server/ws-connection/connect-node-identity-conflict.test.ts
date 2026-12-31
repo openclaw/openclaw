@@ -3,13 +3,15 @@ import type { NodeConnectivityResult, NodeSession } from "../../node-session.typ
 import {
   checkNodeIdentityHolder,
   formatNodeIdentityConflictMessage,
-  formatNodeIdentityReplacementMessage,
+  formatNodeIdentityConflictRefusal,
+  formatNodeIdentityReplacementAttemptMessage,
   nodeIdentityPeerFromSession,
 } from "./connect-node-identity-conflict.js";
 
 const nodeHost = { clientId: "node-host", clientMode: "node" } as const;
 const linuxClaim = { ...nodeHost, platform: "linux", deviceFamily: "Linux" };
 const macClaim = { ...nodeHost, platform: "macos", deviceFamily: "Mac" };
+const linuxPin = { platform: "linux", deviceFamily: "Linux" };
 
 function session(connId: string, extra: Partial<NodeSession> = {}): NodeSession {
   return {
@@ -33,12 +35,18 @@ function registry(sessions: (NodeSession | undefined)[], probe: NodeConnectivity
   };
 }
 
-const check = (reg: ReturnType<typeof registry>, claim = macClaim, connId = "new") =>
+const check = (
+  reg: ReturnType<typeof registry>,
+  claim: { platform?: string; deviceFamily?: string } = macClaim,
+  connId = "new",
+  pinned: { platform?: string; deviceFamily?: string } = linuxPin,
+) =>
   checkNodeIdentityHolder({
     registry: reg,
     nodeId: "device-1",
     connId,
-    claim,
+    claim: { ...nodeHost, ...claim },
+    pinned,
     probeTimeoutMs: 50,
   });
 
@@ -66,8 +74,29 @@ describe("checkNodeIdentityHolder", () => {
     const holder = session("old", { platform: "macos", deviceFamily: "Mac" });
     const reg = registry([holder], { ok: true });
     await expect(
-      check(reg, { ...nodeHost, platform: "darwin", deviceFamily: "Mac" }),
+      check(reg, { platform: "darwin", deviceFamily: "Mac" }, "new", {
+        platform: "macos",
+        deviceFamily: "Mac",
+      }),
     ).resolves.toEqual({ kind: "replacement", holder });
+  });
+
+  test("a claim the approved pin admits is a replacement, whatever the holder reports", async () => {
+    // The pairing pinned no family; the holder reported one and the reconnect omits it.
+    const holder = session("old", { deviceFamily: "Linux" });
+    const reg = registry([holder], { ok: true });
+    await expect(check(reg, { platform: "linux" }, "new", { platform: "linux" })).resolves.toEqual({
+      kind: "replacement",
+      holder,
+    });
+    expect(reg.checkConnectivity).not.toHaveBeenCalled();
+  });
+
+  test("a claim the approved pin refuses is probed even when it matches the holder", async () => {
+    const holder = session("old", { platform: "macos", deviceFamily: "Mac" });
+    const reg = registry([holder], { ok: true });
+    await expect(check(reg, macClaim)).resolves.toEqual({ kind: "conflict", holder });
+    expect(reg.checkConnectivity).toHaveBeenCalledWith("device-1", 50);
   });
 
   test("another platform against a holder that answers is a live conflict", async () => {
@@ -110,14 +139,36 @@ test("the conflict message names both connections and the cause", () => {
   expect(message).toContain("copied state directory");
 });
 
-test("the replacement message names both connections", () => {
-  const message = formatNodeIdentityReplacementMessage({
+test("the refusal sent to the node names both sides without connection details", () => {
+  const message = formatNodeIdentityConflictRefusal({
+    deviceId: "device-1",
+    holder: nodeIdentityPeerFromSession(session("old", { displayName: "node-a" })),
+    refused: {
+      connId: "new",
+      displayName: "node-b",
+      platform: "macos",
+      deviceFamily: "Mac",
+      remoteIp: "192.0.2.20",
+    },
+  });
+  expect(message).toContain(
+    "device=device-1 holder=[name=node-a platform=linux family=Linux] refused=[name=node-b platform=macos family=Mac];",
+  );
+  expect(message).toContain("copied state directory");
+  for (const leaked of ["192.0.2.10", "192.0.2.20", "ip=", "conn=", "since=", "2026-12-15"]) {
+    expect(message).not.toContain(leaked);
+  }
+});
+
+test("the replacement attempt message names both connections", () => {
+  const message = formatNodeIdentityReplacementAttemptMessage({
     deviceId: "device-1",
     previous: nodeIdentityPeerFromSession(session("old", { displayName: "node-a" })),
-    replacement: { connId: "new", displayName: "node-b", platform: "linux" },
+    incoming: { connId: "new", displayName: "node-b", platform: "linux" },
   });
+  expect(message).toContain("would replace a live connection");
   expect(message).toContain("previous=[name=node-a ");
   expect(message).toContain(
-    "replacement=[name=node-b platform=linux family=<none> ip=unknown-ip conn=new]",
+    "incoming=[name=node-b platform=linux family=<none> ip=unknown-ip conn=new]",
   );
 });
