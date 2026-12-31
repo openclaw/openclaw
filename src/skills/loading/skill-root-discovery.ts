@@ -11,13 +11,18 @@ import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
   readClawHubSkillsLockfileStatusSync,
 } from "../lifecycle/clawhub-store.js";
-import type { LocalSkillLoadDiagnostic } from "./local-loader.js";
 import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import { compactSkillPath } from "./skill-paths.js";
 import { tryRealpath } from "./symlink-targets.js";
 import type { ResolvedSkillDiscoveryLimits } from "./workspace-skill-sources.types.js";
 
 export type { ResolvedSkillDiscoveryLimits } from "./workspace-skill-sources.types.js";
+
+export type LocalSkillLoadDiagnostic = {
+  kind: "read" | "invalid";
+  path: string;
+  message: string;
+};
 
 const skillsLogger = createSubsystemLogger("skills");
 const reportedEscapedSkillPaths = new Map<string, string>();
