@@ -1,0 +1,218 @@
+import { createHash, randomUUID } from "node:crypto";
+import { renameSync, writeFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual as same } from "node:util";
+import { it } from "vitest";
+import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
+import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
+import { isCompletionCheckRequest, writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
+import { onAgentEvent } from "../infra/agent-events.js";
+import { readInterSessionPromptEnvelope } from "../sessions/input-provenance.js";
+import { getAttachedBackend, getSessionControllerOperation } from "../sessions/session-controller.state.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
+import { createSubagentModelConfig, findSubagentSpawnReceipt, type SpawnReceipt } from "./server.subagent-stop-settlement.product.test-support.js";
+import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+
+const title="keeps the first message yield scoped to the middle task's own child and delivers its completion once";
+const note='waitFor: "message" was not applied: this turn yielded for its own pending child completions or background commands, which resume this session. Omit waitFor when yielding for them.';
+const pauseText="A child is paused awaiting a continuation";
+const handoff="Waiting for the leaf check.";
+const digest=(s:string)=>createHash("sha256").update(s).digest("base64url");
+function need(ok:unknown):asserts ok { if(!ok)throw Error("Incomplete child wait observation"); }
+const id=(x:unknown):x is string=>typeof x==="string" && !!x;
+type Obj=Record<string,unknown>;
+function obj(x:unknown):Obj {need(x && typeof x==="object" && !Array.isArray(x));return x as Obj;}
+function result(x:unknown):Obj {
+  if(typeof x==="string")return result(JSON.parse(x));
+  if(Array.isArray(x)){need(x.length===1 && ["text","input_text"].includes(String(x[0]?.type)));return result(x[0].text);}
+  const o=obj(x);if(id(o.status))return o;if(o.details)return result(o.details);return result(o.content);
+}
+type Kind="middle"|"leaf";
+type R=NonNullable<ReturnType<typeof subagentRuns.get>>;
+type Wake={run:string;source:string;sourceKey:string;task:string;to:string;parent:string;body:string;final:string};
+const spec=(name:string,args:Obj)=>({name,args,call:"call_"+randomUUID(),item:"fc_"+randomUUID()});
+type Tool=ReturnType<typeof spec>;
+function issue(res:ServerResponse,s:Tool){writeToolCallResponse(res,{...{type:"function_call",name:s.name,call_id:s.call,status:"completed"},id:s.item,arguments:JSON.stringify(s.args)},"resp_"+randomUUID(),10,2);}
+function pair(a:Obj[],s:Tool){
+  const calls=a.filter(x=>x.type==="function_call" && x.call_id===s.call),outs=a.filter(x=>x.type==="function_call_output" && x.call_id===s.call);
+  need(calls.length===1 && outs.length===1 && calls[0]!.name===s.name && same(JSON.parse(String(calls[0]!.arguments)),s.args));
+  const index=a.indexOf(outs[0]!);need(index>a.indexOf(calls[0]!));return {index,output:outs[0]!.output};
+}
+function receive(a:Obj[],index:number,w:Wake,title:string){
+  const tail=a.slice(index+1);need(tail.length>0);
+  const edge=tail.findLastIndex(x=>x.role!=="user");
+  const users=tail.slice(edge+1);need(users.length>0);
+  const matches=users.flatMap((x,i)=>{
+    const parts=Array.isArray(x.content)?x.content:[{type:"input_text",text:x.content}];
+    if(parts.length!==1 || parts[0]?.type!=="input_text" || !id(parts[0]?.text))return [];
+    const framed=parts[0].text.replace(/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [\w+:/-]+\][ \t]+/u,"");
+    const env=readInterSessionPromptEnvelope(framed);
+    if(env && (env.provenance.sourceTool!=="subagent_settle" || env.provenance.sourceSessionKey!==w.sourceKey))return [];
+    const current=env?framed.slice(env.length):framed;
+    return current===w.body?[{i,current}]:[];
+  });
+  need(matches.length===1 && matches[0]!.i===users.length-1);
+  const current=matches[0]!.current;
+  const header="1. Child task:\n<prompt-data>\n"+title+"\n</prompt-data>\nstatus: ok\nChild result:\n<prompt-data>\n";
+  const cut=current.split(header),end="\n</prompt-data>";need(cut.length===2 && cut[0]!.includes("Child completion results:\n\n") && cut[1]!.endsWith(end));
+  const text=cut[1]!.slice(0,-end.length);need(text===w.final && !text.includes("<prompt-data>") && !current.includes(pauseText));
+  return {text,current};
+}
+
+it(title,{timeout:150_000,retry:0},async ctx=>{
+  const binding={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  const root=randomUUID(),tasks={middle:"Check the folio using a leaf runner "+randomUUID()+".",leaf:"Check the folio number "+randomUUID()+"."};
+  const models={root:"folio-root",middle:"folio-middle",leaf:"folio-leaf"};
+  const spawn=(kind:Kind)=>spec("sessions_spawn",{task:tasks[kind],taskName:"folio_"+kind,model:"synthetic/"+models[kind],context:"isolated"});
+  const ms=spawn("middle"),ls=spawn("leaf"),ry=spec("sessions_yield",{}),my=spec("sessions_yield",{waitFor:"message",acknowledgment:handoff});
+  const release=createDeferred<boolean>(),signal=AbortSignal.any([ctx.signal,AbortSignal.timeout(115000)]);
+  const state=await createOpenClawTestState({label:"folio-child-wait"});
+  let key="",sid="",seq=0,stage="startup",broken=false,closing=false,leafHeld=false,leafText="",report="",nativeStarts=0,nativeResults=0,pairs=0;
+  let messageWait=0,pauseRecords=0,rootNotices=0,samples=0,publications=0,rootInputs=0,midInputs=0,openings=0,rootYieldCount=0,midYieldCount=0;
+  const T:Record<string,number>={},tick=(s:string)=>{need(T[s]===undefined);T[s]=++seq;};
+  const e:Record<string,unknown>={...binding,time:T,root:digest(root),expectedNote:digest(note),expectedAck:digest(handoff),calls:{middleSpawn:digest(ms.call),leafSpawn:digest(ls.call),rootYield:digest(ry.call),middleYield:digest(my.call)}};
+  const rows:Partial<Record<Kind,SpawnReceipt>>={},receipts:Partial<Record<Kind,boolean>>={};
+  const wakes:Partial<Record<Kind,Wake>>={},consumed:Partial<Record<Kind,string>>={};
+  const backend=(k:string)=>{const o=getSessionControllerOperation(k);return o && getAttachedBackend(o)?.runId;};
+  function currentOriginal(kind:Kind){
+    const parent=kind==="middle"?root:rows.middle?.runId,owner=kind==="middle"?key:rows.middle?.childSessionKey;
+    const candidates=[...subagentRuns.values()].filter(x=>x.requesterSessionKey===owner && x.requesterTurnRunId===parent &&
+      x.task===tasks[kind] && (x.taskRunId??x.runId)===x.runId && x.expectsCompletionMessage===true && !x.collect);
+    need(candidates.length===1);const c=candidates[0]!;const prev=rows[kind];if(prev)need(prev.runId===c.runId && prev.childSessionKey===c.childSessionKey);
+    rows[kind]={runId:c.runId,childSessionKey:c.childSessionKey};return c;
+  }
+  function accept(kind:Kind,a:Obj[],s:Tool){
+    const got=findSubagentSpawnReceipt(pair(a,s).output);need(got && !receipts[kind]);const c=currentOriginal(kind);
+    need(got.runId===c.runId && got.childSessionKey===c.childSessionKey && (c.taskRunId??c.runId)===got.runId && c.requesterTurnRunId);
+    e[kind]={call:digest(s.call),run:digest(got.runId),key:digest(got.childSessionKey),registered:digest(c.runId),registeredKey:digest(c.childSessionKey),
+      owner:digest(c.requesterSessionKey),issuer:digest(c.requesterTurnRunId),task:digest(c.taskRunId??c.runId)};
+    receipts[kind]=true;tick(kind+"Accepted");
+  }
+  function inspect(kind:Kind,c:R){
+    const original=rows[kind];if(!original || c.childSessionKey!==original.childSessionKey || (c.taskRunId??c.runId)!==original.runId)return;
+    const parent=kind==="leaf"?rows.middle?.runId:root,to=kind==="leaf"?rows.middle?.childSessionKey:key;
+    need(c.requesterSessionKey===to);
+    if(kind==="middle"){
+      samples=Math.min(10000,samples+1);
+      if(c.waitForMessage===true)messageWait++;
+      if(c.requesterSettleWake?.pauseNotice)pauseRecords++;
+      need(!messageWait && !pauseRecords);
+    }
+    const w=c.requesterSettleWake,d=c.delivery?.requesterDelivery,p=w?.privateInput,previous=wakes[kind];
+    if(previous && d?.state==="consumed" && d.runId===previous.run)consumed[kind]=d.runId;
+    if(!p || !d || d.state!=="waiting" || d.runId!==p.runId)return;
+    need(id(parent) && id(to) && w?.requesterRunId===parent && w.requesterYieldBatch===true && same(w.batchRunIds,[c.runId]) && !w.pauseNotice);
+    const final=c.completion?.terminalReply;need(c.execution.outcome?.status==="ok" && final?.disposition==="visible" && id(final.text) && id(p.message));
+    const found={run:p.runId,source:c.runId,sourceKey:c.childSessionKey,task:original.runId,to,parent,body:p.message,final:final.text};
+    if(previous)need(same(previous,found));else wakes[kind]=found;
+  }
+  const watch=()=>{if(closing || broken)return;try{for(const c of subagentRuns.values()){inspect("middle",c);inspect("leaf",c);}}catch{broken=true;}};
+  const stop=subscribeSubagentRunChanges("projection",({runIds,sessionKeys})=>{
+    const m=rows.middle;
+    if(m && (!runIds?.length || runIds.some(run=>run===m.runId || subagentRuns.get(run)?.taskRunId===m.runId) || sessionKeys?.includes(m.childSessionKey)))
+      publications=Math.min(10000,publications+1);
+    watch();
+  });
+  tick("subscribed");
+  const stopNative=onAgentEvent(ev=>{
+    if(closing || ev.stream!=="tool" || ev.data.name!=="sessions_yield" || ev.runId===root || !["start","result"].includes(String(ev.data.phase)))return;
+    try{watch();need(!broken);const m=rows.middle;need(m && ev.runId===m.runId && (!ev.sessionKey || ev.sessionKey===m.childSessionKey));
+      const i=ev.data.toolCallId;need(i===my.call || i===my.call+"|"+my.item);
+      if(ev.data.phase==="start"){need(++nativeStarts===1 && same(ev.data.args,my.args));tick("nativeStart");
+        e.start={run:digest(ev.runId),call:digest(my.call),waitFor:"message",ack:digest(handoff)};return;}
+      const out=result(ev.data.result);need(++nativeResults===1 && nativeStarts===1 && ev.data.isError===false && out.status==="yielded" && out.note===note && out.acknowledgment===handoff);
+      tick("nativeResult");e.result={run:digest(ev.runId),call:digest(my.call),status:out.status,note:digest(out.note),ack:digest(out.acknowledgment)};
+    }catch{broken=true;}
+  });
+  const until=async(fn:()=>boolean|Promise<boolean>)=>{const end=performance.now()+45000;do{signal.throwIfAborted();need(!broken);if(await fn())return;
+    await sleep(25,undefined,{signal});}while(performance.now()<end);throw Error("Observation deadline");};
+  let model:Awaited<ReturnType<typeof startOpenAiResponsesModelServer>>|undefined,gw:Awaited<ReturnType<typeof startGatewayWithClient>>|undefined;
+  try{
+    model=await startOpenAiResponsesModelServer({modelId:models.root,bindError:"Expected folio loopback fixture",onRequest:async(req,res)=>{
+      try{
+        const raw=await readRequestText(req),b=JSON.parse(raw),a:Obj[]=b.input;
+        const reply=(s:string)=>{const k="msg_"+randomUUID();writeOpenAiResponsesText(res,{text:s,messageId:k,responseId:"resp_"+randomUUID()});};
+        if(closing){res.destroy();return;}
+        if(isCompletionCheckRequest(raw) || (typeof b.instructions==="string" && b.instructions.includes('Label only the text in the "conversationLabelSource" field'))){reply("NO_REPLY");return;}
+        need(Array.isArray(a) && b.stream===true && id(key));watch();need(!broken);
+        const called=(s:Tool)=>a.some(x=>x.type==="function_call" && x.call_id===s.call);
+        const rootTurn=called(ry),midTurn=called(my);
+        if(rootTurn || midTurn){
+          need(rootTurn!==midTurn);const incomingModel=b.model;
+          need(incomingModel===(rootTurn?models.root:models.middle));
+          const kind:Kind=rootTurn?"middle":"leaf",who=rootTurn?key:rows.middle!.childSessionKey,y=rootTurn?ry:my;
+          const p=pair(a,y),out=result(p.output);need(out.status==="yielded");
+          if(!rootTurn){need(out.note===note && out.acknowledgment===handoff);pairs++;}
+          const after=a.slice(p.index+1);if(rootTurn && JSON.stringify(after).includes(pauseText)){rootNotices++;need(false);}
+          const active=backend(who),original=rootTurn?root:rows.middle!.runId;
+          const w=wakes[kind];
+          if(active===original && (!w || w.run!==active)){need(!after.some(item=>JSON.stringify(item).includes("Child completion results:")));reply(rootTurn?"Waiting for the middle runner.":"NO_REPLY");return;}
+          need(w && active===w.run && who===w.to && T.release && id(leafText));
+          const received=receive(a,p.index,w,"folio_"+kind);
+          const record={model:digest(incomingModel),producer:digest(w.source),sourceKey:digest(w.sourceKey),task:digest(w.task),owner:digest(w.to),original:digest(w.parent),
+            run:digest(active),delivery:digest(w.run),prepared:digest(w.body),current:digest(received.current),terminal:digest(w.final),result:digest(received.text),call:digest(y.call)};
+          if(!rootTurn){
+            need(++midInputs===1 && received.text===leafText);
+            const successor=subagentRuns.get(active);need(successor && (successor.taskRunId??successor.runId)===rows.middle!.runId &&
+              successor.childSessionKey===who && successor.requesterSessionKey===key);
+            e.middleReceive={...record,successor:digest(successor.runId),lineage:digest(successor.taskRunId??successor.runId)};
+            tick("middleReceive");report="Middle report: "+received.text;e.report=digest(report);reply(report);return;
+          }
+          need(++rootInputs===1 && report!=="" && received.text===report);e.rootReceive=record;tick("rootReceive");reply("NO_REPLY");return;
+        }
+        if(called(ms)){need(b.model===models.root && backend(key)===root && ++rootYieldCount===1);accept("middle",a,ms);issue(res,ry);return;}
+        if(called(ls)){const m=rows.middle;need(b.model===models.middle && m && backend(m.childSessionKey)===m.runId && ++midYieldCount===1);
+          accept("leaf",a,ls);tick("yieldIssue");issue(res,my);return;}
+        need(!a.some(x=>x.type==="function_call"));
+        if(b.model===models.root){need(++openings===1 && backend(key)===root);issue(res,ms);return;}
+        if(b.model===models.middle){const m=currentOriginal("middle");need(!T.middleStart && backend(m.childSessionKey)===m.runId);tick("middleStart");issue(res,ls);return;}
+        if(b.model===models.leaf){const l=currentOriginal("leaf");need(!leafHeld && backend(l.childSessionKey)===l.runId);
+          leafHeld=true;tick("leafHeld");if(!await withinTest(release.promise,signal)||closing){res.destroy();return;}need(id(leafText));tick("leafAnswer");reply(leafText);return;}
+        need(false);
+      }catch{if(!closing)broken=true;res.destroy();}
+    }});
+    const base=createSubagentModelConfig(state.workspaceDir,{modelId:models.root,name:"Folio root",baseUrl:model.baseUrl+"/v1",runtime:true});
+    const provider=base.models!.providers!.synthetic!,defs=provider.models;
+    gw=await startGatewayWithClient({cfg:{...base,agents:{...base.agents,defaults:{...base.agents?.defaults,
+      subagents:{...base.agents?.defaults?.subagents,maxSpawnDepth:2}}},models:{...base.models,providers:{synthetic:{...provider,
+      models:[...defs,...[models.middle,models.leaf].map(m=>({...defs[0]!,id:m,name:m}))]}}},gateway:{controlUi:{enabled:false}}},
+      configPath:state.configPath,token:"folio-synthetic-fixture"});
+    await gw.server.startupSettled;
+    const client=gw.client,created=await client.request<{key:string;sessionId:string}>("sessions.create",{agentId:"main",label:"Folio chain"});
+    need(id(created.key) && id(created.sessionId));key=created.key;sid=created.sessionId;e.session=digest(key);e.sid=digest(sid);
+    stage="spawn";tick("send");const ack=await client.request<{runId:string;status:string}>("chat.send",{sessionKey:key,message:"Delegate the folio check.",idempotencyKey:root,deliver:false});
+    need(ack.runId===root && ack.status==="started");e.ack=digest(ack.runId);
+    stage="wait";await until(async()=>{
+      watch();if(!rows.middle || !rows.leaf || !receipts.middle || !receipts.leaf || !leafHeld || nativeResults!==1)return false;
+      const m=rows.middle,l=rows.leaf,desc=await client.request<{session:{key:string;yieldWaitReasons?:string[];hasActiveRun?:boolean}|null}>("sessions.describe",{key:m.childSessionKey});
+      const c=subagentRuns.get(l.runId),w=c?.requesterSettleWake;watch();need(!broken);
+      if(!desc.session || !same(desc.session.yieldWaitReasons,["children"]) || desc.session.hasActiveRun!==false || !w || w.status!=="pending")return false;
+      need(desc.session.key===m.childSessionKey && c && c.runId===l.runId && c.childSessionKey===l.childSessionKey && c.requesterSessionKey===m.childSessionKey &&
+        c.execution.status==="running" && !c.execution.endedAt && !c.pauseReason && !c.waitForMessage && w.requesterYieldBatch===true &&
+        w.requesterRunId===m.runId && same(w.batchRunIds,[l.runId]) && publications>0 && samples>0 && leafHeld && !T.leafAnswer);
+      e.registration={session:digest(desc.session.key),reasons:desc.session.yieldWaitReasons,active:desc.session.hasActiveRun,owner:digest(w.requesterRunId),
+        cohort:w.batchRunIds!.map(digest),leaf:digest(c.runId),state:c.execution.status,status:w.status,held:true};tick("registered");return true;
+    });
+    const held=rows.leaf && subagentRuns.get(rows.leaf.runId),pending=held?.requesterSettleWake;watch();
+    need(!broken && leafHeld && !T.leafAnswer && held && held.execution.status==="running" && !held.execution.endedAt && pending?.status==="pending" &&
+      pending.requesterRunId===rows.middle!.runId && pending.requesterYieldBatch===true && same(pending.batchRunIds,[held.runId]));
+    stage="completion";leafText="Leaf result "+randomUUID()+".";e.leafFinal=digest(leafText);tick("release");release.resolve(true);
+    await until(()=>rootInputs===1 && !!wakes.middle);
+    const rootWake=wakes.middle!;const done=await client.request<{status:string}>("agent.wait",{runId:rootWake.run,timeoutMs:30000},{timeoutMs:35000});need(done.status==="ok");
+    await until(()=>{watch();return !!wakes.leaf && consumed.leaf===wakes.leaf.run && consumed.middle===rootWake.run;});
+    await client.request("sessions.describe",{key});watch();
+    need(!broken && rootInputs===1 && midInputs===1 && openings===1 && rootYieldCount===1 && midYieldCount===1 && nativeStarts===1 && nativeResults===1 && pairs>=1 && pairs<=10000 &&
+      !messageWait && !pauseRecords && !rootNotices);tick("fence");
+    e.fence={midInputs,rootInputs,openings,rootYieldCount,midYieldCount,nativeStarts,nativeResults,pairs,samples,publications,messageWait,pauseRecords,rootNotices,
+      midConsumed:digest(consumed.leaf!),rootConsumed:digest(consumed.middle!),rootStatus:done.status};
+    const payload=JSON.stringify(e);need(Buffer.byteLength(payload)<=6000);writeFileSync("/evidence/case.tmp",payload);renameSync("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{closing=true;stopNative();stop();release.resolve(false);
+    try{writeFileSync("/evidence/diagnostic.json",JSON.stringify({...binding,stage,broken,nativeStarts:Math.min(2,nativeStarts),nativeResults:Math.min(2,nativeResults),
+      held:leafHeld,registered:!!T.registered,transition:publications>0,messageWait:messageWait>0,pause:pauseRecords>0,notice:rootNotices>0,mid:Math.min(2,midInputs),root:Math.min(2,rootInputs)}));}
+    finally{try{if(gw)await disconnectGatewayClient(gw.client);}finally{try{if(gw)await gw.server.close({reason:"folio fixture complete"});}finally{try{await model?.close();}finally{await state.cleanup();}}}}}
+});
