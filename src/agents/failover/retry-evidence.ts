@@ -38,8 +38,9 @@ const RATE_LIMIT_RETRY_CONTEXT_RE =
   /rate.?limit|too many (?:concurrent )?requests|resource[_ -]?exhausted|daily (?:request|usage) limit|requests? per day|tokens? per day|quota[_ -]?exceeded/i;
 const TRANSIENT_RETRY_EVIDENCE_RE =
   /overloaded|rate.?limit|too many (?:concurrent )?requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?reset|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
+const PERIODIC_RATE_LIMIT_WINDOW_RE = /\b(?:daily|weekly|monthly|per[- ](?:day|week|month))\b/i;
 const LONG_WINDOW_RATE_LIMIT_RE =
-  /\b(?:daily|weekly|monthly|tokens per day|requests per day|per[- ](?:day|week|month)|usage limits?|subscription|insufficient[_ -]?quota|current quota|quota[_ -]?exceeded|(?:go|free)usagelimiterror|available balance|out of budget)\b/i;
+  /\b(?:usage limits?|subscription|insufficient[_ -]?quota|current quota|quota[_ -]?exceeded|(?:go|free)usagelimiterror|available balance|out of budget)\b/i;
 const SHORT_RATE_LIMIT_UNIT_RE =
   /\b(?:requests per minute|tokens per minute|per-minute|rpm|tpm)\b/i;
 const SHORT_WINDOW_RATE_LIMIT_RE =
@@ -205,7 +206,9 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
 export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
   return Boolean(
     message &&
-    (LONG_WINDOW_RATE_LIMIT_RE.test(message) || isPeriodicUsageLimitErrorMessage(message)) &&
+    (PERIODIC_RATE_LIMIT_WINDOW_RE.test(message) ||
+      LONG_WINDOW_RATE_LIMIT_RE.test(message) ||
+      isPeriodicUsageLimitErrorMessage(message)) &&
     !SHORT_RATE_LIMIT_UNIT_RE.test(message),
   );
 }
@@ -242,7 +245,7 @@ export function classifyRateLimitWindow(
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const retryAfterSeconds = retryTextSeconds(raw, nowMs);
 
-  if (options?.preferLongWindow && hasLongWindowRateLimitEvidence(raw)) {
+  if (options?.preferLongWindow && PERIODIC_RATE_LIMIT_WINDOW_RE.test(raw)) {
     return { kind: "long" };
   }
   if (retryAfterSeconds !== undefined) {

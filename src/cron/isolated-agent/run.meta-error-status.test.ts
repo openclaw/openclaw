@@ -614,6 +614,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     hadPotentialSideEffects: boolean;
     attempts?: FallbackAttempt[];
     message?: string;
+    errorCode?: string;
     wait?: number;
   }>([
     { kind: "codex-prompt", hadPotentialSideEffects: true },
@@ -625,11 +626,13 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       kind: "daily-quota",
       hadPotentialSideEffects: false,
       message: "Daily request limit exceeded. Please retry in 30s.",
+      errorCode: "rate_limit_exceeded",
     },
     {
       kind: "wrapped-daily-quota",
       hadPotentialSideEffects: false,
       message: "Daily request limit exceeded. Please retry in 30s.",
+      errorCode: "rate_limit_exceeded",
     },
     { kind: "wrapped-plan-quota", hadPotentialSideEffects: false },
     ...perMinuteRefusals.map(({ kind, message }) => ({
@@ -681,7 +684,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     },
   ])(
     "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
-    async ({ kind, hadPotentialSideEffects, attempts, message, wait }) => {
+    async ({ kind, hadPotentialSideEffects, attempts, message, errorCode, wait }) => {
       const learning = kind !== "codex-prompt" && kind !== "assistant-payload";
       await useRealOutcome();
       const quota = kind.endsWith("plan-quota");
@@ -698,6 +701,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const assistant = emptyAssistant({
         ...ctx,
         stopReason: "error",
+        ...(errorCode ? { errorCode } : {}),
         errorMessage:
           codexErr?.message ?? (learning ? (message ?? tpmMessage) : "429 Too Many Requests"),
         ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
