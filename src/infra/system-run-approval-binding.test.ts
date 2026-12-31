@@ -1319,6 +1319,8 @@ describe("mutable file operand binding", () => {
           "-n ./report.php -ccustom.ini",
           "./report.php -- -c",
           "./report.php -c -d",
+          "./report.php --rf strlen",
+          "--rf strlen ./report.php",
           "-f ./report.php -- -compact",
           "-f ./report.php -- -c",
           "-f ./report.php -- -ccustom.ini",
@@ -1575,6 +1577,11 @@ describe("mutable file operand binding", () => {
         "node --v8-options",
         "node --no-warnings --v8_options",
         "node --trace-warnings --no-deprecation -v",
+        "php --rf strlen",
+        "php -n --rclass=Exception",
+        "php --re date",
+        "php --rz example",
+        "php --rextinfo date",
       ]) {
         const text = `bash -lc '${command} >report.log'`;
         expect(scriptPaths(await bind({ kind: "shell", text })), text).toEqual([]);
@@ -2200,6 +2207,7 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'php -f app.php -ccustom.ini >out'", runtime],
           ["bash -lc 'php -f app.php -c input.ini -- -c input.txt >out'", runtime],
           ["bash -lc 'php --file=app.php --define precision=10 >out'", runtime],
+          ["bash -lc 'php --rf strlen --define precision=10 >out'", runtime],
           [["php", "-nfapp.php", "-c", "input.ini"], runtime],
           [
             ["php", "--file=missing.php", "job.sh"],

@@ -1015,7 +1015,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       sourceArgv: params.sourceArgv ?? params.argv,
       env: params.env,
     });
-  if (program !== null) {
+  if (program === "diagnostic") {
+    if (literal) {
+      return { ok: true, argvIndex: null };
+    }
+  } else if (program !== null) {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;
     }

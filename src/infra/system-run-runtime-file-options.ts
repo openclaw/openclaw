@@ -8,6 +8,8 @@ import {
   DENO_UNBINDABLE_APPROVAL_OPTIONS,
 } from "./system-run-mutable-file-options.js";
 
+const PHP_REFLECTION_OPTION = /^--r(?:[fcezi]|function|class|extension|zendextension|extinfo)$/u;
+
 function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean {
   return argv
     .slice(1)
@@ -19,7 +21,7 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
 export function resolveRuntimeFile(
   argv: string[],
   executable: string,
-): { index: number; file: string } | "unsafe" | null {
+): { index: number; file: string } | "diagnostic" | "unsafe" | null {
   if (executable === "bun") {
     return hasListedOption(argv, BUN_UNBINDABLE_APPROVAL_OPTIONS) ? "unsafe" : null;
   }
@@ -30,6 +32,7 @@ export function resolveRuntimeFile(
     return null;
   }
   let entry: { index: number; file: string } | null = null;
+  let diagnostic = false;
   let positional = true;
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index] ?? "";
@@ -46,7 +49,8 @@ export function resolveRuntimeFile(
       return "unsafe";
     }
     const fileOption = ["-f", "--file", "-F", "--process-file"].includes(name);
-    if (!fileOption && name !== "-t" && name !== "--docroot") {
+    const reflection = PHP_REFLECTION_OPTION.test(name);
+    if (!fileOption && !reflection && name !== "-t" && name !== "--docroot") {
       if (!/^(?:-[BrRES]|--(?:process-begin|run|process-code|process-end|server))$/u.test(name)) {
         continue;
       }
@@ -54,14 +58,16 @@ export function resolveRuntimeFile(
     }
     const attached = option.slice(name.length + (long ? 1 : 0));
     const value = attached ? attached.replace(/^=/u, "") : argv[++index];
-    if (fileOption) {
+    if (reflection) {
+      diagnostic = Boolean(value);
+    } else if (fileOption) {
       if (!value || entry) {
         return "unsafe";
       }
       entry = { index, file: value };
     }
   }
-  return entry;
+  return entry ?? (diagnostic && positional ? "diagnostic" : null);
 }
 
 export function hasPerlUnsafeApprovalFlag(argv: string[]): boolean {
