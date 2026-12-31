@@ -498,6 +498,11 @@ describe("silent model with background work", () => {
       },
       yields: false,
     },
+    {
+      name: "a command whose silent success is not reported",
+      start: () => startCommand({ replyOnExit: true, notifyOnExitEmptySuccess: false }),
+      yields: false,
+    },
     { name: "a command nobody is waiting for", start: () => startCommand({}), yields: false },
     { name: "a one-shot CLI run", spawns: [child], run: { oneShotCliRun: true }, yields: false },
     {
