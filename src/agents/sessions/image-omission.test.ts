@@ -13,15 +13,17 @@ const photo = (id: string) =>
   });
 
 it.each([
-  ["a report from the Gateway", "openclaw", undefined],
-  ["a reply from the model", "anthropic", ["seen", "latest"]],
-])("treats an image as seen after %s", (_name, provider, expected) => {
+  ["a report from the Gateway", "openclaw", "stop", undefined],
+  ["a cancelled reply", "anthropic", "aborted", undefined],
+  ["a failed request", "anthropic", "error", ["seen", "latest"]],
+  ["a reply from the model", "anthropic", "stop", ["seen", "latest"]],
+] as const)("lets the latest image go after %s", (_name, provider, stopReason, expected) => {
   const plan = planImageOmissions(
     [
       photo("seen"),
       entry("reply", makeAssistantMessageFixture({ provider: "anthropic", stopReason: "stop" })),
       photo("latest"),
-      entry("last", makeAssistantMessageFixture({ provider, stopReason: "stop" })),
+      entry("last", makeAssistantMessageFixture({ provider, stopReason })),
     ],
     new Set(),
     150,
