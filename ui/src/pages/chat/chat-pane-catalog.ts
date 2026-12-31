@@ -286,7 +286,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       this.history.catalogCursor = undefined;
       this.olderCursorsSeen.clear();
       this.historyReaderIntent = false;
-      this.transcriptScrollTop = null;
+      this.transcriptEndDistance = null;
     }
     try {
       const previous = this.catalogAccess.route;

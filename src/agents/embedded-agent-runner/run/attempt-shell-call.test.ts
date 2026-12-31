@@ -21,14 +21,19 @@ vi.mock("../../../sessions/session-controller.identity.js", async (importOrigina
 afterEach(() => controllerTesting.resetSessionControllerForTest());
 
 const route = { originatingChannel: "telegram", originatingTo: "123" };
-const userTurn = { ...route, originatingReplyToId: "10", run: {} };
+const requesterOrigin = { chatType: "direct", conversationId: "123", senderName: "Anna" };
+const sourcePolicy = {
+  settings: {},
+  sender: { senderName: "Anna", chatType: "direct" as const, conversationId: "123" },
+};
+const userTurn = { ...route, originatingReplyToId: "10", run: { requesterOrigin } };
 const restartTurn = (
   execution: { deliver?: false; restartRequester?: { replyToId?: string } } | undefined,
   sourceTool = "restart",
 ) => ({
   ...route,
   run: {
-    internalEventExecution: execution,
+    internalEventExecution: execution && { ...execution, requesterOrigin },
     inputProvenance: { kind: "internal_system", sourceTool },
   },
 });
@@ -59,6 +64,7 @@ async function captureNotice(sources: unknown[]) {
     sessionTarget: target,
   })!;
   await admit("call");
+  await admit("second call");
   const row = await applySessionEntryOperation(
     target,
     { kind: "shell-call", runId },
@@ -71,12 +77,12 @@ it.each([
   {
     name: "a channel request",
     sources: [userTurn],
-    notice: { channel: "telegram", to: "123", replyToId: "10" },
+    notice: { channel: "telegram", to: "123", replyToId: "10", sourcePolicy },
   },
   {
     name: "a delivering restart continuation on the requester's saved route",
     sources: [restartTurn({ restartRequester: { replyToId: "10" } })],
-    notice: { channel: "telegram", to: "123", replyToId: "10" },
+    notice: { channel: "telegram", to: "123", replyToId: "10", sourcePolicy },
   },
   { name: "a restart continuation on the session's latest route", sources: [restartTurn({})] },
   {
@@ -92,7 +98,7 @@ it.each([
     name: `the ${sourceTool} event`,
     sources: [restartTurn({ restartRequester: {} }, sourceTool)],
   })),
-])("saves the reply route only for its own requester: $name", ({ sources, notice }) =>
+])("saves the reply route and limits only for its own requester: $name", ({ sources, notice }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const saved = await captureNotice(sources);
     expect(saved && { ...saved, operatorSource: undefined }).toEqual(

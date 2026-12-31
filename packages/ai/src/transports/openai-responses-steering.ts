@@ -96,12 +96,21 @@ export function createResponsesSteering(params: {
           }
           callbacks.assertActive();
           return new Promise<boolean>((resolve, reject) => {
-            pending.push({ input, resolve, reject });
-            callbacks.send({
-              type: "response.steer",
-              previous_response_id: activeResponseId,
-              input,
-            });
+            const submission: Submission = { input, resolve, reject };
+            pending.push(submission);
+            try {
+              callbacks.send({
+                type: "response.steer",
+                previous_response_id: activeResponseId,
+                input,
+              });
+            } catch (error) {
+              const index = pending.indexOf(submission);
+              if (index >= 0) {
+                pending.splice(index, 1);
+              }
+              throw error;
+            }
           });
         };
         const cleanup = active.onActiveResponse({

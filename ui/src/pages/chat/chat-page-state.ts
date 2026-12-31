@@ -131,7 +131,13 @@ export function createChatPageState(
     sessionSplitAvailable,
     applySessionDrop,
   });
-  const prefetch = createSessionPrefetch(host, messageCache, snapshotStore, context);
+  const prefetch = createSessionPrefetch(
+    host,
+    messageCache,
+    snapshotStore,
+    context,
+    conversationPresented,
+  );
 
   function conversationPresented(presented = host.presented): boolean {
     const presentation = context().nativeConversation?.presentation;
@@ -416,6 +422,20 @@ export function createChatPageState(
       (!activePane ||
         (!retainedSessions.unboundPaneIds.has(activePane.id) && !paneCreating(activePane)))
     ) {
+      const layout = state.splitLayout;
+      context().sessions.reconcileOpeningLayout?.(
+        (key) =>
+          areUiSessionKeysEquivalent(routeKey, key) ||
+          Boolean(
+            layout &&
+            panesOf(layout).some(
+              (pane) =>
+                !retainedSessions.unboundPaneIds.has(pane.id) &&
+                !paneCreating(pane) &&
+                areUiSessionKeysEquivalent(pane.sessionKey, key),
+            ),
+          ),
+      );
       bindChatPageSession(context(), routeKey, agentId);
     }
   }

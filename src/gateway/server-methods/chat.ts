@@ -24,6 +24,10 @@ import { assertValidParams } from "./validation.js";
 export const chatHandlers: GatewayRequestHandlers = {
   "chat.background": handleChatBackground,
   ...chatHistoryHandlers,
+  "chat.imageUpload": async (request) => {
+    const { receiveChatImage } = await import("../chat-image-upload.js");
+    await receiveChatImage(request);
+  },
   "chat.videoUpload": async ({ params, client, context, respond }) => {
     const { sessionKey, agentId, idempotencyKey, size, index } = params;
     if (

@@ -81,7 +81,7 @@ overrides:
   qs: 6.17.1
   node-domexception: "npm:@nolyfill/domexception@1.0.28"
   typebox: 1.4.5
-  tar: 8.0.5
+  tar: 8.1.12
   tough-cookie: 6.0.2
   "tsdown>rolldown-plugin-dts": 0.28.8
   # Keep both Lit analyzers on the same classic compiler until they support native TS7.
@@ -115,7 +115,7 @@ allowBuilds:
 packageExtensions:
   "playwright-core@1.66.0":
     dependencies:
-      acorn: 8.19.0
+      acorn: 8.19.2
   # Baileys imports long directly; protobufjs's transitive edge is not visible in isolated graphs.
   "baileys@7.0.1":
     dependencies:
@@ -138,5 +138,4 @@ patchedDependencies:
   "@homebridge/ciao@1.4.0": patches/@homebridge__ciao@1.4.0.patch
   proper-lockfile@4.1.2: patches/proper-lockfile@4.1.2.patch
   "@clawdbot/lobster@2026.10.1": patches/@clawdbot__lobster@2026.10.1.patch
-  acorn@8.19.0: patches/acorn@8.19.0.patch
   tinyglobby@0.2.17: patches/tinyglobby@0.2.17.patch

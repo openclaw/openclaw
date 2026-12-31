@@ -109,4 +109,34 @@ describe("clampThinkingLevel", () => {
     expect(getSupportedThinkingLevels(model)).toContain("max");
     expect(clampThinkingLevel(model, "max")).toBe("max");
   });
+
+  it("preserves Claude thinking levels and mandatory adaptive contract on the transport alias", () => {
+    const api = "openclaw-anthropic-messages-transport";
+    const opus = makeModel(undefined, { id: "claude-opus-4-6", api, provider: "anthropic" });
+    expect(getSupportedThinkingLevels(opus)).toContain("max");
+    expect(clampThinkingLevel(opus, "max")).toBe("max");
+    expect(clampThinkingLevel(opus, "xhigh")).toBe("high");
+
+    const optedOut = makeModel({ max: null }, { ...opus, thinkingLevelMap: { max: null } });
+    expect(getSupportedThinkingLevels(optedOut)).not.toContain("max");
+
+    const nonClaude = makeModel(undefined, { api, compat: { supportedReasoningEfforts: ["max"] } });
+    expect(clampThinkingLevel(nonClaude, "max")).toBe("high");
+
+    const mandatory = makeModel(undefined, {
+      ...opus,
+      reasoning: false,
+      params: {
+        claudeCapabilities: {
+          adaptiveThinking: true,
+          disabledThinking: false,
+          xhighEffort: true,
+          maxEffort: true,
+        },
+      },
+    });
+    expect(getSupportedThinkingLevels(mandatory)).toEqual(expect.arrayContaining(["xhigh", "max"]));
+    expect(clampThinkingLevel(mandatory, "xhigh")).toBe("xhigh");
+    expect(clampThinkingLevel(mandatory, "max")).toBe("max");
+  });
 });

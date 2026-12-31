@@ -28,16 +28,24 @@ const CALLER_ONLY_RPC_METHODS = new Set(["node.event", "health", "connect", "sys
 
 function rpcSpanParent(
   runtime: DiagnosticsRecorderRuntime,
+  dispatchSpans: RpcDispatchSpans,
   evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc" }>,
   metadata: DiagnosticEventMetadata,
 ): Context | undefined {
   if (!runtime.tracesEnabled || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
     return undefined;
   }
-  return (
-    runtime.internalOrTrustedExplicitParentContext(evt, metadata) ??
-    (CALLER_ONLY_RPC_METHODS.has(evt.method) ? undefined : ROOT_CONTEXT)
-  );
+  const caller = runtime.internalOrTrustedExplicitParentContext(evt, metadata);
+  if (caller || CALLER_ONLY_RPC_METHODS.has(evt.method)) {
+    return caller;
+  }
+  if (evt.phase === "handler" || evt.phase === "response") {
+    return (
+      dispatchSpans.parentContext(runtime.internalOrTrustedTraceContext(evt, metadata)) ??
+      ROOT_CONTEXT
+    );
+  }
+  return ROOT_CONTEXT;
 }
 
 export function prepareRpcDispatch(
@@ -46,7 +54,7 @@ export function prepareRpcDispatch(
   evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc"; phase: "received" }>,
   metadata: DiagnosticEventMetadata,
 ) {
-  const parentContext = metadata.trusted && rpcSpanParent(runtime, evt, metadata);
+  const parentContext = metadata.trusted && rpcSpanParent(runtime, dispatchSpans, evt, metadata);
   if (!parentContext) {
     return;
   }
@@ -340,7 +348,7 @@ export function createOperationsRecorders(
           }
           break;
       }
-      const parentContext = rpcSpanParent(runtime, evt, metadata);
+      const parentContext = rpcSpanParent(runtime, dispatchSpans, evt, metadata);
       if (!parentContext) {
         return;
       }
@@ -609,7 +617,7 @@ export function createOperationsRecorders(
           ...(message ? { message } : {}),
         });
       }
-      runtime.completeTrackedLifecycleSpan(trackedSpan ? trustedTrace : undefined, span, evt.ts);
+      runtime.completeTurnSpan(trustedTrace, span, evt.ts);
     },
   } satisfies DiagnosticHandlers;
 }
