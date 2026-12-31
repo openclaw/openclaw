@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.i18n.nativeString
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -147,6 +148,8 @@ internal fun AppModalBottomSheet(
   shape: Shape = BottomSheetDefaults.ExpandedShape,
   dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
   properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
+  sheetGesturesEnabled: Boolean = true,
+  contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.modalWindowInsets },
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val density = LocalDensity.current
@@ -160,6 +163,8 @@ internal fun AppModalBottomSheet(
     dragHandle = dragHandle,
     scrimColor = MaterialTheme.colorScheme.scrim,
     properties = properties,
+    sheetGesturesEnabled = sheetGesturesEnabled,
+    contentWindowInsets = contentWindowInsets,
   ) {
     CompositionLocalProvider(LocalDensity provides density) { content() }
   }
