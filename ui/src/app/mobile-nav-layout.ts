@@ -2,12 +2,10 @@ import { isSessionRouteId } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { isNativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
-import { shellViewport } from "./shell-viewport.ts";
+import { COMPACT_LANDSCAPE, MOBILE_NAV_MAX_WIDTH, shellViewport } from "./shell-viewport.ts";
 
-const MOBILE_NAV_MAX_WIDTH = 900;
 const NATIVE_WEB_CHROME_MOBILE_NAV_MAX_WIDTH = 600;
-const FLOATING_HEADER_MEDIA_QUERY =
-  "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
+const FLOATING_HEADER_MEDIA_QUERY = `(max-width: 640px), ${COMPACT_LANDSCAPE}`;
 const hasNativeShellClass = (...classNames: string[]) =>
   [
     "openclaw-native-macos",
@@ -33,24 +31,22 @@ export function mobileNavLayoutMediaQuery(): string {
     "(max-width: 768px)",
     `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (orientation: portrait)`,
     `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (not (pointer: coarse))`,
-    "(max-width: 932px) and (max-height: 500px) and (orientation: landscape)",
+    COMPACT_LANDSCAPE,
   ].join(", ");
 }
 
 export function isMobileNavLayout(): boolean {
   return (
     globalThis.matchMedia(mobileNavLayoutMediaQuery()).matches ||
-    (shellViewport.portraitKeyboard &&
-      window.innerWidth <= MOBILE_NAV_MAX_WIDTH &&
-      !isNativeWebChromeHost())
+    (shellViewport.drawerKeyboard && !isNativeWebChromeHost())
   );
 }
 
 export function listenNavigationLayout(update: () => void) {
-  let keyboard = shellViewport.portraitKeyboard;
+  let keyboard = shellViewport.drawerKeyboard;
   const stopKeyboard = shellViewport.subscribe(() => {
-    if (keyboard !== shellViewport.portraitKeyboard) {
-      keyboard = shellViewport.portraitKeyboard;
+    if (keyboard !== shellViewport.drawerKeyboard) {
+      keyboard = shellViewport.drawerKeyboard;
       update();
     }
   });
