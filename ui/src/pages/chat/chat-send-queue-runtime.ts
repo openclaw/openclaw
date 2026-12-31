@@ -11,6 +11,7 @@ import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
@@ -68,6 +69,12 @@ export function settleQueuedChatSendFailure(
   const setState = deliveryStateWriter(host, storageMode, id, queued);
   const rejectionState = queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
+  if (recordingTarget(prepared.attachments) && activeLeafChanged) {
+    finishSending();
+    return updateQueuedSendItem(host, storageMode, id, (entry) => saveRecording(entry, "local"))
+      ? "failed"
+      : "storage-failed";
+  }
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
     : formatConnectError(err);

@@ -401,6 +401,9 @@ export type GetReplyOptions = {
     payload: ReplyPayload,
     adopt: ProgressContinuationCapability["adopt"],
   ) => Promise<boolean> | boolean;
+  adoptContinuationProgressDraft?: (
+    adopt: ProgressContinuationCapability["adopt"],
+  ) => Promise<boolean> | boolean;
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;
   onObservedReplyDelivery?: () => Promise<void> | void;
   forceToolResultProgress?: boolean;
