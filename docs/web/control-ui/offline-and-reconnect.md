@@ -95,6 +95,9 @@ saved.
 - A rejected sign-in or pairing, **Forget this browser**, and a credential change
   end cached access. A proxy sign-out outside OpenClaw takes effect when the
   Gateway is reachable again.
+- While the Control UI is open and visible, it keeps your 20 most recent conversations
+  up to date in the browser, including ones you haven't opened there. Incognito
+  conversations are never cached.
 - Anyone with access to the browser profile can read its cached data. Clearing
   site data removes it, including drafts and sign-in state.
 
