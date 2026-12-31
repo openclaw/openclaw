@@ -26,10 +26,7 @@ import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
-import {
-  normalizeOptionalString,
-  readNonBlankString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasPreloadedOtelSdk } from "./service-content-normalization.js";
 import type { ControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsEventHandler, type DiagnosticHandlers } from "./service-events.js";
@@ -438,9 +435,6 @@ export function createDiagnosticsOtelService(
       const sharedEnvEndpoint = hasOwnedOtlpSignal
         ? process.env[OTEL_EXPORTER_OTLP_ENDPOINT_ENV]
         : undefined;
-      const endpoint = hasOwnedOtlpSignal
-        ? normalizeOptionalString(otel.endpoint ?? sharedEnvEndpoint)
-        : undefined;
       const headers = otel.headers ?? undefined;
       const serviceName =
         otel.serviceName?.trim() || process.env.OTEL_SERVICE_NAME || DEFAULT_SERVICE_NAME;
@@ -466,7 +460,7 @@ export function createDiagnosticsOtelService(
           signalEndpoint: otel[`${signal}Endpoint`],
           signalEnvEndpoint: process.env[`OTEL_EXPORTER_OTLP_${signalIdentifier}_ENDPOINT`],
           sharedEnvEndpoint,
-          endpoint,
+          endpoint: otel.endpoint,
           path: `v1/${signal}`,
         });
         return {

@@ -1792,6 +1792,26 @@ describe("diagnostics-otel service", () => {
     },
   );
 
+  test.each([
+    ["", "https://configured.example.test/v1/traces"],
+    ["  ", "https://configured.example.test/v1/traces"],
+    [undefined, "https://trace.example.test/v1/traces"],
+    ["https://explicit.example.test/custom", "https://explicit.example.test/custom"],
+  ] as const)(
+    "keeps the configured collector precedence for trace override %s",
+    async (override, expected) => {
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://shared.example.test";
+      process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "https://trace.example.test/v1/traces";
+      await startServiceFixture(["traces"], {
+        endpoint: "https://configured.example.test",
+        configure: (ctx) => {
+          ctx.config.diagnostics!.otel!.tracesEndpoint = override;
+        },
+      });
+      expect(firstExporterOptions(exporters.traces.ctor).url).toBe(expected);
+    },
+  );
+
   test("ignores malformed shared OTLP env when valid signal endpoints shadow it", async () => {
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://operator:qa-ignored-shared-password@[";
     process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "https://trace-env.example.com/v1/traces";
