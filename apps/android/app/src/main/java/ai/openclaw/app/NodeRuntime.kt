@@ -3930,6 +3930,10 @@ class NodeRuntime internal constructor(
       localMicOwner != null || !isVoiceCaptureModeActive(VoiceCaptureMode.Off)
     }
 
+  internal fun isLocalMicrophoneInUse(): Boolean = synchronized(voiceCaptureOwnershipLock) { localMicOwner != null }
+
+  internal suspend fun checkTalkSetup(): GatewayTalkSetupReadiness = refreshTalkSetupReadinessFromGateway()
+
   internal fun tryAcquireVoiceNoteMic(): Boolean = setLocalMicActive(LocalMicOwner.VoiceNote, true)
 
   internal fun releaseVoiceNoteMic() {

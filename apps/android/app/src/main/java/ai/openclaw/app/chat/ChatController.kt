@@ -9980,6 +9980,7 @@ private fun parseToolActivityContent(
         isError = isChatToolError(obj),
         arguments = toolPresentationArguments(displayCall.args),
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
+        nodePermission = if (resultBlock) parseChatNodePermission(obj["details"]) else null,
       ),
   )
 }

@@ -1568,7 +1568,7 @@ class ChatComposerLayoutTest {
       val owner = viewModel.captureChatShareOwner()
       val sendJob = AtomicReference<Job?>(null)
       val aborts = ConcurrentLinkedQueue<JsonObject>()
-      val setupMessage = "Configure a Realtime Talk provider on the Gateway"
+      val setupMessage = nativeString("Set up Talk")
       composeRule.runOnIdle {
         @Suppress("UNCHECKED_CAST")
         val readiness =
@@ -1632,7 +1632,7 @@ class ChatComposerLayoutTest {
           action.performClick()
           composeRule.runOnIdle {
             assertTrue("The repeat Send tap must not abort the run", aborts.isEmpty())
-            assertEquals("The repeat Send tap must not start Talk setup", null, viewModel.pendingTalkSetupMessage.value)
+            assertEquals("The repeat Send tap must not start Talk setup", null, viewModel.talkSetupCheck.value)
             assertFalse(viewModel.talkModeEnabled.value)
           }
           composeRule.onNodeWithText(setupMessage).assertDoesNotExist()
@@ -1724,32 +1724,6 @@ class ChatComposerLayoutTest {
   }
 
   @Test
-  fun dismissingSetupDoesNotAcknowledgeAnUnseenTalkFailure() {
-    val viewModel = showChat(useChatShell = true)
-    val setup = "Configure a Realtime Talk provider on the Gateway"
-    val failure = "Realtime provider authentication failed. Check the provider credentials and try again."
-    composeRule.runOnIdle { viewModel.showTalkSetupMessage(verbatimText(setup)) }
-    val setupDismiss =
-      checkNotNull(
-        composeRule
-          .onNodeWithText(nativeString("OK"))
-          .fetchSemanticsNode()
-          .config[SemanticsActions.OnClick]
-          .action,
-      )
-
-    // A failure may arrive after the setup dialog was drawn, but before its OK tap is handled.
-    composeRule.runOnIdle {
-      val getter = NodeRuntime::class.java.getDeclaredMethod("getTalkMode")
-      getter.isAccessible = true
-      val manager = getter.invoke(runtime) as TalkModeManager
-      manager.stopAllCapture(failure = verbatimText(failure))
-      assertTrue(setupDismiss())
-    }
-    composeRule.onNodeWithText(failure).assertIsDisplayed()
-  }
-
-  @Test
   fun missingTalkProviderShowsPersistentSetupMessageWithoutStartingCapture() {
     val permission = Manifest.permission.RECORD_AUDIO
     val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -1778,12 +1752,12 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithContentDescription(nativeString("Start Talk")).performClick()
       composeRule.mainClock.advanceTimeBy(6_000)
-      composeRule.onNodeWithText("Configure a Realtime Talk provider on the Gateway").assertIsDisplayed()
+      composeRule.onNodeWithText(nativeString("Set up Talk")).assertIsDisplayed()
       assertFalse(viewModel.talkModeEnabled.value)
       composeRule.runOnIdle { chatVisible.value = false }
       composeRule.waitForIdle()
       composeRule.runOnIdle { chatVisible.value = true }
-      composeRule.onNodeWithText("Configure a Realtime Talk provider on the Gateway").assertIsDisplayed()
+      composeRule.onNodeWithText(nativeString("Set up")).assertIsDisplayed()
       val secondGatewayId = "talk-setup-second-gateway"
       composeRule.runOnIdle {
         prefs.gatewayRegistry.upsert(
@@ -1796,15 +1770,12 @@ class ChatComposerLayoutTest {
         prefs.gatewayRegistry.setActive(secondGatewayId)
       }
       composeRule.waitUntil {
-        viewModel.activeGatewayStableId.value == secondGatewayId && viewModel.pendingTalkSetupMessage.value == null
+        viewModel.activeGatewayStableId.value == secondGatewayId && viewModel.talkSetupCheck.value == null
       }
-      composeRule.onNodeWithText("Configure a Realtime Talk provider on the Gateway").assertDoesNotExist()
+      composeRule.onNodeWithText(nativeString("Set up")).assertDoesNotExist()
       composeRule.onNodeWithContentDescription(nativeString("Start Talk")).performClick()
-      composeRule.onNodeWithText("Configure a Realtime Talk provider on the Gateway").assertIsDisplayed()
-      composeRule.onNodeWithText(nativeString("OK")).performClick()
-      composeRule.onNodeWithText("Configure a Realtime Talk provider on the Gateway").assertDoesNotExist()
-      composeRule.onNodeWithContentDescription(nativeString("Start Talk")).performClick()
-      composeRule.onNodeWithText("Configure a Realtime Talk provider on the Gateway").assertIsDisplayed()
+      composeRule.onNodeWithText(nativeString("Set up Talk")).assertIsDisplayed()
+      composeRule.onNodeWithText(nativeString("Talk needs setup on \$gatewayName", "Second gateway")).assertExists()
     } finally {
       if (!permissionWasGranted) shadowOf(app).denyPermissions(permission)
     }
@@ -2841,7 +2812,6 @@ class ChatComposerLayoutTest {
                 talkActive = false,
                 showSidebarButton = true,
                 onOpenSidebar = {},
-                onToggleTalk = {},
                 onOpenDashboard = {},
                 onOpenGatewaySettings = {},
                 onOpenProvidersModels = {},
@@ -7709,7 +7679,6 @@ class ChatComposerLayoutTest {
                     talkActive = talkActive,
                     showSidebarButton = true,
                     onOpenSidebar = onOpenSidebar,
-                    onToggleTalk = {},
                     onOpenDashboard = {},
                     onOpenGatewaySettings = {},
                     onOpenProvidersModels = onOpenProvidersModels,

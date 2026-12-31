@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSectionLabel
@@ -7,6 +9,7 @@ import ai.openclaw.app.ui.design.ClawSwitch
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,12 +29,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -39,12 +47,56 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 
 private val voicePageWidth = 560.dp
 private const val STACKED_ACTIONS_FONT_SCALE = 1.6f
 private const val UNAVAILABLE_CONTROL_ALPHA = 0.42f
+
+/** Names the Gateway that owns Talk setup, as the person saved it. */
+@Composable
+internal fun voiceGatewayName(viewModel: MainViewModel): String {
+  val gateways by viewModel.pairedGateways.collectAsState()
+  val activeId by viewModel.activeGatewayStableId.collectAsState()
+  return gateways.firstOrNull { it.stableId == activeId }?.displayName ?: nativeString("Gateway")
+}
+
+@Composable
+internal fun voiceAgentName(viewModel: MainViewModel): String {
+  val agents by viewModel.gatewayAgents.collectAsState()
+  val agentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  return agents.firstOrNull { it.id == agentId }?.name?.takeIf(String::isNotBlank) ?: nativeString("OpenClaw")
+}
+
+/** Covers the chat with a voice page in the selected theme, including the system bars. */
+@Composable
+internal fun VoiceWindow(
+  onDismissRequest: () -> Unit,
+  content: @Composable () -> Unit,
+) {
+  AppDialog(
+    onDismissRequest = onDismissRequest,
+    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+  ) {
+    val view = LocalView.current
+    val lightBars = ClawTheme.colors.canvas.luminance() > 0.5f
+    LaunchedEffect(view, lightBars) {
+      val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+      WindowCompat.getInsetsController(window, view).apply {
+        isAppearanceLightStatusBars = lightBars
+        isAppearanceLightNavigationBars = lightBars
+      }
+    }
+    Surface(Modifier.fillMaxSize(), color = ClawTheme.colors.canvas, contentColor = ClawTheme.colors.text) { content() }
+  }
+}
 
 /** A voice page: one title, rows placed directly on the canvas and optional pinned actions. */
 @Composable
@@ -53,21 +105,25 @@ internal fun VoicePage(
   onBack: () -> Unit,
   actions: @Composable RowScope.() -> Unit = {},
   footer: (@Composable () -> Unit)? = null,
+  centered: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
       ClawTopBar(title = title, onNavigate = onBack, actions = actions)
-      Column(
-        modifier =
-          Modifier
-            .weight(1f)
-            .widthIn(max = voicePageWidth)
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
-        content = content,
-      )
+      BoxWithConstraints(Modifier.weight(1f).widthIn(max = voicePageWidth).fillMaxWidth()) {
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .verticalScroll(rememberScrollState())
+              .heightIn(min = maxHeight)
+              .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
+          verticalArrangement = if (centered) Arrangement.Center else Arrangement.Top,
+          horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+          content = content,
+        )
+      }
       footer?.invoke()
     }
   }
@@ -107,16 +163,28 @@ internal fun VoiceHeading(
   icon: ImageVector,
   title: String,
   text: String,
+  centered: Boolean = false,
 ) {
-  Column(Modifier.padding(horizontal = 12.dp, vertical = 24.dp)) {
+  val align = if (centered) TextAlign.Center else TextAlign.Start
+  Column(
+    modifier = Modifier.widthIn(max = if (centered) 360.dp else Dp.Unspecified).padding(horizontal = 12.dp, vertical = 24.dp),
+    horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+  ) {
     Icon(icon, contentDescription = null, modifier = Modifier.padding(bottom = 14.5.dp).size(36.dp), tint = ClawTheme.colors.accent)
     Text(
       text = title,
       modifier = Modifier.semantics { heading() },
       style = ClawTheme.type.display.copy(fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-0.6).sp),
       color = ClawTheme.colors.text,
+      textAlign = align,
     )
-    Text(text, Modifier.padding(top = 6.5.dp), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+    Text(
+      text = text,
+      modifier = Modifier.padding(top = 6.5.dp),
+      style = if (centered) ClawTheme.type.body.copy(lineBreak = LineBreak.Heading) else ClawTheme.type.body,
+      color = ClawTheme.colors.textMuted,
+      textAlign = align,
+    )
   }
 }
 

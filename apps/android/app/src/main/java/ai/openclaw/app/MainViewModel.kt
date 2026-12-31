@@ -41,7 +41,6 @@ import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gateway.gatewayProxyDestination
-import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.systemagent.SystemAgentChatState
 import ai.openclaw.app.ui.GatewayConnectPlan
@@ -648,14 +647,14 @@ class MainViewModel internal constructor(
   internal val gatewayConnectionHandoff: StateFlow<GatewayConnectionHandoff> =
     runtimeState(initial = GatewayConnectionHandoff()) { it.gatewayConnectionHandoff }
   val pairedGateways: StateFlow<List<GatewayRegistryEntry>> = prefs.gatewayRegistry.entries
-  private val pendingTalkSetupMessageMutable = MutableStateFlow<NativeText?>(null)
-  val pendingTalkSetupMessage: StateFlow<NativeText?> = pendingTalkSetupMessageMutable
   val activeGatewayStableId: StateFlow<String?> = prefs.gatewayRegistry.activeStableId
+  private val talkSetupCheckMutable = MutableStateFlow<TalkSetupCheck?>(null)
+  internal val talkSetupCheck: StateFlow<TalkSetupCheck?> = talkSetupCheckMutable
   val connectedGatewayStableIds: StateFlow<List<String>> = prefs.gatewayRegistry.connectedStableIds
 
   init {
     viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-      activeGatewayStableId.drop(1).collect { pendingTalkSetupMessageMutable.value = null }
+      activeGatewayStableId.drop(1).collect { talkSetupCheckMutable.value = null }
     }
   }
 
@@ -1309,6 +1308,14 @@ class MainViewModel internal constructor(
     setChatDraft(ChatDraft(text = value, placement = ChatDraftPlacement.BeforeExisting, owner = owner))
   }
 
+  /** Sends [text] as the next message from the person who tapped, or returns it to the draft if refused. */
+  internal fun sendChatFollowUp(
+    text: String,
+    owner: ChatComposerOwner,
+  ) {
+    pendingAssistantAutoSendMutable.compareAndSet(null, PendingAssistantAutoSend(text, owner))
+  }
+
   /** Claims an assistant prompt before sending so Compose effect restarts cannot dispatch it twice. */
   internal fun dispatchPendingAssistantAutoSend(
     pending: PendingAssistantAutoSend,
@@ -1374,12 +1381,26 @@ class MainViewModel internal constructor(
 
   internal fun acknowledgeTalkModeFailure(notice: TalkFailureNotice): Unit = ensureRuntime().acknowledgeTalkModeFailure(notice)
 
-  fun showTalkSetupMessage(message: NativeText) {
-    pendingTalkSetupMessageMutable.value = message
+  internal fun isLocalMicrophoneInUse(): Boolean = ensureRuntime().isLocalMicrophoneInUse()
+
+  internal suspend fun checkTalkSetup(): GatewayTalkSetupReadiness = ensureRuntime().checkTalkSetup()
+
+  internal fun requireTalkSetup() {
+    talkSetupCheckMutable.value = TalkSetupCheck.Needed
   }
 
-  fun dismissTalkSetupMessage(message: NativeText) {
-    pendingTalkSetupMessageMutable.update { if (it === message) null else it }
+  internal fun clearTalkSetupCheck() {
+    talkSetupCheckMutable.value = null
+  }
+
+  internal fun repeatTalkSetupCheck() {
+    if (talkSetupCheckMutable.value == TalkSetupCheck.Checking) return
+    talkSetupCheckMutable.value = TalkSetupCheck.Checking
+    viewModelScope.launch {
+      val result = if (checkTalkSetup().launch.requiresSetup) TalkSetupCheck.Needed else TalkSetupCheck.Ready
+      // A Gateway change clears the check, so a late answer cannot describe the new Gateway.
+      talkSetupCheckMutable.compareAndSet(TalkSetupCheck.Checking, result)
+    }
   }
 
   internal fun selectedTalkTarget(): SelectedTalkTarget = ensureRuntime().chat.selectedTalkTarget()
