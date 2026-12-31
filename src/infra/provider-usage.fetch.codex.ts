@@ -1,11 +1,14 @@
 import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
-import { fetchUsageJson } from "./provider-usage.fetch.shared.js";
+import { buildUsageErrorSnapshot, fetchUsageJson } from "./provider-usage.fetch.shared.js";
 import { clampPercent, PROVIDER_LABELS } from "./provider-usage.shared.js";
 import type { ProviderUsageSnapshot, UsageWindow } from "./provider-usage.types.js";
 
 const WEEKLY_RESET_GAP_SECONDS = 3 * 24 * 60 * 60;
+const DAY_SECONDS = 24 * 60 * 60;
+const WEEK_MS = 7 * DAY_SECONDS * 1000;
 
 export async function fetchCodexUsage(
   token: string,
@@ -43,6 +46,9 @@ export async function fetchCodexUsage(
   });
   if (!parsed.ok) {
     return parsed.snapshot;
+  }
+  if (!isRecord(parsed.data)) {
+    return buildUsageErrorSnapshot("openai", "Malformed usage response");
   }
   const data = parsed.data as {
     rate_limit?: {
@@ -88,6 +94,14 @@ export async function fetchCodexUsage(
       label,
       usedPercent: clampPercent(window.used_percent || 0),
       resetAt: window.reset_at ? window.reset_at * 1000 : undefined,
+      ...(window.limit_window_seconds
+        ? {
+            durationMs:
+              label === "Week" && window.limit_window_seconds === DAY_SECONDS
+                ? WEEK_MS
+                : window.limit_window_seconds * 1000,
+          }
+        : {}),
     });
   }
 

@@ -28,11 +28,11 @@ type TranscriptAssertion = NativeSessionBindingAuthority["assertLegacyCurrent"];
 
 export function bindAgentsApiTranscriptAuthority(
   owner: TranscriptAssertion,
-  signal: AbortSignal,
+  assertActive: () => void,
 ): TranscriptAssertion {
   const assertCurrent = () => {
     owner();
-    signal.throwIfAborted();
+    assertActive();
   };
   const prepare = owner.prepareSessionSource;
   return prepare
@@ -43,11 +43,11 @@ export function bindAgentsApiTranscriptAuthority(
             ...source,
             assertCurrent: () => {
               source.assertCurrent();
-              signal.throwIfAborted();
+              assertActive();
             },
             assertPreparedCurrent: () => {
               (source.assertPreparedCurrent ?? source.assertCurrent)();
-              signal.throwIfAborted();
+              assertActive();
             },
           };
         },
@@ -241,9 +241,7 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
       update: {
         message: append.result.message,
         messageId: append.result.messageId,
-        ...(append.result.anchor
-          ? { messageSeq: append.result.anchor.activeMessagePosition + 1 }
-          : {}),
+        ...(append.result.anchor ? { anchor: append.result.anchor } : {}),
         runId: params.runId,
         assistantItemIds,
       },

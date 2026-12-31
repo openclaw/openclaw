@@ -18,6 +18,18 @@ export function isSubagentSessionRow(
   );
 }
 
+export function isPhantomSessionRow(
+  key: string,
+  entry?: { sessionId?: string; updatedAt?: number | null },
+  parsedKey = parseAgentSessionKey(key),
+): boolean {
+  return (
+    entry?.updatedAt == null &&
+    !normalizeOptionalString(entry?.sessionId) &&
+    parsedKey?.rest === "sessions"
+  );
+}
+
 export function isCronSessionDisplayKey(key: string): boolean {
   return /^(?:cron:|agent::*[^:]+:+cron:+[^:])/u.test(normalizeLowercaseStringOrEmpty(key));
 }

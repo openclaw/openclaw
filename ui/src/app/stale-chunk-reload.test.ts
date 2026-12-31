@@ -134,6 +134,19 @@ describe("isStaleChunkImportError", () => {
       initiatorType: "script",
       responseStatus: 404,
     };
+    const webKitImport = {
+      name: `${location.origin}/dashboard/assets/templates-catalog-AbCd1234.js`,
+      initiatorType: "other",
+      transferSize: 0,
+      decodedBodySize: 0,
+    };
+    const resources = [
+      failed,
+      webKitImport,
+      { ...webKitImport, name: `${location.origin}/assets/cached-AbCd1234.js`, transferSize: 300 },
+      { ...webKitImport, name: `${location.origin}/api/status?next=/assets/module-AbCd1234.js` },
+      { ...webKitImport, name: "https://other.example/assets/module-AbCd1234.js" },
+    ];
     vi.stubGlobal(
       "PerformanceObserver",
       class {
@@ -160,7 +173,7 @@ describe("isStaleChunkImportError", () => {
       .fn<() => Promise<string>>()
       .mockImplementationOnce(async () => {
         observe?.(
-          { getEntries: () => [failed] } as unknown as PerformanceObserverEntryList,
+          { getEntries: () => resources } as unknown as PerformanceObserverEntryList,
           {} as PerformanceObserver,
         );
         throw new TypeError("Failed to fetch dynamically imported module");
@@ -170,7 +183,10 @@ describe("isStaleChunkImportError", () => {
       const pending = retryControlUiImport(load);
       await vi.advanceTimersByTimeAsync(0);
       await expect(pending).resolves.toBe("loaded");
-      expect(requests).toContain(`reload ${failed.name}`);
+      expect(requests.filter((request) => request.startsWith("reload "))).toEqual([
+        `reload ${failed.name}`,
+        `reload ${webKitImport.name}`,
+      ]);
       expect(requests.indexOf(`reload ${failed.name}`)).toBeGreaterThan(0);
     } finally {
       uninstall();
@@ -286,6 +302,56 @@ describe("document reload ownership", () => {
 });
 
 describe("scheduleStaleChunkReload", () => {
+  it("keeps an immediate retry available when an edit blocks a pending probe", async () => {
+    const storage = memoryStorage();
+    const probe = deferred<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockReturnValueOnce(probe.promise).mockResolvedValue(new Response()),
+    );
+    const reload = vi.fn();
+    const attempt = () => scheduleStaleChunkReload({ storage, reload, buildId: "new" });
+    const pending = attempt();
+    const release = registerControlUiReloadGuard(() => false, vi.fn());
+    try {
+      probe.resolve(new Response(null, { status: 503 }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fetch).toHaveBeenCalledOnce();
+      await expect(pending).resolves.toBe(false);
+      expect(storage.getItem(GUARD_KEY)).toBeNull();
+    } finally {
+      release();
+    }
+    await expect(attempt()).resolves.toBe(true);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("allows only the required replacement past an editable draft", async () => {
+    stubDocumentFetch(new Response());
+    const release = registerControlUiReloadGuard((reason) => reason === "required-update", vi.fn());
+    const opts = { storage: memoryStorage(), reload: vi.fn(), buildId: "new" };
+    try {
+      await expect(scheduleStaleChunkReload(opts)).resolves.toBe(false);
+      await expect(
+        scheduleStaleChunkReload({ ...opts, reason: "refused-handshake" }),
+      ).resolves.toBe(false);
+      const stop = registerControlUiReloadGuard(() => false, vi.fn());
+      try {
+        await expect(
+          scheduleStaleChunkReload({ ...opts, reason: "required-update" }),
+        ).resolves.toBe(false);
+      } finally {
+        stop();
+      }
+      await expect(scheduleStaleChunkReload({ ...opts, reason: "required-update" })).resolves.toBe(
+        true,
+      );
+      expect(opts.reload).toHaveBeenCalledOnce();
+    } finally {
+      release();
+    }
+  });
+
   it.each([{ draw: 0.25, delayMs: 500 }])(
     "spreads build recovery once per target: %j",
     async ({ draw, delayMs }) => {

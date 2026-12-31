@@ -13,6 +13,7 @@ import {
   markPluginHttpRequestClientIp,
   permitsLegacyPluginRoute,
 } from "../../plugins/http-legacy-listener.js";
+import { isPlainPluginHttpRoute } from "../../plugins/http-registry.js";
 import {
   respondPluginHttpRouteHandoff,
   runPluginHttpRoute,
@@ -20,7 +21,11 @@ import {
 import type { PluginHttpRouteRegistration, PluginRegistry } from "../../plugins/registry.js";
 import { withPluginGatewayRequestAuthority } from "../../plugins/runtime/gateway-request-authority.js";
 import type { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
+import {
+  finishUnreportedWebSocketUpgrade,
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../../shared/websocket-upgrade-reject.js";
 import { onUserProfilesChanged } from "../../state/user-profile-events.js";
 import { respondControlUiPluginAuthCookieProbe } from "../control-ui-plugin-auth-cookie.js";
 import { listControlUiPluginTabAuthGrants } from "../control-ui-plugin-tabs.js";
@@ -37,6 +42,7 @@ import {
   hasCurrentRemoteControlUiIngress,
 } from "../ingress-attribution.js";
 import { hasCurrentGatewayOperatorAccess } from "../operator-access-policy.js";
+import { stageGatewayHttpRoute } from "../server-http-trace.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "../server-methods/types.js";
 import type { RemoteControlUiIngressContext } from "./client-identity-types.js";
 import {
@@ -382,6 +388,12 @@ export function createGatewayPluginRequestHandler(params: {
           if (isLegacyPluginRouteHandoff(req, route)) {
             return respondPluginHttpRouteHandoff(req, res);
           }
+          if (!legacyRequest && isPlainPluginHttpRoute(route)) {
+            stageGatewayHttpRoute(
+              res,
+              route.match === "prefix" ? "/{pluginRoute}/{path}" : "/{pluginRoute}",
+            );
+          }
           return (
             (await withPluginRouteRuntimeScope(
               createPluginRouteRuntimeScope({
@@ -406,6 +418,7 @@ export function createGatewayPluginRequestHandler(params: {
         if (handled) {
           return true;
         }
+        stageGatewayHttpRoute(res, undefined);
       } catch (err) {
         if (
           finishGatewayHttpAuthorityError(res, err) ||
@@ -509,7 +522,7 @@ export function createGatewayPluginUpgradeHandler(params: {
               async () => {
                 const handleUpgrade = route.handleUpgrade!;
                 return runPluginHttpRoute(registry, route, handleUpgrade, () =>
-                  handleUpgrade(req, socket, head),
+                  handleUpgrade(req, socket, head, () => markWebSocketUpgradeAccepted(socket)),
                 );
               },
               route.auth === "gateway" ? gatewayRequestAuth : undefined,
@@ -517,6 +530,9 @@ export function createGatewayPluginUpgradeHandler(params: {
             )) !== false,
         );
         if (handled) {
+          if (!route.reportsUpgradeAcceptance) {
+            finishUnreportedWebSocketUpgrade(socket);
+          }
           return true;
         }
       } catch (err) {

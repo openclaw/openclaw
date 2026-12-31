@@ -33,6 +33,11 @@ export async function runPluginCleanupScope<T>(values: readonly object[], run: (
       {
         lookup: (instance) =>
           (released ? undefined : bindings.get(instance)) ?? parent?.lookup(instance),
+        retainInvocation: (instance) => {
+          if (!released) {
+            parent?.retainInvocation?.(instance);
+          }
+        },
       },
       run,
     );
@@ -49,6 +54,8 @@ export class PluginInvocationScope {
     retain: (instance: PluginInstanceHandle) => void;
   };
   private readonly parent?: PluginInvocationContext;
+  private readonly ownTurn?: () => boolean;
+  private readonly turns = new Set<() => boolean>();
   private readonly registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
   private released = false;
 
@@ -59,6 +66,7 @@ export class PluginInvocationScope {
       retained?: boolean | ((instance: PluginInstanceHandle) => boolean);
       work?: PluginInvocationScope["work"];
       parent?: PluginInvocationContext;
+      canHandOver?: () => boolean;
       kind?: "work" | "custody";
       registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
     } = {},
@@ -67,6 +75,7 @@ export class PluginInvocationScope {
     this.consumers = options.retained ? new Map() : undefined;
     this.work = options.work;
     this.parent = options.parent ?? pluginInvocationContext.getStore();
+    this.ownTurn = options.canHandOver;
     this.registryByInstance = options.registryByInstance;
     const consumerKind = options.kind ?? "work";
     const invoke = <T>(run: () => T): T => this.run(run);
@@ -100,6 +109,24 @@ export class PluginInvocationScope {
       throw error;
     }
   }
+
+  readonly canHandOver = (): boolean =>
+    this.ownTurn
+      ? this.ownTurn()
+      : [...this.turns].some((canHandOver) => canHandOver()) ||
+        (!this.work && this.parent?.canHandOver?.() === true);
+
+  readonly admitTurn = (canHandOver: () => boolean): (() => void) | undefined => {
+    if (!this.ownTurn) {
+      this.turns.add(canHandOver);
+      const leaveParent = this.parent?.admitTurn?.(canHandOver);
+      return () => {
+        this.turns.delete(canHandOver);
+        leaveParent?.();
+      };
+    }
+    return undefined;
+  };
 
   get retainedInstances(): readonly PluginInstanceHandle[] {
     return this.released
@@ -143,7 +170,6 @@ export class PluginInvocationScope {
       };
       this.bindings.set(instance, binding);
     }
-    this.retainInvocation(instance);
     return binding;
   }
 

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import {
+  awaitAgentEndSideEffects,
   buildAgentRuntimePlan,
   type AgentHarnessAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -91,9 +92,11 @@ vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => ({
   },
 }));
 
-vi.mock("./agentsapi-tools.js", () => ({
+vi.mock("./agentsapi-tools.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agentsapi-tools.js")>()),
   buildAgentsApiToolSurface: (): AgentsApiToolSurface => ({
     declarations: promptFixture.declarations,
+    callableToolNames: promptFixture.declarations.map((tool) => tool.name),
     execute: vi.fn<AgentsApiToolSurface["execute"]>(),
     delivery: {
       didSendViaMessagingTool: false,
@@ -505,6 +508,11 @@ it("routes workspace memory through callable Gateway memory tools and plugin gui
   expect(instructions).toContain("memory_search");
   expect(instructions).toContain("Fixture memory plugin guidance");
   expect(instructions).not.toContain("Private fixture memory remains tool-routed.");
+  expect(awaitAgentEndSideEffects).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      ctx: expect.objectContaining({ toolNames: ["memory_search", "memory_get"] }),
+    }),
+  );
 });
 
 it("refreshes temporal, delivery, and watched-session context on resumed turns", async () => {

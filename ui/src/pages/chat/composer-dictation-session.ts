@@ -15,7 +15,8 @@ import {
   RealtimeTalkMediaStreamMeter,
   RealtimeTalkPcmInputPump,
 } from "./talk/audio.ts";
-import { describeRealtimeTalkInputError, RealtimeTalkInputOwner } from "./talk/input.ts";
+import { RealtimeTalkInputOwner } from "./talk/capture.ts";
+import { describeRealtimeTalkInputError } from "./talk/input.ts";
 import { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 registerEnglishCatalog(registerChatDictationEnglish);
@@ -58,7 +59,25 @@ function formatDictationError(error: unknown): string {
   return formatUiError(error);
 }
 
-export class ComposerDictationCommits {
+export type ComposerDictationDelivery = {
+  enabled: boolean;
+  realtimeTalkActive: boolean;
+  onCommit: (
+    text: string,
+    late?: true,
+    preservePreview?: true,
+    recording?: { id: string; canSave: () => boolean },
+  ) => void | boolean | Promise<boolean>;
+};
+
+type DictationDestination = ComposerDictationDelivery & {
+  onError: (
+    message: string,
+    failure: { kind: "interrupted" | "recovering"; preservesText: boolean },
+  ) => void;
+};
+
+export class ComposerDictationSessions {
   private readonly sessions = new Set<ComposerDictationSession>();
   private tail: Promise<unknown> = Promise.resolve();
   readonly place = placeComposerDictation;
@@ -67,14 +86,77 @@ export class ComposerDictationCommits {
     return this.sessions.size;
   }
 
-  has(session: ComposerDictationSession): boolean {
-    return this.sessions.has(session);
+  current?: ComposerDictationSession;
+
+  constructor(
+    private readonly composer: EventTarget & {
+      readonly active: boolean;
+      finishActive(): Promise<boolean>;
+    },
+    private readonly options: () => DictationDestination | undefined,
+    private readonly onReady: () => void,
+  ) {}
+
+  start(
+    client: GatewayBrowserClient,
+    sessionKey?: string,
+    recovery?: ComposerDictationRecoveryTarget,
+  ) {
+    const changed = () => this.composer.dispatchEvent(new Event("change"));
+    const session = new ComposerDictationSession(
+      client,
+      {
+        onError: (message, preservesText) => {
+          if (this.current !== session && !this.sessions.has(session)) {
+            return;
+          }
+          try {
+            this.options()?.onError(message, { kind: "interrupted", preservesText });
+          } finally {
+            if (this.current === session) {
+              void this.composer.finishActive();
+            } else if (this.sessions.has(session)) {
+              changed();
+            }
+          }
+        },
+        onTranscriptChange: changed,
+        onReady: () => {
+          if (this.current === session) {
+            this.onReady();
+          }
+        },
+      },
+      { sessionKey, fastFirstFrame: true, recovery },
+    );
+    this.current = session;
+    return session.start();
   }
 
-  add(
-    session: ComposerDictationSession,
-    deliver: (transcript: string) => boolean | "deferred" | Promise<boolean | "deferred">,
-  ): Promise<boolean | "deferred"> {
+  private async deliver(session: ComposerDictationSession, transcript: string) {
+    const options = this.options();
+    if (!transcript || !options?.enabled || options.realtimeTalkActive || !session.canDeliver) {
+      return false;
+    }
+    if (session.recoveryRecordingId) {
+      const saved = await options.onCommit(
+        transcript,
+        true,
+        this.composer.active ? true : undefined,
+        {
+          id: session.recoveryRecordingId,
+          canSave: () => session.canDeliver,
+        },
+      );
+      return saved === false ? ("deferred" as const) : true;
+    }
+    await (this.composer.active
+      ? options.onCommit(transcript, true, true)
+      : options.onCommit(transcript, true));
+    return true;
+  }
+
+  commit(session: ComposerDictationSession, wasActive: boolean): Promise<boolean | "deferred"> {
     const previous = this.tail;
     this.sessions.add(session);
     const settled = session
@@ -83,7 +165,9 @@ export class ComposerDictationCommits {
       .then(async (transcript) => {
         await previous;
         try {
-          return this.sessions.has(session) && (await deliver(transcript));
+          return (
+            this.sessions.has(session) && wasActive && (await this.deliver(session, transcript))
+          );
         } finally {
           this.sessions.delete(session);
         }
@@ -93,13 +177,30 @@ export class ComposerDictationCommits {
     return settled;
   }
 
-  markGatewayDisconnected(): boolean {
+  markGatewayDisconnected(notify?: DictationDestination): void {
     let recovering = false;
     for (const session of this.sessions) {
       session.markGatewayDisconnected();
       recovering ||= Boolean(session.recoveryRecordingId);
     }
-    return recovering;
+    if (notify && (recovering || this.current?.recoveryRecordingId)) {
+      notify.onError(t("chat.composer.dictationDisconnected"), {
+        kind: "recovering",
+        preservesText: false,
+      });
+    }
+  }
+
+  interruptCurrent() {
+    const recovering = this.current?.recoveryRecordingId;
+    if (this.current?.markGatewayDisconnected() && !recovering) {
+      return (options: DictationDestination) =>
+        options.onError(t("chat.composer.dictationDisconnected"), {
+          kind: "interrupted",
+          preservesText: true,
+        });
+    }
+    return undefined;
   }
 
   retire(preserveRecovery: boolean): void {
@@ -165,11 +266,17 @@ export function describeDictationStartError(error: unknown): [string, "busy" | "
     : [formatDictationError(error), "start"];
 }
 
-export function showDictationUnavailable(ready: false | undefined, openSettings?: () => void) {
+export function showDictationUnavailable(
+  ready: false | "deferred" | undefined,
+  openSettings?: () => void,
+) {
   const setup = ready === false ? openSettings : undefined;
   showToast({
     severity: "warning",
-    message: t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
+    message:
+      ready === "deferred"
+        ? t("chat.composer.dictationDeferred")
+        : t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
     actionLabel: setup ? t("chat.dictation.setUp") : undefined,
     onAction: setup,
   });

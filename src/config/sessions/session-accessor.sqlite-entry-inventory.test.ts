@@ -1,10 +1,14 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterAll, expect, it, vi } from "vitest";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import {
+  explainQueryPlan,
+  observeQueries,
+} from "../../test-utils/sqlite-query-plan.test-support.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { upsertSessionEntryCore } from "./session-accessor.js";
 import { readSessionEntryCount } from "./session-accessor.sqlite-entry-inventory.js";
@@ -79,3 +83,25 @@ it("counts mixed validated and raw entries with the same archive filter", async 
   expect(readSessionEntryCount(database)).toBe(2);
   expect(readSessionEntryCount(database, { includeArchived: false })).toBe(0);
 });
+
+it.each([true, false])(
+  "counts sessions through the unvalidated-entry index with includeArchived=%s",
+  (includeArchived) => {
+    const database = openOpenClawAgentDatabase({
+      agentId: "main",
+      env: { ...process.env, OPENCLAW_STATE_DIR: sessionDirs.make() },
+    });
+    const captured: Array<{ sql: string; params: SQLInputValue[] }> = [];
+    {
+      using _ = observeQueries(/entry_valid/, (sql, params) => {
+        captured.push({ sql, params });
+      });
+      expect(readSessionEntryCount(database, { includeArchived })).toBe(0);
+    }
+    expect(captured).toHaveLength(1);
+    const plan = explainQueryPlan(database.db, captured[0]!.sql, captured[0]!.params).split("\n");
+    expect(plan).toContain(
+      "SCAN session_nodes USING INDEX idx_agent_session_nodes_entry_not_valid",
+    );
+  },
+);

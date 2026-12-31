@@ -11,7 +11,9 @@ export async function handleUserBackgroundHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   pathname: string,
-  options: GatewayHttpRequestAuthOptions & { basePath?: string },
+  options: GatewayHttpRequestAuthOptions & {
+    basePath?: string;
+  },
 ): Promise<boolean> {
   const parsed = parseControlUiUserBackgroundPath(pathname, options.basePath);
   if (!parsed.matched) {
@@ -48,6 +50,7 @@ export async function handleUserBackgroundHttpRequest(
     res,
     ...options,
     requiredOperatorMethod: "users.background.get",
+    allowTailscalePresentationRead: true,
     allowQueryToken: false,
   });
   if (!auth) {

@@ -33,7 +33,13 @@ const idle = {
 const completed = {
   sessionId,
   sessionInfo: idle,
-  messages: [{ role: "assistant", content: reply }],
+  messages: [
+    {
+      role: "assistant",
+      content: reply,
+      __openclaw: { id: "stale-busy-reply", seq: 1, runId },
+    },
+  ],
   inFlightRun: null,
 };
 
@@ -146,6 +152,7 @@ suite.define(() => {
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       await stop.waitFor();
       await pauseVirtualClock(page);
+      await gateway.setHistoryMessages(completed.messages);
       await gateway.setMethodResponse("chat.history", completed);
       await gateway.setMethodResponse("chat.startup", completed);
       await gateway.setSessionsListResponse({ ts: 2, count: 1, sessions: [idle] });
@@ -172,6 +179,7 @@ suite.define(() => {
       expect(request.params).toMatchObject({ sessionKey, message: followUp });
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       await page.locator(".chat-group.user").getByText(followUp, { exact: true }).waitFor();
+      await page.locator(".chat-group.assistant").getByText(reply, { exact: true }).waitFor();
       expect(await page.locator(".chat-queue__item").count()).toBe(0);
       expect(
         await page.getByText("Working on the previous request.", { exact: true }).count(),

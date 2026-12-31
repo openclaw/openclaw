@@ -21,7 +21,7 @@ export type TuiImageRendererOptions = {
 };
 
 const MAX_IMAGE_PREVIEWS = 24;
-const MAX_MESSAGE_IMAGE_PREVIEWS = 4;
+export const MAX_MESSAGE_IMAGE_PREVIEWS = 4;
 
 function createPreviewImage(image: TuiImageData): Component {
   const options = { maxWidthCells: 60, maxHeightCells: 20 };

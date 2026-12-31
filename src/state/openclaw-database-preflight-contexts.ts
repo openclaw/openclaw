@@ -32,6 +32,7 @@ export async function preflightOpenClawDatabaseSchemaContexts(options: {
   }[];
   supportedVersions: OpenClawSchemaVersions;
   preserveSourceArtifacts: boolean;
+  onAgentDatabaseChecked?: (candidates: number) => Promise<void>;
 }): Promise<OpenClawDatabaseSchemaPreflight> {
   const groups: {
     env: NodeJS.ProcessEnv;
@@ -64,6 +65,7 @@ export async function preflightOpenClawDatabaseSchemaContexts(options: {
     const inspect = () =>
       preflightOpenClawDatabaseSchemas({
         env: group.env,
+        onAgentDatabaseChecked: options.onAgentDatabaseChecked,
         supportedVersions: options.supportedVersions,
         preserveSourceArtifacts: options.preserveSourceArtifacts,
         configuredAgentDatabaseTargets: [],
@@ -81,6 +83,7 @@ export async function preflightOpenClawDatabaseSchemaContexts(options: {
     }
     for (const database of result.indeterminate) {
       const identity = canonicalDatabaseIdentity(database);
+      delete incompatible.get(identity)?.readerFloor;
       if (!incompatible.has(identity) && !indeterminate.has(identity)) {
         indeterminate.set(identity, database);
       }

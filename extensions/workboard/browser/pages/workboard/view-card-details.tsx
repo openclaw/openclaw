@@ -111,6 +111,7 @@ export function CardDetailsPanel(props: DetailProps) {
               props.getRecoveryStorage,
               scope,
               getWorkboardState(props.host),
+              props.host,
             );
             return <CardDetailsContent {...props} card={visible()} reading={reading} />;
           }}

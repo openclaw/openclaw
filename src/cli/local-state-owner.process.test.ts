@@ -354,12 +354,14 @@ describe("same-root local mutation routing", () => {
       if (scenario === "old") {
         expect(result.stderr).toMatch(/capabilit/iu);
         expect(result.stderr).toContain("Update the Gateway");
+        expect(result.stderr).toContain("stop the Gateway");
         expect(requests).toHaveLength(before);
       } else {
         expect(requests).toHaveLength(before + 1);
         expect(result.stderr).toContain(
           scenario === "refused" ? "No local mutation" : "outcome may be partial",
         );
+        expect(result.stderr).not.toMatch(/fix authentication|stop the Gateway/u);
       }
       const records = (await service.listRegistryRecords()).filter(
         (record) => record.name === scenario,
@@ -555,12 +557,21 @@ describe("same-root local mutation routing", () => {
             completedAt: null,
           });
           await prepared.verify(false);
+          const conflict = cliPayload(
+            await run(["worktrees", "gc", "--retry-deferred", "--json"]),
+            1,
+          );
+          expect(conflict.error.message).toContain(payload.jobId);
+          expect(conflict.error.message).toContain("Wait for it to finish");
+          expect(conflict.error.message).toContain("No local mutation was attempted");
+          expect(conflict.error.message).not.toMatch(/fix authentication|stop the Gateway/u);
+          expect((await observation()).worktreeSql).toBe(0);
           await maintenanceClock.advanceBy(0);
           const completed = cliPayload(
             await run(["worktrees", "gc", "--job", payload.jobId, "--json"]),
             1,
           );
-          expect(methods.slice(before)).toEqual([method, method]);
+          expect(methods.slice(before)).toEqual([method, method, method]);
           expect(completed).toMatchObject({
             jobId: payload.jobId,
             state: "completed",

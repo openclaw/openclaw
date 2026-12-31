@@ -869,14 +869,22 @@ it("rolls up known session family ids when historical usage is requested", async
     sessionId: "current",
     updatedAt: 1_000,
     usageFamilyKey: storeKey,
-    usageFamilySessionIds: ["old", "current", "oldest"],
+    usageFamilySessionIds: ["old", "current", "other", "old", "unavailable", "oldest", "current"],
   };
   discovery.mockResolvedValueOnce([
     { sessionId: "old", sessionFile: oldSessionFile, mtime: 1_000 },
+    { sessionId: "other", sessionFile: "/tmp/other.jsonl", mtime: 950 },
     { sessionId: "oldest", sessionFile: oldestSessionFile, mtime: 900 },
   ]);
 
-  projectionFixture = createUsageSessionStoreFixture({ [storeKey]: entry }, [[storeKey, "opus"]]);
+  const otherKey = "agent:opus:another";
+  projectionFixture = createUsageSessionStoreFixture(
+    { [storeKey]: entry, [otherKey]: { sessionId: "other", updatedAt: 900 } },
+    [
+      [storeKey, "opus"],
+      [otherKey, "opus"],
+    ],
+  );
   summaryLoader.mockImplementation(async ({ sessions }) => {
     const summaries = sessions.map((session) => {
       const historical = session.sessionId === "old";
@@ -961,7 +969,7 @@ it("rolls up known session family ids when historical usage is requested", async
       {
         key: storeKey,
         scope: "family",
-        includedSessionIds: ["current", "old", "oldest"],
+        includedSessionIds: ["current", "old", "unavailable", "oldest"],
         usage: {
           totalTokens: 60,
           totalCost: expect.closeTo(0.06),

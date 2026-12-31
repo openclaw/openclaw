@@ -4,6 +4,7 @@ import { contextBudgetStatusFixture } from "../../../../src/config/sessions/cont
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { resolveChatThinkingSelectState } from "../chat/thinking.ts";
 import {
+  preserveCurrentSessionRow,
   reconcileRosterPresentationMetadata,
   reconcileSessionChanged,
   reconcileSessionHistory,
@@ -24,6 +25,33 @@ function sessionRow(overrides: Partial<GatewaySessionRow> = {}): GatewaySessionR
 }
 
 const buildResult = (...sessions: SessionsListResult["sessions"]) => sessionsResult(sessions);
+
+it("reads the global agent once for scope and once for both refresh lists", () => {
+  const rows = Array.from({ length: 199 }, (_, i) => sessionRow({ key: `agent:main:${i}` }));
+  const selected = sessionRow({ key: "global", kind: "global", agentId: "main" });
+  const state = { agentId: "main", result: buildResult(...rows, selected) };
+  const incoming = buildResult(...rows, { ...selected, agentId: "work" });
+  let reads = 0;
+  const snapshot = {
+    sessionKey: "global",
+    get assistantAgentId() {
+      reads++;
+      return "main";
+    },
+  };
+
+  const next = preserveCurrentSessionRow(incoming, state, snapshot, true);
+  expect(next.sessions.at(-1)).toBe(selected);
+  expect(next.count).toBe(201);
+  expect(reads).toBe(2);
+
+  expect(preserveCurrentSessionRow(next, state, snapshot, true)).toBe(next);
+  expect(reads).toBe(4);
+
+  const empty = { agentId: "main", result: buildResult() };
+  expect(preserveCurrentSessionRow(incoming, empty, snapshot, true)).toBe(incoming);
+  expect(reads).toBe(4);
+});
 
 it("does not resolve unrelated row ownership while applying a targeted event", () => {
   const unrelated = sessionRow({ key: "agent:main:unrelated", sessionId: "unrelated" });
@@ -260,6 +288,70 @@ test("enrichment survives omitted fields but not explicit transcript clearing re
   expect(cleared?.sessions[0]?.derivedTitle).toBeUndefined();
   expect(cleared?.sessions[0]?.lastMessagePreview).toBeUndefined();
   expect(cleared?.sessions[0]?.lastAssistantMessage).toBeUndefined();
+});
+
+it("projects session changes without building field pairs", () => {
+  const current = buildResult(sessionRow({ label: "Old", model: "old", thinkingDefault: "low" }));
+  const event = {
+    sessionKey: key,
+    reason: "patch",
+    label: null,
+    derivedTitle: undefined,
+    modelOverrideSource: null,
+    model: "new",
+    hasActiveRun: false,
+  };
+  const projected: (readonly string[])[] = [];
+  using entries = vi.spyOn(Object, "entries");
+  const next = reconcileSessionChanged(current, event, {}, (row, _previous, fields) => {
+    projected.push(fields);
+    return row;
+  });
+  const paired = entries.mock.calls.some(([value]) => Object.hasOwn(value, "model"));
+
+  expect(paired).toBe(false);
+  expect(projected).toEqual([
+    [
+      "label",
+      "modelOverrideSource",
+      "model",
+      "hasActiveRun",
+      "thinkingLevels",
+      "thinkingOptions",
+      "thinkingDefault",
+    ],
+  ]);
+  expect(next.row).toStrictEqual(
+    sessionRow({ model: "new", modelOverrideSource: null, hasActiveRun: false }),
+  );
+});
+
+it("projects omitted snapshot fields in order without filtering the previous keys", () => {
+  const previous = sessionRow({
+    sessionId: "same",
+    label: "Old",
+    derivedTitle: "Kept",
+    childSessions: ["child"],
+  });
+  const event = { session: sessionRow({ sessionId: "same" }), ancestorSessions: [] };
+  const projected: (readonly string[])[] = [];
+  const apply = (result: SessionsListResult | null) =>
+    reconcileSessionChanged(result, event, {}, (row, _previous, fields) => {
+      projected.push(fields);
+      return row;
+    });
+  using filter = vi.spyOn(Array.prototype, "filter");
+  const first = apply(buildResult(previous));
+  const replay = apply(first.result);
+  const copied = filter.mock.contexts.some(
+    (keys) => Array.isArray(keys) && keys.includes("childSessions"),
+  );
+
+  expect(copied).toBe(false);
+  const supplied = ["kind", "updatedAt", "sessionId", "childSessions"];
+  expect(projected).toEqual([[...supplied, "label", "childSessions"], supplied]);
+  expect(first.row).toEqual({ ...event.session, derivedTitle: "Kept" });
+  expect(replay.result).toBe(first.result);
 });
 
 test("reconciling the same sessions.changed twice keeps result identity on the second pass", () => {

@@ -6,20 +6,26 @@ import {
   executeSqliteQueryTakeFirstSync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
 } from "../../sessions/transcript-display-position.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import { iterateUnindexedTranscriptNavigation } from "./session-accessor.sqlite-history-navigation.js";
+import {
+  canFilterTranscriptEventId,
+  iterateUnindexedTranscriptNavigation,
+} from "./session-accessor.sqlite-history-navigation.js";
 import {
   getActiveTranscriptKysely,
   readProjectionTranscriptPayload,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { findSessionTranscriptHeader } from "./session-entry-codec.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { readInheritedThrough } from "./transcript-header.js";
+import { transcriptPredicateSql } from "./transcript-payload.js";
 
 export function readTranscriptDisplaySource(
   projection: CurrentTranscriptProjection,
@@ -51,36 +57,78 @@ export function positionTranscriptDisplayEvents<
     ({ event }) => readNestedToolActivity(asOptionalRecord(event)?.message)?.details,
   );
   const anchors = [...new Set(activities.flatMap((activity) => activity?.afterEntryId ?? []))];
-  const header = executeSqliteQueryTakeFirstSync(
-    projection.database.db,
-    getActiveTranscriptKysely(projection.database)
-      .selectFrom("transcript_events")
-      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
-      .where("session_id", "=", projection.resolved.sessionId)
-      .orderBy("seq", "asc")
-      .limit(1),
-  );
-  const [through] = header
-    ? readInheritedThrough(
-        JSON.parse(readProjectionTranscriptPayload(projection, header, header.seq)),
-      )
-    : [];
-  if (through) {
-    anchors.push(through);
-  }
-  const sequences = new Map<string, number>();
   const beforeRawSeq = resolveSqliteSessionTranscriptReadFence({
     database: projection.database,
     ...projection.resolved,
   })?.beforeRawSeq;
   const maxSeq = Math.min(indexedSeq, beforeRawSeq === undefined ? Infinity : beforeRawSeq - 1);
-  if (anchors.length > 0) {
+  const transcript = getActiveTranscriptKysely(projection.database)
+    .selectFrom("transcript_events")
+    .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+    .where("session_id", "=", projection.resolved.sessionId)
+    .where("seq", "<=", maxSeq)
+    .orderBy("seq", "asc");
+  const first = executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    transcript
+      .select([
+        transcriptPredicateSql(projection.database.db, "navigation_last_type").as("header_type"),
+        transcriptPredicateSql(projection.database.db, "navigation_valid").as("header_valid"),
+      ])
+      .limit(1),
+  );
+  let header: ReturnType<typeof findSessionTranscriptHeader>;
+  if (first) {
+    if (first.header_type === "session" || first.header_valid === 0) {
+      header = findSessionTranscriptHeader([
+        JSON.parse(readProjectionTranscriptPayload(projection, first, first.seq)),
+      ]);
+    }
+    const headerless =
+      !projection.state.needsRebuild &&
+      projection.state.activeEventCount === projection.state.indexedSeq - first.seq + 1;
+    if (!header && !headerless) {
+      const candidates = transcript.where((eb) =>
+        eb.or([
+          eb(
+            transcriptPredicateSql(projection.database.db, "navigation_last_type"),
+            "=",
+            "session",
+          ),
+          eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
+        ]),
+      );
+      let after = first.seq;
+      while (!header) {
+        const row = executeSqliteQueryTakeFirstSync(
+          projection.database.db,
+          candidates.where("seq", ">", after).limit(1),
+        );
+        if (!row) {
+          break;
+        }
+        after = row.seq;
+        header = findSessionTranscriptHeader([
+          JSON.parse(readProjectionTranscriptPayload(projection, row, row.seq)),
+        ]);
+      }
+    }
+  }
+  const [through] = readInheritedThrough(header);
+  if (through) {
+    anchors.push(through);
+  }
+  const sequences = new Map<string, number>();
+  const indexedAnchors = isPostgresSqlConnection(projection.database.db)
+    ? anchors.filter(canFilterTranscriptEventId)
+    : anchors;
+  if (indexedAnchors.length > 0) {
     const rows = executeSqliteQuerySync(
       projection.database.db,
       getActiveTranscriptKysely(projection.database)
         .selectFrom(
           /* kysely-allow-raw: drive key lookups from requested IDs instead of the sequence range. */
-          sql<{ value: string }>`${sqliteStringSet(anchors)}`.as("requested"),
+          sql<{ value: string }>`${sqliteStringSet(indexedAnchors)}`.as("requested"),
         )
         .crossJoin("transcript_event_identities as identity")
         .select(["identity.event_id", "identity.seq"])

@@ -1,6 +1,10 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { emitNodeSecurityWarning, PROCESS_NODE_VERSION_CHECK } from "../../node-version.mjs";
+import {
+  emitNodeSecurityWarning,
+  formatNodeSecurityWarning,
+  PROCESS_NODE_VERSION_CHECK,
+} from "../../node-version.mjs";
 import {
   assertSupportedRuntime,
   isSupportedBunVersion,
@@ -91,12 +95,17 @@ function createRuntime() {
 }
 
 describe("runtime-guard", () => {
-  it("warns once across launcher and runtime admission for a certificate-only gap", async () => {
+  it.each([
+    [true, "\nopenclaw: To upgrade Node.js, see https://docs.openclaw.ai/install/node"],
+    [false, ""],
+  ])("warns once across launcher and runtime admission (terminal: %s)", async (isTTY, link) => {
     const runtime = createRuntime();
     const warningKey = Symbol.for("openclaw.nodeSecurityWarningPrinted");
     const globals = globalThis as unknown as Record<symbol, unknown>;
     const prior = globals[warningKey];
+    const priorTTY = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
     delete globals[warningKey];
+    Object.defineProperty(process.stderr, "isTTY", { value: isTTY, configurable: true });
     try {
       const details = runtimeDetails("node", {
         version: "24.21.0",
@@ -109,9 +118,14 @@ describe("runtime-guard", () => {
       await assertSupportedRuntime(runtime, details);
       expect(runtime.exit).not.toHaveBeenCalled();
       expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("SECURITY WARNING"),
+        `openclaw: SECURITY WARNING: ${formatNodeSecurityWarning("24.21.0")}${link}`,
       );
     } finally {
+      if (priorTTY) {
+        Object.defineProperty(process.stderr, "isTTY", priorTTY);
+      } else {
+        Reflect.deleteProperty(process.stderr, "isTTY");
+      }
       if (prior === undefined) {
         delete globals[warningKey];
       } else {

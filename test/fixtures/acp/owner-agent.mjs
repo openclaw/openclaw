@@ -7,7 +7,13 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import {
+  agent,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} from "@agentclientprotocol/sdk";
 
 const directory = process.argv[2];
 const modelControls = process.argv.slice(3).includes("--model-controls");
@@ -23,8 +29,13 @@ const promptGateUrl = process.argv
   .find((value) => value.startsWith("--prompt-gate-url="))
   ?.slice("--prompt-gate-url=".length);
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
+const captureRefreshLaunchId = process.argv.slice(3).includes("--capture-refresh-launch-id");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const antigravity = process.argv.slice(3).includes("--antigravity");
+const generationError = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--generation-error="))
+  ?.slice("--generation-error=".length);
 const backendError = process.argv
   .slice(3)
   .find((value) => value.startsWith("--backend-error="))
@@ -140,6 +151,9 @@ agent()
   })
   .onRequest(methods.agent.session.load, async ({ params: { sessionId, mcpServers } }) => {
     const state = JSON.parse(await fs.readFile(file(sessionId), "utf8"));
+    if (process.argv.includes("--persist-on-prompt") && !state.history.length) {
+      throw RequestError.sessionNotFound(sessionId);
+    }
     state.loadedMcpServers = mcpServers;
     if (forgetConfigOnLoad) {
       Object.assign(state, { tone: "plain", mode: "normal", controlsAfterLoad: [] });
@@ -228,6 +242,56 @@ agent()
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
     }
+    if (generationError && state.history.length === 1) {
+      const sendUpdate = (update) =>
+        client.notify(methods.client.session.update, { sessionId, update });
+      if (generationError === "failed" || generationError === "quota") {
+        await sendUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "tool-1",
+          title: "Read an example",
+          kind: "read",
+          status: "in_progress",
+        });
+        await sendUpdate({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tool-1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "example contents" } }],
+        });
+      }
+      const sendText = (text, messageId) =>
+        sendUpdate({
+          sessionUpdate: "agent_message_chunk",
+          messageId,
+          content: { type: "text", text },
+        });
+      if (generationError === "quota") {
+        await sendText(
+          "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 53m20s.\n",
+          "step-2",
+        );
+        return { stopReason: "end_turn" };
+      }
+      const prose = generationError === "quoted" ? "```text" : "Partial answer.";
+      const proseMessageId = ["quoted", "prose"].includes(generationError) ? "step-2" : "step-1";
+      await sendText(prose, proseMessageId);
+      const fragments = [
+        "\n⚠ agent executor error: generating and executing: A response attempt was discarded due to a ",
+        "generation error\nOutput retries ex",
+        "hausted after 4 att",
+        "empts\n",
+      ];
+      if (generationError === "quoted") {
+        fragments.push("```");
+      } else if (generationError === "answered") {
+        fragments.push("\nThe final answer.");
+      }
+      for (const text of fragments) {
+        await sendText(text, "step-2");
+      }
+      return { stopReason: "end_turn" };
+    }
     // Persisted history keeps this opt-in failure spent across a process restart and session/load.
     if (backendFailures > 0 && (!backendErrorOncePerSession || state.history.length === 1)) {
       backendFailures -= 1;
@@ -248,7 +312,15 @@ agent()
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text: holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state }),
+          text: holdPromptReply
+            ? "First chunk"
+            : JSON.stringify({
+                sessionId,
+                ...state,
+                ...(captureRefreshLaunchId && {
+                  refreshLaunchId: process.env.ACPX_REFRESH_LAUNCH_ID ?? null,
+                }),
+              }),
         },
       },
     });

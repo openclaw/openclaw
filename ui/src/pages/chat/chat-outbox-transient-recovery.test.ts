@@ -9,7 +9,10 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient as clientWithRequest } from "../../test-helpers/gateway-client.ts";
-import { retryableGatewayError as unavailable } from "../../test-helpers/gateway-errors.test-support.ts";
+import {
+  retryableGatewayError as unavailable,
+  gatewayRequestError,
+} from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -264,9 +267,7 @@ describe("transient outbox delivery recovery", () => {
       }
       const rejection =
         trigger === "suspension"
-          ? new GatewayRequestError({
-              code: "UNAVAILABLE",
-              message: "chat.send unavailable during gateway suspension",
+          ? gatewayRequestError("UNAVAILABLE", "chat.send unavailable during gateway suspension", {
               retryable: true,
               retryAfterMs: 100,
               details: { reason: "gateway-suspending" },
@@ -371,10 +372,7 @@ describe("transient outbox delivery recovery", () => {
         sendRunId: "revised-submission",
       }));
       firstHistory.reject(
-        new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Rejection for the original draft",
-        }),
+        gatewayRequestError("INVALID_REQUEST", "Rejection for the original draft"),
       );
       await draining;
       expect(send).toHaveBeenCalledExactlyOnceWith(
@@ -406,9 +404,7 @@ describe("transient outbox delivery recovery", () => {
         if (retired === "before refusal") {
           detachOriginal();
         }
-        throw new GatewayRequestError({
-          code: "UNAVAILABLE",
-          message: "Busy",
+        throw gatewayRequestError("UNAVAILABLE", "Busy", {
           retryable: true,
           retryAfterMs: delay,
           details: { reason: "chat-session-busy" },
@@ -474,9 +470,7 @@ describe("transient outbox delivery recovery", () => {
     "retains a single claimant across consecutive guarded busy delays (%s)",
     async (mode) => {
       useFakeClock();
-      const busy = new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Busy",
+      const busy = gatewayRequestError("UNAVAILABLE", "Busy", {
         retryable: true,
         retryAfterMs: 500,
         details: { reason: "chat-session-busy" },
