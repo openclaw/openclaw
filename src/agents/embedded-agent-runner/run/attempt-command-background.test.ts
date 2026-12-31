@@ -107,7 +107,9 @@ it("doesn't move a workflow's commands while two of them run at once", async () 
   setCommandHandoff(second, () => {
     second.backgrounded = true;
   });
-  tools.register({ id: "second-call", name: "exec" }, true).ready(true, { command: "check-returns" });
+  tools
+    .register({ id: "second-call", name: "exec" }, true)
+    .ready(true, { command: "check-returns" });
   expect(background.available()).toBe(false);
   await expect(background.move({ label: "Which orders are late?" })).resolves.toBe(false);
   expect(yieldTurn).not.toHaveBeenCalled();

@@ -6,9 +6,9 @@ import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts"
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
+import type { BackgroundRequestControls } from "../chat-background-request-controls.ts";
 import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
-import type { BackgroundRequestControls } from "../chat-background-request-controls.ts";
 import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
 import type { LinkFaviconFetcher } from "../link-favicon-cache.ts";
 import type { AsyncQuestionPresentation } from "./chat-async-question.types.ts";
