@@ -5,7 +5,6 @@ import {
   runBarnacleAutoResponse,
   managedLabelSpecs,
 } from "../../scripts/github/barnacle-auto-response.mjs";
-import { reader, snapshotOf } from "../../scripts/github/barnacle-state.mjs";
 import { quotaReadiness } from "../../scripts/github/maintainer-handoff.mjs";
 import {
   labelContributorCapacity,
@@ -13,7 +12,7 @@ import {
 } from "../../scripts/github/pr-capacity.mjs";
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
-const HEAD = "a".repeat(40);
+const HEAD = "a".repeat(39) + "1";
 const repo = { owner: "openclaw", repo: "openclaw" };
 const author = { id: 123, login: "contributor", type: "User" };
 const sweeper = { id: 274271284, type: "Bot" };
@@ -23,6 +22,7 @@ const PROOF = "proof: sufficient";
 const at = (number) => new Date(Date.parse("2026-12-01T00:00:00Z") + number * 1000).toISOString();
 
 function entry(number, ready = false) {
+  const sha = number.toString(16).padStart(40, "a");
   const reviewed = "2026-12-20T00:00:00Z";
   const snapshot = {
     pr: {
@@ -39,7 +39,7 @@ function entry(number, ready = false) {
       assignees: [],
       base: { ref: "main", sha: "d".repeat(40), repo: { id: 1 } },
       head: {
-        sha: HEAD,
+        sha,
         ref: `feature-${number}`,
         repo: { id: 55, owner: { login: "contributor" } },
       },
@@ -58,6 +58,7 @@ function entry(number, ready = false) {
     workflowRuns: [],
     statuses: [],
     checkRollup: "SUCCESS",
+    requiredChecks: [{ context: "openclaw/ci-gate", integration_id: 15368 }],
   };
   if (ready) {
     snapshot.pr.labels = [READY, PROOF].map((name) => ({ name }));
@@ -76,18 +77,26 @@ function entry(number, ready = false) {
       created_at: reviewed,
       updated_at: reviewed,
       body: [
-        `<!-- clawsweeper-verdict:pass item=${number} sha=${HEAD} confidence=high updated_at=${reviewed} reviewed_at=${reviewed} lease_owner=fixture lease_comment_id=77 source_revision=${"b".repeat(64)} -->`,
-        `<!-- clawsweeper-review-state:ready item=${number} sha=${HEAD} v=1 -->`,
-        `<!-- clawsweeper-review-version item=${number} reviewed_at=${reviewed} sha=${HEAD} source_revision=${"b".repeat(64)} lease_owner=fixture lease_comment_id=77 v=1 -->`,
+        `<!-- clawsweeper-verdict:pass item=${number} sha=${sha} confidence=high updated_at=${reviewed} reviewed_at=${reviewed} lease_owner=fixture lease_comment_id=77 source_revision=${"b".repeat(64)} -->`,
+        `<!-- clawsweeper-review-state:ready item=${number} sha=${sha} v=1 -->`,
+        `<!-- clawsweeper-review-version item=${number} reviewed_at=${reviewed} sha=${sha} source_revision=${"b".repeat(64)} lease_owner=fixture lease_comment_id=77 v=1 -->`,
         `<!-- clawsweeper-review item=${number} -->`,
       ].join("\n"),
+    });
+    snapshot.statuses.push({
+      id: number * 500,
+      context: "openclaw/ci-gate",
+      state: "success",
+      description: `PR #${number}: CI and security review passed`,
+      creator: { id: 41898282 },
+      created_at: reviewed,
     });
     snapshot.runs.push({
       id: number,
       check_suite: { id: number },
       name: "openclaw/ci-gate",
-      head_sha: HEAD,
-      app: { slug: "github-actions" },
+      head_sha: sha,
+      app: { slug: "github-actions", id: 15368 },
       status: "completed",
       conclusion: "success",
     });
@@ -96,7 +105,7 @@ function entry(number, ready = false) {
     snapshot.workflowRuns.push({
       id: number,
       check_suite_id: number,
-      head_sha: HEAD,
+      head_sha: sha,
       head_branch: snapshot.pr.head.ref,
       head_repository: { id: 55 },
       event: "pull_request",
@@ -129,6 +138,18 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
   const pages = (select) => async (params) =>
     data(select(pick(params)).slice(((params.page ?? 1) - 1) * 100, (params.page ?? 1) * 100));
   const github = {
+    request: async (route, params) => {
+      assert.equal(route, "GET /repos/{owner}/{repo}/rules/branches/{branch}");
+      assert.ok(params.branch);
+      return data([
+        {
+          type: "required_status_checks",
+          parameters: {
+            required_status_checks: [{ context: "openclaw/ci-gate", integration_id: 15368 }],
+          },
+        },
+      ]);
+    },
     rest: {
       issues: {
         get: async (params) => data(pick(params).pr),
@@ -241,7 +262,12 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
       repos: {
         getCollaboratorPermissionLevel: async () =>
           data({ permission: "read", role_name: "read", user: author }),
-        listCommitStatusesForRef: async () => data([]),
+        listCommitStatusesForRef: async ({ ref }) =>
+          data(
+            [...state.values()]
+              .filter((item) => item.pr.head.sha === ref)
+              .flatMap((item) => item.statuses),
+          ),
       },
       teams: {
         getMembershipForUserInOrg: async () => {
@@ -413,7 +439,7 @@ describe("protected contributor capacity", () => {
     [
       "pending CI",
       (s) => {
-        s.checkRollup = "PENDING";
+        s.workflowRuns[0].status = "in_progress";
       },
     ],
     [
@@ -485,21 +511,6 @@ describe("protected contributor capacity", () => {
   });
   it("admits 20 total with eight verified handoffs and records the remaining slots", async () => {
     const h = harness(inventory(20, 8));
-    const observed = await snapshotOf(
-      h.github,
-      h.github,
-      reader(h.github, h.github, h.context, 4500),
-      1,
-    );
-    assert.equal(
-      quotaReadiness(observed).state,
-      "ready",
-      JSON.stringify({
-        readiness: quotaReadiness(observed),
-        now: new Date().toISOString(),
-        observed,
-      }),
-    );
     await h.run();
     assert.deepEqual(closed(h), []);
     assert.ok(
@@ -641,11 +652,12 @@ describe("protected contributor capacity", () => {
     });
   });
 
-  it("treats a missing check rollup as incomplete rather than a zero allowance", () => {
+  it("reconciles a missing required-check policy instead of assuming no checks apply", () => {
     const s = entry(1, true);
-    s.checkRollup = null;
+    delete s.requiredChecks;
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
   });
+
   it("leaves the candidate open on incomplete review pagination", async () => {
     const h = harness(inventory(21));
     const read = h.github.graphql;
@@ -923,4 +935,110 @@ describe("protected contributor capacity", () => {
     assert.equal(result.status, "reconcile");
     assert.ok(result.reason.includes("Incomplete or unrelated CI gate evidence"));
   });
+
+  it("ignores failing or pending commit checks that are not required for this PR", async () => {
+    const h = harness(inventory(21, 1));
+    const ready = h.state.get(1);
+    ready.checkRollup = "FAILURE";
+    ready.runs.push({ ...ready.runs[0], id: 900, name: "manual benchmark", conclusion: "failure" });
+    ready.statuses.push({ id: 901, context: "optional preview", state: "pending" });
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.writes.some((write) => write.body?.includes("1/10 protected")));
+  });
+  it("reassesses newly required checks and distinguishes missing, pending and passing", async () => {
+    const h = harness(inventory(21, 1));
+    h.github.request = async () => ({
+      data: [
+        {
+          type: "required_status_checks",
+          parameters: {
+            required_status_checks: [
+              { context: "openclaw/ci-gate", integration_id: 15368 },
+              { context: "new-required-check", integration_id: 15368 },
+            ],
+          },
+        },
+      ],
+    });
+    assert.equal((await h.read()).status, "reconcile");
+    const check = {
+      ...h.state.get(1).runs[0],
+      id: 902,
+      name: "new-required-check",
+      status: "in_progress",
+      conclusion: null,
+    };
+    h.state.get(1).runs.push(check);
+    assert.equal((await h.read()).status, "restrict");
+    check.status = "completed";
+    check.conclusion = "success";
+    assert.equal((await h.read()).status, "admit");
+  });
+  it("retains the combined CI/security status gate and binds it to the PR", async () => {
+    const h = harness(inventory(21, 1));
+    const status = h.state.get(1).statuses[0];
+    status.state = "pending";
+    assert.equal((await h.read()).status, "restrict");
+    status.state = "success";
+    status.description = "PR #999: passed";
+    assert.equal((await h.read()).status, "reconcile");
+    h.state.get(1).statuses = [];
+    assert.equal((await h.read()).status, "reconcile");
+  });
+  it("does not guess required checks when the live rules read fails or changes", async () => {
+    const h = harness(inventory(21, 1));
+    const read = h.github.request;
+    h.github.request = async () => {
+      throw Object.assign(new Error("Policy unavailable"), { status: 403 });
+    };
+    assert.equal((await h.read()).status, "reconcile");
+    let reads = 0;
+    h.github.request = async (...args) => {
+      const response = await read(...args);
+      if (++reads > 1) {
+        response.data[0].parameters.required_status_checks.push({
+          context: "new",
+          integration_id: null,
+        });
+      }
+      return response;
+    };
+    const result = await h.read();
+    assert.equal(result.status, "reconcile");
+    assert.ok(result.reason.includes("policy changed during admission"));
+  });
+  it("does not inherit protected-slot priority from reviews before a base retarget", async () => {
+    const h = harness(inventory(12, 11));
+    const s = h.state.get(1);
+    const head = s.pr.head.sha;
+    s.comments[0].updated_at = "2026-12-23T00:00:00Z";
+    s.comments[0].body = `<!-- clawsweeper-review-history v=1 total=1 -->\n- reviewed 2026-12-20T00:00:00Z sha ${head} :: passed. :: earlier review\n</details>\n${s.comments[0].body.replaceAll("2026-12-20", "2026-12-23")}`;
+    s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = "2026-12-23T00:00:00Z";
+    assert.equal(quotaReadiness(s, NOW).since, Date.parse("2026-12-20T00:00:00Z"));
+    s.timeline.push({
+      id: 903,
+      event: "base_ref_changed",
+      actor: author,
+      created_at: "2026-12-22T00:00:00Z",
+    });
+    assert.equal(quotaReadiness(s, NOW).since, Date.parse("2026-12-23T00:00:00Z"));
+    assert.deepEqual((await h.read()).protectedNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  });
+
+  for (const field of ["ci", "gate", "combined"]) {
+    it(`reconciles incomplete ${field} result fields`, () => {
+      const s = entry(1, true);
+      if (field === "ci") {
+        s.workflowRuns[0].conclusion = null;
+      }
+      if (field === "gate") {
+        s.runs[0].conclusion = null;
+      }
+      if (field === "combined") {
+        delete s.statuses[0].state;
+      }
+      assert.equal(quotaReadiness(s, NOW).state, "unknown");
+    });
+  }
 });

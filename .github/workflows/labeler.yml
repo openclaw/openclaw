@@ -39,6 +39,7 @@ jobs:
       contents: read
       actions: read
       checks: read
+      statuses: read
       pull-requests: write
     runs-on: ubuntu-24.04
     steps:

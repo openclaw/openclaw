@@ -52,6 +52,7 @@ jobs:
       contents: read
       actions: read
       checks: read
+      statuses: read
       issues: read
       pull-requests: read
     outputs:

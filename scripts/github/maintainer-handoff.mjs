@@ -1,5 +1,6 @@
 import {
   CLAWSWEEPER,
+  GITHUB_ACTIONS_BOT,
   READY_FOR_MAINTAINER,
   WAITING,
   DECISION,
@@ -257,12 +258,6 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (snapshot.changeRequestedAt) {
     return no("changes-requested");
   }
-  if (!snapshot.checkRollup) {
-    return { state: "unknown", reason: "missing-check-rollup" };
-  }
-  if (snapshot.checkRollup !== "SUCCESS") {
-    return no("checks-not-passing");
-  }
   const baseChanges = snapshot.timeline.filter((event) => event.event === "base_ref_changed");
   if (baseChanges.some((event) => !time(event.created_at))) {
     return { state: "unknown", reason: "unknown-base-change" };
@@ -277,6 +272,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   const ciRun = quotaCiRun(snapshot);
   if (!ciRun) {
     return { state: "unknown", reason: "unverified-ci-context" };
+  }
+  if (!ciRun.status || (ciRun.status === "completed" && !ciRun.conclusion)) {
+    return { state: "unknown", reason: "incomplete-ci-result" };
   }
   if (ciRun.status !== "completed" || ciRun.conclusion !== "success") {
     return no("ci-not-passing");
@@ -293,12 +291,24 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (!gate) {
     return { state: "unknown", reason: "missing-ci-gate-evidence" };
   }
+  if (
+    !Number.isSafeInteger(gate.id) ||
+    gate.id <= 0 ||
+    !gate.status ||
+    (gate.status === "completed" && !gate.conclusion)
+  ) {
+    return { state: "unknown", reason: "incomplete-ci-gate-result" };
+  }
   if (gate.status !== "completed" || gate.conclusion !== "success") {
     return no("ci-gate-not-passing");
   }
+  const required = requiredQuotaChecks(snapshot, gate);
+  if (required) {
+    return required;
+  }
   let since = marker.at;
   for (const review of marker.reviews) {
-    if (!review.ready) {
+    if (!review.ready || review.at < baseChangedAt) {
       break;
     }
     since = review.at;
@@ -321,6 +331,8 @@ export function quotaCiRun(snapshot) {
         run.path === ".github/workflows/ci.yml" &&
         run.head_sha === pr.head.sha &&
         sourceMatches(pr, run) &&
+        Number.isSafeInteger(run.id) &&
+        run.id > 0 &&
         Number.isSafeInteger(run.check_suite_id) &&
         run.check_suite_id > 0 &&
         time(run.created_at) &&
@@ -339,4 +351,64 @@ export function quotaCiRun(snapshot) {
             time(run.created_at) >= time(pr.created_at))),
     )
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
+}
+
+function requiredQuotaChecks(snapshot, gate) {
+  const unknown = (reason) => ({ state: "unknown", reason });
+  const pending = (reason) => ({ state: "not-ready", reason });
+  if (!Array.isArray(snapshot.requiredChecks)) {
+    return unknown("missing-required-check-policy");
+  }
+  const latestStatus = (context) =>
+    snapshot.statuses
+      .filter((status) => status.context === context)
+      .toSorted((a, b) => b.id - a.id)[0];
+  const combined = latestStatus("openclaw/ci-gate");
+  if (
+    !combined ||
+    combined.creator?.id !== GITHUB_ACTIONS_BOT ||
+    !combined.description?.startsWith(`PR #${snapshot.pr.number}:`)
+  ) {
+    return unknown("unverified-ci-security-status");
+  }
+  if (!["success", "pending", "failure", "error"].includes(combined.state)) {
+    return unknown("incomplete-ci-security-status");
+  }
+  if (combined.state !== "success") {
+    return pending("ci-security-not-passing");
+  }
+  for (const requirement of snapshot.requiredChecks) {
+    const checks =
+      requirement.context === gate.name
+        ? [gate]
+        : snapshot.runs.filter(
+            (check) =>
+              check.name === requirement.context && check.head_sha === snapshot.pr.head.sha,
+          );
+    const check = checks
+      .filter(
+        (candidate) =>
+          requirement.integration_id == null || candidate.app?.id === requirement.integration_id,
+      )
+      .toSorted((a, b) => b.id - a.id)[0];
+    const status = latestStatus(requirement.context);
+    if (!check && (requirement.integration_id != null || !status)) {
+      return unknown(`missing-required-check:${requirement.context}`);
+    }
+    if (
+      (check && (!check.status || (check.status === "completed" && !check.conclusion))) ||
+      (status && !["success", "pending", "failure", "error"].includes(status.state))
+    ) {
+      return unknown(`incomplete-required-check:${requirement.context}`);
+    }
+    if (
+      (check &&
+        (check.status !== "completed" ||
+          !["success", "neutral", "skipped"].includes(check.conclusion))) ||
+      (status && status.state !== "success")
+    ) {
+      return pending(`required-check-not-passing:${requirement.context}`);
+    }
+  }
+  return null;
 }

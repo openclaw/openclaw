@@ -4450,7 +4450,7 @@ describe("Barnacle PR inactivity", () => {
     assert.equal(evaluateItem(seed, NOW).action, "close");
   });
 
-  it("routes all mutations to Barnacle and GraphQL/checks only to the checks reader", async () => {
+  it("routes all mutations to Barnacle and GraphQL/checks/statuses only to the checks reader", async () => {
     for (const action of ["close", "warn", "unmark"]) {
       const seed = snapshot();
       if (action === "warn") {
@@ -4463,7 +4463,11 @@ describe("Barnacle PR inactivity", () => {
       const app = h.options.github;
       const writer = { rest: { issues: { ...app.rest.issues }, pulls: { ...app.rest.pulls } } };
       const checks = {
-        rest: { checks: app.rest.checks, rateLimit: app.rest.rateLimit },
+        rest: {
+          checks: app.rest.checks,
+          rateLimit: app.rest.rateLimit,
+          repos: { listCommitStatusesForRef: app.rest.repos.listCommitStatusesForRef },
+        },
         graphql: app.graphql,
       };
       const denied = async () => {
@@ -4474,6 +4478,7 @@ describe("Barnacle PR inactivity", () => {
       }
       app.rest.pulls.update = denied;
       app.rest.checks = { listForRef: denied };
+      app.rest.repos.listCommitStatusesForRef = denied;
       app.graphql = denied;
       await runStaleLifecycle({
         ...h.options,

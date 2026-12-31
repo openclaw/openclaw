@@ -253,6 +253,42 @@ async function authorInventory(io, context, author) {
   throw new Error("Author inventory pagination limit reached");
 }
 
+async function requiredCapacityChecks(io, github, branch) {
+  if (!branch) {
+    throw new Error("Missing base branch for required checks");
+  }
+  const { data } = await io.call(
+    (params) => github.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", params),
+    { branch },
+  );
+  if (!Array.isArray(data) || data.some((rule) => !rule?.type || rule.type === "workflows")) {
+    throw new Error("Incomplete or unsupported required-check policy");
+  }
+  const checks = [];
+  for (const rule of data) {
+    if (rule.type !== "required_status_checks") {
+      continue;
+    }
+    if (!Array.isArray(rule.parameters?.required_status_checks)) {
+      throw new Error("Incomplete required-check policy");
+    }
+    for (const check of rule.parameters.required_status_checks) {
+      if (
+        !check?.context ||
+        (check.integration_id != null &&
+          (!Number.isSafeInteger(check.integration_id) || check.integration_id <= 0))
+      ) {
+        throw new Error("Invalid required-check identity");
+      }
+      checks.push({ context: check.context, integration_id: check.integration_id ?? null });
+    }
+  }
+  return checks.toSorted(
+    (a, b) =>
+      a.context.localeCompare(b.context) || (a.integration_id ?? 0) - (b.integration_id ?? 0),
+  );
+}
+
 async function completeCapacityGates(snapshot, io, checksGithub) {
   if (quotaReadiness(snapshot).reason !== "missing-ci-gate-evidence") {
     return;
@@ -323,6 +359,7 @@ export async function readContributorCapacity({
       throw new Error("Candidate is missing from the open author inventory");
     }
     const snapshots = [];
+    const requirements = new Map();
     for (const item of inventory) {
       const snapshot = await snapshotOf(
         github,
@@ -340,6 +377,13 @@ export async function readContributorCapacity({
       ) {
         throw new Error("Author inventory changed while reading handoffs");
       }
+      if (labelsOf(snapshot.pr).includes("status: 👀 ready for maintainer look")) {
+        const branch = snapshot.pr.base?.ref;
+        if (!requirements.has(branch)) {
+          requirements.set(branch, await requiredCapacityChecks(io, github, branch));
+        }
+        snapshot.requiredChecks = requirements.get(branch);
+      }
       await completeCapacityGates(snapshot, io, checksGithub);
       snapshots.push(snapshot);
     }
@@ -352,6 +396,13 @@ export async function readContributorCapacity({
       JSON.stringify(inventory)
     ) {
       throw new Error("Author inventory changed during capacity evaluation");
+    }
+    for (const [branch, checks] of requirements) {
+      if (
+        JSON.stringify(await requiredCapacityChecks(io, github, branch)) !== JSON.stringify(checks)
+      ) {
+        throw new Error("Required-check policy changed during admission");
+      }
     }
     return evaluateCapacity(snapshots, candidate.number, now);
   } catch (error) {

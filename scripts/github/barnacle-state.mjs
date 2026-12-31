@@ -531,7 +531,7 @@ export function sourceMatches(pr, run) {
   );
 }
 
-const GITHUB_ACTIONS_BOT = 41898282;
+export const GITHUB_ACTIONS_BOT = 41898282;
 
 function singleSkip(run) {
   return run.status === "completed" && run.conclusion === "skipped" && (run.run_attempt ?? 1) === 1;
@@ -994,7 +994,12 @@ export async function snapshotOf(
         ),
     kind === "issue" || !inspectChecks
       ? []
-      : io.pages(github.rest.repos.listCommitStatusesForRef, { ref: pr.head.sha }),
+      : io.pages(
+          checksGithub.rest.repos.listCommitStatusesForRef,
+          { ref: pr.head.sha },
+          undefined,
+          "checks",
+        ),
   ]);
   const failure = observations.find(
     (item) => item.status === "rejected" && item.reason.code !== "STALE_PR_HISTORY",
