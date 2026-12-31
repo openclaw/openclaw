@@ -46,6 +46,8 @@ export type SessionBindingUnbindInput = {
   targetSessionKey?: string;
   scope?: SessionBindingScope;
   reason: string;
+  /** Set false to unbind without the channel farewell message. Channels may ignore it; Discord honors it. */
+  sendFarewell?: boolean;
 };
 
 export type SessionBindingCapabilities = {

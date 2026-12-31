@@ -566,3 +566,32 @@ it.each(["before-delete", "after-commit"] as const)(
     }
   },
 );
+
+it.each([
+  { selector: "bindingId", sendFarewell: false, farewells: 0 },
+  { selector: "bindingId", sendFarewell: undefined, farewells: 1 },
+  { selector: "targetSessionKey", sendFarewell: false, farewells: 0 },
+  { selector: "targetSessionKey", sendFarewell: undefined, farewells: 1 },
+] as const)(
+  "unbinds by $selector through the SDK with sendFarewell=$sendFarewell",
+  async ({ selector, sendFarewell, farewells }) => {
+    const manager = await createTestThreadBindingManager();
+    await bindTestThread(manager);
+    const [binding] = await service.listBySessionAsync(childSessionKey);
+    hoisted.sendMessageDiscord.mockClear();
+
+    const removed = await service.unbind({
+      ...(selector === "bindingId"
+        ? { bindingId: binding!.bindingId }
+        : { targetSessionKey: childSessionKey }),
+      scope: binding!.conversation,
+      reason: "manual",
+      sendFarewell,
+    });
+
+    expect(removed).toHaveLength(1);
+    expect(manager.getByThreadId("thread-1")).toBeUndefined();
+    expect(hoisted.sendMessageDiscord).toHaveBeenCalledTimes(farewells);
+    await manager.stop();
+  },
+);

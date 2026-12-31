@@ -76,6 +76,9 @@ await getSessionBindingService().unbind({
 });
 ```
 
+Discord posts a farewell message in the thread on unbind. Pass `sendFarewell: false` to
+unbind quietly. Other channels ignore the option.
+
 Import `getSessionBindingService` from `openclaw/plugin-sdk/session-binding-runtime`. To record
 activity, await `service.touchAsync(binding.bindingId, at, binding.conversation)`. Omit the scope
 only for intentional global cleanup.
