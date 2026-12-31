@@ -1452,6 +1452,7 @@ internal fun ChatScreen(
   rewindTarget?.let { target ->
     ChatRewindSheet(
       target = target,
+      replacesDraft = inputDrafts[composerOwner].isNotBlank() || attachments.isNotEmpty(),
       loadImage = viewModel::loadChatImageArtifact,
       onRewind = {
         rewindTarget = null
