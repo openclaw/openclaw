@@ -306,9 +306,8 @@ function insertEntryOnOwnLine(
   const anchorLine = lineStartBefore(raw, anchor.offset);
   const leading = commentRanges(raw, container.offset, anchor.offset);
   const spanning = leading.find(([start, end]) => start < anchorLine && end > anchorLine);
-  if (indentBeforeComments(raw, spanning?.[1] ?? anchorLine, anchor.offset) === undefined) {
-    return undefined;
-  }
+  const anchorOnOwnLine =
+    indentBeforeComments(raw, spanning?.[1] ?? anchorLine, anchor.offset) !== undefined;
   let lineStart = anchorLine;
   for (const [start, end] of leading.toReversed()) {
     if (start < lineStart && end > lineStart) {
@@ -338,7 +337,7 @@ function insertEntryOnOwnLine(
       !separatorGroupEnd(raw, separator.index + 1)?.detached
     ) {
       const groupLine = lineStartBefore(raw, separator.nextGroup);
-      if (!/^[ \t]*$/.test(raw.slice(groupLine, separator.nextGroup))) {
+      if (!anchorOnOwnLine || !/^[ \t]*$/.test(raw.slice(groupLine, separator.nextGroup))) {
         return undefined;
       }
       return `${raw.slice(0, from)},${raw.slice(from, groupLine)}${indent}${entry}${eol}${raw.slice(groupLine)}`;
@@ -372,6 +371,9 @@ function insertEntryOnOwnLine(
     }
     const insertAt = leadingCommentStart(raw, from, lineStart);
     return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
+  }
+  if (!anchorOnOwnLine) {
+    return undefined;
   }
   const comments = new Map(commentRanges(raw, anchorEnd));
   let tailEnd = anchorEnd;
