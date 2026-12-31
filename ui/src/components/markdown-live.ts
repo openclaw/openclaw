@@ -273,7 +273,6 @@ function renderOpenFenceTail(
     bodyStart,
     lang,
     rawBody,
-    code,
     lineCount,
     version,
   };

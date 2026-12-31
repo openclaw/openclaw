@@ -411,11 +411,15 @@ function scanStableStreamingMarkdown(
 
 function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolean {
   const content = stripMarkdownContainerPrefixes(line).content;
+  if (fence) {
+    const trimmed = content.replace(/^ {0,3}/u, "");
+    return trimmed.length > 0 && trimmed.charAt(0) !== fence.marker;
+  }
   const first = content.charAt(0);
-  if (!first || (!fence && (content === "$" || content === "\\"))) {
+  if (!first || content === "$" || content === "\\") {
     return false;
   }
-  return fence ? first !== fence.marker : !/[\s`~<[\]*+\-\d>]/u.test(first);
+  return !/[\s`~<[\]*+\-\d>]/u.test(first);
 }
 
 export function splitStreamingMarkdownWithState(

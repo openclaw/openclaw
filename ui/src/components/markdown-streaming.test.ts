@@ -697,4 +697,38 @@ describe("streaming open fenced code blocks", () => {
       unkeyed2.map(markdownContentHtml).join(""),
     );
   });
+
+  it.each([
+    ["backtick", "```ts\nconst x = 1;\n  ``", "`\n\nDone."],
+    ["tilde", "~~~ts\nconst x = 1;\n  ~~", "~\n\nDone."],
+  ] as const)(
+    "closes an indented partial %s fence split across chunks without leaking prose into code or Copy",
+    (label, firstChunk, secondChunk) => {
+      const key = `fence-indented-close-${label}`;
+      const options = { codeBlockInteraction: "interactive" as const };
+      const full = firstChunk + secondChunk;
+      const container = document.createElement("div");
+      const reconciler = new MarkdownDomReconciler(container);
+      const fresh = document.createElement("div");
+      const freshReconciler = new MarkdownDomReconciler(fresh);
+      try {
+        for (const chunk of [firstChunk, full]) {
+          reconciler.update(key, chunk, toStreamingMarkdownDomParts(chunk, options, key));
+        }
+        freshReconciler.update(`${key}-fresh`, full, toStreamingMarkdownDomParts(full, options));
+        expect(container.innerHTML.replace(/<!--.*?-->/g, "")).toBe(
+          fresh.innerHTML.replace(/<!--.*?-->/g, ""),
+        );
+        expect(container.querySelector("code")?.textContent).toBe("const x = 1;\n");
+        expect(container.querySelector("p")?.textContent).toBe("Done.");
+        const copyBtn = container.querySelector<HTMLButtonElement>(".code-block-copy");
+        expect(copyBtn?.dataset.code).toBe(
+          fresh.querySelector<HTMLButtonElement>(".code-block-copy")?.dataset.code,
+        );
+      } finally {
+        reconciler.dispose();
+        freshReconciler.dispose();
+      }
+    },
+  );
 });

@@ -33,13 +33,12 @@ export type StreamingMarkdownTable = {
   cells: number;
 };
 
-export type StreamingMarkdownFence = {
+type StreamingMarkdownFence = {
   options: string;
   markdown: string;
   bodyStart: number;
   lang: string;
   rawBody: string;
-  code: string;
   lineCount: number;
   version: symbol;
 };

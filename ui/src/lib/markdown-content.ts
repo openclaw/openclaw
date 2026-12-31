@@ -1,4 +1,4 @@
-export type MarkdownContentFence = {
+type MarkdownContentFence = {
   base?: symbol;
   version: symbol;
   delta: string;
