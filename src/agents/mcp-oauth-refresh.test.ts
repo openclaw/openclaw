@@ -51,16 +51,18 @@ describe("MCP OAuth provider", () => {
         .mockImplementation(() => async () => new Response("{}"));
       const client = new AbortController();
       try {
-        for (const [url, maxRedirects] of [
+        for (const [url, maxRedirects, configuredHeaders] of [
           ["https://docs.example.test/mcp", 10],
           ["http://localhost/mcp", 10],
           ["http://127.0.0.1/mcp", 10],
           ["http://[::1]/mcp", 10],
           ["http://docs.example.test/mcp", 0],
+          ["https://docs.example.test/mcp", 0, { "X-OpenAI-Agent-Assertion": "fixture" }],
+          ["https://docs.example.test/mcp", 0, { "MCP-Protocol-Version": "2026-07-28" }],
         ] as const) {
           await saveMcpOAuthAccessTokenForTest(operatorMcpOAuthIdentity("docs", url), "fixture");
           const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-            { mcp: { servers: { docs: { url, auth: "oauth" } } } },
+            { mcp: { servers: { docs: { url, auth: "oauth", headers: configuredHeaders } } } },
             { localCodex: { signal: client.signal, sessionId: "redirect" } },
           );
           const entry = patch?.mcp_servers.docs;

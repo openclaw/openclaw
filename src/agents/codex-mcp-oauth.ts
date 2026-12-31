@@ -264,7 +264,13 @@ export function prepareCodexMcpOAuthProjection(
   };
 }
 
-function allowsStartupRedirects(resource: string) {
+function allowsStartupRedirects(resource: string, headers: Headers) {
+  if (
+    headers.has("x-openai-agent-assertion") ||
+    headers.get("mcp-protocol-version") === "2026-07-28"
+  ) {
+    return false;
+  }
   const { protocol, hostname } = new URL(resource);
   return (
     protocol === "https:" ||
@@ -348,7 +354,12 @@ async function forward(
     clientCert: config.clientCert,
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
-    maxRedirects: initializing && allowsStartupRedirects(config.url) ? 10 : 0,
+    maxRedirects:
+      initializing &&
+      req.headers["x-openai-agent-assertion"] === undefined &&
+      allowsStartupRedirects(config.url, headers)
+        ? 10
+        : 0,
     onFinalUrl: initializing
       ? (url) => {
           binding.upstreamUrl = url;
