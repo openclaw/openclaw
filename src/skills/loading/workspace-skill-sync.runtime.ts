@@ -115,7 +115,10 @@ async function validateSyncedSkillUsagePaths(
 ): Promise<boolean> {
   for (const usage of skillUsagePaths) {
     const destination = path.relative(targetSkillsDir, usage.readPath).split(path.sep)[0];
-    if (!(await validateSyncedSkillPath(path.join(targetSkillsDir, destination), usage.readPath))) {
+    if (
+      !destination ||
+      !(await validateSyncedSkillPath(path.join(targetSkillsDir, destination), usage.readPath))
+    ) {
       return false;
     }
   }
@@ -285,7 +288,8 @@ export async function syncWorkspaceSkills(params: {
         { ...manifest, skillRootsFingerprint: previousFingerprint.roots },
         Object.keys(manifest.destinations).toSorted(),
       ) === expectedManifestKey &&
-      cachedUsage?.manifestKey === manifestKey &&
+      cachedUsage &&
+      cachedUsage.manifestKey === manifestKey &&
       cachedUsage.targetIdentity.dev === target.identity.dev &&
       cachedUsage.targetIdentity.ino === target.identity.ino &&
       cachedUsage.targetIdentity.realPath === target.identity.realPath &&
