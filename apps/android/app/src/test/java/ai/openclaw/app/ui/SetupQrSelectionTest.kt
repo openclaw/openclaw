@@ -277,7 +277,7 @@ class SetupQrSelectionTest {
     composeRule.onNodeWithText("No setup code found").assertIsDisplayed()
     composeRule.onNodeWithTag("gateway-connect").assertDoesNotExist()
     chooseImage("https://unrelated.invalid/menu", action = "Choose another image")
-    composeRule.onNodeWithText("No setup code found").assertIsDisplayed()
+    composeRule.onNodeWithText("Not an OpenClaw code").assertIsDisplayed()
     capture("gallery-invalid-only")
     composeRule.onNodeWithTag("gateway-connect").assertDoesNotExist()
 
@@ -319,7 +319,7 @@ class SetupQrSelectionTest {
     chooseImage(setupCode("ws://insecure.example.com:18789"))
     composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
     chooseImage("https://unrelated.invalid/menu", action = "Choose another image", scroll = false)
-    composeRule.onNodeWithText("No setup code found").assertIsDisplayed()
+    composeRule.onNodeWithText("Not an OpenClaw code").assertIsDisplayed()
     composeRule.onNodeWithText("Choose another image").assertIsEnabled()
     composeRule.onNodeWithText("Enter setup code").assertIsEnabled()
     assertFalse(tlsAttempt.isCompleted)

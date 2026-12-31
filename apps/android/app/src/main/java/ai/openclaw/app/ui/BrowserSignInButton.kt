@@ -213,7 +213,7 @@ internal fun BrowserSignInReview(
       }
     },
   ) {
-    ConnectLabel(nativeString("Verified origin"))
+    ConnectLabel(nativeString("Proxy address"))
     ConnectPanel(ImageVector.vectorResource(R.drawable.ic_symbol_lock), gatewayDisplayAddress(endpoint))
     ConnectNote(nativeString("Continue in the browser to sign in to this proxy for \$gatewayName.", gatewayName))
     login?.error?.let { ConnectError(it) }

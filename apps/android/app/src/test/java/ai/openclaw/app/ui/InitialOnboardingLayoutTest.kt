@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayNodeCapabilityApproval
+import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -245,7 +246,8 @@ class InitialOnboardingLayoutTest {
             assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(activity).nextStartedActivity.action)
             (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
           }
-          composeRule.onNode(hasText(title) and hasText("Blocked in Android settings")).assertIsDisplayed()
+          // One refusal may be a dismissed prompt, so the row stays retryable.
+          composeRule.onNode(hasText(title) and hasText("Blocked in Android settings")).assertDoesNotExist()
           composeRule.runOnIdle {
             shadowOf(app).grantPermissions(*permissions.toTypedArray())
             (activity.lifecycle as LifecycleRegistry).handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
@@ -555,6 +557,7 @@ class InitialOnboardingLayoutTest {
       composeRule.onAllNodesWithText("openclaw nodes pending").assertCountEquals(1)
       composeRule.onNodeWithText("Continue to chat").performClick()
       assertTrue(viewModel.onboardingCompleted.value)
+      assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
       assertFalse(gateway.approvedRequest.isCompleted)
       assertEquals(GatewayNodeCapabilityApproval.Unapproved, runtime.nodeCapabilityApproval.value)
     }
@@ -693,6 +696,7 @@ class InitialOnboardingLayoutTest {
       advanceScreen()
       composeRule.onNodeWithText("Open chat").performClick()
       assertTrue(viewModel.onboardingCompleted.value)
+      assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
     }
 
   @Test
@@ -911,6 +915,9 @@ class InitialOnboardingLayoutTest {
     }
 
     composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
+    composeRule.onNodeWithText("Certificate changed").assertIsDisplayed()
+    composeRule.onNodeWithText("Connect").assertIsNotEnabled()
+    composeRule.onNodeWithText("Use Android system trust").performClick()
     composeRule.onNodeWithText("Connect").performClick()
     composeRule.onNodeWithText("Trust only this certificate").performClick()
     composeRule.onNodeWithText("Connect").performClick()

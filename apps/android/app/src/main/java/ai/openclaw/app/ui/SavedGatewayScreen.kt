@@ -40,6 +40,19 @@ internal fun savedGatewayLoginLabel(
   }
 }
 
+/** The list offers one action at a time; both stay reachable here whatever this phone's access allows. */
+@Composable
+private fun CurrentConnectionRows(viewModel: MainViewModel) {
+  val display by viewModel.gatewayConnectionDisplay.collectAsState()
+  val connecting = gatewayIsConnecting(display)
+  if (!connecting) {
+    SettingsRow(title = nativeString("Reconnect"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh), onClick = viewModel::refreshGatewayConnection)
+  }
+  if (connecting || display.isConnected) {
+    SettingsRow(title = nativeString("Disconnect"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_power_settings_new), onClick = viewModel::disconnect)
+  }
+}
+
 @Composable
 internal fun SavedGatewayScreen(
   viewModel: MainViewModel,
@@ -56,8 +69,9 @@ internal fun SavedGatewayScreen(
   SettingsPage(title = entry.displayName, onBack = onBack) {
     SettingsGroup {
       SettingsRow(title = savedGatewayAddress(entry), icon = ImageVector.vectorResource(R.drawable.ic_symbol_dns), detail = state)
-      // The current connection is always in use; this only decides which other Gateways stay connected.
-      if (!active) {
+      if (active) {
+        CurrentConnectionRows(viewModel)
+      } else {
         SettingsSwitchRow(
           title = nativeString("Use on this phone"),
           checked = entry.stableId in enabledStableIds,
@@ -150,7 +164,7 @@ internal fun ForgetGatewayScreen(
     SettingsPrompt(
       icon = ImageVector.vectorResource(R.drawable.ic_symbol_delete_outline),
       title = nativeString("Forget \$gatewayName?", entry.displayName),
-      text = nativeString("This removes \$gatewayName, saved credentials, pinned certificates and cached chats from this phone.", entry.displayName),
+      text = nativeString("This removes \$gatewayName, saved credentials, pinned certificates, cached chats and unsent messages from this phone.", entry.displayName),
     )
   }
 }

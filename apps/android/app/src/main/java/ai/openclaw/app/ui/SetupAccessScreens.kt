@@ -151,7 +151,10 @@ internal fun NodeApprovalScreen(
     } else {
       ConnectLabel(nativeString("List pending requests"))
       ConnectCommand("openclaw nodes pending")
-      approvalRequestId(approval)?.let { requestId ->
+      val requestId = approvalRequestId(approval)
+      if (requestId == null) {
+        ConnectNote(nativeString("Then run openclaw nodes approve with the request ID from the list."))
+      } else {
         ConnectLabel(nativeString("Approve this phone"))
         ConnectCommand(recoveryNodeApprovalCommand(requestId))
       }

@@ -161,6 +161,8 @@ internal fun rememberPermissionState(
   var photosGranted by rememberSaveable { mutableStateOf(hasPhotoReadPermission(context)) }
   var photosLimited by remember { mutableStateOf(hasOnlySelectedPhotos(context)) }
   var blockedRows by rememberSaveable(stateSaver = blockedRowsSaver) { mutableStateOf(emptySet<PermissionRowId>()) }
+  // Android reports a dismissed prompt and a permanent refusal the same way, so one such answer proves nothing.
+  var unclearRows by rememberSaveable(stateSaver = blockedRowsSaver) { mutableStateOf(emptySet<PermissionRowId>()) }
   var contactsGranted by rememberSaveable {
     mutableStateOf(requiredContactPermissions.all { permission -> context.hasPermission(permission) })
   }
@@ -262,6 +264,8 @@ internal fun rememberPermissionState(
   ) {
     if (requestJob?.isActive == true) return
     requestError = null
+    val requested = PermissionRowId.entries.filter { row -> row.runtimePermissions.any(permissions::contains) }
+    val refusedBefore = requested.filter { row -> activity != null && row.runtimePermissions.any { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) } }
     requestJob =
       requestScope.launch {
         try {
@@ -274,8 +278,9 @@ internal fun rememberPermissionState(
             )
           applyPermissionResult(result, isBatch)
           photosLimited = hasOnlySelectedPhotos(context)
-          val requested = PermissionRowId.entries.filter { row -> row.runtimePermissions.any(permissions::contains) }
-          blockedRows = blockedRows - requested.toSet() + requested.filter { row -> androidBlocksPermission(activity, row.runtimePermissions) }
+          val unanswered = requested.filter { row -> androidBlocksPermission(activity, row.runtimePermissions) }.toSet()
+          blockedRows = blockedRows - requested.toSet() + unanswered.filter { it in refusedBefore || it in unclearRows }
+          unclearRows = unclearRows - requested.toSet() + unanswered
         } catch (error: CancellationException) {
           throw error
         } catch (_: Exception) {
