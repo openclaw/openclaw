@@ -523,15 +523,12 @@ export function retargetFailureDelivery(
     patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
   }
   const alert = patch.failureAlert;
-  if (
-    ((alert && ("mode" in alert || "channel" in alert)) ||
-      "agentId" in requested ||
-      "sessionKey" in requested) &&
-    previous.failureAlert &&
-    next.failureAlert
-  ) {
-    const before = previous.failureAlert.mode ?? resolveFailureAlert(state, previous)?.mode;
-    const after = next.failureAlert.mode ?? resolveFailureAlert(state, next)?.mode;
+  if (previous.failureAlert && next.failureAlert) {
+    const before =
+      previous.failureAlert.mode ??
+      resolveFailureAlertRoute(state, previous, undefined, false)?.mode;
+    const after =
+      next.failureAlert.mode ?? resolveFailureAlertRoute(state, next, undefined, false)?.mode;
     if (before !== after) {
       const failureAlert: CronJobPatch["failureAlert"] = { ...alert };
       if (
@@ -557,7 +554,7 @@ export function retargetFailureDelivery(
   }
   const prior = previous.delivery?.failureDestination;
   const nestedMode = (job: CronStoredJob) =>
-    resolveFailureAlert(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
+    resolveFailureAlertRoute(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
       ?.mode;
   if (
     ((nested && ("mode" in nested || "channel" in nested)) ||

@@ -53,6 +53,7 @@ type TopicCase = {
   config?: CronConfig;
   expected: { to: string; threadId?: number; accountId?: string } | "repair" | "disabled";
   destination?: NonNullable<CronStoredJob["delivery"]>["failureDestination"];
+  alertDestination?: CronStoredJob["failureAlert"];
   marker?: boolean;
 };
 
@@ -335,6 +336,40 @@ const cases: TopicCase[] = [
     patch: { agentId: "next" },
     expected: { to: b, threadId: 55 },
     destination: {},
+  },
+  {
+    name: "keep a pinned failure webhook when the primary webhook becomes identical on an agent move",
+    initial: {
+      agentId: "old",
+      delivery: { mode: "webhook", to: "https://example.test/primary" },
+      failureAlert: { to: notify },
+    },
+    config: {
+      agents: {
+        old: { failureAlert: { mode: "webhook", to: "https://example.test/default" } },
+        next: { failureAlert: { mode: "webhook", to: "https://example.test/next" } },
+      },
+    },
+    patch: { agentId: "next", delivery: { to: notify } },
+    expected: "disabled",
+    alertDestination: { to: notify },
+  },
+  {
+    name: "clear a job-level webhook recipient when its inherited nested transport becomes chat",
+    initial: { delivery: nestedWebhook, failureAlert: { to: "https://example.test/job" } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+    alertDestination: {},
+  },
+  {
+    name: "keep an explicit job recipient when its inherited nested transport becomes chat",
+    initial: { delivery: nestedWebhook, failureAlert: { to: "https://example.test/job" } },
+    patch: {
+      delivery: { failureDestination: { mode: "announce" } },
+      failureAlert: { to: c, threadId: 88 },
+    },
+    expected: { to: c, threadId: 88 },
+    alertDestination: { to: c, threadId: 88 },
   },
   {
     name: "preserve a saved nested account clear across an inherited transport change",
@@ -696,6 +731,11 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
     expect
       .soft(resolveCronRequesterExecutionRevision(job))
       .toBe(resolveCronRequesterExecutionRevision(stored));
+    if (scenario.alertDestination !== undefined) {
+      for (const entry of [stored, job]) {
+        expect.soft(entry.failureAlert).toStrictEqual(scenario.alertDestination);
+      }
+    }
     if (scenario.marker !== undefined) {
       for (const entry of [stored, job]) {
         const destination = entry.delivery?.failureDestination;
