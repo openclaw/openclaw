@@ -134,12 +134,16 @@ export function defaultAutomationLabel() {
   return t("chat.toolCards.operationLabels.automations.default.action");
 }
 
-function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
+function readToolReceipt(card: ToolCard): Record<string, unknown> {
   const details = asNullableRecord(card.details);
-  const receipt = {
+  return {
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
     ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
   };
+}
+
+function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
+  const receipt = readToolReceipt(card);
   if (receipt.status === "review_pending" && receipt.delivered === false) {
     return receipt;
   }
@@ -428,6 +432,9 @@ export function catalogToolOperation(
       : outcome === "succeeded"
         ? "done"
         : "action";
+  if (name === "dismiss_task" && phase === "done" && readToolReceipt(card).dismissed === false) {
+    phase = "action";
+  }
   if (name === "session_project" && operation === "move" && phase === "done") {
     const status =
       asNullableRecord(card.details)?.status ?? safeParseJsonRecord(card.outputText ?? "")?.status;
