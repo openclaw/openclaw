@@ -1990,7 +1990,7 @@ describe("mcp loopback server", () => {
     );
     expect(captured).toHaveBeenCalledWith(
       expect.objectContaining({
-        requestArgs: args,
+        request: { toolName: "message", args },
         args: { ...args, message: "Done.", buttons: [] },
         outcome: "completed",
       }),

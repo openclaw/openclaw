@@ -496,7 +496,10 @@ describe("openHarnessToolLoopback", () => {
     const admitted = resolveGrant(loopback);
     capture.onToolCallResult({
       toolName: "message",
-      requestArgs: { action: "send", message: "Done", final: true, target: "other-chat" },
+      request: {
+        toolName: "message",
+        args: { action: "send", message: "Done", final: true, target: "other-chat" },
+      },
       args: { action: "send", message: "Done.", final: true },
       outcome: "completed",
       result: {
@@ -508,6 +511,7 @@ describe("openHarnessToolLoopback", () => {
     });
     expect(loopback.finalSourceReplySignal?.aborted).toBe(true);
     expect(loopback.finalSourceReplyCall).toEqual({
+      toolName: "message",
       args: { action: "send", message: "Done", final: true, target: "other-chat" },
       text: "Sent",
     });

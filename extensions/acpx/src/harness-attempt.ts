@@ -1981,6 +1981,7 @@ export async function runAcpHarnessAttempt(params: {
             }
           }
         } else {
+          const finalReply = promptLoopback?.finalSourceReplyCall;
           await drainPartialReply();
           fallbackBoundary = true;
           if (event.tag !== "tool_call_update") {
@@ -2024,7 +2025,7 @@ export async function runAcpHarnessAttempt(params: {
               tool: event.title ?? event.kind ?? "tool",
             });
           }
-          await toolCalls.observe(event);
+          await toolCalls.observe(event, finalReply);
           await input.onToolResult?.({ text: event.text });
         }
       },

@@ -16,14 +16,15 @@ export type McpLoopbackToolCallOutcome =
   | { outcome: "completed"; result?: unknown }
   | McpLoopbackToolCallTerminalOutcome;
 
-type McpLoopbackToolCallResult = {
+export type McpLoopbackToolCallStart = {
   toolName: string;
   args: Record<string, unknown>;
-  requestArgs?: Record<string, unknown>;
+};
+
+type McpLoopbackToolCallResult = McpLoopbackToolCallStart & {
+  request?: McpLoopbackToolCallStart;
   correlationId?: string;
 } & McpLoopbackToolCallOutcome;
-
-export type McpLoopbackToolCallStart = Pick<McpLoopbackToolCallResult, "toolName" | "args">;
 
 type McpLoopbackToolCallObservers = {
   onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
@@ -53,7 +54,7 @@ type McpLoopbackRequestCaptureHandle = {
 type McpLoopbackToolCallCaptureHandle = {
   capture: McpLoopbackToolCallCapture;
   call: McpLoopbackToolCallStart;
-  requestArgs?: Record<string, unknown>;
+  request?: McpLoopbackToolCallStart;
   correlationId?: string;
   prepared: boolean;
   finished: boolean;
@@ -171,6 +172,7 @@ export function markMcpLoopbackRequestFinished(
 export function markMcpLoopbackToolCallStarted(params: {
   captureKey?: string;
   requestCaptureHandle?: McpLoopbackRequestCaptureHandle;
+  request?: McpLoopbackToolCallStart;
   toolName: string;
   args: Record<string, unknown>;
 }): McpLoopbackToolCallCaptureHandle | undefined {
@@ -184,13 +186,13 @@ export function markMcpLoopbackToolCallStarted(params: {
     return undefined;
   }
   const call = { toolName, args: params.args };
-  const requestArgs = toolName === "message" ? structuredClone(params.args) : undefined;
+  const request = toolName === "message" ? (params.request ?? structuredClone(call)) : undefined;
   capture.inFlight += 1;
   notifyMcpLoopbackToolCallCaptureActivity(capture);
   const observedCorrelationId = observeCapture(() => capture.onToolCallStart?.(call));
   const correlationId =
     typeof observedCorrelationId === "string" ? observedCorrelationId : undefined;
-  return { capture, call, requestArgs, correlationId, prepared: false, finished: false };
+  return { capture, call, request, correlationId, prepared: false, finished: false };
 }
 
 export function updateMcpLoopbackToolCallCapture(
@@ -227,9 +229,7 @@ export function recordMcpLoopbackToolCallResult(
     params.captureHandle.capture.onToolCallResult({
       toolName,
       args: params.args,
-      ...(params.captureHandle.requestArgs
-        ? { requestArgs: params.captureHandle.requestArgs }
-        : {}),
+      ...(params.captureHandle.request ? { request: params.captureHandle.request } : {}),
       ...outcome,
       ...(params.captureHandle.correlationId
         ? { correlationId: params.captureHandle.correlationId }

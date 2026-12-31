@@ -42,13 +42,7 @@ function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
             ? { role: "toolResult", toolCallId: message.toolCallId, toolName: message.toolName }
             : message,
       );
-  return {
-    emit,
-    observe,
-    rows,
-    settle: projection.settle.bind(projection),
-    transcript: projection.transcript.bind(projection),
-  };
+  return { emit, observe, projection, rows };
 }
 
 const pair = (id: string, name: string, args: Record<string, unknown>) => [
@@ -58,7 +52,7 @@ const pair = (id: string, name: string, args: Record<string, unknown>) => [
 
 describe("createAcpToolCallProjection", () => {
   it("keeps the failed final message and records its identical delivered retry", async () => {
-    const { observe, settle, transcript } = setup(new Map([["openclaw_message", "message"]]));
+    const { observe, projection } = setup(new Map([["openclaw_message", "message"]]));
     const args = { action: "send", final: true, message: "Done" };
     const call = { title: "openclaw_message", rawInput: args };
     await observe("first", { ...call, status: "failed", rawOutput: "Unavailable" });
@@ -68,9 +62,9 @@ describe("createAcpToolCallProjection", () => {
       rawInput: { ...args, message: "Done." },
       status: "in_progress",
     });
-    await settle({ args, text: "Sent" });
+    await projection.settle({ toolName: "message", args, text: "Sent" });
 
-    expect(transcript(ATTRIBUTION, "req").map(({ message }) => message)).toMatchObject([
+    expect(projection.transcript(ATTRIBUTION, "req").map(({ message }) => message)).toMatchObject([
       { role: "assistant", content: [{ type: "toolCall", id: "first" }] },
       {
         role: "toolResult",
@@ -87,13 +81,24 @@ describe("createAcpToolCallProjection", () => {
   });
 
   it("leaves indistinguishable final messages unknown rather than guessing which one delivered", async () => {
-    const { emit, observe, rows, settle } = setup(new Map([["openclaw_message", "message"]]));
+    const { emit, observe, projection } = setup(new Map([["openclaw_message", "message"]]));
     const args = { action: "send", final: true, message: "Done" };
-    for (const id of ["first", "second"]) {
-      await observe(id, { title: "openclaw_message", rawInput: args, status: "in_progress" });
+    const receipt = { toolName: "message", args, text: "Sent" };
+    const call = { title: "openclaw_message", rawInput: args, status: "in_progress" } as const;
+    await observe("first", call);
+    await observe("second", call);
+    await observe("other", { ...call, rawInput: { ...args, message: "Done." } });
+    for (const toolCallId of ["first", "second", "other"]) {
+      await projection.observe(
+        { type: "tool_call", toolCallId, status: "failed", text: "Cancelled" },
+        receipt,
+      );
     }
-    await settle({ args, text: "Sent" });
-    expect(rows()).toEqual([]);
+    await projection.settle(receipt);
+    expect(projection.transcript(ATTRIBUTION, "req").map(({ message }) => message)).toMatchObject([
+      { role: "assistant", content: [{ type: "toolCall", id: "other" }] },
+      { role: "toolResult", toolCallId: "other", isError: true },
+    ]);
     expect(
       emit.mock.calls.filter(
         ([event]) => event.stream === "item" && event.data.summary === "Outcome unknown",

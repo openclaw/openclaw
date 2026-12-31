@@ -18,7 +18,10 @@ import {
   isToolExecutionAllowed,
 } from "../agents/tool-policy-shared.js";
 import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../agents/tool-search-protocol.js";
+import {
+  TOOL_CALL_RAW_TOOL_NAME,
+  TOOL_SEARCH_CONTROL_TOOL_NAMES,
+} from "../agents/tool-search-protocol.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -60,6 +63,7 @@ import {
   markMcpLoopbackRequestStarted,
   markMcpLoopbackToolCallFinished,
   markMcpLoopbackToolCallStarted,
+  type McpLoopbackToolCallStart,
   recordMcpLoopbackToolCallResult,
   resolveMcpLoopbackYieldContext,
   setActiveMcpLoopbackRuntime,
@@ -489,6 +493,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             turnSourceAccountId: requestContext.accountId,
             turnSourceThreadId: requestContext.currentThreadTs,
           };
+          let dispatchRequest: McpLoopbackToolCallStart | undefined;
           const catalog = requestContext.toolSurfacePresentation
             ? createMcpLoopbackToolSearchSurface({
                 presentation: requestContext.toolSurfacePresentation,
@@ -504,6 +509,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   const toolArgs = isRecord(input) ? input : {};
                   const captureHandle = markMcpLoopbackToolCallStarted({
                     requestCaptureHandle: cliRequestCaptureHandle,
+                    request: dispatchRequest,
                     toolName,
                     args: toolArgs,
                   });
@@ -593,6 +599,14 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               continue;
             }
             const cliCaptureHandle = cliCaptureHandles[messageIndex];
+            const requestArgs = message.params?.arguments;
+            dispatchRequest =
+              cliRequestCaptureHandle &&
+              catalog &&
+              calledTool === TOOL_CALL_RAW_TOOL_NAME &&
+              isRecord(requestArgs)
+                ? { toolName: calledTool, args: structuredClone(requestArgs) }
+                : undefined;
             let response: object | null;
             try {
               const handleRequest = async (signal: AbortSignal) =>

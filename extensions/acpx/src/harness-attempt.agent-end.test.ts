@@ -1025,18 +1025,26 @@ it("finishes a pending prompt successfully when the host confirms a final source
 });
 
 it.each([
-  { action: "send", args: { message: "Done" }, completed: false },
-  { action: "react", args: { emoji: "👍" }, completed: false },
-  { action: "send", args: { message: "Done" }, completed: true },
+  { toolName: "message", action: "send", args: { message: "Done" }, status: "pending" },
+  { toolName: "message", action: "react", args: { emoji: "👍" }, status: "pending" },
+  { toolName: "message", action: "send", args: { message: "Done" }, status: "completed" },
+  { toolName: "message", action: "send", args: { message: "Done" }, status: "failed" },
+  { toolName: "dispatch_action", action: "send", args: { message: "Done" }, status: "pending" },
 ])(
-  "records a final $action once when delivery stops the prompt (ACP completed: $completed)",
-  async ({ action, args, completed }) => {
+  "records a final $action via $toolName once when delivery stops the prompt (ACP: $status)",
+  async ({ toolName, action, args, status }) => {
     const delivered = new AbortController();
-    const input = { action, ...args, final: true };
+    const message = { action, ...args, final: true };
+    const dispatched = toolName === "dispatch_action";
+    const input = dispatched ? { id: "message", args: message } : message;
+    const receipt = { toolName, args: structuredClone(input), text: "Host receipt" };
     toolsMock.open.mockResolvedValue({
       ...loopback(),
+      toolNames: ["message", "dispatch_action"],
       finalSourceReplySignal: delivered.signal,
-      finalSourceReplyCall: { args: { final: true, ...args, action }, text: "Host receipt" },
+      get finalSourceReplyCall() {
+        return delivered.signal.aborted ? receipt : undefined;
+      },
     });
     toolsMock.close.mockResolvedValue({ didDeliverSourceReplyViaMessageTool: true });
     streamMock.consume.mockImplementation(
@@ -1045,7 +1053,7 @@ it.each([
           type: "tool_call",
           toolCallId: "reply",
           kind: "execute",
-          title: "mcp_openclaw_message",
+          title: `mcp_openclaw_${toolName}`,
           text: "message",
           status: "in_progress",
           rawInput: input,
@@ -1053,10 +1061,11 @@ it.each([
         await onOutputEvent?.({
           ...call,
           toolCallId: "other",
-          rawInput: { ...input, final: false },
+          title: "mcp_openclaw_message",
+          rawInput: dispatched ? message : { ...message, final: false },
         });
         await onOutputEvent?.(call);
-        if (completed) {
+        if (status === "completed") {
           const terminal: AcpRuntimeEvent = {
             ...call,
             status: "completed",
@@ -1069,6 +1078,15 @@ it.each([
         });
         delivered.abort();
         await stopped;
+        if (status === "failed") {
+          await onOutputEvent?.({
+            type: "tool_call",
+            tag: "tool_call_update",
+            toolCallId: "reply",
+            status,
+            text: "Cancelled",
+          });
+        }
         return { sawOutput: true, terminalStatus: "cancelled" };
       },
     );
@@ -1077,13 +1095,13 @@ it.each([
     expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toMatchObject([
       {
         role: "assistant",
-        content: [{ type: "toolCall", id: "reply", name: "message", arguments: input }],
+        content: [{ type: "toolCall", id: "reply", name: toolName, arguments: input }],
       },
       {
         role: "toolResult",
         toolCallId: "reply",
         isError: false,
-        content: [{ type: "text", text: completed ? "ACP receipt" : "Host receipt" }],
+        content: [{ type: "text", text: status === "completed" ? "ACP receipt" : "Host receipt" }],
       },
       { role: "assistant" },
     ]);

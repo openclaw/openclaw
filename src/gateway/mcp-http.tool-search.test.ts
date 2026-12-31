@@ -129,11 +129,13 @@ async function mintGrant(
   });
   const captureKey = `capture-${runId}`;
   const captured: string[] = [];
+  const requests: unknown[] = [];
   const capturedCalls: Array<{ toolName: string; args: unknown; outcome: string }> = [];
   beginMcpLoopbackToolCallCapture({
     captureKey,
-    onToolCallResult: ({ toolName, args, outcome }) => {
+    onToolCallResult: ({ toolName, args, outcome, request }) => {
       captured.push(toolName);
+      requests.push(request);
       capturedCalls.push({ toolName, args, outcome });
     },
   });
@@ -142,6 +144,7 @@ async function mintGrant(
   return {
     grant,
     captured,
+    requests,
     capturedCalls,
     list: async () =>
       await mcp.readOkMcpPayload(
@@ -303,6 +306,10 @@ it("reports a channel message to the host capture under its own name and argumen
   expect(turn.capturedCalls).toEqual([
     { toolName: "message", args, outcome: "completed" },
     { toolName: "message", args, outcome: "completed" },
+  ]);
+  expect(turn.requests).toEqual([
+    { toolName: "message", args },
+    { toolName: "dispatch_action", args: { id: "message", args } },
   ]);
 });
 

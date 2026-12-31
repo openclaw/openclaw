@@ -127,7 +127,11 @@ export type HarnessToolLoopback = Readonly<{
   toolNames: readonly string[];
   targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
-  finalSourceReplyCall?: { args: Record<string, unknown>; text: string };
+  /**
+   * Set just before finalSourceReplySignal aborts on confirmed delivery. The tool name and
+   * pre-hook arguments identify the outer MCP call, including the dispatch_action envelope.
+   */
+  finalSourceReplyCall?: { toolName: string; args: Record<string, unknown>; text: string };
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
@@ -438,7 +442,7 @@ export async function openHarnessToolLoopback(params: {
           );
           if (final && !finalSourceReply.signal.aborted) {
             finalSourceReplyCall = {
-              args: call.requestArgs ?? args,
+              ...(call.request ?? { toolName, args }),
               text: collectTextContentBlocks(asOptionalRecord(result)?.content).join("\n"),
             };
             finalSourceReply.abort();

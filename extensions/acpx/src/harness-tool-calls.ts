@@ -13,6 +13,7 @@ import {
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type ToolCallEvent = Extract<AcpRuntimeEvent, { type: "tool_call" }>;
+type FinalReply = { toolName: string; args: Record<string, unknown>; text: string };
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
 type ToolCall = {
   id: string;
@@ -27,6 +28,10 @@ type ToolCall = {
   startedAt: number;
   result?: { text: string; isError: boolean; unknown: boolean; endedAt: number };
 };
+
+function matchesFinalReply(call: ToolCall, reply: FinalReply) {
+  return call.unwrapped && call.name === reply.toolName && isDeepStrictEqual(call.args, reply.args);
+}
 
 function readOutput(event: ToolCallEvent): string | undefined {
   const text = (event.content ?? [])
@@ -131,7 +136,7 @@ export function createAcpToolCallProjection(params: {
     });
   };
   return {
-    async observe(event: ToolCallEvent): Promise<void> {
+    async observe(event: ToolCallEvent, finalReply?: FinalReply): Promise<void> {
       if (!event.toolCallId) {
         return;
       }
@@ -173,6 +178,9 @@ export function createAcpToolCallProjection(params: {
         return;
       }
       const isError = event.status === "failed";
+      if (isError && finalReply && matchesFinalReply(call, finalReply)) {
+        return;
+      }
       const output = readOutput(event);
       await finish(call, {
         text: output
@@ -183,14 +191,10 @@ export function createAcpToolCallProjection(params: {
         endedAt: Date.now(),
       });
     },
-    async settle(finalReply?: { args: Record<string, unknown>; text: string }): Promise<void> {
+    async settle(finalReply?: FinalReply): Promise<void> {
       const matches = finalReply
         ? [...calls.values()].filter(
-            (call) =>
-              call.unwrapped &&
-              call.name === "message" &&
-              !call.result?.isError &&
-              isDeepStrictEqual(call.args, finalReply.args),
+            (call) => !call.result?.isError && matchesFinalReply(call, finalReply),
           )
         : [];
       for (const call of calls.values()) {
