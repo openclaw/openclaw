@@ -25,11 +25,11 @@ Manage expiring visitor grants through one Cloudflare Access email policy.
 
 ## Configuration
 
-Use a [source-built Gateway](/install#from-source) behind [Cloudflare Access](/gateway/cloudflare-access). First [set up staff access](/start/multiplayer#3-bootstrap-administrators-and-assign-roles) and keep the existing staff policy and role assignments. Use a separate policy name for visitors: the first invitation creates the policy if it does not exist.
+Use a [source-built Gateway](/install#from-source) behind [Cloudflare Access](/gateway/cloudflare-access). Keep your staff policy separate. The first invitation creates the visitor policy if needed.
 
 ### Enable the plugin
 
-Give the Gateway service a `CF_API_TOKEN` that can read and write Access policies in the target account. The example uses [environment substitution](/gateway/config-secrets-env#env-var-substitution): the plugin expects a resolved string, not a SecretRef object. Replace the two example IDs with the Cloudflare account and Access application IDs. If you use `plugins.allow`, include `visitor-access`.
+Set `CF_API_TOKEN` in the Gateway service environment. Use [environment substitution](/gateway/config-secrets-env#env-var-substitution), not a SecretRef object. Replace the example IDs with your Cloudflare account and Access application IDs. If you use `plugins.allow`, include `visitor-access`.
 
 ```json
 {
@@ -48,15 +48,15 @@ Give the Gateway service a `CF_API_TOKEN` that can read and write Access policie
 }
 ```
 
-As an administrator, ask the agent to call `visitor_list`. An empty list is normal before the first invitation. A successful call confirms **read access only**. The token also needs write access for `visitor_invite` to create or update the policy.
+As an administrator, ask the agent to call `visitor_list`. Success, even an empty list, confirms **read access only**. The token also needs write access for `visitor_invite` to create or update the policy.
 
-Do not change the account, application, policy name, or GitHub identity mapping while grants exist. Revoke them first so the old policy does not keep admitting visitors.
+Revoke all grants before changing the account, application, policy name, or GitHub identity mapping. Otherwise the old policy may still admit visitors.
 
 ### Set the visitor role
 
-Before changing the default, run `openclaw users list --json` from the maintenance shell. For each staff profile, check `effectiveRole` and `roleSource`. If the source is `default`, [assign a staff role](/start/multiplayer#3-bootstrap-administrators-and-assign-roles) with `users.setRole` or map the verified primary login in `gateway.roles.assignments.byGithubLogin`. Check again before continuing.
-
-Merge this example into the existing roles. Keep staff definitions and assignments, and replace `assistant` with your agent ID. Use the OpenClaw runtime and check [sandbox requirements and exclusions](/gateway/operator-scopes#sandbox-requirement) before switching the default.
+1. [Set up staff access](/start/multiplayer#3-bootstrap-administrators-and-assign-roles) with a non-visitor default such as `observer`. Assign staff roles with `users.setRole` or map verified primary logins in `gateway.roles.assignments.byGithubLogin`.
+2. Run `openclaw users list --json` in the maintenance shell. Proceed only when every staff profile, including each administrator, has the expected non-visitor `effectiveRole` and a `roleSource` of `assigned` or `githubLogin`.
+3. Use the OpenClaw runtime and check [sandbox requirements and exclusions](/gateway/operator-scopes#sandbox-requirement). **Change the default last.** Merge these settings without replacing staff roles or assignments. Replace both instances of `assistant` with your agent ID.
 
 ```json5
 {
@@ -78,19 +78,20 @@ Merge this example into the existing roles. Keep staff definitions and assignmen
 }
 ```
 
-This role lets visitors start sandboxed sessions and read other people's sessions only by invitation. It requires an explicit [model policy](/gateway/operator-scopes#model-policy). The example allows the agent's primary and fallback models. Review [shared GitHub publication](/start/multiplayer#coding-as-a-guest) before inviting visitors.
+Visitors can start sandboxed sessions and read others' sessions only by invitation. The required [model policy](/gateway/operator-scopes#model-policy) here allows the agent's primary and fallback models. Review [shared GitHub publication](/start/multiplayer#coding-as-a-guest) before inviting anyone.
 
 ### Invite and check access
 
-Ask the agent to call `visitor_invite` with, for example, `{ "email": "guest@example.test", "days": 7 }`. Use the email verified by Access. If `gateway.auth.trustedProxy.allowUsers` is set, it must also admit the visitor. For a GitHub invitation, configure [Cloudflare OIDC](/gateway/cloudflare-access#verified-github-credit-through-oidc) first and supply `github` instead of `email`. The provider must verify the numeric GitHub account ID.
+Enable the Control UI and set [`gateway.publicOrigin`](/start/multiplayer#set-the-public-url-once) to include the sign-in URL in invitations. The URL includes `gateway.controlUi.basePath` when configured. If set, `gateway.auth.trustedProxy.allowUsers` must also admit the visitor.
 
-GitHub login lookups use the Gateway's configured GitHub API credential
-(`gateway.controlUi.github.token`, or `GH_TOKEN`/`GITHUB_TOKEN`). Rate-limit errors
-report the retry/reset time and suggest configuring the credential when absent.
+As an administrator, ask the agent to call `visitor_invite` with one identity and an optional note:
 
-- **Check capacity.** A saved invitation does not reserve a Cloudflare seat. If `accountSeats.status` is `full` or `unknown`, check Cloudflare One overview before promising a new sign-in. Account seats are separate from `maxVisitors`.
-- **Send the invitation.** The plugin does not send email. Copy `invitationText` to the visitor. Set [`gateway.publicOrigin`](/start/multiplayer#set-the-public-url-once) and keep the Control UI enabled to include the sign-in address. The URL includes `gateway.controlUi.basePath` when configured.
-- **Verify the role.** After sign-in, call `visitor_list` to check the profile and its Gateway access. An invitation does not replace an existing staff role. To cancel just that invitation, call `visitor_revoke` with its `grantId`.
+- **Email:** use the address verified by Access, for example `{ "email": "guest@example.test", "days": 7 }`.
+- **GitHub:** use `github` instead of `email`. [Cloudflare OIDC](/gateway/cloudflare-access#verified-github-credit-through-oidc) must verify the numeric GitHub account ID. Login lookups use `gateway.controlUi.github.token`, `GH_TOKEN`, or `GITHUB_TOKEN`. Rate-limit errors show when to retry and flag missing credentials.
+
+1. **Check seats.** A grant does not reserve a Cloudflare seat. If `accountSeats.status` is `full` or `unknown`, check Cloudflare One overview. Seats are separate from `maxVisitors`.
+2. **Send `invitationText` yourself.** The plugin does not email visitors. The visitor must sign in through Cloudflare with the named account. The URL alone grants nothing.
+3. **Verify access.** After sign-in, check the profile and role with `visitor_list`. Invitations never replace existing staff roles. To cancel one grant, call `visitor_revoke` with its `grantId`.
 
 ### Plugin settings
 

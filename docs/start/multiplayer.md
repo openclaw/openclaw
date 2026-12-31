@@ -479,17 +479,13 @@ Role assignments are local to each Gateway. On a release Gateway, keep the obser
 
 #### Invite guests
 
-**Sharing one session?** For someone who can already sign in, check their role before [inviting them by mention](/concepts/multi-user#mentions-that-grant-membership). With `sessions.others: "invited"`, effective `operator.write`, and no `sessions.maxInvitedAccess`, the mention alone can let them send messages in that shared session without a separate **Participate** grant.
+**Share one session with someone who can already sign in.** Check their role before [inviting them by mention](/concepts/multi-user#mentions-that-grant-membership). With `sessions.others: "invited"`, effective `operator.write`, and no `sessions.maxInvitedAccess`, the mention alone can grant send access without **Participate**.
 
-For read-only access, use an `"invited"` role with an [invitation ceiling](/gateway/operator-scopes#invited-participation) such as `sessions.maxInvitedAccess: "send"`. The creator or an administrator types `@`, selects the person, and confirms **Can read** before sending the message.
+For read-only sharing, use an `"invited"` role with an [invitation ceiling](/gateway/operator-scopes#invited-participation) such as `sessions.maxInvitedAccess: "send"`. The creator or an administrator types `@`, selects the person, and confirms **Can read** before sending.
 
-For temporary access through Cloudflare, [build OpenClaw from source](/install#from-source). The npm release does not include Visitor Access.
+**Grant temporary sign-in through Cloudflare Access.** Visitor Access requires a [source build](/install#from-source), not the npm release. Keep the current default until all staff, including administrators, have [explicit roles](/gateway/operator-scopes#role-assignment). Follow the [Visitor Access setup](/plugins/reference/visitor-access#configuration) to check policy access, switch the default last, and send the invitation. Anyone on the visitor role needs a current grant and cannot connect if the plugin is unavailable.
 
-1. Keep the current default (`observer` above) while you [assign roles](/gateway/operator-scopes#role-assignment) to all staff, including administrators. Check that none relies on the default.
-2. [Configure Visitor Access](/plugins/reference/visitor-access#configuration) and verify that it can read Cloudflare Access policies. Switch the default to the restricted visitor role **last**. Anyone with that role needs a current grant and cannot connect if the plugin is unavailable.
-3. As an administrator, ask the agent to call `visitor_invite` with one verified email or GitHub login and an optional note. Send the returned `invitationText` yourself. The visitor signs in through Cloudflare with the named account. The URL alone grants nothing.
-
-A session link in the note does not share the session. Add the visitor by mention after sign-in. Removing them from that session leaves their visitor grant intact. Use `visitor_revoke` to end the grant before it expires (14 days by default).
+A session link in the invitation note grants no membership. Add the visitor by mention after sign-in. Removing them from the session leaves the grant intact. To end temporary access before it expires (14 days by default), call `visitor_revoke` with the `grantId`.
 
 ### 4. Synchronize people with verified GitHub identities
 
