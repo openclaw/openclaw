@@ -21,7 +21,7 @@ import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 type Binding = {
   upstreamUrl?: string;
   expiredSession?: string;
-  pending: Map<string, AbortController>;
+  calls: Map<string, { controller: AbortController; dispatched: boolean }>;
   path: string;
   url: string;
   threadId?: string;
@@ -292,14 +292,21 @@ async function forward(
   const { identity, config, grant } = binding;
   const closed = new AbortController();
   res.once("close", () => closed.abort());
-  const signal = AbortSignal.any([closed.signal, client, grant.retirementSignal]);
+  let signal = AbortSignal.any([closed.signal, client, grant.retirementSignal]);
   let admission = signal;
   let body: string | undefined;
   let initializing = false;
   const session = req.headers["mcp-session-id"];
   let toolSession: string | undefined;
-  let releasePending: (() => void) | undefined;
-  using _ = { [Symbol.dispose]: () => releasePending?.() };
+  let call: { controller: AbortController; dispatched: boolean } | undefined;
+  let callKey: string | undefined;
+  using _ = {
+    [Symbol.dispose]() {
+      if (callKey) {
+        binding.calls.delete(callKey);
+      }
+    },
+  };
   if (req.method === "POST") {
     if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       res.writeHead(415).end();
@@ -324,31 +331,27 @@ async function forward(
         return;
       }
       const key = JSON.stringify([session, parsed.data.id]);
-      if (binding.pending.has(key)) {
+      if (binding.calls.has(key)) {
         res.writeHead(409).end();
         return;
       }
-      const pending = new AbortController();
-      binding.pending.set(key, pending);
-      releasePending = () => {
-        binding.pending.delete(key);
-        releasePending = undefined;
-      };
-      admission = AbortSignal.any([
-        signal,
-        pending.signal,
-        AbortSignal.timeout(config.requestTimeoutMs),
-      ]);
+      call = { controller: new AbortController(), dispatched: false };
+      callKey = key;
+      binding.calls.set(key, call);
+      signal = AbortSignal.any([signal, call.controller.signal]);
+      admission = AbortSignal.any([signal, AbortSignal.timeout(config.requestTimeoutMs)]);
     } else if (
       method === "notifications/cancelled" &&
       "params" in parsed.data &&
       isRecord(parsed.data.params)
     ) {
-      const pending = binding.pending.get(JSON.stringify([session, parsed.data.params.requestId]));
-      if (pending) {
-        pending.abort();
-        res.writeHead(202).end();
-        return;
+      const cancelled = binding.calls.get(JSON.stringify([session, parsed.data.params.requestId]));
+      if (cancelled) {
+        cancelled.controller.abort();
+        if (!cancelled.dispatched) {
+          res.writeHead(202).end();
+          return;
+        }
       }
     }
   } else if (req.method !== "GET" && req.method !== "DELETE") {
@@ -409,7 +412,9 @@ async function forward(
     beforeRequest: () => {
       admission.throwIfAborted();
       grant.assertCurrent();
-      releasePending?.();
+      if (call) {
+        call.dispatched = true;
+      }
     },
   });
   const response = await send(initializing ? config.url : (binding.upstreamUrl ?? config.url), {
@@ -450,7 +455,12 @@ async function forward(
   }
   res.writeHead(response.status);
   if (response.body) {
-    res.flushHeaders();
+    if (
+      response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ===
+      "text/event-stream"
+    ) {
+      res.flushHeaders();
+    }
     await pipeline(authorizedBody(response.body, grant), res, { signal });
   } else {
     res.end();
@@ -572,7 +582,7 @@ export async function bindCodexMcpOAuth(
     registerSecretValueForRedaction(token);
     const binding: Binding = {
       path,
-      pending: new Map(),
+      calls: new Map(),
       url: origin + path,
       preparing: new Set(scope ? [scope] : []),
       dispose() {
