@@ -13,8 +13,6 @@ const lifecycle = vi.hoisted(() => ({
   reset: undefined as (() => void | Promise<void>) | undefined,
 }));
 
-// mock-isolation: Capture Discord's cleanup at the public SDK boundary without
-// registering test-owned callbacks in the host lifecycle. Keep real singleton reuse.
 vi.mock("openclaw/plugin-sdk/global-singleton", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/global-singleton")>();
   return {
@@ -83,7 +81,6 @@ function createLegacyState(): Omit<RegistryState, "withRegistryLock"> {
 }
 
 function loadLegacyState() {
-  // The earlier module used the same slot and registered an unlocked reset.
   return resolveGlobalSingleton(STATE_KEY, createLegacyState, (state) => {
     state.componentEntries.clear();
     state.modalEntries.clear();
@@ -174,7 +171,6 @@ describe("Discord component registry singleton upgrades", () => {
       let afterDrain: Promise<void> | undefined;
       try {
         await started.promise;
-        // Exercise old -> new -> old -> new callback ownership as well as reloads.
         expect(loadLegacyState()).toBe(legacy);
         vi.resetModules();
         const state = await loadCurrentState();
