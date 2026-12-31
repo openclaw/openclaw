@@ -125,7 +125,11 @@ export async function prepareSessionFileWorkspace(
     (selected.sandbox.backend === "docker" || selected.sandbox.backend === "podman"),
   );
   const sandbox =
-    localSandbox && !selectedEntry.worktree?.id
+    roots.root &&
+    !selectedEntry.repositoryWorkspaceId &&
+    !selectedEntry.worktree?.id &&
+    selected.runtime.sandboxed &&
+    (localSandbox || selected.sandbox.scope === "shared")
       ? await resolveSandboxSession({
           config: cfg,
           agentId,
@@ -134,15 +138,16 @@ export async function prepareSessionFileWorkspace(
           preparedRuntimeStatus: selected.runtime,
         })
       : null;
-  const layout = sandbox
-    ? resolveSandboxWorkspaceLayoutPaths({
-        cfg: sandbox.cfg,
-        rawSessionKey: sandbox.rawSessionKey,
-        agentId: sandbox.runtime.agentId,
-        isolationSubject: sandbox.runtime.isolationSubject,
-        workspaceDir: roots.diffCwd,
-      })
-    : undefined;
+  const layout =
+    localSandbox && sandbox
+      ? resolveSandboxWorkspaceLayoutPaths({
+          cfg: sandbox.cfg,
+          rawSessionKey: sandbox.rawSessionKey,
+          agentId: sandbox.runtime.agentId,
+          isolationSubject: sandbox.runtime.isolationSubject,
+          workspaceDir: roots.diffCwd,
+        })
+      : undefined;
   let previousHostRoot: string | undefined;
   if (
     roots.root &&
@@ -209,6 +214,10 @@ export async function prepareSessionFileWorkspace(
             await prepareSandboxWorkspaceAdmission(
               resolveSandboxWorkspaceAdmissionConfig(cfg, selected.sandbox.backend),
               assertCurrent,
+              undefined,
+              sandbox?.cfg.scope === "shared" && !sandbox.runtime.isolationSubject
+                ? "shared"
+                : "private",
             );
             if (sandbox && layout && sandbox.cfg.workspaceAccess !== "rw") {
               const { prepareManagedSandboxWorkspaceDirectory } =

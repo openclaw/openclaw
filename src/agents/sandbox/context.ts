@@ -114,10 +114,13 @@ async function prepareSandboxWorkspaceSelection(
       ? AbortSignal.any([params.abortSignal, operatorAuthority.signal])
       : (params.abortSignal ?? operatorAuthority?.signal);
   params.assertCurrent?.();
-  await prepareSandboxWorkspaceAdmission(
-    resolveSandboxWorkspaceAdmissionConfig(params.config, resolved.cfg.backend),
-    params.assertCurrent ?? (() => {}),
+  const admission = resolveSandboxWorkspaceAdmissionConfig(params.config, resolved.cfg.backend);
+  const assertCurrent = params.assertCurrent ?? (() => {});
+  const preparation = await prepareSandboxWorkspaceAdmission(
+    admission,
+    assertCurrent,
     signal,
+    "private",
   );
   params.assertCurrent?.();
   const localWorkspace = params.config
@@ -155,6 +158,9 @@ async function prepareSandboxWorkspaceSelection(
         }
       : resolved.cfg;
 
+    if (preparation === "pending" && cfg.scope === "shared" && !runtime.isolationSubject) {
+      await prepareSandboxWorkspaceAdmission(admission, assertCurrent, signal, "shared");
+    }
     if (
       !localWorkspace &&
       runtime.sandboxRequired &&

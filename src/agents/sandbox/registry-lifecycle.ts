@@ -45,7 +45,8 @@ type RuntimeSlot = {
   idle?: Deferred;
 };
 type EngineId = SandboxContainerEngine["id"];
-export type WorkspaceEngineCheck = EngineId | `additional:${EngineId}`;
+export type WorkspaceAdmissionCheck = EngineId | `additional:${EngineId}` | "shared";
+type WorkspaceAdmission = "private" | "shared" | "maintenance";
 export type SandboxWorkspaceFileRoot = { root: Root; identity: DirectoryIdentity };
 export type SandboxWorkspaceOwnership = {
   workspace: Pick<Stats, "uid" | "gid">;
@@ -82,14 +83,14 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const work = new GatewayRetainedWorkScope();
   const slots = new Map<string, RuntimeSlot>();
   const pruneCursor: SandboxPruneCursor = {};
-  let workspaceChecks = new Set<WorkspaceEngineCheck>();
+  let workspaceChecks = new Set<WorkspaceAdmissionCheck>();
   let workspaceDirectories: LruCache<PreparedDirectory> | undefined;
   let workspaceInventoryComplete = false;
   let workspaceSelection: { key: string; publishedKey: string; pending: number } | undefined;
   let workspaceAdditionalSelection: string | undefined;
   let workspaceCheck:
     | {
-        checks: readonly WorkspaceEngineCheck[];
+        checks: readonly WorkspaceAdmissionCheck[];
         selectionSignal: AbortSignal;
         callerOwned: boolean;
         privatePrune: Promise<true | { error: unknown } | undefined>;
@@ -194,9 +195,10 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       config: SandboxWorkspaceAdmissionConfig,
       assertCurrent: () => void,
       signal?: AbortSignal,
-      maintenance = false,
+      purpose: WorkspaceAdmission = "shared",
     ): Promise<boolean | "pending"> {
       assertCurrent();
+      const maintenance = purpose === "maintenance";
       if (updateCanary) {
         if (maintenance) {
           return false;
@@ -206,15 +208,19 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       const engines = config.published
         ? [...new Set([...config.engines, ...config.published.engines])]
         : config.engines;
-      const checks: readonly WorkspaceEngineCheck[] = config.published
+      const checks: WorkspaceAdmissionCheck[] = config.published
         ? [
             ...config.published.engines,
-            ...config.engines.map((engine): WorkspaceEngineCheck => `additional:${engine}`),
+            ...config.engines.map((engine): WorkspaceAdmissionCheck => `additional:${engine}`),
           ]
-        : config.engines;
+        : [...config.engines];
+      if (purpose !== "private") {
+        checks.push("shared");
+      }
       const selection = workspaceSelectionKey(config);
       const verified = () =>
         workspaceInventoryComplete && checks.every((check) => workspaceChecks.has(check));
+      const readiness = (): true | "pending" => (workspaceChecks.has("shared") ? true : "pending");
       if (workspaceSelection?.key !== selection) {
         const publishedKey = config.published ? workspaceSelectionKey(config.published) : selection;
         if (
@@ -231,7 +237,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           (!config.published || workspaceAdditionalSelection === selection) &&
           verified()
         ) {
-          return true;
+          return readiness();
         }
         resetWorkspaceSelection(samePublished && !workspaceCheck);
         if (config.published && workspaceAdditionalSelection !== selection) {
@@ -243,7 +249,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       }
       const selectionSignal = workspaceController.signal;
       if (verified()) {
-        return true;
+        return readiness();
       }
       const selected = workspaceSelection;
       selected.pending++;
@@ -256,7 +262,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       for (;;) {
         selectionSignal.throwIfAborted();
         if (verified()) {
-          return true;
+          return readiness();
         }
         if (workspaceCheck && workspaceCheck.selectionSignal !== selectionSignal) {
           await racePromiseWithAbortSignal(
@@ -319,6 +325,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             for (const completed of checks) {
               workspaceChecks.add(completed);
             }
+            workspaceChecks.add("shared");
             if (scopedFailure) {
               for (const failed of scopedFailure.checks) {
                 workspaceChecks.delete(failed);
@@ -394,6 +401,9 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         }
         assertCurrent();
         if (failure) {
+          if (verified()) {
+            return readiness();
+          }
           if (check.checks.some((required) => !checks.includes(required))) {
             continue;
           }
@@ -583,11 +593,11 @@ export function prepareSandboxWorkspaceAdmission(
   config: SandboxWorkspaceAdmissionConfig,
   assertCurrent: () => void,
   signal?: AbortSignal,
-  maintenance = false,
+  purpose: WorkspaceAdmission = "shared",
 ): Promise<boolean | "pending"> {
   const context = captureOpenClawStateReadWorkerContext();
   context.admission.assertCurrent();
-  return lifetime(context).prepareWorkspaces(config, assertCurrent, signal, maintenance);
+  return lifetime(context).prepareWorkspaces(config, assertCurrent, signal, purpose);
 }
 
 export function getSandboxWorkspaceDirectoryCache() {

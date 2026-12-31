@@ -499,6 +499,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           };
           const release = registerAgentWorkspaceAccess(remoteRoot, remoteAccess);
           const prior = "previous-shared";
+          let previousVisible = true;
+          inventory.mockImplementation(async (selected, args) => {
+            if (selected.id === "docker" && args[0] === "ps" && previousVisible) {
+              return { code: 0, stdout: `${"a".repeat(64)}\t${prior}\tprevious\n`, stderr: "" };
+            }
+            if (selected.id === "docker" && args[0] === "inspect" && args.at(-1) === prior) {
+              return { code: 1, stdout: "", stderr: `No such container: ${prior}` };
+            }
+            return execEmptySandboxContainerInventory(selected, args);
+          });
           try {
             await updateRegistry({
               containerName: prior,
@@ -536,6 +546,17 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             );
             await save(adminKey, { ...adminEntry, execNode: undefined });
             defaults.sandbox.backend = "ssh";
+            previousVisible = false;
+            await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+            await ok("diff", { sessionKey: adminKey }, admin);
+            defaults.sandbox.scope = "shared";
+            await expect(
+              request("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
+            ).rejects.toThrow(/previous-shared/u);
+            await expect(request("diff", { sessionKey: adminKey }, admin)).rejects.toThrow(
+              /previous-shared/u,
+            );
+            defaults.sandbox.scope = "session";
             defaults.sandbox.workspaceAccess = "none";
             expect((await ok("list", { sessionKey: adminKey }, admin)).root).toBeUndefined();
             defaults.sandbox.workspaceAccess = "ro";
@@ -565,6 +586,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
               agent.workspace = originalWorkspace;
             }
           } finally {
+            inventory.mockImplementation(execEmptySandboxContainerInventory);
             release();
             await removeRegistryEntry(prior);
             await gateway?.drain();

@@ -1452,6 +1452,8 @@ it.each([
 
 it("requires recovery when the original registered shared Podman runtime is missing", async () => {
   listed = false;
+  config.agents!.entries = { main: {}, shared: { sandbox: { scope: "shared" } } };
+  setRuntimeConfigSnapshot(config);
   const originalStore = path.join(state.root, "original store");
   const alternateStore = path.join(state.root, "alternate store");
   let activeStore = alternateStore;
@@ -1495,11 +1497,12 @@ it("requires recovery when the original registered shared Podman runtime is miss
       sessionKey: "agent:main:private",
       workspaceDir,
     }),
-    /old-shared needs recovery.*--original-podman-store <path>/su,
+    /alternate-podman-shared.*no matching registry owner/su,
   );
   sdkOnlyLegacy = false;
+  await expect(prepare()).resolves.toBeDefined();
   await expectSandboxWorkspaceRecovery(
-    prepare(),
+    prepare("agent:shared:chat"),
     /old-shared needs recovery\.\n\nStop the Gateway and restore the original engine.*\nopenclaw sandbox recreate --runtime old-shared --original-podman-store <path>\n\nCheck the original Podman account and storage configuration/su,
   );
   await expect(removeSandboxContainer(name)).rejects.toThrow(/--original-podman-store/u);
@@ -1513,7 +1516,7 @@ it("requires recovery when the original registered shared Podman runtime is miss
   changeAfterLookup = true;
   await expect(confirm()).rejects.toThrow(/does not match --original-podman-store/u);
   expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
-  expect(await fs.readdir(root)).toEqual([]);
+  expect(await fs.readdir(root)).toEqual([expect.stringMatching(/^workspace-[a-f0-9]{32}$/u)]);
   changeAfterLookup = false;
   activeStore = originalStore;
   listed = true;
@@ -1694,8 +1697,70 @@ it.each(["browser", "container"] as const)(
   },
 );
 
+it.each(["browser", "container"] as const)(
+  "admits private work while a missing previous shared %s awaits original-daemon confirmation",
+  async (kind) => {
+    listed = false;
+    config.agents!.entries = { main: {}, shared: { sandbox: { scope: "shared" } } };
+    const unpinned = { ...legacy(), backendTarget: undefined };
+    if (kind === "browser") {
+      await updateBrowserRegistry({ ...unpinned, cdpPort: 0 });
+    } else {
+      await updateRegistry(unpinned);
+    }
+    const expectSharedRecovery = () =>
+      expectSandboxWorkspaceRecovery(
+        prepare("agent:shared:chat"),
+        /--original-docker-daemon <id>/u,
+      );
+    await expectSharedRecovery();
+    await expect(prepare()).resolves.toBeDefined();
+    vi.mocked(execContainer).mockClear();
+    await expect(prepare()).resolves.toBeDefined();
+    expect(execContainer).not.toHaveBeenCalled();
+    await expectSharedRecovery();
+    await prune.runSandboxPrune(() => {}, {});
+    if (kind === "browser") {
+      expect((await readBrowserRegistry()).entries).toMatchObject([{ containerName: name }]);
+    } else {
+      expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
+    }
+    listed = true;
+    await expectSharedRecovery();
+    await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
+  },
+);
+
+it.each(["current", "unlabelled", "unavailable"] as const)(
+  "checks a %s same-name runtime before admitting private work",
+  async (scenario) => {
+    await updateRegistry({ ...legacy(), backendTarget: undefined });
+    hash = `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`;
+    listed = scenario === "current";
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "inspect" && args.at(-1) === name) {
+        if (scenario === "unavailable") {
+          return { code: 1, stdout: "", stderr: "permission denied" };
+        }
+        return result(
+          JSON.stringify({ Id: id, State: { Running: true, Paused: false }, Labels: {} }),
+        );
+      }
+      return original(engine, args, options);
+    });
+    if (scenario === "current") {
+      await expect(prepare()).resolves.toBeDefined();
+    } else {
+      await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
+    }
+    expect(await readRegistryEntry(name)).toMatchObject({ configHash: "legacy-config" });
+  },
+);
+
 it("retires a recorded runtime independently of a previous browser with no recorded daemon", async () => {
   config.agents!.defaults!.sandbox!.backend = "podman";
+  config.agents!.entries = { main: {}, shared: { sandbox: { scope: "shared" } } };
   await updateRegistry(legacy());
   await updateBrowserRegistry({ ...legacy(), containerName: "old-browser-shared", cdpPort: 0 });
   vi.stubEnv("DOCKER_HOST", "unix:///tmp/other-shared-test.sock");
@@ -1704,11 +1769,26 @@ it("retires a recorded runtime independently of a previous browser with no recor
     if (engine.id === "podman") {
       return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
     }
+    if (engine.globalArgs?.[1] === "unix:///tmp/other-shared-test.sock") {
+      if (args[0] === "info") {
+        return result("other");
+      }
+      if (args[0] === "ps") {
+        return result();
+      }
+      expect(args[0]).toBe("inspect");
+      expect(args.at(-1)).toBe("old-browser-shared");
+      return { stdout: "", stderr: "No such container: old-browser-shared", code: 1 };
+    }
     expect(engine.globalArgs).toEqual(target.globalArgs);
+    if (args[0] === "inspect" && args.at(-1) === "old-browser-shared") {
+      return { stdout: "", stderr: "No such container: old-browser-shared", code: 1 };
+    }
     return original(engine, args, options);
   });
+  await expect(prepare()).resolves.toBeDefined();
   await expectSandboxWorkspaceRecovery(
-    prepare(),
+    prepare("agent:shared:chat"),
     /old-browser-shared.*--original-docker-daemon <id>/su,
   );
   expect({ running, restart }).toEqual({ running: false, restart: "no" });
