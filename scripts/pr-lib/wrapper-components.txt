@@ -1939,6 +1939,7 @@ src/plugins/plugin-generation-reference-capture.ts
 src/plugins/plugin-generation-source-lookup.ts
 src/plugins/plugin-generation-steps.ts
 src/plugins/plugin-install-default-choice.ts
+src/plugins/plugin-install-state-root.ts
 src/plugins/plugin-instance-background.ts
 src/plugins/legacy-sdk-resource-host.ts
 src/plugins/provider-claude-thinking.ts

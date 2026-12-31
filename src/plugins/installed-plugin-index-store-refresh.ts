@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { PluginCandidate } from "./discovery.types.js";
-import type { PluginInstallRoots } from "./install-root-context.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { resolveCompatRegistryVersion } from "./installed-plugin-index-policy.js";
@@ -37,7 +36,6 @@ export type PreparedInstalledPluginIndexRefresh = Omit<
 > &
   InstalledPluginIndexStoreOptions & {
     env: NodeJS.ProcessEnv;
-    installRoots: PluginInstallRoots;
     candidates?: PreparedPluginCandidate[];
     discovery?: {
       candidates: PreparedPluginCandidate[];

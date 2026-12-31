@@ -9,6 +9,12 @@ const PLUGIN_INSTALL_ROOT_CONTEXT_KEY = Symbol.for("openclaw.pluginInstallRootCo
 
 export type PluginInstallRoots = ReturnType<typeof resolvePluginInstallRoots>;
 
+export type PluginInstallStateRoot = {
+  databasePath: string;
+  env: NodeJS.ProcessEnv;
+  installRoots: PluginInstallRoots;
+};
+
 const pluginInstallRootContext = resolveGlobalSingleton<AsyncLocalStorage<PluginInstallRoots>>(
   PLUGIN_INSTALL_ROOT_CONTEXT_KEY,
   () => new AsyncLocalStorage(),

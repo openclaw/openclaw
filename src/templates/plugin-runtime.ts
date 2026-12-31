@@ -1,5 +1,3 @@
-import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
-import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { MAX_PLUGIN_RELOAD_TARGETS } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -9,7 +7,7 @@ import {
   type PluginInstallBatchReload,
 } from "../plugins/install-runtime-batch.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
-import { parseInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
+import { parseStateInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
 import {
   withPluginLifecycleLeaseAsync,
   type PluginMetadataLeaseContext,
@@ -52,6 +50,7 @@ export function assertTemplatePluginRequirementsEnabled(
 async function snapshotTemplatePluginInstallOwners(
   pluginIds: readonly string[],
   lease: Pick<PluginMetadataLeaseContext, "databasePath" | "assertOwned">,
+  env: NodeJS.ProcessEnv | undefined,
 ): Promise<ReadonlyMap<string, string>> {
   const owners = new Map<string, string>();
   if (pluginIds.length === 0) {
@@ -63,7 +62,10 @@ async function snapshotTemplatePluginInstallOwners(
   if (!row) {
     throw new Error("Template plugin installed index is unavailable after requirement staging");
   }
-  const index = parseInstalledPluginIndex(asRecord(safeParseJson(row.value_json))?.index);
+  const index = parseStateInstalledPluginIndex(row.value_json, {
+    env,
+    filePath: lease.databasePath,
+  });
   if (!index) {
     throw new Error("Template plugin installed index is unavailable after requirement staging");
   }
@@ -83,8 +85,9 @@ async function snapshotTemplatePluginInstallOwners(
 async function assertTemplatePluginInstallOwnersCurrent(
   expected: ReadonlyMap<string, string>,
   lease: Pick<PluginMetadataLeaseContext, "databasePath" | "assertOwned">,
+  env: NodeJS.ProcessEnv | undefined,
 ): Promise<void> {
-  const actual = await snapshotTemplatePluginInstallOwners([...expected.keys()], lease);
+  const actual = await snapshotTemplatePluginInstallOwners([...expected.keys()], lease, env);
   for (const [pluginId, hash] of expected) {
     if (actual.get(pluginId) !== hash) {
       throw new Error(
@@ -130,7 +133,7 @@ export async function runTemplatePluginBatch<T>(
     completed = result;
     options.assertForwardCurrent?.();
     if (result.ok) {
-      owners = await snapshotTemplatePluginInstallOwners(pluginIds, lease);
+      owners = await snapshotTemplatePluginInstallOwners(pluginIds, lease, options.env);
     }
     await batch.prepare(lease);
     return result;
@@ -151,7 +154,7 @@ export async function runTemplatePluginBatch<T>(
       await options.prepareEffect?.();
       const assertRequirementsCurrent = async () => {
         await withPluginLifecycleLeaseAsync(options, async (lease) => {
-          await assertTemplatePluginInstallOwnersCurrent(expectedOwners, lease);
+          await assertTemplatePluginInstallOwnersCurrent(expectedOwners, lease, options.env);
           options.assertForwardCurrent?.();
           const config = options.getCurrentConfig?.() ?? options.config;
           if (config) {

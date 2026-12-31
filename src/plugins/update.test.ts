@@ -1582,9 +1582,13 @@ describe("updateNpmInstalledPlugins", () => {
     }
   });
 
-  it.each([true, false])(
-    "reinstalls a current npm plugin whose files belong to another state: %s",
-    async (ownedByAnotherState) => {
+  it.each([
+    { ownedByAnotherState: true, dryRun: false, message: "Updated demo: unknown -> 1.2.3." },
+    { ownedByAnotherState: true, dryRun: true, message: "Would update demo: unknown -> 1.2.3." },
+    { ownedByAnotherState: false, dryRun: false, message: "demo is up to date (1.2.3)." },
+  ])(
+    "reports a current npm plugin whose files belong to another state=$ownedByAnotherState (dry run=$dryRun)",
+    async ({ ownedByAnotherState, dryRun, message }) => {
       const recordedRoot = makeTrackedTempDir("openclaw-plugin-update-npm-recorded", tempDirs);
       const installPath = createInstalledPackageDir("@acme/demo", "1.2.3", {
         installPath: path.join(recordedRoot, "npm", "node_modules", "@acme", "demo"),
@@ -1611,12 +1615,21 @@ describe("updateNpmInstalledPlugins", () => {
           integrity: "sha512-same",
         }),
         "demo",
+        { dryRun },
       );
 
       expect(installPluginFromNpmSpecMock).toHaveBeenCalledTimes(ownedByAnotherState ? 1 : 0);
       expect(result.config.plugins?.installs?.demo?.installPath).toBe(
-        ownedByAnotherState ? ownPath : installPath,
+        ownedByAnotherState && !dryRun ? ownPath : installPath,
       );
+      expect(result.outcomes).toMatchObject([
+        {
+          status: ownedByAnotherState ? "updated" : "unchanged",
+          currentVersion: ownedByAnotherState ? undefined : "1.2.3",
+          nextVersion: "1.2.3",
+          message,
+        },
+      ]);
     },
   );
 

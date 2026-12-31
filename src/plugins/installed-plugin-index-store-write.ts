@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { serializePluginInstallRecordMap } from "../config/plugin-install-record-map.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import {
   compileSqliteQueryBindings,
   executeSqliteQueryTakeFirstSync,
@@ -12,7 +13,10 @@ import type { EngineConnection } from "../infra/sql-connection.js";
 import type { SqliteWorkerStore } from "../infra/sqlite-worker-contract.js";
 import { pluginCohortPublicationContext } from "../infra/update-plugin-cohort-context.js";
 import type { PluginCohortRecovery } from "../infra/update-plugin-cohort-schema.js";
-import { recordPluginCohortIndexPublicationInDatabase } from "../infra/update-run-recovery-store.js";
+import {
+  readPendingPluginCohortRecords,
+  recordPluginCohortIndexPublicationInDatabase,
+} from "../infra/update-run-recovery-store.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -27,7 +31,7 @@ import {
 } from "./candidate-install-owner.js";
 import { isGatewayPluginMetadataSnapshotActive } from "./current-plugin-metadata-state.js";
 import type { PluginCandidate } from "./discovery.types.js";
-import { resolveActivePluginInstallRoots } from "./install-root-context.js";
+import type { PluginInstallRoots } from "./install-root-context.js";
 import {
   isInstalledPluginIndexInstallOwnerAmbiguous,
   resolveInstalledPluginIndexInstallOwner,
@@ -67,6 +71,7 @@ import { forgetPublishedPluginSnapshotCandidates } from "./installed-plugin-snap
 import type { PluginSnapshotCandidateOperation } from "./installed-plugin-snapshot-candidates.types.js";
 import {
   resolvePluginInstallStateRoot,
+  resolveStateInstalledPluginIndex,
   retainStoredInstallPaths,
 } from "./plugin-install-state-root.js";
 import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "./plugin-lifecycle-lease-identity.js";
@@ -94,45 +99,40 @@ export type InstalledPluginIndexWriteReceipt = {
   };
 };
 
+type PluginCohortIndexBinding = Pick<
+  PluginCohortRecovery,
+  "runId" | "transactionId" | "installKey"
+>;
+
+type InstalledPluginIndexWriteScope = {
+  identity: OpenClawStateLeaseIdentity;
+  installRoots: PluginInstallRoots;
+  pluginCohort?: PluginCohortIndexBinding;
+};
+
 export type InstalledPluginIndexWriteOperations = PluginSnapshotCandidateOperation & {
   "plugins.metadata.index.sourceSnapshots": {
-    input: {
-      identity: OpenClawStateLeaseIdentity;
+    input: Omit<InstalledPluginIndexWriteScope, "pluginCohort"> & {
       changes: SourceSnapshotMutations;
     };
     output: (InstalledPluginIndexWriteReceipt & { index: InstalledPluginIndex }) | null;
   };
   "plugins.metadata.index.write": {
-    input: {
-      identity: OpenClawStateLeaseIdentity;
-      index: InstalledPluginIndex;
-      pluginCohort?: PluginCohortIndexBinding;
-    };
+    input: InstalledPluginIndexWriteScope & { index: InstalledPluginIndex };
     output: InstalledPluginIndexWriteReceipt;
   };
   "plugins.metadata.index.restore": {
-    input: {
-      identity: OpenClawStateLeaseIdentity;
+    input: InstalledPluginIndexWriteScope & {
       index: InstalledPluginIndex | null;
       expectedRevision: number;
-      pluginCohort?: PluginCohortIndexBinding;
     };
     output: boolean;
   };
   "plugins.metadata.index.refresh": {
-    input: {
-      identity: OpenClawStateLeaseIdentity;
-      prepared: PreparedInstalledPluginIndexRefresh;
-      pluginCohort?: PluginCohortIndexBinding;
-    };
+    input: InstalledPluginIndexWriteScope & { prepared: PreparedInstalledPluginIndexRefresh };
     output: InstalledPluginIndexWriteReceipt & { index: InstalledPluginIndex };
   };
 };
-
-type PluginCohortIndexBinding = Pick<
-  PluginCohortRecovery,
-  "runId" | "transactionId" | "installKey"
->;
 
 type InstalledPluginIndexDatabase = Pick<OpenClawStateKyselyDatabase, "config_machine_state">;
 type InstalledPluginIndexRow = Pick<
@@ -141,7 +141,7 @@ type InstalledPluginIndexRow = Pick<
 >;
 type PersistedInstalledPluginIndexValue = { revision: number; index: unknown };
 
-export function readInstalledPluginIndexRow(
+function readInstalledPluginIndexRow(
   database: EngineConnection,
 ): InstalledPluginIndexRow | undefined {
   return executeSqliteQueryTakeFirstSync(
@@ -153,7 +153,7 @@ export function readInstalledPluginIndexRow(
   );
 }
 
-export function parseInstalledPluginIndexRow(
+function parseInstalledPluginIndexRow(
   row: InstalledPluginIndexRow | undefined,
 ): PersistedInstalledPluginIndexValue | undefined {
   if (!row) {
@@ -170,6 +170,39 @@ export function parseInstalledPluginIndexRow(
   }
   // SAFETY: revision checked above; index stays unknown until parseInstalledPluginIndex.
   return value as PersistedInstalledPluginIndexValue;
+}
+
+/**
+ * Opens the stored index in the one form its transaction writes. Paths belong to this state
+ * directory, so the first write corrects a row copied from another one. While an update is
+ * pending they stay as recorded: its database backup and rollback compare whole records.
+ */
+export function openInstalledPluginIndexForWrite(
+  database: EngineConnection,
+  options: InstalledPluginIndexStoreOptions,
+) {
+  const root = resolvePluginInstallStateRoot(options);
+  const row = readInstalledPluginIndexRow(database);
+  const stored = parseInstalledPluginIndexRow(row);
+  const recorded = stored ? parseInstalledPluginIndex(stored.index) : null;
+  const replacedRecords = readPendingPluginCohortRecords(database);
+  return {
+    row,
+    stored,
+    index:
+      recorded && !replacedRecords ? resolveStateInstalledPluginIndex(recorded, root) : recorded,
+    project: (
+      index: InstalledPluginIndex,
+      recordedInstalls: Record<string, PluginInstallRecord> = {},
+    ) =>
+      replacedRecords
+        ? retainStoredInstallPaths(
+            [...Object.entries(recordedInstalls), ...replacedRecords],
+            index,
+            root,
+          )
+        : resolveStateInstalledPluginIndex(index, root),
+  };
 }
 
 function assertWritableInstalledPluginIndexStoreOptions(
@@ -281,12 +314,10 @@ export function writePersistedInstalledPluginIndexToSqlite(
   retainSourceSnapshotWarnings = false,
 ): InstalledPluginIndexWriteReceipt {
   assertWritableInstalledPluginIndexStoreOptions(options);
-  const persisted = preparePersistedInstalledPluginIndex(index);
   return runOpenClawStateWriteTransaction(
     ({ db, path: databasePath }) => {
-      const before = readInstalledPluginIndexRow(db);
-      const previousRow = parseInstalledPluginIndexRow(before);
-      const previous = previousRow ? parseInstalledPluginIndex(previousRow.index) : null;
+      const current = openInstalledPluginIndexForWrite(db, { ...options, filePath: databasePath });
+      const { row: before, stored: previousRow, index: previous } = current;
       let previousInstallRecords = previous?.installRecords;
       if (!previous && before && (previousRow || pluginCohort)) {
         const state = inspectPersistedInstalledPluginIndexInstallRecords({
@@ -299,16 +330,10 @@ export function writePersistedInstalledPluginIndexToSqlite(
         }
         previousInstallRecords = state.status === "valid" ? state.records : {};
       }
-      if (previousInstallRecords && persisted.refreshReason !== "manual") {
-        Object.assign(
-          persisted,
-          retainStoredInstallPaths(
-            previousInstallRecords,
-            persisted,
-            resolvePluginInstallStateRoot({ ...options, filePath: databasePath }),
-          ),
-        );
-      }
+      const persisted = current.project(
+        preparePersistedInstalledPluginIndex(index),
+        previousInstallRecords,
+      );
       lease.assertOwnedInTransaction(db);
       if (preserveAdmissions) {
         preservePluginSourceAdmissions(previous, persisted);
@@ -375,10 +400,10 @@ export async function updateInstalledPluginSourceSnapshots(
     runInstalledPluginIndexWrite(
       params,
       lease,
-      (scope, identity) =>
+      (scope, { identity, installRoots }) =>
         scope.execute({
           type: "plugins.metadata.index.sourceSnapshots",
-          input: { identity, changes },
+          input: { identity, installRoots, changes },
         }),
       params.assertCurrent,
     );
@@ -391,15 +416,14 @@ export async function updateInstalledPluginSourceSnapshots(
 }
 
 export function publishPluginSourceAdmissionInDatabase(
-  database: EngineConnection,
+  { db: database, path: filePath }: Pick<OpenClawStateDatabase, "db" | "path">,
   publication: PluginSourceAdmissionPublication,
 ): boolean {
   const lifecycleLease = readOpenClawStateLease(database, PLUGIN_LIFECYCLE_LEASE_IDENTITY);
   if (lifecycleLease) {
     return false;
   }
-  const stored = parseInstalledPluginIndexRow(readInstalledPluginIndexRow(database));
-  const index = stored ? parseInstalledPluginIndex(stored.index) : null;
+  const { stored, index } = openInstalledPluginIndexForWrite(database, { filePath });
   const plugin = index?.plugins.find((record) => record.pluginId === publication.pluginId);
   if (
     !stored ||
@@ -447,11 +471,8 @@ export async function writePersistedInstalledPluginIndex(
   return await withPluginLifecycleLeaseAsync(
     resolveInstalledPluginIndexStateDatabaseOptions(captured),
     async (lease) => {
-      await runInstalledPluginIndexWrite(captured, lease, (scope, identity, pluginCohort) =>
-        scope.execute({
-          type: "plugins.metadata.index.write",
-          input: { identity, index, ...(pluginCohort ? { pluginCohort } : {}) },
-        }),
+      await runInstalledPluginIndexWrite(captured, lease, (scope, input) =>
+        scope.execute({ type: "plugins.metadata.index.write", input: { ...input, index } }),
       );
       return captured.filePath;
     },
@@ -470,10 +491,10 @@ export async function restorePersistedInstalledPluginIndexIfCurrent(
   if (!existsSync(resolveInstalledPluginIndexStorePath(storeOptions))) {
     return false;
   }
-  return runInstalledPluginIndexWrite(storeOptions, lease, (scope, identity, pluginCohort) =>
+  return runInstalledPluginIndexWrite(storeOptions, lease, (scope, input) =>
     scope.execute({
       type: "plugins.metadata.index.restore",
-      input: { identity, index, expectedRevision, ...(pluginCohort ? { pluginCohort } : {}) },
+      input: { ...input, index, expectedRevision },
     }),
   );
 }
@@ -547,8 +568,7 @@ async function runInstalledPluginIndexWrite<T>(
   lease: PluginMetadataLeaseContext,
   operation: (
     scope: Pick<SqliteWorkerStore<InstalledPluginIndexWriteOperations>, "execute">,
-    identity: OpenClawStateLeaseIdentity,
-    pluginCohort?: PluginCohortIndexBinding,
+    input: InstalledPluginIndexWriteScope,
   ) => Promise<T>,
   assertCurrent?: () => void,
   onAcknowledged?: (result: T) => void,
@@ -561,9 +581,12 @@ async function runInstalledPluginIndexWrite<T>(
     scoped && resolveOpenClawStateSqlitePath(scoped.env) === context.admission.databasePath
       ? scoped
       : undefined;
-  const binding = cohort
-    ? { runId: cohort.runId, transactionId: cohort.transactionId, installKey: cohort.installKey }
-    : undefined;
+  const pluginCohort = cohort && {
+    runId: cohort.runId,
+    transactionId: cohort.transactionId,
+    installKey: cohort.installKey,
+  };
+  const { installRoots } = resolvePluginInstallStateRoot(options);
   const assertAuthority = () => {
     lease.assertCurrent();
     assertCurrent?.();
@@ -573,7 +596,8 @@ async function runInstalledPluginIndexWrite<T>(
   const result = await runWithOpenClawStateLeaseWorker(
     lease.stateLease,
     context,
-    (scope, identity) => operation(scope, identity, binding),
+    (scope, identity) =>
+      operation(scope, { identity, installRoots, ...(pluginCohort ? { pluginCohort } : {}) }),
     {
       assertCurrent: () => lease.assertCurrent(),
       beforeTransaction: assertAuthority,
@@ -638,18 +662,14 @@ export async function refreshPersistedInstalledPluginIndexWithReceipt(
     artifactPreservingReadOnly: params.artifactPreservingReadOnly,
     sourceSnapshotRestorations: params.sourceSnapshotRestorations,
     env: { ...env },
-    installRoots: resolveActivePluginInstallRoots(env),
     ...(now ? { nowMs: now().getTime() } : {}),
   };
   const refresh = async (lease: PluginMetadataLeaseContext) => {
     const receipt = await runInstalledPluginIndexWrite(
       storeOptions,
       lease,
-      (scope, identity, pluginCohort) =>
-        scope.execute({
-          type: "plugins.metadata.index.refresh",
-          input: { identity, prepared, ...(pluginCohort ? { pluginCohort } : {}) },
-        }),
+      (scope, input) =>
+        scope.execute({ type: "plugins.metadata.index.refresh", input: { ...input, prepared } }),
       assertCurrent,
       onAcknowledged,
     );

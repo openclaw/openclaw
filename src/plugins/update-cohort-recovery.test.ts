@@ -30,6 +30,7 @@ import {
   refreshPersistedInstalledPluginIndexWithReceipt,
 } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
+import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import { RETAINED_MANAGED_NPM_KEEP_FILES_REASON } from "./managed-npm-retention-contract.js";
 import {
   markRetainedManagedNpmInstall,
@@ -241,17 +242,44 @@ it.each([
         fs.mkdirSync(local.installPath!, { recursive: true });
         const originalDir = path.join(state.root, "original");
         fs.cpSync(state.stateDir, originalDir, { recursive: true });
-        const recordedInOriginal = (record: PluginInstallRecord): PluginInstallRecord => ({
+        const recordedInOriginal = (record: PluginInstallRecord) => ({
           ...record,
           installPath: path.join(originalDir, path.relative(state.stateDir, record.installPath!)),
         });
+        const { digests, descriptor } = syntheticSnapshots(state, "fixture");
+        previous.record.sourceSnapshotDigests = { fixture: digests };
         const stored = {
           fixture: recordedInOriginal(previous.record),
           local: recordedInOriginal(local),
         };
-        await seedInstalledPluginIndex(stored, { config, env: state.env });
+        await seedInstalledPluginIndex(stored, {
+          config,
+          env: state.env,
+          sourceSnapshots: [
+            {
+              pluginId: "fixture",
+              installOwner: "fixture",
+              rootDir: stored.fixture.installPath,
+              descriptor: descriptor({ ...previous, record: stored.fixture }),
+            },
+          ],
+        });
         const readRow = () =>
           readPersistedInstalledPluginIndexRowSync({ env: state.env })!.value_json;
+        const installed = (row: string) => {
+          const index: InstalledPluginIndex = JSON.parse(row).index;
+          return {
+            installRecords: index.installRecords,
+            plugins: index.plugins.map(
+              ({ pluginId, rootDir, installRecordHash, sourceSnapshot }) => ({
+                pluginId,
+                rootDir,
+                installRecordHash,
+                sourceSnapshot,
+              }),
+            ),
+          };
+        };
         const readRecords = () =>
           readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env });
         const baseline = readRow();
@@ -289,6 +317,11 @@ it.each([
 
         const current = { fixture: previous.record, local };
         expect(await readRecords()).toEqual(current);
+        await refreshPersistedInstalledPluginIndexWithReceipt({
+          reason: "manual",
+          env: state.env,
+          config,
+        });
         await withPluginCohortConfigCapture(
           {
             runId,
@@ -311,7 +344,9 @@ it.each([
         ).not.toThrow();
 
         if (databaseRestored) {
-          await seedInstalledPluginIndex(stored, { config, env: state.env });
+          writeConfigMachineState(INSTALLED_PLUGIN_INDEX_STATE_KEY, JSON.parse(baseline), {
+            env: state.env,
+          });
         }
         const warnings: string[] = [];
         await settleUpdatePluginCohort({
@@ -323,9 +358,13 @@ it.each([
         });
         expect(warnings).toEqual([]);
         expect(await readRecords()).toEqual(current);
+        expect(installed(readRow())).toEqual(installed(baseline));
         expect(
-          fs.existsSync(resolveRetainedManagedNpmInstallMarkerPath(stored.fixture.installPath!)),
+          fs.existsSync(resolveRetainedManagedNpmInstallMarkerPath(stored.fixture.installPath)),
         ).toBe(false);
+
+        await seedInstalledPluginIndex(current, { config, env: state.env });
+        expect(installed(readRow()).installRecords).toEqual(current);
       },
     );
   },

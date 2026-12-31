@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hermeticEnv } from "../commands/doctor-plugin-registry.test-support.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { runTemplatePluginBatch } from "../templates/plugin-runtime.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { resolvePluginNpmProjectDir } from "./install-paths.js";
-import { hashJson } from "./installed-plugin-index-hash.js";
+import { hashJson, hashStableJson } from "./installed-plugin-index-hash.js";
 import { loadInstalledPluginIndexInstallRecords } from "./installed-plugin-index-records.js";
+import { inspectPluginGenerationSources } from "./plugin-generation-source-inspection.js";
 import {
   resolvePluginInstallStateRoot,
   resolveStateInstalledPluginIndex,
@@ -161,32 +163,64 @@ describe("plugin installs in a copied state directory", () => {
     },
   );
 
-  it("stores the recorded paths until the registry is refreshed by hand", async () => {
+  it("stores the copy's own paths on its first write", async () => {
     const states = await createStates(marketplaceInstall);
-    const expectStored = (record: PluginInstallRecord) => {
-      const row = readPersistedInstalledPluginIndexRowSync(states.copyParams);
-      const { installRecords, plugins } = JSON.parse(row!.value_json).index;
-      expect(installRecords.demo).toEqual(record);
-      expect(plugins).toMatchObject([
-        {
-          rootDir: record.installPath,
-          manifestPath: path.join(record.installPath!, "openclaw.plugin.json"),
-          source: path.join(record.installPath!, "index.js"),
-          installRecordHash: hashJson(installRecords.demo),
-        },
-      ]);
-    };
-    const records = await loadInstalledPluginIndexInstallRecords(states.copyParams);
+    const own = { ...states.recorded, installPath: states.ownPath };
 
-    await seedInstalledPluginIndex(records, states.copyParams);
-    expectStored(states.recorded);
-    expect(loadPluginRegistrySnapshotWithMetadata(states.copyParams)).toMatchObject({
-      source: "persisted",
-      snapshot: { plugins: [{ rootDir: states.ownPath }] },
+    await seedInstalledPluginIndex({ demo: states.recorded }, states.copyParams);
+    const row = readPersistedInstalledPluginIndexRowSync(states.copyParams);
+    const { installRecords, plugins } = JSON.parse(row!.value_json).index;
+    expect(installRecords.demo).toEqual(own);
+    expect(plugins).toMatchObject([
+      {
+        rootDir: states.ownPath,
+        manifestPath: path.join(states.ownPath, "openclaw.plugin.json"),
+        source: path.join(states.ownPath, "index.js"),
+        installRecordHash: hashJson(installRecords.demo),
+      },
+    ]);
+  });
+
+  it("reloads the copy's own files after a template batch", async () => {
+    const { copyParams, ownPath } = await createStates(marketplaceInstall);
+    fs.writeFileSync(path.join(ownPath, "index.js"), "module.exports = { own: true };\n");
+    const records = await loadInstalledPluginIndexInstallRecords(copyParams);
+    const reloadPlugins = vi.fn(async () => {
+      await seedInstalledPluginIndex(records, copyParams);
+      return { operationId: "reload", generation: 2, pluginIds: ["demo"] };
     });
 
-    await refreshPluginRegistry({ ...states.copyParams, reason: "manual" });
-    expectStored(records.demo!);
+    await runTemplatePluginBatch(
+      { env: copyParams.env, reloadPlugins },
+      ["demo"],
+      async (batch) => batch!.retain("demo"),
+      (failure) => new Error("batch failed", { cause: failure }),
+    );
+    expect(reloadPlugins).toHaveBeenCalledWith(
+      [
+        {
+          pluginId: "demo",
+          installHash: hashStableJson(records.demo),
+          sourceDigests: inspectPluginGenerationSources([{ pluginId: "demo", rootDir: ownPath }])
+            .sourceDigests,
+        },
+      ],
+      undefined,
+    );
+  });
+
+  it("keeps plugin folders beside the config file when the active state is named", () => {
+    const root = makeTrackedTempDir("openclaw-plugin-config-root", tempDirs);
+    const env = hermeticEnv({
+      OPENCLAW_HOME: root,
+      OPENCLAW_CONFIG_PATH: path.join(root, "config", "openclaw.json"),
+    });
+    const active = resolvePluginInstallStateRoot({ env }).installRoots;
+
+    expect(active.extensionsDir).toBe(path.join(root, "config", "extensions"));
+    expect(resolvePluginInstallStateRoot({ env, stateDir: active.stateDir }).installRoots).toEqual(
+      active,
+    );
   });
 
   it("treats a linked state directory as itself when its database is read from a copy", () => {

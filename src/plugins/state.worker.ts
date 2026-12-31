@@ -21,7 +21,7 @@ import {
   upsertPluginBindingApprovalInDatabase,
 } from "./conversation-binding-state.kernel.js";
 import type { PluginBindingApprovalEntry } from "./conversation-binding-state.types.js";
-import { withPluginInstallRoots } from "./install-root-context.js";
+import { withPluginInstallRoots, type PluginInstallRoots } from "./install-root-context.js";
 import {
   publishPluginSourceAdmissionInDatabase,
   refreshPersistedInstalledPluginIndexWithLeaseSync,
@@ -65,43 +65,49 @@ export const pluginRuntimeOperations = {
     input: InstalledPluginIndexWriteOperations["plugins.metadata.index.sourceSnapshots"]["input"],
     { open },
   ): InstalledPluginIndexWriteOperations["plugins.metadata.index.sourceSnapshots"]["output"] =>
-    updateInstalledPluginSourceSnapshotsInDatabase(
-      input.changes,
-      open(),
-      indexWriteLease(input.identity),
+    withPluginInstallRoots(input.installRoots, () =>
+      updateInstalledPluginSourceSnapshotsInDatabase(
+        input.changes,
+        open(),
+        indexWriteLease(input.identity),
+      ),
     ),
   "plugins.metadata.index.write": (
     input: InstalledPluginIndexWriteOperations["plugins.metadata.index.write"]["input"],
     { open },
   ): InstalledPluginIndexWriteOperations["plugins.metadata.index.write"]["output"] =>
-    writePersistedInstalledPluginIndexToSqlite(
-      input.index,
-      { database: open() },
-      indexWriteLease(input.identity),
-      false,
-      input.pluginCohort,
+    withPluginInstallRoots(input.installRoots, () =>
+      writePersistedInstalledPluginIndexToSqlite(
+        input.index,
+        { database: open() },
+        indexWriteLease(input.identity),
+        false,
+        input.pluginCohort,
+      ),
     ),
   "plugins.metadata.index.restore": (
     input: InstalledPluginIndexWriteOperations["plugins.metadata.index.restore"]["input"],
     { open },
   ): InstalledPluginIndexWriteOperations["plugins.metadata.index.restore"]["output"] =>
-    restorePersistedInstalledPluginIndexInDatabase(
-      input.index,
-      input.expectedRevision,
-      open(),
-      indexWriteLease(input.identity),
-      input.pluginCohort,
+    withPluginInstallRoots(input.installRoots, () =>
+      restorePersistedInstalledPluginIndexInDatabase(
+        input.index,
+        input.expectedRevision,
+        open(),
+        indexWriteLease(input.identity),
+        input.pluginCohort,
+      ),
     ),
   "plugins.metadata.index.refresh": (
     input: InstalledPluginIndexWriteOperations["plugins.metadata.index.refresh"]["input"],
     { open },
   ): InstalledPluginIndexWriteOperations["plugins.metadata.index.refresh"]["output"] => {
-    const { installRoots, nowMs, candidates, discovery, ...prepared } = input.prepared;
+    const { nowMs, candidates, discovery, ...prepared } = input.prepared;
     const restoreCandidates = (values: NonNullable<typeof candidates>) =>
       values.map(({ candidate, installOwner, ambiguous }) =>
         recordPluginCandidateInstallOwner(candidate, installOwner, ambiguous),
       );
-    return withPluginInstallRoots(installRoots, () =>
+    return withPluginInstallRoots(input.installRoots, () =>
       withPluginCache(createPluginCache(), () => {
         const database = open();
         return refreshPersistedInstalledPluginIndexWithLeaseSync({
@@ -153,12 +159,14 @@ export const pluginRuntimeOperations = {
     }
   },
   "plugins.metadata.sourceAdmission.publish": (
-    input: PluginSourceAdmissionPublication,
+    input: { publication: PluginSourceAdmissionPublication; installRoots: PluginInstallRoots },
     { open, stateOptions },
   ) =>
-    runOpenClawStateWriteTransaction(
-      ({ db }) => publishPluginSourceAdmissionInDatabase(db, input),
-      { database: open(), ...stateOptions() },
+    withPluginInstallRoots(input.installRoots, () =>
+      runOpenClawStateWriteTransaction(
+        (database) => publishPluginSourceAdmissionInDatabase(database, input.publication),
+        { database: open(), ...stateOptions() },
+      ),
     ),
   "plugins.deferredMigrations.record": (
     input: Omit<DeferredPluginMigrationRecordInput, "env"> & {

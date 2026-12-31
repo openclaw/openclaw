@@ -17,7 +17,7 @@ import { resolvePluginInstallDir } from "./install-paths.js";
 import {
   resolveActivePluginInstallRoots,
   resolvePluginInstallRoots,
-  type PluginInstallRoots,
+  type PluginInstallStateRoot,
 } from "./install-root-context.js";
 import { hashJson } from "./installed-plugin-index-hash.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
@@ -31,12 +31,6 @@ import type {
 } from "./installed-plugin-index-types.js";
 import { safeRealpathSync } from "./path-safety.js";
 
-export type PluginInstallStateRoot = {
-  databasePath: string;
-  env: NodeJS.ProcessEnv;
-  installRoots: PluginInstallRoots;
-};
-
 type ManagedInstallLocation = {
   kind: "extensions" | "git" | "npm";
   stateDir: string;
@@ -47,12 +41,14 @@ export function resolvePluginInstallStateRoot(
   options: InstalledPluginIndexStoreOptions,
 ): PluginInstallStateRoot {
   const env = options.env ?? process.env;
+  const active = resolveActivePluginInstallRoots(env);
   return {
     databasePath: resolveInstalledPluginIndexStorePath(options),
     env,
-    installRoots: options.stateDir
-      ? resolvePluginInstallRoots({ ...env, OPENCLAW_STATE_DIR: options.stateDir })
-      : resolveActivePluginInstallRoots(env),
+    installRoots:
+      options.stateDir && options.stateDir !== active.stateDir
+        ? resolvePluginInstallRoots({ ...env, OPENCLAW_STATE_DIR: options.stateDir })
+        : active,
   };
 }
 
@@ -228,13 +224,13 @@ export function resolveStateInstalledPluginIndex(
 }
 
 export function retainStoredInstallPaths(
-  storedRecords: Record<string, PluginInstallRecord>,
+  storedRecords: ReadonlyArray<readonly [pluginId: string, record: PluginInstallRecord]>,
   index: InstalledPluginIndex,
   root: PluginInstallStateRoot,
 ): InstalledPluginIndex {
   const installRecords = copyPluginInstallRecordMap(index.installRecords);
   const plugins = [...index.plugins];
-  for (const [pluginId, stored] of Object.entries(storedRecords)) {
+  for (const [pluginId, stored] of storedRecords) {
     const own = resolveStateInstallRecord(stored, root);
     if (
       own === stored ||

@@ -1,9 +1,15 @@
 import fs from "node:fs";
+import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
+import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { deletePluginCohortRecovery } from "../infra/update-run-recovery-store.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolvePluginInstallRoots, withPluginInstallRoots } from "./install-root-context.js";
 import { resolveInstalledPluginIndexStateDatabaseOptions } from "./installed-plugin-index-store-path.js";
 import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
+import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
+import { withPluginCache } from "./plugin-cache.js";
 import { createFixture } from "./plugin-generation-artifact.admission.test-support.js";
 import { captureResources, createSdkHost } from "./plugin-generation-capture.test-support.js";
 import { readPluginMetadataStateRow } from "./plugin-metadata-state-worker.js";
@@ -13,6 +19,8 @@ import {
   settlePluginNativeAdmissions,
 } from "./plugin-native-admission-state.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
+import { beginUpdatePluginCohort } from "./update-cohort-recovery.js";
+import { fence } from "./update-cohort-recovery.test-support.js";
 
 it.each(["pending", "settled", "different prototype"] as const)(
   "attaches the native generation's host with a %s receipt",
@@ -95,3 +103,57 @@ it("keeps run-scoped capture receipts out of the shared installed index", async 
     expect(row?.value_json.includes(runStateDir)).toBe(false);
   });
 });
+
+it.each([false, true])(
+  "records a copied state's receipt for its own files (update pending=%s)",
+  async (updatePending) => {
+    await withOpenClawTestState({ label: "native-publication-copied-state" }, async (state) => {
+      await using resources = captureResources();
+      const originalDir = state.path("original");
+      const original = createFixture(path.join(originalDir, "npm"), true);
+      await writePersistedInstalledPluginIndex(original.index, { stateDir: originalDir });
+      await closeOpenClawStateDatabaseAsync();
+      fs.cpSync(originalDir, state.stateDir, { recursive: true });
+      const ownRoot = path.join(state.stateDir, path.relative(originalDir, original.root));
+      const readInstalled = async () => {
+        const row = await readPluginMetadataStateRow("installed-index", { env: state.env });
+        return JSON.parse(row!.value_json).index.plugins[0];
+      };
+      let finishUpdate: (() => void) | undefined;
+      if (updatePending) {
+        const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
+        const versions = { root: state.root, nodePath: process.execPath, buildId: null };
+        const update = await beginUpdatePluginCohort({
+          runId,
+          installKey: state.root,
+          env: state.env,
+          fence,
+          from: { ...versions, version: "2026.10.9" },
+          to: { ...versions, version: "2026.10.10" },
+        });
+        finishUpdate = () => deletePluginCohortRecovery(update, fence, { env: state.env });
+      }
+
+      const cache = resources.cache();
+      const index = await withPluginCache(cache, () =>
+        readPersistedInstalledPluginIndex({ env: state.env }),
+      );
+      preparePluginNativeAdmissions(index!, cache);
+      resources.capture(cache, ownRoot);
+      const admission = nativeAdmissionStateFor(cache);
+      const [key, receipt] = [...admission.receipts][0]!;
+      await settlePluginNativeAdmissions(cache);
+      if (finishUpdate) {
+        expect(await readInstalled()).toMatchObject({ rootDir: original.root });
+        expect(admission.publications.has(key)).toBe(true);
+        finishUpdate();
+        await settlePluginNativeAdmissions(cache);
+      }
+      expect(admission.publications.has(key)).toBe(false);
+      expect(await readInstalled()).toMatchObject({
+        rootDir: ownRoot,
+        sourceAdmissions: { [key]: receipt },
+      });
+    });
+  },
+);
