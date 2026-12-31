@@ -105,7 +105,7 @@ function withFreshNpmMetadata(runCommand: NpmMetadataCommandRunner): NpmMetadata
         !options.env?.NPM_CONFIG_LOGS_DIR
       ) {
         const config = await runCommand(
-          [argv[0], "config", "get", "cache", "logs-dir", "--global"],
+          [argv[0] ?? "npm", "config", "get", "cache", "logs-dir", "--global"],
           { ...options, timeoutMs: Math.min(5000, Math.ceil(options.timeoutMs / 2)) },
         ).catch(() => undefined);
         const settings = config?.code === 0 ? config.stdout : "";
