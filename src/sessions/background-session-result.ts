@@ -29,7 +29,6 @@ type BackgroundSessionResultCommit = { ok: true } | { ok: false; reason: string 
 
 export type BackgroundSessionTurn = { startedAtMs: number; endedAtMs: number };
 
-/** What printed a cron result that is not an agent's reply: a command or a script. */
 export type CronResultOutput = "command" | "script";
 
 export type BackgroundSessionResultProvenance =
@@ -38,14 +37,11 @@ export type BackgroundSessionResultProvenance =
       jobId: string;
       runId: string;
       turn?: BackgroundSessionTurn;
-      /** Set when the text is a command's or script's output rather than an agent's reply. */
       output?: CronResultOutput;
     }
   | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
   | { kind: "session"; sessionKey: string };
 
-// The producer marker keeps the shape released rows already have; program output is named
-// beside it, the one fact replay needs to show that text to the model as untrusted data.
 function provenanceFields(provenance: BackgroundSessionResultProvenance | undefined) {
   if (!provenance) {
     return {};

@@ -71,6 +71,7 @@ import { selectNativeSwitchHistory } from "../harness/context-handoff.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
+import { projectAutomationRecordMessage } from "../replay-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import {
@@ -672,7 +673,9 @@ function renderCliPreservedTurns(
     ) {
       return undefined;
     }
-    const message = typeof row === "object" ? row : projectRecordedModelPrompt(entry.message);
+    const message =
+      projectAutomationRecordMessage(entry.message) ??
+      (typeof row === "object" ? row : projectRecordedModelPrompt(entry.message));
     if (message.role !== "user" && message.role !== "assistant") {
       return undefined;
     }
@@ -1120,7 +1123,7 @@ export async function loadCliSessionPromptContext(
     }
     const stored = projectSessionContextMessage(selected);
     if (stored) {
-      const message = projectRecordedModelPrompt(stored);
+      const message = projectAutomationRecordMessage(stored) ?? projectRecordedModelPrompt(stored);
       historyMessages.push(
         anchoredOpening &&
           entry.type === "message" &&

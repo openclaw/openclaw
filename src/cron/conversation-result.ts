@@ -19,7 +19,6 @@ export type CronConversationResultParams = {
   idempotencyKey?: string;
   conversation: { sessionKey: string };
   displayOnly?: true;
-  /** The payloads are a command's or script's output, not an agent's reply. */
   output?: CronResultOutput;
   payloads: ReplyPayload[];
   signal?: AbortSignal;
