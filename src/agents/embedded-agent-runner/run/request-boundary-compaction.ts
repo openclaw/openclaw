@@ -316,6 +316,15 @@ export function createRequestBoundaryCompaction(params: {
       promptCacheKeepWarmState.nearHistoryGuard.delete(idleKey);
     }
     const guardDroppedHistory = historyGuard.shouldCompact && historyGuard.historyDropped;
+    const continueFromChangedHistory: (active: boolean) => never = (active) => {
+      if (params.runId && active) {
+        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
+          context.messages,
+        );
+      }
+      params.onCompacted();
+      throw new RequestBoundaryCompactedSignal();
+    };
     const imageOmissions =
       historyGuard.shouldCompact &&
       conservativeInputTokens < softTriggerTokens &&
@@ -335,8 +344,7 @@ export function createRequestBoundaryCompaction(params: {
         messages: imageOmissions.length,
         savedBytes: imageOmissions.reduce((total, { savedBytes }) => total + savedBytes, 0),
       });
-      params.onCompacted();
-      throw new RequestBoundaryCompactedSignal();
+      continueFromChangedHistory(true);
     }
     const finishCompaction = async (
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
@@ -374,13 +382,7 @@ export function createRequestBoundaryCompaction(params: {
           sessionFile: params.session.sessionFile ?? "",
         });
       }
-      if (params.runId && active) {
-        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
-          context.messages,
-        );
-      }
-      params.onCompacted();
-      throw new RequestBoundaryCompactedSignal();
+      continueFromChangedHistory(active);
     };
     let startAnnounced = false;
     const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";

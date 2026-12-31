@@ -988,6 +988,10 @@ describe("history guard compaction at the request boundary", () => {
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
     const { scope } = await stored();
     const photo = (turn: number) => `T${turn}E${"A".repeat(39_996)}`;
+    const recordCompaction = vi.fn();
+    Object.assign(getProviderPromptState("warm-run"), {
+      persistentReasoning: { recordCompaction },
+    });
     const cutAt: number[] = [];
     let earlier: string[] = [];
     for (let turn = 0; turn < 24; turn++) {
@@ -1038,6 +1042,7 @@ describe("history guard compaction at the request boundary", () => {
     }
     expect(requests).toEqual([]);
     expect(cutAt.length).toBeGreaterThan(1);
+    expect(recordCompaction).toHaveBeenCalledTimes(cutAt.length);
     const turnsBetween = cutAt.slice(1).map((turn, index) => turn - cutAt[index]!);
     expect(Math.min(...turnsBetween)).toBeGreaterThanOrEqual(4);
     expect(earlier.join("\n")).not.toContain("T0E");
