@@ -6,6 +6,12 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
+import { createClaudeParser, finishCliFrames } from "../agents/cli-output.test-helpers.js";
+import { resolveCliRestartRows } from "../agents/cli-runner/assistant-rows.js";
+import {
+  collectCliNativeReplies,
+  persistCliAssistantTranscript,
+} from "../agents/cli-runner/cli-run-transcript.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -15,6 +21,7 @@ import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sql
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { confirmPersistedSteerTargetRunId } from "../sessions/user-turn-transcript-updates.js";
+import { extractAssistantTranscriptSourceText } from "../shared/chat-message-content.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
@@ -150,6 +157,62 @@ function readPreparedPage(
     deferProfileDisplay: true,
   });
 }
+
+it.each([1, 2])("does not reimport native labels after a formatted restart: %s", async (count) => {
+  await withPagingHistory("cli-format-restart", async (fixture) => {
+    const labels = ["Details", "Schedule"].slice(0, count);
+    const result = labels.map((label) => `[${label}](https://example.test/${label})`).join(" and ");
+    const frames = labels.map((text, i) => ({
+      type: "assistant",
+      uuid: `label-${i}`,
+      session_id: fixture.nativeId,
+      timestamp: new Date(1000 + i).toISOString(),
+      message: {
+        role: "assistant",
+        id: `response-${i}`,
+        stop_reason: null,
+        content: [{ type: "text", text }],
+      },
+    }));
+    await fs.writeFile(
+      fixture.filePath,
+      [
+        ...frames.map((frame) => JSON.stringify(frame)),
+        native("later", "Details", Date.now() + 1000),
+      ].join("\n"),
+    );
+    const runParams = {
+      ...fixture.scope,
+      sessionFile: fixture.target.transcript.sessionFile,
+      provider: "claude-cli",
+      runId: "linked",
+      config: {},
+      workspaceDir: fixture.homeDir,
+      prompt: "hi",
+      timeoutMs: 1000,
+      persistAssistantTranscript: true,
+    };
+    const collector = collectCliNativeReplies(runParams, "fixture-model");
+    const parser = createClaudeParser(collector.callbacks);
+    finishCliFrames(parser, ...frames, { type: "result", result, openclaw_interim_result: true });
+    const output = expectDefined(parser.getOutput(), "interrupted Claude output");
+    await persistCliAssistantTranscript({
+      runParams,
+      modelId: "fixture-model",
+      stopReason: "aborted",
+      ...resolveCliRestartRows(output, collector.replies),
+    });
+    await waitForSessionTranscriptProjection(fixture.scope);
+    const page = await fixture.owner.run(fixture.target.database, () =>
+      readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
+    );
+    expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
+      result,
+      "Details",
+    ]);
+    expect(page.messages.map(readChatHistoryMessageId).at(-1)).toBe("later");
+  });
+});
 
 it.each([
   ["covered", ["saved"]],

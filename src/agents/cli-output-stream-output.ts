@@ -46,6 +46,19 @@ function interruptedProtocolStart(text: string): number | undefined {
 
 type ObservedRange = CliReplyRange & { detached?: true; noteMessageId?: string };
 
+function* paragraphStarts(text: string) {
+  for (const separator of text.matchAll(/(?:\r?\n){2,}/gu)) {
+    yield separator.index + separator[0].length;
+  }
+}
+
+export function* cliReplyReceiptEnds(range: CliReplyRange) {
+  for (const start of paragraphStarts(range.text)) {
+    yield range.start + start;
+  }
+  yield range.end;
+}
+
 function heldSegments(
   ranges: ObservedRange[],
   result: string,
@@ -60,29 +73,25 @@ function heldSegments(
       answer = [];
     }
   };
-  const boundaries = [0];
-  for (const separator of result.matchAll(/\n{2,}/gu)) {
-    boundaries.push(separator.index + separator[0].length);
-  }
-  let formatted: { end: number; labels: Set<string> }[] | undefined;
-  const formattedEnd = (text: string, limit: number) => {
+  const boundaries = [0, ...paragraphStarts(result)];
+  let formatted: { end: number; labels: string[]; text: string }[] | undefined;
+  const formattedParagraph = (text: string, limit: number) => {
     formatted ??= boundaries.map((offset, index) => {
       const end = boundaries[index + 1] ?? result.length;
       const paragraph = result.slice(offset, end).trimEnd();
       const ir = markdownToIR(paragraph);
-      const labels = new Set(
-        [...ir.links, ...ir.styles].map((span) => ir.text.slice(span.start, span.end)),
-      );
-      if (ir.text !== paragraph) {
-        labels.add(ir.text);
-      }
-      return { end, labels };
+      const labels = [...ir.links, ...ir.styles]
+        .toSorted((a, b) => a.start - b.start || b.end - a.end)
+        .filter((span, i, all) => !i || span.start >= all[i - 1]!.end)
+        .map((span) => ir.text.slice(span.start, span.end));
+      return { end, labels, text: ir.text !== paragraph ? ir.text : "" };
     });
-    return formatted.find(({ end, labels }) => end > cursor && end <= limit && labels.has(text))
-      ?.end;
+    return formatted.find(
+      (p) => p.end > cursor && p.end <= limit && (p.text === text || p.labels.includes(text)),
+    );
   };
   let cursor = 0;
-  const gap = (end: number) => {
+  const gap = (end: number, coveredExternalIds?: string[]) => {
     const raw = result.slice(cursor, end);
     const trimmed = raw.replace(/^\n+/u, "");
     const text = trimmed.replace(/\n+$/u, "");
@@ -90,6 +99,7 @@ function heldSegments(
       const start = cursor + raw.length - trimmed.length;
       answer.push({
         kind: "held",
+        ...(coveredExternalIds?.length && { coveredExternalIds }),
         text,
         start,
         end: start + text.length,
@@ -100,12 +110,35 @@ function heldSegments(
   };
   const unmatched: { group: ObservedRange[]; text: string }[] = [];
   const flushBefore = (limit: number) => {
-    for (const { group, text } of unmatched) {
-      const end =
-        group[0]!.kind !== "commentary" && cursor < limit ? formattedEnd(text, limit) : undefined;
-      if (end !== undefined) {
-        gap(end);
-        cursor = end;
+    for (let i = 0; i < unmatched.length; i++) {
+      const { group, text } = unmatched[i]!;
+      const paragraph =
+        group[0]!.kind !== "commentary" && cursor < limit
+          ? formattedParagraph(text, limit)
+          : undefined;
+      if (paragraph) {
+        const ids = group.flatMap((r) => (r.externalId ? [r.externalId] : []));
+        if (paragraph.text !== text) {
+          let label = paragraph.labels.findIndex((value) => value === text);
+          while (i + 1 < unmatched.length) {
+            const next = unmatched[i + 1]!;
+            const at = paragraph.labels.findIndex(
+              (value, index) => index > label && value === next.text,
+            );
+            if (at < 0 || next.group[0]!.kind === "commentary") {
+              break;
+            }
+            for (const range of next.group) {
+              if (range.externalId) {
+                ids.push(range.externalId);
+              }
+            }
+            label = at;
+            i++;
+          }
+        }
+        gap(paragraph.end, ids);
+        cursor = paragraph.end;
         continue;
       }
       emitAnswer();
@@ -152,7 +185,13 @@ function heldSegments(
           );
         });
     if (start === undefined) {
-      unmatched.push({ group, text });
+      if (group.length > 1 && !formattedParagraph(text, result.length)) {
+        for (const range of group) {
+          unmatched.push({ group: [range], text: range.text });
+        }
+      } else {
+        unmatched.push({ group, text });
+      }
       continue;
     }
     flushBefore(start);

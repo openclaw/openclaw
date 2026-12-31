@@ -26,7 +26,7 @@ import { transformCliResultText } from "../cli-output-results.js";
 import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { resolveCliAssistantRows } from "./assistant-rows.js";
+import { resolveCliAssistantRows, resolveCliRestartRows } from "./assistant-rows.js";
 import {
   buildCliAssistantTranscriptUsage,
   collectCliNativeReplies,
@@ -442,6 +442,42 @@ it.each([
     ]);
   },
 );
+
+it("keeps a post-tool answer visible after restart with commentary off", async () => {
+  const { runParams, target, persist } = await transcriptFixture("post-tool-answer");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
+  parser.push(
+    joinJsonlFrames(
+      { type: "result", result: "First.", openclaw_interim_result: true },
+      {
+        type: "assistant",
+        session_id: "native",
+        uuid: "ready",
+        message: {
+          id: "answer",
+          stop_reason: null,
+          content: [
+            { type: "server_tool_use", id: "search", name: "WebSearch", input: {} },
+            { type: "text", text: "Ready." },
+          ],
+        },
+      },
+    ),
+  );
+  parser.finish();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected a restart snapshot");
+  }
+  await persist({ ...resolveCliRestartRows(output, collector.replies), stopReason: "aborted" });
+  const messages = await transcriptMessages(target);
+  expect(
+    projectChatDisplayMessagesWithState(messages, { activity: false }).messages.map((message) =>
+      extractAssistantTranscriptSourceText(message),
+    ),
+  ).toEqual(["First.", "Ready."]);
+});
 
 it.each(["stop", "aborted"] as const)(
   "hides Claude CLI notes until commentary is shown after %s",

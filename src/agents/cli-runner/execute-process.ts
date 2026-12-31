@@ -39,6 +39,7 @@ import {
 } from "../cli-output-records.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { CLI_STREAM_JSON_OUTPUT_LIMITS } from "../cli-output-stream-limits.js";
+import { CLI_STREAM_JSON_MISSING_RESULT_ERROR } from "../cli-output-stream-output.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "../embedded-agent-runner/run/lane-runtime.js";
@@ -46,6 +47,7 @@ import type { FailoverError } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
+import { isAgentRunDirectAbortReason, readAgentRunAbortCause } from "../run-termination.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
@@ -454,6 +456,7 @@ export async function executeCliProcess(params: {
   const pluginTimeout: { error?: FailoverError } = {};
   let pluginResponded = false;
   let terminalInterruption: CliTerminalInterruption | undefined;
+  let interruptedSnapshot: CliOutput | undefined;
   let result: RunExit;
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");
   runParams.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
@@ -541,12 +544,20 @@ export async function executeCliProcess(params: {
         },
         onInterrupted: (reason) => {
           const partialOutput = interruptedOutput();
-          if (
-            !partialOutput?.text.trim() ||
-            partialOutput.errorText ||
-            partialOutput.terminalFailure
-          ) {
+          if (!partialOutput || partialOutput.terminalFailure) {
             return false;
+          }
+          if (!partialOutput.text.trim() || partialOutput.errorText) {
+            const cause = runParams.abortSignal?.reason;
+            if (
+              partialOutput.errorText !== CLI_STREAM_JSON_MISSING_RESULT_ERROR ||
+              !partialOutput.restartSegments?.length ||
+              isAgentRunDirectAbortReason(cause) ||
+              readAgentRunAbortCause(cause) !== "restart"
+            ) {
+              return false;
+            }
+            interruptedSnapshot = { ...partialOutput, errorText: undefined };
           }
           terminalInterruption = { reason };
           return true;
@@ -773,7 +784,7 @@ export async function executeCliProcess(params: {
     }
   }
 
-  const streamedJsonlOutput = streamingParser?.getOutput();
+  const streamedJsonlOutput = interruptedSnapshot ?? streamingParser?.getOutput();
   const parseOutput = () =>
     parseCliOutput({
       raw: readStdout(),

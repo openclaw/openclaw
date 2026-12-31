@@ -1,8 +1,14 @@
 import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
 import type { PluginTextReplacement } from "../../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
-import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
+import type {
+  CliNativeReply,
+  CliOutput,
+  CliPreToolText,
+  CliReplySegment,
+} from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
+import { cliReplyReceiptEnds } from "../cli-output-stream-output.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 
@@ -51,6 +57,7 @@ function includeStreamedNarration(
 
 export type CliRestartText = {
   position: string;
+  nativeIdentity?: { cliSessionId: string; externalId: string; cliCoveredExternalIds?: string[] };
   text: string;
   phase?: "commentary";
   timestamp: number;
@@ -105,51 +112,74 @@ export function resolveCliRestartRows(
       }
     }
   }
+  const receiptEnd = (segment: CliReplySegment, i: number, start: number) => {
+    for (let j = i; j < segment.ranges.length; j++) {
+      const range = segment.ranges[j]!;
+      if (range.kind === "commentary") {
+        break;
+      }
+      for (const end of cliReplyReceiptEnds(range)) {
+        if (end <= start) {
+          continue;
+        }
+        const raw = segment.text.slice(start, end);
+        if (raw.trim().length > maxLength) {
+          return start;
+        }
+        if (consume(applyPluginTextReplacements(raw.trimEnd(), replacements))) {
+          return end;
+        }
+      }
+    }
+    return start;
+  };
   let deliveredHeld: number | undefined;
   for (const [index, segment] of output.restartSegments.entries()) {
     const answer = heldAnswers.get(index);
     if (answer !== undefined && consume(applyPluginTextReplacements(answer, replacements))) {
       deliveredHeld = index;
     }
-    if (
-      segment.heldIndex !== undefined
-        ? segment.heldIndex === deliveredHeld
-        : receipts.size && consume(applyPluginTextReplacements(segment.text, replacements))
-    ) {
+    if (segment.heldIndex !== undefined && segment.heldIndex === deliveredHeld) {
       continue;
     }
-    const ranges = segment.ranges;
-    for (let i = 0; i < ranges.length; i++) {
-      const range = ranges[i]!;
-      let through = i;
-      if (receipts.size) {
-        let candidate = range.text;
-        for (let j = i + 1; j < ranges.length && candidate.trim().length <= maxLength; j++) {
-          const next = ranges[j]!;
-          candidate = segment.text.slice(range.start, next.end);
-          if (consume(applyPluginTextReplacements(candidate, replacements))) {
-            through = j;
-            break;
-          }
+    let through = 0;
+    for (const [i, range] of segment.ranges.entries()) {
+      let start = Math.max(range.start, through);
+      while (receipts.size && start < range.end) {
+        through = receiptEnd(segment, i, start);
+        if (through === start) {
+          break;
         }
+        start = through;
       }
-      if (through > i) {
-        i = through;
+      if (start >= range.end) {
         continue;
       }
+      const text = applyPluginTextReplacements(range.text.slice(start - range.start), replacements);
       if (range.kind === "native" || (range.kind === "commentary" && range.externalId)) {
         const reply = range.externalId && replies.get(range.externalId);
-        if (reply && !written.has(reply.externalId) && !consume(reply.text)) {
-          rows.push(range.kind === "commentary" ? { ...reply, phase: "commentary" } : reply);
+        if (reply && !written.has(reply.externalId)) {
+          const row = start > range.start ? { ...reply, text } : reply;
+          rows.push(range.kind === "commentary" ? { ...row, phase: "commentary" } : row);
           written.add(reply.externalId);
         }
         continue;
       }
-      const text = applyPluginTextReplacements(range.text, replacements);
-      if (text.trim() && !consume(text)) {
+      if (text.trim()) {
+        const ids = range.coveredExternalIds;
+        const last = ids?.at(-1);
+        const native = last && replies.get(last);
         rows.push({
           text,
-          position: `${index}:${range.start}`,
+          position: `${index}:${start}`,
+          ...(native &&
+            ids && {
+              nativeIdentity: {
+                cliSessionId: native.cliSessionId,
+                externalId: native.externalId,
+                ...(ids.length > 1 && { cliCoveredExternalIds: ids.slice(0, -1) }),
+              },
+            }),
           phase: range.kind === "commentary" ? "commentary" : undefined,
           timestamp: range.timestamp,
           tainted: range.tainted,
@@ -157,7 +187,10 @@ export function resolveCliRestartRows(
       }
     }
   }
-  return { text: "", nativeReplies: rows };
+  return {
+    text: "",
+    nativeReplies: rows.filter((row) => row.phase !== "commentary" || !consume(row.text)),
+  };
 }
 
 function isStandaloneVisibleText(text: string): boolean {

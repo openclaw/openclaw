@@ -3,16 +3,26 @@ import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as transcript from "../../config/sessions/transcript.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
+import {
+  claudeBlockStart,
+  claudeMessageStart,
+  claudeTextDelta,
+} from "../cli-output.test-helpers.js";
+import { runPreparedCliAgent } from "../cli-runner.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
-import { createAgentRunDirectAbortError } from "../run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../run-termination.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -177,6 +187,58 @@ describe("CLI execution cancellation", () => {
   });
 
   afterEach(restoreTimersAndMocks);
+
+  it.each(["restart", "stop"] as const)(
+    "handles note-only plugin interruption on %s",
+    async (mode) => {
+      const reason =
+        mode === "restart"
+          ? createAgentRunRestartAbortError()
+          : createAgentRunDirectAbortError("rpc");
+      const target = {
+        agentId: "main",
+        sessionId: context.params.sessionId,
+        sessionKey: "agent:main:main",
+        storePath: "store",
+      };
+      context.params.emitCommentaryText = true;
+      context.params.persistAssistantTranscript = true;
+      context.params.sessionTarget = target;
+      context.params.assertCurrent = () => controller.signal.throwIfAborted();
+      const append = vi
+        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+        .mockResolvedValue({ ok: true, target, messageId: "saved" });
+      configurePlugin(
+        context,
+        async function* () {
+          yield claudeMessageStart("note");
+          yield claudeTextDelta("Reading the file.");
+          yield claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1);
+          controller.abort(reason);
+          throw new Error("Interrupted fixture");
+        },
+        process.execPath,
+      );
+      const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent);
+      if (mode === "stop") {
+        await expect(run(context)).rejects.toMatchObject({ name: "AbortError" });
+        expect(append).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(run(context)).rejects.toBe(reason);
+      expect(append.mock.calls.map(([row]) => row.message)).toMatchObject([
+        {
+          stopReason: "aborted",
+          content: [
+            {
+              text: "Reading the file.",
+              textSignature: expect.stringContaining('"phase":"commentary"'),
+            },
+          ],
+        },
+      ]);
+    },
+  );
 
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",

@@ -83,6 +83,7 @@ function retire(identity: string): void {
 function nativeAnswerCoverage() {
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
+  const textRecords = new Map<string, number>();
   const hash = (text: string) => createHash("sha256").update(text, "utf16le");
   let current:
     | {
@@ -111,11 +112,18 @@ function nativeAnswerCoverage() {
     flush,
     observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
       const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
-      if (!responseId || !key || message.role !== "assistant") {
+      if (!key || message.role !== "assistant") {
         flush(index - 1);
         return;
       }
       const { text, thinking, supported } = readClaudeReplyContent(message.content);
+      if (text && supported && !thinking) {
+        textRecords.set(key, index);
+      }
+      if (!responseId) {
+        flush(index - 1);
+        return;
+      }
       if (current?.responseId !== responseId) {
         flush(index - 1);
       }
@@ -140,14 +148,27 @@ function nativeAnswerCoverage() {
       }
     },
     match(message: unknown, localId: number) {
-      if (!groups.size) {
-        return;
-      }
       const row = asOptionalRecord(message);
       if (row?.role !== "assistant") {
         return;
       }
-      const key = resolveImportedExternalIdentityKey(asOptionalRecord(row["__openclaw"]));
+      const meta = asOptionalRecord(row["__openclaw"]);
+      const key = resolveImportedExternalIdentityKey(meta);
+      if (
+        row.stopReason === "aborted" &&
+        key &&
+        textRecords.has(key) &&
+        meta?.importedFrom === "claude-cli" &&
+        Array.isArray(meta.cliCoveredExternalIds)
+      ) {
+        for (const externalId of meta.cliCoveredExternalIds) {
+          const identity = resolveImportedExternalIdentityKey({ ...meta, externalId });
+          const index = identity ? textRecords.get(identity) : undefined;
+          if (index !== undefined) {
+            covered.set(index, localId);
+          }
+        }
+      }
       const group = key ? groups.get(key) : undefined;
       const source = group && readClaudeReplyContent(row.content);
       if (!group || !source?.text || !source.supported || source.thinking) {

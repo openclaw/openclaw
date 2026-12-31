@@ -104,6 +104,8 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   const linkedAnswer = "See [Details](https://example.test).";
   const separated = "[Details](https://example.test)\n\nDone.";
   const repeated = "No errors found.";
+  const withTail = "Done.\n\nThe backup is ready.";
+  const links = "[Details](https://example.test/info) and [Schedule](https://example.test/time)";
   const repeatedAnswer = "No errors found.\n\nAll checks passed.";
   const repeatedNote = [
     claudeMessageStart("note"),
@@ -120,6 +122,63 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     claudeTextDelta("\n" + example),
   ];
   it.each([
+    {
+      name: "adjacent native link labels from one response",
+      frames: [
+        ...link,
+        claudeTextDelta("Schedule"),
+        { ...record("Schedule", "link"), uuid: "schedule" },
+        held(links),
+      ],
+      expected: [links],
+    },
+    {
+      name: "a receipt that ends within the next block",
+      frames: [
+        ...start,
+        ...done,
+        claudeTextDelta("\n\nThe backup is ready."),
+        record(withTail, "done"),
+      ],
+      receipt: "First.\n\nDone.",
+      expected: ["The backup is ready."],
+    },
+    {
+      name: "a word prefix that is not a whole receipt",
+      frames: [claudeMessageStart(), claudeTextDelta("Done. More text.")],
+      receipt: "Done.",
+      expected: ["Done. More text."],
+    },
+    {
+      name: "a delivered paragraph inside one native record",
+      frames: [claudeMessageStart("backup"), claudeTextDelta(withTail), record(withTail, "backup")],
+      receipt: "Done.",
+      expected: ["The backup is ready."],
+    },
+    {
+      name: "a delivered paragraph inside pending text",
+      frames: [claudeMessageStart("backup"), claudeTextDelta(withTail)],
+      receipt: "Done.",
+      expected: ["The backup is ready."],
+    },
+    {
+      name: "a live note identical to a delivered pending answer",
+      frames: [...repeatedNote, claudeTextDelta(repeated)],
+      live: repeated,
+      receipt: repeated,
+      expected: [repeated],
+    },
+    {
+      name: "two native labels in a single formatted paragraph",
+      frames: [
+        ...link,
+        claudeMessageStart("schedule"),
+        claudeTextDelta("Schedule"),
+        record("Schedule", "schedule"),
+        held(links),
+      ],
+      expected: [links],
+    },
     {
       name: "an exact native answer after an independent link label",
       frames: [

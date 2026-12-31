@@ -674,13 +674,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         });
       }
       const onToolUseStart = (tool: Parameters<NonNullable<typeof params.onToolUseStart>>[0]) => {
-        if (claudeStreamJson && assistant) {
-          beginToolSegment();
-        }
         const atToolBoundary =
           claudeStreamJson &&
           (!assistant || claudeSnapshotEndsAtTool(assistant.content, tool.toolCallId));
         if (atToolBoundary) {
+          if (assistant) {
+            beginToolSegment();
+          }
           restart?.boundary(assistantText, "commentary", params.turnTaint?.observed);
           const offset = Math.max(coveredThrough, currentMessageStart);
           if (trackMissingText && offset < assistantText.length) {
