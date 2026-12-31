@@ -1130,7 +1130,7 @@ class SecurePrefs(
   private fun appearanceSyncRecord(fromGateway: Boolean) =
     AppearanceSyncRecord(
       pendingByGateway = pendingAppearancePreferences.groupBy { it.gatewayStableId.orEmpty() },
-      localOnly = localOnlyAppearancePreferenceKeys.isNotEmpty(),
+      localOnly = localOnlyAppearancePreferenceKeys,
       fromGateway = fromGateway,
     )
 

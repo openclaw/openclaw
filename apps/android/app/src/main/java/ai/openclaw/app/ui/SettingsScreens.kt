@@ -100,7 +100,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Appearance -> AppearanceSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.ThemeFamily -> ThemeFamilySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.TextSize -> TextSizeSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.ThemeSync -> ThemeSyncSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.ThemeSync -> ThemeSyncSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Advanced -> AdvancedSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
     SettingsRoute.Health -> HealthLogsSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenGateway = { onOpenRoute(SettingsRoute.Gateway) })
     SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
