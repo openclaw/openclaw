@@ -228,7 +228,10 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
         videoUrl.startsWith("https://") ||
         videoUrl.startsWith("data:")
           ? videoUrl
-          : new URL(videoUrl, baseUrl).href;
+          : URL.parse(videoUrl, baseUrl)?.href;
+      if (!normalizedUrl || !/^(?:https?:\/\/|data:)/iu.test(normalizedUrl)) {
+        throw new Error("DeepInfra video response: invalid hosted video URL");
+      }
       const dataAsset = await parseVideoDataUrl(
         normalizedUrl,
         resolveGeneratedMediaMaxBytes(req.cfg, "video"),

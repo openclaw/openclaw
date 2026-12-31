@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -121,44 +122,37 @@ describe("video generation invocation QA", () => {
     ]);
   });
 
-  it("saves inline video bytes without starting a fallback render", async () => {
-    const root = tempDirs.make("openclaw-qa-video-inline-");
-    const primary = provider("qa-inline", "inline-v1", {
-      generateVideo: async () => ({
-        videos: [video("clip.mp4", { url: `data:video/mp4;base64,${mp4.toString("base64")}` })],
-      }),
-    });
-    const details = await generate(root, createConfig("qa-inline/inline-v1", []), [primary], {
-      prompt: "Generate a short QA clip.",
-    });
-    expect(details.provider).toBe("qa-inline");
-    await expect(fs.readFile(savedVideoPath(details, 0, 1))).resolves.toEqual(mp4);
-  });
-
-  it("saves only the fallback video when the primary returns an unfinished reference", async () => {
-    const root = tempDirs.make("openclaw-qa-video-fallback-");
+  it("keeps managed and inline references without starting another render", async () => {
+    const root = tempDirs.make("openclaw-qa-video-references-");
+    const managed = path.join(root, "state", "media", "clip.mp4");
+    await fs.mkdir(path.dirname(managed), { recursive: true });
+    await fs.writeFile(managed, mp4);
+    const mib = 1024 * 1024;
+    const large = Buffer.alloc(2 * mib);
+    mp4.copy(large);
+    const inline = (bytes: Buffer) => `data:video/mp4;base64,${bytes.toString("base64")}`;
+    const urls = [pathToFileURL(managed).href, inline(large), inline(large.subarray(0, mib / 2))];
     const primary = provider("qa-primary", "primary-v1", {
       generateVideo: async () => ({
-        videos: [video("unfinished.mp4", { url: "unfinished.mp4" })],
+        videos: [
+          video("managed.mp4", { url: urls[0] }),
+          video("inline.mp4", { url: urls[1] }),
+          video("copy.mp4", { buffer: large, url: urls[2] }),
+        ],
       }),
     });
     const fallback = provider("qa-fallback", "fallback-v1", {
-      generateVideo: async () => ({ videos: [video("clip.mp4", { buffer: mp4 })] }),
+      generateVideo: vi.fn(async () => ({ videos: [video("extra.mp4", { buffer: mp4 })] })),
     });
-    const details = await generate(
-      root,
-      createConfig("qa-primary/primary-v1", ["qa-fallback/fallback-v1"]),
-      [primary, fallback],
-      { prompt: "Generate a short QA clip." },
-    );
-    expect(details).toMatchObject({
-      provider: "qa-fallback",
-      count: 1,
-      attempts: [{ provider: "qa-primary", error: expect.stringContaining("invalid hosted URL") }],
+    const config = createConfig("qa-primary/primary-v1", ["qa-fallback/fallback-v1"]);
+    config.agents!.defaults!.mediaMaxMb = 1;
+    const details = await generate(root, config, [primary, fallback], {
+      prompt: "Generate QA clips.",
     });
-    const saved = savedVideoPath(details, 0, 1);
-    expect(details.attachments).toEqual([expect.objectContaining({ type: "video", path: saved })]);
-    await expect(fs.readFile(saved)).resolves.toEqual(mp4);
+    expect(fallback.generateVideo).not.toHaveBeenCalled();
+    expect(details.provider).toBe("qa-primary");
+    expect(details.paths).toEqual(urls);
+    expect(details.attachments).toMatchObject(urls.map((url) => ({ type: "video", url })));
   });
 
   it("preserves provider order through managed storage and URL fallback", async () => {

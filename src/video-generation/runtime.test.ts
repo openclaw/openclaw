@@ -224,56 +224,6 @@ it("falls through when a video provider returns an empty buffer", async () => {
   expect(result.attempts[0]?.model).toBe("vid-v1");
 });
 
-it("falls back when a provider returns an unresolvable relative video reference", async () => {
-  providers = [
-    assetProvider("relative", [{ url: "unfinished.mp4", mimeType: "video/mp4" }]),
-    assetProvider("valid", videoResult().videos),
-  ];
-  const result = await runGenerateVideo({
-    cfg: videoConfig({ primary: "relative/vid-v1", fallbacks: ["valid/vid-v2"] }),
-  });
-  expect(result.provider).toBe("valid");
-  expectSkipped(result, "relative", /invalid hosted URL at index 0/);
-});
-
-it("falls back for malformed inline video data", async () => {
-  providers = [
-    assetProvider("inline", [{ url: "data:video/mp4;base64,!", mimeType: "video/mp4" }]),
-    assetProvider("valid", videoResult().videos),
-  ];
-  const result = await runGenerateVideo({
-    cfg: videoConfig({ primary: "inline/vid-v1", fallbacks: ["valid/vid-v2"] }),
-  });
-  expect(result.provider).toBe("valid");
-  expect(result.videos).toEqual(videoResult().videos);
-});
-
-it("rejects inline video over the configured byte limit before storage", async () => {
-  providers = [
-    assetProvider("inline", [{ url: "data:video/mp4;base64,AQID", mimeType: "video/mp4" }]),
-  ];
-  const cfg = {
-    agents: {
-      defaults: { mediaMaxMb: 2 / (1024 * 1024), mediaModels: { video: "inline/vid-v1" } },
-    },
-  };
-  await expect(runGenerateVideo({ cfg })).rejects.toThrow(/invalid hosted URL/);
-});
-
-it("normalizes surrounding whitespace without rewriting a signed hosted URL", async () => {
-  const url = "https://example.com/video.mp4?signature=a%2Bb&key=A%20B";
-  providers = [assetProvider("signed", [{ url: `  ${url}  `, mimeType: "video/mp4" }])];
-  const result = await runGenerateVideo();
-  expect(result.provider).toBe("signed");
-  expect(result.videos[0]?.url).toBe(url);
-});
-
-it("keeps usable video bytes without an invalid fallback URL", async () => {
-  const video = { buffer: Buffer.from("mp4-bytes"), mimeType: "video/mp4" };
-  providers = [assetProvider("bytes", [{ ...video, url: "unfinished.mp4" }])];
-  expect((await runGenerateVideo()).videos).toEqual([video]);
-});
-
 it("uses a provider URL when the same video asset has an empty buffer", async () => {
   providers = [
     assetProvider("url-provider", [

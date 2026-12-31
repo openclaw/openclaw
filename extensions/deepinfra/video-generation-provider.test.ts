@@ -334,6 +334,25 @@ describe("deepinfra video generation provider", () => {
     ).rejects.toThrow("DeepInfra video response: malformed video response");
   });
 
+  it("preserves signed hosted video URLs", async () => {
+    const url = "https://example.com/clip.mp4?signature=a%2Bb&key=A%20B";
+    mockSubmit({ id: "videos_signed", status: "succeeded", data: [{ url }] });
+    const result =
+      await buildDeepInfraVideoGenerationProvider().generateVideo(deepInfraVideoRequest);
+    expect(result.videos[0]?.url).toBe(url);
+  });
+
+  it("rejects unsupported video result protocols without echoing the reference", async () => {
+    mockSubmit({
+      id: "videos_protocol",
+      status: "succeeded",
+      data: [{ url: "ftp://example.com/clip.mp4" }],
+    });
+    await expect(
+      buildDeepInfraVideoGenerationProvider().generateVideo(deepInfraVideoRequest),
+    ).rejects.toThrow(/^DeepInfra video response: invalid hosted video URL$/);
+  });
+
   it("rejects oversized inline videos before decoding their base64", async () => {
     mockSubmit({
       id: "videos_too_large",

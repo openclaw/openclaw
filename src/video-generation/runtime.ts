@@ -15,8 +15,6 @@ import {
   resolveMediaProviderRequestTimeoutMs,
   runMediaGenerationCandidates,
 } from "../media-generation/runtime-shared.js";
-import { decodeInlineVideoUrl, isHostedVideoUrl } from "../media-generation/video-url.js";
-import { resolveGeneratedMediaMaxBytes } from "../media/configured-max-bytes.js";
 import { withAcquiredPluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
 import { createCapabilityProviderLookup } from "../plugins/provider-registry-shared.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
@@ -414,25 +412,7 @@ async function runVideoGeneration(
         if (!Array.isArray(result.videos) || result.videos.length === 0) {
           throw new Error("Video generation provider returned no videos.");
         }
-        const videos = result.videos.map((asset, index) => {
-          const url = asset.url?.trim();
-          const video = url === asset.url ? asset : { ...asset, url };
-          if (video.url && !isHostedVideoUrl(video.url)) {
-            const { url: reference, ...bytesOnly } = video;
-            if (video.buffer?.byteLength) {
-              return bytesOnly;
-            }
-            const inline = decodeInlineVideoUrl(
-              reference,
-              resolveGeneratedMediaMaxBytes(params.cfg, "video"),
-            );
-            if (!inline) {
-              throw new Error(
-                `Video generation provider returned an invalid hosted URL at index ${index}.`,
-              );
-            }
-            return { ...bytesOnly, ...inline };
-          }
+        const videos = result.videos.map((video, index) => {
           if (video.buffer?.byteLength === 0) {
             if (video.url) {
               const { buffer: _emptyBuffer, ...urlOnlyVideo } = video;
