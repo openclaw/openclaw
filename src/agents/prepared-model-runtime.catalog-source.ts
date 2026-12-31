@@ -14,6 +14,7 @@ import {
   filterNativeModelCatalogScopes,
   selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
+import { collectPreparedModelRuntimeProviderIds } from "./prepared-model-runtime.configured.js";
 import { preparedModelInventoryKeys } from "./prepared-model-runtime.facts.js";
 import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.fingerprint.js";
 import type {
@@ -212,7 +213,7 @@ export function listChangedPreparedCatalogProviders(
   unretainedProviders: readonly string[],
   inventory: PreparedModelCatalogInventory | undefined,
   candidates: readonly string[] = [
-    ...Object.keys(facts.credentials),
+    ...collectPreparedModelRuntimeProviderIds(facts.input.config, facts.credentials, true, []),
     ...unretainedProviders.filter(
       (provider) =>
         !inventory?.providers.has(provider) || inventory.providers.get(provider)?.provisional,

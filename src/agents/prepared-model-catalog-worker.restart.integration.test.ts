@@ -56,8 +56,13 @@ it("rediscovers an inline-key provider outside the default model on restart", as
   const { pending } = startCatalogBuild(input, retirement, { provenance: "standalone" });
   const build = (await pending)[0]!;
   retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
-  const catalog = await build.snapshot.loadFullModelCatalog!({ changedOnly: true, wait: true });
-  expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
+  for (const demand of [{ changedOnly: true }, { refresh: true }]) {
+    const discovery = build.snapshot.loadFullModelCatalog!({ ...demand, wait: true });
+    expect(build.snapshot.modelCatalog.pendingProviders).toContain(PROVIDER_ID);
+    const catalog = await discovery;
+    expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
+    expect(catalog.pendingProviders).toBeUndefined();
+  }
 });
 
 it("keeps a discovered model after a restart whose sign-in has ended", async () => {
