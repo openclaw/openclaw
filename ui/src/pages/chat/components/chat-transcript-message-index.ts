@@ -12,6 +12,7 @@ import {
   coalesceAgentRunFrames,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
+import { agentRunFrameResumes } from "../chat-agent-run-resumes.ts";
 import {
   assistantGroupCanOwnActiveRunStatus,
   explicitlyAbortedRunId,
@@ -316,6 +317,7 @@ function projectChainPart(
           (part) =>
             part === tail ||
             (part.kind === "activity-run" &&
+              !agentRunFrameResumes(item).has(`${part.kind}:${part.key}`) &&
               !collectRenderableActivityGroup(part.groups, {
                 showToolCalls: options.showToolCalls,
                 showReasoning: false,
