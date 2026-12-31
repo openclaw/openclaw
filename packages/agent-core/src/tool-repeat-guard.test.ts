@@ -1475,6 +1475,66 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it.each([
+    ["error", "new task"],
+    ["error", "retry"],
+    ["length", "new task"],
+    ["aborted", "new task"],
+    ["aborted", "retry"],
+  ] as const)(
+    "keeps recovery scoped to the input after provider %s (%s)",
+    async (stopReason, next) => {
+      const executed: string[] = [];
+      const fresh = next === "new task";
+      const responses = [
+        makeAssistantMessage(Array.from({ length: 19 }, (_, i) => makeCall("read", String(i)))),
+        makeAssistantMessage([makeCall("read", "blocked")]),
+        {
+          ...makeAssistantMessage([]),
+          stopReason,
+          ...(stopReason !== "length" ? { errorMessage: "Provider failed" } : {}),
+        },
+        makeAssistantMessage([makeCall("inspect", "other")]),
+        makeAssistantMessage(Array.from({ length: 19 }, (_, i) => makeCall("read", "fresh-" + i))),
+        makeAssistantMessage([makeCall("read", "blocked-again")]),
+        makeAssistantMessage(answer),
+      ];
+      const { agent, requests } = captureAgent(
+        [makeTool("read", executed), makeTool("inspect", executed)],
+        {
+          streamFn: () => {
+            const response = responses.shift();
+            if (!response) {
+              throw new Error("Unexpected request after recovery");
+            }
+            return reply(response);
+          },
+        },
+      );
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      await agent.prompt("Check.");
+      expect(requests).toHaveLength(3);
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        stopReason,
+        ...(stopReason !== "length" ? { errorMessage: "Provider failed" } : {}),
+      });
+      if (fresh) {
+        await agent.prompt(customPrompt);
+      } else {
+        await agent.continue();
+      }
+      expect(executed).toEqual([
+        ...Array<string>(19).fill("read"),
+        "inspect",
+        ...Array<string>(fresh ? 19 : 0).fill("read"),
+      ]);
+      expect(requests).toHaveLength(fresh ? 7 : 5);
+      expect(agent.state.messages.at(-1)).toMatchObject(
+        fresh ? { stopReason: "stop", content: answer } : { errorCode: TOOL_REPEAT_LIMIT_CODE },
+      );
+    },
+  );
+
   it("starts the read count over when Stop precedes the first denial", async () => {
     const executed: string[] = [];
     const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [

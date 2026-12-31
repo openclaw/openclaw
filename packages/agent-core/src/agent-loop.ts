@@ -122,9 +122,10 @@ export async function runAgentLoop(
               message.customType === "openclaw:turn-aborted") ||
             (message.role === "assistant" &&
               (message.openclawToolTurnEnded ||
-                (message.stopReason === "error" &&
-                  message.errorCode === TOOL_REPEAT_LIMIT_CODE &&
-                  customPrompt) ||
+                (customPrompt &&
+                  (message.stopReason === "error" ||
+                    message.stopReason === "length" ||
+                    (message.stopReason === "aborted" && repeatState.recovery !== undefined))) ||
                 (message.stopReason === "stop" &&
                   message.endTurn !== false &&
                   (!Array.isArray(message.content) ||
