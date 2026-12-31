@@ -8,6 +8,8 @@ import {
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { resolveInboundDebounceMs } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { isControlCommandMessage } from "openclaw/plugin-sdk/command-detection";
+import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createPersistentDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -23,7 +25,7 @@ import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
-import { getOptionalWhatsAppRuntime } from "../runtime.js";
+import { getOptionalWhatsAppRuntime, getWhatsAppChannelRuntime } from "../runtime.js";
 import { formatError } from "../session.js";
 import {
   createWhatsAppDurableInboundQueue,
@@ -204,12 +206,16 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     await maybeMarkInboundAsRead(target);
   };
   const messageDebouncer = createWhatsAppInboundMessageDebouncer({
-    resolveDebounceMs: () =>
-      resolveInboundDebounceMs({
-        cfg: options.loadConfig?.() ?? options.cfg,
-        channel: "whatsapp",
-        overrideMs: options.debounceMs,
-      }),
+    resolveDebounceMs: () => {
+      const cfg = options.loadConfig?.() ?? options.cfg;
+      const inbound = cfg.messages?.inbound;
+      if (
+        (options.debounceMs ?? inbound?.byChannel?.whatsapp ?? inbound?.debounceMs) === undefined
+      ) {
+        return undefined;
+      }
+      return resolveInboundDebounceMs({ cfg, channel: "whatsapp", overrideMs: options.debounceMs });
+    },
     onMessage: async (msg) => {
       if (msg.event.revision !== "revoke" || options.receiveGroupRevokes) {
         await options.onMessage(msg);
@@ -533,7 +539,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (inbound.revision) {
       inboundMessage.wasMentioned =
         mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
-    } else if (inbound.id) {
+    } else if (inbound.id && !enriched.albumHeader) {
       const messageAdmission = inboundMessage.admission;
       cacheInboundMessageMeta(
         messageAdmission.accountId,
@@ -550,6 +556,29 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           fromMe: inboundMessage.platform.fromMe,
         },
       );
+    }
+    const albumId = enriched.albumHeader ? inbound.id : enriched.album?.id;
+    if (albumId && !inbound.revision) {
+      const text = enriched.commandBody;
+      const cfg = options.loadConfig?.() ?? options.cfg;
+      const immediate =
+        !enriched.forwarded &&
+        text.includes("/") &&
+        (isAbortRequestText(text) ||
+          isControlCommandMessage(text, cfg) ||
+          (inbound.group &&
+            mentionedJids?.length &&
+            (await getWhatsAppChannelRuntime().commands.hasExecutableCommand?.(text, cfg, {
+              channel: "whatsapp",
+              groupContext: { Provider: "whatsapp", ChatType: "group", To: self.e164 ?? "me" },
+            }))));
+      if (!immediate) {
+        inboundMessage.album = {
+          id: albumId,
+          header: enriched.albumHeader,
+          index: enriched.albumIndex,
+        };
+      }
     }
     if (receipt) {
       const { key, finish } = receipt;

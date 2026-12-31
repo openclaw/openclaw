@@ -199,10 +199,12 @@ export function groupHistoryScope(
           return entry.body;
         }
         entry.structuredContext = source.structuredContext;
-        if (source.batchedMessages && source.id !== entry.messageId) {
+        if (source.batchedMessages) {
           entry.messageId = source.id;
           entry.timestamp = source.timestamp;
-          delete entry.media;
+          if (entry.media) {
+            entry.media = source.media;
+          }
         }
         return renderGroupHistoryBody(source);
       };
@@ -281,7 +283,10 @@ export async function editGroupHistory(
       editGroupHistoryEntry(row, messageId, replacement);
     } else {
       const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
-      if (row.id === messageId) {
+      const media = row.media?.filter((item) => (item.messageId ?? row.id) !== messageId);
+      if (media?.length) {
+        row.media = media;
+      } else {
         delete row.media;
       }
       row.batchedMessages = siblings;
@@ -330,13 +335,20 @@ function editGroupHistoryEntry(
   messageId: string,
   replacement: ReturnType<typeof groupText>,
 ): void {
+  const update = (part: Pick<GroupHistoryEntry, "body" | "structuredContext">) => {
+    const album = part.structuredContext?.find((context) => context.type === "album");
+    Object.assign(part, replacement);
+    if (album && !part.structuredContext?.some((context) => context.type === "album")) {
+      part.structuredContext = [...(part.structuredContext ?? []), album];
+    }
+  };
   if (!entry.batchedMessages) {
-    Object.assign(entry, replacement);
+    update(entry);
     return;
   }
   for (const part of entry.batchedMessages) {
     if (part.id === messageId) {
-      Object.assign(part, replacement);
+      update(part);
       delete part.omission;
     }
   }
