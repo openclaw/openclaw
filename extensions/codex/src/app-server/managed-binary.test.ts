@@ -403,7 +403,7 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     return error instanceof Error ? error.message : undefined;
   }
   const bundledNeedsNewer = `gpt-6.2-sol needs a newer Codex than ${VERSION}, the version that ships with OpenClaw.`;
-  const whenNewerIsOut = `Once a stable Codex newer than ${VERSION} is out, install it with "npm i -g @openai/codex" and restart the Gateway.`;
+  const whenNewerIsOut = `Once a stable Codex newer than ${VERSION} with the same major version is out, install it with "npm i -g @openai/codex" and restart the Gateway.`;
 
   it.each([
     {
@@ -429,6 +429,15 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       );
     },
   );
+
+  it("asks for a repair instead of the override when the installed Codex disappears", async () => {
+    selectInstalled(path.join(root, "missing", "codex"));
+    await writePackageLauncher(root);
+
+    expect(updateRequiredMessage(await resolveStart())).toBe(
+      `${bundledNeedsNewer} OpenClaw couldn’t use your installed Codex ${NEWER}, and the Gateway log says why. Repair or reinstall it, then restart the Gateway. Or choose another model.`,
+    );
+  });
 
   it("keeps calling a running installed Codex installed after another start rejects it", async () => {
     const { command } = selectInstalled();
