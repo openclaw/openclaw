@@ -79,13 +79,14 @@ async function waitForCronRunCompletion(params: {
       configuredTimeoutMs === undefined ? remainingMs : Math.min(configuredTimeoutMs, remainingMs);
     hasPolled = true;
     const pollOpts = { ...params.opts, timeout: String(pollTimeoutMs) };
-    let page: { entries?: CronRunLogEntry[] };
+    let entry: CronRunLogEntry | undefined;
     try {
-      page = await callGatewayFromCli("cron.runs", pollOpts, {
+      const page = (await callGatewayFromCli("cron.runs", pollOpts, {
         id: params.jobId,
         runId: params.runId,
         limit: 1,
-      });
+      })) as { entries?: CronRunLogEntry[] };
+      entry = page.entries?.[0];
     } catch (error) {
       if (pollTimeoutMs === remainingMs && isGatewayTransportTimeoutError(error)) {
         break;
@@ -93,7 +94,6 @@ async function waitForCronRunCompletion(params: {
       throw error;
     }
     params.signal?.throwIfAborted();
-    const entry = page.entries?.[0];
     if (entry?.status === "ok" || entry?.status === "error" || entry?.status === "skipped") {
       return entry;
     }
