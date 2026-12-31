@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -36,12 +35,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 private val levelShape = intArrayOf(6, 9, 15, 21, 17, 9, 4, 10, 16, 23, 12, 6, 9, 17, 11, 5, 3, 7, 15, 24, 16, 10, 7, 12, 18, 13, 5, 3, 6, 9, 11, 6)
@@ -101,12 +102,12 @@ internal fun ChatVoiceNoteRow(
     )
     Box(
       Modifier
-        .offset(x = (-4).dp)
+        .pullStart(4.dp)
         .alpha(blink)
         .size(8.dp)
         .background(ClawTheme.colors.danger, CircleShape),
     )
-    VoiceLevel(level, if (preparing) nativeString("Preparing voice note…") else nativeString("Recording voice note"), Modifier.weight(1f).offset(x = (-4).dp))
+    VoiceLevel(level, if (preparing) nativeString("Preparing voice note…") else nativeString("Recording voice note"), Modifier.weight(1f))
     Text(
       text = formatVoiceNoteDuration(elapsedMs),
       modifier = Modifier.padding(horizontal = 2.dp),
@@ -123,6 +124,13 @@ internal fun ChatVoiceNoteRow(
     )
   }
 }
+
+private fun Modifier.pullStart(distance: Dp): Modifier =
+  layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val pull = distance.roundToPx()
+    layout(placeable.width - pull, placeable.height) { placeable.placeRelative(-pull, 0) }
+  }
 
 @Composable
 private fun CaptureRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
