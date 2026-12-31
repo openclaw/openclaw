@@ -157,6 +157,7 @@ describe("usage.status provider usage cache", () => {
           ...google,
           authProfileId: id ?? "google:first",
           accountEmail: "fixture@example.com",
+          updatedAt: now - 60_000,
           windows: [
             {
               label: "Monthly allowance",
@@ -184,7 +185,13 @@ describe("usage.status provider usage cache", () => {
       );
       expect(payload).toEqual({
         updatedAt: now,
-        providers: [{ ...google, windows: [{ label: "Monthly allowance", usedPercent }] }],
+        providers: [
+          {
+            ...google,
+            windows: [{ label: "Monthly allowance", usedPercent }],
+            updatedAt: now - 60_000,
+          },
+        ],
       });
     }
     expect(await runUsageStatus()).toEqual(cached);
@@ -587,6 +594,33 @@ describe("usage.status provider usage cache", () => {
     expect(retained).toEqual(timeout ? first : usageSummary(61_000, 20));
     expect(mocks.loadSummary).toHaveBeenCalledTimes(2);
   });
+  it("keeps each provider's fetch time when a sibling refresh times out", async () => {
+    const sibling = { provider: "anthropic", displayName: "Anthropic" };
+    mocks.loadSummary.mockResolvedValueOnce({
+      updatedAt: now,
+      providers: [
+        { ...providerDescriptor, windows: [{ label: "5h", usedPercent: 10 }], updatedAt: now },
+        { ...sibling, windows: [{ label: "5h", usedPercent: 40 }], updatedAt: now },
+      ],
+    });
+    await runUsageStatus();
+    now = 61_000;
+    mocks.loadSummary.mockResolvedValueOnce({
+      updatedAt: now,
+      providers: [
+        { ...providerDescriptor, windows: [{ label: "5h", usedPercent: 20 }], updatedAt: now },
+        { ...sibling, windows: [], error: "Timeout" },
+      ],
+    });
+    await settledStatus(null);
+    now = 62_000;
+    const status = (await runUsageStatus()) as UsageSummary;
+    expect(status.providers.map(({ provider, updatedAt }) => [provider, updatedAt])).toEqual([
+      ["openai", 61_000],
+      ["anthropic", 1_000],
+    ]);
+  });
+
   it("preserves auth quota across failures without hiding usage.status errors", async () => {
     await runUsageStatus();
     for (const error of ["HTTP 503", "Unauthorized"]) {

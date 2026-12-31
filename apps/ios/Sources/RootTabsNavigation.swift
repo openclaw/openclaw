@@ -152,20 +152,6 @@ extension RootTabs {
             max(0, containerWidth - self.sidebarDetailMinimumWidth))
     }
 
-    static func sidebarContentOffset(
-        sidebarWidth: CGFloat,
-        isVisible: Bool,
-        dragOffset: CGFloat,
-        reduceMotion: Bool) -> CGFloat
-    {
-        guard !reduceMotion else { return 0 }
-        if isVisible {
-            return max(0, sidebarWidth + min(0, dragOffset))
-        }
-        // Closed: a positive drag is the interactive edge-open follow.
-        return max(0, min(sidebarWidth, dragOffset))
-    }
-
     /// The destination header's sidebar control hides the sidebar only beside a visible
     /// split sidebar; a drawer is dismissed from its own header, scrim, or swipe.
     static func sidebarHeaderControlHidesSidebar(

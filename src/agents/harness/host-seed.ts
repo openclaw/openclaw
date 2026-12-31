@@ -289,10 +289,13 @@ export function bindBoundedSeed(
       attachCompactionAccountingRecorder(runtimeContext, {
         pendingRequestState: "unresolved",
         pendingUserEntryId: admission?.entryId,
-        requestBudget: createCompactionRequestBudget({
-          contextWindow: retainedInputTokens + retainedHistoryTokens,
-          reserveTokens: 0,
-        }),
+        requestBudget: {
+          ...createCompactionRequestBudget({
+            contextWindow: retainedInputTokens + retainedHistoryTokens,
+            reserveTokens: 0,
+          }),
+          replacementOnly: true,
+        },
       });
       const { compactEmbeddedAgentSessionDirect } =
         await import("../embedded-agent-runner/compact.js");

@@ -35,6 +35,14 @@ await Promise.all([
 
 const SESSION = "agent:main:dashboard:conversation-context";
 
+function messageContext(prompt: string): unknown {
+  const json = /### Message Context[\s\S]*?```json\n([\s\S]*?)\n```/u.exec(prompt)?.[1];
+  if (!json) {
+    throw new Error("Missing Message Context JSON");
+  }
+  return JSON.parse(json);
+}
+
 it.for([
   {
     label: "WebChat session, exec started on its own turn",
@@ -142,6 +150,9 @@ it.for([
       await withinTest(receipt.settled, signal);
 
       expect(runs).toHaveLength(2);
+      expect(messageContext(runs[0]?.extraSystemPrompt ?? "")).toMatchObject({
+        chat_type: user.ChatType ?? "direct",
+      });
       const [userBehavior, eventBehavior] = runs.map(
         (run) =>
           /### Conversation Behavior\n[^\n]*(?:\n\nActivation: [^\n]*)?/u.exec(
@@ -170,7 +181,7 @@ type RoomRule = {
   deny: (room: Room) => boolean;
   allow?: true;
   runs: boolean;
-  thread?: false;
+  thread?: false | "unknown parent";
   parentPolicy?: { deny: string[] };
   producer?: { groupSpace?: string; groupParentId: string };
   account?: string;
@@ -210,6 +221,13 @@ it.for<RoomRule>([
     label: "name allow, where only a thread's own title has that name,",
     deny: (room: Room) => room.groupChannel !== "#ops",
     parentPolicy: { deny: ["read"] },
+    runs: false,
+  },
+  {
+    label: "name allow, in a thread whose parent is unknown,",
+    thread: "unknown parent",
+    deny: (room: Room) => room.groupChannel !== "#ops",
+    allow: true,
     runs: false,
   },
   {
@@ -319,7 +337,9 @@ it.for<RoomRule>([
           SenderId: "alice",
           GroupSpace: "server",
           GroupChannel: "#ops",
-          ThreadParentId: thread === false ? undefined : "parent",
+          ...(thread === "unknown parent"
+            ? { GroupPolicyChannel: "", MessageThreadId: "thread" }
+            : { ThreadParentId: thread === false ? undefined : "parent" }),
           ConversationToolPolicy: parentPolicy,
           ConversationRoutePeerId: "thread",
           ConversationRouteContextObserved: true,
@@ -382,7 +402,11 @@ it("does not describe a first-run event session as a direct conversation", ({
     });
     await withinTest(receipt.settled, signal);
     expect(runs).toHaveLength(1);
-    expect(runs[0]?.extraSystemPrompt ?? "").not.toContain("direct conversation");
+    const prompt = runs[0]?.extraSystemPrompt ?? "";
+    expect(prompt).not.toContain("direct conversation");
+    const context = messageContext(prompt);
+    expect(context).toMatchObject({ channel: "telegram" });
+    expect(context).not.toHaveProperty("chat_type");
   }));
 
 it("does not give a Talk exec wake an implicit channel reply parent", ({
