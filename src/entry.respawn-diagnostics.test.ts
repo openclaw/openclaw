@@ -29,10 +29,12 @@ vi.mock("./infra/runtime-guard.js", () => ({
   isCurrentRuntimeSupported: async () => boundary.runtimeSupported,
   assertSupportedRuntime: async () => {},
 }));
-vi.mock("./cli/dotenv.js", () => ({
+vi.mock("./cli/dotenv.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cli/dotenv.js")>()),
   loadCliDotEnv: () => boundary.events.push("dotenv"),
 }));
-vi.mock("./cli/startup-trace.js", () => ({
+vi.mock("./cli/startup-trace.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cli/startup-trace.js")>()),
   createGatewayDispatchStartupTrace: () => ({
     enabled: boundary.trace,
     mark: vi.fn(),
