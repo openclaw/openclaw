@@ -13,7 +13,7 @@ import { formatSlackFileReference } from "../../file-reference.js";
 import { slackBatch, type SlackFile, type SlackMessageEvent } from "../../types.js";
 import { resolveSlackMessageText } from "../block-text.js";
 import { resolveSlackCommandSource } from "../commands.js";
-import type { SlackMediaResult } from "../media-types.js";
+import type { SlackMediaPreparation, SlackMediaResult } from "../media-types.js";
 import type { SlackThreadStarter } from "../thread.js";
 
 const SLACK_MENTION_RESOLUTION_CONCURRENCY = 4;
@@ -76,6 +76,7 @@ export async function resolveSlackMessageContent(params: {
   mediaLimit: ChannelMediaLimit;
   resolveUserName?: ResolveUserName;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
+  preparedMedia?: SlackMediaPreparation;
 }) {
   let ownFiles = params.message.files;
   const { isThreadReply, threadStarter } = params;
@@ -96,6 +97,7 @@ export async function resolveSlackMessageContent(params: {
             maxBytes: params.mediaLimit.maxBytes,
             overLimitReason: formatChannelMediaLimitExceeded(params.mediaLimit),
             preloadedMedia: params.preloadedMedia,
+            preparedMedia: params.preparedMedia,
           }),
         )
       : null;

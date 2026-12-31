@@ -18,6 +18,7 @@ import { stripSlackMentionsForCommandDetection } from "./commands.js";
 import type { SlackMonitorContext } from "./context.js";
 import type { SlackEventScope } from "./event-scope.js";
 import type { SlackIngressTurnLifecycle } from "./ingress.types.js";
+import type { SlackMediaPreparation } from "./media-types.js";
 import {
   buildSlackMessageDispatchReplayKey,
   claimSlackMessageDispatchReplay,
@@ -196,6 +197,8 @@ export function createSlackMessageHandler(params: {
             }
             const runtimeContext = (admittedContext ??= await ctx.readRuntimeContext());
             admissionLifecycle.abortSignal.throwIfAborted();
+            const preparedMedia: SlackMediaPreparation | undefined =
+              entries.length > 1 ? new Map() : undefined;
             const refusedSilently = await (async function dispatchBatch(): Promise<boolean> {
               const flushedEntry = entries.at(-1);
               if (flushedEntry) {
@@ -351,6 +354,7 @@ export function createSlackMessageHandler(params: {
                   message: syntheticMessage,
                   opts: {
                     ...lastOpts,
+                    preparedMedia,
                     senderAuthentication: surviving.every(
                       (entry) => entry.opts.senderAuthentication === "verified",
                     )

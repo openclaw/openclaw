@@ -802,7 +802,21 @@ const stream = { kind: "stream" as const, command: ["watch"] };
 it.each([
   { cause: refusal("requester-access-ended"), job: {}, says: "continues by itself when they have" },
   { cause: refusal("role-denies"), job: {}, says: "Alex’s role no longer allows" },
-  { cause: refusal("requester-access-ended"), job: { schedule: stream }, says: "Stopped: Alex" },
+  {
+    cause: refusal("requester-access-ended"),
+    job: { schedule: stream },
+    says: "continues by itself when they have",
+  },
+  {
+    cause: refusal("role-denies"),
+    job: { schedule: stream },
+    says: "Alex’s role no longer allows",
+  },
+  {
+    cause: refusal("agent-not-in-role"),
+    job: { schedule: stream },
+    says: "Alex’s role no longer allows",
+  },
   { cause: refusal("automation-owner-removed"), job: {}, says: "profile no longer exists" },
   {
     cause: refusal("automation-owner-removed"),

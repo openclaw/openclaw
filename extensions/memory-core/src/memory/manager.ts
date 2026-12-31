@@ -699,6 +699,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         providerState: this.providerLifecycle,
         providerUnavailableReason: this.providerUnavailableReason,
         indexIdentity: this.indexIdentityState,
+        unreadableMemoryFolders: Array.from(
+          this.reportedUnreadableDirectories,
+          ([folderPath, code]) => ({ path: folderPath, ...(code ? { code } : {}) }),
+        ),
         automaticRebuildNotice: this.automaticRebuildNotice,
         embeddingRefusal: refusal,
       },

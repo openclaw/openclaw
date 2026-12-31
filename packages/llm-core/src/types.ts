@@ -610,6 +610,7 @@ export interface VercelGatewayRouting {
 export interface Model<TApi extends Api = Api> {
   id: string;
   wireModelId?: string;
+  promptCacheKeyScope?: "session";
   name: string;
   api: TApi;
   provider: Provider;

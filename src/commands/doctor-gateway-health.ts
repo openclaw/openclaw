@@ -9,7 +9,7 @@ import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
 import {
   compareCliGatewayStateDirs,
-  GATEWAY_SERVICE_PATHS_UNVERIFIED,
+  formatGatewayServicePathsUnverified,
   inspectInstalledGatewayStatePaths,
   type GatewayHello,
 } from "../cli/state-dir-gateway-check.js";
@@ -367,10 +367,10 @@ async function noteInstalledGatewayStateDirectory(cfg: OpenClawConfig, timeoutMs
     if (paths.kind === "known") {
       noteGatewayStateDirectory(paths, "installed Gateway service");
     } else if (paths.kind === "unknown") {
-      note(GATEWAY_SERVICE_PATHS_UNVERIFIED, "Gateway state directory");
+      note(formatGatewayServicePathsUnverified(), "Gateway state directory");
     }
   } catch {
-    note(GATEWAY_SERVICE_PATHS_UNVERIFIED, "Gateway state directory");
+    note(formatGatewayServicePathsUnverified(), "Gateway state directory");
   }
 }
 

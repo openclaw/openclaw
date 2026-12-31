@@ -15,7 +15,11 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { formatSlackFileReference } from "../file-reference.js";
 import type { SlackAttachment, SlackFile } from "../types.js";
 import { formatSlackForwardedMessage } from "./block-text.js";
-import { MAX_SLACK_MEDIA_FILES, type SlackMediaResult } from "./media-types.js";
+import {
+  MAX_SLACK_MEDIA_FILES,
+  type SlackMediaPreparation,
+  type SlackMediaResult,
+} from "./media-types.js";
 import {
   type FetchLike,
   captureChannelReadAuthority,
@@ -259,6 +263,7 @@ export async function resolveSlackMedia(params: {
   assertCurrent?: () => void;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
   unavailableFiles?: Map<SlackFile, string>;
+  preparedMedia?: SlackMediaPreparation;
 }): Promise<SlackMediaResult[] | null> {
   const assertCurrent = captureSlackMediaReadGuard(params);
   const govSlack = isGovSlackClient(params.client);
@@ -299,16 +304,27 @@ export async function resolveSlackMedia(params: {
   const { results, hasError, firstError } = await runTasksWithConcurrency({
     tasks: limitedFiles.map((file) => async (): Promise<SlackMediaResult | null> => {
       assertCurrent?.();
+      const key = normalizeOptionalString(file.id) ?? file;
       const preloaded = params.preloadedMedia?.get(file);
       if (preloaded) {
+        params.preparedMedia?.set(key, { media: preloaded });
         return preloaded;
+      }
+      const prepared = params.preparedMedia?.get(key);
+      if (prepared) {
+        if (prepared.reason) {
+          params.unavailableFiles?.set(file, prepared.reason);
+        }
+        return prepared.media;
       }
       const eventUrl = file.url_private_download ?? file.url_private;
       let url = eventUrl ?? (await refreshFileUrl(file));
       let reason = "no private download URL";
       for (let attempt = 0; url && attempt < 2; attempt += 1) {
         try {
-          return await downloadSlackMediaFile({ ...params, file, url, govSlack });
+          const media = await downloadSlackMediaFile({ ...params, file, url, govSlack });
+          params.preparedMedia?.set(key, { media });
+          return media;
         } catch (error) {
           const overLimit = resolveOverLimitReason(error, params.overLimitReason);
           if (overLimit) {
@@ -323,6 +339,7 @@ export async function resolveSlackMedia(params: {
         url = attempt === 0 && eventUrl ? await refreshFileUrl(file) : null;
       }
       params.unavailableFiles?.set(file, reason);
+      params.preparedMedia?.set(key, { media: null, reason });
       slackMediaLog.warn("slack: file unavailable", {
         fileId: file.id,
         reason: reason === "no private download URL" ? "missing-url" : "download-failed",
@@ -352,6 +369,7 @@ export async function resolveSlackAttachmentContent(params: {
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
+  preparedMedia?: SlackMediaPreparation;
 }): Promise<{
   textByAttachment: Map<SlackAttachment, string>;
   media: SlackMediaResult[];
@@ -440,29 +458,40 @@ export async function resolveSlackAttachmentContent(params: {
 
           const imageUrl = resolveForwardedAttachmentImageUrl(att, govSlack);
           if (imageUrl) {
-            try {
-              const assertReadAuthority = captureSlackMediaReadGuard(params);
-              const saved = await saveSlackMedia({
-                ...params,
-                url: imageUrl,
-                govSlack,
-                assertReadAuthority,
-              });
-              const label = saved.fileName ?? "forwarded image";
-              attachmentMedia.push({
-                path: saved.path,
-                size: saved.size,
-                contentType: saved.contentType,
-                ...(saved.fileName ? { fileName: saved.fileName } : {}),
-                placeholder: `[Forwarded image: ${label}]`,
-              });
-            } catch (error) {
-              const overLimit = resolveOverLimitReason(error, params.overLimitReason);
-              if (overLimit) {
-                textBlocks.push(`[Forwarded image unavailable (${overLimit})]`);
+            let prepared = params.preparedMedia?.get(att);
+            if (!prepared) {
+              try {
+                const assertReadAuthority = captureSlackMediaReadGuard(params);
+                const saved = await saveSlackMedia({
+                  ...params,
+                  url: imageUrl,
+                  govSlack,
+                  assertReadAuthority,
+                });
+                const label = saved.fileName ?? "forwarded image";
+                prepared = {
+                  media: {
+                    path: saved.path,
+                    size: saved.size,
+                    contentType: saved.contentType,
+                    ...(saved.fileName ? { fileName: saved.fileName } : {}),
+                    placeholder: `[Forwarded image: ${label}]`,
+                  },
+                };
+              } catch (error) {
+                const overLimit = resolveOverLimitReason(error, params.overLimitReason);
+                prepared = { media: null, ...(overLimit ? { reason: overLimit } : {}) };
+                slackMediaLog.warn("slack: forwarded image unavailable");
+              }
+              params.preparedMedia?.set(att, prepared);
+            }
+            if (prepared.media) {
+              attachmentMedia.push(prepared.media);
+            } else {
+              if (prepared.reason) {
+                textBlocks.push(`[Forwarded image unavailable (${prepared.reason})]`);
               }
               unavailableImages.push(att);
-              slackMediaLog.warn("slack: forwarded image unavailable");
             }
           }
           if (textBlocks.length) {

@@ -246,7 +246,11 @@ async function createGatewaySessionInScope(
   if (params.initialEntry?.pluginOwnerId && !authorizedPluginCreation) {
     return invalidSessionRequest("trusted plugin session owner is not authorized");
   }
-  const explicitTarget = await readRequestedSessionCreateTarget(params, agentId, explicitTargetKey);
+  const explicitTarget =
+    params.requestedTarget?.canonicalKey === explicitTargetKey &&
+    params.requestedTarget?.agentId === agentId
+      ? params.requestedTarget
+      : await readRequestedSessionCreateTarget(params, agentId, explicitTargetKey);
   const initialTargetEntry = explicitTarget?.entry;
   if (params.deferInitialization && initialTargetEntry) {
     return invalidSessionRequest("deferred initialization requires a new ordinary session");

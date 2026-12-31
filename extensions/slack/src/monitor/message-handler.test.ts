@@ -17,6 +17,7 @@ import {
   type SlackIngressQueue,
   withQueue,
 } from "./ingress.test-support.js";
+import type { SlackMediaPreparation } from "./media-types.js";
 import * as mediaRuntime from "./media.runtime.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
@@ -86,12 +87,17 @@ async function prepareTextBatch(params: Parameters<typeof prepareMock>[0]) {
     isBotMessage: false,
     botToken: "xoxb-fixture",
     mediaLimit: createInboundSlackTestContext({ cfg: {} }).mediaLimit,
+    preparedMedia: params.opts.preparedMedia,
   });
   assert(content);
   return {
     ...content,
     message: params.message,
-    ctxPayload: { BodyForAgent: content.rawBody, MessageSid: params.message.ts },
+    ctxPayload: {
+      BodyForAgent: content.rawBody,
+      MessageSid: params.message.ts,
+      ...(content.effectiveDirectMedia ? { media: content.effectiveDirectMedia } : {}),
+    },
     route: { sessionKey: "shared" },
   };
 }
@@ -123,7 +129,7 @@ const prepareMock = vi.fn(
   async (_params?: {
     message: SlackMessageEvent;
     ctx: HandlerParams["ctx"];
-    opts: { onVisibleDrop?: () => void };
+    opts: { onVisibleDrop?: () => void; preparedMedia?: SlackMediaPreparation };
   }): Promise<{
     ctxPayload: Record<string, unknown>;
     route?: { sessionKey: string };
@@ -548,15 +554,33 @@ describe("createSlackMessageHandler", () => {
         const parentStarted = createDeferred<void>();
         const releaseParent = createDeferred<void>();
         const rebuilding = createDeferred<void>();
+        const mediaPrepared = createDeferred<void>();
         const releaseRebuild = createDeferred<void>();
         const laterDelivered = createDeferred<void>();
         const texts = ["first", "last"];
         const timestamps = ["3.0", "3.1"];
         const survivor = texts[1 - deleted]!;
-        const delivered: Array<{ text?: string; id?: string }> = [];
+        const saved = vi
+          .spyOn(mediaRuntime, "saveRemoteMedia")
+          .mockResolvedValueOnce({
+            id: "prepared-image",
+            path: "prepared-image.png",
+            size: 128,
+            contentType: "image/png",
+            fileName: "prepared-image.png",
+          })
+          .mockRejectedValue(new Error("HTTP 403"));
+        const delivered: Array<{
+          text?: string;
+          id?: string;
+          mediaPaths?: (string | undefined)[];
+        }> = [];
         prepareMock.mockImplementation(async (params) => {
           const prepared = await prepareTextBatch(params);
-          if (prepared.ctxPayload.BodyForAgent === survivor) {
+          if (params?.message.text === texts.join("\n")) {
+            mediaPrepared.resolve();
+          }
+          if (params?.message.text === survivor) {
             rebuilding.resolve();
             await releaseRebuild.promise;
           }
@@ -568,7 +592,13 @@ describe("createSlackMessageHandler", () => {
             await releaseParent.promise;
           }
           await turn.turnAdoptionLifecycle?.onAdopted();
-          delivered.push({ text: turn.ctxPayload.BodyForAgent, id: turn.ctxPayload.MessageSid });
+          delivered.push({
+            text: turn.ctxPayload.BodyForAgent,
+            id: turn.ctxPayload.MessageSid,
+            ...(turn.ctxPayload.media?.length
+              ? { mediaPaths: turn.ctxPayload.media.map((item) => item.path) }
+              : {}),
+          });
           if (turn.ctxPayload.BodyForAgent === "later") {
             laterDelivered.resolve();
           }
@@ -577,10 +607,13 @@ describe("createSlackMessageHandler", () => {
           await receiveDm("slow", "2.0", { thread_ts: "1.0" });
           await flush("2.0");
           await parentStarted.promise;
-          await receiveDm("first", timestamps[0]!);
+          await receiveDm("first", timestamps[0]!, {
+            attachments: [{ is_share: true, image_url: "https://files.slack.com/prepared.png" }],
+          });
           await receiveDm("last", timestamps[1]!);
           await flush(...timestamps);
           await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledTimes(2));
+          await mediaPrepared.promise;
           await receiveDm("later", "4.0", { thread_ts: "1.1" });
           await flush("4.0");
           await vi.waitFor(() => expect(prepareMock).toHaveBeenCalledTimes(3));
@@ -605,10 +638,15 @@ describe("createSlackMessageHandler", () => {
         await ingress.waitForIdle();
         expect(delivered).toEqual([
           { text: "slow", id: "2.0" },
-          { text: survivor, id: timestamps[1 - deleted] },
+          {
+            text: deleted === 1 ? "first\n[Forwarded image: prepared-image.png]" : survivor,
+            id: timestamps[1 - deleted],
+            ...(deleted === 1 ? { mediaPaths: ["prepared-image.png"] } : {}),
+          },
           { text: "later", id: "4.0" },
         ]);
         expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+        expect(saved).toHaveBeenCalledOnce();
       });
     },
   );
