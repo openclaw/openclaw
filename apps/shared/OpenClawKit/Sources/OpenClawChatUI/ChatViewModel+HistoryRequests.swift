@@ -257,6 +257,7 @@ extension OpenClawChatViewModel {
         let payload: OpenClawChatHistoryPayload
         let messages: [OpenClawChatMessage]?
         let replacingCanonicalHistory: Bool
+        let olderBoundary: OpenClawChatHistoryPayload?
     }
 
     private func readHistory(
@@ -270,6 +271,80 @@ extension OpenClawChatViewModel {
         let payload = try await self.transport.requestHistory(
             sessionKey: request.session.key, cursor: cursor, inputRunIDs: request.outboxReceiptIDs)
         return (payload, nil)
+    }
+
+    private func restoreVisibleHistory(
+        request: HistoryRequest,
+        newest: OpenClawChatHistoryPayload,
+        messages: [OpenClawChatMessage],
+        replacingCanonicalHistory: Bool) async throws
+        -> (messages: [OpenClawChatMessage], boundary: OpenClawChatHistoryPayload)?
+    {
+        guard self.hasAppliedLiveHistory, !self.isShowingCachedTranscript,
+              !request.replacingCanonicalHistory, !self.isReplacingPagedHistory,
+              self.olderHistoryLoad == nil, self.provisionalOlderHistoryIDs.isEmpty,
+              let sessionID = newest.sessionId, self.historyPresentedSessionID == sessionID,
+              newest.kind != "delta", newest.windowReset != true, newest.hasMore != false,
+              newest.olderCursor != nil, !messages.isEmpty else { return nil }
+        let canonicalIDs = self.historyDeltaMessageIDs.union(self.olderHistoryMessageIDs)
+        let held = request.visibleMessages.filter { canonicalIDs.contains($0.id) }
+        guard let oldest = held.lazy.compactMap(Self.historySourceIdentity(for:)).first else { return nil }
+        let newestSources = Set(messages.compactMap(Self.historySourceIdentity(for:)))
+        guard !newestSources.contains(oldest) else { return nil }
+        let heldSources = Set(held.compactMap(Self.historySourceIdentity(for:)))
+        if !replacingCanonicalHistory, !self.olderHistoryMessageIDs.isEmpty,
+           !heldSources.isDisjoint(with: newestSources)
+        {
+            return nil
+        }
+        var page = newest
+        var rows = messages
+        var seen = Set<String>()
+        var remaining = 1000
+        var overlappedHeld = !heldSources.isDisjoint(with: newestSources)
+        for _ in 0..<10 {
+            guard let cursor = page.olderCursor, seen.insert(cursor).inserted, remaining > 0 else { return nil }
+            page = try await self.transport.requestHistory(sessionKey: request.session.key, cursor: cursor)
+            guard !Task.isCancelled, self.isCurrentHistoryRead(request),
+                  page.sessionId == sessionID, page.kind != "delta", page.kind != "reset",
+                  page.windowReset != true, page.olderCursor.map({ !seen.contains($0) }) != false else { return nil }
+            let older = await Self.decodeMessages(page.messages ?? [], activity: page.activity)
+            guard !Task.isCancelled, self.isCurrentHistoryRead(request) else { return nil }
+            remaining -= older.count
+            guard remaining >= 0 else { return nil }
+            let olderSources = Set(older.compactMap(Self.historySourceIdentity(for:)))
+            overlappedHeld = overlappedHeld || !heldSources.isDisjoint(with: olderSources)
+            let newerKeys = Set(rows.compactMap(Self.dedupeKey(for:)))
+            rows = older.filter { Self.dedupeKey(for: $0).map { !newerKeys.contains($0) } ?? true } + rows
+            if overlappedHeld, olderSources.contains(oldest) || page.hasMore == false {
+                return (rows, page)
+            }
+        }
+        return nil
+    }
+
+    private func attemptToRestoreVisibleHistory(
+        request: HistoryRequest,
+        newest: OpenClawChatHistoryPayload,
+        messages: [OpenClawChatMessage]?,
+        replacingCanonicalHistory: Bool,
+        usesCanonicalReader: Bool) async throws
+        -> (messages: [OpenClawChatMessage], boundary: OpenClawChatHistoryPayload)?
+    {
+        guard !usesCanonicalReader, let messages, self.isCurrentHistoryRead(request) else { return nil }
+        do {
+            return try await self.restoreVisibleHistory(
+                request: request,
+                newest: newest,
+                messages: messages,
+                replacingCanonicalHistory: replacingCanonicalHistory)
+        } catch let error as GatewayResponseError where error.deniesChatHistory {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
     }
 
     private func loadStableHistory(
@@ -342,11 +417,20 @@ extension OpenClawChatViewModel {
             }
             guard !Task.isCancelled, !self.isTransportDetached,
                   self.isCurrentHistoryRead(request) else { continue }
+            let restored = try await self.attemptToRestoreVisibleHistory(
+                request: request,
+                newest: payload,
+                messages: decodedMessages,
+                replacingCanonicalHistory: replacingCanonicalHistory,
+                usesCanonicalReader: canonicalRead != nil)
+            guard !Task.isCancelled, !self.isTransportDetached,
+                  self.isCurrentHistoryRead(request) else { continue }
             return LoadedHistory(
                 request: request,
                 payload: payload,
-                messages: decodedMessages,
-                replacingCanonicalHistory: replacingCanonicalHistory)
+                messages: restored?.messages ?? decodedMessages,
+                replacingCanonicalHistory: replacingCanonicalHistory,
+                olderBoundary: restored?.boundary)
         }
         return nil
     }
@@ -388,7 +472,8 @@ extension OpenClawChatViewModel {
                 preservingOptimisticLocalMessages: policy.preservingOptimisticLocalMessages,
                 replacingCanonicalHistory: history.replacingCanonicalHistory,
                 syncThinkingOptions: policy.syncThinkingOptions,
-                decodedMessages: history.messages)
+                decodedMessages: history.messages,
+                restoredOlderBoundary: history.olderBoundary)
             if applied { self.settleChatLoadFailure() }
             let hasInFlightRun = ChatPayloadDecoding.trimmedNonEmptyString(payload.inFlightRun?.runId) != nil
             let sessionHasActiveRun = payload.sessionInfo?.hasActiveRun == true

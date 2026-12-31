@@ -293,9 +293,13 @@ extension OpenClawChatViewModel {
         page: [OpenClawChatMessage],
         isDelta: Bool,
         replacingCanonicalHistory: Bool,
+        restoredBoundary: OpenClawChatHistoryPayload? = nil,
         to nextMessages: inout [OpenClawChatMessage])
     {
         guard !isDelta else { return }
+        if restoredBoundary != nil { self.resetOlderHistory() }
+        let payload = restoredBoundary ?? payload
+        let replacingCanonicalHistory = replacingCanonicalHistory && restoredBoundary == nil
         if replacingCanonicalHistory {
             self.fullMessageHistoryRevision = UUID()
             self.fullMessageRevisions.removeAll()

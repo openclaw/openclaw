@@ -960,7 +960,8 @@ extension OpenClawChatViewModel {
         preservingOptimisticLocalMessages: Bool,
         replacingCanonicalHistory: Bool = false,
         syncThinkingOptions: Bool = false,
-        decodedMessages: [OpenClawChatMessage]?) -> Bool
+        decodedMessages: [OpenClawChatMessage]?,
+        restoredOlderBoundary: OpenClawChatHistoryPayload? = nil) -> Bool
     {
         guard self.canApplyHistory(request) else { return false }
         // A retained/cache-painted transcript is display, not evidence against a fresh empty page.
@@ -1028,6 +1029,7 @@ extension OpenClawChatViewModel {
             page: canonical,
             isDelta: isDelta,
             replacingCanonicalHistory: replacingCanonicalHistory,
+            restoredBoundary: restoredOlderBoundary,
             to: &nextMessages)
         self.provisionalOlderHistoryIDs.formIntersection(self.olderHistoryMessageIDs)
         self.historyRouteLocalUserEchoIDs.formIntersection(nextMessages.map(\.id))
@@ -1069,7 +1071,10 @@ extension OpenClawChatViewModel {
         self.pruneProvisionalFinalMessages()
         self.pruneRunMessageScopes()
         self.rescopeRunsAdoptedAfterHistoryRequest(request)
-        if !isDelta { self.sessionId = payload.sessionId }
+        if !isDelta {
+            self.sessionId = payload.sessionId
+            self.historyPresentedSessionID = payload.sessionId
+        }
         self.applyInFlightRunSnapshot(payload, for: request)
         // Incomplete refreshes can arrive before durable assistant history.
         // The latest visible user turn must survive answered before it can reject older replies.
