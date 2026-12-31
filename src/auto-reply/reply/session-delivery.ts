@@ -115,9 +115,13 @@ export function resolveSessionDeliveryRoute(params: {
     establishedExternalChannel &&
     (params.isInterSession || !isExternalRoutingChannel(originatingChannel)),
   );
+  const turnTo = params.originatingToRaw || params.toRaw;
+  const turnToIsSessionKey =
+    turnTo === params.sessionKey || classifySessionKeyShape(turnTo) === "agent";
   const turnOwnsTarget =
     !preserveExternalRoute ||
-    !(params.isInterSession || originatingChannel === INTERNAL_MESSAGE_CHANNEL);
+    (!params.isInterSession &&
+      (originatingChannel !== INTERNAL_MESSAGE_CHANNEL || !turnToIsSessionKey));
   const channel = preserveExternalRoute
     ? params.isInterSession
       ? (persistedChannel ?? establishedExternalChannel)
@@ -125,7 +129,7 @@ export function resolveSessionDeliveryRoute(params: {
     : params.originatingChannelRaw || params.persistedLastChannel;
   const to =
     (preserveExternalRoute && params.persistedLastTo) ||
-    (turnOwnsTarget ? params.originatingToRaw || params.toRaw : undefined) ||
+    (turnOwnsTarget ? turnTo : undefined) ||
     params.persistedLastTo;
   return { channel, to };
 }

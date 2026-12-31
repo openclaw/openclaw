@@ -875,7 +875,7 @@ export async function searchPathKeyword(
     }
     const { rows, usedMatch } = loadLexicalRows(lexicalPlan);
     for (const row of rows) {
-      const pathScore = usedMatch ? bm25RankToScore(row.rank) : 1;
+      const pathScore = usedMatch ? bm25RankToScore(row.rank) : 0;
       const result = projectPathRow(row, pathScore);
       const existing = lexicalById.get(result.id);
       if (!existing) {
