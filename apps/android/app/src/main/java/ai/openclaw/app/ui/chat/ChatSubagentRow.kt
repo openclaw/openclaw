@@ -6,8 +6,8 @@ import ai.openclaw.app.chat.ChatSubagentState
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ProviderBrandIcon
-import ai.openclaw.app.ui.design.providerIconSlug
 import ai.openclaw.app.ui.design.personHue
+import ai.openclaw.app.ui.design.providerIconSlug
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable

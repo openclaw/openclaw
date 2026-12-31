@@ -340,7 +340,12 @@ private fun SwarmWorkerRow(
     horizontalArrangement = Arrangement.spacedBy(12.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    val name = buildAnnotatedString { withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(child.name) }; append(" · "); append(child.state.label()) }
+    val name =
+      buildAnnotatedString {
+        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(child.name) }
+        append(" · ")
+        append(child.state.label())
+      }
     Text(name, Modifier.weight(1f), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp), color = ClawTheme.colors.text)
     Icon(ImageVector.vectorResource(R.drawable.ic_symbol_chevron_right), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted)
   }
