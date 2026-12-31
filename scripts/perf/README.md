@@ -6130,9 +6130,13 @@ Warm leaves caches alone. Cold requests eviction before each integrity check.
 Pressure repeats the request every 200 ms on the private staged image only.
 Compare read calls, physical reads, and elapsed time for each check separately.
 Thread counts exclude the measurement probe but include reads by the code under
-test. Top-level disk byte counts cover the whole process during the snapshot,
-including setup and compaction. Missing counters produce null I/O fields. The
-OS can ignore eviction requests, so check the measured disk bytes.
+test. The first check includes sampling costs. Only reads during verification
+count toward the second check's threshold. Top-level byte counts cover the
+whole process during the snapshot, including setup and compaction.
+`writeBytes` and `cancelledWriteBytes` report [Linux I/O accounting](https://man7.org/linux/man-pages/man5/proc_pid_io.5.html)
+separately. Buffered writes can be cancelled before reaching storage.
+Missing counters produce null I/O fields. The OS can ignore eviction
+requests, so check the measured disk reads.
 
 SQLite [maps the start of each file](https://www.sqlite.org/mmap.html).
 When index lookups keep fetching pages beyond it, the second check can

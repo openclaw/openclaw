@@ -736,19 +736,18 @@ async function verifyAndPublishSqliteSnapshot(
                 : undefined;
             if (autoVacuum !== 0 && autoVacuum !== 2) {
               options.onStage?.("source-integrity", "start", sourceBytes);
-              const before =
+              const reads =
                 measureReads && sourceBytes > SNAPSHOT_MMAP_BYTES
                   ? readThreadDiskReadBytes()
                   : undefined;
-              configureSqliteSnapshotReadCache(
-                source,
-                before !== undefined &&
-                  options.sourceIndex &&
-                  !options.sourceAcquisition &&
-                  snapshotSourcePath === stagedPath
-                  ? { sourceBytes, index: options.sourceIndex }
-                  : undefined,
-              );
+              const index =
+                reads !== undefined &&
+                !options.sourceAcquisition &&
+                snapshotSourcePath === stagedPath
+                  ? options.sourceIndex
+                  : undefined;
+              configureSqliteSnapshotReadCache(source, index && { sourceBytes, index });
+              const before = index ? readThreadDiskReadBytes() : reads;
               const { staleFts } = assertSqliteIntegrity(
                 source,
                 options.sourcePath,

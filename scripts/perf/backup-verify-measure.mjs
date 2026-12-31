@@ -136,7 +136,12 @@ if not requests:
         readers,
         measurements,
         diskReadBytes: ioStart && ioEnd ? ioEnd.read_bytes - ioStart.read_bytes : null,
-        diskWriteBytes: ioStart && ioEnd ? ioEnd.write_bytes - ioStart.write_bytes : null,
+        writeBytes: ioStart && ioEnd ? ioEnd.write_bytes - ioStart.write_bytes : null,
+        cancelledWriteBytes:
+          Number.isSafeInteger(ioStart?.cancelled_write_bytes) &&
+          Number.isSafeInteger(ioEnd?.cancelled_write_bytes)
+            ? ioEnd.cancelled_write_bytes - ioStart.cancelled_write_bytes
+            : null,
         sha256: receipt.sha256,
         peakRssBytes: process.resourceUsage().maxRSS * 1024,
       }),
