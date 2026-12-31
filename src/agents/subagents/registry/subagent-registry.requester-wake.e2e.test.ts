@@ -1180,72 +1180,76 @@ describe("requester settle wake product flow", () => {
   });
 
   describe("nested requester yield partition (#207095)", () => {
+    const startNestedPartition = async () => {
+      await activateRegistry();
+
+      const nested = visibleChild("nested-b");
+      await spawnVisibleChild({ ...nested, requesterTurnRunId: "requester-a-turn" });
+      await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-a-turn").execute(
+        "outer-yield",
+        {},
+      );
+      await settleTurn("requester-a-turn", [nested], true);
+
+      const nestedFixture = createRequesterWakeSessionFixture({
+        requesterSessionKey: nested.childSessionKey,
+        getSessionStore: () => sessionStore,
+        getSessionStorePath: () => sessionStorePath,
+      });
+      const first = visibleChild("c1");
+      await nestedFixture.spawnVisibleChild({ ...first, requesterTurnRunId: nested.runId });
+      const second = visibleChild("c2");
+      await nestedFixture.spawnVisibleChild({ ...second, requesterTurnRunId: nested.runId });
+      const yieldNestedTurn = async (
+        runId: string,
+        toolCallId: string,
+        args: { waitFor?: "message" } = {},
+      ) => {
+        const tool = createSessionsYieldTool({
+          sessionId: `sess-${nested.runId}`,
+          claimYield: createRequesterYieldCallback({
+            requesterSessionKey: nested.childSessionKey,
+            requesterAgentId: "main",
+            requesterTurnRunId: runId,
+          }),
+          onYield: () => {},
+        });
+        const result = await tool.execute(toolCallId, args);
+        expect(result?.details).toMatchObject({ status: "yielded" });
+        lifecycleHandler?.({
+          stream: "lifecycle",
+          runId,
+          seq: 1,
+          ts: Date.now(),
+          sessionKey: nested.childSessionKey,
+          data: { phase: "end", startedAt: Date.now(), endedAt: Date.now(), yielded: true },
+        });
+        return result?.details as { note?: string } | undefined;
+      };
+      await yieldNestedTurn(nested.runId, "nested-first-yield");
+      await nestedFixture.settleTurn(nested.runId, [first, second], true);
+      await flushAsync();
+
+      emitCompleted(first.runId, first.childSessionKey, "first partition result");
+      await flushOwnedWork();
+      const partialWake = getRequesterWakeCalls().find((call) =>
+        call.params?.idempotencyKey?.includes(`:${nested.childSessionKey}:`),
+      );
+      expect(partialWake?.params?.message).toContain(`still working: ${second.runId}`);
+      return { nested, second, yieldNestedTurn };
+    };
+    const pauseNoticeWakes = () =>
+      getRequesterWakeCalls().filter((call) =>
+        call.params?.message?.includes("paused awaiting a continuation"),
+      );
+
     it.each([
       ["plain", {}],
       ["message", { waitFor: "message" }],
     ] as const)(
       "re-pauses an adopted nested turn so the last partition delivers the final answer (%s re-yield)",
       async (_name, reYieldArgs) => {
-        await activateRegistry();
-
-        const nested = visibleChild("nested-b");
-        await spawnVisibleChild({ ...nested, requesterTurnRunId: "requester-a-turn" });
-        await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-a-turn").execute(
-          "outer-yield",
-          {},
-        );
-        await settleTurn("requester-a-turn", [nested], true);
-
-        const nestedFixture = createRequesterWakeSessionFixture({
-          requesterSessionKey: nested.childSessionKey,
-          getSessionStore: () => sessionStore,
-          getSessionStorePath: () => sessionStorePath,
-        });
-        const first = visibleChild("c1");
-        await nestedFixture.spawnVisibleChild({ ...first, requesterTurnRunId: nested.runId });
-        const second = visibleChild("c2");
-        await nestedFixture.spawnVisibleChild({ ...second, requesterTurnRunId: nested.runId });
-        const yieldNestedTurn = async (
-          runId: string,
-          toolCallId: string,
-          args: { waitFor?: "message" } = {},
-        ) => {
-          const tool = createSessionsYieldTool({
-            sessionId: `sess-${nested.runId}`,
-            claimYield: createRequesterYieldCallback({
-              requesterSessionKey: nested.childSessionKey,
-              requesterAgentId: "main",
-              requesterTurnRunId: runId,
-            }),
-            onYield: () => {},
-          });
-          const result = await tool.execute(toolCallId, args);
-          expect(result?.details).toMatchObject({ status: "yielded" });
-          if (args.waitFor) {
-            expect(result?.details).toMatchObject({
-              note: expect.stringContaining('waitFor: "message" was not applied'),
-            });
-          }
-          lifecycleHandler?.({
-            stream: "lifecycle",
-            runId,
-            seq: 1,
-            ts: Date.now(),
-            sessionKey: nested.childSessionKey,
-            data: { phase: "end", startedAt: Date.now(), endedAt: Date.now(), yielded: true },
-          });
-        };
-        await yieldNestedTurn(nested.runId, "nested-first-yield");
-        await nestedFixture.settleTurn(nested.runId, [first, second], true);
-        await flushAsync();
-
-        emitCompleted(first.runId, first.childSessionKey, "first partition result");
-        await flushOwnedWork();
-        const partialWake = getRequesterWakeCalls().find((call) =>
-          call.params?.idempotencyKey?.includes(`:${nested.childSessionKey}:`),
-        );
-        expect(partialWake?.params?.message).toContain(`still working: ${second.runId}`);
-
+        const { nested, second, yieldNestedTurn } = await startNestedPartition();
         const adoptedRunId = "run-nested-b-adopted";
         expect(
           await registry.adoptPausedSubagentRunForFollowUp({
@@ -1254,15 +1258,14 @@ describe("requester settle wake product flow", () => {
             task: "First partition settled; second still running",
           }),
         ).toBe(true);
-        await yieldNestedTurn(adoptedRunId, "nested-re-yield", reYieldArgs);
+        const reYield = await yieldNestedTurn(adoptedRunId, "nested-re-yield", reYieldArgs);
+        if ("waitFor" in reYieldArgs) {
+          expect(reYield?.note).toContain('waitFor: "message" was not applied');
+        }
         await flushOwnedWork();
         expect(subagentRuns.get(adoptedRunId)?.pauseReason).toBe("sessions_yield");
         expect(subagentRuns.get(adoptedRunId)?.waitForMessage).toBeUndefined();
-        expect(
-          getRequesterWakeCalls().filter((call) =>
-            call.params?.message?.includes("paused awaiting a continuation"),
-          ),
-        ).toEqual([]);
+        expect(pauseNoticeWakes()).toEqual([]);
         expect(resolveSubagentYieldWaitSource(subagentRuns.get(adoptedRunId)!)).toBe("waiting");
 
         emitCompleted(second.runId, second.childSessionKey, "second partition result");
@@ -1286,6 +1289,32 @@ describe("requester settle wake product flow", () => {
         expect(outerWakes[0]?.params?.message).toContain("final answer");
       },
     );
+
+    it("keeps a separate task's message wait while an earlier task's worker still runs", async () => {
+      const { nested, yieldNestedTurn } = await startNestedPartition();
+      const separateRunId = "run-nested-b-separate-task";
+      await registry.registerSubagentRun(
+        createSubagentRunParams({
+          runId: separateRunId,
+          childSessionKey: nested.childSessionKey,
+          sessionEntry: sessionStore[nested.childSessionKey],
+          requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
+          expectsCompletionMessage: true,
+        }),
+      );
+
+      const result = await yieldNestedTurn(separateRunId, "separate-task-yield", {
+        waitFor: "message",
+      });
+      await flushOwnedWork();
+
+      expect(result?.note).toBeUndefined();
+      expect(subagentRuns.get(separateRunId)).toMatchObject({
+        pauseReason: "sessions_yield",
+        waitForMessage: true,
+      });
+      expect(pauseNoticeWakes()).toHaveLength(1);
+    });
   });
 
   registerRequesterWakeSettlementBoundaryTests({

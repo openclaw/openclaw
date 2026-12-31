@@ -99,7 +99,7 @@ export async function claimSubagentYieldInRuns(params: {
   waitForMessage: boolean;
   acknowledgment?: string;
   hasPendingWork: () => boolean;
-  hasArmedEarlierChildren: () => boolean;
+  hasArmedEarlierChildren: (task?: SubagentRunRecord) => boolean;
   runs: Map<string, SubagentRunRecord>;
   context: OpenClawStateWorkerContext;
   assertCurrent: () => void;
@@ -130,11 +130,13 @@ export async function claimSubagentYieldInRuns(params: {
   if (params.hasPendingWork()) {
     return "pending-work";
   }
-  if (expected.expectsCompletionMessage === true && params.hasArmedEarlierChildren()) {
-    return "task-children-pending";
-  }
   if (!params.waitForMessage) {
-    return "nothing-pending";
+    return expected.expectsCompletionMessage === true && params.hasArmedEarlierChildren()
+      ? "task-children-pending"
+      : "nothing-pending";
+  }
+  if (expected.expectsCompletionMessage === true && params.hasArmedEarlierChildren(expected)) {
+    return "task-children-pending";
   }
   const assertCurrent = () => {
     params.assertCurrent();

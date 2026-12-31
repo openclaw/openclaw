@@ -339,13 +339,27 @@ export function createSubagentRegistryPublicApi(config: {
       await restoreOnce(stateContext);
       return await claimSubagentYieldInRuns({
         ...params,
-        hasArmedEarlierChildren: () =>
+        hasArmedEarlierChildren: (task) =>
           listUnsettledRequesterChildrenInRuns({
             requesterSessionKey: params.sessionKey,
             requesterAgentId: params.agentId,
             excludeRequesterTurnRunId: params.runId,
             runs,
-          }).some((child) => child.wakeArmed && child.state !== "paused"),
+          }).some((child) => {
+            if (!child.wakeArmed || child.state === "paused") {
+              return false;
+            }
+            if (!task) {
+              return true;
+            }
+            const wakeRunId = runs.get(child.runId)?.requesterSettleWake?.requesterRunId;
+            const owner = wakeRunId ? runs.get(wakeRunId) : undefined;
+            return Boolean(
+              wakeRunId &&
+              (isSameSubagentTask(task, { runId: wakeRunId }) ||
+                (owner && isSameSubagentTask(owner, task))),
+            );
+          }),
         runs,
         context: stateContext,
         assertCurrent,
