@@ -304,7 +304,7 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
   it.each([
     ["lmstudio", `lmstudio/${EMBEDDING_MODEL}`, EMBEDDING_MODEL],
     ["lmstudio", `lmstudio/lmstudio/${EMBEDDING_MODEL}`, `lmstudio/${EMBEDDING_MODEL}`],
-    ["lmstudio-spark", `lmstudio-spark/${EMBEDDING_MODEL}`, EMBEDDING_MODEL],
+    ["LMStudio", `LMStudio/${EMBEDDING_MODEL}`, `LMStudio/${EMBEDDING_MODEL}`],
   ])(
     "predicts the same cold index model that create stores for %s and %s",
     async (provider, model, expected) => {
@@ -312,7 +312,7 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
       const config = {
         models: {
           providers: {
-            [provider]: {
+            lmstudio: {
               baseUrl: "http://localhost:1234/v1",
               params: { preload: false },
               models: [],

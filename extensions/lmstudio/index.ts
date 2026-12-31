@@ -34,7 +34,7 @@ const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   defaultModel: DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "lmstudio",
-  resolveIndexModel: normalizeLmstudioModel,
+  resolveIndexModel: (model) => normalizeLmstudioModel(model),
   create: async (options) => {
     const providerId = options.provider?.trim() || "lmstudio";
     const { provider, client, requestedInstanceId } = await createLmstudioEmbeddingProvider({
