@@ -34,6 +34,7 @@ import {
   markSessionTranscriptIndexDirtyInTransaction,
   SYNC_REBUILD_MAX_BYTES,
 } from "./session-transcript-index.js";
+import * as transcriptReconcile from "./session-transcript-reconcile.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   reconcileSessionTranscriptIndexes,
@@ -1183,6 +1184,30 @@ describe("searchSessionTranscripts", () => {
     db.exec("DELETE FROM session_transcript_index_state WHERE session_id = 'session-1'");
     expect(pending()).toEqual(["session-1"]);
     expect(search("indexed").indexing).toBe(true);
+  });
+
+  it("catches up a chat that falls behind while another chat is being caught up", async () => {
+    await appendUserMessage("first", "agent:main:first", "needle first");
+    await appendUserMessage("second", "agent:main:second", "needle second");
+    await waitForSearchReconcile("needle");
+    const options = { agentId: "main", env: env() };
+    const fallBehind = (sessionId: string) =>
+      agentDatabase()
+        .prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
+        .run(sessionId);
+    fallBehind("second");
+    const catchUp = transcriptReconcile.catchUpSessionTranscriptIndexes;
+    using caughtUp = vi
+      .spyOn(transcriptReconcile, "catchUpSessionTranscriptIndexes")
+      .mockImplementationOnce(async (...args) => {
+        await catchUp(...args);
+        await waitForSessionTranscriptIndexReconcile(options);
+        fallBehind("first");
+      });
+    const result = await searchSessionTranscriptsAsync({ ...options, query: "needle" });
+    expect(caughtUp.mock.calls.map((call) => call[1])).toEqual([["second"], ["first"]]);
+    expect(result.hits.map((hit) => hit.sessionId).toSorted()).toEqual(["first", "second"]);
+    expect(result.indexing).toBe(false);
   });
 
   it("sweeps orphaned index rows even when transcript watermarks are current", async () => {

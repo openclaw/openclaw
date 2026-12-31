@@ -116,9 +116,13 @@ export async function searchSessionTranscripts(
           : resolveTimeoutMs("session-search.index-catch-up", 5_000),
       );
       const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
-      let remaining = Infinity;
-      while (staleSessionIds && staleSessionIds.length < remaining) {
-        remaining = staleSessionIds.length;
+      let attempted = new Set<string>();
+      while (
+        staleSessionIds &&
+        (staleSessionIds.length < attempted.size ||
+          staleSessionIds.some((sessionId) => !attempted.has(sessionId)))
+      ) {
+        attempted = new Set(staleSessionIds);
         try {
           await catchUpSessionTranscriptIndexes(options, staleSessionIds, signal);
         } catch {

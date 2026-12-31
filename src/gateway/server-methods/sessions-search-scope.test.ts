@@ -751,6 +751,40 @@ test("a new search stops only the older one from the same window and scope", asy
   });
 });
 
+test("a new search also stops a repeated older search that is still running", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("search-repeat@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    await seed("main", "chat", owner, "needle needles");
+    const signals: Array<AbortSignal | undefined> = [];
+    const release = createDeferred();
+    const searchTranscripts = transcriptSearch.searchSessionTranscripts;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+      signals.push(args[4]);
+      if (signals.length === 2) {
+        await release.promise;
+      }
+      return searchTranscripts(...args);
+    });
+    const run = (query: string) =>
+      search(
+        context,
+        { ...identifiedClient(owner), connId: "one" },
+        { query, scope: paletteScope },
+      );
+    const repeated = [run("needle"), run("needle")];
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    expect((await Promise.race(repeated)).ok).toBe(true);
+    const newest = run("needles");
+    await vi.waitFor(() => expect(signals).toHaveLength(3));
+    expect(signals[1]?.aborted).toBe(true);
+    release.resolve();
+    expect((await Promise.all(repeated)).filter((response) => !response.ok)).toHaveLength(1);
+    expect((await newest).ok).toBe(true);
+  });
+});
+
 test("scope authorizes and applies membership before the hit limit, and empty scope never widens", async () => {
   await withSearchState(async () => {
     const owner = ensureProfileForEmail("search-viewer@example.test").id;

@@ -60,7 +60,10 @@ import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
-const windowSearches = new Map<string, { query: string; controller: AbortController }>();
+const windowSearches = new Map<
+  string,
+  { query: string; controller: AbortController; running: number }
+>();
 
 function sessionSearchError(error: unknown) {
   if (error instanceof SessionMutationAuthorizationChangedError) {
@@ -127,8 +130,11 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       let search = windowKey ? windowSearches.get(windowKey) : undefined;
       if (windowKey && search?.query !== query) {
         search?.controller.abort(new WorkerTaskQueueAbortError("Replaced by a newer search"));
-        search = { query, controller: new AbortController() };
+        search = { query, controller: new AbortController(), running: 0 };
         windowSearches.set(windowKey, search);
+      }
+      if (search) {
+        search.running += 1;
       }
       try {
         const pins = prepareSessionPinRead(options);
@@ -160,7 +166,12 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       } catch (error) {
         respond(false, undefined, sessionSearchError(error));
       } finally {
-        if (windowKey && windowSearches.get(windowKey) === search) {
+        if (
+          windowKey &&
+          search &&
+          --search.running === 0 &&
+          windowSearches.get(windowKey) === search
+        ) {
           windowSearches.delete(windowKey);
         }
       }

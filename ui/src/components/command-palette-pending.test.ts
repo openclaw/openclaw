@@ -132,51 +132,63 @@ describe("CommandPalette pending searches", () => {
   );
 
   it.each([
-    ["starlmap observatory", "The starlamp arrives on Friday.", "Plan the observatory opening"],
-    ["star starlight", "The star chart is ready.", "We watched the starlight."],
-  ])("finds a chat whose messages each match one word of %s", async (search, first, second) => {
-    const trip = createSessionResult("agent:main:trip", "Evening plans");
-    let running: { query: unknown; reject: (error: Error) => void } | undefined;
-    const { palette } = await mountSearch(
-      {
-        methods: ["sessions.search"],
-        request: (method, params) => {
-          if (method !== "sessions.search" || !isRecord(params) || isArchive(params)) {
-            return { results: [], sessions: [], models: [] };
-          }
-          running?.reject(new Error("Replaced by a newer search"));
-          const response = createDeferred<unknown>();
-          const current = { query: params.query, reject: response.reject };
-          running = current;
-          setTimeout(() => {
-            if (running === current) {
-              running = undefined;
+    [
+      "starlmap observatory",
+      "The starlamp arrives on Friday.",
+      "Plan the observatory opening",
+      ["star", "observ"],
+    ],
+    ["star starlight", "The star chart is ready.", "We watched the starlight.", ["star", "starl"]],
+  ])(
+    "finds a chat whose messages each match one word of %s",
+    async (search, first, second, prefixes) => {
+      const answered: unknown[] = [];
+      const trip = createSessionResult("agent:main:trip", "Evening plans");
+      let running: { query: unknown; reject: (error: Error) => void } | undefined;
+      const { palette } = await mountSearch(
+        {
+          methods: ["sessions.search"],
+          request: (method, params) => {
+            if (method !== "sessions.search" || !isRecord(params) || isArchive(params)) {
+              return { results: [], sessions: [], models: [] };
             }
-            response.resolve(
-              params.query === search
-                ? { results: [], sessions: [] }
-                : {
-                    sessions: trip.sessions,
-                    results: [first, second]
-                      .filter((text) =>
-                        text
-                          .toLowerCase()
-                          .split(" ")
-                          .some((word) => word.startsWith(String(params.query))),
-                      )
-                      .flatMap((text) => transcriptResult(trip, text).results),
-                  },
-            );
-          }, 10);
-          return response.promise;
+            running?.reject(new Error("Replaced by a newer search"));
+            const response = createDeferred<unknown>();
+            const current = { query: params.query, reject: response.reject };
+            running = current;
+            setTimeout(() => {
+              if (running !== current) {
+                return;
+              }
+              running = undefined;
+              answered.push(params.query);
+              response.resolve(
+                params.query === search
+                  ? { results: [], sessions: [] }
+                  : {
+                      sessions: trip.sessions,
+                      results: [first, second]
+                        .filter((text) =>
+                          text
+                            .toLowerCase()
+                            .split(" ")
+                            .some((word) => word.startsWith(String(params.query))),
+                        )
+                        .flatMap((text) => transcriptResult(trip, text).results),
+                    },
+              );
+            }, 10);
+            return response.promise;
+          },
         },
-      },
-      noSessions,
-    );
-    await searchPalette(palette, search);
-    await settlePalette(palette, 100);
-    expect(findPaletteOption(palette, "Evening plans")).toBeDefined();
-  });
+        noSessions,
+      );
+      await searchPalette(palette, search);
+      await settlePalette(palette, 100);
+      expect(answered).toEqual([search, ...prefixes]);
+      expect(findPaletteOption(palette, "Evening plans")).toBeDefined();
+    },
+  );
 
   it("stops searching the words of replaced text", async () => {
     const word = createDeferred<unknown>();
