@@ -87,7 +87,7 @@ enum CleanChatComposerMetrics {
     }
 
     static var sendFill: Color {
-        OpenClawChatTheme.accent
+        OpenClawChatTheme.accentFill
     }
 
     static var disabledSendFill: Color {
@@ -95,7 +95,7 @@ enum CleanChatComposerMetrics {
     }
 
     static func sendInk(enabled: Bool) -> Color {
-        enabled ? .white : .white.opacity(0.7)
+        enabled ? OpenClawChatTheme.accentFillForeground : OpenClawChatTheme.accentFillForeground.opacity(0.7)
     }
     #endif
 

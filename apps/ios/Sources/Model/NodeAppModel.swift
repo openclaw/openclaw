@@ -2341,6 +2341,29 @@ final class NodeAppModel {
         }
     }
 
+    /// The Control UI theme and the caller's typeface overrides (themes.get, users.prefs.get). Gateways without
+    /// themes.get leave the current appearance in place; a profile-less connection gets the Gateway's theme.
+    private func refreshControlUIAppearance(shouldApply: () -> Bool = { true }) async {
+        guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
+              let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID),
+              let theme = try? await operatorGateway.request(
+                  method: "themes.get",
+                  paramsJSON: "{}",
+                  timeoutSeconds: 8,
+                  ifCurrentRoute: sourceRoute)
+        else { return }
+        let preferences = try? await operatorGateway.request(
+            method: "users.prefs.get",
+            paramsJSON: #"{"keys":["ui.fontUi","ui.fontChat"]}"#,
+            timeoutSeconds: 8,
+            ifCurrentRoute: sourceRoute)
+        guard shouldApply(),
+              GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
+              let selection = ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences)
+        else { return }
+        ControlUIAppearance.apply(selection)
+    }
+
     /// Caller's per-profile accent (users.prefs.get). nil covers every
     /// non-authoritative outcome — profile-less connections
     /// (no_durable_identity), older gateways without the method, and malformed
@@ -2413,6 +2436,8 @@ final class NodeAppModel {
             guard ready == true, self.foregroundGatewayResumeCheckTask == nil, isCurrent() else { return }
         }
         await self.refreshBrandingFromGateway(shouldApply: isCurrent)
+        guard isCurrent() else { return }
+        await self.refreshControlUIAppearance(shouldApply: isCurrent)
         guard isCurrent() else { return }
         await self.refreshAgentsFromGateway(shouldApply: isCurrent)
     }
@@ -2564,6 +2589,7 @@ final class NodeAppModel {
             }
             self.isAgentListStale = true
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            await self.refreshControlUIAppearance(shouldApply: shouldContinue)
         case "users.prefs.changed":
             struct Changed: Decodable { let keys: [String] }
             let keys = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
@@ -2573,6 +2599,9 @@ final class NodeAppModel {
             // An event without readable keys does not tell us which preference changed.
             if keys?.contains("ui.accent") != false {
                 await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            }
+            if keys?.contains(where: ControlUIAppearanceSelection.affects(preferenceKey:)) != false {
+                await self.refreshControlUIAppearance(shouldApply: shouldContinue)
             }
         case "voicewake.changed":
             struct Payload: Decodable { var triggers: [String] }
@@ -5057,6 +5086,8 @@ extension NodeAppModel {
         }
         self.isGatewayOverviewStale = true
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+        guard shouldContinue() else { return }
+        await self.refreshControlUIAppearance(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
