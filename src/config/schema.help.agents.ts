@@ -2,6 +2,9 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   ui: "UI presentation settings for accenting and operator display preferences. Use this for readability customization without changing runtime behavior.",
   "ui.seamColor":
     "Primary accent color used by UI surfaces for emphasis, badges, and visual identity cues. Use high-contrast values that remain readable across light/dark themes.",
+  "ui.tui": "Terminal UI presentation preferences.",
+  "ui.tui.screenReader":
+    "Use text labels and a selection-following cursor in the terminal UI. The --screen-reader flag also enables this mode. Default: false.",
   "ui.prefs.accent":
     "Web app accent: #RRGGBB for a custom color, or 'theme' for the selected theme’s palette. Overrides ui.seamColor; clear it to inherit the configured accent color or theme default.",
   "ui.prefs.locale":
@@ -163,17 +166,17 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.imageQuality":
     'Image-tool media compression preference: "auto" adapts to provider/model limits and image count, "efficient" saves tokens and bytes, "balanced" keeps the current middle ground, and "high" preserves more detail for screenshots and document images.',
   "agents.defaults.contextHandoff":
-    "Controls the bounded history cap sent when switching models, falling back, or resuming a large session after prompt cache expiry.",
+    "Limits the history sent when switching models, falling back, or resuming a large session after prompt cache expiry. Without a limit, a model switch sends the full history, or a summary when that does not fit, while automatic compaction is on.",
   "agents.defaults.contextHandoff.maxBytes":
-    'Fixed context handoff limit in bytes or a size string such as "256kb" or "1mb". By default, windowShare limits history to 8% of the target context window. Set to 0 with windowShare unset to keep full history, subject to compaction.maxActiveTranscriptBytes.',
+    'Fixed context handoff limit in bytes or a size string such as "256kb" or "1mb". Without a limit, CLI, Codex and ACP agents, and switches while automatic compaction is off, use up to 8% of the target context window. Set to 0 with windowShare unset to keep full history, subject to compaction.maxActiveTranscriptBytes.',
   "agents.defaults.contextHandoff.windowShare":
-    "Maximum share of the target model context window (0 < share <= 1, at 4 bytes per token) that a context handoff view may use (default: 0.08 when maxBytes is unset). When set without maxBytes, only this share and compaction.maxActiveTranscriptBytes bound the handoff.",
+    "Maximum share of the target model context window (0 < share <= 1, at 4 bytes per token) that a context handoff view may use (0.08 where a shortened history is used and maxBytes is unset). When set without maxBytes, only this share and compaction.maxActiveTranscriptBytes bound the handoff.",
   "agents.defaults.compaction":
     "Compaction behavior for when context nears token limits, including the pre-compaction memory flush. Compaction replaces older history with one checkpoint that has fixed sections, a stated size budget, and the user's own messages quoted verbatim.",
   "agents.defaults.compaction.enabled":
     "Enable automatic compaction before a request that would not fit (default: true). Set false to stop threshold-driven compaction while keeping overflow recovery and manual /compact.",
   "agents.defaults.compaction.idle":
-    "On by default: compacts a large idle session that returns after its prompt cache expired, using a summary made while the cache was still warm. Applies to sessions of at least 150,000 prompt tokens after two keep-warm prewarms; the pre-compaction memory flush runs right after the summary, and a session that returns while the cache is warm keeps its full history. Needs prompt cache keep-warm (promptCacheKeepWarm) and compaction.enabled. Set false to turn it off.",
+    "On by default: writes compaction summaries in the background, so you do not wait for them. A session within 60,000 tokens of its compaction limit (15% of the window if that is smaller) gets one after a reply and uses it at the limit. An idle session of at least 150,000 prompt tokens gets one after two keep-warm prewarms and uses it if it returns after its prompt cache expired. The pre-compaction memory flush runs once the summary is ready. Each summary is an extra model request. Needs prompt cache keep-warm (promptCacheKeepWarm) and compaction.enabled. Set false to turn it off.",
   "agents.defaults.compaction.keepRecentTokens":
     "Minimum token budget preserved from the most recent conversation window during compaction. Use higher values to protect immediate context continuity and lower values to keep more long-tail history.",
   "agents.defaults.compaction.postIndexSync":
@@ -240,6 +243,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional idle eviction for OpenClaw session MCP runtimes in milliseconds. Unset or 0 keeps runtimes alive until session cleanup or Gateway shutdown. Positive values round down; active leases and pending acquisitions prevent eviction. Run-owned runtimes still retire when their one-shot run ends.",
   "mcp.servers":
     "Named MCP server definitions. OpenClaw stores them in its own config and runtime adapters decide which transports are supported at execution time.",
+  "mcp.traceContextTargets":
+    "Map each trusted Gateway MCP server name to its HTTP(S) origin or the launch fingerprint from mcp show --trace-target to share sampled trace IDs and vendor trace state. Overrides traceparentOrigins for that server. Off by default.",
   "mcp.traceparentOrigins":
     "Map each trusted Gateway MCP server name to the HTTP(S) origin allowed to receive sampled trace and span IDs on resource POSTs. No servers are opted in by default.",
   "mcp.servers.*.codex":

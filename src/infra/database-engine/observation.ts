@@ -97,6 +97,7 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel === "cold transcript selection" ||
     operationLabel === "cold transcript snapshot" ||
     operationLabel === "session transcript search" ||
+    operationLabel === "sessions.history.read" ||
     operationLabel === "session context snapshot read"
   );
 }

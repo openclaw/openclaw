@@ -69,6 +69,7 @@ export function buildLitellmImageGenerationProvider(): ImageGenerationProvider {
     resolveAllowPrivateNetwork: ({ baseUrl }) =>
       shouldAutoAllowPrivateLitellmEndpoint(baseUrl) ? true : undefined,
     useConfiguredRequest: true,
+    response: { sniffMimeType: true },
     buildGenerateRequest: ({ req, model, count }) => ({
       kind: "json",
       body: {

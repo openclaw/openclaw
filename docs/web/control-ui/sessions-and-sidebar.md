@@ -35,8 +35,8 @@ hide or show the list.
 activity link. Their card shows their device and how they connect: **Web**, **App**,
 **Terminal**, or **Command line**.
 
-**Search.** Choose a message excerpt to open the original message. Messages from
-before you cleared the chat open in **Review**. If search fails, try again.
+**Search.** Open messages from excerpts. Messages from before clearing a chat open in **Review**.
+Up to three archived chats appear, with archived message matches last.
 
 **Account menu.** Switch gateways, open **Gateway settings**, choose **Set as
 primary**, or open **Updates**. In the Mac app, Command-click a gateway to open it in
@@ -197,7 +197,7 @@ does not change. Subagent runs are not rows: open **Subagents** on the parent, o
 
 | Indicator     | Meaning                                                                    |
 | ------------- | -------------------------------------------------------------------------- |
-| Unread dot    | New visible content since you last read it.                                |
+| Unread dot    | New visible content since you last read it, once the agent has finished.   |
 | Activity ring | A run is starting or executing. Shows **Queued** while waiting for a slot. |
 | Pencil badge  | Unsent composer text.                                                      |
 | Amber icon    | Agent requested attention.                                                 |
@@ -477,7 +477,7 @@ processes that run as the same OS user.
     controlUi: {
       github: {
         host: "ghe.example.test",
-        token: { source: "store", provider: "default", id: "example-enterprise-service-token" },
+        token: { source: "store", provider: "default", id: "GHE_SERVICE_TOKEN" },
       },
     },
     projects: {

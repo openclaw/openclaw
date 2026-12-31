@@ -39,16 +39,14 @@ import type {
 } from "./pending-final-delivery-types.js";
 import type {
   SessionCreatedActor,
+  SessionCreatorSource,
   SessionActor,
   SessionCreatedVia,
   SessionEntryProvenance,
   SessionOwnerAssignment,
   SessionParticipant,
 } from "./session-entry-provenance.js";
-import type {
-  AgentPatchedSessionModelFallback,
-  PendingSessionModelFallback,
-} from "./session-model-fallback.js";
+import type { AgentPatchedSessionModelFallback } from "./session-model-fallback.js";
 import type { SessionSkillSnapshot } from "./session-prompt-types.js";
 import type { SessionSystemPromptReport } from "./session-system-prompt-report.js";
 import type { SessionToolOverrides } from "./session-tool-overrides.js";
@@ -302,6 +300,7 @@ type SessionEntryCore = SessionEntryProvenance &
     parentSessionLifecycleRevision?: string;
     createdVia?: SessionCreatedVia;
     createdIndependently?: true;
+    readonly $creatorSession?: Readonly<SessionCreatorSource>;
     createdSurface?: SessionRow["createdSurface"];
     createdActor?: SessionCreatedActor;
     sandbox?: "required";
@@ -318,6 +317,7 @@ type SessionEntryCore = SessionEntryProvenance &
     blindPrompt?: true;
     inheritedToolPolicyVersion?: 1;
     inheritedToolPolicySource?: "sender";
+    inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     inheritedToolDeny?: string[];
     inheritedTelegramPostingRestrictions?: readonly TelegramPostingRestriction[];
@@ -517,9 +517,8 @@ export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource
   conversationScope?: SessionConversationScope;
 };
 
-export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource" | "modelFallback"> & {
+export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   forkSource?: InternalSessionForkSource;
-  modelFallback?: PendingSessionModelFallback;
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;
     agentName: string;
@@ -708,6 +707,7 @@ function mergeSessionEntryWithPolicy(
   }
   next.createdSurface = existing.createdSurface;
   next.createdIndependently = existing.createdIndependently;
+  next.$creatorSession = existing.$creatorSession;
   if (existing.createdActor !== undefined) {
     next.createdActor = existing.createdActor;
   }

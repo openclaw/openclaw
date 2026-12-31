@@ -64,7 +64,6 @@ export type GroupAdmissionResult =
   | { kind: "detached"; snapshot: SqliteLifecycleTargetSnapshot };
 
 export type ExecuteSessionPatchMutationsParams = {
-  requestId: string;
   client: GatewayClient | null;
   participationOnly?: boolean;
   context: GatewayRequestContext;

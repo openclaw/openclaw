@@ -55,6 +55,32 @@ function setField<K extends keyof SessionEntry>(
   return true;
 }
 
+export function applyAuthProfileOverrideToSessionEntry(params: {
+  entry: SessionEntry;
+  profileOverride: string | undefined;
+  profileOverrideSource?: "auto" | "user";
+  markLiveSwitchPending?: boolean;
+}): boolean {
+  const { entry, profileOverride } = params;
+  assertModelSelectionUnlocked(entry);
+  let changed: boolean;
+  if (profileOverride) {
+    changed = setField(entry, "authProfileOverride", profileOverride);
+    changed =
+      setField(entry, "authProfileOverrideSource", params.profileOverrideSource ?? "user") ||
+      changed;
+  } else {
+    changed = clearDefinedFields(entry, "authProfileOverride", "authProfileOverrideSource");
+  }
+  if (changed) {
+    delete entry.modelFallback;
+    if (params.markLiveSwitchPending) {
+      entry.liveModelSwitchPending = true;
+    }
+  }
+  return clearDefinedFields(entry, "authProfileOverrideCompactionCount") || changed;
+}
+
 export function applyModelOverrideToSessionEntry(params: {
   entry: SessionEntry;
   selection: ModelOverrideSelection;
@@ -67,11 +93,9 @@ export function applyModelOverrideToSessionEntry(params: {
 }): { updated: boolean } {
   const { entry, selection, profileOverride } = params;
   assertModelSelectionUnlocked(entry);
-  const profileOverrideSource = params.profileOverrideSource ?? "user";
   const selectionSource = params.selectionSource ?? "user";
   let updated: boolean;
   let selectionUpdated: boolean;
-  let profileUpdated = false;
 
   if (selection.isDefault) {
     selectionUpdated = params.explicitDefaultSelection
@@ -119,25 +143,23 @@ export function applyModelOverrideToSessionEntry(params: {
       ) || updated;
   }
 
-  if (profileOverride) {
-    profileUpdated = setField(entry, "authProfileOverride", profileOverride);
-    profileUpdated =
-      setField(entry, "authProfileOverrideSource", profileOverrideSource) || profileUpdated;
-  } else if (!params.preserveAuthProfileOverride) {
-    profileUpdated = clearDefinedFields(entry, "authProfileOverride", "authProfileOverrideSource");
-  }
-  updated = profileUpdated || updated;
   if (profileOverride || !params.preserveAuthProfileOverride) {
-    updated = clearDefinedFields(entry, "authProfileOverrideCompactionCount") || updated;
+    updated =
+      applyAuthProfileOverrideToSessionEntry({
+        entry,
+        profileOverride,
+        profileOverrideSource: params.profileOverrideSource,
+        markLiveSwitchPending: params.markLiveSwitchPending,
+      }) || updated;
   }
 
-  if (selectionUpdated || profileUpdated) {
+  if (selectionUpdated) {
     delete entry.modelFallback;
-    if (params.markLiveSwitchPending) {
-      entry.liveModelSwitchPending = true;
-    }
   }
   if (updated) {
+    if (selectionUpdated && params.markLiveSwitchPending) {
+      entry.liveModelSwitchPending = true;
+    }
     delete entry.fallbackNotice;
     entry.updatedAt = Date.now();
   }

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { root } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import {
+  hasLinkedFolder,
   legacyMemoryHostEventParser,
   memoryHostGenerationKey,
 } from "./doctor-host-event-sources.js";
@@ -56,8 +57,12 @@ export async function retiredMemoryFiles(
   files: WorkspaceRoot,
   deferRead?: (error: unknown) => void,
 ) {
+  const folders = ["memory/.dreams", "memory/.dreams/session-corpus"];
+  if (await hasLinkedFolder(files.rootReal, ["memory", ...folders])) {
+    return undefined;
+  }
   const found: RetiredFile[] = [];
-  for (const dir of ["memory/.dreams", "memory/.dreams/session-corpus"]) {
+  for (const dir of folders) {
     const entries = await files.list(dir, { withFileTypes: true }).catch((error: unknown) => {
       if (["ENOENT", "not-found"].includes(extractErrorCode(error) ?? "")) {
         return [];

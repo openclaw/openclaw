@@ -11,6 +11,7 @@ import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as jitiFactory from "./jiti-factory.js";
 import { pluginFixtureConfig, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
+import type { PluginLoadOptions } from "./loader-types.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -90,6 +91,84 @@ it.each(["async", "sync"] as const)(
     ).toEqual([]);
   },
 );
+
+it("prepares a shared bundled entry and its operations together at activation", async () => {
+  const bundled = makePluginLoaderTempDir();
+  const plugin = writePlugin({
+    id: "staged-operations",
+    dir: path.join(bundled, "staged-operations"),
+    filename: "index.cjs",
+    registration: "",
+  });
+  const operation = path.join(plugin.dir, "state-operation-api.cjs");
+  fs.writeFileSync(operation, 'exports.value = "before";');
+  const outside = path.join(makePluginLoaderTempDir(), "outside.cjs");
+  fs.copyFileSync(plugin.file, outside);
+  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundled;
+  delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
+  const load = async (change: () => void) => {
+    const stagedArtifacts: NonNullable<PluginLoadOptions["stagedArtifacts"]> = {
+      capturing: true,
+      entries: new Map(),
+      sources: new Map(),
+    };
+    const run = () =>
+      loadOpenClawPluginsAsync({
+        activate: false,
+        cache: false,
+        stagedArtifacts,
+        config: {
+          plugins: {
+            allow: [plugin.id],
+            entries: { [plugin.id]: { enabled: true } },
+            slots: { memory: "none" },
+          },
+        },
+      });
+    try {
+      await run();
+      change();
+      stagedArtifacts.capturing = false;
+      return (await run()).plugins.find(({ id }) => id === plugin.id)!;
+    } finally {
+      await Promise.all(
+        [...stagedArtifacts.entries.values()].map(({ artifact }) => artifact.disposeAsync()),
+      );
+    }
+  };
+  await withPluginSourceCaptureStorage(
+    { stateDir: makePluginLoaderTempDir(), placement: "state" },
+    async () => {
+      await using cache = createPluginCache();
+      await withPluginCache(cache, async () => {
+        const record = await load(() => fs.writeFileSync(operation, 'exports.value = "after";'));
+        expect(record).toMatchObject({ origin: "bundled", status: "loaded" });
+        const source = capturePluginStateOperationModuleSource(
+          getPluginInstance(record),
+          () => {},
+        )!;
+        expect(
+          loadValidatedPublicSurfaceModule({
+            ...source.resolve("state-operation-api.cjs"),
+            capturedSource: true,
+            surfaceLabel: "staged operation fixture",
+          }),
+        ).toMatchObject({ value: "after" });
+      });
+      await using retargeted = createPluginCache();
+      await withPluginCache(retargeted, async () => {
+        const record = await load(() => {
+          fs.rmSync(plugin.file);
+          fs.symlinkSync(outside, plugin.file);
+        });
+        expect(record).toMatchObject({
+          status: "error",
+          error: expect.stringContaining("plugin entry path escapes plugin root"),
+        });
+      });
+    },
+  );
+});
 
 it.each(["async", "sync"] as const)(
   "resolves state operations from the standalone image with %s loading",

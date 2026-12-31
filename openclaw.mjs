@@ -650,7 +650,11 @@ if (isBrowserNativeHostInvocation) {
     // Fail closed without falling through to config loading or text on protocol stdout.
     process.exitCode = 1;
   }
-} else if (!(await forwardToReleaseLauncher(new URL("./", import.meta.url)))) {
+} else if (
+  !(await forwardToReleaseLauncher(new URL("./", import.meta.url), () =>
+    ensureSupportedRuntimeVersion(false),
+  ))
+) {
   await runLauncher();
 }
 

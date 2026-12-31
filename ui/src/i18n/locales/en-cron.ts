@@ -59,6 +59,7 @@ const enCron = {
       payloadThinkingUnsupportedExisting:
         "This automation’s saved reasoning level is not available for the selected model. You can still update other settings or pause it.",
       timeoutInvalid: "Enter a positive time limit in seconds, or use 0 for no limit.",
+      tokenBudgetInvalid: "Enter a whole number of tokens, or leave it blank for no limit.",
       deliveryModeRequired: "Choose where to send results, or select “Don’t send”.",
       webhookUrlRequired: "Enter the URL where OpenClaw should send results.",
       webhookUrlProtocol: "Start the URL with https:// or http://.",
@@ -296,6 +297,9 @@ const enCron = {
       timeoutSeconds: "Time limit (seconds)",
       timeoutPlaceholder: "Default",
       timeoutHelp: "Leave blank for the default or enter 0 for no limit.",
+      tokenBudget: "Token budget",
+      tokenBudgetPlaceholder: "No limit",
+      tokenBudgetHelp: "Stops the run once its reported token use reaches this number.",
       mainTimelineMessage: "Main timeline message",
       assistantTaskPrompt: "Prompt",
       promptPreview: "Prompt preview",

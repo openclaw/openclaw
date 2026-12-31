@@ -4,7 +4,10 @@ import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
-import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import {
+  captureOwnedTranscriptWriteAssertion,
+  withOwnedSessionTranscriptWriterFence,
+} from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -20,6 +23,10 @@ import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-set
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { resolveThinkingRetry } from "../embedded-agent-helpers/thinking.js";
 import { supportsModelTools } from "../model-tool-support.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../prompt-cache-keep-warm-candidates.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
@@ -55,6 +62,7 @@ import { prepareCompactionSessionReplay } from "./compaction-session-replay.js";
 import { buildEmbeddedExtensionFactories } from "./extensions.js";
 import { log } from "./logger.js";
 import type { PreparedCompactionRuntime } from "./prepared-compaction-runtime.js";
+import { takePreparedSummary } from "./prepared-summary.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
@@ -125,6 +133,29 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     const assertActive =
       memoryTranscript?.assertActive ?? captureOwnedTranscriptWriteAssertion(sessionTarget);
     assertActive();
+    const summaryOwner = { ...sessionTarget, agentId: sessionTarget.agentId ?? sessionAgentId };
+    const sessionLimits = resolveEmbeddedSessionContextLimits({ contextTokenBudget });
+    // What a summary cost is recorded after a stop too, as long as this run still owns the chat.
+    const usageTarget = withOwnedSessionTranscriptWriterFence(sessionTarget);
+    // A custom instruction needs its own summary, and a repeated overflow a smaller one.
+    let prepared =
+      params.customInstructions || memoryTranscript || accountingRecorder?.minimumTail
+        ? undefined
+        : await takePreparedSummary(
+            {
+              candidate: summaryOwner,
+              route: { provider, model: modelId },
+              signal: params.abortSignal ?? new AbortController().signal,
+              timeoutMs: compactionTimeoutMs,
+              onProgress: () => params.compactionTimeoutReset?.(),
+            },
+            trigger === "manual" && {
+              // The profile that the compaction resolved, which can differ from the requested one.
+              authProfileId: params.authProfileId ? runtime.apiKeyInfo.profileId : undefined,
+              openForUsage: () => SessionManager.openAsync(usageTarget, undefined, sessionLimits),
+            },
+          );
+    assertActive();
     const transcriptPolicy = runtimePlan.transcript.resolvePolicy(runtimePlanModelContext);
     const settingsManager = createPreparedEmbeddedAgentSettingsManager({
       agentId: sessionAgentId,
@@ -157,7 +188,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         (await SessionManager.openAsync(
           sessionTarget,
           undefined,
-          resolveEmbeddedSessionContextLimits({ contextTokenBudget }),
+          sessionLimits,
           params.abortSignal,
         )),
       {
@@ -291,6 +322,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           compactionTimeoutMs,
           refreshCompactionWatchdogs,
           session?.agent.transport,
+          settingsManager.getProviderRetrySettings().timeoutMs,
         );
         diagnosticOwner = diagnostics.owner;
         streamSession.agent.streamFn = diagnostics.streamFn;
@@ -334,11 +366,13 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           });
           return { ok: true, compacted: false, reason };
         };
-        await runCompactionHooks({
-          ...hookContext(),
-          phase: "before",
-          metrics: beforeHookMetrics,
-        });
+        if (!accountingRecorder?.primaryFailure) {
+          await runCompactionHooks({
+            ...hookContext(),
+            phase: "before",
+            metrics: beforeHookMetrics,
+          });
+        }
         const { messageCountOriginal, tokenCountBefore: limitedTranscriptTokensBefore } =
           beforeHookMetrics;
 
@@ -357,13 +391,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           const outcome = await compactWithSafetyTimeout(
             async (_signal, resetTimeout) => {
               resetCompactionTimeout = resetTimeout;
-              if (trigger === "manual") {
+              if (trigger === "manual" && !prepared) {
                 return {
                   status: "completed" as const,
                   result: await activeSession.compact(params.customInstructions),
                 };
               }
-              return activeSession[agentSessionAutomaticCompaction](
+              const precomputed = prepared;
+              prepared = undefined;
+              const work = await activeSession[agentSessionAutomaticCompaction](
                 params.customInstructions,
                 accountingRecorder?.pendingRequestState ??
                   (trigger === "overflow" ? ("unresolved" as const) : undefined),
@@ -373,8 +409,17 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                   requestFromEntryId: accountingRecorder?.requestFromEntryId,
                   pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                   ...(accountingRecorder?.minimumTail ? { minimumTail: true } : {}),
+                  ...(precomputed ? { precomputed } : {}),
                 },
               );
+              if (precomputed && work.status === "completed") {
+                const { agentId, sessionKey } = summaryOwner;
+                promptCacheKeepWarmState.held.discard(
+                  promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+                  precomputed,
+                );
+              }
+              return work;
             },
             compactionTimeoutMs,
             {

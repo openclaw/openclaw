@@ -27,15 +27,20 @@ ID format and exceptions. Group access is separate; see [Groups](/channels/group
 Set `channels.<channel>.dmPolicy` (some channels use `channels.<channel>.dm.policy`).
 `channels.<channel>.allowFrom` is the DM allowlist.
 
-| `dmPolicy`          | Behavior                                                                                                         |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.                 |
-| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.                    |
-| `open`              | Anyone can DM. The effective `allowFrom` must include `"*"`. Concrete entries without `"*"` still narrow access. |
-| `disabled`          | Inbound DMs are ignored.                                                                                         |
+| `dmPolicy`          | Behavior                                                                                           |
+| ------------------- | -------------------------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.   |
+| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.      |
+| `open`              | Anyone can DM if the effective `allowFrom` includes `"*"`. Otherwise that list decides who can DM. |
+| `disabled`          | Inbound DMs are ignored.                                                                           |
 
 Shared rules:
 
+- QQBot is an exception to the `open` row: its `allowFrom` list can also limit only
+  approvals. See [QQBot](/channels/qqbot).
+- Each channel matches `allowFrom` entries its own way. Where a channel accepts prefixed
+  entries, a prefixed `"*"`, such as `mattermost:*`, can match everyone too, under
+  `allowlist` as well as `open`.
 - `allowFrom` entries use the channel's stable sender IDs, or `accessGroup:<name>`
   for a [reusable sender group](#reusable-sender-groups). Prefer IDs over names,
   handles, or display names, which can change.
@@ -159,6 +164,26 @@ controls access to your assistant.
 Older gateways wrote `<channel>-pairing.json` and
 `<channel>-<accountId>-allowFrom.json` under `~/.openclaw/credentials/`. Run
 `openclaw doctor --fix` to import them; normal startup does not.
+
+If Doctor set aside the main account's file of a plugin channel in an earlier
+update, it's still in that folder. The name ends in
+`<channel>-default-allowFrom.json.migrated`, or in `.migrated.2` and so on if
+there are several. To restore those pairings:
+
+1. Run `openclaw doctor --fix`. This imports any
+   `<channel>-default-allowFrom.json` that's still waiting.
+2. If a file with that name is still there afterwards, Doctor couldn't read it.
+   Don't overwrite it. Fix it first and run Doctor again.
+3. Open the set-aside file, and check that everyone in it should still have
+   access.
+4. Rename it to `<channel>-default-allowFrom.json`, and run
+   `openclaw doctor --fix` again. This adds its people to the ones already
+   paired.
+
+If another channel's name and account form the same file name, leave the file
+where it is and have those people pair again. For example,
+`telegram-business-default` can mean the main account of `telegram-business` or
+the `business-default` account of `telegram`.
 
 ## 2) Node device pairing (iOS/Android/macOS/headless nodes)
 
