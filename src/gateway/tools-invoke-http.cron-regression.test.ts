@@ -25,9 +25,9 @@ vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
   }),
 }));
 
-// mock-isolation: Exercise the HTTP denylist with inert automation and Gateway tools.
+// mock-isolation: Exercise the HTTP denylist with inert automation, session, and Gateway tools.
 vi.mock("../agents/openclaw-tools.js", () => {
-  const tools = ["automations", "gateway"].map((name) => ({
+  const tools = ["automations", "gateway", "sessions_create", "sessions_spawn"].map((name) => ({
     name,
     parameters: { type: "object", properties: { action: { type: "string" } } },
     execute: async () => ({ ok: true, via: name }),
@@ -69,6 +69,15 @@ it.each([
     checks: [
       ["gateway", 404],
       ["cron", 404],
+      ["sessions_create", 404],
+    ],
+  },
+  {
+    name: "explicit session creation allow leaves spawning blocked",
+    config: { gateway: { tools: { allow: ["sessions_create"] } } },
+    checks: [
+      ["sessions_create", 200],
+      ["sessions_spawn", 404],
     ],
   },
   {

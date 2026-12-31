@@ -239,7 +239,16 @@ exec "$anchor/scripts/pr" "$@"
       result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
       ([, phase]) => phase,
     ).filter((phase): phase is string => phase !== undefined);
-    const expected = ["workflow-selection", "wrapper-verify", "dependency-handoff"];
+    const expected = [
+      "workflow-selection",
+      "wrapper-selection",
+      "wrapper-verify",
+      "dependency-handoff",
+    ];
+    const beforeSubstitution = result.stderr.split(anchorSubstitutionNotice(fixture.canonical))[0];
+    expect(
+      beforeSubstitution?.match(/^openclaw-pr-timing phase=wrapper-selection seconds=/gm),
+    ).toHaveLength(2);
     expect([...new Set(phases)].filter((phase) => expected.includes(phase))).toEqual(expected);
     expect(result.stdout).toContain("canonical v2 executed");
     expect(result.stderr).toContain(anchorSubstitutionNotice(fixture.canonical));
@@ -735,23 +744,20 @@ echo "canonical wrapper executed";`,
       result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
       ([, phase]) => phase,
     ).filter((phase): phase is string => phase !== undefined);
-    expect(phases).toContain("wrapper-bootstrap");
-    expect(phases).toContain("dependency-reentry");
-    expect(phases).toContain("dependency-collection");
-    expect(phases).toContain("dependency-cache-metadata-wait");
-    expect(
-      [...new Set(phases)].filter(
-        (phase) =>
-          ![
-            "wrapper-bootstrap",
-            "dependency-reentry",
-            "dependency-collection",
-            "dependency-cache-metadata-wait",
-          ].includes(phase),
-      ),
-    ).toEqual([
+    const reentryPhases = [
+      "wrapper-bootstrap",
+      "dependency-reentry",
+      "dependency-collection",
+      "dependency-cache-metadata-wait",
+    ];
+    for (const phase of reentryPhases) {
+      expect(phases).toContain(phase);
+    }
+    expect([...new Set(phases)].filter((phase) => !reentryPhases.includes(phase))).toEqual([
       "workflow-selection",
+      "wrapper-selection",
       "dependency-lifetime",
+      "wrapper-inventory",
       "wrapper-export",
       "wrapper-verify",
       "dependency-handoff",

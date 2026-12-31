@@ -93,6 +93,15 @@ function validateMessageNumericOptions(opts: Record<string, unknown>): void {
       "--poll-duration-hours and --poll-duration-seconds are mutually exclusive.",
     );
   }
+  if (
+    opts.durationMin !== undefined &&
+    typeof opts.until === "string" &&
+    opts.until.trim().length > 0
+  ) {
+    process.stderr.write(
+      "warning: message timeout received both --duration-min and --until; using --until (--duration-min is ignored).\n",
+    );
+  }
 }
 
 async function runPluginStopHooks(

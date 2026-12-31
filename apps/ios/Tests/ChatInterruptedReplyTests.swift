@@ -88,6 +88,20 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(model.transcriptMessages.first).isInterruptedReply)
     }
 
+    func testStoppedReplyThatWasNotSavedStaysReadableAndSaysSo() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        try await self.streamThenStop(model)
+        XCTAssertNil(model.statusStrip.current)
+        let unsaved = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"error","stopReason":"aborted-partial-persistence-failed",
+         "errorMessage":"Stopped, but a reply could not be saved to history."}
+        """#.utf8))
+        await model.handleTransportEvent(.chat(unsaved))?.value
+        XCTAssertEqual(model.statusStrip.current?.text, "Reply not saved. Copy it to keep it")
+        XCTAssertEqual(model.transcriptMessages.map(\.rawText), ["First part"])
+    }
+
     func testSavedRowWithoutAbortMarkerKeepsTheStopSeenLive() async throws {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
         defer { model.detachTransport() }

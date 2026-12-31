@@ -216,6 +216,7 @@ function selectSessionTranscriptProjection(
         ...(page.windowReset ? { windowReset: true } : {}),
         ...(page.readWindow ? { readWindow: page.readWindow } : {}),
         displaySource: page.displaySource,
+        ...(page.historical ? { historical: true } : {}),
         hasOverreadContext: page.hasOverreadContext && events[0] === page.events[0],
         messages: events.map(sqliteMessageEventWithSeq).filter((message) => message !== undefined),
         offset: events.length ? page.totalMessages - events.at(-1)!.seq : page.offset,

@@ -381,6 +381,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const channelStructuredContext = (
       [
         ["WhatsApp media", "media", enriched.nativeMedia],
+        ["WhatsApp album", "album", enriched.album],
         ["WhatsApp contact", enriched.contactContext?.kind, enriched.contactContext],
         ["WhatsApp external ad reply", "external_ad_reply", enriched.externalAdReplyContext],
       ] as const
@@ -425,6 +426,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         reply,
         sendMedia,
       },
+      ...(enriched.forwarded ? { forwarded: true as const } : {}),
       quote: enriched.replyContext
         ? {
             context: enriched.replyContext,

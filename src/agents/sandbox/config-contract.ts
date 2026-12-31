@@ -42,6 +42,20 @@ export function resolveSandboxScope(params: { scope?: SandboxScope }): SandboxSc
   return params.scope ?? "agent";
 }
 
+function normalizeDockerLimit(value?: string | number) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : undefined;
+  }
+  return normalizeOptionalString(value);
+}
+
+export function resolveSandboxMemoryFlags(docker: SandboxDockerConfig) {
+  return {
+    memory: normalizeDockerLimit(docker.memory) ?? null,
+    memorySwap: normalizeDockerLimit(docker.memorySwap) ?? null,
+  };
+}
+
 export function resolveSandboxDockerEnv(params: {
   scope: SandboxScope;
   globalEnv?: Record<string, string>;

@@ -9,6 +9,9 @@ title: "Panels and docks"
 sidebarTitle: "Panels and docks"
 ---
 
+On phones, **Home** and **Ask OpenClaw** stay closed when you load or reload a
+page. If you open either panel, it stays open through a brief reconnect.
+
 On iPad, **Home**, **Ask OpenClaw**, and plugin conversations open over the
 current page, even in landscape or Split View. Tap **X** to return to your draft
 and any open files. If you saved a split chat layout, only the active chat appears.
@@ -107,7 +110,8 @@ permissions as Home. On desktop it can dock right or bottom. Opening it replaces
 Home, Ask OpenClaw, or another conversation dock.
 
 An attached reference shows its title below your sent message, or **Context attached**
-if it has no title. Select it to inspect the context captured when you sent the message.
+if it has no title. Select it to open the original item if the plugin supports it.
+Otherwise, the label expands to show the context captured when you sent the message.
 In your agent's main conversation, only card and question references show a label.
 The page you're viewing stays hidden. If a saved reference also identifies another chat,
 **Context attached** keeps that chat's title private.

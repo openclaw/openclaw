@@ -1036,6 +1036,8 @@ it.each(["chat.history", "chat.startup"] as const)(
       );
     }
     const context = await createHistoryReadContext();
+    const client = adminClient("history-bytes");
+    client.connect.caps = ["chat-history-unclipped-run"];
     const call = async (params: Record<string, unknown> = {}, wire = false) => {
       let json: string | undefined;
       const respond = vi.fn<RespondFn>();
@@ -1054,7 +1056,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         method,
         { sessionKey: scope.sessionKey, ...params },
         context,
-        null,
+        client,
         respond,
         false,
         undefined,
@@ -1095,8 +1097,10 @@ it.each(["chat.history", "chat.startup"] as const)(
       const bounded = await call({ maxBytes: exactBytes - 1 }, true);
       expect(bounded.messages).toEqual(inactive.messages);
       expect(bounded.inFlightRun).toEqual({ ...expected, text: "" });
+      expect(bounded.inFlightRunUnclipped).toBeUndefined();
       const exact = await call({ maxBytes: exactBytes });
       expect(exact.messages).toEqual(inactive.messages);
+      expect(exact.inFlightRunUnclipped).toBe(method === "chat.history" ? true : undefined);
       expect(exact.inFlightRun).toEqual(expected);
       const stringify = vi.spyOn(JSON, "stringify");
       try {
@@ -1114,6 +1118,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         stringify.mockRestore();
       }
       const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes }, true);
+      expect(delta.inFlightRunUnclipped).toBeUndefined();
       expect(delta).toMatchObject({ kind: "delta", messages: [], inFlightRun: expected });
       await appendText(scope, `${marker}: ${'漢字\n"\\🤖'.repeat(100)}`, 13, "user", "delta-user");
       await sessions.appendTranscriptMessage(scope, {
@@ -1147,6 +1152,17 @@ it.each(["chat.history", "chat.startup"] as const)(
         expect(page).not.toHaveProperty("messagesBytes");
         expect(page).not.toHaveProperty("activityBytes");
       }
+      context.chatRunState.recordProgressEvent("run-history-bytes", {
+        runId: "run-history-bytes",
+        seq: 1,
+        ts: 1_000,
+        stream: "lifecycle",
+        data: { phase: "start", continuation: { source: "exec" } },
+      });
+      const full = deltaBytes - Buffer.byteLength(JSON.stringify(expected)) + 50;
+      expect(await call({ cursor: exact.deltaCursor, maxBytes: full }, true)).toEqual({
+        kind: "reset",
+      });
       expect(delta).not.toHaveProperty("messagesBytes");
       expect(delta).not.toHaveProperty("activityBytes");
       expect(JSON.stringify(inactive.messages)).toBe(historyJson);

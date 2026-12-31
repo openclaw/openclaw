@@ -6,6 +6,7 @@ import {
   captureDiagnosticToolExecutionAwaiting,
   recordDiagnosticToolExecutionDeadline,
 } from "../infra/diagnostic-tool-execution-liveness.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
   resolveExecApprovalAllowedDecisions,
@@ -57,7 +58,7 @@ import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-ho
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
-  captureExecRequesterSource,
+  captureExecSource,
   maybeNotifyOnExit,
   prepareExecExitNotification,
 } from "./bash-tools.exec-notify.js";
@@ -263,6 +264,7 @@ export async function runExecProcess({
   const operatorSignal = operatorAuthority?.signal;
   let releaseOperatorAuthority: (() => void) | undefined;
   const startedAt = Date.now();
+  const trace = getActiveDiagnosticTraceContext();
   const timeoutMs = resolveExecTimeoutMs(opts.timeoutSec);
   if (timeoutMs !== undefined) {
     recordDiagnosticToolExecutionDeadline(startedAt + timeoutMs);
@@ -302,6 +304,7 @@ export async function runExecProcess({
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         startedByRunId: opts.startedByRunId,
+        diagnosticTrace: trace,
         startedByTaskRunId: task?.taskRunId,
         taskOwnershipChecked: Boolean(taskCleanup),
         pendingSubagentTask: task?.pendingTask,
@@ -364,7 +367,7 @@ export async function runExecProcess({
   }
   // The launch below runs outside the tool call that knows who asked.
   const operatorSource = opts.durable
-    ? captureExecRequesterSource(session.notifySessionTarget)
+    ? captureExecSource(session.notifySessionTarget).operatorSource
     : undefined;
 
   let onUpdate = initialOnUpdate && AsyncLocalStorage.bind(initialOnUpdate);
@@ -634,6 +637,7 @@ export async function runExecProcess({
       outcome,
       sessionKey: opts.sessionKey,
       target: opts.sandbox ? "sandbox" : "host",
+      trace,
     });
   const spawn = async (input: SpawnInput) => {
     const assertHostPolicyCurrent = () => assertPolicyCurrent?.();

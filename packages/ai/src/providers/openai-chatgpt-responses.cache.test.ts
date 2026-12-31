@@ -15,6 +15,7 @@ import { createNodeLlmRuntime } from "../stream.js";
 import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "../transports/transport-utils.js";
 import type { AssistantMessage, Context } from "../types.js";
 import { isTransientNetworkError } from "../utils/retryable-network-errors.js";
+import { getOpenAICodexWebSocketRuntimeState } from "./openai-chatgpt-responses-websocket-state.js";
 import {
   closeOpenAICodexWebSocketSessions,
   streamOpenAICodexResponses,
@@ -292,6 +293,28 @@ describe("ChatGPT Responses cached transport", () => {
     await expectStopped(runChatgpt(options));
     expect(sockets).toHaveLength(2);
     expect(sockets[1]?.closed).toBe(false);
+  });
+
+  it("unrefs the idle expiry timer while preserving idle timeout cleanup", async () => {
+    const host = createAiTransportHost();
+    const { sockets } = installScriptedWebSocket([{ events: [completion("resp_idle")] }]);
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const sessionId = "unref-idle-timer";
+    const options = {
+      sessionId,
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+      transport: "websocket-cached" as const,
+    };
+    await runWithAiTransportHost(host, () => expectStopped(runChatgpt(options)));
+    const state = getOpenAICodexWebSocketRuntimeState(host);
+    const timer = state.sessionCache.get(sessionId)?.idleTimer;
+    assert.ok(timer);
+    expect(timer.hasRef()).toBe(false);
+    const onIdle = setTimeoutSpy.mock.calls.find(([, delay]) => delay === 5 * 60 * 1_000)?.[0];
+    assert.ok(typeof onIdle === "function");
+    onIdle();
+    expect(state.sessionCache.has(sessionId)).toBe(false);
+    expect(sockets[0]?.closed).toBe(true);
   });
 
   it("rejects a binary JSON frame and invalidates cached state", async () => {
