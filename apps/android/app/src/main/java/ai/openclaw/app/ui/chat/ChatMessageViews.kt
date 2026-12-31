@@ -562,11 +562,12 @@ internal fun ChatMessageAttachmentGroup(
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
+  modifier: Modifier = Modifier,
 ) {
   val compact = parts.count { it.type == "image" } > 1
   var imageIndex = firstImageIndex
   FlowRow(
-    modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp),
+    modifier = modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp, if (user) Alignment.End else Alignment.Start),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {

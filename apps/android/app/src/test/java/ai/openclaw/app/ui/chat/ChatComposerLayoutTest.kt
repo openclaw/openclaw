@@ -7129,14 +7129,10 @@ class ChatComposerLayoutTest {
           controllerFlow<List<ChatOutboxItem>>("_outboxItems").value =
             listOf(queued.copy(status = status, lastError = if (status == ChatOutboxStatus.Failed) "Connection interrupted; retry when ready." else null))
         }
-        composeRule.onNodeWithText("📎 checklist.pdf", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("checklist.pdf", useUnmergedTree = true).assertIsDisplayed()
         if (status == ChatOutboxStatus.Failed) capture("failed-and-working")
         verifyGeometry(status.name)
-        if (status == ChatOutboxStatus.Failed) composeRule.onNodeWithText("Retry").assertIsDisplayed() else composeRule.onNodeWithText("Retry").assertDoesNotExist()
-        when (status) {
-          ChatOutboxStatus.Failed, ChatOutboxStatus.Stopped -> composeRule.onNodeWithText("Delete").assertIsDisplayed()
-          else -> composeRule.onNodeWithText("Delete").assertDoesNotExist()
-        }
+        if (status.isPending) composeRule.onNodeWithText("Not sent").assertDoesNotExist() else composeRule.onNodeWithText("Not sent").assertIsDisplayed()
       }
       composeRule.runOnIdle {
         controllerFlow<List<ChatOutboxItem>>("_outboxItems").value = listOf(queued.copy(status = ChatOutboxStatus.Failed, ownerAgentId = null))

@@ -13,6 +13,7 @@ import ai.openclaw.app.chat.ChatFastMode
 import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
+import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
@@ -315,6 +316,8 @@ internal fun ChatScreen(
       ownerAgentId = composerOwner.agentId,
       messages = messages,
     )
+  val stoppableUploadIds by viewModel.chatStoppableUploadIds.collectAsState()
+  var openDelivery by remember(composerOwner) { mutableStateOf<ChatOutboxItem?>(null) }
   val sendingMessageIds = remember(outboxItems) { chatSendingMessageIds(outboxItems) }
   val steeringMessages =
     remember(outboxItems, messages, sessionKey, mainSessionKey, composerOwner) {
@@ -952,7 +955,13 @@ internal fun ChatScreen(
     waitingForApproval = pendingApproval != null,
     replyPhase = chatReplyPhase(selectedActiveRun, sendingMessageIds),
     messageDelivery = { message ->
-      if (message.idempotencyKey?.removeSuffix(":user") in sendingMessageIds) ({ ChatSendingLabel() }) else null
+      val id = message.idempotencyKey?.removeSuffix(":user")?.takeIf { it in sendingMessageIds }
+      val photos = message.content.count { it.type == "image" }
+      when {
+        id == null -> null
+        photos == 0 -> ChatMessageDelivery { ChatSendingLabel() }
+        else -> ChatMessageDelivery(mediaPending = true) { ChatUploadProgress(photos, onStop = if (id in stoppableUploadIds) ({ viewModel.stopChatUpload(id) }) else null) }
+      }
     },
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
@@ -971,6 +980,7 @@ internal fun ChatScreen(
       ),
     onRetryOutbox = viewModel::retryChatOutboxCommand,
     onDeleteOutbox = viewModel::deleteChatOutboxCommand,
+    onOpenDelivery = { openDelivery = it },
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
@@ -1200,6 +1210,16 @@ internal fun ChatScreen(
         } else {
           null
         },
+    )
+  }
+
+  openDelivery?.let { item ->
+    ChatDeliverySheet(
+      item = item,
+      onCheck = { viewModel.checkChatDelivery(item.id) },
+      onRetry = { viewModel.retryChatOutboxCommand(item.id) },
+      onDiscard = { viewModel.deleteChatOutboxCommand(item.id) },
+      onDismiss = { openDelivery = null },
     )
   }
 

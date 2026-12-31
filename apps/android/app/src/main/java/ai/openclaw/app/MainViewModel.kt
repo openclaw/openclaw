@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatDeliveryCheck
 import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
@@ -757,6 +758,7 @@ class MainViewModel internal constructor(
   val chatCommands: StateFlow<List<ChatCommandEntry>> = runtimeState(initial = emptyList<ChatCommandEntry>()) { it.chat.commands }
   val chatOutboxItems: StateFlow<List<ChatOutboxItem>> = runtimeState(initial = emptyList()) { it.chat.outboxItems }
   val chatOutboxPresentationRestored: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.outboxPresentationRestored }
+  internal val chatStoppableUploadIds: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.chat.stoppableUploadIds }
   internal val chatAdmittingMessageId: StateFlow<String?> = runtimeState(initial = null) { it.chat.admittingMessageId }
   internal val chatMessageSpeech: StateFlow<MessageSpeechState?> =
     runtimeState(initial = null) { it.messageSpeechState }
@@ -2132,7 +2134,14 @@ class MainViewModel internal constructor(
 
   fun refreshChatCommands(): Unit = ensureRuntime().chat.refreshCommands()
 
-  fun retryChatOutboxCommand(id: String): Unit = ensureRuntime().chat.retryOutboxCommand(id)
+  fun retryChatOutboxCommand(
+    id: String,
+    text: String? = null,
+  ): Unit = ensureRuntime().chat.retryOutboxCommand(id, text)
+
+  internal suspend fun checkChatDelivery(id: String): ChatDeliveryCheck = ensureRuntime().chat.checkDelivery(id)
+
+  internal fun stopChatUpload(id: String): Unit = ensureRuntime().chat.stopUpload(id)
 
   fun deleteChatOutboxCommand(id: String): Unit = ensureRuntime().chat.deleteOutboxCommand(id)
 

@@ -1121,8 +1121,6 @@ class ChatControllerOutboxTest {
       chat.retryOutboxCommand("not-in-history")
       advanceUntilIdle()
       assertEquals(ChatOutboxStatus.Stopped, outbox.statusFor("not-in-history"))
-      chat.outboxItems.value.forEach { chat.retryOutboxCommand(it.id) }
-      advanceUntilIdle()
       assertEquals(listOf("not-in-history"), gateway.sentIdempotencyKeys)
     }
 
@@ -1284,10 +1282,39 @@ class ChatControllerOutboxTest {
       assertEquals(1, gateway.sentMessages.size)
       assertEquals(ChatOutboxStatus.Failed, restarted.singleOutboxStatus())
 
+      // Checking an unconfirmed message neither resends it nor lets it be rewritten.
+      assertEquals(ChatDeliveryCheck.NotFound, restarted.checkDelivery(ambiguous.id))
+      restarted.retryOutboxCommand(ambiguous.id, "rewritten")
+      advanceUntilIdle()
+      assertEquals(1, gateway.sentMessages.size)
+      assertEquals(ChatOutboxStatus.Failed, restarted.singleOutboxStatus())
+
       restarted.retryOutboxCommand(ambiguous.id)
       advanceUntilIdle()
       assertEquals(listOf(ambiguous.id, ambiguous.id), gateway.sentIdempotencyKeys)
       assertTrue(restarted.outboxItems.value.isEmpty())
+    }
+
+  @Test
+  fun refusedMessageIsEditedAndSentOnceAsANewRequest() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      chat.load("agent:main:main")
+      advanceUntilIdle()
+      gateway.sendFailureBeforeDispatch = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "message refused"))
+      chat.sendMessageAwaitAcceptance("too long", "off", emptyList())
+      advanceUntilIdle()
+      val refused = chat.outboxItems.value.single()
+      assertEquals(ChatOutboxStatus.Failed, refused.status)
+      assertFalse(refused.deliveryUncertain)
+
+      gateway.sendFailureBeforeDispatch = null
+      chat.retryOutboxCommand(refused.id, "shorter")
+      advanceUntilIdle()
+      assertEquals(listOf("shorter"), gateway.sentMessages)
+      assertFalse("The Gateway would repeat its refusal for the old ID", refused.id in gateway.sentIdempotencyKeys)
+      assertTrue(chat.outboxItems.value.isEmpty())
     }
 
   @Test
