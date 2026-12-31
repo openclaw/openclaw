@@ -28,8 +28,6 @@ import {
 export type CrabboxState = Pick<OpenClawPluginApi["runtime"]["state"], "openKeyedStoreV2">;
 
 export class CrabboxWarmImageRequestError extends Error {}
-// Match the former enrollment registry's capacity without evicting replay obligations;
-// 256 bounded lease records leave ample room under the plugin store's 1 MiB row limit.
 const WARM_IMAGE_MAX_ALLOCATIONS = 256;
 
 const openLegacyLeases = (state: CrabboxState, env?: NodeJS.ProcessEnv) =>
@@ -148,7 +146,6 @@ export const isCrabboxCaptureRefusalRetained = (
   record.captureUnsupported !== undefined &&
   Date.now() < record.captureUnsupported.atMs + refreshAfterMs;
 
-/** Crabbox diagnostics follow Go error style without a final period. */
 export const crabboxCaptureUnsupportedSentence = (message: string) =>
   `${message.replace(/[.\s]+$/u, "")}.`;
 
@@ -194,7 +191,6 @@ export function assertCrabboxWarmImagePreparation(
   }
 }
 
-/** A provision retry keeps the profile, project, and runtime identity its lease first recorded. */
 export function assertCrabboxWarmImageReplay(
   replay: WarmAllocationRecord & { key: string },
   request: Pick<
@@ -230,7 +226,6 @@ export function withCrabboxWarmImageDisplayFacts(
   facts: WarmProfileDisplayFacts = {},
 ): WarmProfileRecord {
   const next = { ...record, ...facts };
-  // Unavailable facts clear stale labels; plugin state cannot persist undefined values.
   for (const field of [
     "profileId",
     "backend",
@@ -261,7 +256,6 @@ async function compareProfile<T>(
     if (result.status !== "conflict") {
       return result.status === "applied";
     }
-    // Only an explicit comparison conflict can retry; uncertain writes must settle with their owner.
     observation = result.current;
   }
 }
@@ -438,7 +432,6 @@ export function openCrabboxWarmImageStore(state: CrabboxState, env?: NodeJS.Proc
             "Crabbox warm-image allocation capacity is full; stop outstanding workers before retrying.";
           return undefined;
         }
-        // Verification happened before this transaction; its image may have changed or retired.
         const choice: WarmAllocationRecord["choice"] =
           params.availableImage &&
           record.image &&
@@ -481,7 +474,6 @@ export function openCrabboxWarmImageStore(state: CrabboxState, env?: NodeJS.Proc
           allocations: { ...record.allocations, [params.id]: allocation },
         };
       });
-      // Publish only the rejection from the observation accepted by the store.
       if (rejection) {
         throw new Error(rejection);
       }
@@ -517,8 +509,6 @@ export function openCrabboxWarmImageStore(state: CrabboxState, env?: NodeJS.Proc
       ) {
         return;
       }
-      // Assignment has no fork: refresh only the generation selected or produced
-      // by this lease, even after demotion; never renew a different publication.
       await canonical.update(owner.key, (record) =>
         record &&
         record.allocations[id]?.preparationKey === owner.preparationKey &&
@@ -589,7 +579,6 @@ export function projectCrabboxWarmImage(key: string, value: WarmProfileRecord) {
   };
 }
 
-/** Normal capture completion retains allocations; confirmed source cleanup may release its hold. */
 export async function clearCrabboxWarmImageCapture(
   store: ReturnType<typeof openCrabboxWarmImageStore>,
   key: string,

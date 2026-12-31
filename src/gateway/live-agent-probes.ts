@@ -1,5 +1,3 @@
-// Gateway live agent probe helpers.
-// Builds prompts and verification helpers for live image and cron probe tests.
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,13 +11,14 @@ import {
   isStandaloneRuntimeExecutable,
   resolveOpenClawCliInvocation,
 } from "../../cli-invocation.mjs";
+import { getPositiveIntFlagValue } from "../cli/argv.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
 import { runExec } from "../process/exec.js";
+import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 
 const LIVE_CRON_PROBE_DELAY_SECONDS = 7 * 24 * 60 * 60;
-const OPENCLAW_CLI_GATEWAY_TIMEOUT_MS = 30_000;
-const OPENCLAW_CLI_CHILD_TIMEOUT_MS = OPENCLAW_CLI_GATEWAY_TIMEOUT_MS + 45_000;
 
 type CronListCliResult = {
   jobs?: Array<{
@@ -42,7 +41,6 @@ type LiveCronProbeSpec = {
   argsJson: string;
 };
 
-/** Selects the packaged launcher when built, otherwise the canonical source runner. */
 export function resolveOpenClawCliProcessArgs(
   args: readonly string[],
   hasBuildOutput: boolean,
@@ -58,13 +56,11 @@ export function resolveOpenClawCliProcessArgs(
   ];
 }
 
-/** Return true for live agents that expose Claude-style MCP tool names. */
 function isClaudeLikeLiveAgent(raw: string): boolean {
   const normalized = normalizeOptionalLowercaseString(raw);
   return normalized === "claude" || normalized === "claude-cli";
 }
 
-/** Assert the live image probe answered with the expected cat description. */
 export function assertLiveImageProbeReply(text: string): void {
   const normalized = normalizeOptionalLowercaseString(text);
   if (normalized !== "cat" && !/(^|[^a-z])cat[.!?`'")\]]*$/.test(normalized ?? "")) {
@@ -72,7 +68,6 @@ export function assertLiveImageProbeReply(text: string): void {
   }
 }
 
-/** Resolve whether a live image probe should run for this agent/override. */
 export function shouldRunLiveImageProbe(params: { agent: string; override?: string }): boolean {
   const override = params.override?.trim();
   if (override) {
@@ -101,7 +96,6 @@ export function createLiveCronProbeSpec(
       name,
       schedule: { kind: "at", at },
       payload: { kind: "agentTurn", message, ...(params.model ? { model: params.model } : {}) },
-      // Live harnesses use synthetic channels that must not become announce targets.
       delivery: { mode: "none" },
       sessionTarget: params.sessionKey ? `session:${params.sessionKey}` : "current",
       ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -155,9 +149,14 @@ export async function runOpenClawCliJson<T>(args: string[], env: NodeJS.ProcessE
   delete childEnv.VITEST_MODE;
   delete childEnv.VITEST_POOL_ID;
   delete childEnv.VITEST_WORKER_ID;
-  const cliArgs = args.includes("--timeout")
-    ? args
-    : [...args, "--timeout", String(OPENCLAW_CLI_GATEWAY_TIMEOUT_MS)];
+  const requestedTimeoutMs = getPositiveIntFlagValue(
+    [process.execPath, "openclaw", ...args],
+    "--timeout",
+  );
+  const timeoutMs =
+    requestedTimeoutMs ?? resolveTimeoutMs("gateway.live-probe", 30_000, undefined, childEnv);
+  const cliArgs =
+    requestedTimeoutMs === undefined ? [...args, "--timeout", String(timeoutMs)] : args;
   let invocation: ReturnType<typeof resolveOpenClawCliInvocation>;
   if (isStandaloneRuntimeExecutable()) {
     invocation = resolveOpenClawCliInvocation({ args: cliArgs });
@@ -177,7 +176,10 @@ export async function runOpenClawCliJson<T>(args: string[], env: NodeJS.ProcessE
     cwd: process.cwd(),
     logOutput: false,
     maxBuffer: 1024 * 1024,
-    timeoutMs: OPENCLAW_CLI_CHILD_TIMEOUT_MS,
+    timeoutMs: addSafeTimeoutDelayGraceMs(
+      timeoutMs,
+      resolveTimeoutMs("gateway.live-probe.child-grace", 45_000, undefined, childEnv),
+    ),
   });
   const trimmed = stdout.trim();
   if (!trimmed) {

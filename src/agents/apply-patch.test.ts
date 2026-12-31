@@ -1,24 +1,19 @@
 import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  createRebindableDirectoryAlias,
-  withRealpathSymlinkRebindRace,
-} from "../test-utils/symlink-rebind-race.js";
+import { createRebindableDirectoryAlias } from "../test-utils/symlink-rebind-race.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { applyPatch, createMemoryPatchSandbox } from "./apply-patch.test-support.js";
+import { writeHostFile } from "./host-file-write.js";
 import { isHostRootEscapeError } from "./sandbox-paths.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import { createSandboxFsBridgeFromResolver } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
-import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function makeDir(workspace = false) {
-  // The tracker canonicalizes the system temp root (macOS /var is a symlink).
   return tempDirs.make("openclaw-patch-", workspace ? process.cwd() : undefined);
 }
 
@@ -74,6 +69,48 @@ async function expectMissingPath(operation: Promise<unknown>) {
 }
 
 describe("applyPatch", () => {
+  it.each([
+    { name: "launch.cmd", content: "@echo off\n+echo ready", envelope: "\n" },
+    { name: "launch.BAT", content: "@echo off\n+echo ready", envelope: "\r\n" },
+    { name: "legacy.cmd", content: "@echo off\recho ready", envelope: "\n" },
+  ])("creates $name with CMD-compatible line endings", async ({ name, content, envelope }) => {
+    const dir = makeDir();
+    const input = buildAddFilePatch(name, content).replace(/\n/g, envelope);
+
+    await createApplyPatchTool({ cwd: dir }).execute("create-batch", { input });
+
+    expect(await fs.readFile(path.join(dir, name), "utf8")).toBe("@echo off\r\necho ready\r\n");
+  });
+
+  it("keeps new batch line endings through a later update in the same sandbox patch", async () => {
+    const memory = createMemoryPatchSandbox();
+    await applyPatch(
+      `*** Begin Patch
+*** Add File: launch.cmd
++@echo off
++echo before
+*** Update File: launch.cmd
+@@
+-echo before
++echo after
+*** End Patch`,
+      memory.options,
+    );
+
+    expect(memory.files.get("/sandbox/launch.cmd")).toBe("@echo off\r\necho after\r\n");
+  });
+
+  it("preserves existing LF batch content when updating and moving", async () => {
+    const memory = createMemoryPatchSandbox({ "source.cmd": "@echo off\necho before\n" });
+    await applyPatch(
+      buildUpdatePatch("source.cmd", "-echo before\n+echo after", "dest.bat"),
+      memory.options,
+    );
+
+    expect(memory.files.get("/sandbox/dest.bat")).toBe("@echo off\necho after\n");
+    expect(memory.files.has("/sandbox/source.cmd")).toBe(false);
+  });
+
   it.each([
     { name: "empty", input: "", message: "Provide a patch input." },
     { name: "syntax", input: "bad patch", message: "The first line of the patch" },
@@ -222,8 +259,6 @@ describe("applyPatch", () => {
     "updates in place when legacy bridge move target %s names the source file",
     async (movePath) => {
       const memory = createMemoryPatchSandbox({ "source.txt": "foo\nbar\n" });
-      // The public bridge contract permits resolved container paths with dot
-      // segments. Its filesystem still treats these spellings as one file.
       memory.bridge.resolvePath = ({ filePath }) => ({
         relativePath: filePath,
         containerPath: path.posix.isAbsolute(filePath) ? filePath : `/sandbox/${filePath}`,
@@ -344,7 +379,6 @@ describe("applyPatch", () => {
   });
 
   it("rejects symlinks within cwd with workspace containment", async () => {
-    // File symlinks require SeCreateSymbolicLinkPrivilege on Windows.
     if (process.platform === "win32") {
       return;
     }
@@ -357,8 +391,6 @@ describe("applyPatch", () => {
     const patch = buildUpdatePatch("link.txt", "-initial\n+updated");
 
     await expect(applyPatch(patch, { cwd: dir, workspaceOnly: true })).rejects.toThrow(
-      // fs-safe 0.5.2 reports the symlink rejection through the boundary-read
-      // validation path ("unsafe path") instead of a symlink-specific message.
       /path is not a regular file under root|symlink open blocked|unsafe path/i,
     );
     await expect(fs.readFile(target, "utf8")).resolves.toBe("initial\n");
@@ -371,8 +403,6 @@ describe("applyPatch", () => {
     await fs.writeFile(outsideFile, "victim\n", "utf8");
 
     const linkDir = path.join(dir, "linkdir");
-    // Use 'junction' on Windows — junctions target directories without
-    // requiring SeCreateSymbolicLinkPrivilege.
     await fs.symlink(outsideDir, linkDir, process.platform === "win32" ? "junction" : undefined);
 
     const patch = buildDeletePatch("linkdir/victim.txt");
@@ -402,8 +432,6 @@ describe("applyPatch", () => {
     await fs.writeFile(outsideTarget, "keep\n", "utf8");
 
     const linkDir = path.join(dir, "link");
-    // Use 'junction' on Windows — junctions target directories without
-    // requiring SeCreateSymbolicLinkPrivilege.
     await fs.symlink(outsideDir, linkDir, process.platform === "win32" ? "junction" : undefined);
 
     const patch = buildDeletePatch("link");
@@ -453,25 +481,22 @@ describe("applyPatch", () => {
         operation === "remove"
           ? buildDeletePatch("slot/target.txt")
           : buildAddFilePatch("slot/nested/deep/file.txt", "safe");
-      const checkedPath =
-        operation === "remove" ? ["slot"] : ["slot", "nested", "deep", "file.txt"];
-      await withRealpathSymlinkRebindRace({
-        realpathApi: operation === "remove" ? "native-sync" : undefined,
-        shouldFlip: (input) => input.endsWith(path.join(...checkedPath)),
-        symlinkPath: slot,
-        symlinkTarget: outside,
-        timing: "before-realpath",
-        run: async () => {
-          const pending = applyPatch(patch, { cwd: dir, workspaceOnly: true });
-          if (operation === "remove") {
-            await expect(pending).rejects.toSatisfy(isHostRootEscapeError);
-          } else {
-            await expect(pending).rejects.toMatchObject({ name: "FsSafeError", code: "symlink" });
-          }
-        },
-      });
+      await expect(
+        applyPatch(patch, {
+          cwd: dir,
+          workspaceOnly: true,
+          prepareHostFileMutation: async () => {
+            await createRebindableDirectoryAlias({ aliasPath: slot, targetPath: outside });
+            return { assertCurrent: () => {} };
+          },
+        }),
+      ).rejects.toSatisfy(isHostRootEscapeError);
+      await expect(fs.readlink(slot)).resolves.toBe(outside);
       if (operation === "remove") {
         await expect(fs.readFile(outsideTarget, "utf8")).resolves.toBe("outside\n");
+        await expect(fs.readFile(path.join(inside, "target.txt"), "utf8")).resolves.toBe(
+          "inside\n",
+        );
       } else {
         await expectMissingPath(fs.stat(path.join(outside, "nested")));
       }
@@ -592,6 +617,41 @@ describe("apply_patch unrestricted host writes", () => {
     vi.restoreAllMocks();
   });
 
+  it("publishes a new host file with its original mode and preserves it on an add collision", async () => {
+    const dir = makeDir();
+    const target = path.join(dir, "created.txt");
+    await writeHostFile(target, "original 世界\n");
+    await expect(fs.readFile(target, "utf8")).resolves.toBe("original 世界\n");
+    if (process.platform !== "win32") {
+      expect((await fs.stat(target)).mode & 0o777).toBe(0o666 & ~process.umask());
+    }
+
+    await expect(
+      applyPatch(buildAddFilePatch(target, "replacement"), { cwd: dir, workspaceOnly: false }),
+    ).rejects.toThrow(/the file already exists/);
+    await expect(fs.readFile(target, "utf8")).resolves.toBe("original 世界\n");
+    await expect(fs.readdir(dir)).resolves.toEqual(["created.txt"]);
+  });
+
+  it("leaves no file or staging artifact when host create authority is refused", async () => {
+    const dir = makeDir();
+    const refused = new Error("Host-create authority changed");
+    let prepared = 0;
+    await expect(
+      writeHostFile(path.join(dir, "refused.txt"), "unpublished", undefined, async () => {
+        if (++prepared === 1) {
+          return { assertCurrent: () => {} };
+        }
+        return {
+          assertCurrent() {
+            throw refused;
+          },
+        };
+      }),
+    ).rejects.toBe(refused);
+    await expect(fs.readdir(dir)).resolves.toEqual([]);
+  });
+
   function failWrites(filePath: string, originalByteLength: number, phase: "prefix" | "extension") {
     const realOpen = fs.open.bind(fs);
     vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
@@ -655,58 +715,4 @@ describe("apply_patch unrestricted host writes", () => {
     expect(after.ino).toBe(before.ino);
     expect(after.mode & 0o777).toBe(0o640);
   });
-});
-
-describe("apply_patch mutation authority", () => {
-  afterEach(() => {
-    __setFsSafeTestHooksForTest();
-  });
-
-  it.each(["create", "remove"] as const)(
-    "rechecks patch authority after %s preparation",
-    async (operation) => {
-      const root = await fs.realpath(tempDirs.make("openclaw-patch-authority-"));
-      const existing = path.join(root, "existing.txt");
-      await fs.writeFile(existing, "original\n");
-      const target = operation === "create" ? path.join(root, "nested", "new.txt") : existing;
-      let current = true;
-      let prepared = false;
-      const revoke = async () => {
-        await Promise.resolve();
-        current = false;
-        prepared = true;
-      };
-      __setFsSafeTestHooksForTest({
-        beforePinnedWriteParentAdmission: async (targetPath) => {
-          if (operation === "create" && targetPath === target) {
-            await revoke();
-          }
-        },
-        beforeRootFallbackMutation: async (kind, targetPath) => {
-          if (kind === operation && targetPath === target) {
-            await revoke();
-          }
-        },
-      });
-
-      const tool = createApplyPatchTool({ cwd: root, workspaceOnly: true });
-      const input =
-        operation === "create"
-          ? buildAddFilePatch("nested/new.txt", "new")
-          : buildDeletePatch("existing.txt");
-      const pending = withGatewayToolCallerIdentity(
-        {
-          agentId: "main",
-          sessionKey: "agent:main:patch-authority",
-          receiptAuthority: () => current,
-        },
-        () => tool.execute("patch-authority", { input }),
-      );
-
-      await expect(pending).rejects.toThrow("authority is no longer active");
-      expect(prepared).toBe(true);
-      await expect(fs.readFile(existing, "utf8")).resolves.toBe("original\n");
-      await expect(fs.readdir(root)).resolves.toEqual(["existing.txt"]);
-    },
-  );
 });

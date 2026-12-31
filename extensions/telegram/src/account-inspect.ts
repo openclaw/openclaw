@@ -162,7 +162,6 @@ export function findTelegramTokenOwnerAccountId(params: {
   const normalizedAccountId = normalizeAccountId(params.accountId);
   const tokenOwners = new Map<string, string>();
   for (const id of listTelegramAccountIds(params.cfg)) {
-    // Read credentials before policy projection so duplicate inspection cannot recurse.
     const account = readTelegramAccount({ ...params, accountId: id });
     const token = account.token.trim();
     if (!token) {

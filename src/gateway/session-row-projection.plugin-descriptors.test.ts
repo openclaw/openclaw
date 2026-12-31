@@ -68,7 +68,6 @@ it("materializes hosted-workspace metadata from a managed harness without freezi
       expect(listed.sessions).toEqual([
         expect.objectContaining({ key, agentRuntime: row.agentRuntime }),
       ]);
-      // A committed session update must also survive the resident refresh path.
       replaceSessionEntrySync(
         { agentId: "main", sessionKey: key },
         { ...entry, updatedAt: 2, label: "Updated fixture" },

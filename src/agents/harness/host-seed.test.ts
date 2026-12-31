@@ -1,7 +1,8 @@
 import { unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { expect, it, vi } from "vitest";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   DEFAULT_COMPACTION_SETTINGS,
   prepareCompaction,
@@ -14,18 +15,18 @@ import {
   loadTranscriptEventsSync,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { onAgentRuntimeEvent, type AgentEventPayload } from "../../infra/agent-events.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { compactEmbeddedAgentSessionDirect as compactSession } from "../embedded-agent-runner/compact.js";
+import { log } from "../embedded-agent-runner/logger.js";
 import { readCompactionAccountingRecorder } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
-import {
-  estimateCompactionHistoryTokens,
-  resolveCompactionRetentionBudget,
-} from "../sessions/compaction/request-budget.js";
+import { resolveCompactionRetentionBudgetFromTokens } from "../sessions/compaction/request-budget.js";
+import { estimateCompactionHistoryTokens } from "../sessions/context-token-pressure.js";
 import { withSessionCompactionPersistenceAsync as persistCompaction } from "../sessions/session-compaction-persistence.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -91,6 +92,9 @@ const allowance = {
 };
 type SeedCase = Partial<typeof allowance> & {
   name: string;
+  modelContextWindow?: number;
+  summaryWitness?: string;
+  oldText?: string;
   summary?: string;
   expected?: number;
   revoke?: boolean;
@@ -113,6 +117,47 @@ it.each<SeedCase>([
   { ...allowance, name: "larger allowance cannot widen host", requestTokens: 1024 },
   { ...allowance, name: "invalid allowance is ignored", requestTokens: Infinity },
   { ...allowance, name: "oversized summary is bounded again", oversizedSummary: true },
+  {
+    name: "known small model window",
+    summaryWitness: "oldoldold",
+    modelContextWindow: 32_768,
+    maxBytes: 1_048_576,
+    oldBytes: 50_000,
+    expectedBytes: 131_072,
+  },
+  {
+    name: "small model token limit reached before byte limit",
+    oldText: "界",
+    summaryWitness: "界界界",
+    modelContextWindow: 32_768,
+    maxBytes: 1_048_576,
+    oldBytes: 38_000,
+    expectedBytes: 131_072,
+  },
+  {
+    name: "known large model cannot widen default",
+    summaryWitness: "oldoldold",
+    modelContextWindow: 1_050_000,
+    maxBytes: 1_048_576,
+    oldBytes: 300_000,
+    expectedBytes: 800_000,
+  },
+  {
+    name: "explicit budget beats model window",
+    modelContextWindow: 32_768,
+    contextTokens: 250_000,
+    maxBytes: 1_048_576,
+    oldBytes: 300_000,
+    expected: 0,
+  },
+  {
+    name: "explicit zero keeps default fallback",
+    modelContextWindow: 32_768,
+    contextTokens: 0,
+    maxBytes: 1_048_576,
+    oldBytes: 50_000,
+    expected: 0,
+  },
   { name: "omitted existing summary", summary: "summary ".repeat(1024), expected: 0 },
   { name: "unsummarized retained tail", summary: "older prefix covered" },
   { name: "revoked source", revoke: true },
@@ -129,6 +174,7 @@ it.each<SeedCase>([
   ({
     name,
     oldBytes = 4096,
+    oldText = "old",
     summary,
     expected = 1,
     revoke,
@@ -136,6 +182,8 @@ it.each<SeedCase>([
     decline,
     maxBytes = 1024,
     contextTokens,
+    modelContextWindow,
+    summaryWitness = "recent request",
     requestTokens,
     expectedBytes = maxBytes,
     oversizedSummary,
@@ -154,7 +202,7 @@ it.each<SeedCase>([
       });
       const { target } = fixture;
       let manager = await fixture.open();
-      const old = await appendUser(manager, "old".repeat(oldBytes), 1);
+      const old = await appendUser(manager, oldText.repeat(oldBytes), 1);
       const recent = await appendUser(manager, "recent request", 2);
       if (oversizedTail) {
         await manager.appendMessageAsync(assistant(`TAIL_EVIDENCE ${"tail".repeat(50_000)}`));
@@ -226,7 +274,7 @@ it.each<SeedCase>([
               : undefined,
             budget: budget
               ? {
-                  ...resolveCompactionRetentionBudget(budget, []),
+                  ...resolveCompactionRetentionBudgetFromTokens(budget, 0),
                   estimateTokens: (message: AgentMessage) =>
                     estimateCompactionHistoryTokens([message], budget),
                 }
@@ -236,7 +284,7 @@ it.each<SeedCase>([
         const prepared = expectDefined(result.ok ? result.value : undefined, "prepared compaction");
         expect(
           JSON.stringify([...prepared.messagesToSummarize, ...prepared.turnPrefixMessages]),
-        ).toContain(oversizedTail ? "TAIL_EVIDENCE" : "recent request");
+        ).toContain(oversizedTail ? "TAIL_EVIDENCE" : summaryWitness);
         await persistCompaction(manager, persist, () =>
           manager.appendCompactionAsync(
             oversizedSummary ? "generated".repeat(1000) : generatedSummary,
@@ -258,6 +306,9 @@ it.each<SeedCase>([
       const maybePrepare = fixture.bind({
         sessionTarget: { ...target, expectedWriterRunId: "seed-writer" },
         contextTokenBudget: contextTokens,
+        provider: "fixture",
+        modelId: "native-seed",
+        modelContextWindow,
         config: seedConfig(maxBytes),
         userTurnTranscriptRecorder: recorder,
         onAgentEvent,
@@ -384,6 +435,49 @@ it("charges restored assistant images before selecting the bounded seed", () =>
     expect(JSON.stringify(seed)).toContain("Recent text");
   }));
 
+it("bounds restored image bytes even when their image-token estimates fit", () =>
+  withOpenClawTestState({ label: "native-media-byte-seed" }, async (state) => {
+    const fixture = await seedFixture(state, "media-bytes");
+    const manager = await fixture.open();
+    await appendUser(manager, "Earlier image question", 1);
+    await appendUser(manager, "Recent text", 2);
+    const before = loadTranscriptEventsSync(fixture.target);
+    const bound = fixture.bind(
+      { config: seedConfig("20mb", false), contextTokenBudget: 100_000 },
+      undefined,
+      {
+        capabilities: {
+          prepareContextMedia: async ({ message }) => ({
+            images:
+              message.role === "user" && message.content === "Earlier image question"
+                ? Array.from({ length: 12 }, () => ({
+                    type: "image" as const,
+                    mimeType: "image/png",
+                    data: Buffer.concat([
+                      Buffer.from(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+                        "base64",
+                      ),
+                      Buffer.alloc(75_000),
+                    ]).toString("base64"),
+                  }))
+                : [],
+          }),
+        },
+      },
+    );
+    const prepare = expectDefined(bound?.prepareBoundedSeed, "media byte seed");
+    const seed = await prepare({ assertCurrent: () => {} });
+    expect(
+      seed.some(
+        (message) => message.role === "user" && message.content === "Earlier image question",
+      ),
+    ).toBe(false);
+    expect(JSON.stringify(seed)).toContain("Older history outside that window is omitted");
+    expect(JSON.stringify(seed)).toContain("Recent text");
+    expect(loadTranscriptEventsSync(fixture.target)).toEqual(before);
+  }));
+
 it.each([1, 2])("bounds restored images and reuses their prepared snapshot (%s)", (imageCount) =>
   withOpenClawTestState({ label: "native-media-seed" }, async (state) => {
     const fixture = await seedFixture(state, "media");
@@ -416,6 +510,7 @@ it.each([1, 2])("bounds restored images and reuses their prepared snapshot (%s)"
         ...request,
         workspaceDir: state.workspaceDir,
         modelInput: ["text", "image"],
+        workspaceOnly: false,
         assertCurrent: () => {},
       }),
     );
@@ -460,13 +555,25 @@ it.each([1, 2])("bounds restored images and reuses their prepared snapshot (%s)"
 );
 
 it.each(["throws", "rejects"] as const)(
-  "returns the bounded seed when the context observer %s",
+  "logs omitted history and returns the bounded seed when the context observer %s",
   (failure) =>
     withOpenClawTestState({ label: "native-seed-observer" }, async (state) => {
       const fixture = await seedFixture(state, "observer");
       const manager = await fixture.open();
       await appendUser(manager, "old".repeat(1000), 1);
       await appendUser(manager, "recent request", 2);
+      const runId = `seed-observer-${failure}`;
+      const published: AgentEventPayload[] = [];
+      onTestFinished(
+        onAgentRuntimeEvent((event) => {
+          if (event.runId === runId) {
+            published.push(event);
+          }
+        }),
+      );
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+      const source = new AbortController();
       const onAgentEvent = vi.fn(() => {
         if (failure === "throws") {
           throw new Error("observer down");
@@ -474,15 +581,39 @@ it.each(["throws", "rejects"] as const)(
         return Promise.reject(new Error("observer down"));
       });
       const prepare = expectDefined(
-        fixture.bind({
-          config: seedConfig(1024, false),
-          onAgentEvent,
-        })?.prepareBoundedSeed,
+        fixture.bind({ config: seedConfig(1024, false), runId, onAgentEvent }, source.signal)
+          ?.prepareBoundedSeed,
         "seed capability",
       );
       const seed = await prepare({ assertCurrent: () => {} });
       expect(JSON.stringify(seed)).toContain("Older history outside that window is omitted");
       expect(seed).toContainEqual(makeUserMessage("recent request", 2));
+      expect(warn.mock.calls.filter(([line]) => line.startsWith("Older history omitted"))).toEqual([
+        [
+          `Older history omitted from new runtime thread: sessionId=observer sessionKey=${redactIdentifier(fixture.target.sessionKey)}`,
+        ],
+      ]);
       expect(onAgentEvent).toHaveBeenCalledOnce();
+      expect(onAgentEvent).toHaveBeenCalledWith({
+        stream: "compaction",
+        data: {
+          phase: "context_bounded",
+          message: expect.stringContaining("Older history outside that window is omitted"),
+        },
+      });
+      expect(published).toMatchObject([
+        {
+          runId,
+          sessionKey: fixture.target.sessionKey,
+          stream: "compaction",
+          data: {
+            phase: "context_bounded",
+            message: expect.stringContaining("Older history outside that window is omitted"),
+          },
+        },
+      ]);
+      source.abort(new Error("seed source closed"));
+      await expect(prepare({ assertCurrent: () => {} })).rejects.toThrow("seed source closed");
+      expect(published).toHaveLength(1);
     }),
 );

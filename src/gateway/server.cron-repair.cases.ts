@@ -1,6 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, test, vi, type Mock } from "vitest";
+import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
@@ -68,11 +69,11 @@ export function registerCronRepairCases(
         (error: unknown) => ({ error }),
       );
     };
-    const publicOutcome = createDeferred<{ error?: unknown }>();
+    const publicOutcome = createDeferred<Awaited<ReturnType<typeof runCli>>>();
     const publicRunId = "public-cron-repair-provenance";
     const { request, run } = await startCronClient();
     await prepareGatewayReplyRuntimeForTest({ force: true });
-    agentCommandMock.mockImplementation(async (command: AgentCommandOpts) => {
+    agentCommandMock.mockImplementationOnce(async (command: AgentCommandOpts) => {
       const outcome = await runCli({
         sessionKey: command.sessionKey,
         runId: command.runId ?? publicRunId,
@@ -91,15 +92,7 @@ export function registerCronRepairCases(
       }
       return { meta: outcome.result.meta, payloads: [] };
     });
-    const repairOutcome = createDeferred<{ result?: EmbeddedAgentRunResult; error?: unknown }>();
-    const repairTurn = installCronRepairTurn(async (params) => {
-      const outcome = await runCli(params);
-      repairOutcome.resolve(outcome);
-      if (!outcome.result) {
-        throw outcome.error;
-      }
-      return "NO_REPLY";
-    });
+    let stopObserving: (() => void) | undefined;
     try {
       const forged = await request("agent", {
         sessionKey: ownerSessionKey,
@@ -111,7 +104,10 @@ export function registerCronRepairCases(
       });
       expect(forged.ok).toBe(true);
       const control = await withinTest(publicOutcome.promise, signal);
-      expect(control.error).toMatchObject({ message: "CLI backend returned an empty response." });
+      expect(control.result?.meta).toMatchObject({
+        error: { kind: "incomplete_turn", fallbackSafe: false },
+        terminalReply: { disposition: "empty" },
+      });
 
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "temporary upstream outage" });
       const repairJob = makeCronJob("silent repair", {
@@ -122,6 +118,22 @@ export function registerCronRepairCases(
         failureAlert: { after: 2, mode: "announce" },
       });
       const jobId = expectCronJobIdFromResponse(await request("cron.add", repairJob));
+      const repairSettled = createDeferred();
+      stopObserving = observeCronJobCommits(jobId, (state) => {
+        if (state.lastFailureNotificationDeliveryStatus === "delivered") {
+          repairSettled.resolve();
+        }
+      });
+      // Leave no queued repair mock for the next case if the public control fails.
+      const repairOutcome = createDeferred<Awaited<ReturnType<typeof runCli>>>();
+      const repairTurn = installCronRepairTurn(async (params) => {
+        const outcome = await runCli(params);
+        repairOutcome.resolve(outcome);
+        if (!outcome.result) {
+          throw outcome.error;
+        }
+        return "NO_REPLY";
+      });
       await run(jobId);
       await run(jobId);
       expect(await withinTest(repairOutcome.promise, signal)).toMatchObject({
@@ -131,15 +143,15 @@ export function registerCronRepairCases(
         SessionKey: ownerSessionKey,
         InputProvenance: { kind: "internal_system", sourceTool: "cron_failure_repair" },
       });
-      await vi.waitFor(async () => {
-        const stored = await loadCronStore(path.join(caseDir, "cron", "jobs.json"));
-        const repair = stored.jobs.find((job) => job.id === jobId)?.state.failureAlertIncident
-          ?.repair;
-        expect(repair).toMatchObject({ settledAtMs: expect.any(Number) });
+      await withinTest(repairSettled.promise, signal);
+      const stored = await loadCronStore(path.join(caseDir, "cron", "jobs.json"));
+      expect(stored.jobs.find((job) => job.id === jobId)?.state).toMatchObject({
+        lastFailureNotificationDeliveryStatus: "delivered",
       });
       expect(cliOutput).toHaveBeenCalledTimes(2);
       expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
     } finally {
+      stopObserving?.();
       cliOutput.mockRestore();
     }
   });

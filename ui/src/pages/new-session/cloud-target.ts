@@ -1,4 +1,7 @@
-import type { EnvironmentsListResult } from "../../../../packages/gateway-protocol/src/index.js";
+import type {
+  EnvironmentsListParams,
+  EnvironmentsListResult,
+} from "../../../../packages/gateway-protocol/src/index.js";
 import type {
   WorkerMachineOption,
   WorkerOperatingSystem,
@@ -12,23 +15,28 @@ import type { DraftCloudProfile, DraftEnvironment } from "./discovery.ts";
 registerNewSessionSetupEnglish();
 registerSessionPlacementEnglish();
 
+export type DraftSuggestedCloudProfiles = NonNullable<EnvironmentsListResult["suggestedProfiles"]>;
+
 export async function requestPlaceCatalog(
   client: Pick<GatewayBrowserClient, "request">,
   runtimeId?: string,
+  projection: Pick<EnvironmentsListParams, "includeProfiles" | "projection" | "agentId"> = {},
 ): Promise<{
   profiles: DraftCloudProfile[];
   environments: DraftEnvironment[];
-  suggestedProfile?: EnvironmentsListResult["suggestedProfile"];
+  suggestedProfiles: DraftSuggestedCloudProfiles;
+  suggestedProfilesChecking: boolean;
 }> {
-  const result = await client.request<EnvironmentsListResult>(
-    "environments.list",
-    runtimeId ? { runtimeId } : {},
-  );
+  const result = await client.request<EnvironmentsListResult>("environments.list", {
+    ...(runtimeId ? { runtimeId } : {}),
+    ...projection,
+  });
   return {
     profiles: (result.profiles ?? [])
       .filter((profile) => result.dispatchableProfileIds?.includes(profile.id) ?? true)
       .toSorted((left, right) => left.id.localeCompare(right.id)),
-    suggestedProfile: result.suggestedProfile,
+    suggestedProfiles: result.suggestedProfiles ?? [],
+    suggestedProfilesChecking: result.suggestedProfilesChecking === true,
     environments: result.environments
       .filter((environment) => ["local", "node", "worker"].includes(environment.type))
       .toSorted((left, right) => left.id.localeCompare(right.id)),
@@ -44,7 +52,6 @@ export type CloudChoiceMenuItemsOptions = {
   onSelect: (id: string) => void;
 };
 
-/** Machine shape as a picker sub-line; providers may report neither, one, or both numbers. */
 export function machineShapeText(machine: WorkerMachineOption): string | undefined {
   const cpu = machine.cpu === undefined ? undefined : String(machine.cpu);
   const memory = machine.memoryGb === undefined ? undefined : String(machine.memoryGb);

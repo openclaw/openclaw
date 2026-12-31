@@ -4,7 +4,6 @@ import type { SessionCatalogTranscriptItem } from "../../packages/gateway-protoc
 
 const CATALOG_TOOL_RESULT_PREVIEW_MAX_CHARS = 500;
 
-/** Facts retained beside imported text; never native execution or mount authority. */
 export function catalogDisplayFacts(item: SessionCatalogTranscriptItem) {
   return {
     type: item.type,
@@ -62,7 +61,6 @@ function rawText(raw: unknown, keys: string[]): string | undefined {
   return undefined;
 }
 
-/** Same bounded presentation for a native catalog page and a preserved copy. */
 export function projectCatalogItemForDisplay(
   item: CatalogDisplayItem,
 ): Record<string, unknown> | null {
@@ -94,7 +92,6 @@ export function projectCatalogItemForDisplay(
     text = bound(text);
   }
   const catalogTruncated = item.truncated === true || displayTruncated;
-  // Keep receipt-only text/thinking visible; the UI owns the localized notice.
   if (!tool && catalogTruncated && !text) {
     text = "…";
   }
@@ -141,7 +138,6 @@ export function projectCatalogItemForDisplay(
   }
   return {
     ...(item.id ? { messageId: item.id } : {}),
-    // Recorded text is visible data, including OpenClaw-looking control words.
     display: true,
     role: item.type === "userMessage" ? "user" : "assistant",
     ...(typeof item.phase === "string" ? { phase: item.phase } : {}),
@@ -151,18 +147,14 @@ export function projectCatalogItemForDisplay(
   };
 }
 
-// Match only the complete, no-warning frame emitted by the Gateway catalog copy.
-// Anchoring protects quoted/fenced examples and truncated or malformed history.
-// The optional label belongs to session-catalog-history-import, not to the frame.
 const IMPORT_FRAME =
-  /^(?<label>(?:Thinking|Tool call|Tool result|Other)\r?\n\r?\n)?<<<EXTERNAL_UNTRUSTED_CONTENT id="(?<id>[a-f0-9]{16})">>>\r?\nSource: External\r?\n---\r?\n(?<body>[\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\k<id>">>>$/u;
+  /^(?<label>(?:Thinking|Tool call|Tool result|Other)\r?\n\r?\n)?\n?<<<EXTERNAL_UNTRUSTED_CONTENT id="(?<id>[a-f0-9]{16})">>>\r?\nSource: External\r?\n---\r?\n(?<body>[\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\k<id>">>>$/u;
 
 function unwrapImportFrame(text: string): string {
   const match = IMPORT_FRAME.exec(text);
   return match?.groups ? (match.groups.label ?? "") + match.groups.body : text;
 }
 
-/** View only. Canonical imported text, including its trust frame, is never rewritten. */
 export function projectPreservedCatalogMessageForDisplay(message: unknown): unknown[] {
   const record = asOptionalRecord(message);
   const metadata = asOptionalRecord(record?.["__openclaw"]);
@@ -201,19 +193,12 @@ export function projectPreservedCatalogMessageForDisplay(message: unknown): unkn
     : [];
 }
 
-/**
- * Presentation-only copy. Stored history and model context must retain their
- * untrusted-content framing. Never infer import provenance from message text:
- * ordinary user/assistant messages can intentionally quote an entire wrapper.
- */
 export function projectImportedMessageForDisplay(message: unknown): unknown {
   const record = asOptionalRecord(message);
   if (!record || (record.role !== "user" && record.role !== "assistant")) {
     return message;
   }
   const metadata = asOptionalRecord(record["__openclaw"]);
-  // History reads project the persisted key into __openclaw; inline events can
-  // still carry it at the top level. Both originate at the catalog importer.
   const importKey = metadata?.idempotencyKey ?? record.idempotencyKey;
   if (typeof importKey !== "string" || !/^[^:\s]+-catalog:/u.test(importKey)) {
     return message;

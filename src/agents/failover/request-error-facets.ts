@@ -7,7 +7,6 @@ export type ProviderRequestFacet =
   | "provider-internal"
   | "provider-internal-503";
 
-/** Classify copy-sensitive provider-request facts that are finer than FailoverReason. */
 export function classifyProviderRequestFacets(signal: FailoverSignal): ProviderRequestFacet | null {
   const message = signal.message ?? "";
   const lower = normalizeLowercaseStringOrEmpty(message);
@@ -19,7 +18,6 @@ export function classifyProviderRequestFacets(signal: FailoverSignal): ProviderR
     /\b(?:(?:unexpected\s+status|http)\s*503|503\s+service unavailable)\b|["'](?:status|code)["']\s*:\s*503\b/iu.test(
       message,
     );
-  // Preserves provider quota/billing guidance for generic HTTP 429 failures.
   if (
     genericProviderError &&
     (signal.status === 429 ||
@@ -27,11 +25,9 @@ export function classifyProviderRequestFacets(signal: FailoverSignal): ProviderR
   ) {
     return "quota-429";
   }
-  // Preserves /new guidance for provider-rejected conversation state.
   if (isProviderConversationStateError(lower)) {
     return "conversation-state";
   }
-  // Preserves the one safe HTTP retry and provider-internal copy for raw 503 failures.
   if (providerInternal503) {
     return "provider-internal-503";
   }

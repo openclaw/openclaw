@@ -41,7 +41,6 @@ vi.mock("../app-server/client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../app-server/client.js")>()),
   CodexAppServerClient: {
     async start(options: { env: { CODEX_HOME: string } }) {
-      // Native startup loads the selected credential store before accepting requests.
       nativeCredentialReaderStart(credentialStorage.requiredMode ?? credentialStorage.mode);
       return {
         initialize: async () => undefined,

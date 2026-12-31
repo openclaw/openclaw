@@ -66,8 +66,6 @@ function extractMarkdownFences(markdown: string): MarkdownFence[] {
   const lines = markdown.split(/\r?\n/u);
   const fences: MarkdownFence[] = [];
   for (let index = 0; index < lines.length; index += 1) {
-    // MDX component-nested fences (Accordion/Tabs) are commonly indented 4+ spaces;
-    // CommonMark's indented-code rule does not apply inside these docs components.
     const opening = lines[index]?.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/u);
     if (!opening) {
       continue;
@@ -104,8 +102,6 @@ function isUnrecognizedKeyMessage(message: string): boolean {
 function isWholeConfig(parsed: Record<string, unknown>): boolean {
   const topLevelKeys = Object.keys(parsed);
   const recognizedKeys = topLevelKeys.filter((key) => ROOT_CONFIG_KEYS.has(key));
-  // Accepted tradeoff: equal config/non-config mixes and documents containing only
-  // retired root keys look like fragments and are skipped.
   return recognizedKeys.length > topLevelKeys.length / 2;
 }
 
@@ -116,8 +112,6 @@ function stripIncludeKeys(value: unknown): unknown {
   if (!isRecord(value)) {
     return value;
   }
-  // src/config/includes.ts resolves these directives before schema validation.
-  // Docs validation drops them recursively to mirror that pipeline boundary.
   return Object.fromEntries(
     Object.entries(value).flatMap(([key, child]) =>
       key === "$include" ? [] : [[key, stripIncludeKeys(child)]],
@@ -175,22 +169,21 @@ function auditConfigMarkdown(
     }
 
     const validationInput = stripIncludeKeys(parsed);
-    // Keep these validators separate so ValidateConfigWithPluginsParams stays outside the
-    // Plugin SDK declaration closure; changing it shifts every SDK module baseline hash.
     const results = [
       validateConfigObjectRaw(validationInput, { validateBundledChannels: true }),
       validateConfigObjectRawWithPlugins(validationInput, validationContext),
     ];
     stats.candidatesValidated += 1;
-    // This gate catches retired keys only. Placeholder type errors and incomplete
-    // illustrative values remain outside its contract.
     const seenIssues = new Set<string>();
     for (const result of results) {
       if (result.ok) {
         continue;
       }
       for (const issue of result.issues) {
-        if (!isUnrecognizedKeyMessage(issue.message)) {
+        if (
+          !isUnrecognizedKeyMessage(issue.message) &&
+          !issue.message.startsWith("custom model providers must declare ")
+        ) {
           continue;
         }
         const issueKey = JSON.stringify([issue.path, issue.message]);
@@ -220,7 +213,6 @@ function auditConfigMarkdown(
   };
 }
 
-// Keep this in sync with the generated-doc locale test in scripts/docs-link-audit.mts.
 function isLocalizedDocPath(filePath: string): boolean {
   return /^\/?[a-z]{2}(?:-[A-Za-z]{2,8})+\//u.test(filePath);
 }
@@ -244,7 +236,6 @@ function listDocsFiles(docsRoot: string): string[] {
   return files.toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Audits English docs config examples against the current strict schema. */
 export function auditDocsConfigExamples(params: { repoRoot: string }): DocsConfigAudit {
   const docsRoot = path.join(params.repoRoot, "docs");
   const findings: DocsConfigFinding[] = [];

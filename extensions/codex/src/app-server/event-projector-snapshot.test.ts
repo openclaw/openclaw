@@ -145,7 +145,6 @@ describe("buildCodexMessagesSnapshot", () => {
       const tool = createNativeCommandItem({ id: "handoff", aggregatedOutput: "Tool completed" });
       await fixture.start(projector, tool);
       await fixture.complete(projector, tool);
-      // Duplicate completion and the terminal snapshot cannot move the first completion.
       await fixture.complete(projector, completed);
       const final = { ...started, id: "post-tool-answer", text: "After tool." };
       await fixture.complete(projector, final);
@@ -176,7 +175,6 @@ describe("buildCodexMessagesSnapshot", () => {
     commitSteeringPrefix(projector, prefix);
     expect(projector.buildSteeringTranscriptPrefix()).toEqual(prefix.slice(0, 2));
 
-    // A late completion for the same handoff must not invalidate the later answer.
     await fixture.complete(projector, sleep);
     const completed = { ...pending, text: "Still writing. More after steer." };
     await fixture.complete(projector, completed);

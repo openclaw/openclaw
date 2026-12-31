@@ -3,10 +3,10 @@ import type {
   SessionTranscriptProjectionSelectionResults,
 } from "../../gateway/session-transcript-read.types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import type { VisibleMessageDeltaReadOptions } from "./session-accessor.sqlite-contract.js";
 import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
-  SessionTranscriptVisibleMessageDeltaLimits,
   SessionTranscriptVisibleMessageDeltaResult,
 } from "./session-accessor.types.js";
 import type {
@@ -14,6 +14,7 @@ import type {
   SessionActorMemoryAnchorReads,
 } from "./session-actor-memory-history-facts-contract.js";
 import type {
+  SessionContextSeedRequest,
   PreparedSessionTranscriptHydration,
   SessionModelContextLimits,
   SessionTranscriptModelContext,
@@ -46,7 +47,7 @@ export type SessionActorMemoryHistoryReads = ProjectionReads &
       output: PreparedSessionTranscriptHydration;
     };
     "session.history.context-messages": {
-      input: Target;
+      input: Target & { seed?: SessionContextSeedRequest };
       output: SessionTranscriptContextSnapshot;
     };
     "session.history.context": {
@@ -58,7 +59,7 @@ export type SessionActorMemoryHistoryReads = ProjectionReads &
       output: SessionTranscriptRawDeltaResult;
     };
     "session.history.visible-delta": {
-      input: Target & { limits: SessionTranscriptVisibleMessageDeltaLimits };
+      input: Target & { limits: VisibleMessageDeltaReadOptions };
       output: SessionTranscriptVisibleMessageDeltaResult;
     };
   };

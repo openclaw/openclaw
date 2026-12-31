@@ -6,15 +6,18 @@ import { sha256Hex } from "./crypto-digest.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   createFailClosedExecApprovalsFallback,
+  getLegacyExecApprovalsAgentError,
   LEGACY_EXEC_APPROVALS_DIAGNOSTIC,
   normalizeExecApprovalsInternal,
   parsePersistedExecApprovals,
   resolveExecApprovalsDisplayPath,
   tryParsePersistedExecApprovals,
-  stripExecApprovalsSocketCredentials,
-  stripExecApprovalsRawSocketCredentials,
 } from "./exec-approvals-config.js";
 import type { ExecApprovalsFile, ExecApprovalsSnapshot } from "./exec-approvals-core.js";
+import {
+  stripExecApprovalsRawSocketCredentials,
+  stripExecApprovalsSocketCredentials,
+} from "./exec-approvals-core.js";
 import {
   assertNoPendingLegacyExecApprovals,
   ExecApprovalsMigrationRequiredError,
@@ -27,7 +30,6 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
-// Canonical SQLite row helpers for exec approval policy state.
 import type { EngineConnection } from "./sql-connection.js";
 
 const EXEC_APPROVALS_CONFIG_KEY = "current";
@@ -107,7 +109,6 @@ export function snapshotFromExecApprovalsRow(params: {
 }): ExecApprovalsSnapshot {
   const raw = params.row?.raw_json ?? null;
   if (raw === null) {
-    // Canonical policy is authoritative; only its absence requires the legacy import.
     assertNoPendingLegacyExecApprovals({ env: params.env });
     return {
       path: params.path,
@@ -175,13 +176,18 @@ export function writeExecApprovalsConfigRow(params: {
   change?: "policy" | "usage";
 }): string {
   const inputPolicy = stripExecApprovalsSocketCredentials(params.file);
+  if (params.raw === undefined) {
+    const legacyAgentError = getLegacyExecApprovalsAgentError(inputPolicy);
+    if (legacyAgentError) {
+      throw new Error(legacyAgentError);
+    }
+  }
   const normalized = normalizeExecApprovalsInternal(inputPolicy);
   const authored =
     params.raw === undefined
       ? serializeExecApprovals(inputPolicy)
       : stripExecApprovalsRawSocketCredentials(params.raw);
   const parsed = parsePersistedExecApprovals(authored);
-  // Malformed policy must remain visible to the fail-closed reader, not become partial defaults.
   const raw =
     params.raw === undefined && !parsed.ok && parsed.error === LEGACY_EXEC_APPROVALS_DIAGNOSTIC
       ? serializeExecApprovals(normalized)
@@ -217,7 +223,6 @@ export function deleteExecApprovalsConfigRow(db: EngineConnection): void {
   execApprovalsPublication.stageDeletions(db, [EXEC_APPROVALS_CONFIG_KEY]);
 }
 
-/** Called only inside the approval owner's winning resolution transaction. */
 export function mintMcpToolGrantLocked(
   db: EngineConnection,
   grant: { agentId: string; server: string; tool: string },

@@ -54,12 +54,7 @@ export function projectSkillLibraryPresentation(
   return {
     profileId: actor.profileId ?? null,
     multipleProfiles,
-    defaultTarget:
-      actor.profileId && (multipleProfiles || !actor.admin)
-        ? "personal"
-        : actor.admin
-          ? "workspace"
-          : "unavailable",
+    defaultTarget: actor.admin ? "workspace" : actor.profileId ? "personal" : "unavailable",
     canManageWorkspace: actor.admin,
   };
 }

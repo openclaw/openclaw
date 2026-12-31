@@ -1,9 +1,18 @@
 /** @vitest-environment node */
 import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  createGatewayHarness,
+  createTestSessionCapability,
+} from "../lib/sessions/session-capability.test-support.ts";
+import { preloadSessionMessageSubscriptions } from "../lib/sessions/session-scoped-operations.ts";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
 import { EarlyGateway, takeEarlyGatewaySubscription } from "./gateway-boot.ts";
-import { useHandshakeHarness } from "./gateway-handshake.test-support.ts";
-import { getLatestWebSocket, wsInstances } from "./gateway-socket.test-support.ts";
+import { challengeConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
+import { wsInstances } from "./gateway-socket.test-support.ts";
 import type { GatewayHelloOk } from "./gateway.ts";
 
 let nextRequestId = 0;
@@ -21,14 +30,7 @@ beforeEach(() => {
 afterEach(() => boot.client.stop());
 
 async function handshake() {
-  const socket = getLatestWebSocket();
-  socket.emitOpen();
-  socket.emitConnectChallenge({ nonce: "test-nonce", ts: 1_800_000_000_000 });
-  await vi.advanceTimersByTimeAsync(0);
-  const connect = socket.sent
-    .map((value) => JSON.parse(value))
-    .find((frame) => frame.method === "connect");
-  expect(connect).toBeDefined();
+  const { ws: socket, connectFrame: connect } = await challengeConnect(boot.client, "test-nonce");
   expect(socket.sent.map((value) => JSON.parse(value).method)).toEqual(["connect"]);
   return { socket, connect };
 }
@@ -36,14 +38,18 @@ async function handshake() {
 async function acceptHello(
   { socket, connect }: Awaited<ReturnType<typeof handshake>>,
   auth?: GatewayHelloOk["auth"],
+  features?: GatewayHelloOk["features"],
 ) {
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION, ...(auth ? { auth } : {}) },
-  });
-  await vi.advanceTimersByTimeAsync(0);
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, {
+      type: "hello-ok",
+      protocol: PROTOCOL_VERSION,
+      ...(auth ? { auth } : {}),
+      ...(features ? { features } : {}),
+    }),
+  );
+  await vi.dynamicImportSettled();
+  await vi.waitFor(() => expect(socket.sent.join("\n")).toContain('"sessions.messages.subscribe"'));
   const subscription = socket.sent
     .map((value) => JSON.parse(value))
     .find((frame) => frame.method === "sessions.messages.subscribe");
@@ -56,12 +62,12 @@ it("hands off one connection, initial history, and ordered events without loss o
   const { socket } = connection;
   const subscription = await acceptHello(connection);
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 1, seq: 1 });
-  socket.emitMessage({
-    type: "res",
-    id: subscription.id,
-    ok: true,
-    payload: { key, initialHistory: { ok: true, payload: { messages: ["snapshot"] } } },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(subscription.id, {
+      key,
+      initialHistory: { ok: true, payload: { messages: ["snapshot"] } },
+    }),
+  );
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 2, seq: 2 });
   await vi.advanceTimersByTimeAsync(0);
 
@@ -75,8 +81,15 @@ it("hands off one connection, initial history, and ordered events without loss o
   await vi.advanceTimersByTimeAsync(0);
   expect(delivery).toEqual(["hello"]);
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 3, seq: 3 });
-  const acquired = await takeEarlyGatewaySubscription(boot.client, key, { initialHistory });
-  expect(acquired?.initialHistory).toEqual({ ok: true, payload: { messages: ["snapshot"] } });
+  await preloadSessionMessageSubscriptions();
+  const { gateway } = createGatewayHarness(boot.client);
+  const sessions = createTestSessionCapability(gateway);
+  const [acquired, peer] = await Promise.all([
+    sessions.subscribeMessages(key, { initialHistory }),
+    sessions.subscribeMessages(key, { initialHistory }),
+  ]);
+  expect(peer.key).toBe(key);
+  expect(acquired.initialHistory).toEqual({ ok: true, payload: { messages: ["snapshot"] } });
   await vi.advanceTimersByTimeAsync(0);
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 4, seq: 4 });
   expect(delivery).toEqual(["hello", 1, 2, 3, 4]);
@@ -87,6 +100,205 @@ it("hands off one connection, initial history, and ordered events without loss o
       .filter((method) => method === "sessions.messages.subscribe"),
   ).toHaveLength(1);
   expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+});
+
+it.each([
+  "opening reply first",
+  "other reply first",
+  "changed cursor",
+  "split before claim",
+  "disconnect before claim",
+  "replacement before claim",
+])("streams the other pane during handoff (%s)", async (order) => {
+  const otherFirst = order !== "opening reply first";
+  const changed = order === "changed cursor";
+  const connection = await handshake();
+  const { socket } = connection;
+  const initial = await acceptHello(connection);
+  const { gateway, emitEvent, publish } = createGatewayHarness(boot.client);
+  const received: unknown[] = [];
+  gateway.subscribeEvents((event) => received.push(event.payload));
+  expect(boot.adopt({ ...options, onEvent: emitEvent })).toBe(boot.client);
+  await preloadSessionMessageSubscriptions();
+  const firstPane = createTestSessionCapability(gateway);
+  const secondPane = createTestSessionCapability(gateway);
+  const claim = () =>
+    firstPane.subscribeMessages(key, {
+      initialHistory: changed ? { ...initialHistory, cursor: "new-cursor" } : initialHistory,
+    });
+  const first = order.endsWith("before claim") ? undefined : claim();
+  void first?.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(0);
+  location.href = `${href}-other`;
+  const otherKey = "agent:main:other";
+  const second = secondPane.subscribeMessages(otherKey, { initialHistory });
+  void second.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(0);
+  const frames = () => socket.sent.map((value) => JSON.parse(value));
+  const subscriptions = frames().filter((frame) => frame.method === "sessions.messages.subscribe");
+  expect(subscriptions).toHaveLength(2);
+  expect(subscriptions[1].params.key).toBe(otherKey);
+  const firstHistory = { ok: true, payload: { messages: ["first"] } };
+  const secondHistory = { ok: true, payload: { messages: ["second"] } };
+  const firstReply = gatewaySuccessFrame(initial.id, { key, initialHistory: firstHistory });
+  if (!otherFirst) {
+    socket.emitMessage(firstReply);
+  }
+  socket.emitMessage(
+    gatewaySuccessFrame(subscriptions[1].id, { key: otherKey, initialHistory: secondHistory }),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(second).resolves.toMatchObject({ key: otherKey, initialHistory: secondHistory });
+  const delta = {
+    sessionKey: otherKey,
+    runId: "other-run",
+    seq: 1,
+    state: "delta",
+    message: { role: "assistant", content: "Live" },
+  };
+  socket.emitMessage({ type: "event", event: "chat", payload: delta });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toEqual([delta]);
+  await vi.advanceTimersByTimeAsync(11_000);
+  const final = { ...delta, state: "final", seq: 2 };
+  socket.emitMessage({ type: "event", event: "chat", payload: final });
+  expect(received).toEqual([delta, final]);
+  expect(socket.lastClose).toBeNull();
+  if (order === "disconnect before claim" || order === "replacement before claim") {
+    if (order === "replacement before claim") {
+      socket.emitMessage(firstReply);
+      await vi.advanceTimersByTimeAsync(0);
+      boot.client.stop();
+      publish(false, null);
+    } else {
+      socket.emitClose(1006, "restart");
+    }
+    expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+    return;
+  }
+  const opening = first ?? claim();
+  if (otherFirst) {
+    socket.emitMessage(firstReply);
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(frames().filter((frame) => frame.method === "sessions.messages.unsubscribe")).toEqual([]);
+  expect(frames().filter((frame) => frame.method === "sessions.messages.subscribe")).toHaveLength(
+    2,
+  );
+  const claimed = await opening;
+  expect(claimed.key).toBe(key);
+  expect(claimed.initialHistory).toEqual(changed ? undefined : firstHistory);
+  expect(received).toEqual([delta, final]);
+  expect(socket.lastClose).toBeNull();
+  expect(wsInstances).toHaveLength(1);
+});
+
+it.each(["alone", "peer", "backoff", "timeout", "timeout-peer", "timeout-upgrade-peer"])(
+  "retains an abandoned adopted reader through failed releases (%s)",
+  async (mode) => {
+    const connection = await handshake();
+    const { socket } = connection;
+    const initial = await acceptHello(connection);
+    expect(boot.adopt(options)).toBe(boot.client);
+    await preloadSessionMessageSubscriptions();
+    const { gateway } = createGatewayHarness(boot.client);
+    const sessions = createTestSessionCapability(gateway);
+    const view = new AbortController();
+    const timeout = mode.startsWith("timeout");
+    const upgrade = mode === "timeout-upgrade-peer";
+    const frames = (method: string) =>
+      socket.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.method === method);
+    const releases = () => frames("sessions.messages.unsubscribe");
+    const params = { key, subscriptionId: initial.params.subscriptionId };
+    const failed = expect(
+      sessions.subscribeMessages(key, {
+        initialHistory,
+        signal: view.signal,
+        includeLiveToolOutput: upgrade,
+      }),
+    ).rejects.toMatchObject({ code: timeout ? "CLIENT_TIMEOUT" : "UNAVAILABLE" });
+    let pending = initial;
+    if (upgrade) {
+      socket.emitMessage(gatewaySuccessFrame(initial.id, { key }));
+      await vi.advanceTimersByTimeAsync(0);
+      pending = frames("sessions.messages.subscribe")[1];
+      expect(pending.params).toEqual({ ...params, includeLiveToolOutput: true });
+    }
+    view.abort();
+    socket.emitMessage(gatewaySuccessFrame(pending.id, { key }));
+    await vi.advanceTimersByTimeAsync(0);
+    const busy = { code: "UNAVAILABLE", message: "busy", retryable: true, retryAfterMs: 20 };
+    expect(releases()).toMatchObject([{ params }]);
+    if (timeout) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      socket.emitMessage({ type: "event", event: "tick" });
+      await vi.advanceTimersByTimeAsync(15_000);
+    } else {
+      socket.emitMessage(gatewayErrorFrame(releases()[0].id, busy));
+    }
+    if (mode === "backoff") {
+      await vi.advanceTimersByTimeAsync(10);
+      sessions.dispose();
+      await vi.advanceTimersByTimeAsync(10);
+      await failed;
+      expect(releases()).toMatchObject([{ params }, { params }]);
+      socket.emitMessage(gatewaySuccessFrame(releases()[1].id, {}));
+      await vi.advanceTimersByTimeAsync(20);
+      expect(releases()).toHaveLength(2);
+      return;
+    }
+    if (!timeout) {
+      await vi.advanceTimersByTimeAsync(20);
+      expect(releases()).toMatchObject([{ params }, { params }]);
+      socket.emitMessage(gatewayErrorFrame(releases()[1].id, busy));
+    }
+    await failed;
+    const peer = mode.endsWith("peer") ? createTestSessionCapability(gateway) : undefined;
+    const reopened = peer?.subscribeMessages(key);
+    if (peer && timeout) {
+      await vi.advanceTimersByTimeAsync(0);
+      const subscriptions = frames("sessions.messages.subscribe");
+      expect(subscriptions).toHaveLength(upgrade ? 3 : 2);
+      const reader = subscriptions.at(-1);
+      expect(reader.params).toEqual(params);
+      socket.emitMessage(gatewaySuccessFrame(reader.id, { key }));
+    }
+    await reopened;
+    sessions.dispose();
+    const previous = timeout ? 1 : 2;
+    if (peer) {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(releases()).toHaveLength(previous);
+      peer.dispose();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releases()).toHaveLength(previous + 1);
+    expect(releases()[previous].params).toEqual(params);
+    socket.emitMessage(gatewaySuccessFrame(releases()[previous].id, {}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.lastClose).toBeNull();
+  },
+);
+
+it("releases the early buffer without restarting an adopted handshake", async () => {
+  const { socket, connect } = await handshake();
+  const onHello = vi.fn();
+  expect(boot.adopt({ ...options, clientName: "openclaw-control-ui", onHello })).toBe(boot.client);
+  await vi.advanceTimersByTimeAsync(32_000);
+  expect(socket.lastClose).toBeNull();
+  expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHello).toHaveBeenCalledOnce();
+  expect(wsInstances).toHaveLength(1);
+  expect(socket.sent).toHaveLength(1);
+});
+
+it("retires the early socket when the adopting client is not the Control UI", () => {
+  expect(boot.adopt({ ...options, clientName: "openclaw-ios" })).toBeNull();
+  expect(wsInstances[0]?.readyState).toBe(3);
 });
 
 it("delivers hello once when it arrives during adoption", async () => {
@@ -101,12 +313,12 @@ it("keeps live delivery when the pane needs a different initial history request"
   const connection = await handshake();
   const { socket } = connection;
   const subscribe = await acceptHello(connection);
-  socket.emitMessage({
-    type: "res",
-    id: subscribe.id,
-    ok: true,
-    payload: { key, initialHistory: { ok: true, payload: { messages: ["old snapshot"] } } },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(subscribe.id, {
+      key,
+      initialHistory: { ok: true, payload: { messages: ["old snapshot"] } },
+    }),
+  );
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 1, seq: 1 });
   await vi.advanceTimersByTimeAsync(0);
   const onEvent = vi.fn();
@@ -122,6 +334,54 @@ it("keeps live delivery when the pane needs a different initial history request"
   expect(wsInstances).toHaveLength(1);
 });
 
+it.each([false, true])(
+  "admits inline output and retires the early snapshot (approvals: %s)",
+  async (approvals) => {
+    const connection = await handshake();
+    const { socket } = connection;
+    const initial = await acceptHello(
+      connection,
+      approvals ? { role: "operator", scopes: ["operator.approvals"] } : undefined,
+    );
+    socket.emitMessage(
+      gatewaySuccessFrame(initial.id, {
+        key,
+        initialHistory: { ok: true, payload: { messages: ["early snapshot"] } },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(boot.adopt(options)).toBe(boot.client);
+    const pending = takeEarlyGatewaySubscription(boot.client, key, {
+      initialHistory,
+      includeLiveToolOutput: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const upgrade = socket.sent
+      .map((value) => JSON.parse(value))
+      .filter((frame) => frame.method === "sessions.messages.subscribe")[1];
+    expect(upgrade.params).toEqual({
+      key,
+      subscriptionId: initial.params.subscriptionId,
+      includeLiveToolOutput: true,
+      ...(approvals ? { includeApprovals: true } : {}),
+    });
+    socket.emitMessage(
+      gatewaySuccessFrame(upgrade.id, {
+        key,
+        ...(approvals ? { approvalReplay: { exec: ["current-approval"] } } : {}),
+      }),
+    );
+    const subscription = await pending;
+    expect(subscription?.includeLiveToolOutput).toBe(true);
+    if (approvals) {
+      expect(subscription?.includeApprovals).toBe(true);
+      expect(subscription?.approvalReplay).toEqual({ exec: ["current-approval"] });
+    }
+    expect(subscription).not.toHaveProperty("initialHistory");
+    expect(wsInstances).toHaveLength(1);
+  },
+);
+
 it("prepares authorized approval replay on the same observer before the pane attaches", async () => {
   const connection = await handshake();
   const { socket } = connection;
@@ -132,16 +392,13 @@ it("prepares authorized approval replay on the same observer before the pane att
     scopes: ["operator.approvals"],
   });
   expect(initial.params.includeApprovals).toBe(true);
-  socket.emitMessage({
-    type: "res",
-    id: initial.id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(initial.id, {
       key,
       initialHistory: { ok: true, payload: { messages: ["snapshot"] } },
       approvalReplay: { exec: ["pending-approval"] },
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   expect(boot.adopt(options)).toBe(boot.client);
   const result = await takeEarlyGatewaySubscription(boot.client, key, {
@@ -166,12 +423,12 @@ it("leaves the foreground handoff available to unrelated narration consumers", a
     await takeEarlyGatewaySubscription(boot.client, "agent:main:other", { mode: "narration" }),
   ).toBeNull();
   expect(await takeEarlyGatewaySubscription(boot.client, key, { mode: "narration" })).toBeNull();
-  socket.emitMessage({
-    type: "res",
-    id: initial.id,
-    ok: true,
-    payload: { key, initialHistory: { ok: true, payload: { messages: ["snapshot"] } } },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(initial.id, {
+      key,
+      initialHistory: { ok: true, payload: { messages: ["snapshot"] } },
+    }),
+  );
   const result = await takeEarlyGatewaySubscription(boot.client, key, { initialHistory });
   expect(result?.initialHistory).toEqual({ ok: true, payload: { messages: ["snapshot"] } });
   expect(wsInstances).toHaveLength(1);
@@ -188,16 +445,13 @@ it("counts approval replay against the retained byte bound", async () => {
     role: "operator",
     scopes: ["operator.approvals"],
   });
-  socket.emitMessage({
-    type: "res",
-    id: request().id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(request().id, {
       key,
       initialHistory: { ok: true, payload: { messages: [] } },
       approvalReplay: { oversized: "x".repeat(1024 * 1024) },
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   expect(boot.adopt(options)).toBeNull();
   expect(socket.readyState).toBe(3);
@@ -212,12 +466,9 @@ it.each(["route", "timeout", "overflow"])(
     } else if (reason === "timeout") {
       await vi.advanceTimersByTimeAsync(10_000);
     } else {
-      socket.emitMessage({
-        type: "res",
-        id: connect.id,
-        ok: true,
-        payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-      });
+      socket.emitMessage(
+        gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+      );
       for (let index = 1; index <= 257; index++) {
         socket.emitMessage({ type: "event", event: "boot-proof", payload: index, seq: index });
       }
@@ -229,12 +480,13 @@ it.each(["route", "timeout", "overflow"])(
 
 it("hands rejected authentication to the login owner without repeating connect", async () => {
   const { socket, connect } = await handshake();
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: false,
-    error: { code: "UNAUTHORIZED", message: "rejected", details: { code: "AUTH_TOKEN_MISMATCH" } },
-  });
+  socket.emitMessage(
+    gatewayErrorFrame(connect.id, {
+      code: "UNAUTHORIZED",
+      message: "rejected",
+      details: { code: "AUTH_TOKEN_MISMATCH" },
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   const onHello = vi.fn();
   const onClose = vi.fn();
@@ -252,12 +504,13 @@ it.each([false, true])(
   "preserves retryable admission before attachment (retry first: %s)",
   async (retryFirst) => {
     const { socket, connect } = await handshake();
-    socket.emitMessage({
-      type: "res",
-      id: connect.id,
-      ok: false,
-      error: { code: "UNAVAILABLE", message: "temporarily unavailable", retryable: true },
-    });
+    socket.emitMessage(
+      gatewayErrorFrame(connect.id, {
+        code: "UNAVAILABLE",
+        message: "temporarily unavailable",
+        retryable: true,
+      }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     const onHello = vi.fn();
     const onClose = vi.fn();
@@ -278,12 +531,9 @@ it.each([false, true])(
     await vi.advanceTimersByTimeAsync(1_000);
     expect(wsInstances).toHaveLength(2);
     const retry = await handshake();
-    retry.socket.emitMessage({
-      type: "res",
-      id: retry.connect.id,
-      ok: true,
-      payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-    });
+    retry.socket.emitMessage(
+      gatewaySuccessFrame(retry.connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+    );
     retry.socket.emitMessage({ type: "event", event: "boot-proof", payload: "retry", seq: 1 });
     await vi.advanceTimersByTimeAsync(0);
     if (retryFirst) {
@@ -299,12 +549,9 @@ it.each([false, true])(
 
 it("drops buffered events on reconnect and leaves recovery with the protocol owner", async () => {
   const { socket, connect } = await handshake();
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+  );
   socket.emitMessage({ type: "event", event: "boot-proof", payload: "retired", seq: 1 });
   const onEvent = vi.fn();
   const onClose = vi.fn();
@@ -346,4 +593,178 @@ it("delivers a rejected early subscription to the existing read-retry owner", as
   expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ payload: 1 }));
   expect(wsInstances).toHaveLength(1);
   expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+});
+
+it("does not admit history after retirement while its runtime is loading", async () => {
+  const loading = Promise.withResolvers<void>();
+  vi.resetModules();
+  vi.doMock("../lib/sessions/session-message-subscriptions.runtime.ts", async (importOriginal) => {
+    await loading.promise;
+    return importOriginal();
+  });
+  try {
+    window.dispatchEvent = () => true;
+    const deferred = await import("./gateway-boot.ts");
+    boot.client.stop();
+    boot = new deferred.EarlyGateway(options, key, initialHistory, href);
+    const { socket, connect } = await handshake();
+    socket.emitMessage(
+      gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    vi.stubGlobal("location", { href: `${href}-other` });
+    expect(boot.adopt(options)).toBeNull();
+    loading.resolve();
+    await vi.dynamicImportSettled();
+    expect(socket.sent.map((value) => JSON.parse(value).method)).toEqual(["connect"]);
+    expect(socket.readyState).toBe(3);
+  } finally {
+    loading.resolve();
+    vi.doUnmock("../lib/sessions/session-message-subscriptions.runtime.ts");
+  }
+});
+
+it.each([false, true])(
+  "gates identity-only early approval replay on the advertised recipient capability: %s",
+  async (advertised) => {
+    const connection = await handshake();
+    const subscription = await acceptHello(
+      connection,
+      {
+        role: "operator",
+        scopes: ["operator.sessions.read"],
+        profileActivityViewerId: "creator",
+      },
+      { capabilities: advertised ? ["session-approval-recipients-v1"] : [] },
+    );
+    expect(subscription.params.includeApprovals === true).toBe(advertised);
+  },
+);
+
+it("requests approval replay only for an authenticated profile, not a bare principal", async () => {
+  const { canSubscribeSessionApprovals } = await import("../app/session-approval-access.ts");
+  const hello: GatewayHelloOk = {
+    type: "hello-ok",
+    protocol: PROTOCOL_VERSION,
+    auth: { role: "operator", scopes: ["operator.sessions.read"] },
+    features: { capabilities: ["session-approval-recipients-v1"] },
+  };
+  expect(canSubscribeSessionApprovals(hello, undefined, { id: "principal" })).toBe(false);
+  const profile = { id: "creator", identity: { type: "profile" as const, id: "creator" } };
+  expect(canSubscribeSessionApprovals(hello, undefined, profile)).toBe(true);
+});
+
+it("keeps the offered catalog receipt through the adopted transport's reconnect hello", async () => {
+  const { socket, connect } = await handshake();
+  const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+  socket.emitMessage({ type: "res", id: connect.id, ok: true, payload: hello });
+  await vi.dynamicImportSettled();
+  const revision = "a".repeat(43);
+  const target = { sessionKey: key };
+  let offered: string | undefined;
+  const receive = vi.fn();
+  boot.adopt({
+    ...options,
+    get modelCatalog() {
+      offered = undefined;
+      return target;
+    },
+    get knownModelCatalogRevision() {
+      return (offered = revision);
+    },
+    onEvent(event) {
+      if (offered === (event.payload as { revision?: string }).revision) {
+        receive(event);
+      }
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  socket.emitClose(1006, "reconnect");
+  await vi.advanceTimersByTimeAsync(1_000);
+  const next = wsInstances.at(-1)!;
+  next.emitOpen();
+  next.emitConnectChallenge({
+    nonce: "reconnect-nonce",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot", "model-catalog-revision"],
+  });
+  await boot.client.connectSent;
+  const request = JSON.parse(next.sent.at(-1)!);
+  expect(request.params.knownModelCatalogRevision).toBe(revision);
+  next.emitMessage({ type: "res", id: request.id, ok: true, payload: hello });
+  await vi.dynamicImportSettled();
+  const payload = { target, scope: target, revision, unchanged: true };
+  next.emitMessage({ type: "event", event: "models.snapshot", payload });
+  expect(receive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ payload }));
+});
+
+it.each([false, true])(
+  "adopts only the catalog target actually negotiated before hello: %s",
+  async (supported) => {
+    boot.client.stop();
+    const target = { sessionKey: key };
+    boot = new EarlyGateway({ ...options, modelCatalog: target }, key, undefined, href);
+    const socket = wsInstances.at(-1)!;
+    socket.emitOpen();
+    socket.emitConnectChallenge({
+      nonce: "early-catalog",
+      ts: 1_800_000_000_000,
+      capabilities: supported ? ["model-catalog-snapshot"] : [],
+    });
+    await boot.client.connectSent;
+    const frame = JSON.parse(socket.sent.at(-1)!);
+    expect(frame.params.modelCatalog).toEqual(supported ? target : undefined);
+    const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+    socket.emitMessage({ type: "res", id: frame.id, ok: true, payload: hello });
+    await vi.dynamicImportSettled();
+    const select = vi.fn(() => ({ sessionKey: "agent:main:different" }));
+    const onHello = vi.fn();
+    expect(
+      boot.adopt({
+        ...options,
+        get modelCatalog() {
+          return select();
+        },
+        onHello,
+      }),
+    ).toBe(boot.client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(select).not.toHaveBeenCalled();
+    expect(onHello).toHaveBeenCalledExactlyOnceWith(hello, frame.params.modelCatalog);
+  },
+);
+
+it("drops the provisional early catalog when a socket closes before hello", async () => {
+  boot.client.stop();
+  const target = { sessionKey: key };
+  boot = new EarlyGateway({ ...options, modelCatalog: target }, key, undefined, href);
+  const first = wsInstances.at(-1)!;
+  first.emitOpen();
+  first.emitConnectChallenge({
+    nonce: "before-close",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot"],
+  });
+  await boot.client.connectSent;
+  expect(JSON.parse(first.sent.at(-1)!).params.modelCatalog).toEqual(target);
+  const onHello = vi.fn();
+  const replacement = { sessionKey: "agent:main:replacement" };
+  expect(boot.adopt({ ...options, modelCatalog: replacement, onHello })).toBe(boot.client);
+  first.emitClose(1006, "connection lost before hello");
+  await vi.advanceTimersByTimeAsync(2_000);
+  const ws = wsInstances.at(-1)!;
+  expect(ws).not.toBe(first);
+  ws.emitOpen();
+  ws.emitConnectChallenge({
+    nonce: "replacement",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot"],
+  });
+  await boot.client.connectSent;
+  const connectFrame = JSON.parse(ws.sent.at(-1)!);
+  expect(connectFrame.params.modelCatalog).toEqual(replacement);
+  const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+  ws.emitMessage({ type: "res", id: connectFrame.id, ok: true, payload: hello });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHello).toHaveBeenCalledExactlyOnceWith(hello, undefined);
 });

@@ -1,4 +1,3 @@
-// Bootstrap consumers use the same syntax without loading config or package aliases.
 export function parseDiagnosticEnvFlags(raw?: string): {
   flags: string[];
   disablesAll: boolean;

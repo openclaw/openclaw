@@ -6,7 +6,6 @@ type ActorLane = {
   retired: boolean;
 };
 
-/** Serializes each current actor lane without retaining a history of retired lanes. */
 export class SessionActorQueue {
   private readonly lanes = new Map<string, ActorLane>();
   private pendingCount = 0;
@@ -15,7 +14,6 @@ export class SessionActorQueue {
     return this.pendingCount;
   }
 
-  /** Holds a generation until the caller releases its cleanup/operation custody. */
   capture(actorKey: string) {
     let lane = this.lanes.get(actorKey);
     if (!lane) {
@@ -66,7 +64,6 @@ export class SessionActorQueue {
     }
   }
 
-  /** Fresh work bypasses a stuck lane; only outstanding operations retain the retired token. */
   rotate(actorKey: string): void {
     const lane = this.lanes.get(actorKey);
     if (lane) {

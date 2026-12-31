@@ -4,7 +4,11 @@ import { isUpdatePostInstallVerificationDeferred } from "../../infra/update-run-
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
-import { restoreFailedUpdateDatabases } from "./update-command-database-backup.js";
+import { checkActivatedRelease } from "./update-command-activated-check.js";
+import {
+  adoptUpdateBootDatabaseWrites,
+  restoreFailedUpdateDatabases,
+} from "./update-command-database-backup.js";
 import type { MutableUpdateExecutionParams } from "./update-command-execution.types.js";
 import {
   recordMutableUpdateInterruption,
@@ -33,6 +37,12 @@ export async function settleMutableUpdateResult(
   const { databaseBackup, databaseCaptureStep, activationSteps, packageTransaction } = settlement;
   const originalRun = settlement.originalRun;
   let result = recordMutableUpdateInterruption(opts, settlement.result);
+  const boot = () =>
+    checkActivatedRelease(params, result, settlement.env, settlement.assertCurrent);
+  result =
+    databaseBackup && originalRun && result.status === "ok" && !params.shouldRestart
+      ? await adoptUpdateBootDatabaseWrites(databaseBackup, settlement.env ?? originalRun.env, boot)
+      : await boot();
   if (
     result.status === "ok" &&
     opts.restart === false &&
@@ -55,10 +65,6 @@ export async function settleMutableUpdateResult(
     settlement.doctorDelegated &&
     !hasCommandProcessCleanupError(settlement.failure?.cause);
   if (databaseBackup && originalRun && result.status === "error" && doctorSettled) {
-    // A legacy Doctor has no attributable migration receipt. Leave compatible
-    // databases in place; the rollback owner checks schemas before restoring.
-    // Execution has not entered finalization or admitted any candidate Gateway.
-    // Restore before schema inspection can hand an incompatible ledger to the candidate.
     await runMutableUpdateRecovery(() =>
       restoreFailedUpdateDatabases({
         backup: databaseBackup,

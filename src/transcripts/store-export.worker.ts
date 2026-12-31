@@ -1,5 +1,6 @@
 import type { TranscriptUtterance } from "../../packages/gateway-protocol/src/schema/transcripts.js";
 import { executeSqliteQueryTakeFirstSync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
+import { commitPostgresReadSnapshot } from "../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
@@ -41,7 +42,6 @@ function* iterateArtifact(
   if (head === 0) {
     return;
   }
-  // One cursor retains the fixed head without one SELECT per 64 exported rows.
   for (const row of iterateSqliteQuerySync(
     database,
     meetingTranscriptUtteranceQuery(database, session)
@@ -53,7 +53,6 @@ function* iterateArtifact(
   }
 }
 
-/** One read-only snapshot spans every bounded chunk and the final notes. */
 export async function streamTranscriptExportInWorker(
   input: OpenClawStateReadRequest,
   command: TranscriptExportCommand,
@@ -134,8 +133,11 @@ export async function streamTranscriptExportInWorker(
     }
   }
   try {
-    if (db.isTransaction) {
-      db.exec("ROLLBACK"); // sqlite-allow-raw -- End the snapshot before releasing its reader.
+    if (db.isTransaction && result.ok && !errors.length && isPostgresSqlConnection(db)) {
+      commitPostgresReadSnapshot(db);
+    } else if (db.isTransaction) {
+      // sqlite-allow-raw -- End the snapshot before releasing its reader.
+      db.exec("ROLLBACK");
     }
   } catch (error) {
     errors.push(error);

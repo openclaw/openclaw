@@ -77,6 +77,8 @@ async function installNative(page: Page) {
             switch (command) {
               case "discover_gateways":
                 return [];
+              case "gateway_profile_request":
+                return { profiles: [], selectedId: null };
               case "build_info":
                 return { platform: "linux", releaseBuild: false };
               case "bootstrap":
@@ -265,6 +267,32 @@ async function startReply(native: Native, agentId: string, text: string) {
 }
 
 suite.define(() => {
+  it.each(["index.html", "gateways.html"])(
+    "follows live reduced motion changes for the logo on %s",
+    async (file) => {
+      await suite.withPage({ reducedMotion: "reduce" }, async ({ page }) => {
+        await installNative(page);
+        await page.goto(`${suite.server.baseUrl}companion/${file}`);
+        const logo = page.locator(".brand img");
+        const expectLogo = (asset: string) =>
+          expect
+            .poll(() =>
+              logo.evaluate(async (img: HTMLImageElement) => {
+                await img.decode();
+                return [img.currentSrc, img.width, img.height];
+              }),
+            )
+            .toEqual([new URL(asset, page.url()).href, 22, 22]);
+
+        await expectLogo("favicon-still.svg");
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await expectLogo("favicon.svg");
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await expectLogo("favicon-still.svg");
+      });
+    },
+  );
+
   it("keeps remote setup drafts and authentication usable across appearance changes", async () => {
     await withNative("light", [560, 900], async (page, native, form) => {
       await page.goto(`${suite.server.baseUrl}companion/index.html`);
@@ -311,7 +339,7 @@ suite.define(() => {
       expect(await native.requests("connect_remote_gateway")).toHaveLength(1);
       await form.field("Gateway port").fill("18789");
       await form.field("Gateway port").press("Enter");
-      await status(page, "Opening the remote dashboard");
+      await status(page, "Opening the remote Gateway");
       await expectRequest(
         native,
         "connect_remote_gateway",
@@ -425,6 +453,8 @@ suite.define(() => {
         await page.getByRole("region", { name: "Agent reply", exact: true }).waitFor();
         await expectRequest(native, "quickchat_send", {
           message: "Please summarize the project notes.",
+          displayedAgentId: "writer",
+          expectedReply: null,
         });
         expect(await message.inputValue()).toBe("");
         const reply = await startReply(native, "writer", "The project is ready.");

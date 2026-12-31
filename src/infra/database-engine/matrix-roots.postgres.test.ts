@@ -219,7 +219,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         await expect(preflight()).rejects.toThrow(
           "Run openclaw doctor --fix first, then retry port. If a named plugin is disabled, enable it for repair.",
         );
-        // Complete Doctor's retained-root scan before porting, then keep testing a disabled plugin.
         const repairConfig: OpenClawConfig = {
           ...config,
           plugins: { entries: { matrix: { enabled: true } } },
@@ -248,7 +247,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         async function collectManifests(root: string, includeOperations = true): Promise<void> {
           for (const entry of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
             const file = path.join(root, entry.name);
-            // Nested PostgreSQL exports have their own manifest contract.
             if (entry.isDirectory() && includeOperations) {
               await collectManifests(file, false);
             } else if (entry.name === "manifest.json") {
@@ -296,7 +294,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
     return roots;
   }
 
-  // Green CI runs 39068774273/39071119824 measured p95 at 310s across the real root round trip.
   it("ports every retained token/account root with the state family and restores fresh namespaces", async () => {
     await withRoots(async (state, files, config, expectCredentials) => {
       const expected = files.map(sqliteEntries);
@@ -446,7 +443,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         expect(restoredEntries.anchor.storeId).toBe(physical[index]!.anchor.storeId);
         expect(restoredEntries.entries).toEqual(expected[index]);
       }
-      // The native agent above exists only to prove backup registry coverage.
       await client.query(
         `DELETE FROM "${globalAnchor.namespace}".agent_databases WHERE agent_id = 'retained'`,
       );
@@ -504,7 +500,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         expect(files.map(sqliteEntries)).toEqual(expected);
       });
     },
-    // Green CI runs 39068774273/39071119824 measured p95 at 190s for interrupted-root recovery.
     400_000,
   );
 });

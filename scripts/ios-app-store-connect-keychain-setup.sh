@@ -177,7 +177,7 @@ if [[ "$WRITE_ENV" -eq 1 ]]; then
   upsert_env_line "$ENV_FILE" "APP_STORE_CONNECT_ISSUER_ID" "$ISSUER_ID"
   upsert_env_line "$ENV_FILE" "APP_STORE_CONNECT_KEYCHAIN_SERVICE" "$SERVICE"
   upsert_env_line "$ENV_FILE" "APP_STORE_CONNECT_KEYCHAIN_ACCOUNT" "$ACCOUNT"
-  # Remove file/path based keys so Keychain is used by default.
+
   delete_env_line "$ENV_FILE" "APP_STORE_CONNECT_KEY_PATH"
   delete_env_line "$ENV_FILE" "APP_STORE_CONNECT_KEY_CONTENT"
   delete_env_line "$ENV_FILE" "APP_STORE_CONNECT_API_KEY_PATH"

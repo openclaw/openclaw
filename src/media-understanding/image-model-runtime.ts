@@ -1,33 +1,15 @@
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveModelAsync } from "../agents/embedded-agent-runner/model.js";
 import { isMinimaxVlmModel } from "../agents/minimax-vlm.js";
-import {
-  applySecretRefHeaderSentinels,
-  getApiKeyForModelCore,
-  requireApiKey,
-} from "../agents/model-auth.js";
+import { requireApiKey } from "../agents/model-auth.js";
 import { normalizeModelRef } from "../agents/model-selection.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   type PreparedModelRuntimeSnapshot,
 } from "../agents/prepared-model-runtime.js";
 import { acquirePreparedModelRuntimeSnapshotInvocation } from "../agents/prepared-model-runtime.resources.js";
-import { resolveProviderModelMaterializationAuthMode } from "../agents/provider-model-route-auth.js";
-import { applyPreparedRuntimeAuthToModel } from "../agents/provider-request-config.js";
-import { protectPreparedProviderRuntimeAuth } from "../agents/provider-runtime-auth-protection.js";
-import { providerUsesCredentialScopedModelMetadata } from "../agents/runtime-plan/credential-scoped-model.js";
-import { getModelRegistryRuntime } from "../agents/sessions/model-registry-runtime.js";
-import { bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
+import { prepareModelWithCredentials } from "../agents/simple-completion-runtime.js";
 import type { Model } from "../llm/types.js";
-import {
-  attachProviderAuthAuthority,
-  getProviderAuthAuthority,
-} from "../plugins/provider-auth-authority.js";
-import {
-  attachModelProviderRuntimePluginHandle,
-  resolveProviderRuntimePluginHandle,
-} from "../plugins/provider-hook-runtime.js";
-import { prepareProviderRuntimeAuth } from "../plugins/provider-runtime.runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { ImageDescriptionRequest } from "./provider-types.js";
 
@@ -74,7 +56,6 @@ function requireImageCapableModel(params: {
   if (params.model.input?.includes("image")) {
     return params.model;
   }
-  // Keep MiniMax's unknown-model signal so its dedicated VLM fallback remains reachable.
   if (isMinimaxVlmModel(params.resolvedProvider, params.resolvedModel)) {
     throw new Error(`Unknown model: ${params.resolvedProvider}/${params.resolvedModel}`);
   }
@@ -126,7 +107,6 @@ export async function resolveImageRuntime(
           loadRuntimePlugins: true,
           runtimePluginPurpose: "isolated-completion",
         },
-        // The request already chose a model; full inventory discovery must stay outside setup.
         {
           catalogMode: "static",
           abortSignal: params.signal,
@@ -144,7 +124,6 @@ export async function resolveImageRuntime(
           },
         },
       );
-  // The operation owns release before setup can leave asynchronous cleanup behind.
   const runPrepared = <T>(run: () => T): T =>
     preparedRuntimeLease.run(() =>
       withPluginRuntimeGenerationScope(preparedRuntimeLease.snapshot, run),
@@ -164,8 +143,6 @@ export async function resolveImageRuntime(
     preparedModelRuntime: preparedRuntime,
     ...(preparedWorkspaceDir ? { workspaceDir: preparedWorkspaceDir } : {}),
   };
-  // Media request types carry this agent-owned handle opaquely to avoid importing the agent
-  // runtime graph into provider contracts. This is the sole boundary that consumes its stores.
   const preparedStores = preparedRuntime.createStores() as Required<
     Pick<NonNullable<Parameters<typeof resolveModelAsync>[4]>, "authStorage" | "modelRegistry">
   >;
@@ -187,7 +164,6 @@ export async function resolveImageRuntime(
       preparedParams.cfg,
       resolveOptions,
     );
-    // Setup may have closed during model lookup; do not start auth for a late result.
     params.signal?.throwIfAborted();
     let model = requireImageCapableModel({
       model: resolved.model,
@@ -196,110 +172,40 @@ export async function resolveImageRuntime(
       requestedProvider: params.provider,
       requestedModel: params.model,
     });
-    const { authStorage, modelRegistry } = resolved;
-    const modelRuntime = getModelRegistryRuntime(modelRegistry);
-    const bindPreparedModel = (candidate: Model): Model => {
-      const requestModel = applySecretRefHeaderSentinels(candidate, preparedParams.cfg);
-      const providerRuntimeHandle = resolveProviderRuntimePluginHandle({
-        provider: requestModel.provider,
-        modelId: requestModel.id,
-        config: preparedParams.cfg,
-        workspaceDir: preparedParams.workspaceDir,
-        env: process.env,
-        pluginMetadataSnapshot: preparedRuntime.metadataSnapshot,
-      });
-      return bindModelLlmRuntime(
-        attachModelProviderRuntimePluginHandle(requestModel, providerRuntimeHandle),
-        modelRuntime.llmRuntime,
-      );
-    };
-    const apiKeyInfo = await getApiKeyForModelCore({
-      model,
+    const prepared = await prepareModelWithCredentials({
       cfg: preparedParams.cfg,
+      ...(preparedParams.agentId ? { agentId: preparedParams.agentId } : {}),
+      provider: model.provider,
+      modelId: model.id,
+      modelIdSource: "selected",
       agentDir: preparedParams.agentDir,
-      ...(preparedParams.workspaceDir ? { workspaceDir: preparedParams.workspaceDir } : {}),
       profileId: preparedParams.profile,
       preferredProfile: preparedParams.preferredProfile,
-      store: preparedParams.authStore,
-      secretSentinels: true,
+      authStore: preparedParams.authStore,
+      credentialScopedModelMetadata: true,
+      allowMissingApiKeyModes: ["aws-sdk"],
+      allowBundledStaticCatalogFallback: true,
+      skipAgentDiscovery: true,
+      transport: "provider-stream",
+      preparedModelRuntime: preparedRuntime,
+      ...(preparedParams.workspaceDir ? { workspaceDir: preparedParams.workspaceDir } : {}),
+      signal: preparedParams.signal,
     });
     preparedParams.signal?.throwIfAborted();
-    if (
-      providerUsesCredentialScopedModelMetadata({
-        provider: model.provider,
-        modelId: model.id,
-        config: preparedParams.cfg,
-        agentDir: preparedParams.agentDir,
-        workspaceDir: preparedParams.workspaceDir,
-      })
-    ) {
-      const authProfileMode = resolveProviderModelMaterializationAuthMode(apiKeyInfo.mode);
-      const authoritative = await resolveModelAsync(
-        model.provider,
-        model.id,
-        preparedParams.agentDir,
-        preparedParams.cfg,
-        {
-          abortSignal: preparedParams.signal,
-          modelIdSource: "selected",
-          authStorage,
-          modelRegistry,
-          skipAgentDiscovery: true,
-          allowBundledStaticCatalogFallback: true,
-          preparedModelRuntime: preparedParams.preparedModelRuntime as PreparedModelRuntimeSnapshot,
-          ...(preparedParams.workspaceDir ? { workspaceDir: preparedParams.workspaceDir } : {}),
-          ...(apiKeyInfo.profileId
-            ? { authProfileId: apiKeyInfo.profileId }
-            : authProfileMode
-              ? { authProfileMode }
-              : {}),
-        },
-      );
-      preparedParams.signal?.throwIfAborted();
-      model = requireImageCapableModel({
-        model: authoritative.model,
-        resolvedProvider: model.provider,
-        resolvedModel: model.id,
-        requestedProvider: preparedParams.provider,
-        requestedModel: preparedParams.model,
-      });
+    if (!("model" in prepared)) {
+      throw new Error(prepared.error);
     }
-    // Bedrock's runtime client owns AWS credential-chain resolution. Keep the
-    // empty sentinel out of auth storage and pass it through to the stream.
-    if (
-      !apiKeyInfo.apiKey?.trim() &&
-      apiKeyInfo.mode === "aws-sdk" &&
-      model.api === "bedrock-converse-stream"
-    ) {
-      return bindResolvedImageRuntime(preparedParams, "", bindPreparedModel(model), runPrepared);
-    }
-    model = attachProviderAuthAuthority(model, getProviderAuthAuthority(apiKeyInfo));
-    let apiKey = requireApiKey(apiKeyInfo, model.provider);
-    const runtimeAuth = await prepareProviderRuntimeAuth({
-      provider: model.provider,
-      config: preparedParams.cfg,
-      workspaceDir: preparedParams.workspaceDir,
-      env: process.env,
-      context: {
-        config: preparedParams.cfg,
-        workspaceDir: preparedParams.workspaceDir,
-        env: process.env,
-        provider: model.provider,
-        modelId: model.id,
-        model,
-        apiKey,
-        authMode: apiKeyInfo.mode,
-        profileId: apiKeyInfo.profileId,
-      },
+    model = requireImageCapableModel({
+      model: prepared.model,
+      resolvedProvider: model.provider,
+      resolvedModel: model.id,
+      requestedProvider: preparedParams.provider,
+      requestedModel: preparedParams.model,
     });
-    preparedParams.signal?.throwIfAborted();
-    const preparedAuth = protectPreparedProviderRuntimeAuth({
-      provider: model.provider,
-      preparedAuth: runtimeAuth,
-    });
-    apiKey = preparedAuth?.apiKey?.trim() || apiKey;
-    model = applyPreparedRuntimeAuthToModel(model, preparedAuth);
-    authStorage.setRuntimeApiKey(model.provider, apiKey);
-    return bindResolvedImageRuntime(preparedParams, apiKey, bindPreparedModel(model), runPrepared);
+    const apiKey =
+      prepared.auth.mode === "aws-sdk" && model.api === "bedrock-converse-stream"
+        ? (prepared.auth.apiKey ?? "")
+        : requireApiKey(prepared.auth, model.provider);
+    return bindResolvedImageRuntime(preparedParams, apiKey, model, runPrepared);
   });
 }

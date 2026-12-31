@@ -1,17 +1,29 @@
 import { t } from "../../i18n/index.ts";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { showToast } from "../../lib/toast.ts";
 
 type SaveState = { busy: boolean; error: string | null; notice: string | null };
 
 export class CloudWorkerConfigSave {
   readonly state: SaveState = { busy: false, error: null, notice: null };
+  private readonly refusals = new Map<string, AbortController>();
 
   constructor(private readonly notify: () => void) {}
 
   update(patch: Partial<SaveState>) {
     Object.assign(this.state, patch);
     this.notify();
+  }
+
+  dismissRefusal(key: string) {
+    this.refusals.get(key)?.abort();
+  }
+
+  dismissRefusals() {
+    for (const refusal of this.refusals.values()) {
+      refusal.abort();
+    }
   }
 
   async save(
@@ -22,31 +34,65 @@ export class CloudWorkerConfigSave {
         base: Readonly<Record<string, unknown>>,
       ) => { patch: Record<string, unknown>; replacePaths?: string[] } | { error: string };
       note: string;
+      refusalKey?: string;
       canDispatch: () => boolean;
+      canPresent: () => boolean;
       failed: () => string;
+      notStarted: () => string;
       success: () => string;
     },
   ): Promise<boolean> {
     this.update({ busy: true, error: null, notice: null });
+    let pending = true;
+    let refusedBeforeStart = false;
+    const refusalKey = options.refusalKey ?? options.note;
     try {
       const patched = await runtimeConfig.patchFromSnapshot((base) => {
         const built = options.build(base);
-        return "error" in built
-          ? { error: t(`cloudWorkersPage.errors.${built.error}`) }
-          : {
-              options: {
-                raw: built.patch,
-                ...(built.replacePaths ? { replacePaths: built.replacePaths } : {}),
-                note: options.note,
-                canDispatch: options.canDispatch,
-              },
-            };
+        if ("error" in built) {
+          return { error: t(`cloudWorkersPage.errors.${built.error}`) };
+        }
+        if (pending && isCurrent() && options.canPresent()) {
+          this.dismissRefusal(refusalKey);
+        }
+        return {
+          options: {
+            raw: built.patch,
+            ...(built.replacePaths ? { replacePaths: built.replacePaths } : {}),
+            note: options.note,
+            canDispatch: options.canDispatch,
+            reportStartRefusal: () => {
+              if (!pending) {
+                return false;
+              }
+              refusedBeforeStart = true;
+              if (isCurrent() && options.canPresent()) {
+                const controller = new AbortController();
+                this.refusals.set(refusalKey, controller);
+                showToast({
+                  severity: "error",
+                  message: options.notStarted(),
+                  dedupeKey: refusalKey,
+                  signal: controller.signal,
+                  onDismiss: () => {
+                    if (this.refusals.get(refusalKey) === controller) {
+                      this.refusals.delete(refusalKey);
+                    }
+                  },
+                });
+              }
+              return true;
+            },
+          },
+        };
       });
       if (!isCurrent()) {
         return false;
       }
       if (!patched) {
-        this.update({ error: runtimeConfig.state.lastError ?? options.failed() });
+        if (!refusedBeforeStart) {
+          this.update({ error: runtimeConfig.state.lastError ?? options.failed() });
+        }
         return false;
       }
       this.update({ notice: options.success() });
@@ -57,6 +103,7 @@ export class CloudWorkerConfigSave {
       }
       return false;
     } finally {
+      pending = false;
       if (isCurrent()) {
         this.update({ busy: false });
       }

@@ -67,7 +67,6 @@ export function compileStringField(
   if (pattern !== undefined && pattern !== null && !regex) {
     return "uses an unsupported or unsafe pattern constraint.";
   }
-  // The configuration regex guard trims input; schema patterns retain significant whitespace.
   const exactRegex = regex && typeof pattern === "string" ? new RegExp(pattern, "u") : undefined;
   const suggestions = readSuggestions(schema, options);
   if (typeof suggestions === "string") {

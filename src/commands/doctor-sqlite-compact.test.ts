@@ -70,7 +70,6 @@ it.each([
   expect(result.before).toMatchObject({ autoVacuum: 2, freelistPages: 0, walSizeBytes: 0 });
   expect(result.after).toEqual(result.before);
   expect(result).toMatchObject({ integrityCheck: "ok", reclaimedBytes: 0 });
-  // Each call scans the entire file: a no-op must not double that I/O budget.
   expect(integrity).toHaveBeenCalledTimes(1);
   expect(fs.readFileSync(sqlitePath)).toEqual(before);
   expect(afterSuccess).toHaveBeenCalledOnce();

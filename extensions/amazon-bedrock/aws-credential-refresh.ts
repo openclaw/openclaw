@@ -1,10 +1,7 @@
 import type { BedrockRuntimeClientConfig } from "@aws-sdk/client-bedrock-runtime";
 import type { DefaultProviderInit, defaultProvider } from "@aws-sdk/credential-provider-node";
 
-/** Keep shared-file refresh on the chain that actually signs the Bedrock request. */
 export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
-  // Load credentials lazily so discovery/registration and bearer-token requests do
-  // not resolve AWS credentials. Each SDK client retains its own normal chain cache.
   let provider: ReturnType<typeof defaultProvider> | undefined;
   return async (...args: Parameters<ReturnType<typeof defaultProvider>>) => {
     const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
@@ -13,7 +10,6 @@ export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
   };
 }
 
-/** Preserve explicit proxy and bearer authentication ahead of the default AWS chain. */
 export function resolveBedrockRuntimeAuth(
   bearerToken?: string,
 ): Pick<

@@ -1,16 +1,14 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, vi } from "vitest";
-import { vitestWorkerRuntimeAssets } from "../../../scripts/lib/package-root-modules.mts";
-import { resolveSqliteSchemaAssetInputs } from "../../../scripts/lib/sqlite-schema-assets.mts";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
+import { createUpdatePackageRuntime } from "../../infra/update-package-runtime.test-support.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
-import { prepareCompiledSdkHost } from "../../plugins/compiled-sdk-host.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
   createOpenClawTestState,
@@ -59,14 +57,11 @@ vi.mock("./update-command-service.js", async (importOriginal) => ({
   maybeRestartService: mocks.restart,
   tryInstallShellCompletion: vi.fn(),
 }));
-// Native service custody has separate boundary tests; this fixture retains the
-// real plugin lease, artifact ownership, installed adapter, and canonical writer.
 vi.mock("./update-command-service-maintenance.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-service-maintenance.js")>()),
   withGatewayRuntimeArtifactPublication: mocks.publication,
 }));
 
-// The fixture CLI owns lease probes and Doctor phases; triage has its own owner tests.
 vi.mock("../../infra/update-triage.js", () => ({
   prepareUpdateFailureTriage: async () => async () => ({ status: "completed", hint: "" }),
 }));
@@ -122,7 +117,6 @@ export async function setupUpdateLeaseHarness(beforeState?: () => void): Promise
       OPENCLAW_UPDATE_RUN_ID: undefined,
     },
   });
-  // Config-write custody is stored outside the profile; isolate both process owners.
   const control = state.path("control");
   await fs.mkdir(control, { mode: 0o700 });
   vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
@@ -170,59 +164,20 @@ export async function cleanupUpdateLeaseHarness(): Promise<void> {
   await state.cleanup();
 }
 
-let preparedHost: ReturnType<typeof prepareCompiledSdkHost> | undefined;
-
 async function prepareCandidateDoctorRuntime(): Promise<void> {
-  preparedHost ??= prepareCompiledSdkHost([
-    runtimeProcessEntrypoints.updateMigratedFinalize,
-    runtimeProcessEntrypoints.workerNativeLifecycle,
-    runtimeProcessEntrypoints.spawnBroker,
-    runtimeProcessEntrypoints.sqliteWriterAdmission,
-    runtimeProcessEntrypoints.sqliteStore,
-    runtimeProcessEntrypoints.sqliteIntegrity,
-    runtimeProcessEntrypoints.sqliteReadOnly,
-    runtimeProcessEntrypoints.sqliteReadOnlyNativeResource,
-    runtimeProcessEntrypoints.sqliteSnapshotStaging,
-    runtimeProcessEntrypoints.sqliteSourceRevision,
-    runtimeProcessEntrypoints.sharedStateStore,
-    runtimeProcessEntrypoints.stateOwnership,
-    runtimeProcessEntrypoints.stateLeaseHeartbeat,
-    runtimeProcessEntrypoints.stateRead,
-  ]);
-  const installed = preparedHost(() => state.root);
-  if (!installed) {
-    throw new Error("The candidate lease fixture requires the prepared compiled worker graph.");
-  }
+  const { generation } = createUpdatePackageRuntime(() => state.root);
   const worker = state.path(
     "dist",
     runtimeProcessEntrypoints.updateMigratedFinalize.distWorkerPath,
   );
-  const generation = path.resolve(
-    path.dirname(
-      fileURLToPath(resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateMigratedFinalize)),
-    ),
-    "../..",
-  );
-  for (const asset of vitestWorkerRuntimeAssets) {
-    await fs.copyFile(path.join(generation, asset), state.path(asset));
-  }
-  for (const asset of resolveSqliteSchemaAssetInputs()) {
-    const relative = path.join("dist/assets/sqlite-schema", path.basename(asset));
-    await fs.mkdir(path.dirname(state.path(relative)), { recursive: true });
-    await fs.copyFile(path.join(generation, relative), state.path(relative));
-  }
   const preserved = path.join(generation, "dist/legacy-finalizer");
-  // The preserved graph can contain embedded dependencies; keep it beside the
-  // SDK host rather than copying over that host's node_modules junction.
   await fs.cp(preserved, state.path("legacy-finalizer"), { recursive: true });
-  // Consume the real delegated grant and retain its native owner. Only the Doctor
-  // health body uses this fixture's existing lease probes and intentional failures.
   await fs.writeFile(
     worker,
     `
-    import {registerHooks} from 'node:module';
+    import nodeModule from 'node:module';
     const health = new URL('../../legacy-finalizer/src/flows/doctor-health.js',import.meta.url).href;
-    registerHooks({load(url,context,nextLoad) {
+    nodeModule.registerHooks({load(url,context,nextLoad) {
       return url !== health ? nextLoad(url,context) : {
         format:'module',shortCircuit:true,source:
           'export * from '+JSON.stringify(url+'?fixture-original')+';\\n'+
@@ -246,8 +201,6 @@ export async function writeScenario(
   if (lane === "candidate-runtime") {
     await prepareCandidateDoctorRuntime();
   }
-  // Fresh-process fixtures must advertise a runtime supporting continuation;
-  // legacy targets intentionally exercise the current-process fallback.
   await fs.writeFile(
     state.path("package.json"),
     JSON.stringify({ version: lane === "fresh-process" ? VERSION : "1.0.0" }),
@@ -255,7 +208,6 @@ export async function writeScenario(
   await state.writeJson("scenario.json", {
     pluginUpdate: pluginResult,
     ...scenario,
-    // Both inline paths retain fresh Doctor, but must never invoke the fixture's post-core role.
     lane: lane === "candidate-runtime" ? "current-process" : lane,
   });
   if (lane === "resume") {

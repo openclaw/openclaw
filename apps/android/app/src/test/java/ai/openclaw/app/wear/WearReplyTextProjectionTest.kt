@@ -6,6 +6,7 @@ import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextStatus
 import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -22,11 +23,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WearReplyTextProjectionTest {
+  @Test
+  fun responseBlocksReachPreviewStreamAndFullReply() {
+    checkTextBlocks("""{"type":"input_text","text":"one"},{"type":"output_text","text":"two"}""", "one\ntwo")
+  }
+
+  @Test
+  fun malformedBlocksAndToolsStayOutOfVisibleText() {
+    checkTextBlocks(
+      """{"text":"ok"},{"type":null,"text":"bad"},{"type":"output_text","text":42},{"type":"toolCall","text":"hidden"}""",
+      "ok",
+    )
+  }
+
+  private fun checkTextBlocks(
+    blocks: String,
+    expected: String,
+  ) {
+    val content = Json.parseToJsonElement("[$blocks]")
+    val source = reply("")
+    val message = JsonObject(source.getValue("message").jsonObject + ("content" to content))
+    val result = JsonObject(source + ("message" to message))
+    val preview = checkNotNull(projectWearChatEvent(result)).getValue("message").jsonObject
+    assertEquals(expected, wearReplyText(preview))
+    assertEquals(expected, wearStreamMessageText(message))
+    assertEquals(expected, projectWearFullReply(result, "canonical", "owner", 0, null).text)
+    assertEquals(JsonPrimitive(false), preview["textTruncated"])
+  }
+
   private fun reply(
     text: String,
     id: String = "canonical",
     truncated: Boolean? = false,
     synthetic: Boolean = false,
+    contentType: String = "text",
   ) = buildJsonObject {
     put("ok", true)
     put(
@@ -47,7 +77,7 @@ class WearReplyTextProjectionTest {
           buildJsonArray {
             add(
               buildJsonObject {
-                put("type", "text")
+                put("type", contentType)
                 put("text", text)
               },
             )
@@ -63,13 +93,102 @@ class WearReplyTextProjectionTest {
     )
   }
 
+  @Test
+  fun historyAndLiveEventsPreserveResponsesTextWithoutToolPayloads() {
+    runTest {
+      for (contentType in listOf("output_text", "input_text", "text")) {
+        val source = reply("Visible response", contentType = contentType)
+        val controller =
+          WearProxyController(
+            requestGateway = { method, _, _ ->
+              assertEquals("chat.history", method)
+              buildJsonObject {
+                put("messages", buildJsonArray { add(source.getValue("message")) })
+              }
+            },
+            isGatewayConnected = { true },
+            gatewayStatusText = { "Connected" },
+          )
+        val request =
+          WearMessage.Request(
+            requestId = "history",
+            method = WearRpcMethod.ChatHistory,
+            params = buildJsonObject { put("sessionKey", "global") },
+          )
+        val response = controller.handle(request, "watch")
+        assertTrue(response.ok)
+        WearProtocolCodec.encode(response)
+        val result = checkNotNull(response.result).jsonObject
+        val messages = result.getValue("messages").jsonArray
+        val preview = messages.single().jsonObject
+        val content = preview.getValue("content").jsonArray
+        assertEquals(listOf(JsonPrimitive("Visible response")), content.map { it.jsonObject["text"] })
+        assertEquals(JsonPrimitive(false), preview["textTruncated"])
+
+        val projector = WearChatStreamProjector()
+        val event =
+          projector.project(
+            buildJsonObject {
+              put("sessionKey", "global")
+              put("runId", "run")
+              put("state", "delta")
+              put("message", source.getValue("message"))
+            },
+          )
+        assertEquals(JsonPrimitive("Visible response"), checkNotNull(event)["streamText"])
+        val eventMessage = event.getValue("message").jsonObject
+        val eventContent = eventMessage.getValue("content").jsonArray
+        assertEquals(listOf(JsonPrimitive("Visible response")), eventContent.map { it.jsonObject["text"] })
+      }
+    }
+  }
+
+  @Test
+  fun fullReplyRequestsPreserveResponsesTextWithoutToolPayloads() {
+    runTest {
+      for (contentType in listOf("output_text", "input_text", "text")) {
+        val source = reply("Visible response", contentType = contentType)
+        val controller =
+          WearProxyController(
+            requestGateway = { _, _, _ -> error("Full replies use the captured reply reader") },
+            isGatewayConnected = { true },
+            gatewayStatusText = { "Connected" },
+            readChatReply = { session, agent, entry, offset, revision ->
+              assertEquals("global", session)
+              assertEquals("fixture-agent", agent)
+              projectWearFullReply(source, entry, "$agent:$session", offset, revision)
+            },
+          )
+        val request =
+          WearMessage.Request(
+            requestId = "full-reply",
+            method = WearRpcMethod.ReplyText,
+            params =
+              buildJsonObject {
+                put("source", "chat")
+                put("sessionKey", "global")
+                put("agentId", "fixture-agent")
+                put("entryId", "canonical")
+                put("offset", 0)
+              },
+          )
+        val response = controller.handle(request, "watch")
+        assertTrue(response.ok)
+        WearProtocolCodec.encode(response)
+        val page = WearReplyText.decode(checkNotNull(response.result))
+        assertEquals(WearReplyTextStatus.Ready, page.status)
+        assertEquals("Visible response", page.text)
+      }
+    }
+  }
+
   @Test fun historyAndFullTextUseCanonicalIdentityAndWirePages() =
     runTest {
       val full = "Grüße 👩🏽‍🚀\n".repeat(600) + "TRAILING SENTINEL"
       val source = reply(full)
       val controller =
         WearProxyController(
-          requestGateway = { method, _ ->
+          requestGateway = { method, _, _ ->
             assertEquals("chat.history", method)
             buildJsonObject {
               put(

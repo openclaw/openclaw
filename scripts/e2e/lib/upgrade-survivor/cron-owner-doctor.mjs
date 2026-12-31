@@ -15,6 +15,7 @@ import {
   readDatabase,
   recordProcessExitSnapshot,
 } from "./observations.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const fixtureName = "cron-owner-fixture.json";
 const prefix = "owner-proof-";
@@ -99,7 +100,6 @@ function snapshot(fixture) {
       ),
     ),
     historicalMarker: config.agents?.entries?.ops?.default === true,
-    // Candidates since the plugin move keep this setting in the plugin's own config.
     workshopMode:
       config.plugins?.entries?.["skill-workshop"]?.config?.autonomous?.mode ??
       config.skills?.workshop?.autonomous?.mode,
@@ -141,7 +141,6 @@ function observeProcess() {
     return;
   }
   const fixture = readJson(fixturePath);
-  // Canary copies are separate state owners and cannot prove the live update's repair.
   if (fixture.databasePath !== path.join(process.env.OPENCLAW_STATE_DIR, "state/openclaw.sqlite")) {
     return;
   }
@@ -254,7 +253,6 @@ function seed(p) {
   if (baseline.version === "2026.9.4") {
     assert.equal(baseline.buildInfo.commit, "3a9d69db306cd7f081e06254cb89c4bcc14a7107");
   }
-  // This JSON-looking path selects a SQLite partition; no retired source file is written.
   const storePath = path.join(p.stateDir, "custom-cron/jobs.json");
   const config = readJson(p.configPath);
   delete config.agents.ownership;
@@ -438,8 +436,9 @@ function assertUpdated(p, observations, packageRoot) {
   assert.equal(update.run.runId, update.runId);
   assert.equal(update.run.status, "succeeded");
   assert.equal(update.run.phase, "finished");
-  const candidateSchema = readJson(path.join(packageRoot, "package.json")).openclaw.schemaVersions
-    .state;
+  const candidateSchema = writtenSchemas(
+    readJson(path.join(packageRoot, "package.json")).openclaw.schemaVersions,
+  ).state;
   const sharedSchema = readDatabase(p.databasePath, (db) => {
     const userVersion = db.prepare("PRAGMA user_version").get().user_version;
     const deferred = db

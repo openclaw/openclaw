@@ -55,7 +55,6 @@ it.for(["reject-new", "evict-oldest"] as const)(
     const a = await prepareGuard(store, "a");
     const b = await prepareGuard(store, "b-\ufffd");
     const foreign = holdForeignWriter(captureOpenClawStateWorkerContext({ env }));
-    // A real SQLite writer lock prevents the sibling write from settling.
     const writing = store.register("b-\ud800", "replacement");
     try {
       expect(() => b.read()).toThrow("authority is unavailable");
@@ -68,7 +67,6 @@ it.for(["reject-new", "evict-oldest"] as const)(
         expect(fresh.read()).toBe("independent");
         fresh.release();
       } else {
-        // A register that can evict another key still denies the whole namespace.
         expect(() => a.read()).toThrow("authority is unavailable");
       }
     } finally {
@@ -126,7 +124,6 @@ it("denies queued writes until postimage publication", async ({ state: { env } }
         try {
           current = guard.read();
         } catch (error) {
-          // A queue hold can outlive the individual worker admission.
           expect(error).toMatchObject({ message: "Plugin state authority is unavailable" });
           return;
         }
@@ -144,7 +141,9 @@ it("denies queued writes until postimage publication", async ({ state: { env } }
   expect(guard.read()).toBe("replacement");
 });
 
-it("keeps unknown publications denied after recovery attempts", async ({ state: { env } }) => {
+it("restores authority after unknown publications only from re-read committed state", async ({
+  state: { env },
+}) => {
   const store = openStore<string>(env);
   await store.register("session", "original");
   const guard = await prepareGuard(store, "session");
@@ -162,7 +161,9 @@ it("keeps unknown publications denied after recovery attempts", async ({ state: 
   await store.register("session", "later");
   expect(await store.lookup("session")).toBe("later");
   expect(() => guard.read()).toThrow("unavailable");
-  await expect(preparePluginStateRead(store, "session")).rejects.toThrow("unavailable");
+  const fresh = await prepareGuard(store, "session");
+  expect(fresh.read()).toBe("later");
+  expect(() => guard.read()).toThrow("unavailable");
 });
 
 it("preserves binding authority when a write is refused before dispatch", async ({
@@ -195,7 +196,6 @@ it("preserves binding authority when a write is refused before dispatch", async 
         assertCurrent,
         createAdmission(operation) {
           const owner = createAdmission(operation);
-          // Revoke after publication is retained, before the broker can send the write.
           current = false;
           return owner;
         },

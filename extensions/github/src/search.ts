@@ -1,8 +1,10 @@
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   ControlUiGitHubError,
   fetchGitHubJsonPage,
   GITHUB_API_ORIGIN,
+  githubApiCredentialCacheScope,
   isRecord,
   requiredString,
   withOptionalGitHubAuth,
@@ -18,6 +20,98 @@ import { parseGitHubLinkParams } from "./targets.js";
 
 const PAGE_SIZE = 20;
 const RESULT_LIMIT = 1_000;
+
+function projectSearchPage(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.items) || value.items.length > PAGE_SIZE) {
+    return null;
+  }
+  return {
+    total_count: value.total_count,
+    incomplete_results: value.incomplete_results,
+    items: value.items.map((item: unknown) =>
+      isRecord(item)
+        ? {
+            html_url: item.html_url,
+            repository_url: item.repository_url,
+            number: item.number,
+            pull_request: Boolean(item.pull_request),
+            state: item.state,
+            title: item.title,
+            updated_at: item.updated_at,
+          }
+        : null,
+    ),
+  };
+}
+
+type PendingSearch = {
+  controller: AbortController;
+  readers: number;
+  result: ReturnType<typeof fetchGitHubJsonPage>;
+};
+const pendingSearches = new WeakMap<typeof fetch, Map<string, PendingSearch>>();
+
+async function readSearchPage(
+  url: string,
+  repositoryId: number,
+  fetchImpl: typeof fetch,
+  identity?: ControlUiGitHubPreviewIdentity,
+) {
+  await identity?.revalidate();
+  identity?.assertSelected();
+  const signal = identity?.signal;
+  signal?.throwIfAborted();
+  const key = JSON.stringify([
+    url,
+    repositoryId,
+    identity?.cacheScope,
+    githubApiCredentialCacheScope(identity?.token),
+  ]);
+  const pending = pendingSearches.get(fetchImpl) ?? new Map<string, PendingSearch>();
+  pendingSearches.set(fetchImpl, pending);
+  let request = pending.get(key);
+  if (!request) {
+    const controller = new AbortController();
+    const created: PendingSearch = {
+      controller,
+      readers: 0,
+      result: fetchGitHubJsonPage(url, fetchImpl, identity?.token, {
+        beforeRedirect: async () => {
+          throw new ControlUiGitHubError(502, "GitHub search returned an unexpected redirect");
+        },
+        signal: controller.signal,
+        apiBaseUrl: GITHUB_API_ORIGIN,
+        maxBytes: 1024 * 1024,
+        project: projectSearchPage,
+      }).finally(() => {
+        if (pending.get(key) === created) {
+          pending.delete(key);
+        }
+      }),
+    };
+    pending.set(key, created);
+    request = created;
+  }
+  request.readers++;
+  let released = false;
+  const release = () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    if (--request.readers === 0 && pending.get(key) === request) {
+      pending.delete(key);
+      request.controller.abort();
+    }
+  };
+  signal?.addEventListener("abort", release, { once: true });
+  try {
+    return await racePromiseWithAbortSignal(request.result, signal);
+  } finally {
+    signal?.removeEventListener("abort", release);
+    release();
+  }
+}
 
 async function searchWithIdentity(
   params: GitHubSearchParams,
@@ -40,7 +134,6 @@ async function searchWithIdentity(
   ) {
     throw new ControlUiGitHubError(502, "GitHub returned invalid repository metadata");
   }
-  // Quote each literal word; no caller text can become a qualifier or Boolean operator.
   const keywords = quoteGitHubSearchKeywords(params.query);
   const query = [
     `repo:${canonical}`,
@@ -57,15 +150,7 @@ async function searchWithIdentity(
     per_page: String(PAGE_SIZE),
     page: String(params.page),
   }).toString();
-  const { value } = await fetchGitHubJsonPage(url.href, fetchImpl, identity?.token, {
-    beforeRedirect: async () => {
-      // A search redirect must not replace the fixed query or repository scope.
-      throw new ControlUiGitHubError(502, "GitHub search returned an unexpected redirect");
-    },
-    identity,
-    apiBaseUrl: GITHUB_API_ORIGIN,
-    maxBytes: 1024 * 1024,
-  });
+  const { value } = await readSearchPage(url.href, repository.id, fetchImpl, identity);
   if (
     !isRecord(value) ||
     typeof value.total_count !== "number" ||
@@ -107,7 +192,6 @@ async function searchWithIdentity(
       updatedAt: requiredString(item, "updated_at"),
     };
   });
-  // Visibility can change while authenticated search is pending; do not disclose that page.
   const current = await assertPublicGitHubRepository(
     `${GITHUB_API_ORIGIN}/repos/${canonical}`,
     fetchImpl,

@@ -1,4 +1,3 @@
-/** Reverse indexes live sessions and in-flight opens by their browser connection. */
 export class TerminalConnectionIndex<Value> {
   private readonly entries = new Map<string, Set<Value>>();
 

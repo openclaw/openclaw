@@ -3,7 +3,6 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "../../../../src/config/config.js";
 import {
@@ -133,7 +132,6 @@ async function seedCompletedUsageSession(state: OpenClawTestState) {
 it("projects usage and memory over authenticated RPC", { timeout: TEST_TIMEOUT_MS }, async () => {
   const portClaim = await acquireGatewayE2ePortBlock();
   const { port } = portClaim;
-  // Released here until the started Gateway owns the claim.
   let unstartedPortClaim: typeof portClaim | undefined = portClaim;
   const token = `gateway-usage-memory-${process.pid}-${process.env.VITEST_POOL_ID ?? "0"}`;
   const state = await createOpenClawTestState({
@@ -163,7 +161,6 @@ it("projects usage and memory over authenticated RPC", { timeout: TEST_TIMEOUT_M
   try {
     await state.writeConfig(config);
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearModelAuthStatusUsageCache();
 
     await captureRuntimeConfigAsyncReader()();

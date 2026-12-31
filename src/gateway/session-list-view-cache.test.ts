@@ -65,6 +65,36 @@ it("does not reread required row facts when only a sibling identity changes", ()
   expect(reads).toBe(0);
 });
 
+it("keeps leading recipient runs compact alongside sparse recipient groups", () => {
+  const rows = Array.from({ length: 5 }, (_, index) =>
+    Object.freeze({
+      ...row,
+      key: `row-${index}`,
+      pinned: false,
+      ...(index < 3 ? { label: "Leading", visibility: "shared" as const } : {}),
+      ...(index % 2 === 0 ? { origin: { provider: "sparse" } } : {}),
+    }),
+  );
+  using join = vi.spyOn(Array.prototype, "join");
+  const packed = shareSessionRowFacts(rows);
+  const recipientKeys = join.mock.results.map(({ value }) => value);
+  join.mockRestore();
+
+  expect(recipientKeys).toEqual(["0,2,4"]);
+  expect(packed.sharedFacts).toEqual([
+    { pinned: false },
+    { label: "Leading", visibility: "shared" },
+    { origin: { provider: "sparse" } },
+  ]);
+  expect(packed.sessions.map((value) => value.sharedFacts)).toEqual([
+    [0, 1, 2],
+    [0, 1],
+    [0, 1, 2],
+    [0],
+    [0, 2],
+  ]);
+});
+
 let cache: SessionListViewCache;
 let reports: { views: number; refs: number; estimatedBytes: number }[];
 let retirements: string[];
@@ -106,7 +136,9 @@ it("charges shared current encodings once and replaces their cost with identity 
   const view = cache.get("encoded");
   const emptyBytes = view.bytes;
   cache.setRows(view, rows, true);
-  expect(view.bytes - emptyBytes).toBe(16 + encoded.length * 2 + Buffer.byteLength(`[${encoded}]`));
+  const encodedBytes = encoded.length * 2 + 8 + Buffer.byteLength(`[${encoded}]`);
+  expect(view.encodedBytes).toBe(encodedBytes);
+  expect(view.bytes - emptyBytes).toBe(8 + 96 + encodedBytes);
   const shared = cache.get("shared");
   cache.setRows(shared, [encodedRow], true);
   await flushReports();
@@ -128,13 +160,74 @@ it("coalesces a turn of retention updates into one report with the final counter
   cache.clear();
   cache.setRows(cache.get("final"), [row, row], false);
   await flushReports();
-  expect(reports).toEqual([{ views: 1, refs: 2, estimatedBytes: 1_050 }]);
+  expect(reports).toEqual([{ views: 1, refs: 2, estimatedBytes: 1_146 }]);
   cache.clear();
   await flushReports();
   expect(reports).toEqual([
-    { views: 1, refs: 2, estimatedBytes: 1_050 },
+    { views: 1, refs: 2, estimatedBytes: 1_146 },
     { views: 0, refs: 0, estimatedBytes: 0 },
   ]);
+});
+
+it("invalidates exactly the full-scan membership without visiting unrelated views", async () => {
+  let keyReads = 0;
+  const makeRow = (index: number) => ({
+    ...row,
+    get key() {
+      keyReads++;
+      return `row-${index}`;
+    },
+  });
+  const rows = Array.from({ length: 20 }, (_, index) => makeRow(index));
+  const views = Array.from({ length: 200 }, (_, index) => cache.get(`view-${index}`));
+  for (const [index, view] of views.entries()) {
+    cache.setRows(view, [rows[index % 20]!, rows[(index + 1) % 20]!], true);
+  }
+  expect(keyReads).toBe(rows.length);
+  const invalidate = (key?: string) => {
+    const current = [...cache.values()];
+    const expected = new Set(
+      current.filter((view) => key === undefined || view.rows?.some((item) => item.key === key)),
+    );
+    const unaffected = current.filter((view) => !expected.has(view));
+    const witnesses = unaffected.map((view) => view.rows);
+    using retire = vi.spyOn(cache, "retireRows");
+    keyReads = 0;
+    cache.invalidateRows(key);
+    expect(keyReads).toBe(0);
+    expect(retire).toHaveBeenCalledTimes(expected.size);
+    for (const [view] of retire.mock.calls) {
+      expect(expected.delete(view)).toBe(true);
+    }
+    expect(unaffected.map((view) => view.rows)).toEqual(witnesses);
+  };
+  invalidate("row-1");
+  invalidate("row-1");
+  const replaced = views[5]!;
+  const duplicate = makeRow(3);
+  keyReads = 0;
+  cache.setRows(replaced, [rows[3]!, duplicate, rows[7]!, duplicate], true);
+  cache.setRows(views[8]!, [duplicate], false);
+  expect(keyReads).toBe(1);
+  expect(replaced.rowKeyCount).toBe(2);
+  expect(replaced.encodedBytes).toBe(0);
+  invalidate("row-5");
+  expect(replaced.rows).toHaveLength(4);
+  invalidate("row-0");
+  invalidate("row-3");
+  invalidate("row-3");
+  for (let index = 0; index < 512; index++) {
+    cache.setRows(cache.get(`replacement-${index}`), [rows[index % 20]!], false);
+  }
+  cache.setRows(cache.get("view-0"), [rows[4]!], true);
+  cache.setRows(views[0]!, [rows[4]!], true);
+  invalidate("row-4");
+  invalidate();
+  cache.clear();
+  cache.setRows(views[1]!, [rows[5]!], true);
+  cache.setRows(cache.get("fresh"), [rows[5]!], true);
+  invalidate("row-5");
+  await flushReports();
 });
 
 it("charges an encoding prepared after a shared row was admitted until its last view retires", async () => {

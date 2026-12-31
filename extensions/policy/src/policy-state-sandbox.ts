@@ -8,7 +8,6 @@ import { collectPolicyAgentContexts, resolvePolicyValue } from "./policy-state-h
 import { readStringArray } from "./policy-state-tool-posture.js";
 import type { PolicySandboxPostureEvidence } from "./policy-state-types.js";
 
-// Mirrors the sandbox browser config default without importing core internals into the policy plugin.
 const DEFAULT_POLICY_SANDBOX_BROWSER_NETWORK = "openclaw-sandbox-browser";
 
 export function scanPolicySandboxPosture(

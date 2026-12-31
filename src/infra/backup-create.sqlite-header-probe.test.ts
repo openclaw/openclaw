@@ -49,9 +49,6 @@ it("probes a batch through a declared worker using the current runtime without e
   });
 });
 
-// Archive-owner regression for the isolated header probe (#148796): when the
-// probe cannot answer for a retained candidate, backup creation must abort
-// before any archive is published instead of guessing the file is plain bytes.
 describe("createBackupArchive SQLite header probe failure", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "refuses to publish an archive when the header probe cannot read a retained candidate",
