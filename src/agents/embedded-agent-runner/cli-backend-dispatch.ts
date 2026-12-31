@@ -28,7 +28,6 @@ import type { EmbeddedAgentRunResult } from "./types.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
 
-/** The level a chat turn on the fork's ref runs at; without one the CLI would use its own default. */
 async function resolveForkThinkLevel(params: CliBackendDispatchParams, agentRuntime: string) {
   const ref = params.sessionForkRequest?.modelRef;
   if (!ref) {

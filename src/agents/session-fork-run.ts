@@ -151,7 +151,6 @@ type SessionForkRunParams = SessionForkTurnInput & {
   runId: string;
   owner: string;
   model: SessionForkModel;
-  /** The chat's own ref, when the fork runs on the chat's current model. */
   modelRef?: ModelRef;
   workspaceDir: string;
   requester?: SessionForkRequester;
