@@ -391,15 +391,23 @@ function normalizeToolParameterSchemaForPolicy(
   let objectVariants = 0;
 
   for (const entry of variants) {
-    if (!entry || typeof entry !== "object") {
+    const variant = entry === true ? {} : entry;
+    if (!isSchemaRecord(variant)) {
       continue;
     }
-    const props = (entry as { properties?: unknown }).properties;
-    if (!props || typeof props !== "object") {
+    const { type, properties, required } = variant;
+    if (
+      (type !== undefined &&
+        type !== "object" &&
+        !(Array.isArray(type) && type.includes("object"))) ||
+      ("const" in variant && !isSchemaRecord(variant.const)) ||
+      (Array.isArray(variant.enum) && !variant.enum.some(isSchemaRecord))
+    ) {
       continue;
     }
     objectVariants += 1;
-    for (const [key, value] of Object.entries(props as Record<string, unknown>)) {
+    const props = isSchemaRecord(properties) ? properties : {};
+    for (const [key, value] of Object.entries(props)) {
       const alternatives = propertyAlternatives.get(key);
       if (alternatives) {
         alternatives.push(value);
@@ -407,13 +415,7 @@ function normalizeToolParameterSchemaForPolicy(
         propertyAlternatives.set(key, [value]);
       }
     }
-    const required = Array.isArray((entry as { required?: unknown }).required)
-      ? (entry as { required: unknown[] }).required
-      : [];
-    for (const key of required) {
-      if (typeof key !== "string") {
-        continue;
-      }
+    for (const key of new Set(filterStringEntries(required))) {
       requiredCounts.set(key, (requiredCounts.get(key) ?? 0) + 1);
     }
   }
@@ -433,15 +435,12 @@ function normalizeToolParameterSchemaForPolicy(
     setOwnSchemaProperty(mergedProperties, key, merged);
   }
 
-  const baseRequired = filterStringEntries(schemaRecord.required);
-  const mergedRequired =
-    baseRequired.length > 0
-      ? baseRequired
-      : objectVariants > 0
-        ? Array.from(requiredCounts.entries())
-            .filter(([, count]) => count === objectVariants)
-            .map(([key]) => key)
-        : undefined;
+  const mergedRequired = new Set(filterStringEntries(schemaRecord.required));
+  for (const [key, count] of requiredCounts) {
+    if (count === objectVariants) {
+      mergedRequired.add(key);
+    }
+  }
 
   const flattenedSchema = {
     type: "object",
@@ -451,7 +450,7 @@ function normalizeToolParameterSchemaForPolicy(
       : {}),
     properties:
       Object.keys(mergedProperties).length > 0 ? mergedProperties : (schemaRecord.properties ?? {}),
-    ...(mergedRequired && mergedRequired.length > 0 ? { required: mergedRequired } : {}),
+    ...(mergedRequired.size > 0 ? { required: [...mergedRequired] } : {}),
     additionalProperties:
       "additionalProperties" in schemaRecord ? schemaRecord.additionalProperties : true,
   };

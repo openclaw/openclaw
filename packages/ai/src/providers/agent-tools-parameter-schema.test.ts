@@ -293,6 +293,55 @@ it.each([
     expect(schema).toEqual(original);
   }
 });
+it.each(["anyOf", "oneOf"])(
+  "accepts either lookup argument when one %s branch only lists required keys",
+  (keyword) => {
+    const parameters = normalize({
+      ...object({ id: Type.String() }),
+      [keyword]: [{ required: ["id"] }, required({ query: Type.String() })],
+    });
+    for (const input of [{ id: "T-42" }, { query: "camera" }]) {
+      expect(validate(parameters, input)).toEqual(input);
+    }
+    const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+    expect(tool?.parameters).toEqual({
+      ...object({ id: Type.String(), query: Type.String() }),
+      additionalProperties: true,
+    });
+  },
+);
+
+it("keeps root requirements and fields required by every lookup alternative", () => {
+  const common = { org: "example", scope: "issues" };
+  check(
+    {
+      ...object({ org: Type.String(), id: Type.String(), query: Type.String() }),
+      required: ["org"],
+      anyOf: [{ required: ["scope", "id"] }, { required: ["scope", "query"] }],
+    },
+    [
+      { ...common, id: "T-42" },
+      { ...common, query: "camera" },
+    ],
+    [
+      { org: "example", id: "T-42" },
+      { scope: "issues", query: "camera" },
+    ],
+  );
+});
+
+it("only lets alternatives that accept objects make an argument optional", () => {
+  const lookup = required({ query: Type.String() });
+  for (const alternative of [true, {}, { type: ["object", "null"] }]) {
+    check({ anyOf: [lookup, alternative] }, [{}]);
+  }
+  check(
+    { anyOf: [lookup, false, { type: "null" }, { const: null }, { enum: [null, "off"] }] },
+    [{ query: "camera" }],
+    [{}],
+  );
+});
+
 it("preserves root-union constraints, alternative types, and annotations", () => {
   check(
     { ...union([presets, custom]), properties: { value: presetNames } },
