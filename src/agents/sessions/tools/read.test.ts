@@ -238,6 +238,20 @@ console.log("headless-read-ok");`,
     expect(onReadAudio).not.toHaveBeenCalled();
   });
 
+  it("explains how to open a WebM container instead of paging it as text", async () => {
+    const header = Buffer.from(
+      "1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810442858102",
+      "hex",
+    );
+    const name = "recording.bin";
+    const { tool } = await fileFixture(name, Buffer.concat([header, Buffer.alloc(1024 * 1024)]));
+    const text = textContent(await executeRead(tool, { path: name }));
+    expect(text.length).toBeLessThan(200);
+    expect(text).toBe(
+      "Read did not return file contents because it detected a media container [video/webm]. Attach the file for media understanding. For audio only, convert it to WAV or MP3 for native audio input.",
+    );
+  });
+
   it("streams text when the attachment prefix ends inside a UTF-8 character", async () => {
     const { tool } = await fileFixture(
       "split.txt",
@@ -289,11 +303,20 @@ console.log("headless-read-ok");`,
     expect(textContent(result)).toContain("does not support images");
   });
 
-  it("converts BMP files to PNG attachments", async () => {
-    const { tool, filePath } = await fileFixture("pixel.bmp", ONE_PIXEL_BMP, IMAGE_OPTIONS);
+  it.each([
+    ["bmp", ONE_PIXEL_BMP],
+    [
+      "tiff",
+      Buffer.from(
+        "SUkqAGIAAABRUVFRWvAIAAgACABIAAAAAQAAAEgAAAABAAAATGF2YzYyLjExLjEwMAAPAAAAAQAAAOsAAAABAAAAgAAAAAEAAADwAAAAAQAAAIAAAAABAAAA8AAAAAEAAAAQAP4ABAABAAAAAAAAAAABBAABAAAAAgAAAAEBBAABAAAAAgAAAAIBAwADAAAADgAAAAMBAwABAAAAAQAAAAYBAwABAAAABgAAABEBBAABAAAACAAAABUBAwABAAAAAwAAABYBBAABAAAAAAgAABcBBAABAAAABgAAABoBBQABAAAAFAAAABsBBQABAAAAHAAAACgBAwABAAAAAgAAADEBAgAOAAAAJAAAABICAwACAAAAAgACABQCBQAGAAAAMgAAAAAAAAA=",
+        "base64",
+      ),
+    ],
+  ] as const)("converts %s files to PNG attachments", async (extension, bytes) => {
+    const { tool, filePath } = await fileFixture(`pixel.${extension}`, bytes, IMAGE_OPTIONS);
     const result = await executeRead(tool, { path: filePath });
     expect(textContent(result)).toContain("Read image file [image/png]");
-    expect(textContent(result)).toContain("converted from image/bmp to image/png");
+    expect(textContent(result)).toContain(`converted from image/${extension} to image/png`);
     const image = result.content.find((part) => part.type === "image");
     expect(image).toMatchObject({ type: "image", mimeType: "image/png" });
     expect(Buffer.from(image?.type === "image" ? image.data : "", "base64").subarray(0, 8)).toEqual(
