@@ -14,7 +14,7 @@ The official Android app is available on [Google Play](https://play.google.com/s
 
 ## Support snapshot
 
-The app is a companion node. It needs a running Gateway on macOS, Linux, or Windows (WSL2). Start with [Getting Started](/start/getting-started) for the Gateway, then connect the phone below.
+The app requires a Gateway on macOS, Linux, or Windows (WSL2). Follow [Getting Started](/start/getting-started), then connect below.
 
 ## Install outside Google Play
 
@@ -121,7 +121,7 @@ See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` a
 
 `wss://` setup defaults to full operator access; non-loopback `ws://` is limited. Check **Settings → Gateway**. Use **Limited access** or `openclaw qr --limited` to restrict access. To upgrade, scan a full-access `wss://` code.
 
-The app shows a persistent notification and reconnects on launch. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
+The app reconnects on launch with a persistent notification. Visible chat retries wait up to eight seconds; background and other Gateways wait longer. Slow attempts can take longer. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
 
 ### 4. Approve pairing (CLI)
 
@@ -158,7 +158,7 @@ openclaw gateway call node.list --params "{}"
 **Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop. Hold Send for **Send now**, **Wait for reply**, or **Stop response**. Waiting messages appear above the message field; open one to edit or discard it.
-- **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. **Not sent** means the message did not arrive; hold it to retry, edit, or discard it. **Delivery unconfirmed** means it may have arrived; hold it and check delivery before sending again. **Discard** does not undo a message the Gateway already accepted.
+- **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. **Not sent** means the message did not arrive; hold it to retry, edit, or discard it. If delivery is unclear, the app resends a message missing from the chat. When it cannot tell, as with slash commands and older Gateways, it shows **Delivery unconfirmed**; hold the message and check delivery before sending again. **Discard** does not undo a message the Gateway already accepted.
 - **Long replies**: tap **View all** to load the full reply (up to 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **Context** usage, **Dashboard** (the session [dashboard](/web/dashboards)), **Refresh chat**, and **Agent browser**. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.

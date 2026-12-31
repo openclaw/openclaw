@@ -663,6 +663,7 @@ data class ChatHistory(
   internal val pendingReceiptIds: Set<String> = emptySet(),
   internal val cancelledReceiptIds: Set<String> = emptySet(),
   internal val consumedInputEntries: Map<String, String> = emptyMap(),
+  internal val knownInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
     val first = messages.firstOrNull() ?: return null

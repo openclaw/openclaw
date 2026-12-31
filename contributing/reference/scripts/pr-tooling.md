@@ -287,7 +287,14 @@ volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowa
 and 4 GiB reserve. Frozen installs check before exporting a stage and again
 immediately before pnpm. At each checkpoint the wrapper first tries to hold
 the matching entry under the metadata lock. If another wrapper published it
-during export, the caller discards its own stage and uses the held entry.
+during export or installation, the caller holds the winning entry and discards
+its own stage. A failed install or late capacity refusal also discards the
+unpublished stage. The wrapper verifies ownership under the metadata lock,
+removes the directory outside the lock while its operation lease protects it,
+then clears the matching `install` transition under the lock. If the stage was
+already renamed, its transition remains available for recovery. Interrupted
+installs are replayed during collection.
+
 Shared-tooling replacements check before creating their checkout and again
 before pnpm. After qualifying the staging checkout, the resolver checks the
 keyed and numbered installations again. If a peer published a matching

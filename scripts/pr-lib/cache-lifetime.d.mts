@@ -32,12 +32,17 @@ export declare function publishDependencyCache(
   stage: string,
   entry: string,
   anchor: AnchorIdentity,
-): void;
+): boolean;
 export declare function stageDependencyCache(
   lock: CacheLock,
   entry: string,
   anchor: AnchorIdentity,
 ): string;
+export declare function discardDependencyCacheStage(
+  cache: string,
+  stage: string,
+  anchor: AnchorIdentity,
+): boolean;
 export declare function collectAndHoldDependencyCache(
   cache: string,
   entry: string,

@@ -237,7 +237,7 @@ export function createBackgroundCompactionHarness() {
                   name: id,
                   api: "anthropic-messages" as const,
                   reasoning: false,
-                  input: ["text" as const],
+                  input: ["text" as const, "image" as const],
                   contextWindow:
                     id === OTHER_MODEL ? (fx.otherWindow ?? fx.contextWindow) : fx.contextWindow,
                   maxTokens: fx.maxTokens,

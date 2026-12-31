@@ -13824,7 +13824,6 @@
 ["updates.history.errorOutput","Error output","Fehlerausgabe","2026-12-04T22:48:58.553Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Rückkehr zu einer früheren Version","2026-12-07T10:17:05.676Z"]
 ["updates.history.facts.installedAs","Installed as","Installiert als","2026-12-07T10:17:05.676Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} auf {branch}","2026-12-07T10:17:05.676Z"]
 ["updates.history.facts.running","Running","Wird ausgeführt","2026-09-04T07:04:23.870Z","sessionsView.statusRunning","configPage.deviceSettings.desktopSharingStates.running","configView.sessionStorage.running","activity.status.running","chat.handoffSessionStatus.running","chat.processesPanel.status.running","chat.subagentsPanel.nativeStatus.running","chat.toolCards.running","cron.runs.runStatusRunning"]
 ["updates.history.facts.typical","Typical update","Übliche Aktualisierungsdauer","2026-12-07T10:17:05.676Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Gateway etwa {downtime} offline","2026-12-07T14:38:12.272Z"]

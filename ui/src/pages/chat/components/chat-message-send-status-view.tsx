@@ -40,7 +40,11 @@ function SendStatusAction(props: {
           aria-label={
             props.kind === "retry" ? (props.label ?? t("chat.queue.retryQueuedMessage")) : undefined
           }
-          title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
+          title={
+            props.kind === "discard"
+              ? (props.label ?? t("chat.queue.discardPendingMessage"))
+              : undefined
+          }
           onClick={(event: MouseEvent) => {
             if (props.kind === "retry" || event.detail <= 1) {
               props.callback?.(props.id);
@@ -49,7 +53,7 @@ function SendStatusAction(props: {
         >
           {props.kind === "retry"
             ? (props.label ?? t("chat.queue.retry"))
-            : t("chat.queue.discard")}
+            : (props.label ?? t("chat.queue.discard"))}
         </button>
       </span>
     </Show>
@@ -70,7 +74,9 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
   const reconnecting = () => isChatSendReconnecting(props.status?.state, props.actions.connected);
   const restoring = () => props.actions.connected === true && props.status?.reconciling;
   const retry = () =>
-    needsReview() ? (action()?.onAction ?? props.actions.onRetryQueuedMessage) : undefined;
+    needsReview() && props.status?.savedRecording !== "local"
+      ? (action()?.onAction ?? props.actions.onRetryQueuedMessage)
+      : undefined;
   const discard = () =>
     !restoring() && (needsReview() || reconnecting() || props.status?.state === "submitting")
       ? action()
@@ -82,7 +88,9 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
       return t("connection.restoring");
     }
     if (state === "failed") {
-      return t("chat.queue.notSent");
+      return props.status?.savedRecording
+        ? t("chat.queue.savedRecording")
+        : t("chat.queue.notSent");
     }
     if (state === "held") {
       return t("chat.queue.states.needsReview");
@@ -106,9 +114,14 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
             kind="retry"
             id={status().id}
             callback={retry()}
-            label={action()?.label}
+            label={status().savedRecording ? t("chat.queue.sendRecording") : action()?.label}
           />
-          <SendStatusAction kind="discard" id={status().id} callback={discard()} />
+          <SendStatusAction
+            kind="discard"
+            id={status().id}
+            callback={discard()}
+            label={status().savedRecording ? t("common.delete") : undefined}
+          />
         </span>
       )}
     </Show>
