@@ -106,8 +106,8 @@ async function resolveSlackGroupAllowlist(params: {
   let preserveRules =
     params.credentialValues["__slackOriginalCredential"] ===
       JSON.stringify(auth || accountWithTokens.config[credentialKey] || null) &&
-    ![...Object.keys(channels), ...params.entries].some((key) =>
-      key.trim().toLowerCase().startsWith("team:"),
+    ![...Object.keys(channels), ...params.entries].some(
+      (key) => key === "*" || key.trim().toLowerCase().startsWith("team:"),
     ) &&
     !(
       params.entries.every((entry) => parseSlackChannelMention(entry).id) &&
@@ -133,8 +133,8 @@ async function resolveSlackGroupAllowlist(params: {
           entry.resolved && entry.id ? [[entry.input, entry.id]] : [],
         ),
       );
-      preserveRules &&=
-        bindings.size === resolved.length && new Set(bindings.values()).size === bindings.size;
+      const ids = entries.map((input) => bindings.get(input) ?? parseSlackChannelMention(input).id);
+      preserveRules &&= ids.every(Boolean) && new Set(ids).size === ids.length;
       const requested = resolved.filter((entry) => selected.has(entry.input));
       const resolvedKeys = requested.flatMap((entry) =>
         entry.resolved && entry.id ? [entry.id] : [],

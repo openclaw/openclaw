@@ -30,7 +30,6 @@ import {
   buildSlackSetupLines,
   SLACK_CHANNEL as channel,
   setSlackChannelAllowlist,
-  patchSlackChannelAccess,
   type SlackChannelAllowlist,
 } from "./setup-shared.js";
 
@@ -215,7 +214,6 @@ const slackSetupAdapterBase = createPatchedAccountSetupAdapter({
 const slackSetupAdapter: ChannelSetupAdapter = {
   ...slackSetupAdapterBase,
   singleAccountKeysToMove: ["appToken"],
-  namedAccountPromotionKeys: ["name", "botToken", "appToken"],
   applyAccountConfig: ({ cfg, accountId, input }) => {
     const setupInput = input as SlackSetupInput;
     const identity = setupInput.identity ?? inspectSlackAccount({ cfg, accountId }).config.postAs;
@@ -430,37 +428,31 @@ export function createSlackSetupWizardBase(handlers: {
       ...buildSlackAllowFromPrompt(),
       resolveEntries: handlers.resolveAllowFromEntries,
     }),
-    groupAccess: {
-      ...createAccountScopedGroupAccessSection<SlackChannelAllowlist>({
-        channel,
-        label: t("wizard.slack.channelsLabel"),
-        placeholder: "#general, #private, C123",
-        currentPolicy: ({ cfg, accountId }) =>
-          inspectSlackAccount({ cfg, accountId }).config.groupPolicy ?? "allowlist",
-        currentEntries: ({ cfg, accountId }) =>
-          Object.entries(inspectSlackAccount({ cfg, accountId }).config.channels ?? {})
-            .filter(([, value]) => value?.enabled !== false)
-            .map(([key]) => key),
-        updatePrompt: ({ cfg, accountId }) =>
-          Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
-        resolveAllowlist: handlers.resolveGroupAllowlist,
-        fallbackResolved: (entries) => ({ entries, preserveRules: false }),
-        applyAllowlist: ({ cfg, accountId, resolved }) =>
-          setSlackChannelAllowlist(
-            cfg,
-            accountId,
-            resolved.entries,
-            resolved.preserveRules
-              ? inspectSlackAccount({ cfg, accountId }).config.channels
-              : undefined,
-            resolved.bindings,
-          ),
-      }),
-      setPolicy: ({ cfg, accountId, policy }) =>
-        policy === "allowlist"
-          ? cfg
-          : patchSlackChannelAccess(cfg, accountId, { groupPolicy: policy }),
-    },
+    groupAccess: createAccountScopedGroupAccessSection<SlackChannelAllowlist>({
+      channel,
+      label: t("wizard.slack.channelsLabel"),
+      placeholder: "#general, #private, C123",
+      currentPolicy: ({ cfg, accountId }) =>
+        inspectSlackAccount({ cfg, accountId }).config.groupPolicy ?? "allowlist",
+      currentEntries: ({ cfg, accountId }) =>
+        Object.entries(inspectSlackAccount({ cfg, accountId }).config.channels ?? {})
+          .filter(([, value]) => value?.enabled !== false)
+          .map(([key]) => key),
+      updatePrompt: ({ cfg, accountId }) =>
+        Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
+      resolveAllowlist: handlers.resolveGroupAllowlist,
+      fallbackResolved: (entries) => ({ entries, preserveRules: false }),
+      applyAllowlist: ({ cfg, accountId, resolved }) =>
+        setSlackChannelAllowlist(
+          cfg,
+          accountId,
+          resolved.entries,
+          resolved.preserveRules
+            ? inspectSlackAccount({ cfg, accountId }).config.channels
+            : undefined,
+          resolved.bindings,
+        ),
+    }),
     disable: (cfg: OpenClawConfig) => setSetupChannelEnabled(cfg, channel, false),
   } satisfies ChannelSetupWizard;
 }

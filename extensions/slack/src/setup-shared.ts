@@ -149,9 +149,35 @@ export function setSlackChannelAllowlist(
   existingChannels?: NonNullable<SlackAccountConfig["channels"]>,
   resolved: ReadonlyMap<string, string> = new Map(),
 ): OpenClawConfig {
+  const accounts = cfg.channels?.slack?.accounts;
+  const accountKey = resolveAccountKey(accounts, accountId);
+  const account = accountKey === undefined ? undefined : accounts?.[accountKey];
+  const ownedAccountKey =
+    normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
+    accountKey &&
+    account &&
+    Object.hasOwn(account, "channels")
+      ? accountKey
+      : undefined;
+  const next =
+    !existingChannels || ownedAccountKey
+      ? patchChannelConfigForAccount({
+          cfg,
+          channel: SLACK_CHANNEL,
+          accountId,
+          patch: {
+            channels: Object.fromEntries(
+              channelKeys.map((key) => [resolved.get(key) ?? key, { enabled: true }]),
+            ),
+          },
+        })
+      : cfg;
+  if (!existingChannels) {
+    return next;
+  }
   const selected = new Set(channelKeys);
   const channels = new Map(
-    Object.entries(existingChannels ?? {}).filter(
+    Object.entries(existingChannels).filter(
       ([key, rule]) => selected.has(key) || rule.enabled === false,
     ),
   );
@@ -168,9 +194,14 @@ export function setSlackChannelAllowlist(
       [...channels].map(([key, rule]) => [resolved.get(key) ?? key, rule]),
     ),
   };
-  return existingChannels
-    ? patchSlackChannelAccess(cfg, accountId, patch)
-    : patchChannelConfigForAccount({ cfg, channel: SLACK_CHANNEL, accountId, patch });
+  return patchChannelConfigForAccount({
+    cfg: next,
+    channel: SLACK_CHANNEL,
+    accountId,
+    patch: ownedAccountKey
+      ? { accounts: { ...accounts, [ownedAccountKey]: { ...account, ...patch } } }
+      : patch,
+  });
 }
 
 export type SlackChannelAllowlist = {
@@ -178,29 +209,6 @@ export type SlackChannelAllowlist = {
   preserveRules: boolean;
   bindings?: ReadonlyMap<string, string>;
 };
-
-export function patchSlackChannelAccess(
-  cfg: OpenClawConfig,
-  accountId: string,
-  patch: Pick<SlackAccountConfig, "channels" | "groupPolicy">,
-): OpenClawConfig {
-  const accounts = cfg.channels?.slack?.accounts;
-  const accountKey = resolveAccountKey(accounts, accountId);
-  const account = accountKey === undefined ? undefined : accounts?.[accountKey];
-  return patchChannelConfigForAccount({
-    cfg,
-    channel: SLACK_CHANNEL,
-    accountId,
-    patch:
-      normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
-      accountKey &&
-      account &&
-      (Object.hasOwn(account, "channels") ||
-        Object.keys(patch).every((field) => Object.hasOwn(account, field)))
-        ? { accounts: { ...accounts, [accountKey]: { ...account, ...patch } } }
-        : patch,
-  });
-}
 
 export function describeSlackSetupAccount(account: ResolvedSlackAccount) {
   return describeAccountSnapshot({

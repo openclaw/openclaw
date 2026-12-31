@@ -232,6 +232,7 @@ it.each<{
   owned?: boolean;
   teamId?: string;
   restricted?: boolean;
+  rootPolicy?: "allowlist" | "disabled";
 }>([
   {
     name: "unresolved aliases",
@@ -270,6 +271,34 @@ it.each<{
     lookup: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
     expected: { CMAIN0001: { enabled: true }, CNEW00001: { enabled: true } },
     allowed: true,
+  },
+  {
+    name: "disabled wildcard defaults",
+    channels: {
+      "#staff": { enabled: true },
+      "*": {
+        enabled: false,
+        requireMention: false,
+        users: ["UOWNER001"],
+        systemPrompt: "Wildcard rule.",
+      },
+    },
+    entries: "#staff, #new-room",
+    lookup: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
+    expected: { CMAIN0001: { enabled: true }, CNEW00001: { enabled: true } },
+    allowed: true,
+  },
+  {
+    name: "account-owned qualified map with inherited disabled policy",
+    channels: { "team:T11111111:channel:CMAIN0001": { enabled: true, users: ["UOWNER001"] } },
+    entries: "team:T11111111:channel:CMAIN0001, team:T11111111:channel:CNEW00001",
+    lookup: [],
+    expected: { "team:T11111111:channel:CMAIN0001": { enabled: true, users: ["UOWNER001"] } },
+    owned: true,
+    teamId: "T11111111",
+    rootPolicy: "disabled",
+    allowed: false,
+    restricted: true,
   },
   {
     name: "qualified shadowed disable",
@@ -334,13 +363,21 @@ it.each<{
     owned,
     teamId,
     restricted,
+    rootPolicy,
   }) => {
     const account = { botToken: "xoxb-test", appToken: "xapp-test", channels };
     const result = await configureChannels(
-      { channels: { slack: owned ? { accounts: { default: account } } : account } },
+      {
+        channels: {
+          slack: owned
+            ? { groupPolicy: rootPolicy, accounts: { default: account } }
+            : { ...account, groupPolicy: rootPolicy },
+        },
+      },
       { entries, channels: lookupChannels },
     );
-    const saved = mergeSlackAccountConfig(result.cfg, "default").channels;
+    const configured = mergeSlackAccountConfig(result.cfg, "default");
+    const saved = configured.channels;
     expect(saved).toEqual(expected);
     expect(Object.keys(saved ?? {})).toEqual(Object.keys(expected));
     const bindings = new Map(
@@ -355,7 +392,9 @@ it.each<{
       channelName: "staff",
       channels: mergeSlackBoundChannelEntries(saved, bindings),
     });
-    expect(policy?.allowed).toBe(allowed);
+    expect(policy?.allowed === true && configured.groupPolicy !== "disabled").toBe(allowed);
+    expect(policy?.requireMention).toBe(true);
+    expect(configured.groupPolicy).toBe(rootPolicy ?? "allowlist");
     expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOWNER001" })).toBe(true);
     expect(resolveSlackUserAllowed({ allowList: policy?.users, userId: "UOUTSIDE1" })).toBe(
       !restricted,
@@ -412,6 +451,35 @@ it("keeps stable selections independent of hidden name lookup", async () => {
     CNEW00001: { enabled: true },
   });
   expect(deniedList).not.toHaveBeenCalled();
+});
+
+it("keeps plain ID rules when retaining an existing secret reference", async () => {
+  const result = await configureChannels(
+    {
+      channels: {
+        slack: {
+          botToken: { source: "store", provider: "default", id: "slack-test-bot" },
+          appToken: "xapp-test",
+          channels: {
+            CMAIN0001: { users: ["UOWNER001"], systemPrompt: "Keep this rule." },
+            CQUIETA01: { enabled: false, systemPrompt: "Keep this disabled rule." },
+          },
+        },
+      },
+    },
+    { entries: "CMAIN0001, CNEW00001" },
+  );
+  expect(result.cfg.channels?.slack?.botToken).toEqual({
+    source: "store",
+    provider: "default",
+    id: "slack-test-bot",
+  });
+  expect(result.cfg.channels?.slack?.channels).toEqual({
+    CMAIN0001: { users: ["UOWNER001"], systemPrompt: "Keep this rule." },
+    CQUIETA01: { enabled: false, systemPrompt: "Keep this disabled rule." },
+    CNEW00001: { enabled: true },
+  });
+  expect(list).not.toHaveBeenCalled();
 });
 
 it("returns stable channel ids without listing a workspace", async () => {
