@@ -1189,6 +1189,14 @@ async function createGatewaySessionInScope(
     parentSessionTarget &&
     parentSessionEntry?.sessionId
   ) {
+    const visibility = resolveSessionCreateVisibility(
+      params,
+      initialTargetEntry,
+      parentSessionEntry,
+    );
+    if (!visibility.ok) {
+      return visibility;
+    }
     await waitForSessionTranscriptRebuild(
       {
         agentId: parentSessionTarget.agentId,
