@@ -379,6 +379,10 @@ describe("silent and private helpers", () => {
     expect(options?.unansweredText).toContain("“Weather check” has finished");
     const revised = wake?.revise?.(saved!).text;
     expect(revised).toContain("tell the user");
+    expect(revised).toContain("Speak to them directly");
+    expect(revised).toContain(
+      "use the message tool if replies in this conversation must go through it",
+    );
     expect(revised).not.toContain("Process this result privately.");
   });
 });

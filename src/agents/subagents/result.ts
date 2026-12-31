@@ -78,7 +78,7 @@ function replyInstruction(parentSessionKey: string, completedOk: boolean): strin
   const quietEnding = completedOk
     ? ` If they already have the answer and this result changes nothing, reply with exactly ${SILENT_REPLY_TOKEN}.`
     : "";
-  return `${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Otherwise tell the user what they need to know in your own words.${quietEnding}`;
+  return `${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Otherwise tell the user what they need to know in your own words. Speak to them directly, not about them, and use the message tool if replies in this conversation must go through it.${quietEnding}`;
 }
 
 function isSilent(run: SubagentRunRecord): boolean {
