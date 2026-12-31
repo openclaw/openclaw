@@ -117,6 +117,8 @@ export type ModelFetchOptions = {
   sanitizeSse?: boolean;
   onSseComment?: () => void;
   formatJsonSseData?: (data: string) => string;
+  // The owning transport opts in when it can verify an assembled sender credential.
+  trackCredentialContinuity?: boolean;
 };
 
 export interface AiTransportHost {

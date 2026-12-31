@@ -133,6 +133,7 @@ function createResponsesTransportExecutor(config: {
   firstEventTimeoutMs?: number;
   streamRequest?: boolean;
   httpContinuation?: boolean;
+  trackCredentialContinuity?: boolean;
   createClient: (
     model: Model,
     apiKey: string,
@@ -206,8 +207,11 @@ function createResponsesTransportExecutor(config: {
           options?.sessionId,
           cacheRetention,
         );
+        const trackCredentialContinuity =
+          config.trackCredentialContinuity && Boolean(options?.apiKey);
         const requestFetch = createResponsesRequestFetch(model, {
           stream: config.streamRequest,
+          trackCredentialContinuity,
           lifecycle: requestLifecycle,
           onSseComment: () =>
             notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
@@ -215,7 +219,7 @@ function createResponsesTransportExecutor(config: {
         const fetchOverride = withOpenAIErrorResponseHook(
           async (input, init) => {
             let selectedBearer = false;
-            if (model.api === "openai-responses" && options?.apiKey) {
+            if (trackCredentialContinuity) {
               const requestHeaders =
                 init?.headers ?? (input instanceof Request ? input.headers : undefined);
               const headers =
@@ -727,6 +731,7 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
   return createResponsesTransportExecutor({
     streamRequest: true,
     httpContinuation: true,
+    trackCredentialContinuity: true,
     createClient: async (...args) => {
       const { createOpenAIResponsesClient } =
         await import("../providers/openai-provider-client.js");

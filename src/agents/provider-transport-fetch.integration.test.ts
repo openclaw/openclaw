@@ -5,7 +5,10 @@ import { APIError } from "openai";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAiTransportHost, runWithAiTransportHost } from "../../packages/ai/src/host.js";
-import { createOpenAIResponsesTransportStreamFn } from "../../packages/ai/src/transports/openai-responses-client.js";
+import {
+  createAzureOpenAIResponsesTransportStreamFn,
+  createOpenAIResponsesTransportStreamFn,
+} from "../../packages/ai/src/transports/openai-responses-client.js";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
 import {
   captureApiRejection,
@@ -124,6 +127,7 @@ it("preserves only the managed sender's credential evidence through Responses fa
         {
           ...getAiTransportHost(),
           buildModelFetch: (requestModel, timeoutMs, options) => {
+            expect(options?.trackCredentialContinuity).toBe(true);
             const fetch = buildGuardedModelFetch(requestModel, timeoutMs, options);
             return async (input, init) => {
               const response = await fetch(input, init);
@@ -219,6 +223,43 @@ it("preserves only the managed sender's credential evidence through Responses fa
   } finally {
     await Promise.all([httpFixtures.closeHttpServer(primary), httpFixtures.closeHttpServer(other)]);
   }
+});
+
+it("leaves credential continuity inactive for Azure Responses", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+    Response.json({ error: { message: "Fixture request rejected." } }, { status: 400 }),
+  );
+  const stream = createAzureOpenAIResponsesTransportStreamFn();
+  const model = makeProviderModelFixture({
+    provider: "azure-openai-responses",
+    api: "azure-openai-responses",
+    id: "fixture-deployment",
+    baseUrl: "http://127.0.0.1:1",
+  });
+  const output = await runWithAiTransportHost(
+    {
+      ...getAiTransportHost(),
+      buildModelFetch: (_model, _timeout, options) => {
+        expect(options?.trackCredentialContinuity).toBeUndefined();
+        return fetch;
+      },
+    },
+    async () =>
+      (
+        await stream(
+          model,
+          { messages: [{ role: "user", content: "Reply briefly.", timestamp: 1 }] },
+          { apiKey: "fixture-azure-key" },
+        )
+      ).result(),
+  );
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(output.stopReason).toBe("error");
+  assert(output.errorMessage);
+  expect(output.errorMessage).toContain("Fixture request rejected.");
+  expect(
+    providerFailureUsesSelectedCredential(captureApiRejection(output.errorMessage, output)),
+  ).toBe(false);
 });
 
 it("settles Responses lifecycle failures without invoking credential accessors", async () => {

@@ -37,6 +37,7 @@ export function createResponsesRequestFetch(
   model: Model,
   options: {
     stream?: boolean;
+    trackCredentialContinuity?: boolean;
     lifecycle?: ResponsesRequestLifecycle;
     onSseComment?: () => void;
   },
@@ -45,6 +46,7 @@ export function createResponsesRequestFetch(
   const fetch = buildGuardedModelFetch(model, undefined, {
     formatJsonSseData: formatResponsesJsonSseData,
     onSseComment: options.stream ? options.onSseComment : undefined,
+    ...(options.trackCredentialContinuity ? { trackCredentialContinuity: true } : {}),
   });
   const dispatchFetch = options.stream ? withDefaultResponsesStreamEncoding(fetch) : fetch;
   if (lifecycle) {

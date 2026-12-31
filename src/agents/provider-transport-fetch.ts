@@ -359,7 +359,7 @@ export function buildGuardedModelFetch(
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
     const onEndpoint = getModelTransportContext()?.onEndpoint;
-    const requestOrigin = model.api === "openai-responses" ? URL.parse(url)?.origin : undefined;
+    const requestOrigin = options?.trackCredentialContinuity ? URL.parse(url)?.origin : undefined;
     let dispatched = false;
     let crossedOrigin = false;
     const guardedFetchOptions = {
