@@ -7,7 +7,10 @@ import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript
 import { createChatHistoryRecoveryProjection } from "./chat-display-projection.core.js";
 import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
 import { prepareSessionHistorySubagentFacts } from "./session-history-delta-visibility.js";
-import { filterSessionMessageHistoryVisibility } from "./session-transcript-read-kernel.js";
+import {
+  filterSessionMessageHistoryVisibility,
+  filterSessionMessagesHistoryVisibility,
+} from "./session-transcript-read-kernel.js";
 import type {
   SessionTranscriptReader,
   SessionTranscriptVisitor,
@@ -58,7 +61,10 @@ export function createSessionActorTranscriptReader(
       return hidden;
     },
   };
-  const prepareVisibility = async (messages: unknown[]) => {
+  const prepareVisibility = async (
+    messages: unknown[],
+    preparedInputs?: SessionActorMemoryHistoryReads["session.history.visibility-inputs"]["output"],
+  ) => {
     const requested = prepareSessionHistorySubagentFacts(
       { isSubagentSession: () => false, isSubagentRunMessage: () => false },
       (recording) => {
@@ -69,11 +75,13 @@ export function createSessionActorTranscriptReader(
         }
       },
     );
-    const runIds = [...new Set(requested.runMessages.map(([runId]) => runId))];
     const inputs =
-      runIds.length && !memory.missing
-        ? await memory.read("session.history.visibility-inputs", { runIds })
-        : [];
+      preparedInputs ??
+      (requested.runMessages.length && !memory.missing
+        ? await memory.read("session.history.visibility-inputs", {
+            runIds: [...new Set(requested.runMessages.map(([runId]) => runId))],
+          })
+        : []);
     const sourceKeys = new Set(requested.sessions.map(([key]) => key));
     for (const { message } of inputs) {
       isSubagentCoordinationHistoryInput(message, (key) => {
@@ -108,33 +116,31 @@ export function createSessionActorTranscriptReader(
         }),
       );
     }
-    for (const [runId, messageSeq] of requested.runMessages) {
-      const inputKey = buildRunUserTurnIdempotencyKey(runId);
-      const anchor = inputs.find(({ message }) => {
-        const metadata = message["__openclaw"];
-        return (
-          (message.idempotencyKey ?? metadata.idempotencyKey) === inputKey &&
-          !metadata.steerTargetRunId
-        );
-      });
-      const hidden = Boolean(
-        messageSeq !== undefined &&
-        anchor &&
-        isSubagentCoordinationHistoryInput(
-          anchor.message,
-          subagentCoordination.isSubagentSession,
-        ) &&
-        !inputs.some(({ seq, message }) => {
-          const metadata = message["__openclaw"];
-          return (
-            seq > anchor.seq &&
-            seq <= messageSeq &&
-            (metadata.steerTargetRunId === runId ||
-              readSessionTranscriptRunId(message) === runId) &&
-            !isSubagentCoordinationHistoryInput(message, subagentCoordination.isSubagentSession)
-          );
-        }),
+    const hiddenThrough = new Map<string, number>();
+    for (const { seq, message } of inputs) {
+      const metadata = message["__openclaw"];
+      const key = message.idempotencyKey ?? metadata.idempotencyKey;
+      const coordination = isSubagentCoordinationHistoryInput(
+        message,
+        subagentCoordination.isSubagentSession,
       );
+      if (!coordination) {
+        for (const id of [metadata.steerTargetRunId, readSessionTranscriptRunId(message)]) {
+          if (typeof id === "string") {
+            const inputKey = buildRunUserTurnIdempotencyKey(id);
+            if (hiddenThrough.get(inputKey) === Infinity) {
+              hiddenThrough.set(inputKey, seq - 1);
+            }
+          }
+        }
+      }
+      if (typeof key === "string" && !metadata.steerTargetRunId && !hiddenThrough.has(key)) {
+        hiddenThrough.set(key, coordination ? Infinity : -1);
+      }
+    }
+    for (const [runId, messageSeq] of requested.runMessages) {
+      const through = hiddenThrough.get(buildRunUserTurnIdempotencyKey(runId));
+      const hidden = messageSeq !== undefined && through !== undefined && messageSeq <= through;
       let bySequence = runs.get(runId);
       if (!bySequence) {
         bySequence = new Map();
@@ -193,6 +199,31 @@ export function createSessionActorTranscriptReader(
       signal?.throwIfAborted();
       memory.assertCurrent();
       return value;
+    },
+    async readSessionMessagesByIdsAsync(scope, batch, signal) {
+      signal?.throwIfAborted();
+      if (memory.missing) {
+        memory.assertCurrent();
+        return batch.messageIds.map(() => ({ found: false, oversized: false }));
+      }
+      const captured = structuredClone(batch);
+      const { results, inputs } = await memory.read("session.history.by-ids", { batch: captured });
+      signal?.throwIfAborted();
+      memory.assertCurrent();
+      const messages: unknown[] = [];
+      for (const result of results) {
+        if (result.message) {
+          messages.push(result.message);
+        }
+        if (result.historyContext?.precedingMessage) {
+          messages.push(result.historyContext.precedingMessage);
+        }
+      }
+      await prepareVisibility(messages, inputs);
+      await filterSessionMessagesHistoryVisibility(results, scope, captured, reader);
+      signal?.throwIfAborted();
+      memory.assertCurrent();
+      return results;
     },
     async readSessionMessagesMatchingIdAsync(_scope, messageId) {
       return (

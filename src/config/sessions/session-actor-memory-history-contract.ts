@@ -31,7 +31,12 @@ type Target = { sessionId?: string; admission?: UserTurnTranscriptAdmissionRecei
 type ProjectionReads = {
   [Key in keyof SessionTranscriptProjectionSelectionResults as `session.history.${Key}`]: {
     input: Target & Omit<Extract<SessionTranscriptProjectionSelection, { kind: Key }>, "kind">;
-    output: SessionTranscriptProjectionSelectionResults[Key];
+    output: Key extends "by-ids"
+      ? {
+          results: SessionTranscriptProjectionSelectionResults[Key];
+          inputs: SessionActorMemoryHistoryFactsReads["session.history.visibility-inputs"]["output"];
+        }
+      : SessionTranscriptProjectionSelectionResults[Key];
   };
 };
 

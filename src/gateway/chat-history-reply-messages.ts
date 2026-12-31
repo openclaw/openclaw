@@ -63,40 +63,48 @@ export async function attachChatHistoryReplyMessages(
   > & {
     readers: Pick<
       SessionTranscriptPageReader,
-      "readSessionMessageByIdAsync" | "subagentCoordination"
+      "readSessionMessagesByIdsAsync" | "subagentCoordination"
     >;
     deferProfileDisplay?: boolean;
   },
 ): Promise<unknown[]> {
-  const replies = new Map<string, ChatMessageGetResult>();
-  const result: unknown[] = [];
-  for (const message of messages) {
-    const record = asOptionalRecord(message);
-    const metadata = asOptionalRecord(record?.["__openclaw"]);
+  if (!params.sessionId) {
+    return messages;
+  }
+  const targets = new Set<string>();
+  const references: Array<{ index: number; messageId: string }> = [];
+  for (const [index, message] of messages.entries()) {
     const messageId = readChatHistoryReplyMessageId(message);
-    if (!record || !messageId || !params.sessionId) {
-      result.push(message);
-      continue;
+    if (messageId) {
+      references.push({ index, messageId });
+      if (!messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
+        targets.add(messageId);
+      }
     }
-    let reply = replies.get(messageId);
-    if (!reply && messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
-      reply = { ok: false, unavailableReason: "not_found" };
-    }
-    if (!reply) {
-      const original = await options.readers.readSessionMessageByIdAsync(
-        {
-          agentId: params.sessionAgentId,
-          sessionId: params.sessionId,
-          sessionKey: params.canonicalKey,
-          storePath: params.storePath,
-          sessionEntry: params.entry,
-        },
-        messageId,
-        {
+  }
+  if (!references.length) {
+    return messages;
+  }
+  const replies = new Map<string, ChatMessageGetResult>();
+  if (targets.size) {
+    const messageIds = [...targets];
+    const originals = await options.readers.readSessionMessagesByIdsAsync(
+      {
+        agentId: params.sessionAgentId,
+        sessionId: params.sessionId,
+        sessionKey: params.canonicalKey,
+        storePath: params.storePath,
+        sessionEntry: params.entry,
+      },
+      {
+        messageIds,
+        options: {
           allowResetArchiveFallback: true,
           historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
         },
-      );
+      },
+    );
+    for (const [index, original] of originals.entries()) {
       const projected = original.message
         ? projectChatDisplayMessage(original.message, {
             maxChars: 500,
@@ -113,15 +121,21 @@ export async function attachChatHistoryReplyMessages(
         delete preview.provider;
         delete preview.model;
       }
-      reply =
+      const reply: ChatMessageGetResult =
         original.oversized || (preview && jsonUtf8Bytes(preview) > 8 * 1024)
           ? { ok: false, unavailableReason: "oversized" }
           : preview
             ? { ok: true, message: preview }
             : { ok: false, unavailableReason: original.found ? "not_visible" : "not_found" };
-      replies.set(messageId, reply);
+      replies.set(messageIds[index]!, reply);
     }
-    result.push({ ...record, __openclaw: { ...metadata, replyToMessage: reply } });
+  }
+  const result = messages.slice();
+  for (const { index, messageId } of references) {
+    const record = asOptionalRecord(messages[index])!;
+    const metadata = asOptionalRecord(record["__openclaw"]);
+    const reply = replies.get(messageId) ?? { ok: false, unavailableReason: "not_found" };
+    result[index] = { ...record, __openclaw: { ...metadata, replyToMessage: reply } };
   }
   return result;
 }

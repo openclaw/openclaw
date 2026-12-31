@@ -28,6 +28,7 @@ import {
 import {
   readSessionMessageByIdAsync,
   readSessionMessageCountAsync,
+  readSessionMessagesByIdsAsync,
   readSessionMessagesMatchingIdAsync,
 } from "./session-transcript-readers.js";
 
@@ -92,6 +93,12 @@ it("keeps empty and reset-archive lookup results without creating a missing data
     expect(
       await archived("archived-pair", { historyVisibility: { sessionStartedAt: 500 } }),
     ).toEqual({ found: true, oversized: true, seq: 3 });
+    for (const sessionStartedAt of [500, 2000]) {
+      const options = { allowResetArchiveFallback: true, historyVisibility: { sessionStartedAt } };
+      const messageIds = ["archived-pair", "missing", "archived", "archived-announce"];
+      const expected = await Promise.all(messageIds.map((id) => archived(id, options)));
+      expect(await readSessionMessagesByIdsAsync(scope, { messageIds, options })).toEqual(expected);
+    }
     expect(await readSessionMessageCountAsync(scope)).toBe(0);
     expect(fs.existsSync(scope.storePath)).toBe(false);
 

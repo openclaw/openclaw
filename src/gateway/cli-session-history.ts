@@ -542,6 +542,19 @@ export async function prepareCliSessionHistoryReader(
   };
   prepared.readers.readSessionMessageByIdAsync = (...args) =>
     readCanonicalOrImportedMessage(readers, args, () => readIndexedMessage(...args));
+  prepared.readers.readSessionMessagesByIdsAsync = async (readScope, batch, signal) => {
+    const results = await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
+    for (const [offset, local] of results.entries()) {
+      if (!local.found && !local.historyHidden) {
+        results[offset] = await readIndexedMessage(
+          readScope,
+          batch.messageIds[offset]!,
+          batch.options,
+        );
+      }
+    }
+    return results;
+  };
   return prepared;
 }
 

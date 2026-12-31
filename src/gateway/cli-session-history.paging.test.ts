@@ -653,6 +653,7 @@ it("pages merged incognito CLI history without allocating SQLite", async () => {
       readRecentSessionMessagesWithStatsAsync: unusedReader,
       readSessionMessagesAroundIdWithStatsAsync: unusedReader,
       readSessionMessageByIdAsync: unusedReader,
+      readSessionMessagesByIdsAsync: unusedReader,
     };
     const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation(() => {
       throw new Error("Incognito history must not allocate SQLite");

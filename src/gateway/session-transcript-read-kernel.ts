@@ -7,7 +7,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-history-projection.js";
 import {
   readRecentSessionTranscriptHistoryEventsFromProjection,
-  readSessionTranscriptHistoryEventByIdFromProjection,
+  readSessionTranscriptHistoryEventsByIdsFromProjection,
   readSessionTranscriptHistoryEventLookupFromProjection,
   readSessionTranscriptHistoryEventPageFromProjection,
   readSessionTranscriptHistoryAnchorPageFromProjection,
@@ -56,6 +56,7 @@ import type {
   ReadSessionMessageByIdResult,
   ReadSessionMessagesAroundIdResult,
   ReadSessionMessagesResult,
+  SessionTranscriptMessageBatch,
   SessionTranscriptMessageByIdOptions,
   SessionTranscriptProjectionSelection,
   SessionTranscriptProjectionSelectionResults,
@@ -224,40 +225,52 @@ function selectSessionTranscriptProjection(
         transcriptPath: sessionFile,
       };
     }
-    case "by-id": {
-      const event = readSessionTranscriptHistoryEventByIdFromProjection(
+    case "by-id":
+    case "by-ids": {
+      const { messageIds, options } =
+        selection.kind === "by-id"
+          ? { messageIds: [selection.messageId], options: selection.options }
+          : selection.batch;
+      const visibility = options?.historyVisibility;
+      const events = readSessionTranscriptHistoryEventsByIdsFromProjection(
         projection,
-        selection.messageId,
-        selection.options,
-        selection.options?.historyVisibility
+        messageIds,
+        options,
+        visibility
           ? (candidate) =>
               isPreSessionStartAssistantMessage(
                 sqliteMessageEventWithSeq(candidate),
-                selection.options?.historyVisibility?.sessionStartedAt,
+                visibility.sessionStartedAt,
               )
           : undefined,
       );
-      return event
-        ? {
-            found: true,
-            message: sqliteMessageEventWithSeq(event),
-            ...(selection.options?.historyVisibility
-              ? {
-                  historyContext: {
-                    displaySource: event.displayPosition?.source,
-                    ...(event.preceding
-                      ? { precedingMessage: sqliteMessageEventWithSeq(event.preceding) }
-                      : {}),
-                  },
-                }
-              : {}),
-            oversized: false,
-            seq: event.seq,
-            ...(event.serializedBytes !== undefined
-              ? { serializedBytes: event.serializedBytes }
-              : {}),
-          }
-        : { found: false, oversized: false };
+      const results: ReadSessionMessageByIdResult[] = [];
+      for (const event of events) {
+        if (!event) {
+          results.push({ found: false, oversized: false });
+          continue;
+        }
+        results.push({
+          found: true,
+          message: sqliteMessageEventWithSeq(event),
+          ...(visibility
+            ? {
+                historyContext: {
+                  displaySource: event.displayPosition?.source,
+                  ...(event.preceding
+                    ? { precedingMessage: sqliteMessageEventWithSeq(event.preceding) }
+                    : {}),
+                },
+              }
+            : {}),
+          oversized: false,
+          seq: event.seq,
+          ...(event.serializedBytes !== undefined
+            ? { serializedBytes: event.serializedBytes }
+            : {}),
+        });
+      }
+      return selection.kind === "by-id" ? results[0]! : results;
     }
     case "source": {
       if (selection.options.mode === "probe-active-ids") {
@@ -408,6 +421,24 @@ export async function filterSessionMessageHistoryVisibility(
   return result;
 }
 
+export async function filterSessionMessagesHistoryVisibility(
+  results: ReadSessionMessageByIdResult[],
+  scope: SessionTranscriptReadScope,
+  batch: SessionTranscriptMessageBatch,
+  readers: SessionTranscriptPageReader,
+) {
+  for (const [index, result] of results.entries()) {
+    results[index] = await filterSessionMessageHistoryVisibility(
+      result,
+      scope,
+      batch.messageIds[index]!,
+      batch.options.historyVisibility,
+      readers,
+    );
+  }
+  return results;
+}
+
 export function createSessionTranscriptReader(access: SessionTranscriptReadAccess) {
   async function visitSessionMessagesAsync(
     scope: SessionTranscriptReadScope,
@@ -546,6 +577,36 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
     );
   }
 
+  async function readSessionMessagesByIdsAsync(
+    scope: SessionTranscriptReadScope,
+    batch: SessionTranscriptMessageBatch,
+  ): Promise<ReadSessionMessageByIdResult[]> {
+    const target = await access.resolveTarget(scope);
+    const { messageIds, options } = batch;
+    const results: ReadSessionMessageByIdResult[] =
+      (await readSnapshotIfPresent(target, { kind: "by-ids", batch })) ??
+      messageIds.map(() => ({ found: false, oversized: false }));
+    if (options.allowResetArchiveFallback && !options.currentOnly) {
+      const missing = messageIds.filter((_, index) => !results[index]!.found);
+      if (missing.length) {
+        const archived = await archivedTranscriptReader(target).readByIds(
+          missing,
+          options.historyVisibility,
+        );
+        for (const [index, id] of messageIds.entries()) {
+          const original = archived.get(id);
+          if (original) {
+            results[index] = original;
+          }
+        }
+      }
+    }
+    return filterSessionMessagesHistoryVisibility(results, scope, batch, {
+      ...reader,
+      subagentCoordination: access.subagentCoordination,
+    });
+  }
+
   async function readSessionMessagesMatchingIdAsync(
     scope: SessionTranscriptReadScope,
     messageId: string,
@@ -630,6 +691,7 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
     readSessionMessageCountAsync,
     readSessionMessagesWithSourceAsync,
     readSessionMessageByIdAsync,
+    readSessionMessagesByIdsAsync,
     readSessionMessagesMatchingIdAsync,
     readRecentSessionMessagesWithStatsAsync,
     readSessionMessagesPageWithStatsAsync,
