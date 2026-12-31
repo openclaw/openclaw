@@ -88,8 +88,9 @@ function participantDispatcher(
       queued[kind]++;
     }
     const settle = (result: Awaited<typeof outcome.promise>, tracked = false) => {
-      counts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[result]]++;
-      if (result === "failed-before-deliver" || result === "failed-deliver") {
+      const count = REPLY_DISPATCH_OUTCOME_COUNTS[result];
+      counts[kind][count]++;
+      if (count === "failedBeforeSend" || count === "failedAfterSend") {
         onDeliveryFailure?.(outcome.getFailureType() ?? "CHANNEL_DELIVERY_FAILED");
       }
       const delivered = tracked ? (outcome.getDeliveredPayload() ?? payload) : payload;

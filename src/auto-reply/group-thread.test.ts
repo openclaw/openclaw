@@ -19,6 +19,10 @@ import {
   waitForDiagnosticEventsDrained,
   type PublicDiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import {
+  OutboundDeliveryError,
+  PlatformMessageNotDispatchedError,
+} from "../infra/outbound/deliver-types.js";
 import * as payloads from "../infra/outbound/payloads.js";
 import * as bindings from "../infra/outbound/session-binding-service.js";
 import type { PluginHookReplyPayloadSendingEvent } from "../plugins/hook-types.js";
@@ -605,8 +609,33 @@ describe("agent group thread dispatch", () => {
     },
   );
 
+  it("reports a group send held for recovery without retrying it", async () => {
+    const error = new OutboundDeliveryError("queued for retry", {
+      cause: new PlatformMessageNotDispatchedError("offline", { cause: new Error("offline") }),
+    });
+    error.queueCustody = "held";
+    const deliver = vi.fn(async () => {
+      throw error;
+    });
+    const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
+      () => dispatch({ cfg: config(["alice"]), deliver }).done,
+    );
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(result.settledReceipt).toMatchObject({
+      hasPendingDelivery: true,
+      counts: { final: { failedBeforeSend: 1, delivered: 0 } },
+    });
+    expect(processedOutcome).toEqual({
+      outcome: "error",
+      agentId: "alice",
+      errorType: "CHANNEL_DELIVERY_FAILED",
+    });
+  });
+
   it.each([
     [["sent"], ["ok"], "alice", "REPLY_SETTLEMENT_FAILED"],
+    [["processing"], ["sent"], "bob", "REPLY_SETTLEMENT_FAILED"],
+    [["sent"], ["processing"], "alice", "REPLY_SETTLEMENT_FAILED"],
     [["sent"], ["failed"], "bob", "CHANNEL_DELIVERY_FAILED"],
     [["failed"], ["sent"], "alice", "CHANNEL_DELIVERY_FAILED"],
     [["sent", "failed"], ["ok"], "alice", "CHANNEL_DELIVERY_FAILED"],
@@ -630,7 +659,13 @@ describe("agent group thread dispatch", () => {
         const result = await dispatch({
           cfg,
           deliver: dispatcherOptions.deliver,
-          reply: ({ ctx }) => [...(ctx.AgentId === "alice" ? alice : bob)],
+          reply: ({ ctx }) => {
+            const replies = ctx.AgentId === "alice" ? alice : bob;
+            if (replies[0] === "processing") {
+              throw new Error("participant preparation failed");
+            }
+            return [...replies];
+          },
         }).done;
         processed = readDispatchProcessedOutcome();
         return result;
@@ -657,7 +692,7 @@ describe("agent group thread dispatch", () => {
     });
     expectDispatched(turn);
     expect(observerError).toMatchObject({ deliveredInFull: true });
-    const replies = [...alice, ...bob];
+    const replies = [...alice, ...bob].filter((text) => text !== "processing");
     expect(sent).toEqual(replies.filter((text) => text === "sent" || text === "ok"));
     expect(turn.dispatchResult.settledReceipt?.counts.final).toMatchObject({
       failedAfterSend: replies.filter((text) => text !== "ok").length,

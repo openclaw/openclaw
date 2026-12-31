@@ -493,7 +493,13 @@ function queueStatusHandoff(
 
 export async function settleOtelChannelReply(
   events: string[],
-  failAt: "observer" | "send" | "observer-then-send" | "send-then-observer" | "flush",
+  failAt:
+    | "observer"
+    | "send"
+    | "observer-then-send"
+    | "send-then-observer"
+    | "flush"
+    | "suppressed",
   error: Error,
 ) {
   const { dispatchAssembledChannelTurn } =
@@ -503,7 +509,8 @@ export async function settleOtelChannelReply(
   const group = failAt === "observer-then-send" || failAt === "send-then-observer";
   const observerFirst = failAt === "observer" || failAt === "observer-then-send";
   const sendError = observerFirst ? new Error("second send failed") : error;
-  const observerError = observerFirst ? error : new Error("second observer failed");
+  const observerError =
+    observerFirst || failAt === "suppressed" ? error : new Error("second observer failed");
   const flush = Promise.withResolvers<never>();
   const channel = "telegram";
   const routeSessionKey = group
@@ -543,6 +550,7 @@ export async function settleOtelChannelReply(
           return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
         },
       }),
+    replyPipeline: failAt === "suppressed" ? { transformReplyPayload: () => null } : undefined,
     dispatcherOptions:
       failAt === "flush"
         ? {

@@ -231,11 +231,11 @@ async function settleChannelDeliveryAttempts(
 
   for (const attempt of attempts) {
     try {
-      await settleChannelDeliveryAttempt(attempt, delivery.onDelivered, (error) =>
-        delivery.onError?.(error, attempt.info),
-      );
+      await settleChannelDeliveryAttempt(attempt, delivery.onDelivered, (error) => {
+        sendFailed ||= !isRecord(error) || error.deliveredInFull !== true;
+        return delivery.onError?.(error, attempt.info);
+      });
     } catch (error: unknown) {
-      sendFailed ||= !isRecord(error) || error.deliveredInFull !== true;
       if (
         preferredSettlementError === undefined ||
         (isChannelPartialDeliveryError(error) &&

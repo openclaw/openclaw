@@ -1366,6 +1366,7 @@ test.each([
 
 test.each([
   ["observer", "REPLY_SETTLEMENT_FAILED", ["send", "observer"]],
+  ["suppressed", "REPLY_SETTLEMENT_FAILED", ["observer"]],
   ["send", "CHANNEL_DELIVERY_FAILED", ["send", "send-error"]],
   ["flush", "CHANNEL_DELIVERY_FAILED", ["send", "flush", "send-error"]],
   ["observer-then-send", "CHANNEL_DELIVERY_FAILED", ["send", "send", "observer", "send-error"]],
