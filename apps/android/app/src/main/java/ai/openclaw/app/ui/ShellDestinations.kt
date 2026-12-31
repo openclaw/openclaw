@@ -87,6 +87,24 @@ internal fun ShellDestination(
         )
       }
 
+      Tab.DashboardPages -> {
+        val hosted = nav.dashboardPage
+        if (hosted == null) {
+          DashboardPagesScreen(
+            onBack = nav::back,
+            onOpenPage = nav::openDashboardPage,
+            onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+          )
+        } else {
+          DashboardPageScreen(
+            viewModel = viewModel,
+            page = hosted,
+            onBack = nav::back,
+            onOpenChat = { nav.selectTab(Tab.Chat) },
+          )
+        }
+      }
+
       Tab.Settings -> {
         SettingsShellScreen(
           viewModel = viewModel,
