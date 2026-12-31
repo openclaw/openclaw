@@ -564,6 +564,24 @@ describe("messages sent to another chat", () => {
     expect(root.querySelector(".chat-tool-row, .chat-activity-group")).toBeNull();
   });
 
+  it.each([
+    ["error", "The run failed."],
+    ["timeout", "agent run timed out"],
+  ])("says why the delivery of a message is unclear (%s)", (status, reason) => {
+    const root = show([
+      call("one", "sessions_send", { ...args, timeoutSeconds: 30 }),
+      result("one", "sessions_send", {
+        status,
+        error: `${reason}\n\nCommands left behind (for the agent)`,
+        sentBeforeError: true,
+        sessionKey: sourceKey,
+      }),
+    ]);
+    const card = root.querySelector(".chat-group--inter-session");
+    expect(card?.textContent).toContain(reason);
+    expect(card?.textContent).not.toContain("Commands left behind");
+  });
+
   it("names the chat that received the message, not the one it was addressed by", () => {
     const root = show([
       call("five", "sessions_send", {

@@ -1096,7 +1096,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
             transcriptRunID: "run")
         let inputs = ChatRowPassInputs(
             contextWindowTokens: nil,
-            liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(model.transcriptTools))
+            liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(model.transcriptTools),
+            actionSources: [])
         model.turnToolCallsById["edit"]?.diffStat = .init(added: 3, removed: 1)
         let edit = try XCTUnwrap(model.turnToolCallsById["edit"])
         XCTAssertEqual(inputs.tools(for: message, model: model), [edit])
@@ -1297,6 +1298,40 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let corrected = self.checked(self.inputs(model, search: true))
         XCTAssertEqual(corrected.rows.map(\.id), searching.rows.map(\.id))
         XCTAssertEqual(corrected.toolItems(for: "route", live: []).map(\.resultText), ["Hill trail"])
+    }
+
+    func testSplitActionsUseTheFullMessageWhileReadingTrimmedHistory() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Which trail?","__openclaw":{"runId":"route"}},
+          {"role":"assistant","provider":"openai","model":"map","__openclaw":{"runId":"route"},
+           "phase":"final_answer","content":[{"type":"text","text":"First finding."},
+             {"type":"toolCall","id":"check","name":"read"},{"type":"text","text":"Last finding."}]},
+          {"role":"toolResult","toolCallId":"check","toolName":"read",
+           "content":"Receipt","__openclaw":{"runId":"route"}},
+          {"role":"user","content":"Next?"}
+        ]
+        """#.utf8))
+        let snapshot = ChatReaderHistorySnapshot(messages: rows, deletionRevision: 0)
+        var edited = rows
+        edited[1].content[2].text = "Corrected last finding."
+        model.replaceMessages(edited)
+        let previous = snapshot.presentation(current: model.transcriptMessages, deletionRevision: 0)
+        model.replaceMessages([rows[3]])
+        let shown = snapshot.presentation(current: model.transcriptMessages, deletionRevision: 0, previous: previous)
+        let history = self.checked(Projection.Inputs(
+            shown,
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: nil))
+        let part = try XCTUnwrap(history.rows.compactMap(\.workMessage).first { $0.presentationBlockIndex == 0 })
+        let inputs = ChatRowPassInputs(
+            contextWindowTokens: nil, liveToolCalls: [:], actionSources: history.actionSources)
+        XCTAssertEqual(inputs.actionMessage(for: part), edited[1])
     }
 
     func testSameIDHistoryEditsAndCancellationReplaceMiddleRowAndFooter() throws {

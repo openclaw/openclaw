@@ -420,6 +420,7 @@ Cloudflare Access is covered end to end, including the tunnel and node routes, i
 
         proxy_pass http://openclaw:18789;
         proxy_set_header X-Auth-Request-Email $user;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";

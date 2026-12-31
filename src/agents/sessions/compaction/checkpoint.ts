@@ -59,6 +59,7 @@ import {
   readPersistedMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
+import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import {
   extractObservedOverflowInputLimit,
@@ -974,7 +975,12 @@ export function createColdCheckpointRequest(params: {
     (selected) => {
       const message = projectSessionContextMessage(selected);
       return message && message.role !== "compactionSummary"
-        ? [{ id: selected.entry.id, message: withoutImages(message, selected.entry.id) }]
+        ? [
+            {
+              id: selected.entry.id,
+              message: withoutImages(projectRecordedModelPrompt(message), selected.entry.id),
+            },
+          ]
         : [];
     },
   );

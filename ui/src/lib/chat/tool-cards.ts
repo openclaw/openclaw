@@ -257,6 +257,10 @@ export function readSentSessionMessage(card: ToolCard) {
         text,
         state,
         recipient: { sessionKey, ...(label ? { label } : {}) },
+        reason:
+          state === "unconfirmed" || state === "replyTimedOut"
+            ? readNonBlankString(result.error)?.split("\n\n", 1)[0]
+            : undefined,
         hasReply: Boolean(readNonBlankString(result.reply)),
       }
     : undefined;

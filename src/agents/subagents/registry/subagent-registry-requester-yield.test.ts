@@ -389,6 +389,52 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
 });
 
 describe("settleRequesterTurnAfterSessionSpawns", () => {
+  it("includes a child that registered after the yield mark while an earlier child is wake-armed", async () => {
+    const earlier = runningRun("earlier-child", {
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const late = {
+      ...makeRun("late-child", false),
+      execution: { status: "running" as const, startedAt: 1_000 },
+      delivery: { status: "pending" as const },
+    };
+    const runs = runMap(earlier);
+    expect(await markYielded(runs)).toBe(0);
+    runs.set(late.runId, late);
+    const schedule = vi.fn();
+
+    expect(await settleRuns([late], { runs, schedule })).toBe(true);
+    expect(runs.get(late.runId)).toMatchObject({
+      requesterTurnRunId: undefined,
+      requesterTurnYielded: undefined,
+      requesterSettleWake: {
+        status: "pending",
+        requesterYieldBatch: true,
+        requesterRunId: REQUESTER_TURN,
+        batchRunIds: [late.runId],
+      },
+    });
+    expect(runs.get(earlier.runId)).toEqual(earlier);
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it("schedules a yielded-parent wake when a late registered child is already complete", async () => {
+    const late = makeRun("late-complete-child", false);
+    const runs = runMap();
+    expect(await markYielded(runs)).toBe(0);
+    runs.set(late.runId, late);
+    const schedule = vi.fn();
+
+    expect(await settleRuns([late], { runs, schedule })).toBe(true);
+    expect(runs.get(late.runId)?.requesterSettleWake).toMatchObject({
+      requesterYieldBatch: true,
+      requesterRunId: REQUESTER_TURN,
+      batchRunIds: [late.runId],
+      afterRequesterYield: true,
+    });
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(late.runId, runs.get(late.runId), "settle");
+  });
+
   it.each(["discarded", "delivered"] as const)(
     "transfers a reused-session cohort after committed %s children are cleaned",
     async (status) => {
