@@ -4,7 +4,6 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { chatQueueOrderKey, compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -18,7 +17,6 @@ import {
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import {
   scopedAgentListParamsForRefreshTarget,
@@ -30,7 +28,6 @@ import {
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import { currentSessionAccessSnapshot } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
@@ -66,6 +63,7 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import {
   canSendVolatileQueueItem,
+  canSettleChatSave,
   canVerifyChatSave,
   reconnectSafeQueuedSendState,
 } from "./chat-send-eligibility.ts";
@@ -144,28 +142,8 @@ function captureRetryVerification(
   const route = resolveUiConversationIdentity(host, host.sessionKey, scope.agentId);
   const current = captureOutboxPayloadOwner(host, scope);
   const original = captureChatConnectionOwner(host, false);
-  const eligible = (pane: ChatHost) => {
-    const snapshot = pane.outboxRecovery?.gateway.snapshot ?? currentSessionAccessSnapshot(pane);
-    if (
-      !current(pane) ||
-      snapshot.client !== pane.client ||
-      !visibleSessionMatches(pane, route.sessionKey, route.agentId)
-    ) {
-      return false;
-    }
-    if (pane === host && original()) {
-      return true;
-    }
-    const session = chatProviderReviewRow(pane, route.sessionKey, route.agentId);
-    return (
-      pane.connected &&
-      !pane.gatewayWorkPaused &&
-      pane.client?.recoveryScopeReady === true &&
-      snapshot.phase === "connected" &&
-      isGatewayMethodAdvertised(snapshot, "chat.send") === true &&
-      !(session && sessionParticipationBlocked(session))
-    );
-  };
+  const eligible = (pane: ChatHost) =>
+    current(pane) && canSettleChatSave(pane, route, pane === host && original());
   return (item: ChatQueueItem) => {
     const claim = owner.admissions.track(route, item.sendRunId ?? item.id);
     claim.row = item;

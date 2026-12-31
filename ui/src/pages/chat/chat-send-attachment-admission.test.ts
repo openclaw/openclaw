@@ -3077,17 +3077,33 @@ it.each(["committed", "missing"] as const)(
     expect(wire()).toEqual([]);
     expect(activeQueuedMessageEdit(next)).toBeNull();
     next.sessionKey = host.sessionKey;
-    for (const hello of [
-      null,
-      sessionMutationGatewayHello(["operator.read"]),
-      gatewayHelloForMethods([]),
-    ]) {
+    for (const hello of [null, gatewayHelloForMethods([])]) {
       next.hello = hello;
       await drain();
       expect(wire()).toEqual([]);
       expect(activeQueuedMessageEdit(next)).toBeNull();
       expect(owner.failedDraft(failed.id)?.draftText).toBe("Original text");
     }
+    next.hello = sessionMutationGatewayHello(["operator.read"]);
+    const settingsWrites = host.request.mock.calls.filter(
+      ([method]) => method === "sessions.patch",
+    ).length;
+    await drain();
+    await drain();
+    expect(wire()).toEqual([]);
+    expect(host.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+      settingsWrites,
+    );
+    expect(activeQueuedMessageEdit(next)).toBeNull();
+    expect(owner.admissions.hasWaitingInput).toBe(missing);
+    if (missing) {
+      expect(owner.failedDraft(failed.id)?.draftText).toBe("Original text");
+      expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toEqual([]);
+    } else {
+      expect(owner.failedDraft(failed.id)).toBeUndefined();
+      expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toMatchObject(saved);
+    }
+    expect(next.chatMessage).toBe("Another draft");
     next.hello = sessionMutationGatewayHello(["operator.write"]);
     await drain();
     if (missing) {
@@ -3204,6 +3220,71 @@ async function uncertainFollowUp(missing = false) {
   };
   return { host, wire, dataUrls, hold, ...(await submitUnverifiedFollowUp(host, missing)) };
 }
+
+it.each(["same-account reconnect", "replacement pane"] as const)(
+  "settles ordinary Send after a read-only %s without delivering until write access returns",
+  async (scenario) => {
+    const { host, owner, wire, dataUrls, recover, followUp, hold } = await uncertainFollowUp();
+    host.connectionEpoch += 1;
+    let next: Parameters<typeof resumeStoredChatOutboxes>[0] = host;
+    if (scenario === "replacement pane") {
+      expectDefined(host.client, "submitting client").retireOfflineRecoveryScope();
+      next = makeChatHost({
+        client: createTestGatewayClient(host.request),
+        settings: host.settings,
+        sessionKey: host.sessionKey,
+        currentSessionId: host.currentSessionId,
+        chatMessage: "Replacement draft",
+        hello: sessionMutationGatewayHello(["operator.read"]),
+      });
+      expect(chatOutboxOwner(next)).toBe(owner);
+      onTestFinished(owner.subscribe(next));
+    } else {
+      next.hello = sessionMutationGatewayHello(["operator.read"]);
+    }
+    recover();
+    hold(false);
+    next.chatRunId = null;
+    const saved = listStoredChatOutboxes(next).flatMap(({ queue }) => queue);
+    expect(saved.map(({ text }) => text)).toEqual(["Read the file", "Then summarize"]);
+    expect(owner.admissions.pending(followUp.id)).toBeDefined();
+    const settingsWrites = host.request.mock.calls.filter(
+      ([method]) => method === "sessions.patch",
+    ).length;
+    const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    await drain();
+    await vi.waitFor(() => expect(owner.admissions.pending(followUp.id)).toBeUndefined());
+    await drain();
+    expect(owner.admissions.hasWaitingInput).toBe(false);
+    expect(wire()).toEqual([]);
+    expect(host.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+      settingsWrites,
+    );
+    expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toMatchObject(saved);
+    expect(next.chatMessage).toBe(
+      scenario === "replacement pane" ? "Replacement draft" : "Newer draft",
+    );
+    next.hello = gatewayHelloForMethods([], ["operator.write"]);
+    await drain();
+    expect(wire()).toEqual([]);
+    next.hello = { ...sessionMutationGatewayHello(["operator.read"]), features: {} };
+    await drain();
+    expect(wire()).toEqual([]);
+    expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toEqual(saved);
+    next.hello = sessionMutationGatewayHello(["operator.write"]);
+    await drain();
+    await drain();
+    expect(wire().map(({ message, idempotencyKey }) => [message, idempotencyKey])).toEqual(
+      saved.map(({ text, sendRunId }) => [text, sendRunId]),
+    );
+    expect(wire()[0]?.attachments).toMatchObject([{ content: dataUrls[0]!.split(",")[1] }]);
+    expect(owner.allItems(next)).toEqual([]);
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(next.chatMessage).toBe(
+      scenario === "replacement pane" ? "Replacement draft" : "Newer draft",
+    );
+  },
+);
 
 async function unverifiedFollowUpPage(missing = false) {
   const client = createTestGatewayClient(async () => ({}));
@@ -3424,9 +3505,21 @@ it.each(["missing", "committed", "missing then discard"] as const)(
     expect(owner.admissions.hasWaitingInput).toBe(true);
     recover();
     const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    const settingsWrites = host.request.mock.calls.filter(
+      ([method]) => method === "sessions.patch",
+    ).length;
     await drain();
-    expect(owner.admissions.hasWaitingInput).toBe(true);
-    expect(owner.failedDraft(row.id)).toBe(draft);
+    expect(owner.admissions.hasWaitingInput).toBe(false);
+    expect(owner.failedDraft(row.id)).toBe(missing ? draft : undefined);
+    expect(owner.hasVolatile(next, row.id)).toBe(missing);
+    expect(host.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+      settingsWrites,
+    );
+    expect(next.chatQueue).toMatchObject([
+      { id: row.id, sendRunId: row.sendRunId, sendState: "failed", attachmentPayload: reference },
+    ]);
+    await expectPayload(next, next.chatQueue[0], [dataUrls[1]!]);
+    expect(removals).not.toHaveBeenCalled();
     expect(wire()).toEqual([]);
     next.hello = sessionMutationGatewayHello(["operator.write"]);
     await drain();
@@ -4276,13 +4369,39 @@ it.each(["committed", "missing", "newer draft", "missing with newer draft"] as c
     const owner = chatOutboxOwner(next);
     onTestFinished(owner.subscribe(next));
     const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    const settingsWrites = host.request.mock.calls.filter(
+      ([method]) => method === "sessions.patch",
+    ).length;
     await drain();
-    expect(owner.admissions.hasWaitingInput).toBe(true);
+    await vi.waitFor(() => expect(owner.admissions.hasWaitingInput).toBe(missing));
+    expect(host.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+      settingsWrites,
+    );
     expect(wire()).toEqual([]);
+    if (!missing) {
+      const retainedDraft = newer ? "Keep this instead" : "";
+      expect(next.chatMessage).toBe(retainedDraft);
+      expect(next.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+        retainedDraft ? [dataUrls[1]] : [],
+      );
+      expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toMatchObject(saved);
+      await vi.waitFor(async () => {
+        const stored = await readDurableComposerDraft(scope);
+        expect(stored.status).toBe(newer ? "found" : "not-found");
+        if (stored.status === "found") {
+          expect(stored.draft.text).toBe("Keep this instead");
+          expect(stored.draft.attachments).toHaveLength(1);
+        }
+      });
+    }
     next.hello = sessionMutationGatewayHello(["operator.write"]);
     if (outcome === "committed") {
-      expect(await handleSendChat(next)).toBe(false);
+      expect(next.chatMessage).toBe("");
+      expect(next.chatAttachments).toEqual([]);
+      expect(await handleSendChat(next)).toBeUndefined();
       expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledTimes(1);
+      expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toEqual(saved);
+      expect(wire()).toEqual([]);
     }
     await drain();
     await vi.waitFor(() => expect(owner.admissions.hasWaitingInput).toBe(false));

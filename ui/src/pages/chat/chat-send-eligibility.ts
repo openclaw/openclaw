@@ -1,6 +1,7 @@
 import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   visibleDeliverySessionMatches,
@@ -20,31 +21,54 @@ import {
 } from "./chat-settings-patches.ts";
 import { isChatBusy } from "./run-lifecycle.ts";
 
-export function canVerifyChatSave(
+function chatSaveContext(
   pane: ChatHost,
   { sessionKey, agentId }: StoredChatOutboxScope,
-  originalConnection = false,
+  originalConnection: boolean,
 ) {
   const snapshot = pane.outboxRecovery?.gateway.snapshot ?? currentSessionAccessSnapshot(pane);
   if (snapshot.client !== pane.client || !visibleSessionMatches(pane, sessionKey, agentId)) {
-    return false;
+    return undefined;
   }
-  if (originalConnection) {
-    return true;
+  const session = originalConnection ? undefined : chatProviderReviewRow(pane, sessionKey, agentId);
+  if (
+    !originalConnection &&
+    (!pane.connected ||
+      pane.gatewayWorkPaused ||
+      pane.client?.recoveryScopeReady !== true ||
+      snapshot.phase !== "connected" ||
+      isGatewayMethodAdvertised(snapshot, "chat.send") !== true ||
+      (session && sessionParticipationBlocked(session)))
+  ) {
+    return undefined;
   }
-  const session = chatProviderReviewRow(pane, sessionKey, agentId);
+  return { snapshot, session };
+}
+
+export function canSettleChatSave(
+  pane: ChatHost,
+  scope: StoredChatOutboxScope,
+  originalConnection = false,
+) {
+  return chatSaveContext(pane, scope, originalConnection) !== undefined;
+}
+
+export function canVerifyChatSave(
+  pane: ChatHost,
+  scope: StoredChatOutboxScope,
+  originalConnection = false,
+) {
+  const context = chatSaveContext(pane, scope, originalConnection);
   return (
-    pane.connected &&
-    !pane.gatewayWorkPaused &&
-    pane.client?.recoveryScopeReady === true &&
-    !(session && sessionParticipationBlocked(session)) &&
-    readSessionMethodAccess(snapshot, {
-      method: "chat.send",
-      requiredScope: "operator.write",
-      sessionScope: true,
-      session,
-      sessionAbsent: !session && isChatSessionProvenAbsent(pane),
-    }).allowed
+    context !== undefined &&
+    (originalConnection ||
+      readSessionMethodAccess(context.snapshot, {
+        method: "chat.send",
+        requiredScope: "operator.write",
+        sessionScope: true,
+        session: context.session,
+        sessionAbsent: !context.session && isChatSessionProvenAbsent(pane),
+      }).allowed)
   );
 }
 

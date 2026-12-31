@@ -79,6 +79,7 @@ import {
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
+  canSettleChatSave,
   canVerifyChatSave,
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
@@ -790,6 +791,15 @@ async function submitChat(
             }) === queued.storageScope))
       );
     };
+    const canSettle = (pane: ChatHost) =>
+      accountIsCurrent(pane) &&
+      canSettleChatSave(
+        pane,
+        submitGuardOptions.scope,
+        pane === host && submittedConnectionIsCurrent(),
+      );
+    const canDeliver = (pane: ChatHost) =>
+      accountIsCurrent(pane) && canVerifyChatSave(pane, submitGuardOptions.scope);
     const canRecover = (pane: ChatHost) =>
       accountIsCurrent(pane) &&
       canVerifyChatSave(
@@ -836,24 +846,24 @@ async function submitChat(
     const original = submittedFileDraft ? host.captureComposerRecoveryOwner?.() : undefined;
     const savedDraft =
       original && host.getComposerPersistence?.()?.captureSubmittedDraft(attachmentsToSend);
-    const restoredOwner = (fallback?: ChatHost) => {
+    const restoredOwner = (fallback?: ChatHost, eligible = canRecover) => {
       const pane = original?.resolveOwner("restored");
-      if (pane && canRecover(pane)) {
+      if (pane && eligible(pane)) {
         return pane;
       }
-      return fallback && canRecover(fallback) ? fallback : undefined;
+      return fallback && eligible(fallback) ? fallback : undefined;
     };
-    const matchingOwner = (includeRestored = false, fallback?: ChatHost) => {
+    const matchingOwner = (eligible = canRecover, includeRestored = false, fallback?: ChatHost) => {
       const target = original ? original.resolveOwner() : host;
       if (
         target &&
         target.canRestoreComposer?.() !== false &&
-        canRecover(target) &&
+        eligible(target) &&
         composerHasInput(target)
       ) {
         return target;
       }
-      const replacement = includeRestored ? restoredOwner(fallback) : undefined;
+      const replacement = includeRestored ? restoredOwner(fallback, eligible) : undefined;
       return savedDraft?.matchesRestored(replacement?.getComposerPersistence?.())
         ? replacement
         : undefined;
@@ -863,13 +873,13 @@ async function submitChat(
         reservation.ownsDraft = (pane) =>
           (pane !== host || Boolean(reservation.verify)) &&
           savedDraft?.current() !== false &&
-          matchingOwner(!savedDraft?.recalled, pane) === pane;
+          matchingOwner(canRecover, !savedDraft?.recalled, pane) === pane;
       }
       reservation.row = queued;
       reservation.isParked = isParked;
       reservation.parkable ||= directRun;
       if (attachments && !earlier) {
-        reservation.displaced = () => !matchingOwner(true);
+        reservation.displaced = () => !matchingOwner(canRecover, true);
       }
     }
     let composer: ReturnType<typeof captureChatCommandComposerRecovery> | undefined;
@@ -914,7 +924,7 @@ async function submitChat(
       const composerWithInput =
         !stopped &&
         (submittedFileDraft && !composer && (!foreground() || isParked())
-          ? matchingOwner(true, target)
+          ? matchingOwner(canRecover, true, target)
           : accountIsCurrent() &&
             !isParked() &&
             (composer
@@ -1033,7 +1043,8 @@ async function submitChat(
         retireEditedQueuedMessageSource(target, durable, queued, inlineEdit, editRevision, editor);
       }
       if (settleAfterAdmission && savedDraft?.current() !== false) {
-        const pane = matchingOwner();
+        const eligible = durable ? canSettle : canRecover;
+        const pane = matchingOwner(eligible);
         const replacement = target !== host || !submittedConnectionIsCurrent();
         if (pane) {
           recovery = {
@@ -1043,9 +1054,10 @@ async function submitChat(
         } else if (savedDraft && (replacement || !original?.resolveOwner())) {
           return savedDraft.clearStored(
             { replyTarget: Boolean(replyTarget), keepReferences: keepsReference },
-            () => restoredOwner(replacement ? target : undefined)?.getComposerPersistence?.(),
+            () =>
+              restoredOwner(replacement ? target : undefined, eligible)?.getComposerPersistence?.(),
             target,
-            () => (replacement ? canRecover(target) : accountIsCurrent()),
+            () => (replacement ? eligible(target) : accountIsCurrent()),
           );
         }
       }
@@ -1070,14 +1082,14 @@ async function submitChat(
         claim.sourceId = inlineEdit?.id;
         claim.verify = () => {
           const originalPane = custody?.resolveOwner() ?? host;
-          const target = canRecover(originalPane)
+          const verificationTarget = canSettle(originalPane)
             ? originalPane
-            : findRecoveryPane(owner, canRecover);
-          if (!target) {
+            : findRecoveryPane(owner, canSettle);
+          if (!verificationTarget) {
             return "unverified";
           }
           const result = verifyStoredChatQueueItem(
-            target,
+            verificationTarget,
             admission.scope,
             queued,
             inlineEdit?.sourceWasDurable ? inlineEdit.source.attachmentPayload : undefined,
@@ -1085,11 +1097,22 @@ async function submitChat(
           if (result === "unverified") {
             return result;
           }
+          const needsRecovery =
+            result === "missing" || Boolean(inlineEdit && inlineEdit.revision !== editRevision);
+          const target =
+            needsRecovery && !canRecover(verificationTarget)
+              ? canRecover(originalPane)
+                ? originalPane
+                : findRecoveryPane(owner, canRecover)
+              : verificationTarget;
+          if (!target) {
+            return "unverified";
+          }
           const editor = inlineEdit
             ? queuedEditSettlementTarget(
                 originalPane,
                 inlineEdit,
-                result === "missing" || inlineEdit.revision !== editRevision,
+                needsRecovery,
                 target,
                 (available) =>
                   findRecoveryPane(owner, (pane) => canRecover(pane) && available(pane)),
@@ -1129,7 +1152,7 @@ async function submitChat(
             } else {
               claim.release();
             }
-            if (pendingSettings || !isParked()) {
+            if (pendingSettings || (!isParked() && canDeliver(target))) {
               void settleDeliverySettings(
                 target,
                 queued,
@@ -1137,7 +1160,7 @@ async function submitChat(
                 admission.scope.sessionKey,
                 { ...recovery, pendingSettings, routingSessionKey: submittedSessionKey },
                 () => {
-                  if (!isParked() && canRecover(target) && isLiveSubmitPane(target)) {
+                  if (!isParked() && canDeliver(target) && isLiveSubmitPane(target)) {
                     void scheduleStoredChatOutboxDrain(
                       target,
                       admission.scope,

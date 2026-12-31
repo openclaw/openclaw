@@ -7,8 +7,11 @@ import {
   hasValidQueuedRoutingSessionKey,
   sameQueuedDeliveryDestination,
 } from "../../lib/chat/outbox-store-codec.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { readSessionMethodScopeAccess } from "../../lib/session-method-access.ts";
 import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import { currentSessionAccessSnapshot } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
@@ -16,6 +19,7 @@ import {
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
+  isChatSessionProvenAbsent,
   matchesChatSendTarget,
   pendingChatBranchChange,
   resolveChatRefreshSendLeaf,
@@ -354,6 +358,23 @@ export function finishChatDeliveryAdmission(
     return holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? current.agentId)
       ? "pending"
       : storageFailed();
+  }
+  const snapshot = host.outboxRecovery?.gateway.snapshot ?? currentSessionAccessSnapshot(host);
+  if (
+    !current.localCommandName &&
+    (!snapshot.client ||
+      snapshot.client !== host.client ||
+      snapshot.phase !== "connected" ||
+      isGatewayMethodAdvertised(snapshot, "chat.send") === false ||
+      !readSessionMethodScopeAccess(snapshot.hello?.auth, {
+        method: "chat.send",
+        requiredScope: "operator.write",
+        sessionScope: true,
+        session: review,
+        sessionAbsent: !review && routeVisible() && isChatSessionProvenAbsent(host),
+      }).allowed)
+  ) {
+    return "pending";
   }
   const sendsDuringActiveRun = Boolean(current.queueMode || options?.allowActiveRunSend);
   const blocked =
