@@ -115,7 +115,13 @@ const sideQuestion = (
     Partial<
       Pick<
         Parameters<typeof runSessionSideFork>[0],
-        "owner" | "prompt" | "optionalTools" | "provider" | "model" | "sessionEntry"
+        | "owner"
+        | "prompt"
+        | "optionalTools"
+        | "provider"
+        | "model"
+        | "sessionEntry"
+        | "explicitModel"
       >
     > = {},
 ) =>
@@ -320,6 +326,8 @@ describe("runSessionSideFork", () => {
     { runtime: "session", account: "auto", expectedBackend: "claude-cli" },
     { runtime: "session", account: "none", expectedBackend: "claude-cli" },
     { runtime: "direct", account: "user", expectedBackend: undefined },
+    { runtime: "explicit-other", account: "auto", expectedBackend: undefined },
+    { runtime: "explicit-same", account: "auto", expectedBackend: "claude-cli" },
   ] as const)(
     "keeps the selected route for $runtime runtime with $account account selection",
     async ({ runtime, account, expectedBackend }) => {
@@ -343,7 +351,12 @@ describe("runSessionSideFork", () => {
       const cfg: OpenClawConfig = {
         agents: {
           defaults: {
-            models: { "anthropic/claude-opus-5-6": { agentRuntime: { id: "claude-cli" } } },
+            models: {
+              "anthropic/claude-opus-5-6": {
+                agentRuntime: { id: runtime === "explicit-same" ? "openclaw" : "claude-cli" },
+              },
+              "anthropic/claude-sonnet-5-5": { agentRuntime: { id: "openclaw" } },
+            },
           },
         },
       };
@@ -354,10 +367,14 @@ describe("runSessionSideFork", () => {
         await expect(
           sideQuestion(cfg, {
             provider: "anthropic",
-            model: "claude-opus-5-6",
+            model: runtime === "explicit-other" ? "claude-sonnet-5-5" : "claude-opus-5-6",
+            explicitModel:
+              runtime === "explicit-other" || runtime === "explicit-same" ? true : undefined,
             sessionEntry: {
               sessionId: "fixture-session",
               updatedAt: 1,
+              providerOverride: "anthropic",
+              modelOverride: "claude-opus-5-6",
               ...(runtime === "config"
                 ? {}
                 : { agentRuntimeOverride: runtime === "direct" ? "openclaw" : "claude-cli" }),

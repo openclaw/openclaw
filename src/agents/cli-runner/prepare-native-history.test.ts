@@ -107,6 +107,7 @@ describe("native Claude login history on preparation", () => {
     firstConfig: OpenClawConfig = attestNativeLogin,
     forkAccount?: "a" | "b",
     unavailableProfile = false,
+    deniedBoundary?: "mixed" | "unknown",
   ) {
     const { dir, sessionTarget } = fixture.session;
     const runId = "native-history-run";
@@ -160,16 +161,24 @@ describe("native Claude login history on preparation", () => {
               enforceKnownForkAccount: true as const,
               cliForkHistorySource: {
                 sessionId: sessionTarget.sessionId,
-                ...(admitted?.accountFingerprint
+                ...(deniedBoundary
                   ? {
                       cliHistoryBoundary: {
                         version: 1 as const,
-                        state: "known" as const,
+                        state: deniedBoundary,
                         sessionId: sessionTarget.sessionId,
-                        authFingerprint: admitted.accountFingerprint,
                       },
                     }
-                  : {}),
+                  : admitted?.accountFingerprint
+                    ? {
+                        cliHistoryBoundary: {
+                          version: 1 as const,
+                          state: "known" as const,
+                          sessionId: sessionTarget.sessionId,
+                          authFingerprint: admitted.accountFingerprint,
+                        },
+                      }
+                    : {}),
               },
             }
           : {}),
@@ -202,20 +211,23 @@ describe("native Claude login history on preparation", () => {
   });
 
   it.each([
-    { account: "a", known: true, unavailable: false, refused: false },
-    { account: "b", known: true, unavailable: false, refused: true },
-    { account: "b", known: false, unavailable: false, refused: false },
-    { account: "b", known: true, unavailable: true, refused: true },
-    { account: "b", known: false, unavailable: true, refused: false },
+    { account: "a", owner: "known", unavailable: false, refused: false },
+    { account: "b", owner: "known", unavailable: false, refused: true },
+    { account: "b", owner: "none", unavailable: false, refused: false },
+    { account: "b", owner: "known", unavailable: true, refused: true },
+    { account: "b", owner: "none", unavailable: true, refused: false },
+    { account: "b", owner: "mixed", unavailable: false, refused: true },
+    { account: "b", owner: "unknown", unavailable: false, refused: true },
   ] as const)(
-    "checks selected native fork account $account with known owner $known and unavailable profile $unavailable",
-    async ({ account, known, unavailable, refused }) => {
+    "checks selected native fork account $account with $owner history and unavailable profile $unavailable",
+    async ({ account, owner, unavailable, refused }) => {
       const prepared = prepareAfterTurn(
         attestNativeLogin,
         undefined,
-        known ? attestNativeLogin : {},
+        owner === "none" ? {} : attestNativeLogin,
         account,
         unavailable,
+        owner === "mixed" || owner === "unknown" ? owner : undefined,
       );
       if (refused) {
         await expect(prepared).rejects.toThrow(

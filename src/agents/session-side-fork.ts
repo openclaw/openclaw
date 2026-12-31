@@ -311,17 +311,25 @@ export async function runSessionSideFork(
         authSelection = undefined;
       }
     }
+    const sourceModel = params.explicitModel
+      ? resolveSessionModelRef(params.cfg, params.sessionEntry, sessionAgentId)
+      : undefined;
+    const followsSourceModel =
+      !params.explicitModel ||
+      (sourceModel?.provider === params.provider && sourceModel.model === params.model);
     const cliRuntime = resolveRunEntryCliRuntime({
       config: params.cfg,
       provider: params.provider,
       model: params.model,
       agentId: sessionAgentId,
       authProfileId: authSelection?.profileId,
-      sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
-        provider: params.provider,
-        entry: params.sessionEntry,
-        cfg: params.cfg,
-      }),
+      sessionRuntimeOverride: followsSourceModel
+        ? resolveSessionRuntimeOverrideForProvider({
+            provider: params.provider,
+            entry: params.sessionEntry,
+            cfg: params.cfg,
+          })
+        : undefined,
       pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
     });
     const cliBackend =
