@@ -47,9 +47,9 @@
           "mode": {
             "type": "string",
             "enum": [
-              "off",
+              "auto",
               "propose",
-              "auto"
+              "off"
             ]
           },
           "channelNotices": {

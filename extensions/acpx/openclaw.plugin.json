@@ -95,11 +95,11 @@
       },
       "permissionMode": {
         "type": "string",
-        "enum": ["approve-all", "approve-reads", "deny-all"]
+        "enum": ["approve-reads", "approve-all", "deny-all"]
       },
       "nonInteractivePermissions": {
         "type": "string",
-        "enum": ["deny", "fail"]
+        "enum": ["fail", "deny"]
       },
       "pluginToolsMcpBridge": {
         "type": "boolean"
