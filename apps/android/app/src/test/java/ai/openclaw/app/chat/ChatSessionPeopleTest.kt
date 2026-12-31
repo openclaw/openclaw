@@ -68,6 +68,16 @@ class ChatSessionPeopleTest {
       assertEquals(listOf("Me" to ChatAccess.Owner, "Ana" to null, "Bo" to ChatAccess.Suggest), shown.people.map { it.name to it.access })
       assertEquals("""{"sessionKeys":["agent:main:launch"]}""", calls.last { it.first == "sessions.viewers.set" }.second)
 
+      people.handleEvent("presence", """{"reset":true,"version":4,"keys":["1"],"presence":[${presence("ana", "Ana", "agent:main:launch")}]}""")
+      people.handleEvent(
+        "presence",
+        """{"base":4,"version":5,"upsert":[{"key":"1","set":{},"unset":["watchedSessions"]},{"key":"2","presence":${presence("bo", "Bo", "agent:main:launch")}}],"remove":[],"order":["1","2"]}""",
+      )
+      assertEquals(listOf("Bo"), people.state.value.viewers.map { it.name })
+      people.handleEvent("presence", """{"base":8,"version":9,"upsert":[],"remove":["2"],"order":["1"]}""")
+      advanceUntilIdle()
+      assertEquals(listOf("Ana"), people.state.value.viewers.map { it.name })
+
       people.show(target, visible = false)
       advanceUntilIdle()
       assertEquals("""{"sessionKeys":[]}""", calls.last { it.first == "sessions.viewers.set" }.second)
