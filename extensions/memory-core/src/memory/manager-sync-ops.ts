@@ -261,7 +261,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
             : undefined
           : this.providerRuntime?.indexRebuildFrom,
         documentPrefix: this.settings.inputFormat?.document,
-        configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+        configuredSources: resolveConfiguredSourcesForMeta(this.settings.sources),
+        activeSources: this.sources,
         configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
         chunkTokens: this.settings.chunking.tokens,
         chunkOverlap: this.settings.chunking.overlap,
