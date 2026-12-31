@@ -306,7 +306,7 @@ describe("scheduled owner authority", () => {
     ["the owner keeps every tool", "admin", undefined, ["gateway", "nodes", "portal"]],
     ["a limited job keeps none", "admin", scopeLimit, []],
     ["a demoted admin keeps none", "member", undefined, []],
-  ] as const)("after reading web content, %s", async (_name, role, limit, kept) => {
+  ] as const)("for a scheduled member-owned job, %s", async (_name, role, limit, kept) => {
     seedScheduledSessions();
     await setCanonicalUserProfileRole(memberProfileId, role);
     const run = await admitRun(

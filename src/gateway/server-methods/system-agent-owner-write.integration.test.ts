@@ -31,7 +31,7 @@ import { systemAgentHandlers } from "./system-agent.js";
 afterEach(() => vi.restoreAllMocks());
 
 it.for(["active", "revoked", "non-owner"] as const)(
-  "checks the %s source grant at admission for delegated role persistence after a network read",
+  "checks the %s source grant at admission for delegated role persistence",
   (state, { signal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
       const config: OpenClawConfig = {

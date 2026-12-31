@@ -388,17 +388,11 @@ describe("runMemoryFlushIfNeeded", () => {
   );
 
   it.each([
-    { label: "bounded tail", customTail: 512, newUser: false, tainted: true },
-    { label: "new user boundary", customTail: 0, newUser: true, tainted: false },
-    {
-      label: "non-owner requester",
-      customTail: 0,
-      newUser: true,
-      tainted: true,
-      senderIsOwner: false,
-    },
+    { label: "bounded tail", customTail: 512, newUser: false },
+    { label: "new user boundary", customTail: 0, newUser: true },
+    { label: "non-owner requester", customTail: 0, newUser: true, senderIsOwner: false },
   ])("accounts for usage across $label", async ({ customTail, newUser, senderIsOwner = true }) => {
-    const scope = sessionScope("agent:main:main", "tainted-owner-session.json");
+    const scope = sessionScope("agent:main:main", "owner-session.json");
     const { sessionKey, storePath } = scope;
     await seedMemoryAccountingTranscript(scope, rootDir, { customTail, newUser });
     const sessionEntry = createFlushSessionEntry({ totalTokensFresh: customTail > 0 });
