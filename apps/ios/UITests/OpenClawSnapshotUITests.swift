@@ -716,42 +716,49 @@ final class OpenClawSnapshotUITests: XCTestCase {
             initialDestination: "chat",
             name: "sidebar-agent-selector"))
 
-        let showSidebar = try XCTUnwrap(self.app?.buttons["RootTabs.Sidebar.Show"])
+        let app = try XCTUnwrap(self.app)
+        let showSidebar = app.buttons["RootTabs.Sidebar.Show"]
         XCTAssertTrue(showSidebar.waitForExistence(timeout: 8))
         showSidebar.tap()
 
-        let agentSelector = try XCTUnwrap(self.app?.buttons["RootTabs.Sidebar.AgentSelector"])
+        let agentSelector = app.buttons["RootTabs.Sidebar.AgentSelector"]
         XCTAssertTrue(agentSelector.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(agentSelector.frame.height, 44)
         XCTAssertEqual(agentSelector.value as? String, "Molty")
 
-        let newChat = try XCTUnwrap(self.app?.buttons["New Chat"])
-        XCTAssertTrue(newChat.exists)
-        XCTAssertGreaterThanOrEqual(newChat.frame.height, 44)
-        XCTAssertGreaterThan(newChat.frame.minY, agentSelector.frame.maxY)
+        let gateway = app.buttons["RootTabs.Sidebar.GatewaySettings"]
+        XCTAssertTrue(gateway.isHittable)
+        XCTAssertEqual(gateway.label, "Add connection")
+        XCTAssertGreaterThanOrEqual(gateway.frame.minX, agentSelector.frame.maxX)
+        XCTAssertEqual(gateway.frame.midY, agentSelector.frame.midY, accuracy: 2)
 
-        let gatewayFooter = try XCTUnwrap(self.app?.buttons.matching(
-            NSPredicate(format: "label CONTAINS %@", "OpenClaw Gateway")).firstMatch)
-        XCTAssertTrue(gatewayFooter.exists)
-        let settings = try XCTUnwrap(self.app?.buttons["RootTabs.Sidebar.Destination.settings"])
-        XCTAssertTrue(settings.exists)
-        XCTAssertGreaterThan(settings.frame.midX, gatewayFooter.frame.midX)
-        XCTAssertEqual(settings.frame.midY, gatewayFooter.frame.midY, accuracy: 2)
+        let settings = app.buttons["RootTabs.Sidebar.Destination.settings"]
+        let search = app.buttons["RootTabs.Sidebar.Search"]
+        let newChat = app.buttons["New Chat"]
+        for button in [settings, search, newChat] {
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        XCTAssertGreaterThan(newChat.frame.minY, agentSelector.frame.maxY)
+        XCTAssertLessThanOrEqual(settings.frame.maxX, search.frame.minX)
+        XCTAssertLessThanOrEqual(search.frame.maxX, newChat.frame.minX)
+        XCTAssertEqual(settings.frame.midY, newChat.frame.midY, accuracy: 2)
+        XCTAssertEqual(search.frame.midY, newChat.frame.midY, accuracy: 2)
         self.attachScreenshot(named: "sidebar-agent-selector")
 
-        agentSelector.tap()
+        func openAgentPicker() {
+            agentSelector.tap()
+            XCTAssertTrue(app.buttons["Molty"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Research"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Automation"].exists)
+        }
 
-        XCTAssertTrue(self.app?.buttons["Molty"].waitForExistence(timeout: 5) == true)
-        XCTAssertTrue(self.app?.buttons["Research"].waitForExistence(timeout: 5) == true)
-        XCTAssertTrue(self.app?.buttons["Automation"].exists == true)
+        openAgentPicker()
         self.attachScreenshot(named: "sidebar-agent-selector-open")
-
-        self.app?.buttons["Research"].tap()
+        app.buttons["Research"].tap()
         XCTAssertEqual(agentSelector.value as? String, "Research")
-        agentSelector.tap()
-        XCTAssertTrue(self.app?.buttons["Molty"].waitForExistence(timeout: 5) == true)
-        XCTAssertTrue(self.app?.buttons["Research"].exists == true)
-        XCTAssertTrue(self.app?.buttons["Automation"].exists == true)
+        openAgentPicker()
+        self.attachScreenshot(named: "sidebar-agent-selector-research")
     }
 
     func testSidebarSlowEdgeDragOpensFromEveryRootDestination() throws {
