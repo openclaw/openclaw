@@ -644,6 +644,7 @@ export async function continueSessionQueuedInputs(
               runId: row.run_id,
               message,
               requestHash: row.request_hash,
+              acceptedAt: row.accepted_at,
             },
             stopQueuedInput: async (assertStopCurrent) => {
               let entered = false;

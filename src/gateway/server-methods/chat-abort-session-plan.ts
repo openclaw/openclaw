@@ -150,14 +150,11 @@ export function prepareChatSessionAbort(
     includeProtectedRuns: params.includeProtectedRuns,
   };
   const keepQueued = params.keepQueued === true;
-  const queuedPlan = selectAuthorizedRpcSourceRuns(
-    keepQueued
-      ? []
-      : chatSources.filter(
-          ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
-        ),
-    authority,
+  const queuedSources = chatSources.filter(
+    ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
   );
+  const queuedPlan = selectAuthorizedRpcSourceRuns(keepQueued ? [] : queuedSources, authority);
+  const ownsQueue = !selectAuthorizedRpcSourceRuns(queuedSources, authority).hasUnauthorizedRuns;
   const {
     authorizedRuns,
     matchedRunIds: matchedActiveRunIds,
@@ -349,6 +346,11 @@ export function prepareChatSessionAbort(
         result.unauthorized = true;
         return result;
       }
+    }
+    if (ownsQueue) {
+      params.onStopAuthorized?.(
+        queuedSources.flatMap(({ entry }) => (entry.adapter.kind === "agent" ? [] : [entry.input])),
+      );
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
       for (const retirement of mcpRetirements.get(target) ?? []) {
