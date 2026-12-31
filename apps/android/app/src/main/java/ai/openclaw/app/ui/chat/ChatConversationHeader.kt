@@ -92,8 +92,9 @@ internal fun ChatHeader(
             addAll(menuItems)
             if (moreItems.isNotEmpty()) add(FoldAwareMenuItem("more", nativeString("More"), { moreOpen = true }, moreIcon, startsGroup = menuItems.isNotEmpty()))
           },
+        minWidth = 258.dp,
       )
-      FoldAwareDropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }, items = moreItems)
+      FoldAwareDropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }, items = moreItems, minWidth = 258.dp)
     }
   }
 }
