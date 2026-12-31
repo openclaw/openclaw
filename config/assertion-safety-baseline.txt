@@ -1635,7 +1635,7 @@ src/gateway/hooks.ts	1
 src/gateway/live-agent-probes.ts	1
 src/gateway/local-request-context.ts	2
 src/gateway/mcp-http.handlers.ts	4
-src/gateway/mcp-http.schema.ts	2
+src/gateway/mcp-http.schema.ts	1
 src/gateway/node-browser-proxy-policy.ts	1
 src/gateway/node-pairing-ssh-verify.ts	1
 src/gateway/node-registry.ts	1

@@ -1,4 +1,5 @@
 // Gateway tests cover MCP loopback schema projection behavior.
+import { Check } from "typebox/schema";
 import { describe, expect, it, vi } from "vitest";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
 
@@ -331,6 +332,85 @@ describe("buildMcpToolSchema", () => {
       properties: {},
       required: ["root", "branch"],
     });
+  });
+
+  it("preserves intersected property counts and inward references to moved definitions", () => {
+    const [entry] = buildMcpToolSchema([
+      {
+        name: "referenced",
+        parameters: {
+          minProperties: 1,
+          maxProperties: 5,
+          properties: { alias: { $ref: "#/allOf/0/properties/value" } },
+          allOf: [
+            {
+              type: "object",
+              minProperties: 2,
+              maxProperties: 2,
+              properties: { value: { type: "string" } },
+            },
+          ],
+        },
+      } as never,
+    ]);
+    expect(entry?.inputSchema).toMatchObject({
+      minProperties: 2,
+      maxProperties: 2,
+      properties: { alias: { type: "string" } },
+    });
+    expect(Check(entry!.inputSchema, { value: "a", alias: "b" })).toBe(true);
+    for (const invalid of [
+      { value: "a" },
+      { value: "a", alias: 2 },
+      { value: "a", alias: "b", other: 1 },
+    ]) {
+      expect(Check(entry!.inputSchema, invalid)).toBe(false);
+    }
+  });
+
+  it("keeps a closed root callable when an allOf branch adds a forbidden optional name", () => {
+    const [entry] = buildMcpToolSchema([
+      {
+        name: "closed_optional",
+        parameters: {
+          type: "object",
+          additionalProperties: false,
+          properties: { ok: { type: "string" } },
+          allOf: [{ properties: { extra: { type: "number" } } }],
+        },
+      } as never,
+    ]);
+    expect(entry?.inputSchema.properties).toEqual({ ok: { type: "string" } });
+    expect(Check(entry!.inputSchema, { ok: "yes" })).toBe(true);
+    expect(Check(entry!.inputSchema, { ok: "yes", extra: 1 })).toBe(false);
+  });
+
+  it("does not give a closed branch the root's pattern exemptions", () => {
+    const [entry] = buildMcpToolSchema([
+      {
+        name: "pattern_scope",
+        parameters: {
+          patternProperties: { "^x": { type: "string" } },
+          allOf: [{ additionalProperties: false }],
+        },
+      } as never,
+    ]);
+    expect(entry).toBeDefined();
+    expect(Check(entry!.inputSchema, {})).toBe(true);
+    expect(Check(entry!.inputSchema, { x: "ok" })).toBe(false);
+  });
+
+  it("keeps only string required names from both root and branches", () => {
+    const [entry] = buildMcpToolSchema([
+      {
+        name: "required_names",
+        parameters: {
+          required: ["root", false],
+          anyOf: [{ properties: { value: { type: "string" } }, required: ["value", 42] }],
+        },
+      } as never,
+    ]);
+    expect(entry?.inputSchema.required).toEqual(["root", "value"]);
   });
 
   it("passes a plain object schema through unchanged", () => {

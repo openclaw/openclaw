@@ -7,13 +7,11 @@ import {
   intersectPropertySchemas,
   readSchemaTypeNames,
 } from "../shared/json-schema-conjunction.js";
-import {
-  findToolInputSchemaTopLevelUnionError,
-  TOOL_INPUT_SCHEMA_TOP_LEVEL_UNION_KEYWORDS,
-} from "../shared/json-schema-defaults.js";
+import { inlineLocalSchemaRefs, findJsonSchemaShapeError } from "../shared/json-schema-defaults.js";
 import { mergeLiteralSchemas } from "../shared/json-schema-literals.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
+const TOOL_INPUT_SCHEMA_TOP_LEVEL_UNION_KEYWORDS = ["allOf", "anyOf", "oneOf"] as const;
 const MCP_LOOPBACK_LOG_PREFIX = "mcp-loopback";
 
 type McpToolSchemaMeta = {
@@ -107,11 +105,15 @@ function mergeVariantsIntoProperties(
         );
       }
     }
-    requiredSets.push(
-      new Set(Array.isArray(variant.required) ? (variant.required as string[]) : []),
-    );
+    requiredSets.push(readRequiredKeys(variant.required));
   }
   return requiredSets;
+}
+
+function readRequiredKeys(value: unknown): Set<string> {
+  return new Set(
+    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [],
+  );
 }
 
 function readSchemaVariants(value: unknown): readonly unknown[] | undefined {
@@ -173,8 +175,15 @@ const FLATTENED_BRANCH_KEYWORDS = new Set([
   "writeOnly",
 ]);
 
-function findUnsupportedBranchKeyword(branch: Record<string, unknown>): string | undefined {
-  return Object.keys(branch).find((keyword) => !FLATTENED_BRANCH_KEYWORDS.has(keyword));
+function findUnsupportedBranchKeyword(
+  branch: Record<string, unknown>,
+  conjunctive = false,
+): string | undefined {
+  return Object.keys(branch).find(
+    (keyword) =>
+      !FLATTENED_BRANCH_KEYWORDS.has(keyword) &&
+      !(conjunctive && (keyword === "minProperties" || keyword === "maxProperties")),
+  );
 }
 
 function branchTypeAdmitsObject(value: unknown): boolean {
@@ -256,8 +265,8 @@ function flattenTopLevelUnionSchema(
       }
     }
   }
-  // SAFETY: JSON Schema `required` is a string list; this mirrors the variant read above.
-  const required = new Set<string>(Array.isArray(raw.required) ? (raw.required as string[]) : []);
+  const required = readRequiredKeys(raw.required);
+  const bounds: Partial<Record<"minProperties" | "maxProperties", number>> = {};
   const closedConjuncts: ClosedConjunct[] = [];
   const rootClosure = readClosedConjunct(raw, "the root schema", Object.keys(mergedProps));
   if (rootClosure) {
@@ -318,7 +327,22 @@ function flattenTopLevelUnionSchema(
       );
       return undefined;
     }
-    const unsupported = findUnsupportedBranchKeyword(branch);
+    for (const key of ["minProperties", "maxProperties"] as const) {
+      const limit = branch[key];
+      if (limit === undefined) {
+        continue;
+      }
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) {
+        warnSchemaOnce(
+          `${MCP_LOOPBACK_LOG_PREFIX}: invalid "${key}" on "${toolName}", skipping the tool`,
+        );
+        return undefined;
+      }
+      const current = bounds[key] ?? raw[key];
+      const combine = key === "minProperties" ? Math.max : Math.min;
+      bounds[key] = typeof current === "number" ? combine(current, limit) : limit;
+    }
+    const unsupported = findUnsupportedBranchKeyword(branch, true);
     if (unsupported) {
       warnSchemaOnce(
         `${MCP_LOOPBACK_LOG_PREFIX}: tool "${toolName}" has an allOf branch constraining "${unsupported}", which one flattened object schema cannot express; skipping the tool instead of publishing a weakened constraint`,
@@ -339,6 +363,34 @@ function flattenTopLevelUnionSchema(
       }
     }
   }
+  let propertyNames = raw.propertyNames;
+  const hasPatterns =
+    isRecord(raw.patternProperties) && Object.keys(raw.patternProperties).length > 0;
+  for (const closed of closedConjuncts) {
+    if (hasPatterns && closed !== rootClosure) {
+      if (closed.value !== false) {
+        warnSchemaOnce(
+          `${MCP_LOOPBACK_LOG_PREFIX}: cannot merge patterned additional properties for "${toolName}", skipping the tool`,
+        );
+        return undefined;
+      }
+      const names = closed.keys.size ? { enum: [...closed.keys] } : false;
+      propertyNames = propertyNames === undefined ? names : { allOf: [propertyNames, names] };
+    }
+    if (
+      closed.value !== false ||
+      (hasPatterns && closed === rootClosure) ||
+      raw.anyOf ||
+      raw.oneOf
+    ) {
+      continue;
+    }
+    for (const key of Object.keys(mergedProps)) {
+      if (!closed.keys.has(key) && !required.has(key)) {
+        delete mergedProps[key];
+      }
+    }
+  }
   const additional = resolveAdditionalProperties(
     closedConjuncts,
     Object.keys(mergedProps),
@@ -350,6 +402,8 @@ function flattenTopLevelUnionSchema(
   const { allOf: _allOf, anyOf: _anyOf, oneOf: _oneOf, ...rest } = raw;
   const flattened: Record<string, unknown> = {
     ...rest,
+    ...bounds,
+    ...(propertyNames !== undefined ? { propertyNames } : {}),
     type: "object",
     properties: mergedProps,
     // JSON Schema permits required keys without a corresponding properties entry.
@@ -386,11 +440,19 @@ export function buildMcpToolSchema(tools: McpLoopbackTool[]): McpToolSchemaEntry
       return [];
     }
     if (hasTopLevelUnion(raw)) {
-      const flattened = flattenTopLevelUnionSchema(raw, name);
+      const expanded = inlineLocalSchemaRefs(raw);
+      const flattened = isRecord(expanded) ? flattenTopLevelUnionSchema(expanded, name) : undefined;
       if (!flattened) {
         // A branch-level constraint no root object schema can carry. Skip the
         // tool with the warning above instead of failing the whole catalog
         // build mid run preparation.
+        return [];
+      }
+      const error = findJsonSchemaShapeError(flattened);
+      if (error) {
+        warnSchemaOnce(
+          `${MCP_LOOPBACK_LOG_PREFIX}: invalid projected schema for "${name}": ${error}; skipping the tool`,
+        );
         return [];
       }
       raw = flattened;
@@ -400,14 +462,6 @@ export function buildMcpToolSchema(tools: McpLoopbackTool[]): McpToolSchemaEntry
     }
     if (!raw.properties) {
       raw.properties = {};
-    }
-    // Publish-boundary invariant: the flatten above removes every top-level union
-    // keyword, and a schema carrying one past this point is rejected by native
-    // tool definitions as an opaque request-wide 400 that names only a tool index.
-    // Fail here, where the tool is named, rather than at the provider.
-    const unionError = findToolInputSchemaTopLevelUnionError(raw, name);
-    if (unionError) {
-      throw new Error(`${MCP_LOOPBACK_LOG_PREFIX}: ${unionError}`);
     }
     const entry: McpToolSchemaEntry = {
       name,
