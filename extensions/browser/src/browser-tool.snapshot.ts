@@ -249,6 +249,7 @@ export async function executeSnapshotAction(params: {
     await browserSnapshot(target, {
       ...query,
       profile,
+      timeoutSource: input.timeoutMs === undefined ? "inferred" : "explicit",
       signal: params.signal,
     });
   let snapshot: Awaited<ReturnType<typeof browserSnapshot>>;

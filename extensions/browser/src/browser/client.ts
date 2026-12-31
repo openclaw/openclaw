@@ -1,6 +1,7 @@
 import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import type { BrowserRequestTimeoutSource } from "../browser-proxy-timeouts.js";
 import { resolveOptionalBrowserOpenTabTimeoutMs } from "./act-policy.js";
 import { resolveBrowserOperationRequestTimeoutMs } from "./client-actions.js";
 import {
@@ -338,6 +339,7 @@ export async function browserSnapshot(
     mode?: "efficient";
     profile?: string;
     timeoutMs?: number;
+    timeoutSource?: BrowserRequestTimeoutSource;
     signal?: AbortSignal;
   },
 ): Promise<SnapshotResult> {
@@ -367,6 +369,7 @@ export async function browserSnapshot(
     },
     profile: opts.profile,
     timeoutMs: resolvedTimeoutMs,
+    timeoutSource: opts.timeoutSource,
     signal: opts.signal,
   });
 }

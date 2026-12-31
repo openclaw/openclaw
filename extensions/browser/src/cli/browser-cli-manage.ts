@@ -256,13 +256,16 @@ async function runBrowserDoctor(
 
   if (deep && status.running) {
     await probe("live-snapshot", async () => {
+      const snapshotMs = resolveTimeoutMs("plugin.browser.cli.doctor-snapshot", 10_000);
       const result = await callBrowserRequest<
         | { ok: true; format: "aria"; nodes?: unknown[] }
         | { ok: true; format: "ai"; snapshot?: string }
       >(
         {
           ...parent,
-          timeout: String(resolveTimeoutMs("plugin.browser.cli.doctor-snapshot", 10_000)),
+          timeout: String(
+            Math.min(snapshotMs, resolveBrowserManagementTimeout(command, snapshotMs)),
+          ),
           timeoutSource: "explicit",
         },
         {

@@ -1,8 +1,13 @@
 import { runCommandWithRuntime } from "openclaw/plugin-sdk/cli-runtime";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
-import { callGatewayFromCli, type GatewayRpcOpts } from "openclaw/plugin-sdk/gateway-runtime";
+import {
+  callGatewayFromCli,
+  isImplicitLocalGatewayTargetFromCli,
+  type GatewayRpcOpts,
+} from "openclaw/plugin-sdk/gateway-runtime";
 import {
   addTimerTimeoutGraceMs,
+  MAX_TIMER_TIMEOUT_MS,
   parseStrictNonNegativeInteger,
   parseStrictPositiveInteger,
 } from "openclaw/plugin-sdk/number-runtime";
@@ -213,13 +218,16 @@ export async function callBrowserRequest<T>(
           : undefined;
   const budgets =
     resolvedTimeout === undefined ? undefined : resolveBrowserProxyTimeouts(resolvedTimeout);
-  const gatewayTimeoutMs =
-    budgets && timeoutSource === "inferred"
+  let gatewayTimeoutMs = budgets?.gatewayTimeoutMs;
+  if (budgets && timeoutSource === "inferred") {
+    gatewayTimeoutMs = (await isImplicitLocalGatewayTargetFromCli(gatewayOptions))
       ? Math.max(
           budgets.gatewayTimeoutMs,
           resolveBrowserProxyTimeouts(resolvedTimeout, undefined, timeoutSource).gatewayTimeoutMs,
         )
-      : budgets?.gatewayTimeoutMs;
+      : MAX_TIMER_TIMEOUT_MS;
+    signal?.throwIfAborted();
+  }
   const payload = await callGatewayFromCli(
     BROWSER_REQUEST_GATEWAY_METHOD,
     { ...gatewayOptions, timeout: gatewayTimeoutMs ? String(gatewayTimeoutMs) : opts.timeout },

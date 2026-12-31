@@ -47,6 +47,7 @@ export type BrowserProxyRequest = ((params: {
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
   timeoutMs?: number;
+  timeoutSource?: BrowserRequestTimeoutSource;
   profile?: string;
   signal?: AbortSignal;
 }) => Promise<unknown>) & {
@@ -101,7 +102,7 @@ export function createBrowserNodeProxyRequest(params: {
       const { proxyTimeoutMs, nodeInvokeTimeoutMs, gatewayTimeoutMs } = resolveBrowserProxyTimeouts(
         proxyParams.timeoutMs,
         params.cfg,
-        params.timeoutSource,
+        proxyParams.timeoutSource ?? params.timeoutSource,
       );
       if (
         isBrowserProxyUploadRequest(proxyParams) &&

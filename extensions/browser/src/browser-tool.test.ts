@@ -1429,6 +1429,45 @@ it.each([
   expect(sessionTabs.touchSessionBrowserTab).not.toHaveBeenCalled();
 });
 
+it.each([2_000, 45_000])(
+  "uses the %i ms proxy default for the automatic snapshot after an explicitly bounded batch",
+  async (proxy) => {
+    mockSingleBrowserProxyNode();
+    const configured = {
+      browser: {},
+      timeouts: { "plugin.browser.proxy.request": proxy },
+    } satisfies OpenClawConfig;
+    config.loadConfig.mockReturnValue(configured);
+    const signal = new AbortController().signal;
+    const tab = { ok: true, targetId: "tab-1", url: "https://example.test/next" };
+    gateway.callGatewayTool
+      .mockResolvedValueOnce(nodeReply({ ...tab, results: [{ ok: true, navigated: true }] }))
+      .mockResolvedValueOnce(nodeReply({ ...tab, format: "ai", snapshot: "Ready" }));
+    const result = await execute(
+      {
+        action: "act",
+        target: "node",
+        timeoutMs: 4_000,
+        request: { kind: "batch", actions: [{ kind: "click", ref: "e1" }] },
+      },
+      undefined,
+      signal,
+    );
+    expect(result.details).toMatchObject({ pageState: { targetId: tab.targetId } });
+    expect(gateway.callGatewayTool).toHaveBeenCalledTimes(2);
+    for (const [index, path, timeoutMs] of [
+      [0, "/act", 4_000],
+      [1, "/snapshot", proxy],
+    ] as const) {
+      const { options, request, extra } = nodeInvokeCall(index);
+      expect(request.params).toMatchObject({ path, timeoutMs });
+      expect(request.timeoutMs).toBe(timeoutMs + 125_000);
+      expect(options.timeoutMs).toBe(timeoutMs + 130_000);
+      expect(extra?.signal).toBe(signal);
+    }
+  },
+);
+
 it.each(["completed", "aborted"] as const)(
   "appends page state and protects navigation URLs for a %s batch",
   async (outcome) => {

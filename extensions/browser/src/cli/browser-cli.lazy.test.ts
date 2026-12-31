@@ -29,6 +29,7 @@ describe("registerBrowserCli lazy browser subcommands", () => {
     gateway.mockReset().mockResolvedValue({ ok: true });
     capture.resetRuntimeCapture();
     runtime.writeJson.mockClear();
+    runtime.exit.mockClear();
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -44,16 +45,19 @@ describe("registerBrowserCli lazy browser subcommands", () => {
     ).toBe(machine);
   });
 
-  it("loads browser doctor from the manage group so --deep is available", async () => {
+  it.each([
+    [1_000, 1_000],
+    [60_000, 10_000],
+  ])("limits the deep browser doctor snapshot with --timeout %i", async (timeout, expected) => {
     gateway.mockResolvedValueOnce({ status: { enabled: true, running: true }, checks: [] });
     gateway.mockResolvedValueOnce({ profiles: [] });
     gateway.mockResolvedValueOnce({ tabs: [] });
     gateway.mockResolvedValueOnce({ format: "ai", snapshot: "ok" });
-    const call = await run("browser --json --timeout 60000 doctor --deep", false);
+    const call = await run("browser --json --timeout " + timeout + " doctor --deep", false);
     expect(call?.[2]).toMatchObject({
       path: "/snapshot",
       query: { format: "aria", limit: "25" },
-      timeoutMs: 10_000,
+      timeoutMs: expected,
       timeoutSource: "explicit",
     });
   });
@@ -110,6 +114,41 @@ describe("registerBrowserCli lazy browser subcommands", () => {
     async (command) => {
       const call = await run("browser --json " + command);
       expect(call?.[2]).toMatchObject({ timeoutMs: 30_000, timeoutSource: "inferred" });
+    },
+  );
+
+  it.each([
+    [undefined, true],
+    ["30000", false],
+  ] as const)(
+    "keeps a remote download within its owning request deadline (--timeout %s)",
+    async (timeout, success) => {
+      const reply = { ok: true, download: { path: "fixture.pdf" } };
+      gateway.mockImplementationOnce(async (_method, opts) => {
+        if (Number(opts.timeout) < 270_000) {
+          throw new Error("Gateway timeout");
+        }
+        return reply;
+      });
+      const pending = run(
+        [
+          "browser --url wss://gateway.example.test --json",
+          ...(timeout ? ["--timeout " + timeout] : []),
+          "waitfordownload fixture.pdf",
+        ].join(" "),
+      );
+      if (success) {
+        await pending;
+        expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(reply);
+      } else {
+        await expect(pending).rejects.toThrow("__exit__:1");
+        expect(capture.runtimeErrors).toContainEqual(expect.stringContaining("Gateway timeout"));
+      }
+      expect(gateway).toHaveBeenCalledOnce();
+      expect(gateway.mock.calls[0]?.[2]).toMatchObject({
+        path: "/wait/download",
+        timeoutMs: timeout ? 30_000 : 125_000,
+      });
     },
   );
 
