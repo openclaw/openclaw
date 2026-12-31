@@ -754,6 +754,7 @@ enum UriDelivery {
     Missing,
     ProgramOnly,
     File,
+    LowerCopy,
     Implicit,
     Explicit,
 }
@@ -822,27 +823,48 @@ fn generic_handler(path: &Path) -> std::io::Result<UriDelivery> {
 
 #[cfg(target_os = "linux")]
 fn generic_route(id: &str) -> std::io::Result<UriDelivery> {
+    // 1.1.3 stops at the first readable file. 1.2.1 can still
+    // use a lower copy after a missing executable or a file-only field.
+    let mut first = None;
+    let mut delivery = |support| match support {
+        UriDelivery::Missing | UriDelivery::File => {
+            first.get_or_insert(support);
+            None
+        }
+        UriDelivery::ProgramOnly => Some(first.unwrap_or(support)),
+        _ => Some(match first {
+            Some(UriDelivery::Missing) => UriDelivery::LowerCopy,
+            Some(UriDelivery::File) => UriDelivery::Implicit,
+            _ => support,
+        }),
+    };
     // Both openers finish each root before moving to the next. A nested
     // user command can shadow a direct system entry with the same ID.
     for dir in application_directories() {
         if let Some(path) = generic_desktop(&dir, id)? {
-            return generic_handler(&path);
+            let support = generic_handler(&path)?;
+            if let Some(route) = delivery(support) {
+                return Ok(route);
+            }
+            if support == UriDelivery::File {
+                continue;
+            }
         }
         // Directory enumeration order need not match the caller's locale.
         // Require the same minimum support from every matching child.
         let mut found = None;
         if nested_match(std::iter::once(dir), id, |path| {
-            let delivery = generic_handler(path)?;
-            found = Some(delivery.min(found.unwrap_or(delivery)));
+            let value = generic_handler(path)?;
+            found = Some(value.min(found.unwrap_or(value)));
             Ok(false)
         })? {
             return Err(std::io::Error::other("Incomplete desktop search"));
         }
-        if let Some(support) = found {
-            return Ok(support);
+        if let Some(route) = found.and_then(&mut delivery) {
+            return Ok(route);
         }
     }
-    Ok(UriDelivery::Missing)
+    Ok(first.unwrap_or(UriDelivery::Missing))
 }
 
 #[cfg(target_os = "linux")]
@@ -2221,12 +2243,16 @@ fn register_handler(
             || (package_removed && id == launcher)
             || local_opt_out(id)
     };
+    // Moving a generic-only command ahead of a working GIO URL
+    // handler would silently drop its argument. A lower index can
+    // serve generic XDG without changing the local GIO order.
+    let gio_position = current
+        .as_ref()
+        .filter(|app| app.supports_uris() && !excluded(gio, removed))
+        .and_then(|_| prior_order.iter().position(|id| id == gio));
     // A session backend can fail even though the generic opener reads
     // this row. Choose from the surviving files, after command repair.
     let route = |skip: usize, exclude_generated: bool| {
-        // Prefer a URI field (GIO and both generic openers), then an
-        // implicit argument (both openers), then a file field (1.1.3).
-        // Never copy a lower menu ID here.
         let mut leader = None;
         let mut best = UriDelivery::ProgramOnly;
         for i in skip..=prior_order.len() {
@@ -2237,13 +2263,13 @@ fn register_handler(
                 continue;
             }
             if let Ok(support) = generic_route(id) {
-                // A local file or bare command would take over GIO but
-                // drop the URI. An equivalent lower route serves generic
-                // XDG without displacing the working GIO launcher.
-                let split = i == prior_order.len()
-                    && leader.is_some_and(|index| index > skip)
-                    && best == support;
-                if support > best || split {
+                if i < prior_order.len()
+                    && support < UriDelivery::Explicit
+                    && gio_position.is_some_and(|position| position < i)
+                {
+                    continue;
+                }
+                if support > best {
                     leader = Some(i);
                     best = support;
                     if best == UriDelivery::Explicit {
@@ -2287,14 +2313,16 @@ fn register_handler(
         let skip = missing.len();
         if (removed || evict_package) && skip < prior_order.len() {
             let omit = include_generated || removed;
-            if let Some(i) = route(skip, omit) {
-                // A hidden row may otherwise fall through to the very
-                // package being removed. Keep any independent choice.
-                let expose = default
-                    .as_ref()
-                    .ok()
-                    .or_else(|| lower.as_ref())
-                    .is_none_or(|id| id.is_empty() || excluded(id, omit));
+            // A hidden row may otherwise fall through to the very
+            // package being removed. Keep any independent choice.
+            let expose = default
+                .as_ref()
+                .ok()
+                .or_else(|| lower.as_ref())
+                .is_none_or(|id| id.is_empty() || excluded(id, omit));
+            let retained =
+                gio_position.filter(|&i| expose && i >= skip && !(omit && gio == generated));
+            if let Some(i) = route(skip, omit).or(retained) {
                 return arrange(skip, i, expose);
             }
         }

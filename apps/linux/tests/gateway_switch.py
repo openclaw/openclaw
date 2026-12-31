@@ -792,6 +792,31 @@ class GatewaySwitchFixture(GatewayFixture):
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A user launcher blocked package removal")
             generated.unlink()
+        # Neither generic opener handles the quoted command. Don't
+        # trade a working GIO route for an application that drops its URI.
+        target.write_text(remaining.read_text().replace("/usr/bin/echo router", f'"{receiver}"'))
+        generated.symlink_to(target)
+        cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{generated.name};{bare.name};\n")
+        app = restart_for_registration()
+        expect_handler(generated.name)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("Generic lookup fell through to the removed package")
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+            raise RuntimeError("Package cleanup dropped the URI from a working GIO handler")
+        generated.unlink()
+        target.unlink()
+        # Since xdg-utils 1.2.1 a missing executable allows the same
+        # ID in the next data root to take the URI. A file field can't.
+        router = applications / "a-router.desktop"
+        system_router = launcher.with_name(router.name)
+        router.write_text(remaining.read_text().replace("/usr/bin/echo", "/offline/router"))
+        system_router.write_bytes(remaining.read_bytes())
+        cache.write_text(f"[MIME Cache]\n{mime}={router.name};{launcher.name};{files.name};\n")
+        app = restart_for_registration()
+        if cache.read_text() != f"[MIME Cache]\n{mime}={router.name};{files.name};\n":
+            raise RuntimeError("Package cleanup displaced the system router with a file handler")
+        router.unlink()
+        system_router.unlink()
         files.unlink()
         bare.unlink()
         system_bridge.unlink()
