@@ -11,6 +11,7 @@ import { captureRuntimeConfigAsyncReader } from "../config/io.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
+import { getProgramContext } from "./program/program-context.js";
 import {
   callSessionTargetGateway,
   resolveSessionTarget,
@@ -107,8 +108,13 @@ export async function registerAttachCli(program: Command) {
           password: opts.password,
           tlsFingerprint: opts.tlsFingerprint,
         };
+        const explicitProfile = getProgramContext(program)?.explicitProfile;
         const resolved = target
-          ? await resolveSessionTarget({ raw: target, gateway: requestedGateway })
+          ? await resolveSessionTarget({
+              raw: target,
+              gateway: requestedGateway,
+              explicitProfile,
+            })
           : undefined;
         const gateway = resolved?.gateway ?? requestedGateway;
         signal?.throwIfAborted();
@@ -121,6 +127,7 @@ export async function registerAttachCli(program: Command) {
             ttlMs,
           },
           requiredScope: "operator.admin",
+          explicitProfile,
         })) as Partial<AttachGrant> | null;
         let keepGrant = false;
         let cleanupConfig: (() => void) | undefined;

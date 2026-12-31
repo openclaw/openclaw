@@ -6,6 +6,7 @@ import type { TuiOptions } from "../tui/tui-types.js";
 import { formatDocsHelp } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
 import { parseTimeoutMs } from "./parse-timeout.js";
+import { getProgramContext } from "./program/program-context.js";
 import { requireInteractiveTty, formatTuiRequiresTty } from "./run-main-policy.js";
 import { addTuiOptions } from "./tui-cli-options.js";
 
@@ -21,6 +22,7 @@ export async function runTuiCliAction(
   target: string | undefined,
   opts: TuiCliOptions,
   invokedSubcommand = "tui",
+  explicitProfile?: string,
 ): Promise<void> {
   if (!requireInteractiveTty(formatTuiRequiresTty())) {
     return;
@@ -63,6 +65,7 @@ export async function runTuiCliAction(
         raw: target,
         requiredScope: "operator.admin",
         gateway,
+        explicitProfile,
       })
     : undefined;
   const { runTui } = await import("../tui/tui.js");
@@ -85,9 +88,10 @@ export async function runTuiCliCommand(
   target: string | undefined,
   opts: TuiCliOptions,
   invokedSubcommand = "tui",
+  explicitProfile?: string,
 ): Promise<void> {
   try {
-    await runTuiCliAction(target, opts, invokedSubcommand);
+    await runTuiCliAction(target, opts, invokedSubcommand, explicitProfile);
   } catch (err) {
     defaultRuntime.error(formatErrorMessage(err));
     defaultRuntime.exit(1);
@@ -113,6 +117,11 @@ export function registerTuiCli(program: Command) {
     .addHelpText("after", () => formatDocsHelp("/cli/tui"))
     .action(async (target: string | undefined, opts: TuiCliOptions, cmd: Command) => {
       const invokedSubcommand = cmd.parent?.args[0];
-      await runTuiCliCommand(target, opts, invokedSubcommand);
+      await runTuiCliCommand(
+        target,
+        opts,
+        invokedSubcommand,
+        getProgramContext(program)?.explicitProfile,
+      );
     });
 }

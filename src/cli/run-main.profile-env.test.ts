@@ -249,6 +249,10 @@ describe("runCli environment and passive startup", () => {
     expect(startup.loadDotEnv).toHaveBeenCalledBefore(startup.prepareDatabase);
     expect(startup.loadDotEnv).toHaveReturnedWith("rawdog");
     expect(process.env.OPENCLAW_PROFILE).toBe("rawdog");
+    expect(startup.route).toHaveBeenCalledWith(
+      ["node", "openclaw", "status"],
+      expect.objectContaining({ explicitProfile: "rawdog" }),
+    );
   });
 
   it("leaves a profile-prefixed pairing code to the container's own CLI", async () => {

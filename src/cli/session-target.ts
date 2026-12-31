@@ -21,6 +21,7 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import { normalizeAgentIdStrict, parseAgentSessionKey } from "../routing/session-key.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { expectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { parseSessionTargetInput, SessionTargetParseError } from "./session-ref.js";
 
@@ -37,6 +38,7 @@ export async function callSessionTargetGateway<T>(params: {
   timeoutMs?: number;
   signal?: AbortSignal;
   linkSelector?: "shortId" | "reference";
+  explicitProfile?: string;
 }): Promise<T> {
   const explicitUrl = params.gateway.url?.trim() || undefined;
   try {
@@ -60,7 +62,7 @@ export async function callSessionTargetGateway<T>(params: {
         : {}),
     });
   } catch (error) {
-    throw shapeTargetError(error, explicitUrl, params.linkSelector);
+    throw shapeTargetError(error, explicitUrl, params.linkSelector, params.explicitProfile);
   }
 }
 
@@ -69,10 +71,13 @@ function candidateId(key: string): string {
   return (uuid ?? sanitizeTerminalText(key)).slice(0, 16);
 }
 
-function sessionsListHint(gatewayUrl: string | undefined): string {
+function sessionsListHint(gatewayUrl: string | undefined, explicitProfile?: string): string {
   return gatewayUrl
     ? `Choose a full session key from that gateway's Control UI (${controlUiBaseUrl(gatewayUrl)}).`
-    : "Run `openclaw sessions list` to choose a full session key.";
+    : `Run \`${formatRecoveryCommand("openclaw sessions list --all-agents --json --status-only", {
+        OPENCLAW_PROFILE: explicitProfile,
+        OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+      })}\` to choose a full session key.`;
 }
 
 function controlUiBaseUrl(gatewayUrl: string): string {
@@ -86,6 +91,7 @@ function shapeTargetError(
   error: unknown,
   gatewayUrl: string | undefined,
   linkSelector?: "shortId" | "reference",
+  explicitProfile?: string,
 ): Error {
   if (
     linkSelector &&
@@ -97,7 +103,7 @@ function shapeTargetError(
     const feature =
       linkSelector === "shortId" ? "short-link resolution" : "literal link resolution";
     return expectedCliError(
-      `This gateway predates ${feature}; pass the full session key. ${sessionsListHint(gatewayUrl)}`,
+      `This gateway predates ${feature}; pass the full session key. ${sessionsListHint(gatewayUrl, explicitProfile)}`,
     );
   }
   if (error instanceof GatewayStoredDeviceAuthUnavailableError && gatewayUrl) {
@@ -116,7 +122,7 @@ function shapeTargetError(
     error.gatewayCode === "INVALID_REQUEST" &&
     error.message.includes("No session found")
   ) {
-    return expectedCliError(`${error.message}\n${sessionsListHint(gatewayUrl)}`);
+    return expectedCliError(`${error.message}\n${sessionsListHint(gatewayUrl, explicitProfile)}`);
   }
   const failure = classifyGatewayConnectFailure({
     ...(error instanceof GatewayClientRequestError ? { details: error.details } : {}),
@@ -149,6 +155,7 @@ export async function resolveSessionTarget(params: {
   raw: string;
   gateway?: SessionTargetGateway;
   requiredScope?: "operator.read" | "operator.admin";
+  explicitProfile?: string;
 }) {
   const parsed = parseSessionTargetInput(params.raw);
   const targetUrl = parsed.kind === "url" ? `${parsed.origin}${parsed.basePath}` : undefined;
@@ -188,6 +195,7 @@ export async function resolveSessionTarget(params: {
       request,
       requiredScope: params.requiredScope ?? "operator.read",
       linkSelector: request.shortId ? "shortId" : request.reference ? "reference" : undefined,
+      explicitProfile: params.explicitProfile,
     });
   let result = await resolve(
     ref.kind === "short"
@@ -237,9 +245,11 @@ export async function resolveSessionTarget(params: {
         "Session reference is ambiguous:",
         `${"SESSION".padEnd(width)}  ID PREFIX`,
         ...rows.map((row) => `${formatTextCell(row.name, width)}  ${row.id}`),
-        `Pass a longer reference. ${sessionsListHint(gateway.url)}`,
+        `Pass a longer reference. ${sessionsListHint(gateway.url, params.explicitProfile)}`,
       ].join("\n"),
     );
   }
-  return throwExpectedCliError(`No session found.\n${sessionsListHint(gateway.url)}`);
+  return throwExpectedCliError(
+    `No session found.\n${sessionsListHint(gateway.url, params.explicitProfile)}`,
+  );
 }
