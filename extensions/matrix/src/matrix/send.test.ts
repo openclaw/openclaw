@@ -280,6 +280,24 @@ describe("Matrix formatted chunk boundaries", () => {
   });
 });
 
+it.each([
+  ["$first", ""],
+  ["", "$last"],
+])("keeps only accepted events when a chunk has no ID (%s, %s)", async (first, last) => {
+  resolveTextChunkLimitMock.mockReturnValue(1);
+  chunkMarkdownTextWithModeMock.mockImplementation((text) => Array.from(text));
+  sendMessage.mockResolvedValueOnce(first).mockResolvedValueOnce(last);
+  const onDeliveryResult = vi.fn();
+  const result = await send("ab", { onDeliveryResult });
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+  expect(onDeliveryResult).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({
+    messageId: first || last,
+    receipt: { platformMessageIds: [first || last] },
+    meta: { deliveryUnconfirmed: true },
+  });
+});
+
 describe("sendMessageMatrix durable delivery", () => {
   let stateDir = "";
 

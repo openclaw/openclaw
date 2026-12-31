@@ -304,6 +304,9 @@ export async function sendMessageMatrix(
 
       return {
         messageId: lastMessageId || "unknown",
+        ...(acceptedEvents.length < plannedEvents.length
+          ? { meta: { deliveryUnconfirmed: true as const } }
+          : {}),
         roomId,
         primaryMessageId: acceptedEvents[0]?.messageId ?? (lastMessageId || "unknown"),
         receipt: createMatrixSendReceipt({

@@ -61,6 +61,9 @@ function normalizePlatformIds(values: Array<string | undefined>): string[] {
 }
 
 function hasConcreteDeliveryIdentity(delivery: OutboundDeliveryResult, sourceId: string): boolean {
+  if (delivery.meta?.deliveryUnconfirmed === true) {
+    return false;
+  }
   const { receipt } = delivery;
   if (
     receipt?.sourceResults !== undefined &&

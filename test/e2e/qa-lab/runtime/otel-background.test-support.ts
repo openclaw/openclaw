@@ -243,6 +243,7 @@ export async function sendOtelChannelReply(
     | "receipt-only"
     | "partial-receipt"
     | "missing-source"
+    | "missing-event"
     | "failed"
     | "unknown"
     | "not-sent"
@@ -405,6 +406,15 @@ async function deliverTestPayload(
     };
   } else if (outcome === "unknown") {
     outbound.sendText = async () => ({ channel: id, messageId: "" });
+  } else if (outcome === "missing-event") {
+    outbound.sendText = async () => ({
+      channel: id,
+      messageId: "event-1",
+      meta: { deliveryUnconfirmed: true },
+      receipt: createMessageReceiptFromOutboundResults({
+        results: [{ channel: id, messageId: "event-1" }],
+      }),
+    });
   } else if (
     outcome === "placeholder" ||
     outcome === "receipt-only" ||

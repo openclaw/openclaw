@@ -267,6 +267,23 @@ describe("matrixOutbound cfg threading", () => {
     });
   });
 
+  it("retains a missing event ID indication across media results", async () => {
+    mocks.sendMessageMatrix
+      .mockResolvedValueOnce({
+        ...senderResult("caption", ["$first", "media"]),
+        meta: { deliveryUnconfirmed: true },
+      })
+      .mockResolvedValueOnce(senderResult("next", ["$second", "media"]));
+    const result = await sendPayload({
+      mediaUrls: ["https://example.test/a.png", "https://example.test/b.png"],
+    });
+    expect(result).toMatchObject({
+      messageId: "$second",
+      receipt: { platformMessageIds: ["$first", "$second"] },
+      meta: { deliveryUnconfirmed: true },
+    });
+  });
+
   it("combines media payload receipts without inventing replies on later events", async () => {
     mocks.sendMessageMatrix
       .mockResolvedValueOnce(

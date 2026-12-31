@@ -1227,6 +1227,7 @@ test("sets delivery status from the send and leaves an unknown result unset", as
   await sendOtelChannelReply("whatsapp", "receipt-only");
   await sendOtelChannelReply("msteams", "partial-receipt");
   await sendOtelChannelReply("irc", "missing-source");
+  await sendOtelChannelReply("mattermost", "missing-event");
   const spans = sdk.exporter.getFinishedSpans();
   for (const [channel, code] of [
     ["telegram", SpanStatusCode.OK],
@@ -1238,6 +1239,7 @@ test("sets delivery status from the send and leaves an unknown result unset", as
     ["whatsapp", SpanStatusCode.OK],
     ["msteams", SpanStatusCode.UNSET],
     ["irc", SpanStatusCode.UNSET],
+    ["mattermost", SpanStatusCode.UNSET],
   ] as const) {
     const fromChannel = spans.filter((span) => span.attributes["openclaw.channel"] === channel);
     const turn = fromChannel.find((span) => span.name === "openclaw.message.processed");
