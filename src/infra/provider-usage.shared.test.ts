@@ -1,9 +1,24 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, expect, it, vi } from "vitest";
 import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
-import { clampPercent, raceUsageTimeout, resolveUsageProviderId } from "./provider-usage.shared.js";
+import {
+  clampPercent,
+  providerUsageLabel,
+  raceUsageTimeout,
+  resolveUsageProviderId,
+} from "./provider-usage.shared.js";
 
 afterEach(restoreTimersAndMocks);
+
+it("returns own provider labels and ignores inherited prototype keys", () => {
+  expect(providerUsageLabel("openai")).toBe("OpenAI");
+  expect(providerUsageLabel("anthropic")).toBe("Anthropic");
+  expect(providerUsageLabel("google-gemini-cli")).toBe("Gemini CLI");
+  expect(providerUsageLabel("deepseek")).toBe("DeepSeek");
+  for (const key of ["toString", "constructor", "valueOf", "__proto__", "unknown-provider"]) {
+    expect(providerUsageLabel(key)).toBeUndefined();
+  }
+});
 
 it.each([
   { value: "unknown-provider", expected: "unknown-provider" },
