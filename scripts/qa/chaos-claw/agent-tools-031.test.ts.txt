@@ -59,17 +59,49 @@ it(TITLE,{timeout:110_000,retry:0},async ctx=>{
   const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,
     run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
   const e:Data={...bind,owner:tag(owner),time:{}},d:Data={...bind,last:"setup",intervened:false,joined:false};
+  // Optional diagnostics: one observation of the original caller, frozen before cleanup.
+  const rootObs:Data={firstUnmet:null,firstUnmetUs:null,caller:"not-called",callerUs:null,callerStatus:"unobserved",
+    rejection:"unobserved",policy:"unobserved",marker:"unobserved",pid:"unobserved",argv:"unobserved",identity:"unobserved",
+    commandMatches:null,registryMatches:null,ownerMatch:"unobserved",handle:"unobserved",foreground:"unobserved",
+    startChild:"unobserved",snapshotUs:null};
+  let rootAt="marker",frozen=false;
+  const elapsed=()=>Math.min(120_000_000,us());
+  const firstUnmet=(code:string)=>{if(!frozen && rootObs.firstUnmet===null){rootObs.firstUnmet=code;rootObs.firstUnmetUs=elapsed();}};
+  const caller=(kind:"returned"|"rejected",detail:unknown)=>{
+    if(frozen)return;
+    rootObs.caller=kind;rootObs.callerUs=elapsed();
+    const x=(detail && typeof detail==="object"?detail:{}) as Data;
+    const status=kind==="returned" && ["running","completed","failed","approval-pending","approval-unavailable"].includes(x.status)?x.status:null;
+    if(kind==="returned")rootObs.callerStatus=status??"unrecognized";
+    else rootObs.rejection=x.code==="SYSTEM_RUN_DENIED"?"policy-denied":x.name==="AbortError"?"aborted":x.name==="TimeoutError"?"timeout":"unclassified";
+    rootObs.policy=x.code==="SYSTEM_RUN_DENIED"?"denied":status==="approval-pending"?"approval-pending":
+      status==="approval-unavailable"?"approval-unavailable":"not-indicated";
+    if(rootObs.startChild!=="written")firstUnmet(rootObs.policy!=="not-indicated"?"policy-hold":kind==="rejected"?"caller-rejected":"caller-returned-early");
+  };
   const diagnostic=async()=>{try{await writeFile("/evidence/diagnostic.tmp",JSON.stringify(d));await rename("/evidence/diagnostic.tmp","/evidence/diagnostic.json");}catch{/* optional */}};
   await withOpenClawTestState({label:"finite-handoff"},async state=>{
     need(process.platform==="linux" && process.arch==="x64");const dir=state.workspaceDir,file=path.join(dir,"finite-handoff.cjs");
     const flag=(k:string)=>path.join(dir,k),put=(k:string)=>writeFile(flag(k),nonce,{flag:"wx"});
-    const hint=async(k:string)=>{const raw=await read(flag(k));if(raw===null)return undefined;const x=JSON.parse(raw);
+    const hint=async(k:string,probe=false)=>{
+      let raw:string|null;
+      try{raw=await read(flag(k));}catch(err){if(probe)rootObs.marker="unreadable";throw err;}
+      if(raw===null){if(probe)rootObs.marker="absent";return undefined;}
+      let x;try{x=JSON.parse(raw);}catch(err){if(probe)rootObs.marker="malformed";throw err;}
+      if(probe)rootObs.marker=!Array.isArray(x)||x.length!==2||!pidOk(x[1])?"malformed":x[0]!==nonce?"nonce-mismatch":"nonce-matched";
       need(Array.isArray(x) && x[0]===nonce);return x;};
     await writeFile(file,script,{flag:"wx"});
     const owned=async(n:number,role:"root"|"child",original?:Identity)=>{
-      const first=await stat(n);need(first && first.state!=="Z" && (!original||who(original)===who(first)));
-      const argv=await read("/proc/"+n+"/cmdline");need(argv!==null && eq(argv.split("\0"),[process.execPath,file,role,nonce,""]));
-      const again=await stat(n);need(again && again.state!=="Z" && who(again)===who(first) && again.ppid===first.ppid);
+      const probe=role==="root" && !original && d.last==="root";
+      if(probe){rootAt="pid";if(!pidOk(n))rootObs.pid="invalid";}
+      const first=await stat(n).catch(err=>{if(probe && rootObs.pid!=="invalid")rootObs.pid="unreadable";throw err;});
+      if(probe)rootObs.pid=!first?"absent":first.state==="Z"?"zombie":"live";
+      need(first && first.state!=="Z" && (!original||who(original)===who(first)));
+      if(probe)rootAt="argv";const argv=await read("/proc/"+n+"/cmdline").catch(err=>{if(probe)rootObs.argv="unreadable";throw err;});
+      const exact=argv!==null && eq(argv.split("\0"),[process.execPath,file,role,nonce,""]);
+      if(probe)rootObs.argv=argv===null?"absent":exact?"match":"mismatch";need(exact);
+      if(probe)rootAt="identity";const again=await stat(n).catch(err=>{if(probe)rootObs.identity="unreadable";throw err;});
+      const stable=again && again.state!=="Z" && who(again)===who(first) && again.ppid===first.ppid;
+      if(probe)rootObs.identity=!again?"absent":stable?"match":"mismatch";need(stable);
       return again;
     };
     const childrenOf=async(n:number)=>{const base="/proc/"+n+"/task";const found=new Set<number>();
@@ -83,13 +115,25 @@ it(TITLE,{timeout:110_000,retry:0},async ctx=>{
     const runRows=()=>listRunningSessions().filter(x=>x.scopeKey===owner);
     let rootId:Identity|undefined,child:Identity|undefined,rootHandle="",handle="",measured=false;
     d.last="launch";e.time.launch=us();
-    const call=exec.execute("finite-root-"+nonce,{command,background:false,pty:false,awaitResults:true,timeoutSeconds:35},signal);
-    const joined=Promise.resolve(call).then(value=>({value}),()=>({value:undefined}));
+    rootObs.caller="pending";const call=exec.execute("finite-root-"+nonce,{command,background:false,pty:false,awaitResults:true,timeoutSeconds:35},signal);
+    const joined=Promise.resolve(call).then(value=>{caller("returned",value.details);return {value};},
+      err=>{caller("rejected",err);return {value:undefined};});
     try{
-      d.last="root";const rootHint=await until(()=>hint("root-id"),18_000);rootId=await owned(rootHint[1],"root");
-      const active=listInFlightExec(owner).filter(x=>x.command===command && x.agentId==="main" && x.sessionKey===owner);
+      d.last="root";rootAt="marker";const rootHint=await until(()=>hint("root-id",true),18_000);rootId=await owned(rootHint[1],"root");
+      rootAt="registry-count";const records=listInFlightExec(owner);
+      const active=records.filter(x=>x.command===command && x.agentId==="main" && x.sessionKey===owner);
+      const count=records.filter(x=>x.command===command).length;
+      rootObs.commandMatches=Math.min(2,count);rootObs.registryMatches=Math.min(2,active.length);
+      rootObs.ownerMatch=count===0?"unobserved":active.length>0?"match":"mismatch";
+      if(!active.length && count>0)rootAt="registry-owner";
+      if(active.length===1){
+        const row=active[0]!;rootObs.handle=full(row.id)?"full":"not-full";
+        rootObs.foreground=!row.backgrounded && !row.independentService && !row.adopted?"match":"mismatch";
+        rootAt=rootObs.handle==="full"?"foreground":"full-handle";
+      }
       need(active.length===1 && full(active[0]!.id) && !active[0]!.backgrounded && !active[0]!.independentService && !active[0]!.adopted);
-      rootHandle=active[0]!.id;await put("start-child");
+      rootHandle=active[0]!.id;rootAt="start-child";rootObs.startChild="attempted";
+      try{await put("start-child");}catch(err){rootObs.startChild="failed";throw err;}rootObs.startChild="written";
       d.last="relation";const pair=await until(()=>hint("pair"),5000), leaf=await until(()=>hint("child-id"),5000);
       need(pair.length===3 && pair[1]===rootId.pid && pidOk(pair[2]) && pair[2]!==rootId.pid && eq(leaf,[nonce,pair[2],rootId.pid]));
       child=await owned(pair[2],"child");const rootNow=await owned(rootId.pid,"root",rootId);
@@ -134,6 +178,8 @@ it(TITLE,{timeout:110_000,retry:0},async ctx=>{
         reason:terminal.exitReason,signal:terminal.exitSignal??null,childCodeRecorded:terminal.exitCode!=null};e.time.terminal=us();
       need(!ctx.signal.aborted);measured=true;
     }finally{
+      if(d.last==="root" && rootObs.startChild!=="written")firstUnmet(rootAt);
+      frozen=true;rootObs.snapshotUs=elapsed();d.root={...rootObs};await diagnostic();
       // Cooperative cleanup is failure-only; do not signal a numeric PID. Both scripts have independent finite deadlines.
       const closed=async()=>{
         if(listInFlightExec(owner).length || runRows().length)return false;
