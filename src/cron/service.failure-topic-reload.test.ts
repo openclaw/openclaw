@@ -24,6 +24,9 @@ const alertAccount = { ...owned, delivery: slack, failureAlert: { after: 1, ...a
 const nestedAccount = { ...owned, delivery: { ...slack, failureDestination: account } };
 const inherited = { delivery: primary, failureAlert: topic };
 const nested = { ...primary, failureDestination: { threadId: 41 } };
+const notify = "https://example.test/notify";
+const nestedWebhook = { ...primary, failureDestination: { mode: "webhook", to: notify } } as const;
+const nestedChat = { mode: "announce", to: b, threadId: 55 } as const;
 const scoped = {
   agents: {
     old: { delivery: { channel: "telegram", to: b, threadId: 55 } },
@@ -225,6 +228,38 @@ const cases: TopicCase[] = [
     config: { failureAlert: { mode: "webhook", to: "https://example.invalid/notify" } },
     patch: { failureAlert: { mode: "announce", threadId: 41 } },
     expected: { to: a, threadId: 41 },
+  },
+  {
+    name: "switch a nested failure destination from a webhook to the report chat",
+    initial: { delivery: nestedWebhook },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+  },
+  {
+    name: "switch an inherited nested webhook to the report chat",
+    initial: { delivery: { ...primary, failureDestination: { to: notify } } },
+    config: { failureAlert: { mode: "webhook" } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+  },
+  {
+    name: "switch a nested failure chat to a replacement webhook",
+    initial: { delivery: { ...primary, failureDestination: nestedChat } },
+    patch: { delivery: { failureDestination: nestedWebhook.failureDestination } },
+    expected: { to: notify },
+  },
+  {
+    name: "switch a nested webhook to an explicit chat and topic",
+    initial: { delivery: nestedWebhook },
+    patch: { delivery: { failureDestination: nestedChat } },
+    expected: { to: b, threadId: 55 },
+  },
+  {
+    name: "keep an inherited announcement's recipient and topic when making its mode explicit",
+    initial: { delivery: { ...primary, failureDestination: { to: b, threadId: 55 } } },
+    config: { failureAlert: { mode: "announce" } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: b, threadId: 55 },
   },
   {
     name: "switch to a webhook and back without retargeting the failure topic",

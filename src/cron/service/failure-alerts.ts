@@ -516,14 +516,26 @@ export function retargetFailureDelivery(
       patch = { ...patch, failureAlert };
     }
   }
+  const prior = previous.delivery?.failureDestination;
+  const nestedMode = (job: CronStoredJob) =>
+    resolveFailureAlert(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
+      ?.mode;
+  const clearRecipient =
+    nested &&
+    ("mode" in nested || "channel" in nested) &&
+    !("to" in nested) &&
+    prior &&
+    destination?.to &&
+    (prior.mode ?? nestedMode(previous)) !== (destination.mode ?? nestedMode(next));
   const direct =
     (clearNested || clearAlert) &&
     next.delivery &&
     hasFailureRepairOwner(next) &&
     !hasJobFailureDestination(next, "announce");
-  if (clearNested || direct) {
+  if (clearNested || clearRecipient || direct) {
     const failureDestination = {
       ...nested,
+      ...(clearRecipient ? { to: null } : {}),
       ...(clearNested ? { accountId: null } : {}),
       ...(direct ? { mode: "announce" as const, threadId: null } : {}),
     };
