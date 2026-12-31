@@ -1,3 +1,15 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+const directPoll = new AsyncLocalStorage<object>();
+
+export function withProcessPollDelivery<T>(run: () => T): T {
+  return directPoll.run({}, run);
+}
+
+export function getProcessPollDelivery(): object | undefined {
+  return directPoll.getStore();
+}
+
 type ProcessOutput = {
   prefix: string;
   output: string;

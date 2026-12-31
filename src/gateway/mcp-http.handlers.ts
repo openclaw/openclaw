@@ -9,7 +9,11 @@ import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/to
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
-import { isProcessControl, readProcessOutput } from "../agents/bash-tools.process-output.js";
+import {
+  isProcessControl,
+  readProcessOutput,
+  withProcessPollDelivery,
+} from "../agents/bash-tools.process-output.js";
 import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
@@ -66,6 +70,9 @@ function presentExternalRewrite(
     return wrap(text);
   }
   function frame(before: unknown, after: unknown, key?: string): unknown {
+    if (JSON.isRawJSON(after)) {
+      return after;
+    }
     if (typeof after === "string") {
       if (before === after) {
         return after;
@@ -100,7 +107,7 @@ function presentExternalRewrite(
         }
       }
       return after.map((row, index) => {
-        if (!isRecord(row)) {
+        if (!isRecord(row) || JSON.isRawJSON(row)) {
           return frame(previous[index], row);
         }
         return Object.fromEntries(
@@ -130,11 +137,11 @@ function presentExternalRewrite(
       return value;
     });
     let hasNewKeys = false;
-    const next: unknown = JSON.parse(text, (key, value: unknown) => {
+    const next: unknown = JSON.parse(text, (key, value: unknown, context?: { source: string }) => {
       if (!producerKeys.has(key)) {
         hasNewKeys = true;
       }
-      return value;
+      return typeof value === "number" && context ? JSON.rawJSON(context.source) : value;
     });
     return hasNewKeys ? wrap(text) : JSON.stringify(frame(previous, next));
   } catch {
@@ -250,17 +257,21 @@ export async function handleMcpJsonRpc(params: {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
       const errorSource = { toolName, toolCallId: `mcp-${crypto.randomUUID()}` };
-      const execution = await executeMcpLoopbackToolCall({
-        tool,
-        ...errorSource,
-        toolArgs,
-        hookContext: params.hookContext,
-        signal: params.signal,
-        authorizeToolCall: params.authorizeToolCall,
-        onToolCallResult: params.onToolCallResult,
-        onToolCallPrepared: params.onToolCallPrepared,
-        present: (result, isError) => ({ result, isError }),
-      });
+      const execute = () =>
+        executeMcpLoopbackToolCall({
+          tool,
+          ...errorSource,
+          toolArgs,
+          hookContext: params.hookContext,
+          signal: params.signal,
+          authorizeToolCall: params.authorizeToolCall,
+          onToolCallResult: params.onToolCallResult,
+          onToolCallPrepared: params.onToolCallPrepared,
+          present: (result, isError) => ({ result, isError }),
+        });
+      const execution = await (toolName === "process"
+        ? withProcessPollDelivery(execute)
+        : execute());
       if ("message" in execution && !execution.thrown) {
         return toolError(execution.message);
       }
@@ -321,7 +332,7 @@ export async function handleMcpJsonRpc(params: {
         }
       }
       const content = normalizeToolCallContent(result);
-      if ("message" in execution) {
+      if ("message" in execution && (result === raw || tool.resultContentSource === "network")) {
         const text = content
           .map((block) => (block.type === "text" ? block.text : stringifyMcpContent(block)))
           .join("\n");
@@ -571,10 +582,11 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       (failureKind === undefined || failureKind === "failed" || failureKind === "timed_out") &&
       !denied &&
       !isProcessControl(result.details) &&
-      status !== "approval-unavailable" &&
-      (status !== "running" || Boolean(readProcessOutput(result.details))) &&
-      status !== "approval-pending" &&
-      status !== "invalid";
+      (!(isExecLikeToolName(toolName) || toolName === "process") ||
+        (status !== "approval-unavailable" &&
+          (status !== "running" || Boolean(readProcessOutput(result.details))) &&
+          status !== "approval-pending" &&
+          status !== "invalid"));
     return {
       value: params.present(result, failureKind !== undefined),
       middlewareArgs: output ? executedToolArgs : undefined,

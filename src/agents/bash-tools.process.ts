@@ -42,6 +42,7 @@ import {
 } from "./bash-tools.exec-output.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import {
+  getProcessPollDelivery,
   markProcessControl,
   markProcessControlError,
   markProcessOutput,
@@ -90,7 +91,7 @@ const pollScopeByAssistantMessage = new WeakMap<object, object>();
 function currentPollScope(): object | undefined {
   const assistantMessage = getAgentToolExecutionContext()?.assistantMessage;
   if (!assistantMessage) {
-    return undefined;
+    return getProcessPollDelivery();
   }
   const existing = pollScopeByAssistantMessage.get(assistantMessage);
   if (existing) {

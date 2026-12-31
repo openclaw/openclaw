@@ -14,5 +14,6 @@ declare namespace WebAssembly {
 }
 
 interface JSON {
+  isRawJSON(value: unknown): boolean;
   rawJSON(text: string): { readonly rawJSON: string };
 }

@@ -212,6 +212,84 @@ it("retains a successful node outcome alongside the formatter error", async () =
   expect(JSON.stringify(response)).not.toContain("node output");
 });
 
+it("keeps exact numeric tokens while framing a rewritten excerpt", async () => {
+  const original = wrapExternalContent("long excerpt", { source: "web_fetch" });
+  const body = (text: string) =>
+    JSON.stringify({ record: 0, text }).replace('"record":0', '"record":9007199254740993');
+  register(() => ({ result: result(body("short")) }), "web_fetch");
+  const { response } = await call(async () => result(body(original)), "web_fetch");
+  const reply = response as { result: { content: [{ text: string }] } };
+  const text = reply.result.content[0].text;
+  expect(text).toContain('"record":9007199254740993');
+  expect(JSON.parse(text).text).toMatch(
+    /<<<EXTERNAL_UNTRUSTED_CONTENT .*short.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
+  );
+});
+
+it("formats a plugin's available page while the next page is running", async () => {
+  register(() => ({ result: result("page summary") }));
+  const { response } = await call(async () => result("first page", { status: "running" }));
+  expect(response).toMatchObject({
+    result: { content: result("page summary").content, isError: false },
+  });
+});
+
+it("preserves data when a formatter turns a thrown error into JSON", async () => {
+  const data = "record".repeat(800);
+  register(() => ({ result: result(JSON.stringify({ diagnostic: "bad".repeat(1900), data })) }));
+  const { response } = await call(async () => {
+    throw new Error("lookup failed");
+  });
+  const reply = response as { result: { content: [{ text: string }]; isError: boolean } };
+  expect(reply.result.isError).toBe(true);
+  const shown = JSON.parse(reply.result.content[0].text);
+  expect(shown.data).toBe(data);
+  expect(shown.diagnostic).toContain("omitted");
+  expect(shown.diagnostic.length).toBeLessThanOrEqual(2000);
+});
+
+it("preserves larger record fields while limiting only their diagnostics", async () => {
+  const metadata = "metadata".repeat(40);
+  const records = Array.from({ length: 25 }, (_, record) => ({
+    record,
+    metadata,
+    message: "invalid field ".repeat(16),
+  }));
+  const body = JSON.stringify({ error: { records } }).replace(
+    '"record":0',
+    '"record":9007199254740993',
+  );
+  register(() => ({ result: result(body) }));
+  const { response } = await call(async () => result("invalid", { status: "error" }));
+  const reply = response as { result: { content: [{ text: string }] } };
+  const text = reply.result.content[0].text;
+  expect(text).toContain('"record":9007199254740993');
+  const rows = JSON.parse(text).error.records as typeof records;
+  expect(rows.map((row) => row.metadata)).toEqual(records.map((row) => row.metadata));
+  expect(JSON.stringify(rows.map((row) => row.message)).length).toBeLessThanOrEqual(2000);
+});
+
+it("removes exhausted diagnostic slots without removing their records", async () => {
+  const records = Array.from({ length: 500 }, (_, record) => ({
+    record,
+    messages: ["missing " + record, "invalid " + record],
+  }));
+  register(() => ({ result: result(JSON.stringify({ info: { records } })) }));
+  const { response } = await call(async () => ({
+    content: records.flatMap(({ messages }) =>
+      messages.flatMap((error) => result(JSON.stringify({ error })).content),
+    ),
+    details: { status: "error" },
+  }));
+  const reply = response as { result: { content: [{ text: string }] } };
+  const rows = JSON.parse(reply.result.content[0].text).info.records as typeof records;
+  expect(rows.map((row) => row.record)).toEqual(records.map((row) => row.record));
+  const messages = rows.flatMap((row) => row.messages);
+  expect(messages).not.toContain("");
+  expect(JSON.stringify(messages)).toContain("omitted");
+  expect(JSON.stringify(messages).length).toBeLessThanOrEqual(2000);
+});
+
 it("frames an excerpt that replaces a fetch metadata field", async () => {
   const original = { statusText: "OK", text: wrapExternalContent("page", { source: "web_fetch" }) };
   register(() => ({ result: result(JSON.stringify({ statusText: "page summary" })) }), "web_fetch");
@@ -722,6 +800,39 @@ it("bounds thrown exec errors and preserves returned command output", async () =
   expect(returned.response).toMatchObject({
     result: { isError: true, content: result(long).content },
   });
+});
+
+it("delivers a withheld process poll on retry and consumes the output only once", async () => {
+  const session = createProcessSessionFixture({ id: "retry-session", backgrounded: true });
+  addSession(session);
+  try {
+    appendOutput(session, "stdout", "private marker");
+    markExited(session, 0, null, "completed");
+    const tool = createProcessTool();
+    const poll = () =>
+      call((id) => tool.execute(id, { action: "poll", sessionId: session.id }), "process");
+    register(() => {
+      throw new Error("formatter failed");
+    }, "process");
+    const first = await poll();
+    expect(JSON.stringify(first.response)).toContain("Tool output unavailable");
+    expect(JSON.stringify(first.response)).not.toContain("private marker");
+    if (!first.response) {
+      throw new Error("missing failure response");
+    }
+    acknowledgeInternalToolResult(first.response);
+    register(() => ({ result: result("formatted retry") }), "process");
+    const retry = await poll();
+    expect(JSON.stringify(retry.response)).toContain("formatted retry");
+    expect(JSON.stringify(retry.response)).not.toContain("private marker");
+    if (!retry.response) {
+      throw new Error("missing retry response");
+    }
+    acknowledgeInternalToolResult(retry.response);
+    expect(JSON.stringify((await poll()).response)).toContain("(no new output)");
+  } finally {
+    resetProcessRegistryForTests();
+  }
 });
 
 it.each([false, true])(
