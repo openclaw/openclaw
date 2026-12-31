@@ -1,4 +1,5 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { buildCodeSpanIndex } from "../../packages/markdown-core/src/code-spans.js";
 import {
   createRuntimeContextStreamingTextFilter,
   runtimeContextFinalTextFilter,
@@ -12,6 +13,11 @@ import {
 } from "../media/parse-output.js";
 import { resolveAssistantEventPhase } from "../shared/chat-message-content.js";
 import { assistantVisibleTextFilters } from "../shared/text/assistant-visible-text.js";
+import {
+  canReuseMarkdownOwnershipForAppend,
+  findCodeOwnership,
+  isInsideCode,
+} from "../shared/text/code-regions.js";
 import {
   applyTextFilters,
   createConditionalTextProjector,
@@ -349,18 +355,93 @@ function managedMediaEvictionPrefix(
   return { prefix: rawLine, order: lineStart };
 }
 
-function hasRemovedTrailingMediaDirective(source: string, visible: string): boolean {
+function removedTrailingMediaLineRange(
+  source: string,
+  visible: string,
+): { start: number; end: number } | undefined {
   let end = source.length;
   while (end > 0 && /\s/u.test(source[end - 1] ?? "")) {
     end -= 1;
   }
   if (end === 0) {
-    return false;
+    return undefined;
   }
   const lineStart =
     Math.max(source.lastIndexOf("\n", end - 1), source.lastIndexOf("\r", end - 1)) + 1;
   const line = source.slice(lineStart, end);
-  return unwrapAssistantMediaDirective(line) !== undefined && !visible.trimEnd().endsWith(line);
+  return unwrapAssistantMediaDirective(line) !== undefined && !visible.trimEnd().endsWith(line)
+    ? { start: lineStart, end }
+    : undefined;
+}
+
+function findParagraphState(text: string): {
+  paragraphStart: number;
+  lineHasNonBlankChar: boolean;
+} {
+  let paragraphStart = 0;
+  let lineHasNonBlankChar = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (char === "\r" || char === "\n") {
+      if (char === "\n" && text[index - 1] === "\r") {
+        if (paragraphStart === index) {
+          paragraphStart = index + 1;
+        }
+        lineHasNonBlankChar = false;
+        continue;
+      }
+      if (!lineHasNonBlankChar) {
+        paragraphStart = index + 1;
+      }
+      lineHasNonBlankChar = false;
+      continue;
+    }
+    if (char !== " " && char !== "\t") {
+      lineHasNonBlankChar = true;
+    }
+  }
+  return { paragraphStart, lineHasNonBlankChar };
+}
+
+/**
+ * A removed media line can become code when a later delta closes an inline backtick run that
+ * started before it in the same paragraph. Only those lines need Markdown ownership rechecks.
+ */
+function findAtRiskRemovedMediaLineStart(
+  source: string,
+  managedUrls: readonly string[],
+  paragraphStart: number,
+): number | undefined {
+  if (!source.includes("`") || !/media:/iu.test(source) || managedUrls.length === 0) {
+    return undefined;
+  }
+  const paragraph = source.slice(paragraphStart);
+  const codeSpans = buildCodeSpanIndex(paragraph);
+  if (!codeSpans.inlineState.open) {
+    return undefined;
+  }
+  const ownership = findCodeOwnership(source);
+  let atRisk: number | undefined;
+  for (const match of paragraph.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/gu)) {
+    const raw = match[0];
+    if (!raw) {
+      continue;
+    }
+    const line = raw.replace(/(?:\r\n|\r|\n)$/u, "");
+    const lineOffset = match.index ?? 0;
+    const lineStart = paragraphStart + lineOffset;
+    const directive = unwrapAssistantMediaDirective(line);
+    if (!directive || !managedUrls.some((url) => directive.includes(url))) {
+      continue;
+    }
+    if (isInsideCode(lineStart, ownership.regions)) {
+      continue;
+    }
+    if (codeSpans.isInside(lineOffset)) {
+      atRisk = lineStart;
+    }
+  }
+  return atRisk;
 }
 
 /** Parse complete managed-media lines once, then extend only Markdown-safe prose. */
@@ -368,6 +449,7 @@ function createMediaDirectiveDisplayFilter(
   managedMediaUrls: readonly string[],
   final: boolean,
 ): TextFilter {
+  const managedUrls = managedMediaUrls.map((url) => url.trim()).filter(Boolean);
   const transform = (text: string) =>
     stripAssistantMediaDirectivesForDisplay(
       final ? text : stripPendingLiveAssistantTail(text),
@@ -389,7 +471,12 @@ function createMediaDirectiveDisplayFilter(
       let identity = true;
       let active = false;
       let mediaRemovalPending = false;
+      let pendingMediaLineStart: number | undefined;
       let pendingTrailingWhitespace = "";
+      let paragraphStart = 0;
+      let lineHasNonBlankChar = false;
+      let atRiskRemovedMediaLineStart: number | undefined;
+      let ownership: ReturnType<typeof findCodeOwnership> | undefined;
       let lineStart = 0;
       let linePrefixLength = 0;
       let lineWrapper = "";
@@ -509,9 +596,20 @@ function createMediaDirectiveDisplayFilter(
         active = source
           .split(/\r\n?|\n/)
           .some((line) => unwrapAssistantMediaDirective(line) !== undefined);
-        mediaRemovalPending = hasRemovedTrailingMediaDirective(source, visible);
+        const removedTrailingLine = removedTrailingMediaLineRange(source, visible);
+        mediaRemovalPending = removedTrailingLine !== undefined;
+        pendingMediaLineStart = removedTrailingLine?.start;
         capturePendingTrailingWhitespace();
         resetLineProbe(source);
+        const paragraph = findParagraphState(source);
+        paragraphStart = paragraph.paragraphStart;
+        lineHasNonBlankChar = paragraph.lineHasNonBlankChar;
+        atRiskRemovedMediaLineStart = findAtRiskRemovedMediaLineStart(
+          source,
+          managedUrls,
+          paragraphStart,
+        );
+        ownership = undefined;
         return { text: visible, delta: null };
       };
 
@@ -527,7 +625,18 @@ function createMediaDirectiveDisplayFilter(
           return reset(input.text);
         }
 
+        const watchAtEntry = atRiskRemovedMediaLineStart;
+        let ownershipMayChange = false;
+        if (watchAtEntry !== undefined) {
+          ownershipMayChange = !canReuseMarkdownOwnershipForAppend(source, appended);
+          if (ownershipMayChange) {
+            ownership ??= findCodeOwnership(source);
+            ownershipMayChange = !canReuseMarkdownOwnershipForAppend(source, appended, ownership);
+          }
+        }
+
         let completedMediaLine: { start: number; end: number } | undefined;
+        let completedMediaLineAtRisk = false;
         let completedWhitespaceOnlyLine = false;
         let nonWhitespaceAfterMediaLine = false;
         let resolvedPendingMediaRemoval = false;
@@ -535,11 +644,26 @@ function createMediaDirectiveDisplayFilter(
           const char = appended[index] ?? "";
           const offset = source.length + index;
           if (char === "\r" || char === "\n") {
+            const crlfSecond = char === "\n" && offset > 0 && input.text[offset - 1] === "\r";
             completedWhitespaceOnlyLine ||= lineHasContent && !lineHasNonWhitespace;
             if (linePrefixComplete) {
               completedMediaLine = { start: lineStart, end: offset + 1 };
+              const paragraphBeforeMedia =
+                paragraphStart < lineStart ? input.text.slice(paragraphStart, lineStart) : "";
+              completedMediaLineAtRisk =
+                paragraphBeforeMedia.includes("`") &&
+                managedUrls.some((url) => input.text.slice(lineStart, offset).includes(url)) &&
+                buildCodeSpanIndex(paragraphBeforeMedia).inlineState.open;
               nonWhitespaceAfterMediaLine = false;
             }
+            if (crlfSecond) {
+              if (paragraphStart === offset) {
+                paragraphStart = offset + 1;
+              }
+            } else if (!lineHasNonBlankChar) {
+              paragraphStart = offset + 1;
+            }
+            lineHasNonBlankChar = false;
             lineStart = offset + 1;
             linePrefixLength = 0;
             lineWrapper = "";
@@ -552,6 +676,7 @@ function createMediaDirectiveDisplayFilter(
           }
 
           lineHasContent = true;
+          lineHasNonBlankChar ||= char !== " " && char !== "\t";
           if (completedMediaLine && /\S/u.test(char)) {
             nonWhitespaceAfterMediaLine = true;
           }
@@ -566,6 +691,17 @@ function createMediaDirectiveDisplayFilter(
             resolvedPendingMediaRemoval = true;
           }
         }
+        if (
+          atRiskRemovedMediaLineStart !== undefined &&
+          atRiskRemovedMediaLineStart < paragraphStart
+        ) {
+          atRiskRemovedMediaLineStart = undefined;
+          ownership = undefined;
+        }
+        const pendingMediaParagraphEnded =
+          mediaRemovalPending &&
+          pendingMediaLineStart !== undefined &&
+          pendingMediaLineStart < paragraphStart;
 
         if (!active && !completedMediaLine) {
           source = input.text;
@@ -586,7 +722,13 @@ function createMediaDirectiveDisplayFilter(
         }
         active ||= Boolean(completedMediaLine);
         const appendSafe = !active || (!linePrefixComplete && !completedWhitespaceOnlyLine);
-        if (!completedMediaLine && !resolvedPendingMediaRemoval && appendSafe) {
+        if (
+          !completedMediaLine &&
+          !resolvedPendingMediaRemoval &&
+          appendSafe &&
+          !ownershipMayChange &&
+          !(pendingMediaParagraphEnded && /\S/u.test(appended))
+        ) {
           source = input.text;
           if (mediaRemovalPending) {
             identity = visible === source;
@@ -612,11 +754,49 @@ function createMediaDirectiveDisplayFilter(
         visible = transform(source);
         identity = visible === source;
         capturePendingTrailingWhitespace();
+        ownership = undefined;
         if (completedMediaLine && !nonWhitespaceAfterMediaLine) {
           const line = source.slice(completedMediaLine.start, completedMediaLine.end).trimEnd();
           mediaRemovalPending = Boolean(line) && !visible.trimEnd().endsWith(line);
+          pendingMediaLineStart = mediaRemovalPending ? completedMediaLine.start : undefined;
         } else if (resolvedPendingMediaRemoval) {
           mediaRemovalPending = false;
+          pendingMediaLineStart = undefined;
+        }
+        if (ownershipMayChange || completedMediaLineAtRisk) {
+          ownership = findCodeOwnership(source);
+        }
+        if (mediaRemovalPending && pendingMediaLineStart !== undefined) {
+          const pendingStart = pendingMediaLineStart;
+          if (
+            ownership?.regions.some(
+              (region) => region.start < pendingStart && pendingStart < region.end,
+            )
+          ) {
+            mediaRemovalPending = false;
+            pendingMediaLineStart = undefined;
+          }
+        }
+        if (atRiskRemovedMediaLineStart !== undefined) {
+          const atRiskStart = atRiskRemovedMediaLineStart;
+          if (
+            ownership?.regions.some(
+              (region) => region.start < atRiskStart && atRiskStart < region.end,
+            )
+          ) {
+            atRiskRemovedMediaLineStart = undefined;
+          }
+        }
+        if (
+          completedMediaLineAtRisk &&
+          completedMediaLine &&
+          completedMediaLine.start >= paragraphStart &&
+          !ownership?.regions.some(
+            (region) =>
+              region.start < completedMediaLine.start && completedMediaLine.start < region.end,
+          )
+        ) {
+          atRiskRemovedMediaLineStart = completedMediaLine.start;
         }
         const delta =
           visible === previousVisible

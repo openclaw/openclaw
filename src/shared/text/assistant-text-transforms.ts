@@ -78,7 +78,39 @@ export type MinimaxToolCallScan = {
   incompleteEncodedStart?: number;
   /** Invocation tag that is still open (or truncated) at the end of this scan. */
   openInvocation?: MinimaxOpenInvocation;
+  /** Minimal opener/quote/escape prefix preserving argument parser state after the open invocation tag. */
+  openInvocationJsonPrefix?: string;
 };
+
+function openInvocationJsonPrefix(
+  source: string,
+  invocation: MinimaxOpenInvocation | undefined,
+): string | undefined {
+  if (!invocation || invocation.partial) {
+    return undefined;
+  }
+  const args = source.slice(invocation.start + invocation.tag.length);
+  const opener = /^\s*([{[])/u.exec(args)?.[1];
+  if (!opener) {
+    return undefined;
+  }
+  let quoteChar: string | null = null;
+  let escaped = false;
+  for (const char of args.slice(args.indexOf(opener))) {
+    if (quoteChar === null) {
+      if (char === '"' || char === "'") {
+        quoteChar = char;
+      }
+    } else if (escaped) {
+      escaped = false;
+    } else if (char === "\\") {
+      escaped = true;
+    } else if (char === quoteChar) {
+      quoteChar = null;
+    }
+  }
+  return `${opener}${quoteChar ?? ""}${quoteChar && escaped ? "\\" : ""}`;
+}
 
 function findIncompleteEncodedToolCallStart(
   text: string,
@@ -240,14 +272,14 @@ export function scanMinimaxToolCallXml(
     : undefined;
 
   if (!/minimax:tool_call/i.test(normalized)) {
+    const jsonPrefix = openInvocationJsonPrefix(text, openInvocationInEnvelope);
     return {
       text: normalized,
       pending,
-      rescanWhileSuppressed:
-        !recoverUnclosed &&
-        (incompleteEncodedStart !== undefined || openEncodedEnvelope !== undefined),
+      rescanWhileSuppressed: !recoverUnclosed && incompleteEncodedStart !== undefined,
       ...(openEncodedEnvelope ? { openEncodedEnvelope } : {}),
       ...(openInvocationInEnvelope ? { openInvocation: openInvocationInEnvelope } : {}),
+      ...(jsonPrefix ? { openInvocationJsonPrefix: jsonPrefix } : {}),
       ...(!recoverUnclosed && incompleteEncodedStart !== undefined
         ? { incompleteEncodedStart }
         : {}),
@@ -327,6 +359,10 @@ export function scanMinimaxToolCallXml(
     result += normalized.slice(cursor);
   }
   const resolvedOpenInvocation = openEncodedEnvelope ? openInvocationInEnvelope : openInvocation;
+  const jsonPrefix = openInvocationJsonPrefix(
+    openEncodedEnvelope ? text : normalized,
+    resolvedOpenInvocation,
+  );
   return {
     text: result,
     pending,
@@ -335,6 +371,7 @@ export function scanMinimaxToolCallXml(
       (incompleteEncodedStart !== undefined || openInvocation?.partial === true),
     ...(openEncodedEnvelope ? { openEncodedEnvelope } : {}),
     ...(resolvedOpenInvocation ? { openInvocation: resolvedOpenInvocation } : {}),
+    ...(jsonPrefix ? { openInvocationJsonPrefix: jsonPrefix } : {}),
     ...(!recoverUnclosed && incompleteEncodedStart !== undefined ? { incompleteEncodedStart } : {}),
   };
 }

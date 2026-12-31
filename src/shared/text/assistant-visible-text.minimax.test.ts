@@ -234,6 +234,7 @@ describe("MiniMax tool envelopes", () => {
       "]<]minimax[>[</tool_call>",
     ].join("\n");
     const source = `${envelope}\n`.repeat(256) + "Ordinary trailing prose.";
+    // oxlint-disable-next-line typescript/unbound-method -- Called below with the spied string receiver.
     const originalToLowerCase = String.prototype.toLowerCase;
     const lowerLengths: number[] = [];
     const lower = vi.spyOn(String.prototype, "toLowerCase").mockImplementation(function (
@@ -271,6 +272,73 @@ describe("MiniMax tool envelopes", () => {
     expect(projection.append(payload)).toEqual({ text: "Before", delta: null });
     expect(projection.append(closing)).toEqual({ text: "Before After", delta: " After" });
     expect(projection.append(".")).toEqual({ text: "Before After.", delta: "." });
+  });
+
+  it.each([
+    {
+      name: "XML invocation",
+      opener: 'Ready.\n<minimax:tool_call><invoke name="exec">',
+      suffixBeforeClose: " </invoke> AFTER_LITERAL",
+      suffix: ' </invoke> AFTER_LITERAL"}</invoke></minimax:tool_call>\nDone.',
+    },
+    {
+      name: "encoded envelope",
+      opener: 'Ready.\n]<]minimax[>[<tool_call>]<]minimax[>[<invoke name="exec">',
+      suffixBeforeClose: " </invoke> AFTER_LITERAL",
+      suffix: ' </invoke> AFTER_LITERAL"}\n]<]minimax[>[</invoke>]<]minimax[>[</tool_call>\nDone.',
+    },
+  ])(
+    "carries JSON quote state in the eviction prefix for $name",
+    ({ opener, suffixBeforeClose, suffix }) => {
+      const projection = createTextProjection(
+        assistantVisibleTextFilters("final-answer-delivery", true),
+      );
+      projection.append(opener + '{"command":"printf </invoke>","note":"PRIVATE_TAIL');
+
+      const prefix = projection.getEvictionPrefix();
+      expect(prefix?.prefix).toBeDefined();
+      const partial = scanMinimaxToolCallXml(prefix?.prefix + suffixBeforeClose, {
+        recoverUnclosed: false,
+      });
+      expect(partial.openInvocation).toBeDefined();
+      expect(partial.text).not.toContain("AFTER_LITERAL");
+
+      const resumed = createTextProjection(
+        assistantVisibleTextFilters("final-answer-delivery", true),
+      );
+      const closed = resumed.replace(prefix?.prefix + suffix);
+      expect(closed.text).not.toContain("PRIVATE_TAIL");
+      expect(closed.text).not.toContain("AFTER_LITERAL");
+      expect(closed.text).toContain("Done.");
+    },
+  );
+
+  it.each([
+    {
+      name: "XML invocation",
+      opener: 'Ready.\n<minimax:tool_call><invoke name="exec">',
+      suffix: '"</invoke> AFTER_LITERAL"}</invoke></minimax:tool_call>\nDone.',
+    },
+    {
+      name: "encoded envelope",
+      opener: 'Ready.\n]<]minimax[>[<tool_call>]<]minimax[>[<invoke name="exec">',
+      suffix: '"</invoke> AFTER_LITERAL"}\n]<]minimax[>[</invoke>]<]minimax[>[</tool_call>\nDone.',
+    },
+  ])("carries JSON escape state in the eviction prefix for $name", ({ opener, suffix }) => {
+    const projection = createTextProjection(
+      assistantVisibleTextFilters("final-answer-delivery", true),
+    );
+    projection.append(opener + '{"note":"PRIVATE\\');
+
+    const prefix = projection.getEvictionPrefix();
+    expect(prefix?.prefix.endsWith('{"\\')).toBe(true);
+    const resumed = createTextProjection(
+      assistantVisibleTextFilters("final-answer-delivery", true),
+    );
+    const closed = resumed.replace(prefix?.prefix + suffix);
+    expect(closed.text).not.toContain("PRIVATE");
+    expect(closed.text).not.toContain("AFTER_LITERAL");
+    expect(closed.text).toContain("Done.");
   });
 
   it("preserves a code example when it replaces previously filtered source", () => {

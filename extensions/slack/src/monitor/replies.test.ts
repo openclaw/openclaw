@@ -114,6 +114,22 @@ describe("sanitizeSlackMonitorReplyPayload", () => {
   ])("$name", ({ payload, expected }) => {
     expect(sanitizeSlackMonitorReplyPayload(payload)).toEqual(expected);
   });
+  it.each([
+    {
+      name: "removes a MiniMax tool call whose quoted JSON argument contains a literal closing tag",
+      text: 'Ready.\n<minimax:tool_call><invoke name="exec">{"command":"printf </invoke>","note":"TAIL_SENTINEL"}</invoke></minimax:tool_call>\nDone.',
+      expected: "Ready.\n\nDone.",
+    },
+    {
+      name: "keeps prose after a self-closing MiniMax invocation",
+      text: 'Ready.\n<minimax:tool_call><invoke name="read" />The report is ready.</minimax:tool_call>\nDone.',
+      expected: "Ready.\nThe report is ready.\nDone.",
+    },
+  ])("$name", ({ text, expected }) => {
+    const payload = sanitizeSlackMonitorReplyPayload({ text });
+    expect(payload).toEqual({ text: expected });
+    expect(payload?.text).not.toContain("TAIL_SENTINEL");
+  });
 });
 function baseParams({ replies, ...overrides }: { replies: TestReply[] } & Record<string, unknown>) {
   return {

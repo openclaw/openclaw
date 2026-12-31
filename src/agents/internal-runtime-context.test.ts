@@ -1,11 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   escapeInternalRuntimeContextDelimiters,
   hasInternalRuntimeContext,
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
+  openProtectedBlockDepth,
   resolvePendingRuntimeContextReplay,
   stripInternalRuntimeContext,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -139,6 +140,68 @@ describe("internal runtime context codec", () => {
       const stripped = stripInternalRuntimeContext(wrapped);
       expect(stripped).toBe(visible);
     }
+  });
+});
+
+describe("openProtectedBlockDepth", () => {
+  it.each([
+    ["plain prose", "Visible reply.", 0],
+    ["one unmatched opener", `${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret`, 1],
+    [
+      "nested unmatched openers",
+      `${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret`,
+      2,
+    ],
+    ["completed blocks", `${block("first")}\n${block("second")}`, 0],
+    [
+      "nested block with a trailing opener",
+      `${block("outer")}\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}`,
+      1,
+    ],
+    [
+      "extra closers clamped at zero",
+      `${INTERNAL_RUNTIME_CONTEXT_END}\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${INTERNAL_RUNTIME_CONTEXT_END}\n${INTERNAL_RUNTIME_CONTEXT_END}`,
+      0,
+    ],
+    [
+      "indented CRLF delimiter lines",
+      `  ${INTERNAL_RUNTIME_CONTEXT_BEGIN}\r\n\t${INTERNAL_RUNTIME_CONTEXT_BEGIN}\r\nsecret`,
+      2,
+    ],
+    [
+      "inline markers as ordinary text",
+      `The marker ${INTERNAL_RUNTIME_CONTEXT_BEGIN} is ordinary text.`,
+      0,
+    ],
+  ] as const)("counts %s", (_name, input, expected) => {
+    expect(openProtectedBlockDepth(input)).toBe(expected);
+  });
+
+  it("counts many unmatched openers in one linear pass", () => {
+    const openers = 2_000;
+    const text = Array.from({ length: openers }, () => INTERNAL_RUNTIME_CONTEXT_BEGIN).join("\n");
+    let execCalls = 0;
+    let scannedCharacters = 0;
+    // oxlint-disable-next-line typescript/unbound-method
+    const nativeExec = RegExp.prototype.exec;
+    const spy = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (
+      this: RegExp,
+      input: string,
+    ) {
+      execCalls += 1;
+      const start = this.lastIndex;
+      const result = nativeExec.call(this, input);
+      const end = result ? result.index + result[0].length : input.length;
+      scannedCharacters += Math.max(0, end - start);
+      return result;
+    });
+    try {
+      expect(openProtectedBlockDepth(text)).toBe(openers);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(execCalls).toBeLessThanOrEqual(openers + 1);
+    expect(scannedCharacters).toBeLessThanOrEqual(text.length * 2);
   });
 });
 

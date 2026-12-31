@@ -7,7 +7,10 @@ import {
   createAssistantVisibleStreamText,
   sanitizeAssistantVisibleStreamText,
 } from "../../agents/embedded-agent-utils.js";
-import { assistantVisibleTextFilters } from "./assistant-visible-text.js";
+import {
+  assistantVisibleTextFilters,
+  sanitizeAssistantVisibleTextWithProfile,
+} from "./assistant-visible-text.js";
 import { canReuseMarkdownOwnership, findCodeOwnership } from "./code-regions.js";
 import { expectPrefixParity, regexWork, streamChunks } from "./streaming.test-support.js";
 import { applyTextFilters, createTextProjection } from "./text-projection.js";
@@ -142,6 +145,37 @@ it("keeps a bare minimax:tool_call mention off the whole-reply re-scan", () => {
   const md = markdownOwnershipWork.scannedCharacters;
   expect(stream.text).toContain("minimax:tool_call feature");
   expect(md).toBe(0);
+});
+
+it("does not rescan an open MiniMax encoded envelope for ordinary payload deltas", () => {
+  const opener = ["Before.", "]<]minimax[>[<tool_call>", ']<]minimax[>[<invoke name="exec">'].join(
+    "\n",
+  );
+  const payload = "x".repeat(4_096);
+  const close = ["", "]<]minimax[>[</invoke>]<]minimax[>[</tool_call>", "After."].join("\n");
+  const source = opener + payload + close;
+  const projection = createTextProjection(
+    assistantVisibleTextFilters("final-answer-delivery", true),
+  );
+  projection.append(opener);
+
+  const closeSource = "\\]?<\\]minimax\\[>\\[<\\/tool_call>";
+  const exec = vi.spyOn(RegExp.prototype, "exec");
+  try {
+    for (let offset = 0; offset < payload.length; offset += 4) {
+      projection.append(payload.slice(offset, offset + 4));
+    }
+    const closeSearches = exec.mock.contexts.filter(
+      (context) => context instanceof RegExp && context.source === closeSource,
+    ).length;
+    expect(closeSearches).toBe(0);
+  } finally {
+    exec.mockRestore();
+  }
+
+  expect(projection.append(close).text).toBe(
+    sanitizeAssistantVisibleTextWithProfile(source, "final-answer-delivery", true),
+  );
 });
 
 // The canonical transform also strips a completed <invoke> block when the marker

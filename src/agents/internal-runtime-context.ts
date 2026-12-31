@@ -163,17 +163,28 @@ export function escapeInternalRuntimeContextDelimiters(value: string): string {
     .replaceAll(INTERNAL_RUNTIME_CONTEXT_END, ESCAPED_INTERNAL_RUNTIME_CONTEXT_END);
 }
 
+function createDelimitedTokenPattern(tokens: readonly string[]): RegExp {
+  return new RegExp(
+    `(?:^|\\r?\\n)[ \\t]*(${tokens.map((token) => escapeRegExp(token)).join("|")})[ \\t]*(?=\\r?\\n|$)`,
+    "g",
+  );
+}
+
 function createDelimitedToken(token: string) {
   return {
     token,
-    pattern: new RegExp(`(?:^|\\r?\\n)[ \\t]*${escapeRegExp(token)}[ \\t]*(?=\\r?\\n|$)`, "g"),
+    pattern: createDelimitedTokenPattern([token]),
   };
 }
 
-const BEGIN_DELIMITER = createDelimitedToken(INTERNAL_RUNTIME_CONTEXT_BEGIN);
+export const BEGIN_DELIMITER = createDelimitedToken(INTERNAL_RUNTIME_CONTEXT_BEGIN);
 const END_DELIMITER = createDelimitedToken(INTERNAL_RUNTIME_CONTEXT_END);
 const CURRENT_RUNTIME_CONTEXT_HEADER = createDelimitedToken(RUNTIME_CONTEXT_HEADER);
 const CURRENT_RUNTIME_CONTEXT_FOOTER = createDelimitedToken(RUNTIME_CONTEXT_FOOTER);
+const PROTECTED_DELIMITER_PATTERN = createDelimitedTokenPattern([
+  BEGIN_DELIMITER.token,
+  END_DELIMITER.token,
+]);
 
 function findDelimitedTokenIndex(
   text: string,
@@ -194,6 +205,28 @@ function findDelimitedTokenLinePrefixStart(text: string, tokenIndex: number): nu
     return 0;
   }
   return text[lineStart - 2] === "\r" ? lineStart - 2 : lineStart - 1;
+}
+
+/**
+ * Number of protected runtime-context blocks left open at the end of `text`.
+ * Reads begin and end delimiter lines in source order in one pass; extra
+ * closing delimiters clamp at zero, matching the canonical block parser.
+ */
+export function openProtectedBlockDepth(text: string): number {
+  PROTECTED_DELIMITER_PATTERN.lastIndex = 0;
+  let depth = 0;
+  for (
+    let match = PROTECTED_DELIMITER_PATTERN.exec(text);
+    match;
+    match = PROTECTED_DELIMITER_PATTERN.exec(text)
+  ) {
+    if (match[1] === BEGIN_DELIMITER.token) {
+      depth += 1;
+    } else {
+      depth = Math.max(0, depth - 1);
+    }
+  }
+  return depth;
 }
 
 function stripDelimitedBlocks(
@@ -324,7 +357,7 @@ export function hasRuntimeContextPromptPreface(text: string): boolean {
 
 /**
  * Remove complete protected blocks before deciding which later format still owns
- * the tail. An unfinished protected block is reported by `hasOpenProtectedBlock`.
+ * the tail. An unfinished protected block is reported by `openProtectedBlockDepth`.
  */
 export function stripCompletedProtectedRuntimeContext(text: string): string {
   if (!text.includes(INTERNAL_RUNTIME_CONTEXT_BEGIN)) {

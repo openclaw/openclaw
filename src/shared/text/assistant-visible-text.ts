@@ -89,6 +89,7 @@ type IncrementalTagScan = {
   openEncodedEnvelope?: { start: number; openTag: string };
   incompleteEncodedStart?: number;
   openInvocation?: { start: number; tag: string; partial: boolean };
+  openInvocationJsonPrefix?: string;
 };
 
 const EVICTION_ANCHOR_CHARS = 512;
@@ -119,6 +120,40 @@ function trailingPartialOpener(
     }
   }
   return undefined;
+}
+
+const MINIMAX_EVICTION_TOKENS = [
+  "<invoke",
+  "</invoke>",
+  "<minimax:tool_call>",
+  "</minimax:tool_call>",
+  "<]minimax[>[<tool_call>",
+  "<]minimax[>[</tool_call>",
+  "]<]minimax[>[<tool_call>",
+  "]<]minimax[>[</tool_call>",
+] as const;
+
+function trailingPartialToken(
+  text: string,
+  tokens: readonly string[],
+): TextProjectionEvictionPrefix | undefined {
+  const lower = text.toLowerCase();
+  let best: TextProjectionEvictionPrefix | undefined;
+  for (const token of tokens) {
+    const lowerToken = token.toLowerCase();
+    const maxLength = Math.min(lowerToken.length - 1, lower.length);
+    for (let length = maxLength; length > 0; length -= 1) {
+      if (!lower.endsWith(lowerToken.slice(0, length))) {
+        continue;
+      }
+      if (!best || length > best.prefix.length) {
+        const start = text.length - length;
+        best = { prefix: text.slice(start), order: start };
+      }
+      break;
+    }
+  }
+  return best;
 }
 
 function lastIndexMatching(text: string, pattern: RegExp): number {
@@ -373,12 +408,19 @@ export function minimaxToolCallTextFilter(streaming = false): TextFilter {
             openEncodedEnvelope: scanned.openEncodedEnvelope,
             incompleteEncodedStart: scanned.incompleteEncodedStart,
             openInvocation: scanned.openInvocation,
+            openInvocationJsonPrefix: scanned.openInvocationJsonPrefix,
           };
         },
         (scanned, source) => {
+          const trailingToken = trailingPartialToken(source, MINIMAX_EVICTION_TOKENS);
+          const partialSuffix = trailingToken?.prefix ?? "";
           if (scanned.openEncodedEnvelope) {
             return {
-              prefix: scanned.openEncodedEnvelope.openTag + (scanned.openInvocation?.tag ?? ""),
+              prefix:
+                scanned.openEncodedEnvelope.openTag +
+                (scanned.openInvocation?.tag ?? "") +
+                (scanned.openInvocationJsonPrefix ?? "") +
+                partialSuffix,
               order: scanned.openEncodedEnvelope.start,
             };
           }
@@ -387,7 +429,10 @@ export function minimaxToolCallTextFilter(streaming = false): TextFilter {
           }
           if (scanned.openInvocation) {
             return {
-              prefix: `<minimax:tool_call>\n${scanned.openInvocation.tag}`,
+              prefix:
+                `<minimax:tool_call>\n${scanned.openInvocation.tag}` +
+                (scanned.openInvocationJsonPrefix ?? "") +
+                partialSuffix,
               order: Math.max(0, scanned.openInvocation.start),
             };
           }

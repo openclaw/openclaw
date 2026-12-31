@@ -3,12 +3,14 @@ import { escapeRegExp } from "../shared/regexp.js";
 import { boundedEvictionText } from "../shared/text/eviction-prefix.js";
 import type { TextFilter, TextProjector } from "../shared/text/text-projection.js";
 import {
+  BEGIN_DELIMITER,
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
   INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX,
   OPENCLAW_RUNTIME_CONTEXT_NOTICE,
   RUNTIME_CONTEXT_PROMPT_HEADERS,
   hasRuntimeContextPromptPreface,
+  openProtectedBlockDepth,
   stripCompletedProtectedRuntimeContext,
   stripInternalRuntimeContext,
 } from "./internal-runtime-context.js";
@@ -46,8 +48,6 @@ function delimitedTokenPattern(token: string): RegExp {
   return new RegExp(`(?:^|\\r?\\n)[ \\t]*${escapeRegExp(token)}[ \\t]*(?=\\r?\\n|$)`, "g");
 }
 
-const BEGIN_LINE = delimitedTokenPattern(INTERNAL_RUNTIME_CONTEXT_BEGIN);
-const END_LINE = delimitedTokenPattern(INTERNAL_RUNTIME_CONTEXT_END);
 const CURRENT_HEADER_LINE = delimitedTokenPattern(RUNTIME_CONTEXT_HEADER);
 const CURRENT_FOOTER_LINE = delimitedTokenPattern(RUNTIME_CONTEXT_FOOTER);
 
@@ -261,27 +261,6 @@ function findLastDelimitedTokenIndex(text: string, pattern: RegExp): number {
   return index;
 }
 
-function openProtectedBlockDepth(text: string): number {
-  BEGIN_LINE.lastIndex = 0;
-  END_LINE.lastIndex = 0;
-  let depth = 0;
-  for (;;) {
-    const begin = BEGIN_LINE.exec(text);
-    const end = END_LINE.exec(text);
-    if (!begin && !end) {
-      break;
-    }
-    if (begin && (!end || begin.index < end.index)) {
-      depth += 1;
-      END_LINE.lastIndex = begin.index + begin[0].length;
-    } else {
-      depth = Math.max(0, depth - 1);
-      BEGIN_LINE.lastIndex = (end?.index ?? 0) + (end?.[0].length ?? 1);
-    }
-  }
-  return depth;
-}
-
 function stripCompletedLegacyRuntimeEvents(text: string): string {
   let next = text;
   let searchFrom = 0;
@@ -370,8 +349,10 @@ function advanceLineStart(lineStart: boolean, appended: string): boolean {
 }
 
 function canonicalOutputReachedSourceTail(source: string, visible: string): boolean {
-  const visibleTail = visible.trimEnd().slice(-64);
-  return visibleTail.length > 0 && source.trimEnd().endsWith(visibleTail);
+  // Compare the untrimmed tail: whitespace trimmed from the visible output must
+  // stay pending so a later non-whitespace append restores it before the next word.
+  const visibleTail = visible.slice(-64);
+  return visibleTail.length > 0 && source.endsWith(visibleTail);
 }
 
 /**
@@ -611,7 +592,7 @@ export function createRuntimeContextStreamProjector(options?: {
     if (waiting === "protected") {
       const depth = openProtectedBlockDepth(lastSource);
       statePrefix = `\n${Array<string>(depth).fill(INTERNAL_RUNTIME_CONTEXT_BEGIN).join("\n")}\n`;
-      stateOrder = Math.max(0, findLastDelimitedTokenIndex(lastSource, BEGIN_LINE));
+      stateOrder = Math.max(0, findLastDelimitedTokenIndex(lastSource, BEGIN_DELIMITER.pattern));
     } else if (waiting === "current") {
       statePrefix = `\n${RUNTIME_CONTEXT_HEADER}\n`;
       stateOrder = Math.max(0, findLastDelimitedTokenIndex(lastSource, CURRENT_HEADER_LINE));

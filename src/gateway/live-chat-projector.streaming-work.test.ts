@@ -147,6 +147,26 @@ it.each([
     managedMediaUrls: ["chart.png"],
   },
   {
+    name: "managed media below an inline code span closed later in the paragraph",
+    source: "Intro `x\nMEDIA:chart.png\nx`",
+    managedMediaUrls: ["chart.png"],
+  },
+  {
+    name: "managed media below an inline code span closed after prose",
+    source: "Intro `x\nMEDIA:chart.png\nprose ` close",
+    managedMediaUrls: ["chart.png"],
+  },
+  {
+    name: "managed media hold released when a blank line ends the paragraph",
+    source: "Intro `x\nMEDIA:chart.png\n\n`",
+    managedMediaUrls: ["chart.png"],
+  },
+  {
+    name: "managed media hold across a paragraph boundary before another media line",
+    source: "Intro.\nMEDIA:chart.png\n\nMEDIA:chart.png\nNext",
+    managedMediaUrls: ["chart.png"],
+  },
+  {
     name: "completed protected runtime context",
     source: `Before.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.`,
   },
@@ -350,6 +370,26 @@ it.each([
     managedMediaUrls: ["chart.png"],
   },
   {
+    name: "managed media below an inline code span closed later",
+    source: "Intro `x\nMEDIA:chart.png\nx`",
+    managedMediaUrls: ["chart.png"],
+  },
+  {
+    name: "managed media below an inline code span closed after prose",
+    source: "Intro `x\nMEDIA:chart.png\nprose ` close",
+    managedMediaUrls: ["chart.png"],
+  },
+  {
+    name: "managed media hold released when a blank line ends the paragraph",
+    source: "Intro `x\nMEDIA:chart.png\n\n`",
+    managedMediaUrls: ["chart.png"],
+  },
+  {
+    name: "managed media hold across a paragraph boundary before another media line",
+    source: "Intro.\nMEDIA:chart.png\n\nMEDIA:chart.png\nNext",
+    managedMediaUrls: ["chart.png"],
+  },
+  {
     name: "completed runtime context",
     source: `Before.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.`,
   },
@@ -371,6 +411,67 @@ it.each([
   "``` MEDIA:chart.png ```",
 ] as const)("matches canonical backtick-wrapped media during appends: %s", (line) => {
   expectPrefixParity(`Intro.\n${line}\nAfter.`, { managedMediaUrls: ["chart.png"] });
+});
+
+it("restores managed media when a later delta closes an inline code span", () => {
+  const source = "Intro `x\nMEDIA:chart.png\nx`";
+  const managedMediaUrls = ["chart.png"];
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls });
+
+  expect(projection.append("Intro `x\nMEDIA:chart.png\nx").text).toBe("Intro `x\nx");
+  const closed = projection.append("`");
+  expect(closed.text).toBe(
+    normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
+  );
+  expect(closed.text).toBe(stripAssistantMediaDirectivesForDisplay(source, managedMediaUrls));
+  expect(closed.text).toContain("MEDIA:chart.png");
+  expect(projection.append("\nAfter.").text).toBe(
+    normalizeLiveAssistantBufferedText(`${source}\nAfter.`, {
+      managedMediaUrls,
+      streaming: true,
+    }),
+  );
+});
+
+it("clears pending media removal when an ownership rebuild restores the line", () => {
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls: ["chart.png"] });
+
+  expect(projection.append("Intro `x\nMEDIA:chart.png\n").text).toBe("Intro `x");
+  expect(projection.append("`").text).toBe("Intro `x\nMEDIA:chart.png\n`");
+  expect(projection.append(" ").text).toBe("Intro `x\nMEDIA:chart.png\n` ");
+});
+
+it("releases the trailing media hold when a blank line ends the paragraph", () => {
+  const source = "Intro `x\nMEDIA:chart.png\n\n`";
+  const managedMediaUrls = ["chart.png"];
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls });
+
+  expect(projection.append("Intro `x\nMEDIA:chart.png\n\n").text).toBe("Intro `x");
+  const closed = projection.append("`");
+  expect(closed.text).toBe("Intro `x\n\n`");
+  expect(closed.text).toBe(
+    normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
+  );
+  expect(closed.text).toBe(stripAssistantMediaDirectivesForDisplay(source, managedMediaUrls));
+  expect(
+    createLiveAssistantTextProjection({ managedMediaUrls, final: true }).replace(source).text,
+  ).toBe(closed.text);
+  expect(projection.append("\nAfter.").text).toBe(
+    normalizeLiveAssistantBufferedText(`${source}\nAfter.`, { managedMediaUrls, streaming: true }),
+  );
+});
+
+it("keeps the trailing media hold before a blank line ends the paragraph", () => {
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls: ["chart.png"] });
+
+  expect(projection.append("Intro.\nMEDIA:chart.png\n").text).toBe("Intro.");
+  expect(projection.append("`").text).toBe("Intro.");
+  expect(projection.append("plain`").text).toBe(
+    normalizeLiveAssistantBufferedText("Intro.\nMEDIA:chart.png\n`plain`", {
+      managedMediaUrls: ["chart.png"],
+      streaming: true,
+    }),
+  );
 });
 
 it("finds a long interior whitespace run without rescanning the reply", () => {
