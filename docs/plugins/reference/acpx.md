@@ -42,7 +42,7 @@ an unknown key is rejected.
 | `agentProcessEnvAllow` / `agentProcessEnvBlock` | environment-variable name lists                                                                                    | unset                                         |
 | `piSessionCatalog.enabled`                      | boolean                                                                                                            | `true`                                        |
 | `mcpServers`                                    | map of MCP server configs                                                                                          | unset                                         |
-| `agents.<id>`                                   | `{ command, args?, passRefreshLaunchId? }` for a custom ACP adapter                                             | unset                                         |
+| `agents.<id>`                                   | `{ command, args?, passRefreshLaunchId? }` for a custom ACP adapter                                                | unset                                         |
 
 `permissionMode` and `nonInteractivePermissions` control how ACP permission
 requests are approved and what happens when no reviewer is available;
