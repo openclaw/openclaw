@@ -44,7 +44,7 @@ export function setChatQueuePaused(
   const changed = new Set<string>();
   // One folded bucket can contain several live destinations. Pause/resume changes only this pane's rows.
   for (const item of host.chatQueue ?? []) {
-    if (!retained.has(item.id) || !chatOutboxItemMatchesPane(host, scope, item)) {
+    if (!chatOutboxItemMatchesPane(host, scope, item)) {
       continue;
     }
     changed.add(item.id);
@@ -125,10 +125,8 @@ export function resumeParkedChatQueueItem(
   }
   parkedRows.set(key, pending);
   chatOutboxOwner(host).setPaused(host, scope, new Set([id]), rows, (applied) => {
-    for (const appliedId of applied) {
-      if (!rows.has(appliedId)) {
-        pending.delete(appliedId);
-      }
+    if (applied.has(id)) {
+      pending.delete(id);
     }
     if (pending.size) {
       parkedRows.set(key, pending);
