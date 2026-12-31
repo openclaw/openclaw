@@ -1893,6 +1893,8 @@ class MainViewModel internal constructor(
 
   internal fun selfDeviceId(): String = ensureRuntime().selfDeviceId()
 
+  fun requestNodeAccess(): Unit = ensureRuntime().requestNodeAccess()
+
   fun approveNodeCapabilities(requestId: String): Unit = ensureRuntime().approveNodeCapabilities(requestId)
 
   fun approveDevicePairing(

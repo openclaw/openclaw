@@ -2882,6 +2882,11 @@ class NodeRuntime internal constructor(
 
   internal fun selfDeviceId(): String = identityStore.loadOrCreate().deviceId
 
+  /** The Gateway files the approval request when the node connects, so a paused node has nothing to approve. */
+  fun requestNodeAccess() {
+    if (!_nodeConnected.value) nodeSession.reconnect()
+  }
+
   fun approveNodeCapabilities(expectedRequestId: String) {
     if (mode == NodeRuntimeMode.ScreenshotFixture) return
     scope.launch {

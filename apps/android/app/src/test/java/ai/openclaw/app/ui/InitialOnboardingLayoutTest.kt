@@ -88,6 +88,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -553,8 +554,10 @@ class InitialOnboardingLayoutTest {
       composeRule.mainClock.advanceTimeByFrame()
       composeRule.onNodeWithText("Phone paired").assertIsDisplayed()
       capturePermissions("optional-node-pending")
+      val connects = gateway.nodeConnects.value
       composeRule.onNodeWithText("Request node access").performClick()
       composeRule.onAllNodesWithText("openclaw nodes pending").assertCountEquals(1)
+      drainWithMainLooper { withTimeout(10_000) { gateway.nodeConnects.first { it > connects } } }
       composeRule.onNodeWithText("Continue to chat").performClick()
       assertTrue(viewModel.onboardingCompleted.value)
       assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
@@ -1005,6 +1008,7 @@ private class OnboardingApprovalGateway(
 ) : AutoCloseable {
   private val server = MockWebServer()
   val nodeConnectReceived = CompletableDeferred<Unit>()
+  val nodeConnects = MutableStateFlow(0)
   val approvedRequest = CompletableDeferred<String>()
   val heldNodeListReceived = CompletableDeferred<Unit>()
 
@@ -1130,6 +1134,7 @@ private class OnboardingApprovalGateway(
                     for (key in listOf("caps", "commands", "permissions")) params[key]?.let { put(key, it) }
                   }
                 nodeConnectReceived.complete(Unit)
+                nodeConnects.update { it + 1 }
                 reply(
                   webSocket,
                   id,
