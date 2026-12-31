@@ -3,9 +3,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
 import { resolveSessionsSendRunId } from "../agents/tools/sessions-send-run-id.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildAgentMainSessionKey } from "../routing/session-key.js";
+import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.js";
 import { readSessionMessagesAsync } from "./session-transcript-readers.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
@@ -18,19 +20,17 @@ export async function settleInterruptedSends(params: {
   env?: NodeJS.ProcessEnv;
   scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
   runId: string;
+  completionOwnerSessionKey?: string;
   assertCurrent: () => void;
 }): Promise<void> {
   const { cfg, env, scope, runId } = params;
   const messages = (await readSessionMessagesAsync(scope, { mode: "recent", maxMessages: 50 }))
     .map((message) => asOptionalRecord(message))
     .filter((message) => message !== undefined);
-  const settled = new Set(
-    messages.flatMap((message) => (message.role === "toolResult" ? [message.toolCallId] : [])),
-  );
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     if (
       message.role !== "assistant" ||
-      asOptionalRecord(message.__openclaw)?.runId !== runId ||
+      asOptionalRecord(message["__openclaw"])?.runId !== runId ||
       !Array.isArray(message.content)
     ) {
       continue;
@@ -39,7 +39,10 @@ export async function settleInterruptedSends(params: {
       const call = asOptionalRecord(block);
       const toolCallId = normalizeOptionalString(call?.id);
       const toolName = normalizeOptionalString(call?.name);
-      if (call?.type !== "toolCall" || !toolCallId || !toolName || settled.has(toolCallId)) {
+      const settled = messages
+        .slice(index + 1)
+        .some((entry) => entry.role === "toolResult" && entry.toolCallId === toolCallId);
+      if (call?.type !== "toolCall" || !toolCallId || !toolName || settled) {
         continue;
       }
       const send = unwrapToolCallForDisplay({ name: toolName, args: call.arguments });
@@ -57,19 +60,44 @@ export async function settleInterruptedSends(params: {
       const target = await resolveGatewaySessionStoreTargetInWorker({ cfg, env, key });
       const sessionKey = target.canonicalKey;
       const sessionId = target.store[sessionKey]?.sessionId;
-      const received =
-        sessionId &&
-        (await readSessionSubmittedInput(
-          { agentId: target.agentId, sessionKey, sessionId, storePath: target.storePath },
-          buildRunUserTurnIdempotencyKey(sendRunId),
-          { includeSource: true },
-        ));
+      if (
+        !sessionId ||
+        args?.mode === "notify" ||
+        isCronRunSessionKey(sessionKey) ||
+        sessionKey === params.completionOwnerSessionKey
+      ) {
+        continue;
+      }
+      const receiver = {
+        agentId: target.agentId,
+        sessionKey,
+        sessionId,
+        storePath: target.storePath,
+      };
+      const received = await readSessionSubmittedInput(
+        receiver,
+        buildRunUserTurnIdempotencyKey(sendRunId),
+        { includeSource: true },
+      );
+      if (!received) {
+        const stored = JSON.stringify([
+          await readSessionMessagesAsync(receiver, { mode: "recent", maxMessages: 50 }),
+          (await listSessionPendingInputs(receiver)).items,
+        ]);
+        if (stored.includes(JSON.stringify(args?.message ?? "").slice(1, -1))) {
+          continue;
+        }
+      }
       const sent = Boolean(received && received.state !== "cancelled");
       const details = {
         runId: sendRunId,
         sessionKey,
         ...(sent
-          ? { status: "accepted", targetDisposition: "queued", delivery: { status: "skipped" } }
+          ? {
+              status: "accepted",
+              targetDisposition: received?.state ? "steered" : "queued",
+              delivery: { status: "skipped" },
+            }
           : { status: "error", error: NOT_SENT, notSent: true }),
       };
       params.assertCurrent();
@@ -83,6 +111,7 @@ export async function settleInterruptedSends(params: {
           details,
           isError: !sent,
           timestamp: Date.now(),
+          __openclaw: { runId },
         },
       });
     }

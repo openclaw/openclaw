@@ -109,8 +109,8 @@ import {
   type SessionIdentity,
 } from "./session-restart-resume-selection.js";
 import { settleRestartStoreMetadata } from "./session-restart-resume-settlement.js";
-import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { settleInterruptedSends } from "./session-restart-sends.js";
+import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
 type RestartCompletionCustody = Awaited<ReturnType<typeof prepareRestartCompletionCustody>>;
@@ -712,6 +712,7 @@ async function resumeRestartStore(
               storePath: target.storePath,
             },
             runId: interruptedRunId,
+            completionOwnerSessionKey: snapshotEntry.completionOwnerSessionKey,
             assertCurrent: assertRecoveryCurrent,
           });
         }

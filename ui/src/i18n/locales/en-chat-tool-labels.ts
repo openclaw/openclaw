@@ -98,6 +98,7 @@ const enChatToolLabels = {
         queuedNamed: "Queued message to {name}",
         failed: "Message not sent",
         sendAgain: "Send again",
+        sendAgainNamed: "Send again to {name}",
         sendAgainUnchecked: "Couldn’t check the other chat. Try again.",
         deferred: "Message deferred",
         deferredNamed: "Message to {name} deferred",

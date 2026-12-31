@@ -289,6 +289,7 @@ it
         expect(result.deliveries).toBe(0);
         expect(result.row).toMatchObject([{ state: "cancelled" }]);
         expect(result.notices).toHaveLength(1);
+        expect(result.receipts).toMatchObject([{ runId: result.runId, cancelled: true }]);
         return;
       }
       await vi.waitUntil(() => deliveries(before).length > 0, { timeout: 60_000 });

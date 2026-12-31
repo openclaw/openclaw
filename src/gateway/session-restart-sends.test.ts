@@ -1,0 +1,151 @@
+import { Value } from "typebox/value";
+import { expect, it } from "vitest";
+import { readSentTo, sentSessionMessages } from "../../ui/src/lib/chat/sent-session-messages.js";
+import { resolveSessionsSendRunId } from "../agents/tools/sessions-send-run-id.js";
+import { SessionsSendOutputSchema } from "../agents/tools/sessions-send-tool.schema.js";
+import {
+  appendTranscriptMessage,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { settleInterruptedSends } from "./session-restart-sends.js";
+import { readSessionMessagesAsync } from "./session-transcript-readers.js";
+
+const RUN = "sender-run";
+const CALL = "call_1";
+const TEXT = "  Please check the login page.\n- twice";
+const SENDER = "agent:main:dashboard:sender";
+const RECEIVER = "agent:main:dashboard:receiver";
+const CRON_RUN = "agent:main:cron:job:run:one";
+const sendRunId = resolveSessionsSendRunId(RUN, CALL)!;
+
+type Case = {
+  name: string;
+  arrived?: { runId: string; waiting: boolean };
+  args?: Record<string, unknown>;
+  owner?: string;
+  earlierResult?: true;
+  state: "sent" | "queued" | "failed" | undefined;
+};
+
+const cases: Case[] = [
+  { name: "arrived", arrived: { runId: sendRunId, waiting: false }, state: "sent" },
+  { name: "still waiting", arrived: { runId: sendRunId, waiting: true }, state: "queued" },
+  { name: "never arrived", state: "failed" },
+  { name: "never arrived, call ID used by an earlier turn", earlierResult: true, state: "failed" },
+  {
+    name: "arrived under an older run ID",
+    arrived: { runId: "random-run", waiting: false },
+    state: undefined,
+  },
+  {
+    name: "waiting under an older run ID",
+    arrived: { runId: "random-run", waiting: true },
+    state: undefined,
+  },
+  { name: "addressed by session ID", args: { sessionKey: "receiver-id" }, state: undefined },
+  {
+    name: "addressed by label",
+    args: { sessionKey: undefined, label: "Receiver" },
+    state: undefined,
+  },
+  { name: "passive notice", args: { mode: "notify" }, state: undefined },
+  { name: "automation run", args: { sessionKey: CRON_RUN }, state: undefined },
+  { name: "report to the chat that started it", owner: RECEIVER, state: undefined },
+];
+
+it.each(cases)("settles an interrupted send only from proof: $name", async (testCase) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const scope = (sessionKey: string, sessionId: string) => {
+      const target = { agentId: "main", sessionKey, env: state.env };
+      replaceSessionEntrySync(target, { sessionId, updatedAt: 1 });
+      return { ...target, sessionId };
+    };
+    const sender = scope(SENDER, "sender-id");
+    const receiver = scope(RECEIVER, "receiver-id");
+    scope(CRON_RUN, "cron-id");
+    const append = (target: typeof sender, message: Record<string, unknown>) =>
+      appendTranscriptMessage(target, { message: { timestamp: 1, ...message } });
+    if (testCase.earlierResult) {
+      await append(sender, {
+        role: "toolResult",
+        toolCallId: CALL,
+        toolName: "read",
+        content: [{ type: "text", text: "earlier" }],
+        isError: false,
+      });
+    }
+    await append(sender, {
+      role: "assistant",
+      content: [
+        {
+          type: "toolCall",
+          id: CALL,
+          name: "sessions_send",
+          arguments: { sessionKey: RECEIVER, message: TEXT, ...testCase.args },
+        },
+      ],
+      __openclaw: { runId: RUN },
+    });
+    if (testCase.arrived) {
+      const { runId, waiting } = testCase.arrived;
+      const message = {
+        role: "user" as const,
+        content: TEXT,
+        timestamp: 1,
+        idempotencyKey: `${runId}:user`,
+      };
+      if (waiting) {
+        await stageSessionPendingInput(receiver, { runId, assertCurrent: () => {}, message });
+      } else {
+        await append(receiver, message);
+      }
+    }
+    const settle = async () => {
+      await settleInterruptedSends({
+        cfg: {},
+        env: state.env,
+        scope: { ...sender, storePath: state.agentDir("main") + "/openclaw-agent.sqlite" },
+        runId: RUN,
+        completionOwnerSessionKey: testCase.owner,
+        assertCurrent: () => {},
+      });
+      const messages = await readSessionMessagesAsync(
+        { ...sender, storePath: state.agentDir("main") + "/openclaw-agent.sqlite" },
+        { mode: "recent", maxMessages: 50 },
+      );
+      const project = sentSessionMessages(() => false);
+      return {
+        results: messages.filter(
+          (message) =>
+            (message as { role?: string; toolName?: string }).role === "toolResult" &&
+            (message as { toolName?: string }).toolName === "sessions_send",
+        ),
+        cards: messages
+          .flatMap((message, index) => project({ kind: "message", key: String(index), message }))
+          .map((item) => readSentTo(item.message)),
+      };
+    };
+    await settle();
+    const { results, cards } = await settle();
+    expect(cards).toMatchObject(
+      testCase.state
+        ? [
+            {
+              state: testCase.state,
+              runId: sendRunId,
+              text: TEXT,
+              recipient: { sessionKey: RECEIVER },
+            },
+          ]
+        : [],
+    );
+    expect(results).toHaveLength(testCase.state ? 1 : 0);
+    for (const result of results) {
+      expect(Value.Check(SessionsSendOutputSchema, (result as { details: unknown }).details)).toBe(
+        true,
+      );
+    }
+  });
+});

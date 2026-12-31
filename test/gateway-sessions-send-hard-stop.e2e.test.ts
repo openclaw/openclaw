@@ -5,11 +5,7 @@ import { expect, it, vi } from "vitest";
 import { unwrapToolCallForDisplay } from "../src/agents/tool-display-call.js";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
 import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
-import {
-  extractToolCardsCached,
-  resolveSessionSendState,
-  resolveToolCardOutcome,
-} from "../ui/src/lib/chat/tool-cards.js";
+import { readSentTo, sentSessionMessages } from "../ui/src/lib/chat/sent-session-messages.js";
 import { restartToolNames } from "./gateway-restart.test-support.js";
 import { connectGatewayStatusClient } from "./helpers/gateway-e2e-harness.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
@@ -143,20 +139,22 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
       (await client!.request<{ messages?: unknown[] }>("chat.history", { sessionKey })).messages ??
       [];
     const outcome = async () => {
-      const cards = (await history(sender))
-        .flatMap((message) => extractToolCardsCached(message))
-        .filter(
-          (card) => unwrapToolCallForDisplay(card).name === "sessions_send" || card.outputText,
-        );
-      const card = cards.findLast((entry) => entry.outputText) ?? cards.at(-1);
+      const project = sentSessionMessages(
+        (item) => (item.message as { role?: string }).role === "user",
+      );
+      const card = (await history(sender))
+        .flatMap((message, index) => project({ kind: "message", key: String(index), message }))
+        .map((item) => readSentTo(item.message))
+        .at(-1);
       const copies = (await history(receiver)).filter((message) => {
         const { role } = message as { role?: string };
         return role !== "toolResult" && JSON.stringify(message).includes(TEXT);
       }).length;
       return {
-        state: card && resolveSessionSendState(card, resolveToolCardOutcome(card, false)),
+        state: card?.state,
+        text: card?.text,
+        to: card?.recipient.sessionKey,
         copies,
-        output: card?.outputText,
       };
     };
     const stop = async () => {
@@ -207,10 +205,11 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
         client = await connectGatewayStatusClient(instance, 60_000);
         await vi.waitFor(
           async () => {
-            const { output, ...shown } = await outcome();
-            expect({ when, ...shown }, `card output: ${output}`).toEqual({
+            expect({ when, ...(await outcome()) }).toEqual({
               when,
               state: "sent",
+              text: expect.stringContaining(TEXT),
+              to: receiver,
               copies: 1,
             });
           },

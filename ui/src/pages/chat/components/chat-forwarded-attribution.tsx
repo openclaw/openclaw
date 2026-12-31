@@ -224,6 +224,9 @@ export function ForwardedAttribution(props: {
         <button
           type="button"
           class="btn btn--xs btn--ghost"
+          aria-label={t("chat.toolCards.sessionSend.sendAgainNamed", {
+            name: initialPlainLabel(),
+          })}
           onClick={() => void sentState.resend()}
         >
           {t("chat.toolCards.sessionSend.sendAgain")}
