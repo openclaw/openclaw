@@ -74,6 +74,13 @@ export function sanitizeModelSpecialTokens(content: string): string {
   });
 }
 
+export function containsModelSpecialTokens(content: string): boolean {
+  LLM_SPECIAL_TOKEN_PATTERN.lastIndex = 0;
+  const found = LLM_SPECIAL_TOKEN_PATTERN.test(content);
+  LLM_SPECIAL_TOKEN_PATTERN.lastIndex = 0;
+  return found;
+}
+
 export function escapeModelSpecialTokensInJson(json: string): string {
   return json.replace(
     LLM_SPECIAL_TOKEN_JSON_OPEN_PATTERN,
