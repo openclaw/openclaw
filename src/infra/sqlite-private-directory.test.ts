@@ -52,6 +52,22 @@ it.each([
 describe.skipIf(process.platform === "win32")("private creation adapter on the native host", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+  it("points to a writable cache when the snapshot cache cannot be created", () => {
+    const root = tempDirs.make("sqlite-blocked-cache-");
+    const cache = path.join(root, "cache");
+    fs.writeFileSync(cache, "not a directory");
+    const error = captureFailure(() =>
+      resolvePrivateSqliteSnapshotStagingRoot({ XDG_CACHE_HOME: cache }),
+    );
+    expect(error).toMatchObject({
+      code: "EEXIST",
+      path: cache,
+      message: expect.stringContaining(
+        "set XDG_CACHE_HOME to an absolute path to a writable directory",
+      ),
+    });
+  });
+
   it("stages snapshots outside a group-writable home only for the default cache", () => {
     const home = tempDirs.make("sqlite-shared-home-");
     const tmp = tempDirs.make("sqlite-private-tmp-");

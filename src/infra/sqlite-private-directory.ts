@@ -55,7 +55,15 @@ function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
   const cacheRoot = configuredCache ?? path.join(resolveRequiredOsHomeDir(env), platformRoot);
   const stateDir = resolveStateDir(env);
   const installation = createHash("sha256").update(stateDir).digest("hex").slice(0, 24);
-  fsSync.mkdirSync(cacheRoot, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
+  try {
+    fsSync.mkdirSync(cacheRoot, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
+  } catch (error) {
+    if (error instanceof Error && !hasSqliteSnapshotCapacityCode(error)) {
+      error.message +=
+        "; for SQLite snapshots, set XDG_CACHE_HOME to an absolute path to a writable directory";
+    }
+    throw error;
+  }
   let admittedRoot: string;
   try {
     admittedRoot = resolvePreferredOpenClawTmpDir({
