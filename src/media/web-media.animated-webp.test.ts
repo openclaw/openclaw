@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { loadWebMedia, optimizeImageBufferForWebMedia } from "./web-media.js";
 
 const ANIMATED_WEBP_BUFFER = Buffer.from(
@@ -84,5 +85,12 @@ describe("animated WebP delivery", () => {
     } finally {
       fromSpy.mockRestore();
     }
+    const stillPng = createSolidPngBuffer(24, 24, { r: 12, g: 34, b: 56 });
+    const reencoded = await optimizeImageBufferForWebMedia({
+      buffer: stillPng,
+      contentType: "IMAGE/GIF; charset=binary",
+      fileName: "photo.png",
+    });
+    expect(reencoded).toMatchObject({ contentType: "image/jpeg", fileName: "photo.jpg" });
   });
 });
