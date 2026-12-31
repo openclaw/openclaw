@@ -1402,7 +1402,7 @@ openclaw-activity-page {
   text-wrap: pretty;
 }
 
-.activity-feed__session-row:has(.session-row__spinner) .activity-feed__recap-text {
+.activity-feed__session-row--running .activity-feed__recap-text {
   -webkit-line-clamp: 1;
 }
 

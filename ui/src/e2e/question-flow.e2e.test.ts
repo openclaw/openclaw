@@ -218,6 +218,105 @@ suite.define(() => {
     context = undefined;
   });
 
+  it.each(["sessions", "activity"])(
+    "shows a pending question in %s until resolution",
+    async (route) => {
+      const page = await newPage({ width: 820, height: 700 });
+      const request = questionRecord("waiting");
+      const queuedKey = "agent:main:queued-release";
+      const activitySummary = {
+        state: "current" as const,
+        text: "Preparing the deployment and checking the release notes. ".repeat(6),
+        canEnsure: true,
+        updatedAt: Date.now(),
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["question.list", "question.resolve"],
+        methodResponses: {
+          "question.list": { questions: [request] },
+          "sessions.list": {
+            ts: Date.now(),
+            path: "",
+            count: 3,
+            defaults: { modelProvider: "openai", model: "gpt-5.5", contextTokens: null },
+            sessions: [
+              {
+                key: questionSessionKey,
+                label: "Deployment plan",
+                activitySummary,
+                kind: "direct",
+                updatedAt: Date.now(),
+                hasActiveRun: true,
+                status: "running",
+              },
+              {
+                key: mainSessionKey,
+                label: "Release notes",
+                kind: "direct",
+                updatedAt: Date.now() - 1000,
+                hasActiveRun: true,
+                status: "running",
+              },
+              {
+                key: queuedKey,
+                label: "Regional rollout",
+                activitySummary,
+                kind: "direct",
+                updatedAt: Date.now() - 2000,
+                hasActiveRun: true,
+                status: "queued",
+              },
+            ],
+          } satisfies SessionsListResult,
+        },
+      });
+      await page.goto(suite.server.baseUrl + route);
+      const session = (key: string) =>
+        page.locator(
+          route === "sessions"
+            ? `.session-row[data-session-key="${key}"]`
+            : `[data-activity-session="${key}"]`,
+        );
+      const row = session(questionSessionKey);
+      const other = session(mainSessionKey);
+      const otherWaiting = other.getByRole("img", { name: "Waiting for your answer" });
+      const waiting = row.getByRole("img", { name: "Waiting for your answer" });
+      await expectCount(waiting, 1);
+      await expectCount(row.locator(".session-row__spinner"), 0);
+      await expectCount(other.locator(".session-row__spinner"), 1);
+      await expectCount(otherWaiting, 0);
+      const lines = (key: string) =>
+        page
+          .locator(`[data-activity-recap="${key}"] .activity-feed__recap-text`)
+          .evaluate((element) =>
+            Math.round(
+              element.getBoundingClientRect().height /
+                Number.parseFloat(getComputedStyle(element).lineHeight),
+            ),
+          );
+      const pendingLines = route === "activity" ? await lines(questionSessionKey) : undefined;
+      await gateway.emitGatewayEvent("question.requested", {
+        ...questionRecord("other"),
+        sessionKey: mainSessionKey,
+      });
+      await expectCount(otherWaiting, 1);
+      await expectCount(waiting, 1);
+      await gateway.emitGatewayEvent("question.resolved", {
+        id: request.id,
+        status: "answered",
+        answers: { answers: { deploy_target: ["Staging"] } },
+      });
+      await expectCount(waiting, 0);
+      await expectCount(row.locator(".session-row__spinner"), 1);
+      await expectCount(otherWaiting, 1);
+      if (route === "activity") {
+        expect([pendingLines, await lines(questionSessionKey)]).toEqual([1, 1]);
+        await expectCount(session(queuedKey).getByText("Queued", { exact: true }), 1);
+        expect(await lines(queuedKey)).toBe(2);
+      }
+    },
+  );
+
   defineQuestionMarkdownTests({
     suite,
     openQuestionPage: (message) =>

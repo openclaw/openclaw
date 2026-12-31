@@ -154,7 +154,6 @@ function AppSidebarContent(
   });
   owner.attention = createSessionAttention(
     context,
-    owner.attentionQuestions,
     host,
     () => props.navigationVisible,
     () => {

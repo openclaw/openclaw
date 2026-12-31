@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
+import { SessionQuestions } from "../../components/session-questions.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -540,7 +541,9 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
           </Show>
         </Show>
         {loadingRegion()}
-        {props.result && (!props.filters.personId || identity()) ? sessionList() : undefined}
+        <SessionQuestions>
+          {props.result && (!props.filters.personId || identity()) ? sessionList() : undefined}
+        </SessionQuestions>
       </div>
     </div>
   );
