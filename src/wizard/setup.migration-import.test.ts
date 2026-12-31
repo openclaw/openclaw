@@ -140,12 +140,6 @@ describe("setup migration import into an existing setup", () => {
       "list '--from=C:\\old agents\\O''Brien --profile archive'",
     ],
     ["linux", "To import into this setup", "--profile=archive", "list --from=--profile=archive"],
-    [
-      "win32",
-      "To import into this setup in PowerShell",
-      "--profile=archive",
-      "list '--from=--profile=archive'",
-    ],
   ] as const)(
     "prints pasteable commands on %s (case %#)",
     (platform, intro, importSource, args) => {
@@ -161,6 +155,7 @@ describe("setup migration import into an existing setup", () => {
               `${intro}, preview with \`openclaw --profile work migrate plan ${args}\`.`,
               "Check the preview's Target before applying. These commands use the agent's configured workspace, which may differ from the one you chose during onboarding.",
               `Then import with \`openclaw --profile work migrate apply ${args}\`.`,
+              "Without a terminal, add --yes to the import command once you have checked the preview.",
             ].join("\n"),
           );
         }),

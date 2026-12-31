@@ -299,6 +299,7 @@ export function assertFreshSetupMigrationTarget(
       `To import into this setup${windows ? " in PowerShell" : ""}, preview with \`${planCommand}\`.`,
       "Check the preview's Target before applying. These commands use the agent's configured workspace, which may differ from the one you chose during onboarding.",
       `Then import with \`${applyCommand}\`.`,
+      "Without a terminal, add --yes to the import command once you have checked the preview.",
       "If you have several agents, add --agent <id> to both commands.",
       "Existing setup:",
       ...freshness.reasons.map((reason) => `- ${reason}`),
