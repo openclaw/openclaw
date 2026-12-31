@@ -1,7 +1,10 @@
+import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { resolveStateDir } from "../config/paths.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import { formatPortDiagnostics } from "../infra/ports-format.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { probePortUsage } from "../infra/ports-probe.js";
@@ -356,6 +359,19 @@ export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
     return false;
   }
   const serviceTarget = `${domain}/${label}`;
+  const job = await probeLaunchAgentState(serviceTarget);
+  const servicePid = process.env.OPENCLAW_LAUNCHER_IPC === "1" ? process.ppid : process.pid;
+  if (job.state !== "running" || job.runtime.pid !== servicePid) {
+    const command = await readLaunchAgentProgramArguments(serviceEnv);
+    const home = () => os.userInfo().homedir;
+    if (
+      !command ||
+      (await realpathOrResolve(resolveStateDir(command.environment ?? {}, home))) !==
+        (await realpathOrResolve(resolveStateDir(serviceEnv, home)))
+    ) {
+      return false;
+    }
+  }
   const disable = await execLaunchctl(["disable", serviceTarget]);
   if (disable.code !== 0) {
     throw new Error(
