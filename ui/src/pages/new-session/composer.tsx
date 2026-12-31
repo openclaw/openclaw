@@ -115,6 +115,14 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    deviceEnvironments: options.deviceEnvironments,
+    commitDraft: (next) => {
+      const mentions = options.getMentions?.() ?? options.mentions;
+      options.onInput(
+        next,
+        mentions?.length ? updateHumanMentions(options.message, next, mentions) : undefined,
+      );
+    },
     resolveArgOptions: (command) => command.argOptions ?? [],
     runCommand: () => submitNewSession(options, textarea),
     canRun: (inline) => !inline,
@@ -340,7 +348,9 @@ function NewSessionComposerInput(props: {
       ]}
       class="new-session-page__message"
       rows="1"
-      autofocus={globalThis.matchMedia?.("(max-width: 560px)")?.matches ?? false}
+      autofocus={
+        !isMobileBrowserPlatform() && globalThis.matchMedia?.("(max-width: 560px)")?.matches
+      }
       disabled={props.options.submitting || props.options.messageLocked}
       readonly={props.options.dictationActive}
       placeholder={props.placeholder}
@@ -446,7 +456,9 @@ export function NewSessionComposer(props: {
   });
   const PetBoundary = petLoader.Boundary;
   onSettled(() => {
-    petLoader.schedule();
+    if (!isMobileBrowserPlatform()) {
+      petLoader.schedule();
+    }
     return petLoader.dispose;
   });
   const footerControl = createFooterControlRef();

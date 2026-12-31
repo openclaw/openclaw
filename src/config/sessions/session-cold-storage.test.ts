@@ -15,6 +15,7 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
+import { OpenClawStateExternalOwnershipError } from "../../infra/sqlite-lifecycle-errors.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
@@ -38,6 +39,8 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { formatSessionArchiveTimestamp } from "./artifacts.js";
 import {
   appendSessionTranscriptReport,
@@ -673,6 +676,34 @@ describe("cold transcript storage workers", () => {
     } finally {
       await fs.chmod(pathname, 0o600);
     }
+  });
+
+  it("archives and restores transcripts under external supervision", async () => {
+    await withOpenClawTestState(
+      { label: "supervised-cold-storage", env: { OPENCLAW_SUPERVISOR_MODE: "external" } },
+      async (state) => {
+        const fixture = await createSessionColdStorageFixture(
+          path.join(state.agentDir(), "openclaw-agent.sqlite"),
+        );
+        await closeOpenClawAgentDatabasesAsync();
+        await closeOpenClawStateDatabaseAsync();
+        claimOpenClawStateOwnership("fixture-supervisor", { env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+        await expectCounts(maintain(fixture));
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        await closeOpenClawAgentDatabasesAsync();
+        await expect(
+          restoreSessionColdTranscript({
+            ...fixture.scope,
+            env: { OPENCLAW_STATE_DIR: state.stateDir },
+          }),
+        ).rejects.toBeInstanceOf(OpenClawStateExternalOwnershipError);
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        await closeOpenClawAgentDatabasesAsync();
+        await restoreSessionColdTranscript(fixture.scope);
+        expect(fixture.snapshot()).toEqual(fixture.original);
+      },
+    );
   });
 
   it("archives several inactive sessions in one maintenance pass and restores both exactly", async () => {

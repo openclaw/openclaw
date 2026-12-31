@@ -1,4 +1,7 @@
-import { isGoogleThinkingLevelModel } from "@openclaw/ai/internal/google-model-family";
+import {
+  isGoogleGemini25ThinkingBudgetModel,
+  isGoogleThinkingLevelModel,
+} from "@openclaw/ai/internal/google-model-family";
 import {
   googleModelSupportsMinimalThinking,
   googleSupportsXHighThinking,
@@ -16,10 +19,7 @@ export function isGoogleThinkingRequiredModel(modelId: string): boolean {
   return normalizeLowercaseStringOrEmpty(modelId).includes("gemini-2.5-pro");
 }
 
-/** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
-export function isGoogleGemini25ThinkingBudgetModel(modelId: string): boolean {
-  return /(?:^|\/)gemini-2\.5-/.test(normalizeLowercaseStringOrEmpty(modelId));
-}
+export { isGoogleGemini25ThinkingBudgetModel };
 
 /**
  * Maps legacy numeric/semantic thinking input onto Gemini 3 and 4's provider enum.
@@ -52,13 +52,12 @@ export function resolveGoogleGemini3ThinkingLevel(params: {
     case "low":
       return "LOW";
     case "medium":
+    case "adaptive":
       return "MEDIUM";
     case "high":
     case "max":
     case "xhigh":
       return "HIGH";
-    case "adaptive":
-      return undefined;
     case undefined:
       break;
   }
@@ -212,22 +211,18 @@ export function sanitizeGoogleThinkingPayload(params: {
       isGoogleThinkingLevelModel({ id: modelId, thinkingLevelMap: params.thinkingLevelMap })
     ) {
       delete thinkingConfigObj.thinkingBudget;
-      if (thinkingLevel === "adaptive") {
-        delete thinkingConfigObj.thinkingLevel;
-      } else {
-        const mappedLevel =
-          (thinkingLevel === "xhigh" || thinkingLevel === "max") &&
-          googleSupportsXHighThinking(params)
-            ? "XHIGH"
-            : resolveGoogleGemini3ThinkingLevel({
-                modelId,
-                thinkingLevel,
-                thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
-                thinkingLevelMap: params.thinkingLevelMap,
-              });
-        if (mappedLevel) {
-          thinkingConfigObj.thinkingLevel = mappedLevel;
-        }
+      const mappedLevel =
+        (thinkingLevel === "xhigh" || thinkingLevel === "max") &&
+        googleSupportsXHighThinking(params)
+          ? "XHIGH"
+          : resolveGoogleGemini3ThinkingLevel({
+              modelId,
+              thinkingLevel,
+              thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
+              thinkingLevelMap: params.thinkingLevelMap,
+            });
+      if (mappedLevel) {
+        thinkingConfigObj.thinkingLevel = mappedLevel;
       }
     } else if (
       !stripInvalidGoogleThinkingBudget({

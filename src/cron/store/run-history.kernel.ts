@@ -19,6 +19,7 @@ import {
   resolveCronRunRecordTimestamp,
 } from "../run-history-detail.js";
 import { createCronExecutionId } from "../run-id.js";
+import type { CronRunTelemetry } from "../types.js";
 import { publishCronRunHistoryChange } from "./run-history-changes.js";
 import type { CronRunHistoryWrite, CronRunRecord } from "./run-history.types.js";
 import type { CronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -188,6 +189,32 @@ export function readCronRunRecordsInDatabase(
 
     return decodeCronRunHistoryRow(row);
   });
+}
+
+export function recordSettledCronUsageInDatabase(
+  db: EngineConnection,
+  input: {
+    storeKey: string;
+    jobId: string;
+    runId: string;
+    usage: NonNullable<CronRunTelemetry["usage"]>;
+  },
+) {
+  const record = readCronRunRecordsInDatabase(db, input.jobId, input.runId).find(
+    (row) => row.endedAt !== undefined && cronRunRecordStoreKey(row) === input.storeKey,
+  );
+  if (!record || !isRecord(record.detail) || record.detail.usage != null) {
+    return;
+  }
+  executeSqliteQuerySync(
+    db,
+    query(db)
+      .updateTable("task_runs")
+      .set({ detail_json: JSON.stringify({ ...record.detail, usage: input.usage }) })
+      .where("runtime", "=", "cron")
+      .where("task_id", "=", record.id),
+  );
+  publishCronRunHistoryChange(db);
 }
 
 export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHistoryWrite): void {

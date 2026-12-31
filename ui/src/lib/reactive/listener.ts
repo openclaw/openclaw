@@ -24,7 +24,9 @@ type NativeEventMap<T> = (T extends Window | typeof globalThis
                         ? MediaStreamTrackEventMap
                         : T extends FileReader
                           ? FileReaderEventMap
-                          : Record<string, Event>) &
+                          : T extends Navigation
+                            ? NavigationEventMap
+                            : Record<string, Event>) &
   Record<string, Event>;
 
 export function listen<T extends EventTarget, K extends string>(

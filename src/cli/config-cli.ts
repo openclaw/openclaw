@@ -33,13 +33,14 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatConcreteConfigPath, parseConcreteConfigPathTokens } from "../shared/dot-path.js";
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { shortenHomePath } from "../utils.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
 import type {
   ConfigMutationOptions,
   ConfigPatchOptions,
   ConfigUnsetOptions,
 } from "./config-cli-input.js";
 import { getAtPath, isConfigSchemaPath, parseConfigSetPath } from "./config-cli-path.js";
+import { resolveStoredAgentsEntryKey } from "./config-cli-roster.js";
 import { isConfigMachineOutput, isConfigSetJsonParseOnly } from "./config-output-mode.js";
 import type { ConfigSetOptions } from "./config-set-input.js";
 import { formatCliJsonFailure } from "./failure-output.js";
@@ -241,7 +242,7 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
     const redacted = redactConfigObject(snapshot.config, uiHints);
-    const res = getAtPath(redacted, parsedPath);
+    const res = getAtPath(redacted, resolveStoredAgentsEntryKey(redacted, parsedPath));
     if (res.outOfRange) {
       const { offset, index, length } = res.outOfRange;
       const arrayPath = formatConcreteConfigPath(parsedPath.slice(0, offset), redacted);
@@ -553,7 +554,7 @@ export function registerConfigCli(program: Command) {
           } else {
             runtime.error(danger(`Config file not found: ${formatConfigFilePath(outputPath)}`));
             runtime.error(
-              `Create one with ${formatCliCommand("openclaw onboard")} or run ${formatCliCommand("openclaw doctor --fix")}.`,
+              `Create one with ${formatRecoveryCommand("openclaw onboard")} or run ${formatRecoveryCommand("openclaw doctor --fix")}.`,
             );
           }
           exitCliAfterOutput(runtime, 1);
@@ -600,7 +601,7 @@ export function registerConfigCli(program: Command) {
               formatInvalidConfigRepairHint(snapshot, "to repair, or fix the keys above manually."),
             );
             runtime.error(
-              `Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values, then rerun ${formatCliCommand("openclaw config validate")}.`,
+              `Run ${formatRecoveryCommand("openclaw config schema")} to inspect supported settings and values, then rerun ${formatRecoveryCommand("openclaw config validate")}.`,
             );
           }
           exitCliAfterOutput(runtime, 1);

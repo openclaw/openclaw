@@ -1,7 +1,6 @@
 import { stdin as input, stdout as output } from "node:process";
 import readline from "node:readline/promises";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { isYes } from "../globals.js";
 import { toErrorObject } from "../infra/errors.js";
 
 export class PromptInputClosedError extends Error {
@@ -16,9 +15,6 @@ export async function promptYesNo(
   defaultYes = false,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (isYes()) {
-    return true;
-  }
   const suffix = defaultYes ? " [Y/n] " : " [y/N] ";
   const answer = normalizeLowercaseStringOrEmpty(await promptText(`${question}${suffix}`, signal));
   if (!answer) {

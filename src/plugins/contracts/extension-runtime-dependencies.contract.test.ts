@@ -26,11 +26,18 @@ const INDIRECT_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
   ["extensions/whatsapp", new Set(["audio-decode"])],
   ["extensions/memory-lancedb", new Set(["apache-arrow"])],
   ["extensions/memory-core", new Set(["json5"])],
-  ["extensions/openai", new Set(["@shinyoshiaki/binary-data"])],
   ["extensions/slack", new Set(["undici"])],
   ["extensions/tlon", new Set(["@tloncorp/tlon-skill"])],
 ]);
 const COMPUTED_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
+  [
+    "extensions/beam",
+    new Set(
+      ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"].map(
+        (target) => `@openclaw/beam-clean-${target}`,
+      ),
+    ),
+  ],
   ["extensions/browser", new Set(["chrome-devtools-mcp"])],
   ["extensions/lobster", new Set(["@clawdbot/lobster"])],
 ]);

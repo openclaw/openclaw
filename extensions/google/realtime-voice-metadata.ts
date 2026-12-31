@@ -11,6 +11,7 @@ import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 export const GOOGLE_REALTIME_DEFAULT_MODEL = "gemini-3.1-flash-live-preview";
 export const GOOGLE_LIVE_DUPLEX_MODEL = "gemini-live-duplex-1";
+export const GOOGLE_DUPLEX_WEBRTC_PROTOCOL = "google-live-interactions-webrtc";
 export function isGoogleLiveDuplexModel(model: string): boolean {
   return model.replace(/^models\//, "") === GOOGLE_LIVE_DUPLEX_MODEL;
 }
@@ -96,12 +97,31 @@ export function withGoogleLiveCapabilities(
       supportsSessionResumption: false,
     };
   };
+  const resolveBrowserCapabilities: typeof resolveCapabilities = (ctx) => {
+    const base = resolveCapabilities(ctx);
+    const model = ctx.model ?? ctx.providerConfig.model;
+    return typeof model === "string" && isGoogleLiveDuplexModel(model)
+      ? {
+          ...base,
+          transports: ["webrtc", "gateway-relay"],
+          supportsBrowserSession: true,
+          supportsVideoFrames: true,
+          browserSessionProtocol: GOOGLE_DUPLEX_WEBRTC_PROTOCOL,
+        }
+      : base;
+  };
   const api: InternalRealtimeVoiceProviderApi = {
     isBrowserSessionConfigured: provider.isConfigured,
     isBrowserSessionConfiguredAsync: provider.isConfiguredAsync,
-    resolveBrowserSessionCapabilities: resolveCapabilities,
-    resolveBrowserSessionCapabilitiesAsync: async (ctx) => resolveCapabilities(ctx),
+    resolveBrowserSessionCapabilities: resolveBrowserCapabilities,
+    resolveBrowserSessionCapabilitiesAsync: async (ctx) => resolveBrowserCapabilities(ctx),
     resolveGatewayRelayCapabilities: resolveCapabilities,
+    async cancelBrowserSession(_req, session) {
+      if (session.transport === "webrtc" && session.protocol === GOOGLE_DUPLEX_WEBRTC_PROTOCOL) {
+        const { cancelGoogleDuplexBrowserSession } = await import("./realtime-voice-duplex.js");
+        await cancelGoogleDuplexBrowserSession(session);
+      }
+    },
   };
   return Object.defineProperty(
     provider,

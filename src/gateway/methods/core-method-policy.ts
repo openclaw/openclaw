@@ -84,6 +84,16 @@ export function isGatewayMethodAvailable(
   if (!subsystems.portals && name.startsWith("portal.")) {
     return false;
   }
+  if (
+    !subsystems.nodes &&
+    (name.startsWith("node.") ||
+      name.startsWith("portal.session.") ||
+      name.startsWith("exec.approvals.node.") ||
+      isCoreNodeGatewayMethod(name) ||
+      name === "push.test")
+  ) {
+    return false;
+  }
   const spec = CORE_GATEWAY_METHOD_SPEC_BY_NAME.get(name);
   if (!spec || !services) {
     return true;

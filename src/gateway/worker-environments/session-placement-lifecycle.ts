@@ -1,4 +1,5 @@
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type { CloudWorkerProfileConfig } from "../../config/types.cloud-workers.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
@@ -24,6 +25,7 @@ import type {
   WorkerPlacementReclaimSourceCheck,
   WorkerPlacementRedispatch,
 } from "./service-contract.js";
+import { resolveWorkerRetryProfile } from "./service-validation.js";
 
 export type SessionWorkerPlacementContext = {
   workerEnvironmentService?: Pick<WorkerEnvironmentServiceContract, "get">;
@@ -427,6 +429,7 @@ export async function prepareSessionWorkerPlacementStop(params: {
 
 export async function ensureWorkerSessionPlacement(params: {
   request: WorkerPlacementDispatchRequest;
+  configuredProfile?: CloudWorkerProfileConfig;
   sandbox?: SessionEntry["sandbox"];
   placements: Pick<WorkerSessionPlacementStore, "prepareSessionPlacement">;
   environments: { get(environmentId: string): WorkerEnvironmentRecord | undefined };
@@ -582,7 +585,11 @@ export async function ensureWorkerSessionPlacement(params: {
         ? {
             inheritedProfile: {
               providerId: previousEnvironment.providerId,
-              profileSnapshot: previousEnvironment.profileSnapshot,
+              profileSnapshot: resolveWorkerRetryProfile(previousEnvironment, {
+                configured: params.configuredProfile,
+                requiredProfile: request.requiredProfile,
+                sandboxExec: request.devicePlacement?.sandboxExec,
+              }),
             },
           }
         : {}),

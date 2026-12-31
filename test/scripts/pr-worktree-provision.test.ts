@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { detectWorktreeFilesystemBackend } from "../../src/agents/worktrees/filesystem-backend.js";
@@ -17,6 +18,7 @@ import { listTemplatesAsync } from "../../src/agents/worktrees/template-registry
 import { closeStateDatabaseForTest } from "../../src/test-utils/database-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createMainRefreshFixture } from "./pr-main-refresh.test-support.js";
+import { createSettledPrCacheEntry } from "./pr-wrapper.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -67,6 +69,34 @@ function nextPr(f: ReturnType<typeof coldFixture>, pr: number) {
 }
 
 describePosix("native PR source provisioning", () => {
+  it("starts a materialized review after the dependency cache device is renumbered", () => {
+    const f = createMainRefreshFixture(tempDirs.make("pr-device-"), { precreateWorktree: false });
+    writeFileSync(join(f.canonical, "package.json"), readFileSync("package.json"));
+    f.git(f.canonical, "commit", "-qam", "test: pin the installed wrapper dependencies");
+    f.git(f.canonical, "push", "origin", "HEAD:main");
+    const main = f.git(f.canonical, "rev-parse", "HEAD");
+    f.git(f.canonical, "checkout", "--detach", f.main);
+    const cache = join(f.env.HOME!, ".cache/openclaw/pr-dependencies/v3");
+    const entry = createSettledPrCacheEntry(cache, "a".repeat(64));
+    const path = join(cache, "lifetime.sqlite");
+    const db = new DatabaseSync(path);
+    db.exec(`UPDATE owner SET cache_dev = cache_dev + 1, db_dev = db_dev + 1;
+             UPDATE installations SET dev = dev + 1, settled = 0;
+             INSERT INTO holds SELECT key, 'retained', dev, ino, uid, mode FROM installations`);
+    db.close();
+    const before = readFileSync(path);
+    const result = f.run("review-init");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("running wrapper code materialized from");
+    f.assertPrivateHandoffVerified();
+    expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(main);
+    expect(readFileSync(path).equals(before)).toBe(true);
+    expect(existsSync(entry)).toBe(true);
+    expect(readdirSync(f.root).filter((name) => name.startsWith("openclaw-pr-anchor-v3."))).toEqual(
+      [],
+    );
+  });
+
   it("hydrates a cold native PR checkout with 20,000 unrelated config entries", () => {
     const f = coldFixture(true, "blob:none");
     f.git(f.origin, "update-ref", "refs/heads/main", f.movedMain);

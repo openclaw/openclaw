@@ -383,7 +383,7 @@ async function untrackedStats(root: string): Promise<{ additions: number; files:
     "--exclude-standard",
     "-z",
   ]);
-  const output = listing?.code === 0 ? listing.stdout : "";
+  const output = requireGitCommandOutput("git ls-files", listing);
   let additions = 0;
   let files = 0;
   for (let start = 0; start < output.length;) {
@@ -514,10 +514,7 @@ async function diffStatsAgainst(
       ]),
       untrackedStats(root),
     ]);
-    if (result.code !== 0) {
-      return null;
-    }
-    const summary = result.stdout.trim();
+    const summary = requireGitCommandOutput("git diff --shortstat", result).trim();
     return {
       additions: Number(SHORTSTAT_INSERTIONS.exec(summary)?.[1] ?? 0) + untracked.additions,
       deletions: Number(SHORTSTAT_DELETIONS.exec(summary)?.[1] ?? 0),

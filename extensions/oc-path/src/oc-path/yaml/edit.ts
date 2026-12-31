@@ -8,7 +8,7 @@ import {
   visit,
   type Document,
   type Node,
-  type Scalar,
+  Scalar,
   type ScalarTag,
 } from "yaml";
 import { OcPathEditError } from "../edit-error.js";
@@ -44,6 +44,13 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   const previous = cloned.getIn(segments, true);
   if (isScalar(previous)) {
     numericSources.delete(previous);
+    if (
+      newValue === "" &&
+      previous.comment &&
+      (previous.type === Scalar.BLOCK_LITERAL || previous.type === Scalar.BLOCK_FOLDED)
+    ) {
+      previous.type = Scalar.QUOTE_DOUBLE;
+    }
   }
   cloned.setIn(segments, newValue);
   return { kind: "yaml", raw: stringifyDoc(cloned, ast.raw), doc: cloned, lineCounter };

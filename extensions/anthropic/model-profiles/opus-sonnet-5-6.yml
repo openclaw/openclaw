@@ -1,0 +1,21 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: anthropic-opus-sonnet-5-6
+  sources:
+    - uri: https://platform.claude.com/docs/en/build-with-claude/effort
+      revision: "2026-12-21"
+extends: openclaw/base
+appliesTo:
+  providers: [anthropic]
+  classes: [openclaw:anthropic-opus-sonnet-5-6]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: medium
