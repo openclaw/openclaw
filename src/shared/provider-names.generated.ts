@@ -53,6 +53,7 @@ export default {
   llmman: "llmman server",
   lmstudio: "LM Studio",
   longcat: "LongCat",
+  malibu: "Malibu",
   meta: "Meta",
   "microsoft-foundry": "Microsoft Foundry",
   minimax: "MiniMax",

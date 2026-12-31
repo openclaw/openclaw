@@ -51,6 +51,7 @@ const PROVIDER_ICON_NAMES = new Set([
   "llmproxy",
   "lmstudio",
   "longcat",
+  "malibu",
   "manus",
   "meta",
   "microsoft",
