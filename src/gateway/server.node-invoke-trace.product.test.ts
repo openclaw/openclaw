@@ -186,6 +186,9 @@ it("exports node progress and result phases beneath the paired invocation over O
       timeoutMs: 10000,
     }),
   ).resolves.toMatchObject({ ok: true, payload: { completed: true } });
+  await expect(operator.request("node.pair.list", {})).resolves.toMatchObject({
+    paired: expect.arrayContaining([expect.objectContaining({ nodeId })]),
+  });
   await operator.request("health", {});
   await waitForDiagnosticEventsDrained();
   await cleanup.disposeAsync();
@@ -193,6 +196,20 @@ it("exports node progress and result phases beneath the paired invocation over O
     receiver.capturedSpans.filter(
       (span) => span.attributes["openclaw.gateway.rpc.method"] === method,
     );
+  const listing = spansFor("node.pair.list");
+  const root = expectDefined(
+    listing.find((span) => !span.parentSpanId),
+    "callerless listing root",
+  );
+  expect(root.name).toBe("openclaw.gateway.rpc.dispatch");
+  expect(root.traceId).not.toBe(traceId);
+  expect(listing).toHaveLength(3);
+  for (const phase of ["handler", "response"]) {
+    expect(listing.find((span) => span.name === "openclaw.gateway.rpc." + phase)).toMatchObject({
+      traceId: root.traceId,
+      parentSpanId: root.spanId,
+    });
+  }
   const dispatch = expectDefined(
     spansFor("node.invoke").find((span) => span.name === "openclaw.gateway.rpc.dispatch"),
     "invoking dispatch",
