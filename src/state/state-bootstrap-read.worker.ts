@@ -40,6 +40,7 @@ export const stateBootstrapReadOperations = {
         path: input.pathname,
         foundVersion: version,
         supportedVersion: input.supportedVersion,
+        ...(version > input.supportedVersion && minReader < version && { readerFloor: minReader }),
       });
     }
     if (input.scope !== "state") {
