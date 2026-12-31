@@ -141,7 +141,17 @@ internal fun SessionRow(
       }
       if (detail.isNotEmpty()) {
         Row(
-          modifier = Modifier.padding(end = if (onWake != null) 84.dp else if (entry.hasChildren) 36.dp else 0.dp),
+          modifier =
+            Modifier.padding(
+              end =
+                if (onWake != null) {
+                  84.dp
+                } else if (entry.hasChildren) {
+                  36.dp
+                } else {
+                  0.dp
+                },
+            ),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {

@@ -73,7 +73,16 @@ internal fun swapSidebarPages(
   pinnedIds: List<String>,
   first: String,
   second: String,
-): List<String> = pinnedIds.map { if (it == first) second else if (it == second) first else it }
+): List<String> =
+  pinnedIds.map {
+    if (it == first) {
+      second
+    } else if (it == second) {
+      first
+    } else {
+      it
+    }
+  }
 
 internal fun toggleSidebarPage(
   pinnedIds: List<String>,

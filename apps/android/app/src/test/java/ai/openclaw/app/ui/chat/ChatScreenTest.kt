@@ -194,7 +194,6 @@ class ChatScreenTest {
       },
     )
   }
-
 }
 
 @RunWith(RobolectricTestRunner::class)

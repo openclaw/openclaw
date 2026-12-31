@@ -4054,7 +4054,7 @@ class ChatController internal constructor(
   ): Boolean {
     admittingMessageIdState.value = idempotencyKey
     try {
-      return admitMessage(message, thinkingLevel, attachments, expectedOwner, idempotencyKey, canAdmit, followUpMode, replyToId, onSaved)
+      return admitMessage(message, thinkingLevel, attachments, expectedOwner, idempotencyKey, mentions, canAdmit, followUpMode, replyToId, onSaved)
     } finally {
       admittingMessageIdState.compareAndSet(idempotencyKey, null)
     }
@@ -4066,6 +4066,7 @@ class ChatController internal constructor(
     attachments: List<OutgoingAttachment>,
     expectedOwner: ChatComposerOwner?,
     idempotencyKey: String?,
+    mentions: List<ChatHumanMention>,
     canAdmit: () -> Boolean,
     followUpMode: ChatFollowUpMode,
     replyToId: String?,

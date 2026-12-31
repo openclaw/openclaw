@@ -108,7 +108,6 @@ internal fun AgentPicker(
         tint = ClawTheme.colors.text,
       )
     }
-
   }
   if (expanded) {
     ClawSheet(

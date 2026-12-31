@@ -286,7 +286,14 @@ internal fun SessionActionsHost(
   val trimmedName = name.text.trim()
   val nameValid = trimmedName.isNotEmpty() || (sheet == SessionSheet.Rename && !session.label.isNullOrBlank())
   var wakeAt by rememberSaveable(sheet) { mutableStateOf("") }
-  val chosenWakeMs = wakeAt.takeIf(String::isNotEmpty)?.let { LocalDateTime.parse(it).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() }
+  val chosenWakeMs =
+    wakeAt.takeIf(String::isNotEmpty)?.let {
+      LocalDateTime
+        .parse(it)
+        .atZone(ZoneId.systemDefault())
+        .toInstant()
+        .toEpochMilli()
+    }
   val saveName = {
     if (sheet == SessionSheet.Rename) {
       actions.commit(session.patch().copy(label = trimmedName.takeIf(String::isNotEmpty), clearLabel = trimmedName.isEmpty()))
