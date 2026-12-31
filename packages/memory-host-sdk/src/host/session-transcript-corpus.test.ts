@@ -11,7 +11,9 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, vi } from "vitest";
 import {
+  appendTranscriptMessage,
   deleteSessionEntryLifecycle,
+  loadTranscriptEvents,
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../../../../src/config/sessions/session-accessor.js";
@@ -35,7 +37,10 @@ import {
 } from "../../../../src/test-utils/openclaw-test-state.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
-import { listSessionTranscriptCorpusEntriesForAgent as listCorpus } from "./session-files.js";
+import {
+  buildSessionEntry,
+  listSessionTranscriptCorpusEntriesForAgent as listCorpus,
+} from "./session-files.js";
 import { readSessionTranscriptCorpusInventory } from "./session-transcript-corpus.worker.js";
 
 async function withCorpusState(run: (state: OpenClawTestState) => Promise<void>) {
@@ -351,6 +356,43 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         ["active-session", "dm-current", "heartbeat"],
         ["active-session", "fork-current", "heartbeat"],
       ]);
+    });
+  });
+
+  it("keeps an archive written by a release without the private flag out of memory", async () => {
+    await withCorpusState(async (state) => {
+      const sessionsDir = state.sessionsDir();
+      await fs.mkdir(sessionsDir, { recursive: true });
+      const storePath = path.join(sessionsDir, "sessions.json");
+      const message = { role: "user" as const, content: "remember the word sealed", timestamp: 1 };
+      const archived: Record<string, { lines: number; narrative: boolean }> = {};
+      for (const [sessionKey, sessionId, privateSession] of [
+        ["agent:main:private:sealed", "private-appended", true],
+        ["agent:main:telegram:direct:555", "normal-appended", false],
+      ] as const) {
+        const scope = { sessionKey, sessionId, storePath };
+        await replaceSessionEntry(
+          { sessionKey, storePath },
+          { sessionId, updatedAt: 1, ...(privateSession ? { privateSession } : {}) },
+        );
+        await appendTranscriptMessage(scope, { message });
+        const archivePath = path.join(
+          sessionsDir,
+          `${sessionId}.jsonl.deleted.2026-02-16T22-27-33.000Z`,
+        );
+        const events = await loadTranscriptEvents(scope);
+        await fs.writeFile(archivePath, events.map((event) => JSON.stringify(event)).join("\n"));
+        const entry = await buildSessionEntry(archivePath);
+        archived[sessionId] = {
+          lines: entry?.lineMap.length ?? -1,
+          narrative: entry?.generatedByDreamingNarrative === true,
+        };
+      }
+
+      expect(archived).toEqual({
+        "private-appended": { lines: 0, narrative: true },
+        "normal-appended": { lines: 1, narrative: false },
+      });
     });
   });
 

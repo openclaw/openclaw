@@ -372,6 +372,30 @@ it.for(["replaced", "closed"] as const)(
   },
 );
 
+it.each(["fresh", "old key alias", "prepared events"])(
+  "marks the first transcript header of a private session created with %s",
+  async (start) => {
+    const { database, scope, sessionKey } = creationFixture("agent:main:matrix:direct:@Alice");
+    if (start === "old key alias") {
+      seedAlias(database, sessionKey, { sessionId: "earlier", updatedAt: 1 });
+    }
+    const created = await createEntry(scope, () => ({
+      ok: true,
+      entry: { sessionId: "private-start", updatedAt: 2, privateSession: true },
+      ...(start === "prepared events"
+        ? { transcriptEvents: [{ type: "session", id: "private-start", version: 3 }] }
+        : {}),
+    }));
+
+    expect(created.ok).toBe(true);
+    expect(JSON.parse(transcriptRows(database, "private-start")[0]!.eventJson)).toMatchObject({
+      type: "session",
+      id: "private-start",
+      sessionKey: "dreaming-narrative-private-session",
+    });
+  },
+);
+
 it("does not initialize a transcript or invoke follow-up when creation rejects", async () => {
   const { database, scope, sessionKey } = creationFixture("agent:main:rejected");
   const followup = vi.fn();

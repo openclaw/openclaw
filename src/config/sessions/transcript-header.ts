@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { DREAMING_NARRATIVE_RUN_PREFIX } from "../../sessions/session-key-utils.js";
 import { sqliteSessionFileMarkerMatchesSession } from "./legacy-sqlite-marker.js";
 import type { InheritedTranscriptMessage } from "./session-transcript-anchor-read.types.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
@@ -10,6 +11,16 @@ import {
 } from "./transcript-tree.js";
 import type { SessionEntry } from "./types.js";
 import { CURRENT_SESSION_VERSION } from "./version.js";
+
+const PRIVATE_TRANSCRIPT_MARK = `${DREAMING_NARRATIVE_RUN_PREFIX}private-session`;
+
+export function isPrivateTranscriptHeader(header: unknown): boolean {
+  return asOptionalRecord(header)?.sessionKey === PRIVATE_TRANSCRIPT_MARK;
+}
+
+export function markPrivateTranscriptHeader<Header extends object>(header: Header) {
+  return { ...header, sessionKey: PRIVATE_TRANSCRIPT_MARK };
+}
 
 export function createSessionTranscriptHeader(
   params: {

@@ -9,7 +9,11 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import {
   registerSessionBindingAdapterV2,
   testing,
@@ -135,7 +139,17 @@ describe("/private", () => {
       expect(loadSessionEntry({ storePath, sessionKey: dmKey })?.privateSession).toBeUndefined();
       expect(records).toHaveLength(1);
       const privateKey = records[0]!.targetSessionKey;
-      expect(loadSessionEntry({ storePath, sessionKey: privateKey })?.privateSession).toBe(true);
+      const started = loadSessionEntry({ storePath, sessionKey: privateKey });
+      expect(started?.privateSession).toBe(true);
+      const [header] = await loadTranscriptEvents({
+        storePath,
+        sessionKey: privateKey,
+        sessionId: started?.sessionId ?? "",
+      });
+      expect(header).toMatchObject({
+        type: "session",
+        sessionKey: "dreaming-narrative-private-session",
+      });
 
       const off = await sendDirect(cfg, "/private off", privateKey);
 

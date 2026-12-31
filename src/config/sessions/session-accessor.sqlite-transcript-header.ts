@@ -5,13 +5,14 @@ import { hasStoredTranscriptEvents } from "./session-accessor.sqlite-transcript-
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
-import { createSessionTranscriptHeader } from "./transcript-header.js";
+import { createSessionTranscriptHeader, markPrivateTranscriptHeader } from "./transcript-header.js";
 
 export function ensureTranscriptHeader(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
   cwd: string | undefined,
   options?: {
+    privateSession?: boolean;
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
     onPlaceholderInserted?: (placeholder: { sessionKey: string; sessionId: string }) => void;
@@ -32,10 +33,11 @@ export function ensureTranscriptHeader(
   ) {
     return;
   }
+  const header = createSessionTranscriptHeader({ cwd, sessionId: scope.sessionId });
   appendTranscriptEventInTransaction(
     database,
     scope,
-    createSessionTranscriptHeader({ cwd, sessionId: scope.sessionId }),
+    options?.privateSession ? markPrivateTranscriptHeader(header) : header,
     options,
   );
   if (cursor) {

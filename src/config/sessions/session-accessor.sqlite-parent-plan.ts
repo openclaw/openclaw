@@ -47,6 +47,7 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
     "timestamp",
     "version",
     "cwd",
+    "sessionKey",
     "firstKeptEntryId",
     "reason",
     "tokensBefore",

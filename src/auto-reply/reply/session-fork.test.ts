@@ -283,6 +283,13 @@ describe("forkSessionEntryFromParent", () => {
       storePath,
     }) as InternalSessionEntry | undefined;
     expect(stored?.privateSession).toBe(true);
+    const events = await loadTranscriptEvents({
+      agentId: "main",
+      sessionId: stored?.sessionId ?? "",
+      sessionKey: "agent:main:main:thread:1",
+      storePath,
+    });
+    expect(events[0]).toMatchObject({ sessionKey: "dreaming-narrative-private-session" });
   });
 
   it.each([
