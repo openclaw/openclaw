@@ -144,4 +144,22 @@ class SessionDashboardScreenTest {
       )
     }
   }
+
+  @Test
+  fun hostedPagesOpenTheExactChatTheyLinkTo() {
+    val key = "agent:ops:telegram:.:~dot"
+    val route = checkNotNull(controlUiRoute("https://gateway.example.com/openclaw", checkNotNull(sessionDashboardUrl("https://gateway.example.com/openclaw", key))))
+    assertEquals(ControlUiSessionTarget(key, "ops"), controlUiSessionTarget(route))
+    assertEquals(ControlUiSessionTarget("agent:ops:web:42", "ops"), controlUiSessionTarget("/chat/ops/launch-1a2b3c4d?__openclawSessionKey=agent%3Aops%3Aweb%3A42"))
+    assertEquals(ControlUiSessionTarget(null, "ops"), controlUiSessionTarget("/chat/ops"))
+    // Two chats can share a short link, so only the web page may ask which one it means.
+    assertNull(controlUiSessionTarget("/chat/ops/launch-1a2b3c4d"))
+    assertNull(controlUiSessionTarget("/settings/devices"))
+  }
+
+  @Test
+  fun hostedPageTitleDropsTheUnreadCountAndProductName() {
+    assertEquals("Devices", dashboardPageTitle("(2) Devices — OpenClaw · edge"))
+    assertNull(dashboardPageTitle("OpenClaw Control"))
+  }
 }

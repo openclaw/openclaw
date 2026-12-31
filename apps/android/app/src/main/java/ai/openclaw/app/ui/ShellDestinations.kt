@@ -106,6 +106,7 @@ internal fun ShellDestination(
       }
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     Tab.Settings -> {
       SettingsShellScreen(
         viewModel = viewModel,
@@ -118,6 +119,26 @@ internal fun ShellDestination(
         onOpenCommand = onOpenCommand,
       )
 =======
+=======
+      Tab.DashboardPages -> {
+        val hosted = nav.dashboardPage
+        if (hosted == null) {
+          DashboardPagesScreen(
+            onBack = nav::back,
+            onOpenPage = nav::openDashboardPage,
+            onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+          )
+        } else {
+          DashboardPageScreen(
+            viewModel = viewModel,
+            page = hosted,
+            onBack = nav::back,
+            onOpenChat = { nav.selectTab(Tab.Chat) },
+          )
+        }
+      }
+
+>>>>>>> bb3dee4e9756 (improve: open the right Gateway page from the Android app)
       Tab.Settings -> {
         SettingsShellScreen(
           viewModel = viewModel,
