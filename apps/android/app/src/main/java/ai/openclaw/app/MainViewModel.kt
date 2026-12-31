@@ -858,6 +858,7 @@ class MainViewModel internal constructor(
 
   internal val signedInBrowserOrigins = nodeApp.browserSessions.signedInOrigins
   internal val signedInBrowserProfiles = nodeApp.browserSessions.signedInProfiles
+  internal val browserLoginRevision = prefs.browserLoginRevision
 
   internal fun usesBrowserLogin(
     stableId: String,

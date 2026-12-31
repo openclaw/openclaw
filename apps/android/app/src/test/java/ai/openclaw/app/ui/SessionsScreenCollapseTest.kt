@@ -30,6 +30,8 @@ import androidx.compose.ui.test.performClick
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -117,6 +119,13 @@ class SessionsScreenCollapseTest {
       open("Threads")
       collapse()
       composeRule.runOnIdle { signIn() }
+      collapse()
+      open("Overview")
+      assertTrue(prefs.usesBrowserIdentity(endpoint.stableId))
+      drainWithMainLooper { model.saveGatewayProxyCredentials(endpoint, null) }
+      assertFalse(prefs.usesBrowserIdentity(endpoint.stableId))
+      assertTrue(model.usesBrowserLogin(work.stableId, owner.signedInOrigins.value.single()))
+      open("Threads")
       collapse()
       composeRule.runOnIdle { prefs.gatewayRegistry.setActive(work.stableId) }
       open("Threads")

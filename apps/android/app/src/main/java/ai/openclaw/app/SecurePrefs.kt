@@ -633,6 +633,8 @@ class SecurePrefs(
   }
 
   private val gatewayProxyLock = Any()
+  private val browserLoginRevisionState = MutableStateFlow(0L)
+  internal val browserLoginRevision: StateFlow<Long> = browserLoginRevisionState
   private val gatewayProxyRevisions = mutableMapOf<String, Long>()
 
   private fun hasActiveProxyRecord(stableId: String): Boolean = securePrefs.contains(gatewayProxyKey(stableId)) && !hasStagedProxyEdit(stableId)
@@ -701,6 +703,7 @@ class SecurePrefs(
           record == null && endpoint.tlsEnabled -> commitSecureStrings(mapOf(directGatewayKey(id) to "direct"))
           else -> commitGatewayProxyRecord(id, record)
         }
+      if (saved && !stageBrowserExit) browserLoginRevisionState.value++
       if (saved) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
     }
 
@@ -712,7 +715,9 @@ class SecurePrefs(
       if (!hasStagedProxyEdit(stableId)) return@synchronized !activate
       val basic = securePrefs.contains(gatewayProxyKey(stableId))
       val selection = mapOf(directGatewayKey(stableId) to if (activate && !basic) "direct" else null)
-      if (!activate && basic) commitGatewayProxyRecord(stableId, null, selection) else commitSecureStrings(selection)
+      val saved = if (!activate && basic) commitGatewayProxyRecord(stableId, null, selection) else commitSecureStrings(selection)
+      if (saved && activate) browserLoginRevisionState.value++
+      saved
     }
 
   private fun gatewayProxyRecord(stableId: String): StoredGatewayProxyCredentials? =

@@ -1370,8 +1370,9 @@ internal fun rememberCollapsedSessionKeys(viewModel: MainViewModel): MutableStat
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   val gateways by viewModel.pairedGateways.collectAsState()
   val profiles by viewModel.signedInBrowserProfiles.collectAsState()
+  val loginRevision by viewModel.browserLoginRevision.collectAsState()
   val profile =
-    remember(activeGatewayStableId, gateways, profiles) {
+    remember(activeGatewayStableId, gateways, profiles, loginRevision) {
       val gateway = gateways.firstOrNull { it.stableId == activeGatewayStableId } ?: return@remember null
       val origin = gateway.browserOrigin() ?: return@remember null
       profiles[origin]?.takeIf { viewModel.usesBrowserLogin(gateway.stableId, origin) }
