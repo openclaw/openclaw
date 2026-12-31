@@ -261,7 +261,7 @@ function findLastDelimitedTokenIndex(text: string, pattern: RegExp): number {
   return index;
 }
 
-function hasOpenProtectedBlock(text: string): boolean {
+function openProtectedBlockDepth(text: string): number {
   BEGIN_LINE.lastIndex = 0;
   END_LINE.lastIndex = 0;
   let depth = 0;
@@ -279,7 +279,7 @@ function hasOpenProtectedBlock(text: string): boolean {
       BEGIN_LINE.lastIndex = (end?.index ?? 0) + (end?.[0].length ?? 1);
     }
   }
-  return depth > 0;
+  return depth;
 }
 
 function stripCompletedLegacyRuntimeEvents(text: string): string {
@@ -303,7 +303,7 @@ function stripCompletedLegacyRuntimeEvents(text: string): string {
 
 function openBoundary(text: string): WaitingBoundary | null {
   const boundaryText = text.endsWith("\r") ? text.slice(0, -1) : text;
-  if (hasOpenProtectedBlock(boundaryText)) {
+  if (openProtectedBlockDepth(boundaryText) > 0) {
     return "protected";
   }
   const openable = stripCompletedLegacyRuntimeEvents(
@@ -604,7 +604,8 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     let statePrefix: string | undefined;
     let stateOrder = 0;
     if (waiting === "protected") {
-      statePrefix = `\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n`;
+      const depth = openProtectedBlockDepth(lastSource);
+      statePrefix = `\n${Array<string>(depth).fill(INTERNAL_RUNTIME_CONTEXT_BEGIN).join("\n")}\n`;
       stateOrder = Math.max(0, findLastDelimitedTokenIndex(lastSource, BEGIN_LINE));
     } else if (waiting === "current") {
       statePrefix = `\n${RUNTIME_CONTEXT_HEADER}\n`;
@@ -638,10 +639,8 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     if (!statePrefix) {
       return { prefix: carrierAnchor, order: carrierStart };
     }
-    const prefix = boundedEvictionText(
-      `${carrierAnchor}${statePrefix.startsWith("\n") ? statePrefix : `\n${statePrefix}`}`,
-      0,
-    );
+    const combined = `${carrierAnchor}${statePrefix.startsWith("\n") ? statePrefix : `\n${statePrefix}`}`;
+    const prefix = waiting === "protected" ? combined : boundedEvictionText(combined, 0);
     return prefix ? { prefix, order: Math.min(carrierStart, stateOrder) } : undefined;
   };
   return projector;

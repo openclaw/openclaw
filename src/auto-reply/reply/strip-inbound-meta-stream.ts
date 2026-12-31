@@ -82,6 +82,8 @@ export function createInboundMetadataStreamProjector(options?: {
   let passthroughStart: number | null = 0;
   let passthroughScan = 0;
   let passthroughHasVisibleText = false;
+  let pendingActiveMemorySourceStart: number | null = null;
+  let pendingActiveMemoryOutputStart: number | null = null;
   let activeMemorySourceStart: number | null = null;
   let activeMemoryOutputStart: number | null = null;
   let activeMemoryOpen = false;
@@ -112,6 +114,8 @@ export function createInboundMetadataStreamProjector(options?: {
     passthroughStart = 0;
     passthroughScan = 0;
     passthroughHasVisibleText = false;
+    pendingActiveMemorySourceStart = null;
+    pendingActiveMemoryOutputStart = null;
     activeMemorySourceStart = null;
     activeMemoryOutputStart = null;
     activeMemoryOpen = false;
@@ -145,9 +149,13 @@ export function createInboundMetadataStreamProjector(options?: {
         activeMemoryOutputStart !== null ? body.slice(0, activeMemoryOutputStart) : body;
       return options?.preserveBoundaryWhitespace ? prefix : trimInboundStreamBoundary(prefix);
     }
-    if (options?.withholdUnclosedActiveMemory && activeMemorySourceStart !== null) {
-      const prefix =
-        activeMemoryOutputStart !== null ? body.slice(0, activeMemoryOutputStart) : body;
+    if (
+      options?.withholdUnclosedActiveMemory &&
+      (pendingActiveMemorySourceStart !== null || activeMemorySourceStart !== null)
+    ) {
+      const outputStart =
+        activeMemorySourceStart !== null ? activeMemoryOutputStart : pendingActiveMemoryOutputStart;
+      const prefix = outputStart !== null ? body.slice(0, outputStart) : body;
       return prefix.replace(/^(?:\r?\n)+/u, "");
     }
     if (
@@ -396,10 +404,26 @@ export function createInboundMetadataStreamProjector(options?: {
       appendOnly = false;
     }
 
+    if (pendingActiveMemorySourceStart !== null) {
+      if (trimmed === ACTIVE_MEMORY_OPEN_TAG) {
+        activeMemorySourceStart = pendingActiveMemorySourceStart;
+        activeMemoryOutputStart = pendingActiveMemoryOutputStart;
+        pendingActiveMemorySourceStart = null;
+        pendingActiveMemoryOutputStart = null;
+        activeMemoryOpen = true;
+        advanceRaw(text, next);
+        startNextLine(next);
+        return true;
+      }
+      pendingActiveMemorySourceStart = null;
+      pendingActiveMemoryOutputStart = null;
+      appendOnly = false;
+    }
+
     if (trimmed === ACTIVE_MEMORY_CONTEXT_HEADER) {
       prepareCurrentLine(text);
-      activeMemorySourceStart = lineStart;
-      activeMemoryOutputStart = body.length;
+      pendingActiveMemorySourceStart = lineStart;
+      pendingActiveMemoryOutputStart = body.length;
       appendOnly = false;
       advanceRaw(text, next);
       startNextLine(next);
@@ -458,11 +482,11 @@ export function createInboundMetadataStreamProjector(options?: {
       provisionalActiveMemoryCloseStart = lineStart;
       return;
     }
-    if (activeMemorySourceStart !== null && !activeMemoryOpen && activeMemoryOutputStart !== null) {
+    if (pendingActiveMemorySourceStart !== null) {
       const candidate = text.slice(lineStart).trim();
       if (!ACTIVE_MEMORY_OPEN_TAG.startsWith(candidate)) {
-        activeMemorySourceStart = null;
-        activeMemoryOutputStart = null;
+        pendingActiveMemorySourceStart = null;
+        pendingActiveMemoryOutputStart = null;
         appendOnly = false;
       }
     }
@@ -672,6 +696,17 @@ export function createInboundMetadataStreamProjector(options?: {
       return {
         prefix: `${ACTIVE_MEMORY_CONTEXT_HEADER}\n${ACTIVE_MEMORY_OPEN_TAG}\n`,
         order: activeMemorySourceStart ?? provisionalActiveMemoryCloseStart ?? 0,
+      };
+    }
+    if (pendingActiveMemorySourceStart !== null) {
+      const pendingLine = lastSource
+        .slice(Math.max(lastSource.lastIndexOf("\n"), lastSource.lastIndexOf("\r")) + 1)
+        .trim();
+      const partialOpener =
+        pendingLine && ACTIVE_MEMORY_OPEN_TAG.startsWith(pendingLine) ? pendingLine : "";
+      return {
+        prefix: `${ACTIVE_MEMORY_CONTEXT_HEADER}\n${partialOpener}`,
+        order: pendingActiveMemorySourceStart,
       };
     }
     if (discardSuffix) {

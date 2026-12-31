@@ -4,6 +4,8 @@ import {
   chunkTextRanges,
   findCodeRegions,
   isInsideCode,
+  sanitizeAssistantVisibleText,
+  sanitizeAssistantVisibleTextWithProfile,
   type CodeRegion,
 } from "./text-chunking.js";
 
@@ -53,5 +55,43 @@ describe("chunkTextRanges", () => {
       "alpha  beta\n",
       "\ngamma delta",
     ]);
+  });
+});
+
+describe("sanitizeAssistantVisibleText MiniMax compatibility", () => {
+  it("preserves prose after a self-closing MiniMax invocation in profile mode", () => {
+    const input =
+      'Ready.\n<minimax:tool_call><invoke name="read" />The report is ready.<invoke name="exec">ls</invoke></minimax:tool_call>\nDone.';
+    const expected = "Ready.\nThe report is ready.\nDone.";
+
+    expect(sanitizeAssistantVisibleText(input)).toBe(expected);
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "delivery")).toBe(expected);
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "final-answer-delivery")).toBe(expected);
+  });
+
+  it.each([
+    [
+      "inline code",
+      'Use `<minimax:tool_call><invoke name="read" />The report is ready.</minimax:tool_call>`.',
+    ],
+    [
+      "a fenced code block",
+      '```xml\n<minimax:tool_call><invoke name="read" />The report is ready.</minimax:tool_call>\n```',
+    ],
+  ])("keeps literal MiniMax markup in %s unchanged", (_name, input) => {
+    expect(sanitizeAssistantVisibleText(input)).toBe(input);
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "delivery")).toBe(input);
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "final-answer-delivery")).toBe(input);
+  });
+
+  it("keeps ordinary plugin-visible invocation examples unchanged", () => {
+    const inputs = [
+      'Invocation example: <invoke name="read">example</invoke>.',
+      'Use `<invoke name="read" />` as a syntax example.',
+    ];
+    for (const input of inputs) {
+      expect(sanitizeAssistantVisibleText(input)).toBe(input);
+      expect(sanitizeAssistantVisibleTextWithProfile(input, "delivery")).toBe(input);
+    }
   });
 });

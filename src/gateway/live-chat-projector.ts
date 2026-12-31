@@ -662,6 +662,8 @@ function createLiveAssistantTextFilters(options?: {
 export function createLiveAssistantTextProjection(options?: {
   managedMediaUrls?: readonly string[];
   final?: boolean;
+  streaming?: boolean;
+  pendingMediaTail?: boolean;
 }) {
   const projection = createTextProjection(createLiveAssistantTextFilters(options));
   const present = (result: TextProjection, replace = false) => {

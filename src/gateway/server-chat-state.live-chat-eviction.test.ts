@@ -10,6 +10,7 @@ import {
   createLiveAssistantTextProjection,
   MAX_LIVE_CHAT_BUFFER_CHARS,
 } from "./live-chat-projector.js";
+import { bufferVisibleText } from "./server-chat-buffer.js";
 import { createChatRunState } from "./server-chat-state.js";
 
 const CAP = MAX_LIVE_CHAT_BUFFER_CHARS;
@@ -275,5 +276,104 @@ describe("live assistant eviction carry", () => {
       projection.replace((prefix + "S".repeat(CAP - prefix.length + 100)).slice(0, CAP));
       expect(projection.getEvictionPrefix()).toBeUndefined();
     }
+  });
+
+  it("preserves nested protected runtime context across rollover", () => {
+    const head = `Before.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n`;
+    const outerSecret = "OUTER_PROTECTED_SECRET";
+    const tail = `\n${INTERNAL_RUNTIME_CONTEXT_END}\n${outerSecret}\n${INTERNAL_RUNTIME_CONTEXT_END}\n[[audio_as_voice]]After.`;
+    const source = sourceAcrossBoundary(head, tail, head.length + 100);
+
+    const oneShot = projectState(source);
+    const assertFiltered = (text: string) => {
+      expect(text).toContain("After.");
+      expect(text).not.toContain("PRIVATE_PAYLOAD");
+      expect(text).not.toContain(outerSecret);
+      expect(text).not.toContain(INTERNAL_RUNTIME_CONTEXT_BEGIN);
+      expect(text).not.toContain(INTERNAL_RUNTIME_CONTEXT_END);
+      expect(text).not.toContain("audio_as_voice");
+    };
+    expect(oneShot.live).toBe("After.");
+    expect(oneShot.final).toBe("After.");
+
+    const chunked = createChatRunState();
+    for (let offset = 0; offset < source.length; offset += 16_384) {
+      chunked.updateBuffer("nested", { delta: source.slice(offset, offset + 16_384) });
+      const live = chunked.resolveBuffer("nested");
+      expect(live.text.length).toBeLessThanOrEqual(CAP);
+      expect(live.text).not.toContain(PRIVATE_FILLER);
+      expect(live.text).not.toContain(outerSecret);
+      expect(live.text).not.toContain("audio_as_voice");
+    }
+    assertFiltered(chunked.resolveBuffer("nested").text);
+    expect(chunked.resolveBuffer("nested", { final: true }).text).toBe("After.");
+
+    const replaced = createChatRunState();
+    replaced.updateBuffer("nested", { delta: "stale prefix" });
+    replaced.updateBuffer("nested", { text: source, replace: true, replaceable: true });
+    const replacedLive = replaced.resolveBuffer("nested").text;
+    const replacedFinal = replaced.resolveBuffer("nested", { final: true }).text;
+    assertFiltered(replacedLive);
+    expect(replacedLive).toBe(replacedFinal);
+    replaced.updateBuffer("nested", { delta: " More." });
+    const live = replaced.resolveBuffer("nested").text;
+    const final = replaced.resolveBuffer("nested", { final: true }).text;
+    expect(live).toBe(final);
+    expect(live.endsWith("After. More.")).toBe(true);
+    expect(live).not.toContain(outerSecret);
+  });
+
+  it("keeps an ordinary Context heading visible after rollover", () => {
+    const prefix = "Before.\nContext:\n";
+    const visible = "Ordinary answer.";
+    const hiddenDirective = "[[audio_as_voice]]";
+    const source =
+      prefix +
+      visible +
+      hiddenDirective +
+      "V".repeat(CAP - visible.length - hiddenDirective.length);
+    const state = createChatRunState();
+    state.updateBuffer("context", { delta: source });
+    const live = state.resolveBuffer("context").text;
+    const final = state.resolveBuffer("context", { final: true }).text;
+
+    expect(live).toBe(final);
+    expect(live).toContain("Context:\nOrdinary answer.");
+    expect(live).not.toContain("<active_memory_plugin>");
+    expect(live).not.toContain("audio_as_voice");
+    expect(live.length).toBeLessThanOrEqual(CAP);
+  });
+
+  it("reuses the live tail projection while a published item overlaps the window", () => {
+    const state = createChatRunState();
+    const runId = "reuse-tail";
+    const saved = `Saved.${"R".repeat(2_000)}`;
+    state.updateBuffer(runId, { itemId: "saved", text: saved });
+    state.retireBuffer(runId, ["saved"]);
+    state.updateBuffer(runId, { itemId: "tail", text: "Visible.\n" });
+    state.resolveBuffer(runId);
+
+    state.updateBuffer(runId, { delta: "A".repeat(CAP + 1_000 - saved.length - 9) });
+    state.resolveBuffer(runId);
+    const beforeRollover = state.runs.get(runId)!;
+    expect(bufferVisibleText(beforeRollover)).not.toBe(beforeRollover.rawBuffer);
+
+    for (let step = 0; step < 12; step += 1) {
+      state.updateBuffer(runId, { delta: `step-${step.toString(36)} ` });
+      const live = state.resolveBuffer(runId);
+      const record = state.runs.get(runId)!;
+      expect(record.rawOffset).toBeGreaterThan(0);
+      expect(bufferVisibleText(record)).not.toBe(record.rawBuffer);
+      expect(record.display?.tailProjector).toBeDefined();
+      if (step > 0) {
+        expect(record.display?.tailProjector).toBe(beforeRollover.display?.tailProjector);
+      }
+      expect(live.text.length).toBeLessThanOrEqual(CAP);
+      expect(live.text).toContain("Visible.");
+      expect(live.text.endsWith(`step-${step.toString(36)} `)).toBe(true);
+    }
+    const live = state.resolveBuffer(runId).text;
+    const final = state.resolveBuffer(runId, { final: true });
+    expect(live).toBe(final.displayText ?? final.text);
   });
 });

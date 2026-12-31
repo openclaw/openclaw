@@ -7,7 +7,6 @@ import type { ChatCanvasBlock } from "./chat-display-projection.canvas.js";
 import {
   createLiveAssistantTextProjection,
   MAX_LIVE_CHAT_BUFFER_CHARS,
-  normalizeLiveAssistantBufferedText,
   projectLiveAssistantBufferedText,
 } from "./live-chat-projector.js";
 import * as assistantText from "./server-chat-buffer.js";
@@ -341,6 +340,13 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
         managedMediaUrls: projectionOptions.managedMediaUrls,
         final: finalMode,
       });
+    const createTailProjector = (finalMode: boolean, streaming: boolean) =>
+      createLiveAssistantTextProjection({
+        managedMediaUrls: projectionOptions.managedMediaUrls,
+        final: finalMode,
+        streaming: finalMode ? false : streaming,
+        pendingMediaTail: !finalMode,
+      });
     const rawText = source;
     const rawOffset = record.rawOffset ?? 0;
     const rawEnd = rawOffset + rawText.length;
@@ -351,6 +357,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     const projectTail = (
       full: LiveDisplayState["current"],
       finalMode: boolean,
+      displayState?: LiveDisplayState,
     ): LiveDisplayState["current"] => {
       if (tail === source) {
         return capPublishedProjection(full);
@@ -358,17 +365,69 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       if (full.suppress) {
         return { ...full, text: "", suppress: true };
       }
-      const text = contextEvicted
-        ? createProjector(finalMode).replace(evictionCarry + tail).text
-        : normalizeLiveAssistantBufferedText(tail, {
-            ...projectionOptions,
-            final: finalMode,
-          });
+      let text: string;
+      if (finalMode || !displayState) {
+        text = createProjector(finalMode).replace(evictionCarry + tail).text;
+      } else {
+        const streaming = contextEvicted;
+        const tailSource = streaming ? evictionCarry + tail : tail;
+        const previousSource = displayState.tailProjectedSource;
+        if (
+          displayState.tailProjector &&
+          displayState.tailStreaming === streaming &&
+          previousSource !== undefined &&
+          tailSource.startsWith(previousSource)
+        ) {
+          const delta = tailSource.slice(previousSource.length);
+          if (delta) {
+            text = displayState.tailProjector.append(delta).text;
+            displayState.tailProjectedSource = tailSource;
+            displayState.tailText = text;
+          } else {
+            text =
+              displayState.tailText ??
+              (displayState.tailText = displayState.tailProjector.replace(tailSource).text);
+          }
+        } else {
+          displayState.tailProjector = createTailProjector(false, streaming);
+          displayState.tailStreaming = streaming;
+          text = displayState.tailProjector.replace(tailSource).text;
+          displayState.tailProjectedSource = tailSource;
+          displayState.tailText = text;
+        }
+      }
       return capPublishedProjection({
         ...full,
         text,
         suppress: !text,
       });
+    };
+    const projectLiveTail = (
+      displayState: LiveDisplayState,
+    ): LiveDisplayState["current"] | undefined => {
+      const streaming = contextEvicted;
+      const tailSource = streaming ? evictionCarry + tail : tail;
+      const previousSource = displayState.tailProjectedSource;
+      let projected: LiveDisplayState["current"];
+      if (
+        displayState.tailProjector &&
+        displayState.tailStreaming === streaming &&
+        previousSource !== undefined &&
+        tailSource.startsWith(previousSource)
+      ) {
+        const delta = tailSource.slice(previousSource.length);
+        if (!delta) {
+          return undefined;
+        }
+        projected = displayState.tailProjector.append(delta);
+      } else {
+        displayState.tailProjector = createTailProjector(false, streaming);
+        displayState.tailStreaming = streaming;
+        projected = displayState.tailProjector.replace(tailSource);
+      }
+      displayState.tailProjectedSource = tailSource;
+      displayState.tailText = projected.text;
+      return capPublishedProjection(projected);
     };
     const advanceCursor = (
       cursor: PendingEvictionCursor,
@@ -413,23 +472,41 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       const liveFull = projector.replace(projectorSource);
       display = record.display = {
         projector,
-        current: projectTail(liveFull, false),
+        current: liveFull,
         projectedRawStart: rawOffset,
         projectedRawEnd: rawEnd,
         textScope: record.assistantScope,
         toolTextAfterSeq: record.progressSnapshot?.lastSeq ?? 0,
         unsentDelta: null,
       };
+      display.current =
+        tail === source
+          ? capPublishedProjection(liveFull)
+          : (projectLiveTail(display) ?? capPublishedProjection(liveFull));
     } else {
       const previous = display.current.suppress ? "" : display.current.text;
       const rebuild = display.reset === true;
       if (rebuild) {
-        display.projector = createProjector(false);
         clearProjectionCursor(display);
+        delete display.tailProjector;
+        delete display.tailProjectedSource;
+        delete display.tailText;
+        delete display.tailStreaming;
+        if (tail === source) {
+          display.projector = createProjector(false);
+        }
       }
-      const nextFull = advanceCursor(display, display.projector, rebuild);
-      if (nextFull) {
-        const next = projectTail(nextFull, false);
+      let next: LiveDisplayState["current"] | undefined;
+      if (tail !== source) {
+        // The published prefix keeps the full projection out of live delivery. Its cursor is
+        // invalidated so the next full-source update rebuilds from the current retained source.
+        clearProjectionCursor(display);
+        next = projectLiveTail(display);
+      } else {
+        const nextFull = advanceCursor(display, display.projector, rebuild);
+        next = nextFull ? projectTail(nextFull, false, display) : undefined;
+      }
+      if (next) {
         const visible = next.suppress ? "" : next.text;
         next.delta =
           next.delta !== null &&

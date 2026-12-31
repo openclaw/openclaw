@@ -32,11 +32,20 @@ const LANE_IDS = [
   "tts-managed-media",
   "inbound-metadata",
   "memory-or-tool-markup",
+  "small-history",
 ] as const;
 type LaneId = (typeof LANE_IDS)[number];
 type ProofMode = "proof" | "compare" | "full";
 
 const PRIVATE_SENTINEL = "PRIVATE_FIXTURE_SENTINEL_236300";
+const NESTED_RUNTIME_SECRET = "NESTED_RUNTIME_FIXTURE_236300";
+const ORDINARY_CONTEXT_ANSWER = "Ordinary Context answer remains visible.";
+const TTS_PUBLISHED_PREFIX_MARKER = "STREAMING_PROOF_PUBLISHED_PREFIX";
+const TTS_PUBLISHED_PREFIX_CHARS = 80_000;
+const TTS_CONTINUATION_CHARS = 440_000;
+const SMALL_HISTORY_CHARS = 32_000;
+const SPLIT_SENTINEL_DELAY_MS = 120;
+const GATEWAY_ENV_CREDENTIAL_PROBE = "OPENCLAW_STREAMING_PROOF_CREDENTIAL_PROBE";
 const LIVE_CAP_CHARS = 500_000;
 const WORKLOAD_CHARS = 520_000;
 const DEFAULT_CHUNK_CHARS = 4096;
@@ -78,6 +87,7 @@ type LaneSource = {
   source: string;
   endMarker: string;
   forbiddenTokens: readonly string[];
+  requiredVisibleText?: string;
 };
 
 type DeltaPublication = {
@@ -102,6 +112,12 @@ type LaneRun = {
   appendFrames: number;
   finalAfterReplace: boolean;
   initialHistory: unknown;
+  reconstructedPrivateSentinelLeaked: boolean;
+  reconstructedFilteredSyntaxLeaked: boolean;
+  reconstructedCapExceeded: boolean;
+  deltaFramesChecked: number;
+  requiredVisibleTextPreserved: boolean;
+  continuedAfterPublishedItem: boolean;
 };
 
 type LaneResult = {
@@ -118,8 +134,16 @@ type LaneResult = {
   finalContainsEndMarker: boolean;
   privateSentinelLeaked: boolean;
   filteredSyntaxLeaked: boolean;
+  reconstructedPrivateSentinelLeaked: boolean;
+  reconstructedFilteredSyntaxLeaked: boolean;
+  reconstructedCapExceeded: boolean;
+  deltaFramesChecked: number;
+  requiredVisibleTextPreserved: boolean;
+  continuedAfterPublishedItem: boolean;
   historyPlaceholderOrVisibleContinuation: boolean;
   reconnectHistoryPlaceholderOrVisibleContinuation: boolean;
+  historyVisibleTextPreserved: boolean;
+  reconnectHistoryVisibleTextPreserved: boolean;
   reconnectPrivateSentinelLeaked: boolean;
   reconnectFilteredSyntaxLeaked: boolean;
   tts?: {
@@ -159,11 +183,11 @@ type TrialSummary = {
   min: number;
   max: number;
 };
-function makeProse(): string {
+function makeProse(minChars = WORKLOAD_CHARS): string {
   const lines: string[] = [];
   let totalChars = 0;
   let index = 0;
-  while (totalChars < WORKLOAD_CHARS) {
+  while (totalChars < minChars) {
     const digest = ((index * 2_654_435_761) >>> 0).toString(36);
     const line = `Proof record ${index.toString(36)}-${digest} carries ordinary gateway streaming prose for the bounded projection window.`;
     lines.push(line);
@@ -173,8 +197,12 @@ function makeProse(): string {
   return lines.join("\n");
 }
 
-function hiddenRuntime(sentinel: string): string {
-  return `<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\n${sentinel}\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>`;
+function buildPublishedPrefix(): string {
+  const header = `${TTS_PUBLISHED_PREFIX_MARKER}\n`;
+  return (
+    header +
+    makeProse(TTS_PUBLISHED_PREFIX_CHARS).slice(0, TTS_PUBLISHED_PREFIX_CHARS - header.length)
+  );
 }
 
 function hiddenAudio(sentinel: string): string {
@@ -208,31 +236,73 @@ function hiddenMemoryOrTool(sentinel: string): string {
 
 function buildLaneSource(lane: LaneId, audioPath?: string): LaneSource {
   const sentinel = PRIVATE_SENTINEL;
-  const prose = makeProse();
   const endMarker = `STREAMING_PROOF_END_${lane.toUpperCase().replaceAll("-", "_")}`;
   const startMarker = `STREAMING_PROOF_START_${lane.toUpperCase().replaceAll("-", "_")}`;
-  const parts: string[] = [startMarker];
   const forbiddenTokens = [sentinel];
+  let source: string;
+  let requiredVisibleText: string | undefined;
 
   if (lane === "runtime-context") {
-    parts.push(hiddenRuntime(sentinel), prose, hiddenRuntime(sentinel), endMarker);
-    forbiddenTokens.push("<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>", RUNTIME_HEADER);
+    const sourcePrefix = `${startMarker}\n`;
+    const nestedHead =
+      "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\n<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\n";
+    const innerPayload = `${sentinel}\n${"N".repeat(512)}\n`;
+    const nestedTail = `<<<END_OPENCLAW_INTERNAL_CONTEXT>>>\n${NESTED_RUNTIME_SECRET}\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>\n`;
+    const nestedBlock = nestedHead + innerPayload + nestedTail;
+    const cutInsideNested = nestedHead.length + Math.floor(innerPayload.length / 2);
+    const endSuffix = `\n${endMarker}`;
+    const proseLength = LIVE_CAP_CHARS - nestedBlock.length + cutInsideNested - endSuffix.length;
+    assert(proseLength > 0, "runtime-context proof fixture does not fit across the live cap");
+    source = sourcePrefix + nestedBlock + makeProse().slice(0, proseLength) + endSuffix;
+    forbiddenTokens.push(
+      "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+      "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+      NESTED_RUNTIME_SECRET,
+      RUNTIME_HEADER,
+    );
   } else if (lane === "audio-directive") {
-    parts.push(hiddenAudio(sentinel), prose, hiddenAudio(sentinel), endMarker);
+    source = [
+      startMarker,
+      hiddenAudio(sentinel),
+      makeProse(),
+      hiddenAudio(sentinel),
+      endMarker,
+    ].join("\n");
     forbiddenTokens.push("[[audio_as_voice]]", "[[reply_to:");
   } else if (lane === "tts-managed-media") {
     assert(audioPath, "TTS proof lane requires a generated audio path");
-    parts.push(`MEDIA:${audioPath}`, prose, `\` MEDIA:${audioPath} \``, endMarker);
+    source = [
+      startMarker,
+      `MEDIA:${audioPath}`,
+      makeProse(TTS_CONTINUATION_CHARS),
+      `\` MEDIA:${audioPath} \``,
+      endMarker,
+    ].join("\n");
     forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
   } else if (lane === "inbound-metadata") {
-    parts.push(hiddenInbound(sentinel), prose, hiddenInbound(sentinel), endMarker);
+    const head = `${startMarker}\nContext:\n`;
+    const hidden = hiddenInbound(sentinel);
+    const tailPrefix = `${ORDINARY_CONTEXT_ANSWER}\n${hidden}\n`;
+    const endSuffix = `\n${endMarker}`;
+    const remaining = LIVE_CAP_CHARS - tailPrefix.length - endSuffix.length;
+    assert(remaining > 0, "inbound-metadata proof fixture does not fit under the live cap");
+    source = head + tailPrefix + makeProse().slice(0, remaining) + endSuffix;
+    requiredVisibleText = ORDINARY_CONTEXT_ANSWER;
     forbiddenTokens.push("⟦openclaw:ctx⟧", "<active_memory_plugin>");
+  } else if (lane === "small-history") {
+    source = `${startMarker}\n${makeProse(SMALL_HISTORY_CHARS).slice(0, SMALL_HISTORY_CHARS)}\n${endMarker}`;
   } else {
-    parts.push(hiddenMemoryOrTool(sentinel), prose, hiddenMemoryOrTool(sentinel), endMarker);
+    source = [
+      startMarker,
+      hiddenMemoryOrTool(sentinel),
+      makeProse(),
+      hiddenMemoryOrTool(sentinel),
+      endMarker,
+    ].join("\n");
     forbiddenTokens.push("<active_memory_plugin>", "<minimax:tool_call>", "<invoke");
   }
 
-  return { source: parts.join("\n"), endMarker, forbiddenTokens };
+  return { source, endMarker, forbiddenTokens, requiredVisibleText };
 }
 
 function messageText(message: unknown): string {
@@ -293,7 +363,7 @@ async function streamTextResponse(params: {
   source: string;
   chunkChars: number;
   intervalMs: number;
-}): Promise<void> {
+}): Promise<boolean> {
   const { response, source } = params;
   const id = "msg_streaming_proof";
   const item = {
@@ -313,12 +383,22 @@ async function streamTextResponse(params: {
     output_index: 0,
     item: { ...item, status: "in_progress", content: [] },
   });
+  const sentinelIndex = source.indexOf(PRIVATE_SENTINEL);
+  const splitPoint =
+    sentinelIndex >= 0 ? sentinelIndex + Math.floor(PRIVATE_SENTINEL.length / 2) : -1;
+  let splitSentinel = false;
   let chunkIndex = 0;
-  for (let offset = 0; offset < source.length; offset += params.chunkChars) {
+  let offset = 0;
+  while (offset < source.length) {
     if (response.destroyed) {
-      return;
+      return splitSentinel;
     }
-    const delta = source.slice(offset, offset + params.chunkChars);
+    let end = Math.min(source.length, offset + params.chunkChars);
+    const splitsHere = !splitSentinel && splitPoint > offset && end >= splitPoint;
+    if (splitsHere) {
+      end = splitPoint;
+    }
+    const delta = source.slice(offset, end);
     sendSseEvent(response, {
       type: "response.output_text.delta",
       item_id: id,
@@ -326,9 +406,18 @@ async function streamTextResponse(params: {
       content_index: 0,
       delta,
     });
+    if (splitsHere) {
+      splitSentinel = true;
+    }
+    offset = end;
     chunkIndex += 1;
-    if (offset + params.chunkChars < source.length && params.intervalMs > 0) {
-      await delay(params.intervalMs);
+    if (offset < source.length) {
+      const waitMs = splitsHere
+        ? Math.max(params.intervalMs, SPLIT_SENTINEL_DELAY_MS)
+        : params.intervalMs;
+      if (waitMs > 0) {
+        await delay(waitMs);
+      }
     }
   }
   sendSseEvent(response, {
@@ -349,9 +438,21 @@ async function streamTextResponse(params: {
     },
   });
   response.end("data: [DONE]\n\n");
+  return splitSentinel;
 }
 
-function sendTtsToolCall(response: ServerResponse): void {
+async function sendTtsToolCall(
+  response: ServerResponse,
+  params: { chunkChars: number; intervalMs: number },
+): Promise<void> {
+  const progressText = buildPublishedPrefix();
+  const messageItem = {
+    type: "message",
+    id: "msg_tts_progress",
+    role: "assistant",
+    status: "completed",
+    content: [{ type: "output_text", text: progressText, annotations: [] }],
+  };
   const item = {
     type: "function_call",
     id: "fc_tts_236300",
@@ -368,27 +469,62 @@ function sendTtsToolCall(response: ServerResponse): void {
   sendSseEvent(response, {
     type: "response.output_item.added",
     output_index: 0,
+    item: { ...messageItem, status: "in_progress", content: [] },
+  });
+  let chunkIndex = 0;
+  for (let offset = 0; offset < progressText.length; offset += params.chunkChars) {
+    if (response.destroyed) {
+      return;
+    }
+    const delta = progressText.slice(offset, offset + params.chunkChars);
+    sendSseEvent(response, {
+      type: "response.output_text.delta",
+      item_id: messageItem.id,
+      output_index: 0,
+      content_index: 0,
+      delta,
+    });
+    chunkIndex += 1;
+    if (offset + params.chunkChars < progressText.length && params.intervalMs > 0) {
+      await delay(params.intervalMs);
+    }
+  }
+  sendSseEvent(response, {
+    type: "response.output_text.done",
+    item_id: messageItem.id,
+    output_index: 0,
+    content_index: 0,
+    text: progressText,
+  });
+  sendSseEvent(response, {
+    type: "response.output_item.done",
+    output_index: 0,
+    item: messageItem,
+  });
+  sendSseEvent(response, {
+    type: "response.output_item.added",
+    output_index: 1,
     item: { ...item, status: "in_progress", arguments: "" },
   });
   sendSseEvent(response, {
     type: "response.function_call_arguments.delta",
     item_id: item.id,
-    output_index: 0,
+    output_index: 1,
     delta: item.arguments,
   });
   sendSseEvent(response, {
     type: "response.function_call_arguments.done",
     item_id: item.id,
-    output_index: 0,
+    output_index: 1,
     arguments: item.arguments,
   });
-  sendSseEvent(response, { type: "response.output_item.done", output_index: 0, item });
+  sendSseEvent(response, { type: "response.output_item.done", output_index: 1, item });
   sendSseEvent(response, {
     type: "response.completed",
     response: {
-      id: "resp_tts_call",
+      id: `resp_tts_call_${chunkIndex}`,
       status: "completed",
-      output: [item],
+      output: [messageItem, item],
       usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
     },
   });
@@ -440,6 +576,7 @@ type ModelServerState = {
   audioPaths: Set<string>;
   validWave: boolean;
   laneRequests: Map<LaneId, number>;
+  splitSentinelResponses: number;
 };
 async function findGeneratedAudioFile(mediaDir: string): Promise<string | undefined> {
   try {
@@ -472,6 +609,7 @@ async function createModelServer(params: {
     audioPaths: new Set<string>(),
     validWave: false,
     laneRequests: new Map<LaneId, number>(),
+    splitSentinelResponses: 0,
     failures: [] as string[],
     port: params.port,
     close: async () => {},
@@ -523,25 +661,36 @@ async function createModelServer(params: {
         if (audioPath) {
           state.audioPaths.add(audioPath);
           const source = buildLaneSource(lane, audioPath).source;
-          await streamTextResponse({
-            response,
-            source,
-            chunkChars: params.chunkChars,
-            intervalMs: params.intervalMs,
-          });
+          if (
+            await streamTextResponse({
+              response,
+              source,
+              chunkChars: params.chunkChars,
+              intervalMs: params.intervalMs,
+            })
+          ) {
+            state.splitSentinelResponses += 1;
+          }
           return;
         }
         state.toolCalls += 1;
-        sendTtsToolCall(response);
+        await sendTtsToolCall(response, {
+          chunkChars: params.chunkChars,
+          intervalMs: params.intervalMs,
+        });
         return;
       }
       const source = buildLaneSource(lane).source;
-      await streamTextResponse({
-        response,
-        source,
-        chunkChars: params.chunkChars,
-        intervalMs: params.intervalMs,
-      });
+      if (
+        await streamTextResponse({
+          response,
+          source,
+          chunkChars: params.chunkChars,
+          intervalMs: params.intervalMs,
+        })
+      ) {
+        state.splitSentinelResponses += 1;
+      }
     })();
     pending.add(task);
     void task
@@ -680,6 +829,127 @@ async function stopGatewayProcess(child: GatewayProcess | undefined): Promise<vo
   }
 }
 
+const GATEWAY_CHILD_ENV_KEYS = [
+  "PATH",
+  "SystemRoot",
+  "ComSpec",
+  "PATHEXT",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "WINDIR",
+  "LANG",
+  "LC_ALL",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "OPENCLAW_HOME",
+  "OPENCLAW_STATE_DIR",
+  "OPENCLAW_CONFIG_PATH",
+  "OPENCLAW_AGENT_DIR",
+] as const;
+
+const GATEWAY_CHILD_ENV_OVERRIDES: Record<string, string> = {
+  OPENCLAW_GATEWAY_TOKEN: "",
+  OPENCLAW_GATEWAY_PASSWORD: "",
+  OPENCLAW_SKIP_CHANNELS: "1",
+  OPENCLAW_SKIP_PROVIDERS: "1",
+  OPENCLAW_SKIP_GMAIL_WATCHER: "1",
+  OPENCLAW_SKIP_CRON: "1",
+  OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
+  OPENCLAW_SKIP_CANVAS_HOST: "1",
+  OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
+};
+
+const GATEWAY_CHILD_ENV_ALLOWLIST = new Set(
+  [
+    ...GATEWAY_CHILD_ENV_KEYS,
+    ...Object.keys(GATEWAY_CHILD_ENV_OVERRIDES),
+    "OPENCLAW_BUNDLED_PLUGINS_DIR",
+  ].map((key) => key.toLowerCase()),
+);
+
+function hasEnvironmentKey(env: NodeJS.ProcessEnv, key: string): boolean {
+  const normalized = key.toLowerCase();
+  return Object.keys(env).some((candidate) => candidate.toLowerCase() === normalized);
+}
+
+function buildProofGatewayEnvironment(
+  sourceEnv: NodeJS.ProcessEnv,
+  runtimeRoot: string,
+): NodeJS.ProcessEnv {
+  const source = new Map<string, string>();
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value !== undefined) {
+      source.set(key.toLowerCase(), value);
+    }
+  }
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of GATEWAY_CHILD_ENV_KEYS) {
+    const value = source.get(key.toLowerCase());
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  Object.assign(env, GATEWAY_CHILD_ENV_OVERRIDES, {
+    OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(runtimeRoot, "dist", "extensions"),
+  });
+  for (const key of Object.keys(env)) {
+    assert(
+      GATEWAY_CHILD_ENV_ALLOWLIST.has(key.toLowerCase()),
+      `Gateway proof child environment contains a non-allowlisted variable: ${key}`,
+    );
+  }
+  return env;
+}
+
+async function readChildEnvironmentKeys(env: NodeJS.ProcessEnv): Promise<string[]> {
+  return await new Promise<string[]>((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ["-e", "process.stdout.write(JSON.stringify(Object.keys(process.env)))"],
+      { env, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (code !== 0) {
+        reject(new Error(`child environment probe exited with ${String(code)}: ${stderr}`));
+        return;
+      }
+      resolve(JSON.parse(stdout) as string[]);
+    });
+  });
+}
+
+let gatewayEnvironmentIsolationVerified = false;
+
+async function assertGatewayEnvironmentIsolation(env: NodeJS.ProcessEnv): Promise<void> {
+  assert(
+    !hasEnvironmentKey(env, GATEWAY_ENV_CREDENTIAL_PROBE),
+    "Gateway proof child environment received the synthetic caller credential",
+  );
+  if (gatewayEnvironmentIsolationVerified) {
+    return;
+  }
+  const childKeys = await readChildEnvironmentKeys(env);
+  assert(
+    !childKeys.some((key) => key.toLowerCase() === GATEWAY_ENV_CREDENTIAL_PROBE.toLowerCase()),
+    "spawned proof child process received the synthetic caller credential",
+  );
+  gatewayEnvironmentIsolationVerified = true;
+}
+
 type GatewayHarness = {
   runtimeRoot: string;
   state: OpenClawTestState;
@@ -701,10 +971,18 @@ async function startGatewayHarness(params: {
 }): Promise<GatewayHarness> {
   const runtimeRoot = path.resolve(params.repoDir);
   await fs.access(path.join(runtimeRoot, "dist", "index.js"));
+  const previousCredentialProbe = process.env[GATEWAY_ENV_CREDENTIAL_PROBE];
+  process.env[GATEWAY_ENV_CREDENTIAL_PROBE] = "synthetic-caller-credential";
   const state = await createOpenClawTestState({
     label: `streaming-proof-${params.label}`,
     layout: "home",
     applyEnv: false,
+  }).finally(() => {
+    if (previousCredentialProbe === undefined) {
+      delete process.env[GATEWAY_ENV_CREDENTIAL_PROBE];
+    } else {
+      process.env[GATEWAY_ENV_CREDENTIAL_PROBE] = previousCredentialProbe;
+    }
   });
   const portBlock = await getFreePortBlockWithPermissionFallback({
     offsets: [0, 1],
@@ -794,19 +1072,8 @@ async function startGatewayHarness(params: {
   const deviceIdentity = await withEnvAsync(state.env, () =>
     ensurePairedTestGatewayClientIdentity({ displayName: "streaming-proof" }),
   );
-  const gatewayEnv: NodeJS.ProcessEnv = {
-    ...state.env,
-    OPENCLAW_GATEWAY_TOKEN: "",
-    OPENCLAW_GATEWAY_PASSWORD: "",
-    OPENCLAW_SKIP_CHANNELS: "1",
-    OPENCLAW_SKIP_PROVIDERS: "1",
-    OPENCLAW_SKIP_GMAIL_WATCHER: "1",
-    OPENCLAW_SKIP_CRON: "1",
-    OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
-    OPENCLAW_SKIP_CANVAS_HOST: "1",
-    OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
-    OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(runtimeRoot, "dist", "extensions"),
-  };
+  const gatewayEnv = buildProofGatewayEnvironment(state.env, runtimeRoot);
+  await assertGatewayEnvironmentIsolation(gatewayEnv);
   const stdout: string[] = [];
   const stderr: string[] = [];
   const gateway = spawn(
@@ -945,6 +1212,11 @@ async function runSingleLane(params: {
     frames.push(event.payload as ChatEvent);
   }
 
+  const source = buildLaneSource(
+    params.lane,
+    params.lane === "tts-managed-media" ? [...params.harness.model.audioPaths][0] : undefined,
+  );
+  const forbidden = source.forbiddenTokens;
   let liveText = "";
   let maxLiveChars = 0;
   let replaceFrames = 0;
@@ -953,9 +1225,17 @@ async function runSingleLane(params: {
   let finalText = "";
   let finalMessage: unknown;
   let hasFinal = false;
+  let reconstructedPrivateSentinelLeaked = false;
+  let reconstructedFilteredSyntaxLeaked = false;
+  let reconstructedCapExceeded = false;
+  let deltaFramesChecked = 0;
+  let requiredVisibleTextPreserved = false;
+  let publishedPrefixSeen = false;
+  let publishedPrefixCleared = false;
   const snapshots: DeltaPublication[] = [];
   for (const frame of frames) {
     if (frame.state === "delta") {
+      deltaFramesChecked += 1;
       const replace = frame.replace === true;
       if (replace) {
         replaceFrames += 1;
@@ -963,6 +1243,23 @@ async function runSingleLane(params: {
       } else {
         appendFrames += 1;
         liveText += frame.deltaText;
+      }
+      if (liveText.includes(PRIVATE_SENTINEL)) {
+        reconstructedPrivateSentinelLeaked = true;
+      }
+      if (forbidden.some((token) => liveText.includes(token))) {
+        reconstructedFilteredSyntaxLeaked = true;
+      }
+      if (liveText.length > LIVE_CAP_CHARS) {
+        reconstructedCapExceeded = true;
+      }
+      if (source.requiredVisibleText && liveText.includes(source.requiredVisibleText)) {
+        requiredVisibleTextPreserved = true;
+      }
+      if (liveText.includes(TTS_PUBLISHED_PREFIX_MARKER)) {
+        publishedPrefixSeen = true;
+      } else if (publishedPrefixSeen) {
+        publishedPrefixCleared = true;
       }
       maxLiveChars = Math.max(maxLiveChars, liveText.length);
       snapshots.push({
@@ -975,6 +1272,12 @@ async function runSingleLane(params: {
       finalMessage = frame.message;
       finalText = messageText(frame.message);
       finalAfterReplace = replaceFrames > 0;
+      if (source.requiredVisibleText && finalText.includes(source.requiredVisibleText)) {
+        requiredVisibleTextPreserved = true;
+      }
+      if (publishedPrefixSeen && !finalText.includes(TTS_PUBLISHED_PREFIX_MARKER)) {
+        publishedPrefixCleared = true;
+      }
     }
   }
 
@@ -1009,14 +1312,11 @@ async function runSingleLane(params: {
         sessionKey,
         sourceForHistory(params.lane, params.harness),
       );
-  const source = buildLaneSource(
-    params.lane,
-    params.lane === "tts-managed-media" ? [...params.harness.model.audioPaths][0] : undefined,
-  );
   return {
     lane: params.lane,
     sessionKey,
-    rawSourceLength: source.source.length,
+    rawSourceLength:
+      source.source.length + (params.lane === "tts-managed-media" ? TTS_PUBLISHED_PREFIX_CHARS : 0),
     endMarker: source.endMarker,
     frames,
     snapshots,
@@ -1029,6 +1329,13 @@ async function runSingleLane(params: {
     appendFrames,
     finalAfterReplace,
     initialHistory,
+    reconstructedPrivateSentinelLeaked,
+    reconstructedFilteredSyntaxLeaked,
+    reconstructedCapExceeded,
+    deltaFramesChecked,
+    requiredVisibleTextPreserved,
+    continuedAfterPublishedItem:
+      publishedPrefixSeen && publishedPrefixCleared && finalText.includes(source.endMarker),
     latencyMs,
   };
 }
@@ -1088,6 +1395,21 @@ function historyHasContinuation(history: unknown, endMarker: string): boolean {
   return serialized.includes(HISTORY_PLACEHOLDER) || serialized.includes(endMarker);
 }
 
+function historyVisibleAssistantText(history: unknown, endMarker: string): boolean {
+  if (JSON.stringify(history ?? null).includes(HISTORY_PLACEHOLDER)) {
+    return false;
+  }
+  const record = isRecord(history) ? history : {};
+  const messages = Array.isArray(record.messages) ? record.messages : [];
+  return messages.some(
+    (message) =>
+      isRecord(message) &&
+      message.role === "assistant" &&
+      messageText(message).includes(endMarker) &&
+      !messageText(message).includes(HISTORY_PLACEHOLDER),
+  );
+}
+
 function laneForbiddenTokens(lane: LaneId, audioPath?: string): readonly string[] {
   const source = buildLaneSource(lane, audioPath);
   return source.forbiddenTokens;
@@ -1098,16 +1420,20 @@ function assertLaneResult(result: LaneResult): void {
   const check = (condition: unknown, message: string) => {
     assert(condition, `${message} ${diagnostics}`);
   };
-  check(
-    result.rawWorkloadChars > LIVE_CAP_CHARS,
-    `${result.lane}: raw workload did not exceed cap`,
-  );
-  check(result.replaceFrameCount > 0, `${result.lane}: missing replace frame`);
+  const isSmallHistory = result.lane === "small-history";
+  if (!isSmallHistory) {
+    check(
+      result.rawWorkloadChars > LIVE_CAP_CHARS,
+      `${result.lane}: raw workload did not exceed cap`,
+    );
+    check(result.replaceFrameCount > 0, `${result.lane}: missing replace frame`);
+    check(
+      result.finalAfterReplace,
+      `${result.lane}: terminal continuation did not follow replacement`,
+    );
+  }
   check(result.appendFrameCount > 0, `${result.lane}: missing append frame`);
-  check(
-    result.finalAfterReplace,
-    `${result.lane}: terminal continuation did not follow replacement`,
-  );
+  check(result.deltaFramesChecked > 0, `${result.lane}: no live delta frames checked`);
   check(result.publishedBeforeCap, `${result.lane}: no live publication before cap`);
   check(
     result.maxLiveSnapshotChars <= LIVE_CAP_CHARS,
@@ -1119,9 +1445,40 @@ function assertLaneResult(result: LaneResult): void {
   check(!result.privateSentinelLeaked, `${result.lane}: private sentinel leaked`);
   check(!result.filteredSyntaxLeaked, `${result.lane}: filtered syntax leaked`);
   check(
-    result.historyPlaceholderOrVisibleContinuation,
-    `${result.lane}: history lost placeholder and continuation`,
+    !result.reconstructedPrivateSentinelLeaked,
+    `${result.lane}: reconstructed live text leaked private sentinel`,
   );
+  check(
+    !result.reconstructedFilteredSyntaxLeaked,
+    `${result.lane}: reconstructed live text leaked filtered syntax`,
+  );
+  check(!result.reconstructedCapExceeded, `${result.lane}: reconstructed live text exceeded cap`);
+  if (result.lane === "inbound-metadata") {
+    check(
+      result.requiredVisibleTextPreserved,
+      `${result.lane}: ordinary Context answer was not preserved`,
+    );
+  }
+  check(
+    result.historyPlaceholderOrVisibleContinuation,
+    `${result.lane}: history lost placeholder or continuation`,
+  );
+  if (isSmallHistory) {
+    check(
+      result.historyVisibleTextPreserved,
+      `${result.lane}: initial history did not preserve visible assistant text`,
+    );
+    check(
+      result.reconnectHistoryVisibleTextPreserved,
+      `${result.lane}: reconnect history did not preserve visible assistant text`,
+    );
+  }
+  if (result.lane === "tts-managed-media") {
+    check(
+      result.continuedAfterPublishedItem,
+      `${result.lane}: continuation did not follow an earlier published item`,
+    );
+  }
   check(
     result.reconnectHistoryPlaceholderOrVisibleContinuation,
     `${result.lane}: reconnect history lost placeholder and continuation`,
@@ -1228,11 +1585,22 @@ async function runProof(params: {
         finalContainsEndMarker: run.finalText.includes(run.endMarker),
         privateSentinelLeaked: surfaces.includes(PRIVATE_SENTINEL),
         filteredSyntaxLeaked: forbidden.some((token) => surfaces.includes(token)),
+        reconstructedPrivateSentinelLeaked: run.reconstructedPrivateSentinelLeaked,
+        reconstructedFilteredSyntaxLeaked: run.reconstructedFilteredSyntaxLeaked,
+        reconstructedCapExceeded: run.reconstructedCapExceeded,
+        deltaFramesChecked: run.deltaFramesChecked,
+        requiredVisibleTextPreserved: run.requiredVisibleTextPreserved,
+        continuedAfterPublishedItem: run.continuedAfterPublishedItem,
         historyPlaceholderOrVisibleContinuation: historyHasContinuation(
           run.initialHistory,
           run.endMarker,
         ),
         reconnectHistoryPlaceholderOrVisibleContinuation: historyHasContinuation(
+          reconnectHistory,
+          run.endMarker,
+        ),
+        historyVisibleTextPreserved: historyVisibleAssistantText(run.initialHistory, run.endMarker),
+        reconnectHistoryVisibleTextPreserved: historyVisibleAssistantText(
           reconnectHistory,
           run.endMarker,
         ),
@@ -1381,8 +1749,11 @@ async function runBenchmarkTrial(params: {
     await delay(300);
     const run = await runSingleLane({ harness, lane: params.lane, skipHistory: true });
     const receipt = await receiptPromise;
-    if (receiptError) {
+    if (receiptError instanceof Error) {
       throw receiptError;
+    }
+    if (receiptError) {
+      throw new Error(`diagnostics.cpuProfile failed: ${JSON.stringify(receiptError)}`);
     }
     assert(receipt?.path, "diagnostics.cpuProfile did not return an artifact path");
     assert.equal(harness.model.failures.length, 0, harness.model.failures.join("\n"));
@@ -1467,20 +1838,53 @@ function renderMarkdown(summary: {
       "",
       "The script launched the shipped `dist/index.js gateway` entrypoint, drove real WebSocket `chat.send` / `agent.wait` turns, and checked each lane across live deltas, the terminal frame, `chat.history`, and a new connection after reconnect.",
       "",
-      "| Lane | Raw chars | Replace frames | Terminal after replace | Max live | Final live | Terminal | Private leak | Filter leak | History | TTS |",
-      "| --- | ---: | ---: | --- | ---: | ---: | ---: | --- | --- | --- | --- |",
+      "| Lane | Raw chars | Delta frames | Replace frames | Terminal after replace | Max live | Final live | Terminal | Frame leak | Reconstructed leak | Required text | Continued after publish | History | TTS |",
+      "| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- | --- | --- | --- | --- | --- |",
     );
     for (const lane of summary.lanes) {
       const tts = lane.tts
         ? `speech=${lane.tts.speechRequests}, tool=${lane.tts.toolCalls}, wav=${lane.tts.validWave}, file=${lane.tts.audioFileFound}`
         : "n/a";
+      const frameLeak = lane.privateSentinelLeaked || lane.filteredSyntaxLeaked ? "FAIL" : "pass";
+      const reconstructedLeak =
+        lane.reconstructedPrivateSentinelLeaked ||
+        lane.reconstructedFilteredSyntaxLeaked ||
+        lane.reconstructedCapExceeded ||
+        lane.deltaFramesChecked === 0
+          ? "FAIL"
+          : "pass";
+      const requiredText =
+        lane.lane === "inbound-metadata"
+          ? lane.requiredVisibleTextPreserved
+            ? "pass"
+            : "FAIL"
+          : "n/a";
+      const continued =
+        lane.lane === "tts-managed-media"
+          ? lane.continuedAfterPublishedItem
+            ? "pass"
+            : "FAIL"
+          : "n/a";
+      const history =
+        lane.lane === "small-history"
+          ? lane.historyVisibleTextPreserved && lane.reconnectHistoryVisibleTextPreserved
+            ? "visible"
+            : "FAIL"
+          : lane.historyPlaceholderOrVisibleContinuation &&
+              lane.reconnectHistoryPlaceholderOrVisibleContinuation
+            ? "pass"
+            : "FAIL";
+      const terminalAfterReplace =
+        lane.lane === "small-history" ? "n/a" : lane.finalAfterReplace ? "pass" : "FAIL";
       lines.push(
-        `| ${lane.lane} | ${lane.rawWorkloadChars} | ${lane.replaceFrameCount} | ${lane.finalAfterReplace ? "pass" : "FAIL"} | ${lane.maxLiveSnapshotChars} | ${lane.finalLiveChars} | ${lane.terminalChars} | ${lane.privateSentinelLeaked ? "FAIL" : "pass"} | ${lane.filteredSyntaxLeaked ? "FAIL" : "pass"} | ${lane.historyPlaceholderOrVisibleContinuation && lane.reconnectHistoryPlaceholderOrVisibleContinuation ? "pass" : "FAIL"} | ${tts} |`,
+        `| ${lane.lane} | ${lane.rawWorkloadChars} | ${lane.deltaFramesChecked} | ${lane.replaceFrameCount} | ${terminalAfterReplace} | ${lane.maxLiveSnapshotChars} | ${lane.finalLiveChars} | ${lane.terminalChars} | ${frameLeak} | ${reconstructedLeak} | ${requiredText} | ${continued} | ${history} | ${tts} |`,
       );
     }
     lines.push(
       "",
-      "History checks accept either the documented oversized-message placeholder or a visible continuation marker. The 128 KiB single-message history limit is existing shipped behavior.",
+      "Reconstructed leak checks replay every live delta frame in order and check the accumulated client-visible text for private sentinels, filtered syntax, and the live cap. The inbound-metadata lane also requires the ordinary Context answer. The tts-managed-media lane requires visible continuation after an earlier progress item was published.",
+      "",
+      "History checks accept either the documented oversized-message placeholder or a visible continuation marker. The under-limit small-history lane requires visible assistant text in both the initial and reconnect reads. The 128 KiB single-message history limit is existing shipped behavior.",
       "",
     );
   }
