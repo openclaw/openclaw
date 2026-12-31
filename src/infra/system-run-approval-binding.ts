@@ -33,6 +33,7 @@ import {
   hasPosixShellStartupBeforeInlineCommand,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
+import { captureApprovedCwdSnapshot, type ApprovedCwdSnapshot } from "./system-run-cwd-binding.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
@@ -272,6 +273,8 @@ async function prepareLoginLauncher(argv: string[], cwd: string, env: NodeJS.Pro
 export async function prepareLoginOperation(params: {
   host: "gateway" | "node";
   payload?: SystemRunMutableFileBindingCommand;
+  launcherEnv?: NodeJS.ProcessEnv;
+  approvedCwdSnapshot?: ApprovedCwdSnapshot;
   nodeId?: string;
   approvalsFile?: ExecApprovalsFile;
   argv: string[];
@@ -312,7 +315,15 @@ export async function prepareLoginOperation(params: {
       }
     }
   }
-  const prepared = await prepareLoginLauncher(argv, cwd, env);
+  let approvedCwdSnapshot = params.approvedCwdSnapshot;
+  if (params.host === "node" && !approvedCwdSnapshot) {
+    const captured = await captureApprovedCwdSnapshot(cwd);
+    if (!captured.ok) {
+      return captured;
+    }
+    approvedCwdSnapshot = captured.snapshot;
+  }
+  const prepared = await prepareLoginLauncher(argv, cwd, params.launcherEnv ?? env);
   if (!prepared.ok) {
     return prepared;
   }
@@ -333,7 +344,9 @@ export async function prepareLoginOperation(params: {
       params.host,
       params.nodeId ?? null,
       params.agentId ?? null,
-      cwd,
+      approvedCwdSnapshot
+        ? [cwd, String(approvedCwdSnapshot.stat.dev), String(approvedCwdSnapshot.stat.ino)]
+        : cwd,
       normalizeSystemRunEnvEntries(params.overrides).toSorted(([a], [b]) =>
         a < b ? -1 : a > b ? 1 : 0,
       ),
@@ -356,6 +369,7 @@ export async function prepareLoginOperation(params: {
   return {
     ok: true as const,
     operation,
+    approvedCwdSnapshot,
     binding: prepared.binding,
     directOperand:
       payload?.kind === "argv" && payload.argv === argv

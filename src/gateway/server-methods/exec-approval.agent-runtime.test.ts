@@ -266,8 +266,8 @@ describe("exec approval signed agent runtime", () => {
       const cron = "cron" in input;
       const credential = "ghp_" + "a".repeat(36);
       const prefix = cron ? `echo ${"x".repeat(234)} ` : "echo ";
-      const command = prefix + credential;
-      const masked = prefix + "ghp_aa…aaaa";
+      const command = prefix + credential + (cron ? "" : " re\u200Bports re\\u{200B}ports");
+      const masked = prefix + "ghp_aa…aaaa" + (cron ? "" : " re\\u{200B}ports re\\\\u{200B}ports");
       await withApproval(testContext, async (fixture) => {
         const opts = requestOptions(identity(false));
         if (cron) {

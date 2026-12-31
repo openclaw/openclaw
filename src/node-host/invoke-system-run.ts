@@ -673,6 +673,7 @@ async function evaluateSystemRunPolicyPhase(
   const approvalContextBound = policy.approvedByAsk || fallbackRequest;
   const hardenedPaths = await hardenApprovedExecutionPaths({
     approvedByAsk: approvalContextBound,
+    approvedCwdSnapshot: login?.approvedCwdSnapshot,
     argv: parsed.argv,
     shellCommand: parsed.shellPayload,
     cwd: parsed.cwd,
@@ -681,7 +682,7 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny(hardenedPaths.message);
   }
   let executionCwd = hardenedPaths.cwd;
-  let approvedCwdSnapshot = approvalContextBound ? hardenedPaths.approvedCwdSnapshot : undefined;
+  let approvedCwdSnapshot = hardenedPaths.approvedCwdSnapshot;
   if (security === "allowlist" && !approvedCwdSnapshot) {
     const capturedCwd = await captureApprovedCwdSnapshot(executionCwd ?? process.cwd());
     if (!capturedCwd.ok) {

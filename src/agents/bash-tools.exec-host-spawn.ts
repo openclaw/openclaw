@@ -10,37 +10,46 @@ import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getShellConfig, type ShellConfig } from "./shell-utils.js";
 
-export async function prepareHostExecSpawn(params: {
-  command: string;
-  execCommand?: string;
-  reviewedShell?: ShellConfig;
-  workdir: string;
+type HostShellEnvironment = {
   env: Record<string, string>;
-  shellPathBaseline?: string;
   pathPrepend?: string[];
   githubProfileDir?: string;
-  usePty: boolean;
-  acceptsInput?: boolean;
-}) {
+};
+
+export function prepareHostShellEnvironment(params: HostShellEnvironment) {
+  const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
+  const pathPrepend = githubBinDir
+    ? [githubBinDir, ...(params.pathPrepend ?? [])]
+    : params.pathPrepend;
+  const env = omitGatewayCredentialEnv(params.env);
+  if (process.platform !== "win32" && pathPrepend?.length) {
+    const key = findPathKey(env);
+    const shellPath = removePathPrepend(env[key], pathPrepend);
+    if (shellPath !== undefined) {
+      return { env: { ...env, [key]: shellPath }, githubBinDir, pathPrepend };
+    }
+  }
+  return { env, githubBinDir, pathPrepend };
+}
+
+export async function prepareHostExecSpawn(
+  params: HostShellEnvironment & {
+    command: string;
+    execCommand?: string;
+    reviewedShell?: ShellConfig;
+    workdir: string;
+    shellPathBaseline?: string;
+    usePty: boolean;
+    acceptsInput?: boolean;
+  },
+) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
     const { shell, args: shellArgs } = params.reviewedShell ?? (await getShellConfig());
-    const env = omitGatewayCredentialEnv(params.env);
+    const { env, githubBinDir, pathPrepend } = prepareHostShellEnvironment(params);
     let shellPathBaseline = params.shellPathBaseline;
     let commandWithPathPrepend = params.execCommand ?? params.command;
-    const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
-    const pathPrepend = githubBinDir
-      ? [githubBinDir, ...(params.pathPrepend ?? [])]
-      : params.pathPrepend;
-    if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
+    if (process.platform !== "win32" && pathPrepend?.length) {
       shellPathBaseline = removePathPrepend(shellPathBaseline, pathPrepend);
-      const pathKey = findPathKey(env);
-      const currentPath = env[pathKey];
-      if (currentPath) {
-        const newPath = removePathPrepend(currentPath, pathPrepend);
-        if (newPath !== undefined) {
-          env[pathKey] = newPath;
-        }
-      }
       commandWithPathPrepend = prependShellPath(
         commandWithPathPrepend,
         env,

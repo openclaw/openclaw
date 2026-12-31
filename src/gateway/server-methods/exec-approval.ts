@@ -245,7 +245,10 @@ export function createExecApprovalHandlers(
         });
         // Enforce admission on the original as well: masking must not make an
         // over-limit command admissible or hide a suffix by expanding short values.
-        const originalDisplay = sanitizeExecApprovalDisplayTextWithStatus(effectiveCommandText);
+        const originalDisplay = sanitizeExecApprovalDisplayTextWithStatus(
+          effectiveCommandText,
+          loginOperation,
+        );
         const maskedCommand = maskExecApprovalCommand(
           effectiveCommandText,
           approvalContext.plan?.argv,
@@ -253,7 +256,7 @@ export function createExecApprovalHandlers(
         const sanitizedCommandDisplay =
           maskedCommand === effectiveCommandText
             ? originalDisplay
-            : sanitizeExecApprovalDisplayTextWithStatus(maskedCommand);
+            : sanitizeExecApprovalDisplayTextWithStatus(maskedCommand, loginOperation);
         if (
           originalDisplay.truncated ||
           originalDisplay.oversized ||
@@ -335,7 +338,7 @@ export function createExecApprovalHandlers(
           ? {
               ...grant,
               kind: "standing-grant",
-              command: boundExecApprovalVisibleText(maskedCommand, 256),
+              command: boundExecApprovalVisibleText(sanitizedCommandText, 256),
             }
           : p.scope;
         const cwd = effectiveCwd
@@ -346,9 +349,10 @@ export function createExecApprovalHandlers(
           commandPreview:
             host === "node" || !approvalContext.commandPreview
               ? undefined
-              : sanitizeExecApprovalDisplayText(
+              : sanitizeExecApprovalDisplayTextWithStatus(
                   maskExecApprovalCommand(approvalContext.commandPreview),
-                ),
+                  loginOperation,
+                ).text,
           commandArgv: host === "node" ? undefined : effectiveCommandArgv,
           envKeys: envBinding.envKeys.length > 0 ? envBinding.envKeys : undefined,
           systemRunBinding: systemRunBinding?.binding ?? null,

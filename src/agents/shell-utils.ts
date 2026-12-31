@@ -14,6 +14,7 @@ import { getBinDir } from "./config.js";
 
 export type ShellConfig = {
   shell: string;
+  argv0?: string;
   args: string[];
   commandTransport: "argv" | "stdin";
 };

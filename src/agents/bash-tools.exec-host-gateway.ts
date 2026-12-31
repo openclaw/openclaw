@@ -91,6 +91,7 @@ import {
   resolveExecHostApprovalContext,
   sendExecApprovalFollowupResult,
 } from "./bash-tools.exec-host-shared.js";
+import { prepareHostShellEnvironment } from "./bash-tools.exec-host-spawn.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
@@ -146,7 +147,7 @@ export async function processGatewayAllowlist(
   const requiresInlineEvalApproval = inlineEvalFact(params, allowlistEval) !== null;
   const inspectionSegments = segmentsForInspection(allowlistEval.segments);
   const startup = inspectionSegments.filter(hasSegmentLoginStartup);
-  const reviewedShell =
+  let reviewedShell =
     startup.length > 0 &&
     (hostSecurity === "allowlist" || hostAsk === "always" || requiresInlineEvalApproval) &&
     hostSecurity !== "deny"
@@ -162,6 +163,7 @@ export async function processGatewayAllowlist(
   const login = reviewedShell
     ? await prepareLoginOperation({
         host: "gateway",
+        launcherEnv: prepareHostShellEnvironment(params).env,
         payload: allowlistEval.analysisOk
           ? { kind: "segments", segments: allowlistEval.segments }
           : { kind: "shell", text: params.command },
@@ -174,6 +176,13 @@ export async function processGatewayAllowlist(
     : undefined;
   if (login && !login.ok) {
     return deny(login.message);
+  }
+  if (reviewedShell && !reviewedShell.shell.includes("/")) {
+    const launcher = login?.execution.resolvedPath;
+    if (!launcher) {
+      return deny("SYSTEM_RUN_DENIED: approval requires a resolved shell executable");
+    }
+    reviewedShell = { ...reviewedShell, shell: launcher, argv0: reviewedShell.shell };
   }
   const savedLogin = login && matchLoginApproval(approvals.allowlist, login.operation);
   const analysisOk = allowlistEval.analysisOk;

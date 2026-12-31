@@ -75,9 +75,7 @@ export function sanitizeExecApprovalDisplayText(commandText: string): string {
 }
 
 export function sanitizeExecApprovalDirectory(cwd: string, loginOperation?: string): string {
-  return sanitizeExecApprovalDisplayTextInternal(cwd, {
-    escapeBackslashes: Boolean(loginOperation),
-  }).text;
+  return sanitizeExecApprovalDisplayTextWithStatus(cwd, loginOperation).text;
 }
 
 export function boundExecApprovalVisibleText(text: string, maxChars: number): string {
@@ -106,8 +104,11 @@ export function truncateExecApprovalCommand(text: string, maxChars: number): str
 
 export function sanitizeExecApprovalDisplayTextWithStatus(
   commandText: string,
+  loginOperation?: string,
 ): SanitizedExecApprovalDisplayText {
-  return sanitizeExecApprovalDisplayTextInternal(commandText);
+  return sanitizeExecApprovalDisplayTextInternal(commandText, {
+    escapeBackslashes: Boolean(loginOperation),
+  });
 }
 
 export function sanitizeExecApprovalWarningText(warningText: string): string {

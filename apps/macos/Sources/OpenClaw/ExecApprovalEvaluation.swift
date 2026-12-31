@@ -287,12 +287,13 @@ enum ExecLoginApproval {
     static func operation(
         command: [String],
         launchers: [ExecCommandResolution],
-        cwd: String,
+        directory: ExecApprovalCwdSnapshot?,
         env: [String: String]?,
         agentId: String?,
         nodeId: String?) -> String?
     {
-        guard !launchers.isEmpty else { return nil }
+        guard !launchers.isEmpty, let directory else { return nil }
+        let cwd = directory.path
         var identities: [[Any]] = []
         for launcher in launchers {
             guard let path = launcher.resolvedPath, let real = launcher.resolvedRealPath,
@@ -324,7 +325,8 @@ enum ExecLoginApproval {
         }
         let entries = (env ?? [:]).sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
             .map { [$0.key, $0.value] }
-        let context: [Any] = ["node", nodeId as Any, agentId as Any, cwd, entries, identities]
+        let location = [cwd, String(directory.device), String(directory.inode)]
+        let context: [Any] = ["node", nodeId as Any, agentId as Any, location, entries, identities]
         guard let digest = self.digest(context) else { return nil }
         return self.digest([digest, command])
     }
@@ -368,7 +370,7 @@ enum ExecApprovalEvaluator {
             let operation = ExecLoginApproval.operation(
                 command: command,
                 launchers: launchers,
-                cwd: effectiveCwd,
+                directory: ExecCommandResolution.captureApprovalCwdSnapshot(effectiveCwd),
                 env: envOverrides,
                 agentId: normalizedAgentId,
                 nodeId: nodeId)

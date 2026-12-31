@@ -1315,6 +1315,37 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "rejects a different directory at the same path after login preparation",
+    async () => {
+      const parent = fixtureDir("login-directory-");
+      const cwd = path.join(parent, "work");
+      fs.mkdirSync(cwd);
+      const rawCommand = "/bin/cat report.txt";
+      const prepared = await buildSystemRunApprovalPlan({
+        command: buildNodeShellCommand(rawCommand, "linux"),
+        rawCommand,
+        cwd,
+        agentId: "main",
+      });
+      requireApprovalPlan(prepared);
+      const request = {
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      } as const;
+      fs.writeFileSync(path.join(cwd, "report.txt"), "original");
+      expectOk((await runLocal(request)).sendInvokeResult);
+      fs.renameSync(cwd, path.join(parent, "old"));
+      fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(cwd, "report.txt"), "replacement");
+      const changed = await runLocal(request);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "review this login operation");
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["script", "interpreter"])(
     "checks the named %s in a login command at approval and immediately before use",
     async (target) => {

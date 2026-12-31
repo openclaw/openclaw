@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { maskExecApprovalCommand } from "../infra/exec-approval-command-display.js";
 import {
   buildExecApprovalPendingReplyPayload,
   buildExecApprovalUnavailableReplyPayload,
@@ -14,7 +15,10 @@ import {
   type ExecApprovalInitiatingSurfaceState,
   resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
-import { sanitizeExecApprovalDirectory } from "../infra/exec-approval-text-sanitize.js";
+import {
+  sanitizeExecApprovalDirectory,
+  sanitizeExecApprovalDisplayTextWithStatus,
+} from "../infra/exec-approval-text-sanitize.js";
 import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   minSecurity,
@@ -407,6 +411,7 @@ export function buildExecApprovalPendingToolResult(params: {
   loginOperation?: string;
   host: "gateway" | "node";
   command: string;
+  nodeArgv?: string[];
   cwd: string | undefined;
   warningText: string;
   approvalId: string;
@@ -421,7 +426,12 @@ export function buildExecApprovalPendingToolResult(params: {
 }): AgentToolResult<ExecToolDetails> {
   const request = {
     host: params.host,
-    command: params.command,
+    command: params.loginOperation
+      ? sanitizeExecApprovalDisplayTextWithStatus(
+          maskExecApprovalCommand(params.command, params.nodeArgv),
+          params.loginOperation,
+        ).text
+      : params.command,
     cwd:
       params.loginOperation && params.cwd
         ? sanitizeExecApprovalDirectory(params.cwd, params.loginOperation)

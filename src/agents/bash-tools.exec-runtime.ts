@@ -760,6 +760,9 @@ export async function runExecProcess({
               ...spawnBase,
               mode: "child",
               argv: spawnSpec.argv,
+              ...(!opts.githubProfileDir && opts.reviewedShell?.argv0
+                ? { argv0: opts.reviewedShell.argv0 }
+                : {}),
               stdinMode: spawnSpec.stdinMode,
               ...("input" in spawnSpec ? { input: spawnSpec.input } : {}),
               ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),

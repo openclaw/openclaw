@@ -92,6 +92,33 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
+  it("binds a bare shell to the launch path before applying command prefixes", async () => {
+    vi.stubEnv("SHELL", "bash");
+    fs.symlinkSync("/bin/sh", path.join(binDir, "bash"));
+    const reviewed = fs.existsSync("/usr/bin/bash") ? "/usr/bin/bash" : "/bin/bash";
+    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+      method === "exec.approval.request"
+        ? { status: "accepted", id: "login-path" }
+        : { decision: "allow-once" },
+    );
+    const tool = createExecTool({
+      host: "gateway",
+      agentId: "main",
+      mode: "ask",
+      cwd: root,
+      messageProvider: "webchat",
+      pathPrepend: [binDir],
+    });
+    await tool.execute("login-path", { command: "/bin/bash -lc true" });
+    expect(spawn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        argv: [reviewed, "--noprofile", "--norc", "-c", expect.any(String)],
+        argv0: "bash",
+        env: expect.objectContaining({ OPENCLAW_PREPEND_PATH: binDir }),
+      }),
+    );
+  });
+
   it("launches the reviewed outer shell when a preferred shell appears during approval", async () => {
     vi.stubEnv("SHELL", undefined);
     const reviewed = fs.existsSync("/usr/bin/bash") ? "/usr/bin/bash" : "/bin/bash";

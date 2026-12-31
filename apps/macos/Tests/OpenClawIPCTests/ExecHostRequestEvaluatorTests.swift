@@ -41,20 +41,20 @@ struct ExecHostRequestEvaluatorTests {
         #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "-il", script]))
         #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--rcfile", "-l", script]))
         #expect(!ExecLoginApproval.applies(to: ["/bin/sh", "-c", "/bin/echo ok"]))
-        func operation(_ argv: [String], node: String = "node-1") -> String? {
+        func operation(_ argv: [String], node: String = "node-1", inode: UInt64 = 9_007_199_254_740_993) -> String? {
             ExecLoginApproval.operation(
                 command: argv,
                 launchers: ExecLoginApproval.launchers(command: argv, cwd: "/private/tmp", env: [:]) ?? [],
-                cwd: "/private/tmp",
+                directory: ExecApprovalCwdSnapshot(path: "/private/tmp", device: 17, inode: inode),
                 env: ["Z": "2", "A": "1"],
                 agentId: "main",
                 nodeId: node)
         }
-        #expect(operation(command) == "b6529905df3e4a968df79a23efc28b29880c87c00c051326889fc0078c4d4d15")
+        #expect(operation(command) == "9ad8b943edd84e352a5d0e9c00e90f0f4235f8a4cae6c7b7d11a4bce919d5ed2")
         #expect(operation(["/bin/sh", "-c", "/bin/bash -lc 'echo ok'"]) ==
-            "5a940df569b324d926e2dbb8bef19a1eb12473994ded2f3214ea14923aa9aba5")
+            "6b1ec9c91e8a063ff48a488a36f280dba38996a728176ee918fe984f9c2601cd")
         #expect(operation(["/bin/sh", "-c", "/usr/bin/env /bin/bash -lc 'echo ok'"]) ==
-            "579ca9626c05b8c60d490468d85d8894eb9b2566f601a2229791ec11099c5e87")
+            "d65b97feb62f38190c5e951d9d42718ec464ff1cc99e3774b5e1217526c2a457")
         for prefix in ["command", "command -p --", "exec --"] {
             #expect(operation(["/bin/sh", "-c", "\(prefix) /bin/bash -lc true"]) != nil)
         }
@@ -66,9 +66,10 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation(["/bin/sh", "-c", "/bin/sh -c '/bin/echo ok'"]) == nil)
         #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
         let wrapped = ["/usr/bin/env"] + command
-        #expect(operation(wrapped) == "ee21dd74fc86bd20ad09036e3acb3687dca1c0e806ed21f239352708fa1931bc")
+        #expect(operation(wrapped) == "a6216a308e1ec0ad65640c69e3485c26fdac85f067869521163b60d5067b6912")
         #expect(operation(["/usr/bin/env"] + wrapped) ==
-            "59f75464811490864dd1f0f7d5d0a39348f284760025bbb989cd3326f690f99d")
+            "80a5ad91419bb27f628719ff565d80a97dbdbb47d014aa3db432e56b18d194d1")
+        #expect(operation(command) != operation(command, inode: 9_007_199_254_740_992))
         #expect(operation(command) != operation(command, node: "node-2"))
         #expect(operation(command) != operation(["/bin/sh", "-lc", "/bin/echo", "ok"]))
     }
@@ -167,7 +168,12 @@ struct ExecHostRequestEvaluatorTests {
         let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
         func operation() -> String? {
             ExecLoginApproval.operation(
-                command: command, launchers: launchers, cwd: "/", env: nil, agentId: "main", nodeId: "node-1")
+                command: command,
+                launchers: launchers,
+                directory: ExecCommandResolution.captureApprovalCwdSnapshot(dir.path),
+                env: nil,
+                agentId: "main",
+                nodeId: "node-1")
         }
         #expect(operation() == nil)
         try Data("echo first".utf8).write(to: file)

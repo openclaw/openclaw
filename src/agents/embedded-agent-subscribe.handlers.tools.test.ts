@@ -1336,7 +1336,8 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
         const { ctx } = createTestContext();
         const onToolResult = vi.fn();
         ctx.params.onToolResult = onToolResult;
-        const command = "/bin/echo  hello";
+        const credential = "ghp_" + "a".repeat(36);
+        const command = `/bin/echo  ${credential} re\u200Bports re\\u{200B}ports`;
         const result = buildExecApprovalPendingToolResult({
           host,
           agentId: "reports-east",
@@ -1365,7 +1366,8 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
           content?.type === "text" ? content.text : "",
           requireString(reply.text, "reply"),
         ]) {
-          expect(text).toContain(command);
+          expect(text).not.toContain(credential);
+          expect(text).toContain("/bin/echo  ghp_aa…aaaa re\\u{200B}ports re\\\\u{200B}ports");
           expect(text).toContain(warningText);
           expect(text).not.toContain("/approve 12345678 allow-");
           if (warningText === LOGIN_APPROVAL_WARNING) {

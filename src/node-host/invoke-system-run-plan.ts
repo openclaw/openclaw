@@ -129,6 +129,7 @@ function buildSystemRunPrepareCoverageEnv(params: {
 
 export async function hardenApprovedExecutionPaths(params: {
   approvedByAsk: boolean;
+  approvedCwdSnapshot?: ApprovedCwdSnapshot;
   argv: string[];
   shellCommand: string | null;
   cwd: string | undefined;
@@ -146,19 +147,23 @@ export async function hardenApprovedExecutionPaths(params: {
       ok: true,
       argv: params.argv,
       cwd: params.cwd,
-      approvedCwdSnapshot: undefined,
+      approvedCwdSnapshot: params.approvedCwdSnapshot,
     };
   }
 
-  const canonicalCwd = await captureApprovedCwdSnapshot(params.cwd ?? process.cwd());
-  if (!canonicalCwd.ok) {
-    return canonicalCwd;
+  let approvedCwdSnapshot = params.approvedCwdSnapshot;
+  if (!approvedCwdSnapshot) {
+    const canonicalCwd = await captureApprovedCwdSnapshot(params.cwd ?? process.cwd());
+    if (!canonicalCwd.ok) {
+      return canonicalCwd;
+    }
+    approvedCwdSnapshot = canonicalCwd.snapshot;
   }
   const hardened = {
     ok: true as const,
     argv: params.argv,
-    cwd: canonicalCwd.snapshot.cwd,
-    approvedCwdSnapshot: canonicalCwd.snapshot,
+    cwd: approvedCwdSnapshot.cwd,
+    approvedCwdSnapshot,
   };
 
   if (await isAmbiguousShellScriptPath(params.argv[0] ?? "", hardened.cwd)) {
@@ -287,6 +292,7 @@ export async function buildSystemRunApprovalPlan(
         host: "node",
         argv: hardening.argv,
         cwd: hardening.cwd,
+        approvedCwdSnapshot: hardening.approvedCwdSnapshot,
         agentId,
         env: preparedEnv.env,
         overrides: preparedEnv.overrides,

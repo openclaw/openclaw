@@ -173,7 +173,7 @@ enum ExecHostExecutor {
                     return ExecLoginApproval.operation(
                         command: executionCommand,
                         launchers: context.allowlistResolutions,
-                        cwd: effectiveCwd,
+                        directory: approvedCwdSnapshot,
                         env: request.env,
                         agentId: context.agentId,
                         nodeId: request.nodeId) == expected
