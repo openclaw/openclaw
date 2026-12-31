@@ -1,6 +1,8 @@
+import type { Message } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
 import {
-  captureAgent,
+  model,
+  createTurnSequenceStream,
   makeAssistantMessage,
   makeCall,
   makeTool,
@@ -8,6 +10,7 @@ import {
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { setInternalToolRepeatPolicy } from "../../packages/agent-core/src/internal-hooks.js";
 import { Agent, runAgentLoop, convertToLlm, type AgentMessage } from "./agent-core.js";
+import { restoreSplitResponses } from "./provider-stream-shared.js";
 
 it.each(
   ["agent", "loop"].flatMap((entry) =>
@@ -18,7 +21,6 @@ it.each(
 )(
   "saves one complete SDK response (entry=$entry, async=$asyncCall, recovery=$attempts)",
   async ({ entry, asyncCall, attempts }) => {
-    const model = captureAgent([]).agent.state.model;
     const call = { ...makeCall("read", "lookup"), ...(asyncCall ? { async: true as const } : {}) };
     const first = {
       ...makeAssistantMessage([
@@ -98,28 +100,27 @@ it.each(
     expect(assistants[1]).toMatchObject({ responseId: "second", content: answer.content });
     expect(executed).toEqual(["read"]);
     expect(requests).toHaveLength(2);
+    const latest = new Map(assistants.map((row) => [row.responseId, row]));
+    const retained = saved.filter(
+      (row) => row.role !== "assistant" || latest.get(row.responseId) === row,
+    );
+    let replay: AgentMessage[] = [];
     const reopened = new Agent({
-      initialState: { model, messages: saved, tools },
+      initialState: { model, messages: retained, tools },
       streamFn: (_model, context) => {
-        const assistant = context.messages.find(
-          (row) => row.role === "assistant" && row.responseId === "first",
-        );
-        expect(assistant).toMatchObject({ content: first.content });
-        const at = context.messages.indexOf(assistant!);
-        expect(context.messages[at + 1]).toMatchObject({
-          role: "toolResult",
-          toolCallId: "lookup",
-        });
+        replay = context.messages;
         return reply(answer);
       },
     });
     await reopened.prompt("Continue.");
+    const at = replay.findIndex((row) => row.role === "assistant" && row.responseId === "first");
+    expect(replay[at]).toMatchObject({ content: first.content });
+    expect(replay[at + 1]).toMatchObject({ role: "toolResult", toolCallId: "lookup" });
     expect(executed).toEqual(["read"]);
   },
 );
 
 it("does not resume a settled SDK response after a terminal async tool", async () => {
-  const model = captureAgent([]).agent.state.model;
   let requests = 0;
   const call = { ...makeCall("read", "async-read"), async: true as const };
   const response = {
@@ -162,4 +163,78 @@ it("does not resume a settled SDK response after a terminal async tool", async (
     code: "openclaw_transcript_not_continuable",
   });
   expect(requests).toBe(1);
+});
+
+it.each([0, 1])(
+  "lets an SDK listener stop a synchronous call before execution (recovery=%i)",
+  async (attempts) => {
+    const executed: string[] = [];
+    const call = makeCall("read", "lookup");
+    const agent = new Agent({
+      initialState: { model, tools: [makeTool("read", executed)] },
+      streamFn: createTurnSequenceStream([[call], [{ type: "text", text: "Unexpected" }]]),
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
+    const rows: AgentMessage[] = [];
+    agent.subscribe((event) => {
+      if (event.type === "message_end") {
+        rows.push(event.message);
+        if (event.message.role === "assistant") {
+          agent.abort();
+        }
+      }
+    });
+    await agent.prompt("Read.");
+    expect(rows[1]).toMatchObject({ role: "assistant", content: [call] });
+    expect(executed).toEqual([]);
+  },
+);
+
+it("continues a paused SDK response once with its own results even when IDs are reused", async () => {
+  const executed: string[] = [];
+  const requests: Message[][] = [];
+  const tools = [makeTool("read", executed), makeTool("search", executed)];
+  const draft = { type: "text" as const, text: "Still checking." };
+  const agent = new Agent({
+    initialState: { model, tools },
+    prepareNextTurnWithContext: ({ toolResults }) =>
+      toolResults.length ? { stop: true } : undefined,
+    streamFn: createTurnSequenceStream(
+      [
+        [makeCall("read", "same"), draft],
+        [makeCall("search", "same"), draft],
+        [{ type: "text", text: "Done." }],
+      ],
+      requests,
+    ),
+  });
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  const saved: AgentMessage[] = [];
+  agent.subscribe((event) => {
+    if (event.type === "message_end") {
+      saved.push(structuredClone(event.message));
+    }
+  });
+  await agent.prompt("Check.");
+  expect(requests).toHaveLength(1);
+  await agent.continue();
+  expect(requests).toHaveLength(2);
+  await agent.continue();
+  expect(executed).toEqual(["read", "search"]);
+  const pairs = [
+    { role: "assistant", content: [{ type: "toolCall", name: "read" }, draft] },
+    { role: "toolResult", toolName: "read" },
+    { role: "assistant", content: [{ type: "toolCall", name: "search" }, draft] },
+    { role: "toolResult", toolName: "search" },
+  ];
+  expect(requests[2]?.slice(1)).toMatchObject(pairs);
+  const ordered = convertToLlm(requests[2] ?? []);
+  expect(restoreSplitResponses(ordered)).toEqual(ordered);
+  const reopened = new Agent({
+    initialState: { model, tools, messages: saved },
+    streamFn: createTurnSequenceStream([[{ type: "text", text: "Reopened." }]], requests),
+  });
+  await reopened.prompt("Continue.");
+  expect(requests[3]?.slice(1, 5)).toMatchObject(pairs);
+  expect(executed).toEqual(["read", "search"]);
 });

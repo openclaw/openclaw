@@ -100,6 +100,7 @@ describe("Google continuation through managed HTTP", () => {
         );
         expect(messages).toMatchObject([
           { role: "user" },
+          { role: "toolResult", toolCallId: "call_1", isError: false },
           {
             role: "assistant",
             provider: model.provider,
@@ -108,10 +109,10 @@ describe("Google continuation through managed HTTP", () => {
             content: [
               { type: "text", ...lead },
               { type: "toolCall", id: "call_1", thoughtSignature },
+              { type: "text", ...draft },
             ],
+            endTurn: false,
           },
-          { role: "toolResult", toolCallId: "call_1", isError: false },
-          { role: "assistant", content: [{ type: "text", ...draft }] },
           { role: "assistant", content: [{ type: "text", ...answer }], stopReason: "stop" },
         ]);
         const history = convertToLlm([

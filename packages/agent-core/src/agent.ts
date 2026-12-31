@@ -367,7 +367,7 @@ export class Agent {
       lastMessage.role === "assistant" &&
       lastMessage.stopReason !== "error" &&
       lastMessage.stopReason !== "aborted" &&
-      !canResumeSplitAnswer(lastMessage)
+      !canResumeSplitAnswer(lastMessage, this.mutableState.messages)
     ) {
       throw new TranscriptNotContinuableError(lastMessage.role);
     }

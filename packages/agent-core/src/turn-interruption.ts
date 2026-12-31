@@ -9,13 +9,25 @@ export function canResumeSplitAnswer(
     AssistantMessage,
     "stopReason" | "endTurn" | "openclawSplitAnswer" | "openclawToolTurnEnded" | "content"
   >,
+  messages: readonly AgentMessage[],
 ): boolean {
-  return (
-    isPendingSplitAnswer(message) &&
-    !message.openclawToolTurnEnded &&
-    message.endTurn === false &&
-    !message.content.some((item) => item.type === "toolCall")
+  if (
+    !isPendingSplitAnswer(message) ||
+    message.openclawToolTurnEnded ||
+    message.endTurn !== false
+  ) {
+    return false;
+  }
+  const pending = new Set(
+    message.content.flatMap((item) => (item.type === "toolCall" ? [item.id] : [])),
   );
+  for (let i = messages.length - 2; i >= 0 && pending.size; i--) {
+    const row = messages[i];
+    if (row?.role !== "toolResult" || !pending.delete(row.toolCallId)) {
+      return false;
+    }
+  }
+  return pending.size === 0;
 }
 
 export function createFailureMessage(

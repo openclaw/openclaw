@@ -11,13 +11,13 @@ export function replaceAssistantFragments(
   message: AssistantHistoryMessage,
 ) {
   const last = parts.at(-1);
-  const first = last ? messages.indexOf(last) : -1;
-  if (first < 0) {
+  const position = last ? messages.lastIndexOf(last) : -1;
+  if (position < 0) {
     return messages;
   }
   const owned = new Set<AgentMessage>(parts);
   return messages.flatMap((row, index) =>
-    index === first ? [message] : owned.has(row) ? [] : [row],
+    index === position ? [message] : owned.has(row) ? [] : [row],
   );
 }
 
@@ -26,6 +26,8 @@ export function createSdkCompletionStream(
   completed?: (parts: readonly AssistantHistoryMessage[], message: AssistantHistoryMessage) => void,
 ) {
   let pending: Completion[] = [];
+  let completion: AssistantHistoryMessage | undefined;
+  let streamedCall: string | undefined;
   let messages: AgentMessage[] = [];
   const flush = async () => {
     const events = pending;
@@ -61,6 +63,7 @@ export function createSdkCompletionStream(
       messages = replaceAssistantFragments(messages, parts, message);
       completed?.(parts, message);
     }
+    completion = message;
     const { responseContinues: _, ...rest } = last;
     await emit({ ...rest, message });
     return message;
@@ -74,10 +77,25 @@ export function createSdkCompletionStream(
       if (event.type === "agent_start") {
         messages = [];
       }
+      if (event.type === "turn_start") {
+        completion = undefined;
+        streamedCall = undefined;
+      }
+      if (event.type === "message_update") {
+        const update = event.assistantMessageEvent;
+        streamedCall =
+          update.type === "toolcall_end" && update.toolCall.async ? update.toolCall.id : undefined;
+      }
       if (event.type === "message_end") {
         const index = messages.push(event.message) - 1;
         if (event.message.role === "assistant") {
+          const last = event.message.content.at(-1);
+          const streaming = last?.type === "toolCall" && last.id === streamedCall && last.async;
+          streamedCall = undefined;
           pending.push({ ...event, message: event.message });
+          if (!event.responseContinues && !streaming) {
+            await flush();
+          }
           return;
         }
         try {
@@ -88,10 +106,10 @@ export function createSdkCompletionStream(
         return;
       }
       if (event.type === "turn_end") {
-        const message = await flush();
+        await flush();
         await emit(
-          message
-            ? { ...event, message: { ...event.message, ...message, usage: event.message.usage } }
+          completion
+            ? { ...event, message: { ...event.message, ...completion, usage: event.message.usage } }
             : event,
         );
         return;

@@ -12,15 +12,25 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
     return messages;
   }
   const restored: Context["messages"] = [];
+  let unpairedStart = 0;
+  let pending: Set<string> | undefined;
   for (const tail of messages) {
-    if (tail.role === "assistant" && tail.openclawSplitAnswer === true) {
-      const calls = new Set(
-        tail.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])),
-      );
+    if (tail.role === "toolResult") {
+      restored.push(tail);
+      if (pending?.delete(tail.toolCallId)) {
+        unpairedStart = restored.length;
+      }
+      continue;
+    }
+    pending =
+      tail.role === "assistant" && Array.isArray(tail.content)
+        ? new Set(tail.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])))
+        : undefined;
+    if (tail.role === "assistant" && tail.openclawSplitAnswer && pending?.size) {
       let index = restored.length;
-      while (index > 0) {
+      while (index > unpairedStart) {
         const row = restored[index - 1];
-        if (row?.role !== "toolResult" || !calls.has(row.toolCallId)) {
+        if (row?.role !== "toolResult" || !pending.delete(row.toolCallId)) {
           break;
         }
         index--;
@@ -28,6 +38,7 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
       if (index < restored.length) {
         const results = restored.splice(index);
         restored.push(tail, ...results);
+        unpairedStart = restored.length;
         continue;
       }
     }
@@ -94,6 +105,7 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
     for (const result of results) {
       restored.push(result);
     }
+    unpairedStart = restored.length;
   }
   return restored;
 }

@@ -16,6 +16,7 @@ import { createResponsesAssistantOutput } from "../../packages/ai/src/providers/
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "../../packages/ai/src/transports/openai-responses-stream-internal.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
 import { buildReplyPayloads } from "../auto-reply/reply/agent-runner-payloads.js";
 import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeline.js";
 import { createBlockReplyDeliveryHandler } from "../auto-reply/reply/reply-delivery.js";
@@ -1988,10 +1989,22 @@ it.each<{
   },
 );
 
-it.each([0, 1].flatMap((attempts) => [false, true].map((enforce) => ({ attempts, enforce }))))(
-  "delivers prose after a malformed trace (recovery=$attempts, tagged=$enforce)",
-  async ({ attempts, enforce }) => {
-    const expected = "The total is 42.\nUse `}` to close the example.";
+it.each(
+  [
+    "The total is 42.\nOpen the example with { here.",
+    "The total is 42.\nClose the example with } here.",
+    "The total is 42.\nUse `}` to close the example.",
+    "The total is 42.\n```js\nif (ready) {\n  finish();\n}\n```",
+    "The total is 42.\n```text\n}\n```",
+    "The total is 42.\nUse `{` and `}` as a pair.",
+  ].flatMap((expected, index) =>
+    [0, 1].flatMap((attempts) =>
+      [false, true].map((enforce) => ({ expected, index, attempts, enforce })),
+    ),
+  ),
+)(
+  "preserves prose after a malformed trace in delivery and saved Chat (case=$index, recovery=$attempts, tagged=$enforce)",
+  async ({ expected, attempts, enforce }) => {
     const source = "Tool call: read {\n" + expected;
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
@@ -2009,7 +2022,7 @@ it.each([0, 1].flatMap((attempts) => [false, true].map((enforce) => ({ attempts,
       streamFn: () =>
         completedResponse(
           makeAssistantMessage([
-            { type: "text", text: enforce ? "<final>" + source + "</final>" : source },
+            { type: "text", text: enforce ? "<final>" + source + "\n</final>" : source },
           ]),
         ),
     });
@@ -2025,6 +2038,7 @@ it.each([0, 1].flatMap((attempts) => [false, true].map((enforce) => ({ attempts,
     await agent.prompt("Calculate.");
     expect(requests).toHaveLength(1);
     expect(sent).toEqual([enforce ? expected : source]);
+    expect(extractText(structuredClone(agent.state.messages.at(-1)))).toBe(expected);
   },
 );
 

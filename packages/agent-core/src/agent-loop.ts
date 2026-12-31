@@ -195,7 +195,7 @@ export async function runAgentLoopContinue(
   if (!lastMessage) {
     throw new Error("Cannot continue: no messages in context");
   }
-  if (lastMessage.role === "assistant" && !canResumeSplitAnswer(lastMessage)) {
+  if (lastMessage.role === "assistant" && !canResumeSplitAnswer(lastMessage, context.messages)) {
     throw new TranscriptNotContinuableError(lastMessage.role);
   }
   return runAgentLoop([], context, config, emit, signal, streamFn, runtime);
