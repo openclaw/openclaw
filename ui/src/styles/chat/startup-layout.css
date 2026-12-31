@@ -306,7 +306,8 @@ div.chat-thread:where(.chat-thread--annotations) {
   display: none;
 }
 
-.chat-thread--direct .chat-group:not(.chat-group--inter-session) {
+.chat-thread--direct .chat-group:not(.chat-group--inter-session),
+.chat-thread--direct .chat-group.chat-group--sent-message {
   --chat-avatar-column: 0px;
   --chat-avatar-gap: 0px;
   --chat-group-inset: 0px;

@@ -133,11 +133,7 @@ function completedFrameActionOwner(
     return explicit;
   }
   const lastPart = parts.at(-1);
-  if (
-    lastPart?.kind !== "group" ||
-    lastPart.role !== "assistant" ||
-    readSentTo(lastPart.messages[0]?.message)
-  ) {
+  if (lastPart?.kind !== "group" || lastPart.role !== "assistant") {
     return null;
   }
   const last = lastPart.messages.at(-1);

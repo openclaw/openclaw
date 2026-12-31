@@ -17,6 +17,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
@@ -217,7 +218,10 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
   const firstAssistant =
     fragment?.firstAssistant ?? groups.find((group) => group.role === "assistant");
   const sourceActionOwner = source.outcome.kind === "completed" ? source.outcome.actionOwner : null;
-  const actionOwner = !fragment || fragment.last ? sourceActionOwner : null;
+  const actionOwner =
+    (!fragment || fragment.last) && !readSentTo(sourceActionOwner?.message)
+      ? sourceActionOwner
+      : null;
   const representative = fragment?.representative ?? firstAssistant ?? groups[0];
   const streamStarts = frame.parts.flatMap((part) =>
     part.kind === "stream-run" ? part.parts.map((streamPart) => streamPart.startedAt) : [],
