@@ -591,6 +591,9 @@ export class CronStreamJobOwner {
     }
     this.state = "stopped";
     const settledReason = reason === "shutdown" && !this.job.enabled ? "disabled" : reason;
+    const { streamError } = this.params.getJob?.(this.id)?.state ?? {};
+    const ownerWait = OWNER_STOPS.includes(streamError) || readOperatorRefusalCause(streamError);
+    this.restartFailure ??= ownerWait ? streamError : undefined;
     await this.persistState(
       stoppedSourceState(settledReason, this.restartExhausted, this.restartFailure),
     );
