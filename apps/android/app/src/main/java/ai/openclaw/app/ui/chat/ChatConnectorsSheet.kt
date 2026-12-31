@@ -65,9 +65,9 @@ internal fun ChatConnectorsSheet(
     onBack = { if (connector != null) open = null else onBack() },
   ) {
     if (connector != null) {
-      ConnectorTools(connector, overrides, enabled, (catalog as ChatConnectorCatalog.Ready).toolsLoaded, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onChange = ::change)
+      ConnectorTools(connector, overrides, enabled, (catalog as ChatConnectorCatalog.Ready).toolsLoaded, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onChange = { change(it) })
     } else {
-      ConnectorList(catalog, overrides, enabled, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onOpen = { open = it }, onChange = ::change)
+      ConnectorList(catalog, overrides, enabled, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onOpen = { open = it }, onChange = { change(it) })
     }
     if (!canChange && catalog is ChatConnectorCatalog.Ready) {
       Text(
