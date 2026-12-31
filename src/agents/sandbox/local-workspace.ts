@@ -26,6 +26,7 @@ import {
   startWorktreePreparationPhase,
 } from "../worktrees/preparation-timing.js";
 import { isLocalSandboxWorkspaceBackend } from "./config.js";
+import type { SandboxFsBridge } from "./fs-bridge.types.js";
 import { bindSandboxInputStager, getSandboxInputStager } from "./input-staging.js";
 import {
   bindSandboxPersistentExecCapability,
@@ -291,6 +292,25 @@ export async function prepareLocalSandboxWorkspace(params: {
   }
 }
 
+function bindCurrentRead(
+  bridge: SandboxFsBridge,
+  name: keyof SandboxFsBridge,
+  assertCurrent: () => void,
+) {
+  const member: unknown = bridge[name];
+  if (typeof member !== "function") {
+    return;
+  }
+  Object.assign(bridge, {
+    [name]: async (...args: unknown[]) => {
+      assertCurrent();
+      const result: unknown = await Reflect.apply(member, bridge, args);
+      assertCurrent();
+      return result;
+    },
+  });
+}
+
 export function bindLocalSandboxWorkspace(
   sandbox: SandboxContext,
   projection: Omit<
@@ -418,6 +438,17 @@ export function bindLocalSandboxWorkspace(
       }
     }
   };
+  for (const name of [
+    "readFile",
+    "readFileWithSource",
+    "stat",
+    "statCopySource",
+    "readDirectory",
+    "resolveReadPolicyPath",
+    "resolvePinnedMutationTarget",
+  ] as const) {
+    bindCurrentRead(bridge, name, projection.assertCurrent);
+  }
   const writeFile = bridge.writeFile.bind(bridge);
   const mkdirp = bridge.mkdirp.bind(bridge);
   const remove = bridge.remove.bind(bridge);
