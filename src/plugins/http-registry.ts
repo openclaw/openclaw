@@ -240,7 +240,7 @@ export function withPluginHttpRouteRegistry<T>(
   return pluginHttpRouteRegistryScope.run({ registry: new WeakRef(registry), leases }, run);
 }
 
-export function registerPluginHttpRoute(params: {
+type PluginHttpRouteParams = {
   path?: string | null;
   fallbackPath?: string | null;
   handler: PluginHttpRouteRegistration["handler"];
@@ -256,9 +256,7 @@ export function registerPluginHttpRoute(params: {
   accountId?: string;
   log?: (message: string) => void;
   registry?: PluginRegistry;
-}): () => void {
-  return registerOwnedPluginHttpRoute(params, "path");
-}
+};
 
 export function isPlainPluginHttpRoute(route: PluginHttpRouteRegistration): boolean {
   return (
@@ -271,9 +269,9 @@ export function isPlainPluginHttpRoute(route: PluginHttpRouteRegistration): bool
   );
 }
 
-export function registerOwnedPluginHttpRoute(
-  params: Parameters<typeof registerPluginHttpRoute>[0],
-  kind: RouteOwner["kind"],
+export function registerPluginHttpRoute(
+  params: PluginHttpRouteParams,
+  kind: RouteOwner["kind"] = "path",
 ): () => void {
   const scope = pluginHttpRouteRegistryScope.getStore();
   const instance =
