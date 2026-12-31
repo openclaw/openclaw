@@ -32,6 +32,7 @@ import {
   loadTranscriptEventsSync,
   replaceSessionEntrySync,
   patchSessionEntryCore,
+  upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { LegacyContextEngine } from "../../context-engine/legacy.js";
