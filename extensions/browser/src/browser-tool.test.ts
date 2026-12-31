@@ -1532,29 +1532,49 @@ it.each(["completed", "aborted"] as const)(
 );
 
 it.each<{
-  request: Record<string, string>;
+  request: Record<string, unknown>;
   timeouts?: OpenClawConfig["timeouts"];
-  configured?: number;
+  expected: number | undefined;
 }>([
-  { request: { kind: "click", ref: "1" } },
+  { request: { kind: "click", ref: "1" }, expected: 60_000 },
   {
     request: { kind: "hover", ref: "1" },
     timeouts: { "plugin.browser.action": 60_000 },
-    configured: 60_000,
+    expected: 60_000,
   },
   {
     request: { kind: "type", ref: "1", text: "hi" },
     timeouts: { "plugin.browser.navigation": 500 },
+    expected: 60_000,
   },
   {
     request: { kind: "wait", text: "Ready" },
     timeouts: { "plugin.browser.proxy.request": 30_000 },
+    expected: 60_000,
   },
-  { request: { kind: "evaluate", fn: "() => true" }, timeouts: {} },
-  { request: { kind: "scrollIntoView", ref: "1" }, timeouts: { "plugin.browser.scroll": -1 } },
+  { request: { kind: "evaluate", fn: "() => true" }, timeouts: {}, expected: 60_000 },
+  {
+    request: { kind: "scrollIntoView", ref: "1" },
+    timeouts: { "plugin.browser.scroll": -1 },
+    expected: 60_000,
+  },
+  {
+    request: { kind: "click", ref: "1" },
+    timeouts: { "plugin.browser.action": 90_000, "plugin.browser.interaction": 4_000 },
+    expected: 4_000,
+  },
+  {
+    request: { kind: "click", ref: "1", timeoutMs: 12_000 },
+    timeouts: { "plugin.browser.interaction": 4_000 },
+    expected: undefined,
+  },
+  {
+    request: { kind: "batch", actions: [{ kind: "click", ref: "1" }] },
+    expected: undefined,
+  },
 ])(
-  "forwards only a configured $request.kind phase to Playwright",
-  async ({ request, timeouts, configured }) => {
+  "keeps the local $request.kind default separate from the action: $request with $timeouts",
+  async ({ request, timeouts, expected }) => {
     await createBrowserTool(undefined, () => ({ timeouts })).execute("call-1", {
       action: "act",
       target: "host",
@@ -1562,7 +1582,7 @@ it.each<{
     });
     expect(
       lastMockCallArg<{ defaultTimeoutMs?: number }>(actions.browserAct, 2).defaultTimeoutMs,
-    ).toBe(configured);
+    ).toBe(expected);
     expect(lastMockCallArg(actions.browserAct, 1)).toEqual(request);
   },
 );

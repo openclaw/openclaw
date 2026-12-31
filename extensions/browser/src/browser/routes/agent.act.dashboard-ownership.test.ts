@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useBrowserDashboardTestHarness } from "../../browser-dashboard.test-harness.js";
+import { createBrowserTool } from "../../browser-tool.js";
+import { browserAct } from "../client-actions.js";
 import type { BrowserActRequest } from "../client-actions.types.js";
 import type { BrowserTab } from "../client.types.js";
 import { gotoPageWithNavigationGuard as gotoPageWithNavigationGuardReal } from "../pw-session-navigation.js";
@@ -12,8 +14,9 @@ import {
   setPwToolsCoreDownloadCapture,
 } from "../pw-tools-core.test-harness.js";
 import { createProfileSelectionOps } from "../server-context.selection.js";
-import { atBarrier, gate as createGate, startRoute } from "./agent-route.test-support.js";
+import { atBarrier, gate as createGate, runRoute, startRoute } from "./agent-route.test-support.js";
 import { createDashboardRouteContext } from "./dashboard-ownership.test-support.js";
+import type { BrowserDispatchRequest } from "./dispatcher.js";
 import { createBrowserRouteApp } from "./test-helpers.js";
 
 const browser = vi.hoisted(() => ({
@@ -201,6 +204,66 @@ function dashboardRoute(
   registerBrowserAgentSnapshotRoutes(app, context);
   return postHandlers.get(route)!;
 }
+
+vi.mock("../local-dispatch.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../local-dispatch.runtime.js")>()),
+  dispatchBrowserControlRequest: async (req: BrowserDispatchRequest) => {
+    const tab = { targetId: "t1", type: "page", title: "Test", url: "https://example.test/" };
+    const response = await runRoute(dashboardRoute(tab), req);
+    return { status: response.statusCode, body: response.body };
+  },
+}));
+
+it.each([
+  { entry: "standalone", timeout: 60_000 },
+  { entry: "direct", timeout: 8_000 },
+  { entry: "nested batch", timeout: 8_000 },
+])(
+  "uses the $entry click deadline for a target ready after 9 seconds",
+  async ({ entry, timeout }) => {
+    suite.mode = "actions";
+    const url = () => "https://example.test/";
+    setPwToolsCoreCurrentPage({ url, mainFrame: () => ({ url }) });
+    const ready = createGate();
+    const effect = vi.fn();
+    const click = vi.fn(async ({ timeout: limit }: { timeout: number }) => {
+      ready.enter();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.min(9_000, limit));
+      });
+      if (limit < 9_000) {
+        throw new Error("Target not ready");
+      }
+      effect();
+    });
+    setPwToolsCoreCurrentRefLocator({ click });
+    const action = { kind: "click", ref: "1" } as const;
+    const act = entry === "nested batch" ? batch([batch([action])]) : action;
+    vi.useFakeTimers();
+    try {
+      const pending =
+        entry === "direct"
+          ? browserAct(undefined, act)
+          : createBrowserTool(undefined, () => ({}))
+              .execute("click", { action: "act", target: "host", request: act })
+              .then((result) => result.details);
+      const result =
+        entry === "direct"
+          ? expect(pending).rejects.toThrow("Target not ready")
+          : expect(pending).resolves.toMatchObject(
+              entry === "nested batch"
+                ? { results: [{ ok: false, error: "Target not ready" }] }
+                : { ok: true },
+            );
+      await atBarrier(ready.entered, pending, "locator click");
+      await Promise.all([result, vi.advanceTimersByTimeAsync(9_000)]);
+      expect(click).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeout }));
+      expect(effect).toHaveBeenCalledTimes(entry === "standalone" ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 describe("dashboard action ownership", () => {
   beforeEach(() => {

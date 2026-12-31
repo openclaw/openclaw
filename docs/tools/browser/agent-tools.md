@@ -50,9 +50,9 @@ on Chrome MCP or `plugin.browser.wait` on Playwright. A fixed delay runs before 
 condition check. Playwright waits for each condition separately.
 
 A supported action `timeoutMs` (CLI `--timeout-ms`) takes precedence over the matching
-setting, then `plugin.browser.action`. Without settings, Chrome MCP uses 60 seconds.
-Playwright uses 8 seconds for element interactions and 20 seconds for evaluation,
-scrolling, and each condition, both for single actions and for steps in a batch.
+setting, then `plugin.browser.action`. Without settings, Chrome MCP and single local
+tool actions use 60 seconds. Direct Playwright actions and batch steps use 8 seconds
+for element interactions and 20 seconds for evaluation, scrolling, and each condition.
 Playwright normally reserves 500 ms of the evaluation allowance for returning the result.
 
 The request also needs time for sequential steps and navigation checks. On a browser
