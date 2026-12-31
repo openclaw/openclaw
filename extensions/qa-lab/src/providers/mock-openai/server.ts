@@ -1988,11 +1988,12 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       findPlan,
       previousState?.task.promptDigest,
     );
-    const activeTask = resolveActiveScenarioTask(input, findPlan, {
+    const taskBoundary = {
       taskOrigin: completion.taskOrigin,
       canLinkAcrossResume: !previousState?.task.started || completion.currentTaskReceipt,
       readReply: completion.completedToolName === "read" ? completion.readReply : undefined,
-    });
+    };
+    let activeTask = resolveActiveScenarioTask(input, findPlan, taskBoundary);
     const taskPrompt = activeTask.prompt ?? "";
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
@@ -2216,6 +2217,18 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       task.promptDigest = promptDigest;
       for (const wait of completion.echoedWaits) {
         task.waits.push({ ...wait, root });
+      }
+      if (
+        activeTask.retryingRead &&
+        requestedCall &&
+        root.plannedToolName === "read" &&
+        completion.readState === "completed"
+      ) {
+        activeTask = resolveActiveScenarioTask(
+          input,
+          (callId) => requestLog.findToolPlan(sessionId, callId, task),
+          taskBoundary,
+        );
       }
     }
     if (root && !completion.conflictingEcho && completion.completedCalls.size > 0) {

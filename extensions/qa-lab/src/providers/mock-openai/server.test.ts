@@ -5344,16 +5344,47 @@ describe("qa mock openai server", () => {
         expectNoTool(skipped);
         expect(outputText(skipped)).toBe("");
       }
-      const input = retained(mixed, firstReport, proof, quote(mixed));
-      const delivery = findToolCall(await respondOpenAi(server, input, sending), "message");
-      expect(callArgs(delivery)).toEqual({ action: "send", message: mixed });
-      const sent = toolResult(
-        callIdOf(delivery, "message"),
-        JSON.stringify({ message: { id: "sent", text: mixed } }),
-      );
-      const settled = await respondOpenAi(server, [...input, delivery, sent], sending);
-      expectNoTool(settled);
-      expect(outputText(settled)).toBe("");
+      const expectDelivery = async (receiver: MockServer, input: ReturnType<typeof userInputs>) => {
+        const delivery = findToolCall(await respondOpenAi(receiver, input, sending), "message");
+        expect(callArgs(delivery)).toEqual({ action: "send", message: mixed });
+        const sent = toolResult(
+          callIdOf(delivery, "message"),
+          JSON.stringify({ message: { id: "sent", text: mixed } }),
+        );
+        const settled = await respondOpenAi(receiver, [...input, delivery, sent], sending);
+        expectNoTool(settled);
+        expect(outputText(settled)).toBe("");
+      };
+      await expectDelivery(server, retained(mixed, firstReport, proof, quote(mixed)));
+      const cold = await startMockServer();
+      if (mode === "wire") {
+        const result = toolResult(proof.id, "Read code: " + newCode);
+        const retryRead = (...items: Record<string, unknown>[]) =>
+          userInputs(first, final(firstReport), alternate, ...items, final(mixed), quote(mixed));
+        await expectDelivery(cold, retryRead(issuedRead, result));
+        const unrelatedRead = { ...issuedRead, arguments: JSON.stringify({ path: "OTHER.md" }) };
+        for (const [index, invalid] of [
+          retryRead(result),
+          retryRead(result, issuedRead),
+          retryRead(unrelatedRead, result),
+          retryRead(issuedRead, toolResult(proof.id, "Read code: cccccccc-3333")),
+        ].entries()) {
+          const skipped = await respondOpenAi(cold, invalid, {
+            ...sending,
+            client_metadata: { session_id: `invalid-replay-${index}` },
+          });
+          expectNoTool(skipped);
+          expect(outputText(skipped)).toBe("");
+        }
+      } else {
+        const unlinked = await respondOpenAi(
+          cold,
+          retained(mixed, firstReport, proof, quote(mixed)),
+          sending,
+        );
+        expectNoTool(unlinked);
+        expect(outputText(unlinked)).toBe("");
+      }
       expectNoTool(
         await linked(
           `Handoff complete, previous read code \`${oldCode}\`, new read code \`${newCode}\`.`,
