@@ -80,7 +80,6 @@ private val catalogWideWidth = 520.dp
 private val blankMargin = 45.dp
 private const val CATALOG_LARGE_FONT_SCALE = 1.6f
 
-/** Pages that browse and inspect what a Gateway offers: skills, plugins and providers. */
 @Composable
 internal fun CatalogPage(
   title: String,
@@ -121,7 +120,6 @@ private class CatalogMargin(
   override fun Density.modifyParentData(parentData: Any?): Any = this@CatalogMargin
 }
 
-/** Space around a page piece. Between two pieces only the larger margin counts, so groups keep one rhythm. */
 internal fun Modifier.catalogMargin(
   top: Dp = 0.dp,
   bottom: Dp = 0.dp,
@@ -163,7 +161,6 @@ internal fun CatalogColumn(
   }
 }
 
-/** A footer's only action spans a phone-width footer and keeps its own width on larger panes. */
 internal fun Modifier.catalogSoleAction(): Modifier =
   layout { measurable, constraints ->
     val narrow = constraints.hasBoundedWidth && constraints.maxWidth < catalogWideWidth.roundToPx()
@@ -231,7 +228,6 @@ internal fun CatalogWarning(text: String) {
   }
 }
 
-/** Label and value pairs. [nested] facts sit under an expanded row and align with its title. */
 @Composable
 internal fun CatalogFacts(
   items: List<Pair<String, String>>,
@@ -289,7 +285,6 @@ internal fun CatalogPanel(content: @Composable ColumnScope.() -> Unit) {
   )
 }
 
-/** One switch for the whole Gateway. The row is the control, so the switch itself stays silent. */
 @Composable
 internal fun CatalogSwitchRow(
   title: String,
@@ -367,7 +362,6 @@ internal fun CatalogTabs(
   }
 }
 
-/** Filters scroll sideways instead of wrapping, so the list below never jumps. */
 @Composable
 internal fun CatalogFilters(content: @Composable RowScope.() -> Unit) {
   Row(
@@ -399,7 +393,6 @@ internal fun CatalogSearchField(
   )
 }
 
-/** Replaces a page body that cannot be shown and offers the way out. Omit [icon] while waiting. */
 @Composable
 internal fun CatalogFallback(
   icon: ImageVector?,
@@ -436,7 +429,6 @@ internal fun CatalogFallback(
   }
 }
 
-/** An empty, failed or loading list. Omit [icon] while loading. */
 @Composable
 internal fun CatalogBlank(
   icon: ImageVector?,
@@ -475,7 +467,6 @@ internal fun CatalogDivider() {
   HorizontalDivider(modifier = Modifier.catalogMargin(10.dp, 10.dp).padding(horizontal = 12.dp), thickness = 1.dp, color = ClawTheme.colors.border)
 }
 
-/** A row that opens facts below it. */
 @Composable
 internal fun CatalogDisclosureRow(
   title: String,
@@ -506,7 +497,6 @@ internal fun CatalogSectionLabel(title: String) {
   ClawSectionLabel(title, modifier = Modifier.catalogMargin(20.dp, 6.dp).padding(horizontal = 12.dp))
 }
 
-/** A status that belongs to the page, with its recovery beside it. */
 @Composable
 internal fun CatalogStatus(
   text: String,
@@ -525,7 +515,6 @@ internal fun CatalogStatus(
   )
 }
 
-/** The one state every catalog page shares: the Gateway that owns the data is out of reach. */
 @Composable
 internal fun CatalogDisconnected(
   gatewayName: String,
