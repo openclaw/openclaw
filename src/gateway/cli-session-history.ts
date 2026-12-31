@@ -22,7 +22,6 @@ import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
-import { projectReplyPreview } from "./chat-history-reply-messages.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import {
   resolveImportedExternalIdentityKey,
@@ -40,7 +39,10 @@ import {
   readChatHistoryPaginationKey,
   readIncrementalChatHistoryTail,
 } from "./session-history-tail.js";
-import { filterSessionMessageHistoryVisibility } from "./session-transcript-read-kernel.js";
+import {
+  filterSessionMessageHistoryVisibility,
+  projectReplyPreview,
+} from "./session-transcript-read-kernel.js";
 import type {
   ReadSessionMessageByIdResult,
   SessionTranscriptPageOptions,

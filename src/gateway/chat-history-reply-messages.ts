@@ -6,40 +6,10 @@ import type { ChatHistoryPageParams } from "../config/sessions/session-history-t
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import {
   createCurrentUserProfileMessageProjector,
-  projectChatDisplayMessage,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
 import { projectForwardedMessages } from "./chat-display-projection.history.js";
-import type {
-  ReadSessionMessageByIdResult,
-  SessionTranscriptMessageBatch,
-  SessionTranscriptPageReader,
-} from "./session-transcript-read.types.js";
-
-export function projectReplyPreview(
-  result: ReadSessionMessageByIdResult,
-  batch: SessionTranscriptMessageBatch,
-  readers: Pick<SessionTranscriptPageReader, "subagentCoordination">,
-): ReadSessionMessageByIdResult {
-  if (!batch.replyPreview || !result.message || result.oversized) {
-    return result;
-  }
-  const projected = projectChatDisplayMessage(result.message, {
-    maxChars: 500,
-    includePluginSteering: batch.replyPreview.includePluginSteering,
-    subagentCoordination: readers.subagentCoordination,
-    resolveCronJobName: () => undefined,
-  });
-  if (!projected) {
-    return { ...result, message: undefined };
-  }
-  const preview = { ...projected };
-  delete preview.provider;
-  delete preview.model;
-  return jsonUtf8Bytes(preview) > 8 * 1024
-    ? { ...result, oversized: true, message: undefined }
-    : { ...result, message: structuredClone(preview) };
-}
+import type { SessionTranscriptPageReader } from "./session-transcript-read.types.js";
 
 export async function projectChatHistoryWithReplies(
   messages: Record<string, unknown>[],

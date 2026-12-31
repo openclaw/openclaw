@@ -37,13 +37,13 @@ import type { TranscriptReadWindowOptions } from "../sessions/transcript-read-wi
 import {
   createChatHistoryRecoveryProjection,
   isPendingAssistantError,
+  projectChatDisplayMessage,
   projectChatDisplayMessagesWithState,
 } from "./chat-display-projection.core.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
-import { projectReplyPreview } from "./chat-history-reply-messages.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 import {
   readChatHistoryMessageId,
@@ -718,4 +718,29 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
     readSessionMessagesAroundIdWithStatsAsync,
   };
   return reader satisfies SessionTranscriptReader & SessionTranscriptVisitor;
+}
+
+export function projectReplyPreview(
+  result: ReadSessionMessageByIdResult,
+  batch: SessionTranscriptMessageBatch,
+  readers: Pick<SessionTranscriptPageReader, "subagentCoordination">,
+): ReadSessionMessageByIdResult {
+  if (!batch.replyPreview || !result.message || result.oversized) {
+    return result;
+  }
+  const projected = projectChatDisplayMessage(result.message, {
+    maxChars: 500,
+    includePluginSteering: batch.replyPreview.includePluginSteering,
+    subagentCoordination: readers.subagentCoordination,
+    resolveCronJobName: () => undefined,
+  });
+  if (!projected) {
+    return { ...result, message: undefined };
+  }
+  const preview = { ...projected };
+  delete preview.provider;
+  delete preview.model;
+  return jsonUtf8Bytes(preview) > 8 * 1024
+    ? { ...result, oversized: true, message: undefined }
+    : { ...result, message: structuredClone(preview) };
 }
