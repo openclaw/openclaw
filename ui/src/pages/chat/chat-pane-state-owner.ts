@@ -137,6 +137,7 @@ export abstract class ChatPaneStateOwner {
   };
   updateComplete: Promise<boolean> = Promise.resolve(true);
   awaitDomCommit = (): Promise<boolean> => this.updateComplete;
+  finishConstruction = (): void => {};
   isConnected = false;
   headerElement: HTMLElement | null = null;
   transcriptAnnouncement: HTMLElement | null = null;

@@ -573,6 +573,7 @@ export class ChatPageRetainedSessions {
         (target?.presented && (input || target.transcriptSettled)) ||
         (!this.preview && performance.now() > until)
       ) {
+        target?.finishConstruction?.();
         this.releaseSwitch();
       } else if (!input) {
         if (!this.preview) {

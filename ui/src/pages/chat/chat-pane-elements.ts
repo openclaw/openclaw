@@ -19,6 +19,7 @@ export type ChatPaneElement = HTMLElement & {
   sessionKey?: string;
   transcriptSettled?: boolean;
   settleSessionSwitch?: () => void;
+  finishConstruction?: () => void;
   transcriptLoading?: boolean;
   transcriptReady?: boolean;
   updateComplete?: Promise<unknown>;

@@ -101,6 +101,9 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
   let disposed = false;
   let pendingLayout: Promise<void> | undefined;
   let pendingCommit: Deferred<boolean> | undefined;
+  const uncovered = createDeferredCore();
+  runtime.finishConstruction = () => uncovered.resolve();
+  const pauseConstruction = () => Promise.race([yieldChatTask(), uncovered.promise]);
   let previousFocusComposer: boolean | undefined;
   let focusPending = false;
 
@@ -227,7 +230,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       finishBootFrame();
     }
     if (covered) {
-      pendingLayout = yieldChatTask();
+      pendingLayout = pauseConstruction();
     } else if (
       !splitConstruction &&
       (!initialCachedSession || i18n.getLocale() !== "en") &&
@@ -444,7 +447,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       const [constructed, setConstructed] = createSignal(false);
       onSettled(() => {
         frame();
-        pendingLayout = yieldChatTask().then(() => {
+        pendingLayout = pauseConstruction().then(() => {
           pendingLayout = undefined;
           if (!disposed) {
             setConstructed(true);

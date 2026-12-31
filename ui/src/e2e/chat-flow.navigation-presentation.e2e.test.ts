@@ -782,6 +782,53 @@ suite.define(() => {
     }
   });
 
+  it("keeps the first letters typed while the picked chat is still being built", async () => {
+    const { page } = await chatFixture(suite, {
+      historyMessages: [timedText("assistant", "Type whenever you are ready.")],
+      methodResponses: { "sessions.list": chatSessionListResponse() },
+      sessionKey: "agent:main:session-a",
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
+    await page.getByText("Type whenever you are ready.").click();
+    await page.evaluate(() => {
+      const now = performance.now();
+      performance.now = () => now;
+      const scheduler = Reflect.get(window, "scheduler") as { yield(): Promise<void> };
+      const resume = scheduler.yield.bind(scheduler);
+      const held: Array<() => void> = [];
+      Reflect.set(window, "finishHeldPauses", () => {
+        scheduler.yield = resume;
+        held.forEach((release) => release());
+      });
+      scheduler.yield = () =>
+        document.querySelector("[data-switching]")
+          ? new Promise<void>((resolve) => {
+              held.push(resolve);
+            })
+          : resume();
+    });
+    await page.locator('[data-session-key="agent:main:session-b"] a').first().click();
+    const picked = page.locator(".chat-pane-cache__pane--visible");
+    const input = picked.locator(".agent-chat__composer-combobox textarea");
+    await expect
+      .poll(() =>
+        picked.evaluate(
+          (pane) =>
+            Reflect.get(pane, "sessionKey") === "agent:main:session-b" &&
+            Reflect.get(pane, "presented"),
+        ),
+      )
+      .toBe(true);
+    expect(await page.locator("[data-outgoing]").count()).toBe(1);
+    expect(await input.count()).toBe(0);
+
+    await page.keyboard.type("first letters");
+    await page.evaluate(() => Reflect.get(window, "finishHeldPauses")());
+
+    expect(await input.inputValue()).toBe("first letters");
+    expect(await page.locator("[data-outgoing]").count()).toBe(0);
+  });
+
   it("routes page typing to the active composer without stealing text input focus", async () => {
     const { page } = await chatFixture(suite, {
       historyMessages: [timedText("assistant", "Type whenever you are ready.")],

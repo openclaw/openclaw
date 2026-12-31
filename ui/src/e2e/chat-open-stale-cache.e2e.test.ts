@@ -88,6 +88,10 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
           return true;
         };
         const started = performance.now();
+        const shown = (row: Element) => {
+          const rect = row.getBoundingClientRect();
+          return rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight && readable(row);
+        };
         const visibleRows = () => {
           const pane = document.querySelector<HTMLElement & { sessionKey?: string }>(
             ".chat-pane-cache__pane--visible",
@@ -95,17 +99,16 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
           if (!pane || pane.sessionKey !== target) {
             return null;
           }
-          return [...pane.querySelectorAll("[data-virtual-row-key]")].filter((row) => {
-            const rect = row.getBoundingClientRect();
-            return (
-              rect.height > 0 &&
-              rect.bottom > 0 &&
-              rect.top < innerHeight &&
-              lineOf(row.textContent) > 0 &&
-              readable(row)
-            );
-          });
+          return [...pane.querySelectorAll("[data-virtual-row-key]")].filter(
+            (row) => lineOf(row.textContent) > 0 && shown(row),
+          );
         };
+        const oldChatShown = () =>
+          [
+            ...document.querySelectorAll(
+              "[data-switching] > [data-outgoing] [data-virtual-row-key]",
+            ),
+          ].some((row) => row.textContent?.includes("Home thread is ready.") && shown(row));
         const frame = () => {
           const rows = visibleRows();
           const state = Reflect.get(
@@ -122,12 +125,7 @@ async function observeOpen(page: Page, sessionKey: string, durationMs: number) {
           }
           if (clicked) {
             if (!rows?.length) {
-              const outgoing = document.querySelector(
-                "[data-switching] > [data-outgoing] [data-virtual-row-key]",
-              );
-              if (!outgoing || !readable(outgoing)) {
-                result.blankFrames += 1;
-              }
+              result.blankFrames += oldChatShown() ? 0 : 1;
             } else if (!first) {
               first = new Map(
                 rows.map((row) => [
