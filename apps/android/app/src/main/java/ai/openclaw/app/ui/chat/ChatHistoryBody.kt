@@ -160,6 +160,8 @@ internal fun ChatMessageList(
   localSendAdmission: String?,
   activeRunCount: Int,
   waitingForApproval: Boolean,
+  replyPhase: ChatReplyPhase,
+  messageDelivery: (ChatMessage) -> (@Composable () -> Unit)?,
   activeRunId: String?,
   activeRunThinking: Boolean,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -319,6 +321,7 @@ internal fun ChatMessageList(
                 agentName = agentName,
                 details = chatMessageDetails(item.message),
                 interrupted = item.message.interrupted,
+                delivery = messageDelivery(item.message),
                 reactions = messageReactions[item.message.entryId].orEmpty(),
                 reactionViewerId = reactionViewerId,
                 onReact = onReact,
@@ -564,7 +567,11 @@ internal fun ChatMessageList(
                     }
 
                     ChatTimelineItem.Thinking -> {
-                      if (!waitingForApproval) ChatWorkingLine(activeRunThinking)
+                      if (replyPhase == ChatReplyPhase.Stopping) {
+                        ChatStoppingLabel()
+                      } else if (replyPhase == ChatReplyPhase.Working && !waitingForApproval) {
+                        ChatWorkingLine(activeRunThinking)
+                      }
                     }
                   }
                 }

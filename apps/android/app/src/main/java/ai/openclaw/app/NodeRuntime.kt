@@ -6148,6 +6148,7 @@ class NodeRuntime internal constructor(
     idempotencyKey: String,
     mentions: List<ChatHumanMention> = emptyList(),
     canAdmit: () -> Boolean = { true },
+    onSaved: () -> Unit = {},
   ): Boolean =
     chat.sendMessageAwaitAcceptance(
       message = message,
@@ -6157,6 +6158,7 @@ class NodeRuntime internal constructor(
       idempotencyKey = idempotencyKey,
       mentions = mentions,
       canAdmit = canAdmit,
+      onSaved = onSaved,
     )
 
   internal suspend fun openConversationNotificationTarget(

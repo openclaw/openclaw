@@ -452,6 +452,8 @@ internal data class ChatActiveRunPresentation(
   val clockKey: String? = null,
   val outputTokens: Long? = null,
   val thinking: Boolean = false,
+  /** Stop was requested for this run and the reply has not ended yet. */
+  val stopping: Boolean = false,
 )
 
 internal data class ChatMessageHit(

@@ -13,6 +13,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import android.icu.text.BreakIterator
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -108,6 +109,7 @@ internal fun ChatBubble(
   /** Set when someone else wrote this request. */
   peer: ChatPeer? = null,
   interrupted: Boolean = false,
+  delivery: (@Composable () -> Unit)? = null,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
@@ -202,6 +204,7 @@ internal fun ChatBubble(
       )
     },
     footer = {
+      delivery?.invoke()
       if (onReadFull != null && (folded || truncated)) {
         ChatMoreButton(nativeString("Show full message"), Modifier, PaddingValues(vertical = 14.dp), onReadFull)
       }

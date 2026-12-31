@@ -2556,6 +2556,7 @@ class MainViewModel internal constructor(
               attachments = outgoing,
               mentions = request.mentions,
               idempotencyKey = request.commandId,
+              onSaved = { chatComposerState.completeSend(request, accepted = true) },
             )
           }.getOrDefault(false)
       } finally {
