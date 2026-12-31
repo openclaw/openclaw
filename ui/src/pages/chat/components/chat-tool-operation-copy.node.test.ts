@@ -153,3 +153,8 @@ it.each([false, true])("uses the dismissal receipt for completed task copy (%s)"
     )?.label,
   ).toBe("Dismissed task");
 });
+
+it("keeps the action label when a completed dismissal has no receipt", () => {
+  const card = { id: "dismiss", name: "dismiss_task" };
+  expect(catalogToolOperation(card, "succeeded")?.label).toBe("Dismiss task");
+});

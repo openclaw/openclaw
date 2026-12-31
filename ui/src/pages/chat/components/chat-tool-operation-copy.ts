@@ -432,7 +432,7 @@ export function catalogToolOperation(
       : outcome === "succeeded"
         ? "done"
         : "action";
-  if (name === "dismiss_task" && phase === "done" && readToolReceipt(card).dismissed === false) {
+  if (name === "dismiss_task" && phase === "done" && readToolReceipt(card).dismissed !== true) {
     phase = "action";
   }
   if (name === "session_project" && operation === "move" && phase === "done") {
