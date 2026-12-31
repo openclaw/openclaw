@@ -41,9 +41,10 @@ internal enum class SetupCodeSource(
   Entry(GatewayEndpointInputSource.SETUP_CODE),
 }
 
-/** Why a setup code was refused. A null [text] means it was not an OpenClaw code at all. */
+/** Why a setup code was refused. Without a [text], [otherCode] tells another product's code from an image with none. */
 internal data class SetupCodeRejection(
   val text: NativeText? = null,
+  val otherCode: Boolean = false,
 )
 
 internal fun setupCodeRejection(
@@ -55,12 +56,15 @@ internal fun setupCodeRejection(
     GatewayEndpointValidationError.IPV6_ZONE_ID_UNSUPPORTED,
     -> SetupCodeRejection(gatewayEndpointValidationText(error, source.endpointSource))
 
-    GatewayEndpointValidationError.INVALID_URL, null -> SetupCodeRejection()
+    GatewayEndpointValidationError.INVALID_URL -> SetupCodeRejection(otherCode = true)
+
+    null -> SetupCodeRejection()
   }
 
 /** Where the person is among the ways to provide a setup code. The code itself is never saved. */
 internal class GatewaySetupMethodsState(
   pages: List<SetupMethodPage> = listOf(SetupMethodPage.Methods),
+  private var pickImage: Boolean = false,
 ) {
   var pages by mutableStateOf(pages)
     private set
@@ -111,6 +115,9 @@ internal class GatewaySetupMethodsState(
 
   fun retryScan() = retireResults()
 
+  /** True once, for an addition that starts at the image picker. Coming back to this page must not reopen it. */
+  fun takeImageRequest(): Boolean = pickImage.also { pickImage = false }
+
   private fun retireResults() {
     reading = null
     rejection = null
@@ -118,7 +125,12 @@ internal class GatewaySetupMethodsState(
   }
 
   companion object {
-    val Saver = listSaver<GatewaySetupMethodsState, String>(save = { state -> state.pages.map { it.name } }, restore = { GatewaySetupMethodsState(it.map(SetupMethodPage::valueOf)) })
+    private const val PICK_IMAGE = "pick-image"
+    val Saver =
+      listSaver<GatewaySetupMethodsState, String>(
+        save = { state -> state.pages.map { it.name } + listOfNotNull(PICK_IMAGE.takeIf { state.pickImage }) },
+        restore = { saved -> GatewaySetupMethodsState((saved - PICK_IMAGE).map(SetupMethodPage::valueOf), PICK_IMAGE in saved) },
+      )
   }
 }
 
@@ -134,7 +146,6 @@ internal fun GatewaySetupMethods(
   onSetupCode: (String, SetupCodeSource) -> Unit,
   modifier: Modifier = Modifier,
   reviewing: Boolean = false,
-  chooseImage: Boolean = false,
 ) {
   val context = LocalContext.current
   val activity = LocalActivity.current
@@ -193,7 +204,7 @@ internal fun GatewaySetupMethods(
         .addOnFailureListener { finish(null) }
     }
   val pickImage = { gallery.launch("image/*") }
-  LaunchedEffect(Unit) { if (chooseImage) pickImage() }
+  LaunchedEffect(state) { if (state.takeImageRequest()) pickImage() }
 
   when (state.page) {
     SetupMethodPage.Methods -> {

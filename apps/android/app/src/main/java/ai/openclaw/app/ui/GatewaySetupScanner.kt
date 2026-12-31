@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +97,7 @@ internal fun SetupQrFinder(
         .background(ClawTheme.colors.text),
       contentAlignment = Alignment.Center,
     ) {
-      if (scanner != null) QrCameraPreview(scanner = scanner, onResult = onResult, onCameraError = onCameraError)
+      if (scanner != null) QrCameraPreview(scanner = scanner, paused = reading, onResult = onResult, onCameraError = onCameraError)
       Canvas(Modifier.fillMaxSize()) {
         val side = size.height * 0.76f
         val topLeft = Offset((size.width - side) / 2, (size.height - side) / 2)
@@ -119,6 +120,7 @@ internal fun SetupQrFinder(
 @Composable
 private fun QrCameraPreview(
   scanner: BarcodeScanner,
+  paused: Boolean,
   onResult: (GatewayScannedSetupCodeResult) -> Unit,
   onCameraError: () -> Unit,
 ) {
@@ -135,6 +137,8 @@ private fun QrCameraPreview(
   val handledScan = remember { AtomicBoolean(false) }
   val scanActive = remember { AtomicBoolean(true) }
   val otherCode = remember { SteadyOtherCode() }
+  // A chosen image keeps its turn: a live frame must not answer while it is still being read.
+  SideEffect { scanActive.set(!paused) }
 
   DisposableEffect(context, lifecycleOwner, scanner, previewView) {
     scanActive.set(true)
