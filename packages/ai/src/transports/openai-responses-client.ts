@@ -20,7 +20,6 @@ import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-respon
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
-  providerFailureUsesSelectedCredential,
   providerResponseMatchesRequestOrigin,
   recordSelectedProviderRequestCredential,
 } from "../utils/provider-failure.js";
@@ -700,9 +699,6 @@ function createResponsesTransportExecutor(config: {
         itemRecovery.reject(error);
         if (requestLifecycle) {
           await requestLifecycle.settle().catch(() => undefined);
-        }
-        if (providerFailureUsesSelectedCredential(error)) {
-          recordSelectedProviderRequestCredential(output);
         }
         failTransportStream({
           stream,

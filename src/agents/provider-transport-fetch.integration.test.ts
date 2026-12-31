@@ -113,6 +113,9 @@ it("preserves only the managed sender's credential evidence through Responses fa
       { allowPrivateNetwork: true },
     );
     const stream = createOpenAIResponsesTransportStreamFn();
+    let direct:
+      | { error: APIError; projection: ReturnType<typeof projectProviderError> }
+      | undefined;
     for (const scenario of cases) {
       active = scenario.id;
       const start = wire.length;
@@ -159,8 +162,10 @@ it("preserves only the managed sender's credential evidence through Responses fa
       assert(snapshot.errorMessage);
       expect(JSON.stringify(snapshot)).toBe(JSON.stringify(output));
       const replay = linkProviderFailure(new Error(snapshot.errorMessage), snapshot);
+      const projection = projectProviderError(sdkError);
       const failures = [
-        captureApiRejection(sdkError.message, sdkError, projectProviderError(sdkError)),
+        captureApiRejection(sdkError.message, sdkError),
+        captureApiRejection(sdkError.message, sdkError, projection),
         captureApiRejection(output.errorMessage, output),
         captureApiRejection(snapshot.errorMessage, snapshot),
         captureApiRejection(replay.message, replay, projectProviderError(replay)),
@@ -168,10 +173,107 @@ it("preserves only the managed sender's credential evidence through Responses fa
       expect(failures.map(providerFailureUsesSelectedCredential), scenario.id).toEqual(
         Array.from({ length: failures.length }, () => scenario.matched),
       );
+      for (const failure of failures) {
+        expect(providerFailureUsesSelectedCredential(JSON.parse(JSON.stringify(failure)))).toBe(
+          false,
+        );
+      }
+      expect
+        .soft(
+          providerFailureUsesSelectedCredential(
+            captureApiRejection("400 Different diagnostic", snapshot),
+          ),
+          scenario.id,
+        )
+        .toBe(false);
+      expect
+        .soft(
+          providerFailureUsesSelectedCredential(
+            captureApiRejection("400 Different diagnostic", sdkError, projection),
+          ),
+          scenario.id,
+        )
+        .toBe(false);
+      if (scenario.id === "direct") {
+        direct = { error: sdkError, projection };
+      } else if (scenario.id === "override") {
+        assert(direct);
+        expect(sdkError.message).toBe(direct.error.message);
+        expect(projection.errorMessage).toBe(direct.projection.errorMessage);
+        expect
+          .soft(
+            providerFailureUsesSelectedCredential(
+              captureApiRejection(sdkError.message, sdkError, direct.projection),
+            ),
+          )
+          .toBe(false);
+        expect
+          .soft(
+            providerFailureUsesSelectedCredential(
+              captureApiRejection(direct.error.message, direct.error, projection),
+            ),
+          )
+          .toBe(false);
+      }
     }
   } finally {
     await Promise.all([httpFixtures.closeHttpServer(primary), httpFixtures.closeHttpServer(other)]);
   }
+});
+
+it("settles Responses lifecycle failures without invoking credential accessors", async () => {
+  const getHeaders = vi.fn(() => {
+    throw new Error("fixture headers accessor");
+  });
+  const error = Object.defineProperty(new Error("Fixture lifecycle failed."), "headers", {
+    get: getHeaders,
+  });
+  const unreadable = new Proxy(error, {
+    getOwnPropertyDescriptor(target, key) {
+      if (key === "headers") {
+        throw new Error("fixture headers descriptor");
+      }
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    throw new Error("fixture must not dispatch");
+  });
+  const model = makeProviderModelFixture({
+    provider: "loopback",
+    api: "openai-responses",
+    id: "lifecycle",
+    baseUrl: "http://127.0.0.1:1",
+  });
+  const stream = createOpenAIResponsesTransportStreamFn();
+  for (const [thrown, expectedMessage] of [
+    [error, "Fixture lifecycle failed."],
+    [unreadable, "[Unserializable]"],
+  ] as const) {
+    const failed = await runWithAiTransportHost(
+      { ...getAiTransportHost(), buildModelFetch: () => fetch },
+      async () =>
+        (
+          await stream(
+            model,
+            { messages: [{ role: "user", content: "Reply briefly.", timestamp: 1 }] },
+            {
+              apiKey: "fixture-selected-sender",
+              onPayload: async () => {
+                throw thrown;
+              },
+            },
+          )
+        ).result(),
+    );
+    expect(failed.stopReason).toBe("error");
+    expect(failed.errorMessage).toContain(expectedMessage);
+    expect(
+      providerFailureUsesSelectedCredential(captureApiRejection(failed.errorMessage, failed)),
+    ).toBe(false);
+  }
+  expect(getHeaders).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("releases the request context while the provider deadline signal is still live", async () => {
