@@ -594,6 +594,7 @@ public actor GatewayChannelActor {
             if self.activePing?.generation == generation { self.activePing = nil }
         }
         try await ping.value
+        if self.isConnected(connectionGeneration: generation) { self.inboundFrameCount &+= 1 }
     }
 
     private func checkSilentSend(id: String, generation: UInt64) async {
