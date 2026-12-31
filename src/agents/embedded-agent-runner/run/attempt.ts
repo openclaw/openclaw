@@ -75,6 +75,7 @@ import { prepareMemoryFlushPrefix } from "./memory-flush-prefix.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import type {
   EmbeddedAttemptExecutionState,
+  EmbeddedRunAttemptInternalResult,
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "./types.js";
@@ -127,7 +128,7 @@ async function runEmbeddedAttemptOwned(
   retainToolCleanup: (release: () => Promise<void>) => void,
   resourceAbortSignal: AbortSignal | undefined,
   retainToolUsageCleanup?: (release: () => Promise<void>) => void,
-): Promise<EmbeddedRunAttemptResult> {
+): Promise<EmbeddedRunAttemptInternalResult> {
   let params = input;
   const onlyAccount = input.sessionForkRequest?.onlyAccount ?? input.onlyAccount;
   if (onlyAccount) {

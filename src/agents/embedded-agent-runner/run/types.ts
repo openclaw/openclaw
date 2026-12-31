@@ -257,6 +257,10 @@ export type NativeAwareEmbeddedRunAttemptParams =
       thinkLevel?: ThinkLevel;
     });
 
+export type EmbeddedRunAttemptInternalResult = EmbeddedRunAttemptResult & {
+  providerRetryMaxWindowMs?: number;
+};
+
 export type EmbeddedRunAttemptResult = {
   agentTerminal?: AgentTerminalSnapshot;
   inputAlreadyDelivered?: true;
@@ -330,7 +334,6 @@ export type EmbeddedRunAttemptResult = {
   finalPromptText?: string;
   modelIterations?: number;
   providerRetryMaxRetries?: number;
-  providerRetryMaxWindowMs?: number;
   providerRequestTimeoutExplicit?: boolean;
   providerRetryMaxDelayMs?: number;
   messagesSnapshot: AgentMessage[];

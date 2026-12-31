@@ -91,10 +91,10 @@ fallback model. See [Model failover](/concepts/model-failover).
 | HTTP `400` or `422` with an empty body                   | Not retried                                                          | Not retried                                             |
 
 - The limits apply to one outage. A completed model response resets them.
-- For a server that takes longer to restart, set `retry.provider.maxRetryWindowMs` to `180000` for a three-minute window. This does not raise the retry count or extend request, run, or cron timeouts.
+- If a server returns HTTP `503` while loading a model, set `retry.provider.maxRetryWindowMs` to `180000` for a three-minute window. This does not raise the retry count or extend request, run, or cron timeouts. A refused local Ollama connection still goes straight to fallback or error.
 - Waits start around one second and grow, up to 60 seconds for rate limits and 30 seconds for other failures.
 - A rate-limit wait above `retry.provider.maxRetryDelayMs` moves to another profile or model. If none is left, you see the rate-limit error.
-- For other temporary failures, a provider-requested wait within that cap does not count against the window when there is no usable fallback. A wait above the cap can still fit in the first 90 seconds of the window and counts against it. A shorter window applies, but a longer one does not extend this allowance.
+- For other temporary failures, a `Retry-After` wait within the cap does not count against the window when there is no usable fallback. Provider-scheduled retries use their exact delays and count against the window. A wait above the cap can still fit in the first 90 seconds and counts against the window. A shorter window applies, but a longer one does not extend this allowance.
 - With a fallback available, no new retry starts once half of the run timeout is used, so the fallback has time to run. A request already in progress is not cut off. This limit does not apply if you set `retry.provider.maxRetries` or a provider request timeout.
 - The run shows one retry indicator while it waits. You can cancel it.
 

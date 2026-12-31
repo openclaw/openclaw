@@ -742,18 +742,37 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "does not extend over-cap provider waits with a longer window (fallback=%s)",
-  async (fallbackConfigured) => {
+it.each([
+  { fallbackConfigured: false, retryAfterMs: 120_000 },
+  { fallbackConfigured: true, retryAfterMs: 120_000 },
+  { fallbackConfigured: false, retryAfterMs: 1_000, retryDelaysMs: [120_000] },
+  { fallbackConfigured: true, retryAfterMs: 1_000, retryDelaysMs: [120_000] },
+])(
+  "keeps over-cap provider waits inside the original window: %o",
+  async ({ fallbackConfigured, ...timing }) => {
     controller = createRetryController({ fallbackConfigured, runParams: { timeoutMs: 600_000 } });
     controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
-    const overload = { reason: "overloaded", retryAfterMs: 120_000 } as const;
+    const overload = { reason: "overloaded", ...timing } as const;
     await checkRetry({ ...overload, maxRetryDelayMs: 60_000 }, false);
     expectNoRetry();
+    expect(log.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("120s exceeds retry.provider.maxRetryDelayMs=60000"),
+    );
     await checkRetry({ ...overload, maxRetryDelayMs: 120_000 });
     expect(sleep).toHaveBeenCalledExactlyOnceWith(120_000, undefined);
   },
 );
+
+it("identifies the fallback reserve when an over-cap wait fits the original window", async () => {
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runParams: { timeoutMs: 110_000 },
+  });
+  controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
+  await checkRetry({ reason: "overloaded", retryAfterMs: 70_000, maxRetryDelayMs: 60_000 }, false);
+  expect(log.warn).toHaveBeenLastCalledWith(expect.stringContaining("time reserved for fallback"));
+  expectNoRetry();
+});
 
 it("honors consecutive provider-stated overload waits up to the retry budget without exhausting the outage window", async () => {
   const advanceTime = clock();
