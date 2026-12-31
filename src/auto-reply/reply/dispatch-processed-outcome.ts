@@ -1,4 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
+import {
+  isOutboundDeliveryError,
+  isPlatformMessageNotDispatchedError,
+} from "../../infra/outbound/deliver-types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 
 export type DispatchProcessedNote = {
@@ -10,6 +16,7 @@ export type DispatchProcessedNote = {
 
 export type DispatchProcessedOutcomeSink = {
   current?: DispatchProcessedNote;
+  settledFailure?: DispatchProcessedNote["errorType"];
   failedSettlements?: WeakSet<object>;
 };
 
@@ -30,7 +37,21 @@ export async function withDispatchProcessedOutcomeSink<T>(
 }
 
 export function readDispatchProcessedOutcome(): DispatchProcessedNote | undefined {
-  return dispatchProcessedOutcomeSink.getStore()?.current;
+  const sink = dispatchProcessedOutcomeSink.getStore();
+  const errorType = sink?.settledFailure;
+  return errorType &&
+    deliveryFailurePriority(errorType) > deliveryFailurePriority(sink.current?.errorType)
+    ? { outcome: "error", errorType }
+    : sink?.current;
+}
+
+export function noteSettledReplyFailure(
+  errorType: NonNullable<DispatchProcessedNote["errorType"]>,
+): void {
+  const sink = dispatchProcessedOutcomeSink.getStore();
+  if (sink && deliveryFailurePriority(errorType) > deliveryFailurePriority(sink.settledFailure)) {
+    sink.settledFailure = errorType;
+  }
 }
 
 export function markFailedReplySettlement(attempt: object): void {
@@ -52,6 +73,21 @@ const failurePriority = {
 
 export function deliveryFailurePriority(errorType: DispatchProcessedNote["errorType"]): number {
   return errorType ? failurePriority[errorType] : 0;
+}
+
+export function classifyReplySettlementError(
+  error: unknown,
+): NonNullable<DispatchProcessedNote["errorType"]> {
+  if (isRecord(error) && error.deliveredInFull === true) {
+    return "REPLY_SETTLEMENT_FAILED";
+  }
+  if (isChannelPartialDeliveryError(error)) {
+    return error.code;
+  }
+  return (isOutboundDeliveryError(error) && error.stage === "platform_send") ||
+    isPlatformMessageNotDispatchedError(error)
+    ? "CHANNEL_DELIVERY_FAILED"
+    : "REPLY_SETTLEMENT_FAILED";
 }
 
 export function noteDispatchSettlementFailure(

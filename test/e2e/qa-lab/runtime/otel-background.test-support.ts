@@ -641,6 +641,8 @@ export async function sendOtelChannelReply(
     | "partial-after-error"
     | "deferred-after-error"
     | "fresh-send-after-error"
+    | "settled-send-after-error"
+    | "fresh-cleanup-after-error"
     | "reported-error"
     | "recovered"
     | "refused"
@@ -741,6 +743,8 @@ export async function sendOtelChannelReply(
       if (
         phase === "partial-after-error" ||
         phase === "deferred-after-error" ||
+        phase === "settled-send-after-error" ||
+        phase === "fresh-cleanup-after-error" ||
         phase === "fresh-send-after-error"
       ) {
         const reportFailure = () => {
@@ -757,10 +761,15 @@ export async function sendOtelChannelReply(
             cfg: {},
             dispatcherOptions: {
               deliver: async () => ({ visibleReplySent: true }),
-              [phase === "deferred-after-error" ? "onSettled" : "onFreshSettledDelivery"]:
-                async () => {
-                  throw new Error("finalization failed");
-                },
+              [phase === "deferred-after-error" || phase === "settled-send-after-error"
+                ? "onSettled"
+                : "onFreshSettledDelivery"]: async () => {
+                const failure = new Error("finalization failed");
+                if (phase === "fresh-send-after-error" || phase === "settled-send-after-error") {
+                  return await deliverTestPayload(channel, failure);
+                }
+                throw failure;
+              },
             },
             dispatchReplyFromConfig: async ({ dispatcher }) => {
               dispatcher.sendFinalReply({ text: "synthetic failure", isError: true });
@@ -842,9 +851,18 @@ function deliverAnnouncement(trace: DiagnosticTraceContext) {
   return runWithExportedDiagnosticTraceContext(trace, () => deliverTestPayload("matrix"));
 }
 
-async function deliverTestPayload(id: string) {
+async function deliverTestPayload(id: string, failure?: Error) {
   const prior = captureActivePluginRegistrySnapshot();
-  const outbound = createDirectOutboundTestAdapter({ channel: id });
+  const outbound = {
+    ...createDirectOutboundTestAdapter({ channel: id }),
+    ...(failure
+      ? {
+          sendText: async () => {
+            throw failure;
+          },
+        }
+      : {}),
+  };
   const plugin = createOutboundTestPlugin({ id, outbound });
   const payloads = [{ text: "Synthetic report" }];
   try {

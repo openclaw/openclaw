@@ -1137,6 +1137,8 @@ test.each([
 test.each([
   ["partial-after-error", "CHANNEL_PARTIAL_DELIVERY"],
   ["deferred-after-error", "REPLY_SETTLEMENT_FAILED"],
+  ["fresh-cleanup-after-error", "REPLY_SETTLEMENT_FAILED"],
+  ["settled-send-after-error", "CHANNEL_DELIVERY_FAILED"],
   ["fresh-send-after-error", "CHANNEL_DELIVERY_FAILED"],
 ] as const)("reports the terminal settlement failure for %s", async (phase, errorType) => {
   await startOtelService({ traces: true });
@@ -1144,8 +1146,24 @@ test.each([
     ...(phase === "partial-after-error" ? { code: "CHANNEL_PARTIAL_DELIVERY" } : {}),
     message: "finalization failed",
   });
-  const spans = sdk.exporter.getFinishedSpans();
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "openclaw.message.processed");
   expect(spans).toHaveLength(1);
+  const deliveries = sdk.exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "openclaw.message.delivery");
+  if (errorType === "CHANNEL_DELIVERY_FAILED") {
+    expect(deliveries).toMatchObject([
+      {
+        status: { code: SpanStatusCode.ERROR },
+        parentSpanContext: { spanId: spans[0]?.spanContext().spanId },
+      },
+    ]);
+  } else {
+    expect(deliveries).toHaveLength(0);
+  }
   expect.soft(spans[0]?.attributes["openclaw.reason"]).toBeUndefined();
   expect.soft(spans[0]?.attributes).toMatchObject({
     "openclaw.outcome": "error",

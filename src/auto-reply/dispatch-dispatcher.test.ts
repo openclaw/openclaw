@@ -1,13 +1,18 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import {
   registerReplyDispatcherSettledTask,
   settleReplyDispatcher as settleSourceDispatcher,
   waitForReplyDispatcherSettlement,
   withReplyDispatcher,
 } from "./dispatch-dispatcher.js";
-import { withDispatchProcessedOutcomeSink } from "./reply/dispatch-processed-outcome.js";
+import {
+  noteDispatchProcessedOutcome,
+  readDispatchProcessedOutcome,
+  withDispatchProcessedOutcomeSink,
+} from "./reply/dispatch-processed-outcome.js";
 import {
   attachReplyDispatchUndeliveredFallback,
   captureReplyDispatchDeliveryOutcome,
@@ -82,6 +87,46 @@ it("observes the SDK enqueue and sends a source-owned alternative only after pro
   await expect(capture.promise).resolves.toBe("delivered");
   expect(attempted).toEqual(["Primary reply", "Known-unsent alternative"]);
 });
+
+it.each([false, true])(
+  "keeps a settled failure with its sending turn (fallback: %s)",
+  async (fallback) => {
+    const attempted: string[] = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async ({ text }) => {
+        attempted.push(text ?? "");
+        if (text === "primary") {
+          throw new PlatformMessageNotDispatchedError("offline", { cause: new Error("offline") });
+        }
+        return { visibleReplySent: true };
+      },
+    });
+    const payload = { text: "primary" };
+    if (fallback) {
+      attachReplyDispatchUndeliveredFallback(payload, { text: "alternative" });
+    }
+    const sender = await withDispatchProcessedOutcomeSink(async () => {
+      dispatcher.sendFinalReply(payload);
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      noteDispatchProcessedOutcome({ outcome: "completed" });
+      return readDispatchProcessedOutcome();
+    });
+    const waiter = await withDispatchProcessedOutcomeSink(async () => {
+      await dispatcher.waitForIdle();
+      return readDispatchProcessedOutcome();
+    });
+    expect(attempted).toEqual(fallback ? ["primary", "alternative"] : ["primary"]);
+    expect
+      .soft(sender.result)
+      .toEqual(
+        fallback
+          ? { outcome: "completed" }
+          : { outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" },
+      );
+    expect(waiter.result).toBeUndefined();
+  },
+);
 
 it.each([
   ["onSettledReceipt", false],

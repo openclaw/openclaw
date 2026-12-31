@@ -11,6 +11,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { registerGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime-context.js";
 import { createMockGatewayLifecycleRuntime } from "../../gateway/server-lifecycle-runtime.test-support.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createPendingFinalFixture } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
@@ -104,6 +105,11 @@ it("classifies a direct admission write failure without attempting the platform 
   const deliver = vi.fn(async () => ({ visibleReplySent: true }));
   const onError = vi.fn();
   custodyWrite.failAt = "unknown";
+  const endTurn = vi.fn();
+  const stop = registerDiagnosticTracePropagationBridge({
+    resolveTraceContext: () => undefined,
+    startChannelTurn: () => endTurn,
+  });
   const turn = await dispatchAssembledChannelTurn({
     cfg: { session: { store: storePath } },
     agentId: "main",
@@ -117,7 +123,7 @@ it("classifies a direct admission write failure without attempting the platform 
       () => payload,
     ),
     delivery: { deliver, onError },
-  });
+  }).finally(stop);
   expectDispatched(turn);
   expect(deliver).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledWith(
@@ -130,6 +136,11 @@ it("classifies a direct admission write failure without attempting the platform 
     delivered: 0,
   });
   expect(capture.getFailureType()).toBe("REPLY_SETTLEMENT_FAILED");
+  expect(endTurn).toHaveBeenCalledExactlyOnceWith(
+    false,
+    { outcome: "error", errorType: "REPLY_SETTLEMENT_FAILED" },
+    false,
+  );
 });
 
 it.each(["channel turn", "dispatcher"])(

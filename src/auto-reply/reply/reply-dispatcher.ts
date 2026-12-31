@@ -23,6 +23,7 @@ import {
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import {
+  noteSettledReplyFailure,
   takeFailedReplySettlement,
   type DispatchProcessedNote,
 } from "./dispatch-processed-outcome.js";
@@ -587,9 +588,14 @@ export function createReplyDispatcher(
           await invokeReplyDispatcherObserver(() => options.onError?.(err, dispatchInfo));
           deliveryOutcome = "failed-before-deliver";
         } finally {
+          const failure = attempt?.getFailure?.();
+          const count = REPLY_DISPATCH_OUTCOME_COUNTS[deliveryOutcome];
+          if (count === "failedBeforeSend" || count === "failedAfterSend") {
+            noteSettledReplyFailure(failure?.errorType ?? "CHANNEL_DELIVERY_FAILED");
+          }
           if (deliveryOutcomeTracker) {
             deliveryOutcomeTracker.pending = attempt?.pendingDelivery === true;
-            deliveryOutcomeTracker.failure = attempt?.getFailure?.();
+            deliveryOutcomeTracker.failure = failure;
             deliveryOutcomeTracker.attemptedPayload = attempt?.payload;
             deliveryOutcomeTracker.deliveredPayload =
               deliveryOutcome === "delivered" ? attempt?.payload : undefined;
