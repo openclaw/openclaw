@@ -1,9 +1,5 @@
 import { statSync } from "node:fs";
-import {
-  executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -12,6 +8,7 @@ import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-age
 import { trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
+import { readSelectedSessionEntryRows } from "./session-accessor.sqlite-entry-select.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { parseSqliteSessionEntryRecord } from "./session-entry-json.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
@@ -36,7 +33,6 @@ export function sqliteSessionStateDeleteSnapshotsEqual(
 type SessionStateDeleteSnapshotDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "acp_parent_stream_events"
-  | "session_nodes"
   | "session_windows"
   | "trajectory_runtime_events"
   | "transcript_events"
@@ -116,19 +112,13 @@ function toSessionStateDeleteSnapshot(
 }
 
 export function isPrivateSessionState(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   snapshot: Pick<SessionStateDeleteSnapshot, "sessionKey">,
 ): boolean {
   if (snapshot.sessionKey === null) {
     return false;
   }
-  const row = executeSqliteQueryTakeFirstSync(
-    database.db,
-    getTranscriptKysely<SessionStateDeleteSnapshotDatabase>(database.db)
-      .selectFrom("session_nodes")
-      .select("entry_json")
-      .where("session_key", "=", snapshot.sessionKey),
-  );
+  const [row] = readSelectedSessionEntryRows(database, snapshot.sessionKey, "full");
   return row !== undefined && parseSqliteSessionEntryRecord(row)?.privateSession === true;
 }
 
