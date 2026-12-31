@@ -13,6 +13,10 @@ import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-li
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import { defaultRuntime, type OutputRuntimeEnv, type RuntimeEnv } from "../runtime.js";
 import {
+  drainAsyncRegularFileConsoleSync,
+  tryWriteAsyncRegularFileConsoleLine,
+} from "./console-stdio-transport.js";
+import {
   formatConsoleTimestamp,
   formatJsonConsoleLine,
   getConsoleSettings,
@@ -201,6 +205,17 @@ function writeConsoleLine(level: LogLevel, line: string, opts: { redacted?: bool
       : line;
   const redacted = opts.redacted ? sanitized : redactSensitiveText(sanitized);
   const sink = loggingState.rawConsole ?? console;
+  if (level === "fatal") {
+    drainAsyncRegularFileConsoleSync();
+  }
+  const target = loggingState.forceConsoleToStderr || level === "warn" ? "stderr" : "stdout";
+  if (
+    level !== "error" &&
+    level !== "fatal" &&
+    tryWriteAsyncRegularFileConsoleLine(target, redacted)
+  ) {
+    return;
+  }
   if (loggingState.forceConsoleToStderr || level === "error" || level === "fatal") {
     (sink.error ?? console.error)(redacted);
   } else if (level === "warn") {
