@@ -2,16 +2,20 @@
 import base64,hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-003"
-PARENT="9f20df7cf8df5ea91e850f24190728cba31f51c7"
+PARENT="f27096c8216fe49ff6c33b2b76d80bcc4e02487d"
 PRODUCT="6103ff30fed8e906b5b1f86cd35d9762acf2e74d"
 TREE="b19f4fe10f3dd3abae571ab461adf46c26f24081"
 SUITE="src/gateway/server.agent-tools-003.product.test.ts"
 TITLE="reports an earlier paused child without yielding and delivers its resumed task result to the parent"
 PRIOR={"run":"53031245052","head":"074f0d6023693e10bbb96b345e2c7246261bc934","attempt":1,"authorization":"164207945936","trial":"164208028526","totalJobs":34,"skippedJobs":32,
        "artifact":"18357004382","zipSha256":"757e592ef95077275bc110215e0e88fbdba2f4a2883b75a279dc79ae066ad8cf","outcome":"pass"}
-TRIAL1={"run":"53036952935","head":PARENT,"attempt":1,"authorization":"164226838793","trial":"164226912002","totalJobs":36,"skippedJobs":34,
+TRIAL1={"run":"53036952935","head":"9f20df7cf8df5ea91e850f24190728cba31f51c7","attempt":1,"authorization":"164226838793","trial":"164226912002","totalJobs":36,"skippedJobs":34,
        "artifact":"18359034959","zipSha256":"5e697d056b26dec2a74c7da046022a06f78db6c70d93340cad247c853410b52a",
        "receiptSha256":"0e7207c7bd915c82f2b6d9c695f3c0753586860933c931594da0343dcfbdfab1","outcome":"inconclusive"}
+TRIAL2={"run":"53038668712","head":PARENT,"attempt":1,"authorization":"164232469614","trial":"164232531175","totalJobs":36,"skippedJobs":34,
+        "artifact":"18361060117","zipSha256":"aa4e331ea27303aaac47d755866d816eb2daaae1c2d60b6fe68ec3353d7f9dde",
+        "receiptSha256":"af521511126fc209939a0fd7c58032d2d472373e6726dc4084284eac5f0a162f","outcome":"inconclusive"}
+CHECKS=("child-terminal","pause-vs-final","final-run","typed-event","current-carrier","data-range","wire-result")
 def need(x):
     if not x:raise ValueError("incomplete evidence")
 def h(s):return base64.urlsafe_b64encode(hashlib.sha256(s.encode()).digest()).rstrip(b"=").decode()
@@ -43,6 +47,9 @@ def grade(e):
     rd=e["delivery"];exact(rd,"target sid model run expectedRun source child childSid current event")
     need(all(tag(x) for x in rd.values()) and (rd["target"],rd["sid"],rd["model"],rd["source"],rd["child"],rd["childSid"])==
         (key,sid,h("folio-parent"),resume,ck,csid) and rd["run"]==rd["expectedRun"] and rd["run"] not in ids and rd["current"]==restarted["answer"])
+    need(e["dispatch"]==[rd["run"],key,sid,resume])
+    if "pauseNotice" in e:
+        pause=e["pauseNotice"];need(isinstance(pause,list) and len(pause)==3 and pause[0]==child and all(tag(x) for x in pause) and pause[1]!=rd["run"])
     f=e["fence"];exact(f,"child task terminal recipient starts results samples changes")
     need((f["child"],f["task"],f["terminal"],f["recipient"])==(resume,child,rd["current"],rd["run"]) and
          same([f["starts"],f["results"]],[1,1]) and type(f["samples"]) is int and 4<=f["samples"]<=10000 and type(f["changes"]) is int and 0<=f["changes"]<=10000)
@@ -52,7 +59,7 @@ def grade(e):
                   "spawnBound childOpening pauseIssue publishedPause paused","paused probeIssue probeStart roster pair normal continuation resumed delivered end"):
         ts=[tm[k] for k in order.split()];need(ts==sorted(ts))
     return {k:e[k] for k in ("key","sid","root","probe","resume","task","calls","spawn","childStart","childYield","rootAck","firstRow","before","probeAck","probeInput","probeStart","wakeStart",
-                              "roster","pair","normal","after","marker","resumeAck","resumed","delivery","fence","time","probeSource","resumeSource","question")}
+                              "roster","pair","normal","after","marker","resumeAck","resumed","delivery","fence","time","probeSource","resumeSource","question","dispatch",*(("pauseNotice",) if "pauseNotice" in e else ()))}
 def raw(p,limit):
     need(p.resolve(strict=True)==p)
     with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as fd:
@@ -69,7 +76,7 @@ def main():
     need(env["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[0-9a-f]{40}",env["GITHUB_SHA"]) and env["GITHUB_SHA"]!=PARENT and
          re.fullmatch("[1-9][0-9]{0,18}",env["GITHUB_RUN_ID"]))
     result=dict(profile=PROFILE,validation=env["GITHUB_SHA"],parent=PARENT,product=PRODUCT,tree=TREE,run=env["GITHUB_RUN_ID"],
-                attempt=1,prior=PRIOR,trial1=TRIAL1,suite=SUITE,title=TITLE,outcome="inconclusive")
+                attempt=1,prior=PRIOR,trial1=TRIAL1,trial2=TRIAL2,suite=SUITE,title=TITLE,outcome="inconclusive")
     stage="selection"
     try:
         p=data/"vitest.json";b=raw(p,1_000_000);rep=json.loads(b);suite,=rep["testResults"];test,=suite["assertionResults"]
@@ -85,10 +92,13 @@ def main():
     try:
         d=obj(data/"diagnostic.json",1024)
         stages=("startup","bootstrap","pause","probe","continue","delivery","complete")
-        sites=stages+("none","http","unstable-roster","registry","native-tool","child-admission","child-opening","resumed-input","parent-opening","spawn-receipt","probe-input","probe-pair","pause-notice","parent-delivery")
+        sites=stages+CHECKS+("none","http","unstable-roster","registry","native-tool","child-admission","child-opening","resumed-input","parent-opening","spawn-receipt","probe-input","probe-pair","pause-notice","parent-delivery")
         need(bound(d,env) and d["product"]==PRODUCT and d["tree"]==TREE and d["attempt"]=="1" and d["stage"] in stages and d["firstStop"] in sites)
         need(all(type(d[k]) is bool for k in ("broken","published","parked","paired","resumed","delivered")) and all(type(d[k]) is int and 0<=d[k]<=2 for k in ("starts","results")))
-        result["diagnostic"]={k:d[k] for k in ("stage","firstStop","broken","published","parked","starts","results","paired","resumed","delivered")}
+        need(type(d["observed"]) is dict and set(d["observed"])==set(CHECKS) and all(x in ("unobserved","matched","mismatch") for x in d["observed"].values()))
+        need(all(type(d[k]) is bool for k in ("dispatchSeen","recipientHTTP","terminalRead","pausePrepared")))
+        result["diagnostic"]={k:d[k] for k in ("stage","firstStop","broken","published","parked","starts","results","paired","resumed","delivered",
+                                               "observed","dispatchSeen","recipientHTTP","terminalRead","pausePrepared")}
     except (ValueError,KeyError,OSError,TypeError,RecursionError):pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     b=encode()

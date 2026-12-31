@@ -19,6 +19,9 @@ import * as promptBuild from "../agents/embedded-agent-runner/run/attempt-prompt
 import { normalizeMessagesForLlmBoundary } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
+import * as announceGateway from "../agents/subagents/announce/subagent-announce.runtime.js";
+import { buildRequesterSettleWakeMessage } from "../agents/subagents/announce/subagent-announce.requester-settle-message.js";
+import { isInProcessSessionRun } from "./in-process-session-run.js";
 import { getLatestSubagentRunByChildSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
 import { getSubagentSessionStartedAt } from "../agents/subagents/registry/subagent-session-metrics.js";
 import * as spawnPrompt from "../agents/subagents/spawn/subagent-system-prompt.js";
@@ -51,6 +54,9 @@ function pair(a:O[],c:Call){const calls=a.filter(x=>x.type==="function_call" && 
   need(calls.length===1 && outs.length===1 && calls[0]!.name===c.name && same(JSON.parse(String(calls[0]!.arguments)),c.args) && a.indexOf(outs[0]!)>a.indexOf(calls[0]!));
   return value(outs[0]!.output);}
 const compatId=(v:unknown,c:Call)=>v===c.call || v===c.call+"|"+c.item;
+const observeDispatch=()=>vi.spyOn(announceGateway,"dispatchGatewayMethodInProcess");
+const checks=["child-terminal","pause-vs-final","final-run","typed-event","current-carrier","data-range","wire-result"] as const;
+type Check=typeof checks[number];
 const observeContext=()=>vi.spyOn(promptBuild,"prepareEmbeddedAttemptPromptContext");
 const observeRequests=()=>vi.spyOn(responses,"buildOpenAIResponsesParams"),observeSpawns=()=>vi.spyOn(spawnPrompt,"buildSubagentSpawnEnvelope");
 
@@ -61,7 +67,11 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
     cy=spec("sessions_yield",{waitFor:"message",acknowledgment:pauseAck}),py=spec("sessions_yield",{});
   const binding={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
   let key="",sid="",csid="",stage="startup",firstStop="",broken=false,closing=false,seq=0,protectedWait=false,wake:boolean|undefined,changes=0,samples=0,starts=0,results=0;
-  let marker="",answer="",recipientRun="",terminal="",pauseWake:{run:string;message:string}|undefined,receipt:SpawnReceipt|undefined,published:SpawnReceipt|undefined;
+  let marker="",answer="",recipientRun="",terminal="",pauseWake:{run:string;message:string;child:string}|undefined,receipt:SpawnReceipt|undefined,published:SpawnReceipt|undefined;
+  const observed=Object.fromEntries(checks.map(k=>[k,"unobserved"])) as Record<Check,"unobserved"|"matched"|"mismatch">;
+  let dispatchSeen=false,recipientHTTP=false,terminalRead=false;
+  const mark=(k:Check)=>{observed[k]="matched";};
+  const reject=(k:string)=>{if(checks.includes(k as Check))observed[k as Check]="mismatch";};
   const t:Record<string,number>={},tick=(n:string)=>{need(t[n]===undefined);t[n]=++seq;};
   const e:O={...binding,time:t,root:hash(root),probe:hash(probe),resume:hash(resume),task:hash(task),question:hash(question),probeSource:hash(buildRunUserTurnIdempotencyKey(probe)),resumeSource:hash(buildRunUserTurnIdempotencyKey(resume)),calls:[sp,cy,py].map(x=>hash(x.call))};
   const gate=createDeferred<boolean>(),bound=createDeferred<boolean>(),stopper=new AbortController(),signal=AbortSignal.any([ctx.signal,stopper.signal,AbortSignal.timeout(120000)]);
@@ -69,7 +79,7 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
   const until=async(fn:()=>boolean|Promise<boolean>)=>{const end=performance.now()+35000;do{signal.throwIfAborted();if(await fn())return;
     await delay(25,undefined,{signal});}while(performance.now()<end);throw Error("Missing observation");};
   const op=(k:string)=>getSessionControllerOperation(k),active=(k:string)=>{const o=op(k);return o && getAttachedBackend(o)?.runId;};
-  let probeOp:ReturnType<typeof op>,probeState:ReturnType<typeof readSessionControllerOperationState>,rspy:ReturnType<typeof observeRequests>|undefined,sspy:ReturnType<typeof observeSpawns>|undefined,cspy:ReturnType<typeof observeContext>|undefined;
+  let probeOp:ReturnType<typeof op>,probeState:ReturnType<typeof readSessionControllerOperationState>,dspy:ReturnType<typeof observeDispatch>|undefined,rspy:ReturnType<typeof observeRequests>|undefined,sspy:ReturnType<typeof observeSpawns>|undefined,cspy:ReturnType<typeof observeContext>|undefined;
   const parked=(r:R|null|undefined)=>!!r && !!receipt && r.runId===receipt.runId && r.childSessionKey===receipt.childSessionKey && r.requesterSessionKey===key &&
     r.taskRunId===receipt.runId && r.expectsCompletionMessage===true && !r.collect && r.completionTarget==="parent" &&
     r.childSessionIdentity?.sessionId===csid && r.pauseReason==="sessions_yield" && r.waitForMessage===true && r.execution.status==="terminal" && r.execution.outcome===undefined;
@@ -85,12 +95,23 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
         }
         if(receipt && r.runId===receipt.runId){
           if(targeted && parked(r) && !t.publishedPause)tick("publishedPause");
-          const w=r.requesterSettleWake;if(w?.pauseNotice && w.privateInput && same(w.batchRunIds,[r.runId]) && w.privateInput.message.includes("this is not a completion."))pauseWake={run:w.privateInput.runId,message:w.privateInput.message};
+          const w=r.requesterSettleWake;if(r.pauseReason==="sessions_yield" && w?.pauseNotice && w.privateInput){
+            const message=buildRequesterSettleWakeMessage({children:[r],requireVisibleReply:false,requesterOrigin:undefined});
+            const notice={run:w.privateInput.runId,message,child:r.runId};
+            if(!t.spawnBound || !published || !same(published,receipt) || r.taskRunId!==receipt.runId || r.task!==task ||
+              r.childSessionKey!==receipt.childSessionKey || r.childSessionIdentity?.sessionId!==csid || r.requesterSessionKey!==key ||
+              (r.requesterTurnRunId!==undefined && r.requesterTurnRunId!==root) || !same(w.batchRunIds,[r.runId]) || r.pauseReason!=="sessions_yield" ||
+              w.pauseNotice.acknowledgment!==pauseAck || !id(notice.run) || w.privateInput.message!==message || (pauseWake && !same(pauseWake,notice))){
+              reject("pause-vs-final");fail("pause-vs-final");return;
+            }
+            pauseWake=notice;
+          }
         }
         if(protectedWait)need(r.requesterSessionKey!==key || r.requesterTurnRunId!==probe);
         if(r.runId===resume && r.execution.outcome?.status==="ok" && r.completion?.terminalReply?.disposition==="visible"){
-          need(receipt && r.taskRunId===receipt.runId && r.childSessionKey===receipt.childSessionKey && r.requesterSessionKey===key && r.completionTarget==="parent");
-          const s=r.completion.terminalReply.text;need(id(s) && s===answer && (!terminal || terminal===s));terminal=s;
+          const s=r.completion.terminalReply.text;
+          if(!receipt || r.taskRunId!==receipt.runId || r.childSessionKey!==receipt.childSessionKey || r.requesterSessionKey!==key || r.completionTarget!=="parent" ||
+            !id(s) || s!==answer || (terminal && terminal!==s)){reject("child-terminal");fail("child-terminal");return;}terminal=s;
         }
       }
       if(receipt && published && !t.spawnBound){
@@ -129,7 +150,7 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
   });
   let state:Awaited<ReturnType<typeof createOpenClawTestState>>|undefined;
   let roster:O|undefined,model:Awaited<ReturnType<typeof startOpenAiResponsesModelServer>>|undefined,gw:Awaited<ReturnType<typeof startGatewayWithClient>>|undefined;
-  function view(a:O[],modelId:string){
+  function view(a:O[],modelId:string,all=false){
     const spy=rspy?.mock;need(spy);const matches=spy.results.flatMap((r,i)=>r.type==="return" && r.value.model===modelId && same(JSON.parse(JSON.stringify(r.value.input)),a)?[i]:[]);
     need(matches.length===1);const [m,ctx]=spy.calls[matches[0]!]!;need(m.provider==="synthetic" && m.id===modelId && m.api==="openai-responses");
     const users=ctx.messages.filter(x=>x.role==="user");const wire=a.filter(x=>x.role==="user");need(users.length===wire.length && wire.length>0);
@@ -139,7 +160,7 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
       const native=item.content.map(b=>{need(b.type==="input_text" && typeof b.text==="string");return b.text as string;});
       if(i===0 && relocation)item.content=[...item.content,{type:"input_text",text:relocation.relocatable}];need(same(wire[i],item));return {u,text:native};});
     const at=ctx.messages.findLastIndex(x=>x.role!=="user");
-    const before=ctx.messages.slice(0,at+1).filter(x=>x.role==="user").length;return rendered.slice(before);
+    const before=ctx.messages.slice(0,at+1).filter(x=>x.role==="user").length;return all?rendered:rendered.slice(before);
   }
   function userInput(a:O[],modelId:string,sessionKey:string,sessionId:string,run:string,expected:string){
     need(active(sessionKey)===run && op(sessionKey)?.sessionId===sessionId);
@@ -156,9 +177,21 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
     need(fresh.slice(fresh.indexOf(users[0]!)+1).every(x=>!x.u.synthetic && (x.u.operatorMessage || isRuntimeContextMessage(x.u))));
     return {actual:users[0]!.text[0]!,facts:{run:hash(run),key:hash(sessionKey),sid:hash(sessionId),row:hash(saved[0]!.id),source:hash(msg.idempotencyKey!),canonical:hash(msg.content),typed:hash(body),wire:hash(users[0]!.text[0]!)}};
   }
+  function dispatchFor(run:string){
+    const calls=dspy?.mock.calls.filter(([method,p])=>method==="agent" && p.idempotencyKey===run);
+    need(calls && calls.length===1);return calls[0]!;
+  }
+  function finalRun(){need(receipt);return buildAnnounceIdempotencyKey(buildAnnounceIdFromChildRun({childSessionKey:receipt.childSessionKey,childRunId:resume}));}
+  function finalDispatch(){
+    need(receipt);const [,p,options]=dispatchFor(finalRun()),provenance=obj(p.inputProvenance);
+    need(isInProcessSessionRun("agent",p) && p.sessionKey===key && p.expectedExistingSessionId===sid && p.message===RUNTIME_EVENT_USER_PROMPT &&
+      provenance.kind==="inter_session" && provenance.sourceTool==="subagent_announce" && provenance.sourceSessionKey===receipt.childSessionKey &&
+      same(options?.subagentCompletions,[{runId:resume,sessionKey:receipt.childSessionKey,label:LABEL}]));
+    dispatchSeen=true;return p;
+  }
   try{
     state=await createOpenClawTestState({label:"folio-paused-child"});
-    rspy=observeRequests();sspy=observeSpawns();cspy=observeContext();
+    dspy=observeDispatch();rspy=observeRequests();sspy=observeSpawns();cspy=observeContext();
     model=await startOpenAiResponsesModelServer({modelId:PARENT,bindError:"Folio model unavailable",onRequest:async(req,res)=>{
       let step="http";
       try{const raw=await readRequestText(req),b=JSON.parse(raw),a:O[]=b.input;
@@ -185,6 +218,7 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
           answer="Folio received: "+received;e.resumed={...input.facts,marker:hash(received),task:hash(c.taskRunId),owner:hash(c.requesterSessionKey),answer:hash(answer),model:hash(b.model)};
           tick("resumed");reply(answer);return;
         }
+        if(t.resumed)step="final-run";
         need(b.model===PARENT && parent && op(key)?.sessionId===sid);
         if(parent===root){
           if(!t.spawnIssue){step="parent-opening";userInput(a,PARENT,key,sid,root,ask);tick("spawnIssue");issue(res,sp);return;}
@@ -200,11 +234,21 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
           e.pair=[hash(parent),hash(py.call),hash(String(roster.message)),sample()];tick("pair");reply(probeAnswer);return;
         }
         if(pauseWake && parent===pauseWake.run){
-          step="pause-notice";need(receipt && view(a,PARENT).some(x=>x.text.some(s=>s.endsWith(pauseWake!.message))));reply("NO_REPLY");return;
+          step="pause-vs-final";need(receipt && pauseWake.child===receipt.runId && parent!==finalRun());
+          const [,p,opts]=dispatchFor(parent),pr=obj(p.inputProvenance);
+          need(p.sessionKey===key && p.message===pauseWake.message && pr.sourceTool==="subagent_settle" && pr.sourceSessionKey===receipt.childSessionKey && !opts?.subagentCompletions?.length);
+          const current=view(a,PARENT).filter(x=>!x.u.synthetic && !x.u.operatorMessage && !isRuntimeContextMessage(x.u));
+          need(current.length===1 && current[0]!.text.length===1);
+          const framed=current[0]!.text[0]!.replace(/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [\w+:/-]+\][ \t]+/u,"");
+          const envelope=readInterSessionPromptEnvelope(framed);
+          if(envelope)need(envelope.provenance.sourceTool===pr.sourceTool && envelope.provenance.sourceSessionKey===pr.sourceSessionKey);
+          need((envelope?framed.slice(envelope.length):framed)===p.message);
+          reply("NO_REPLY");return;
         }
-        step="parent-delivery";need(t.resumed && receipt && !t.delivered && answer);
-        const expected=buildAnnounceIdempotencyKey(buildAnnounceIdFromChildRun({childSessionKey:receipt.childSessionKey,childRunId:resume}));
-        need(parent===expected);const fresh=view(a,PARENT);need(!fresh.some(x=>x.u.synthetic));
+        step="pause-vs-final";need(t.resumed && receipt && !t.delivered && answer && (!pauseWake || (pauseWake.child===receipt.runId && pauseWake.run!==parent)));
+        const expected=finalRun();need(expected!==pauseWake?.run);mark("pause-vs-final");
+        step="final-run";recipientHTTP=true;const dispatched=finalDispatch();need(parent===expected && active(key)===dispatched.idempotencyKey && op(key)?.sessionId===dispatched.expectedExistingSessionId);
+        mark("final-run");step="wire-result";const fresh=view(a,PARENT);need(!fresh.some(x=>x.u.synthetic));
         const authored=fresh.filter(x=>!x.u.operatorMessage && !isRuntimeContextMessage(x.u));need(authored.length<=1);
         if(authored.length){const current=authored[0]!;need(current.text.length===1);
           const framed=current.text[0]!.replace(/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [\w+:/-]+\][ \t]+/u,"");
@@ -212,13 +256,13 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
           need((prefix?framed.slice(prefix.length):framed)===RUNTIME_EVENT_USER_PROMPT);
           const inputId=Reflect.get(current.u,"idempotencyKey");need(inputId===undefined || inputId===buildRunUserTurnIdempotencyKey(parent));
         }
-        const builds=cspy!.mock,indices=builds.calls.flatMap(([x],i)=>x.attempt.runId===parent?[i]:[]);need(indices.length===1);
+        step="typed-event";const builds=cspy!.mock,indices=builds.calls.flatMap(([x],i)=>x.attempt.runId===parent?[i]:[]);need(indices.length===1);
         const i=indices[0]!,input=builds.calls[i]![0],built=builds.results[i];
         need(input.attempt.sessionKey===key && input.attempt.sessionId===sid && input.sessionVersion===4 && built?.type==="return");
-        const events=input.attempt.internalEvents;need(events?.length===1);const event=events[0]!;
+        const events=input.attempt.internalEvents;need(events?.length===1 && same(events,dispatched.internalEvents));const event=events[0]!;
         need(event.type==="task_completion" && event.source==="subagent" && event.status==="ok" && event.childSessionKey===receipt.childSessionKey &&
           event.childSessionId===csid && event.taskLabel===LABEL && event.announceType==="subagent task" && !event.noVisibleResult && event.result===answer);
-        const prepared=await built.value,carrier=prepared.runtimeContextMessageForCurrentTurn;
+        mark("typed-event");step="current-carrier";const prepared=await built.value,carrier=prepared.runtimeContextMessageForCurrentTurn;
         need(carrier && !closing && !broken && active(key)===parent && op(key)?.sessionId===sid);
         const fragments=prepared.runtimeContextFragments,ranges:{start:number;end:number}[]=[];
         const body=projectRuntimeContextFragments(fragments,ranges),details=obj(carrier.details);
@@ -227,7 +271,8 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
         const [projected]=normalizeMessagesForLlmBoundary([carrier],{sessionVersion:input.sessionVersion});
         need(projected && (projected.role==="user" || projected.role==="custom") && projected.content===body);
         const [typed]=convertToLlm([projected]);need(typed?.role==="user" && isRuntimeContextMessage(typed));
-        need(fresh.filter(x=>same(x.u,typed)).length===1);
+        // Identify the current build's carrier in the complete typed-to-wire map, not a trailing role slice.
+        mark("current-carrier");step="data-range";
         const evidence=ranges.flatMap(({start,end})=>{
           need(Number.isSafeInteger(start) && Number.isSafeInteger(end) && 0<=start && start<end && end<=body.length);
           const encoded=body.slice(start,end),value:unknown=JSON.parse(encoded);need(typeof value==="string" && JSON.stringify(value)===encoded);
@@ -235,10 +280,15 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
         });
         const header=["[Internal task completion event]","source: subagent","session_key: "+receipt.childSessionKey,"session_id: "+csid,"type: subagent task","task: "+LABEL,
           "status: completed; ready for parent review",""].join("\n")+"\n";
-        need(evidence.length===1 && evidence[0]!.startsWith(header));const got=evidence[0]!.slice(header.length);need(got===answer);
+        need(evidence.length===1 && evidence[0]!.startsWith(header));const got=evidence[0]!.slice(header.length);need(got===event.result && got===answer);
+        mark("data-range");step="wire-result";
+        const hits=view(a,PARENT,true).filter(x=>same(x.u,typed));
+        need(hits.length===1 && same(hits[0]!.text,[textOf(typed.content,"text")]));
+        mark("wire-result");e.dispatch=[hash(String(dispatched.idempotencyKey)),hash(String(dispatched.sessionKey)),hash(String(dispatched.expectedExistingSessionId)),hash(resume)];
+        if(pauseWake)e.pauseNotice=[hash(pauseWake.child),hash(pauseWake.run),hash(pauseWake.message)];
         recipientRun=parent;e.delivery={target:hash(key),sid:hash(sid),model:hash(b.model),run:hash(parent),expectedRun:hash(expected),source:hash(resume),
           child:hash(receipt.childSessionKey),childSid:hash(csid),current:hash(got),event:hash(evidence[0]!)};tick("delivered");reply("NO_REPLY");
-      }catch{if(!closing)fail(step);res.destroy();}
+      }catch{if(!closing && !broken){reject(step);fail(step);}res.destroy();}
     }});
     const base=createSubagentModelConfig(state.workspaceDir,{baseUrl:model.baseUrl+"/v1",modelId:PARENT,name:"Folio requester",runtime:true}),p=base.models!.providers!.synthetic!;
     gw=await startGatewayWithClient({cfg:{...base,models:{...base.models,providers:{synthetic:{...p,models:[...p.models,{...p.models[0]!,id:CHILD,name:"Folio helper"}]}}},
@@ -263,11 +313,23 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
     stage="continue";marker="Folio detail "+randomUUID()+".";e.marker=hash(marker);need(sample()===wake);protectedWait=false;tick("continuation");
     const resumed=await client.request<{status:string;runId:string}>("sessions.send",{key:receipt.childSessionKey,message:marker,idempotencyKey:resume});
     need(resumed.status==="started" && resumed.runId===resume);e.resumeAck=[hash(resumed.runId),hash(receipt.childSessionKey)];await wait(resume);
-    stage="delivery";await until(()=>!!terminal && !!recipientRun);await wait(recipientRun);await client.request("sessions.describe",{key});
+    stage="delivery";await until(async()=>{
+      if(!terminalRead){
+        const c=await getLatestSubagentRunByChildSessionKey(receipt!.childSessionKey,"main");
+        if(c?.runId===resume && c.execution.outcome && c.completion?.terminalReply){
+          if(c.taskRunId!==receipt!.runId || c.requesterSessionKey!==key || c.childSessionIdentity?.sessionId!==csid || c.execution.outcome.status!=="ok" ||
+            c.completion.terminalReply.disposition!=="visible" || c.completion.terminalReply.text!==answer){reject("child-terminal");fail("child-terminal");return false;}
+          terminalRead=true;mark("child-terminal");
+        }
+      }
+      return terminalRead && !!terminal && !!recipientRun;
+    });await wait(recipientRun);await client.request("sessions.describe",{key});
     need(!broken && terminal===answer && recipientRun && t.delivered && t.resumed);e.fence={child:hash(resume),task:hash(receipt.runId),terminal:hash(terminal),recipient:hash(recipientRun),starts,results,samples,changes};
     tick("end");const data=JSON.stringify(e);need(Buffer.byteLength(data)<=6000);writeFileSync("/evidence/case.tmp",data);renameSync("/evidence/case.tmp","/evidence/case.json");stage="complete";
-  }finally{firstStop||=stage==="complete"?"none":stage;closing=true;try{writeFileSync("/evidence/diagnostic.json",JSON.stringify({...binding,stage,firstStop,broken,
-    published:!!published,parked:!!t.publishedPause,starts:Math.min(2,starts),results:Math.min(2,results),paired:!!t.pair,resumed:!!t.resumed,delivered:!!t.delivered}));}
-    finally{stopper.abort();gate.resolve(false);bound.resolve(false);offPub();offChanges();offNative();rspy?.mockRestore();sspy?.mockRestore();cspy?.mockRestore();
+  }finally{
+    if(!dispatchSeen && t.resumed && receipt){try{finalDispatch();}catch{/* No validated final dispatch at the observation fence. */}}
+    firstStop||=stage==="complete"?"none":t.resumed?(checks.find(k=>observed[k]!=="matched")??stage):stage;closing=true;try{writeFileSync("/evidence/diagnostic.json",JSON.stringify({...binding,stage,firstStop,broken,
+    published:!!published,parked:!!t.publishedPause,starts:Math.min(2,starts),results:Math.min(2,results),paired:!!t.pair,resumed:!!t.resumed,delivered:!!t.delivered,observed,dispatchSeen,recipientHTTP,terminalRead,pausePrepared:!!pauseWake}));}
+    finally{stopper.abort();gate.resolve(false);bound.resolve(false);offPub();offChanges();offNative();dspy?.mockRestore();rspy?.mockRestore();sspy?.mockRestore();cspy?.mockRestore();
       try{if(gw)await disconnectGatewayClient(gw.client);}finally{try{if(gw)await gw.server.close({reason:"folio case complete"});}finally{try{await model?.close();}finally{if(state)await state.cleanup();}}}}}
 });
