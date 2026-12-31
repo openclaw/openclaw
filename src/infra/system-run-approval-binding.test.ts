@@ -1207,6 +1207,11 @@ describe("mutable file operand binding", () => {
             "report.js",
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --permission --allow-fs-read=. ./report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --permission --allow-fs-read input.txt --allow-fs-write . -- report.js --completion-bash >out'",
+            "report.js",
+          ],
           ["bash -lc 'node --inspect ./report.js ./input.txt >report.log'", "report.js"],
           ["bash -lc 'node --inspect=127.0.0.1:0 report.js input.txt >out'", "report.js"],
           ["bash -lc 'node --node-memory-debug report.js input.txt >out'", "report.js"],
@@ -1576,6 +1581,8 @@ describe("mutable file operand binding", () => {
         "node --no-warnings --version",
         "node --v8-options",
         "node --no-warnings --v8_options",
+        "node --completion-bash",
+        "node --permission --allow-fs-read . --completion_bash",
         "node --trace-warnings --no-deprecation -v",
         "php --rf strlen",
         "php -n --rclass=Exception",
@@ -1608,6 +1615,10 @@ describe("mutable file operand binding", () => {
           "missing.js task.js",
           "--unknown ./missing task.js",
           "--stack-trace-limit ./missing task.js",
+          "--permission --allow-fs-read= task.js",
+          "--permission --allow-fs-write -- task.js",
+          "--permission --require task.js",
+          "--completion-bash task.js",
         ]) {
           expect(
             (await prepareSystemRunMutableFileBinding({ command: command(args), cwd })).ok,

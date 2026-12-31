@@ -73,6 +73,8 @@ const NODE_V8_INLINE_LIMITS = new Set([
 ]);
 const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "-C",
+  "--allow-fs-read",
+  "--allow-fs-write",
   "--conditions",
   "--cpu-prof-dir",
   "--cpu-prof-interval",
@@ -151,6 +153,15 @@ const NODE_RUNTIME_FLAGS = new Set([
   ].flatMap((name) => ["--" + name, "--no-" + name, "--no" + name]),
   ...[
     "addons",
+    "allow-addons",
+    "allow-child-process",
+    "allow-ffi",
+    "allow-fs-vfs",
+    "allow-inspector",
+    "allow-net",
+    "allow-openssl-store",
+    "allow-wasi",
+    "allow-worker",
     "async-context-frame",
     "check",
     "cpu-prof",
@@ -193,6 +204,8 @@ const NODE_RUNTIME_FLAGS = new Set([
     "node-snapshot",
     "openssl-legacy-provider",
     "pending-deprecation",
+    "permission",
+    "permission-audit",
     "preserve-symlinks",
     "preserve-symlinks-main",
     "prof",
@@ -1071,7 +1084,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       }
       if (
         index === argv.length - 1 &&
-        (INTERPRETER_INFO_FLAGS.has(next) || next.replaceAll("_", "-") === "--v8-options")
+        (INTERPRETER_INFO_FLAGS.has(next) ||
+          ["--v8-options", "--completion-bash"].includes(next.replaceAll("_", "-")))
       ) {
         return { ok: true, argvIndex: null };
       }
