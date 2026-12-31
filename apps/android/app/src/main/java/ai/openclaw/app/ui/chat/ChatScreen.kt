@@ -2115,12 +2115,15 @@ private fun ChatMessageList(
   val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
   val jumpGap = 10.dp
-  val jumpRoom = with(density) { touchTarget.roundToPx() + jumpGap.roundToPx() + readerLineHeight }
+  val jumpHeight = with(density) { touchTarget.roundToPx() + jumpGap.roundToPx() }
   val canFloatJump by
-    remember(listState, jumpRoom, timeline, historyPaging.hasNewer) {
+    remember(listState, jumpHeight, readerLineHeight, timeline, historyPaging.hasNewer, historyPaging.hasOlder) {
       derivedStateOf {
+        val layout = listState.layoutInfo
         val first = listState.firstVisibleItemIndex - if (historyPaging.hasNewer) 1 else 0
-        listState.layoutInfo.viewportSize.height >= jumpRoom && timeline.items.getOrNull(first) !is ChatTimelineItem.QuestionPrompt
+        val oldest = layout.visibleItemsInfo.lastOrNull()
+        val overlapsPaging = historyPaging.hasOlder && oldest?.key == "history-older" && oldest.offset < layout.viewportStartOffset + jumpHeight
+        layout.viewportSize.height >= jumpHeight + readerLineHeight && !overlapsPaging && timeline.items.getOrNull(first) !is ChatTimelineItem.QuestionPrompt
       }
     }
   val floatJump = onJumpToLatest != null && !detailsExpanded && !historyLoading && canFloatJump
