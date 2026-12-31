@@ -265,8 +265,8 @@ export async function buildCrossContextDecoration(params: {
   });
   const prefixTemplate = markerConfig?.prefix ?? "[from {channel}] ";
   const suffixTemplate = markerConfig?.suffix ?? "";
-  const prefix = prefixTemplate.replaceAll("{channel}", originLabel);
-  const suffix = suffixTemplate.replaceAll("{channel}", originLabel);
+  const prefix = prefixTemplate.replaceAll("{channel}", () => originLabel);
+  const suffix = suffixTemplate.replaceAll("{channel}", () => originLabel);
 
   const buildPresentation = getChannelPlugin(params.channel)?.messaging
     ?.buildCrossContextPresentation;
