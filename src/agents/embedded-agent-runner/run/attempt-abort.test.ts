@@ -235,11 +235,15 @@ describe("embedded attempt abort", () => {
     });
   });
 
-  it("keeps the session reachable for owed results after the model goes silent", () => {
+  it.each([
+    { name: "a chat turn", jobId: undefined, abandoned: 0 },
+    { name: "an automation", jobId: "job-1", abandoned: 1 },
+  ])("after $name goes silent, abandons the requester $abandoned times", ({ jobId, abandoned }) => {
     const fixture = createAbortFixture();
     fixture.state.terminal = { kind: "timeout", phase: "prompt", source: "idle" };
     const abortRun = createEmbeddedAttemptRunAbort({
       ...fixture,
+      attempt: { ...fixture.attempt, jobId },
       getQueueHandle: () => ({}) as EmbeddedAgentQueueHandle,
     });
 
@@ -247,7 +251,7 @@ describe("embedded attempt abort", () => {
 
     expect(projectAgentRunAttemptTerminal(fixture.state.terminal).idleTimedOut).toBe(true);
     expect(fixture.abort).toHaveBeenCalledOnce();
-    expect(mocks.markActiveEmbeddedRunAbandoned).not.toHaveBeenCalled();
+    expect(mocks.markActiveEmbeddedRunAbandoned).toHaveBeenCalledTimes(abandoned);
   });
 
   it("preserves a manual abort reason", () => {

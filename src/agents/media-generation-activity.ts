@@ -288,6 +288,7 @@ export function hasPendingMediaGenerationFromRun(runId: string): boolean {
   return [...state.operations.values()].some(
     (operation) =>
       operation.requesterRunId === runId &&
+      !operation.superseded &&
       operation.endedAt === undefined &&
       Boolean(operation.runId && isMediaGenerationOperationCurrent(operation.runId)),
   );

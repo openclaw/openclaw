@@ -6,6 +6,7 @@ import { createProcessSessionFixture } from "../../bash-process-registry.test-he
 import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import {
   createMediaGenerationOperation,
+  supersedeMediaGenerationOperation,
   updateMediaGenerationOperation,
 } from "../../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
@@ -483,12 +484,20 @@ describe("silent model with background work", () => {
       },
       yields: false,
     },
+    {
+      name: "a superseded picture",
+      start: () => {
+        startPicture("run-1");
+        supersedeMediaGenerationOperation("picture");
+      },
+      yields: false,
+    },
     { name: "a command that will not report", start: () => startCommand(false), yields: false },
     { name: "a one-shot CLI run", spawns: [child], run: { oneShotCliRun: true }, yields: false },
     {
       name: "an automation's command",
       start: () => startCommand(true),
-      run: { trigger: "cron" } as const,
+      run: { jobId: "job-1" },
       yields: false,
     },
     {

@@ -74,19 +74,27 @@ export function resolveEmbeddedRunAttemptTerminalState(
   };
 }
 
+export function canYieldSilentTurn(
+  terminal: EmbeddedRunAttemptResult["terminal"],
+  run: Pick<RunEmbeddedAgentParams, "jobId" | "oneShotCliRun">,
+): boolean {
+  return (
+    terminal.kind === "timeout" &&
+    terminal.phase === "prompt" &&
+    terminal.source === "idle" &&
+    run.oneShotCliRun !== true &&
+    !run.jobId
+  );
+}
+
 export function yieldSilentTurnToOwedResult(
   attempt: EmbeddedRunAttemptResult,
   terminalState: EmbeddedRunTerminalState,
-  run: Pick<RunEmbeddedAgentParams, "runId" | "oneShotCliRun" | "trigger">,
+  run: Pick<RunEmbeddedAgentParams, "runId" | "oneShotCliRun" | "jobId">,
 ): { attempt: EmbeddedRunAttemptResult; terminalState: EmbeddedRunTerminalState } {
-  const { terminal } = attempt;
   if (
-    terminal.kind !== "timeout" ||
-    terminal.phase !== "prompt" ||
-    terminal.source !== "idle" ||
+    !canYieldSilentTurn(attempt.terminal, run) ||
     terminalState.signalOwnedInterruption ||
-    run.oneShotCliRun === true ||
-    run.trigger === "cron" ||
     !(
       hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) ||
       hasPendingMediaGenerationFromRun(run.runId) ||
