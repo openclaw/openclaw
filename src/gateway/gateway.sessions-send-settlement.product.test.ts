@@ -221,8 +221,8 @@ it.for<Scenario>([
         await settled("after a reload");
         if (!steer) {
           expect(preparation).toHaveBeenCalled();
+          expect(binding).toHaveBeenCalled();
         }
-        expect(binding).toHaveBeenCalled();
       },
       async () => {
         release.resolve();

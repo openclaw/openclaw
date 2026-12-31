@@ -9,7 +9,7 @@ import {
   resolveSessionSendState,
   resolveToolCardOutcome,
 } from "../ui/src/lib/chat/tool-cards.js";
-import { restartToolNames } from "./gateway-restart.test-support.js";
+import { readRestartSession, restartToolNames } from "./gateway-restart.test-support.js";
 import { connectGatewayStatusClient } from "./helpers/gateway-e2e-harness.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
@@ -132,7 +132,22 @@ it.skipIf(process.platform === "win32")(
       for (const when of ["after the start", "after another start"]) {
         await instance.startGateway();
         client = await connectGatewayStatusClient(instance, 60_000);
-        await vi.waitUntil(() => resumed.length > 0, { timeout: 60_000 });
+        await vi.waitUntil(() => resumed.length > 0, { timeout: 60_000 }).catch(async () => {
+          const row = readRestartSession(instance.state.agentDir("main"), sender);
+          throw new Error(
+            JSON.stringify(
+              {
+                row,
+                outcome: await outcome(),
+                sender: await history(sender),
+                receiver: await history(receiver),
+                logs: instance.logs().slice(-6_000),
+              },
+              null,
+              1,
+            ),
+          );
+        });
         await vi.waitFor(
           async () => {
             const { output, ...shown } = await outcome();
