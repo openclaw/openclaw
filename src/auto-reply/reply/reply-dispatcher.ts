@@ -167,10 +167,11 @@ function buildReplyDispatchRuntimeInfo(
   payload: ReplyPayload,
   kind: ReplyDispatchKind,
 ): ReplyDispatchRuntimeInfo {
-  const assistantMessageIndex = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+  const metadata = getReplyPayloadMetadata(payload);
+  const assistantMessageIndex = metadata?.assistantMessageIndex;
   const participant = getGroupThreadParticipant();
   return {
-    kind,
+    kind: kind === "block" && metadata?.completedReply ? "final" : kind,
     ...(assistantMessageIndex !== undefined ? { assistantMessageIndex } : {}),
     ...(participant ? { participant } : {}),
   };

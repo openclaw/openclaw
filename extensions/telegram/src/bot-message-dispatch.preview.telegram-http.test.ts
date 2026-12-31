@@ -4,7 +4,14 @@ import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runt
 import type { PluginHookReplyPayloadSendingEvent } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
+import {
+  buildReplyPayloads,
+  createBlockReplyDeliveryHandler,
+  createTypingController,
+  createTypingSignaler,
+  setReplyPayloadMetadata,
+  type DirectBlockDelivery,
+} from "openclaw/plugin-sdk/reply-payload-testing";
 import { describe, expect, it, vi } from "vitest";
 import {
   createTelegramDispatchHttpFixture,
@@ -83,6 +90,47 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     });
     return context;
   }
+
+  it("delivers a completed answer before the continuing run settles, without replaying it", async () => {
+    const first = setReplyPayloadMetadata({ text: "First answer." }, { assistantMessageIndex: 0 });
+    const finalReply: ReplyPayload[] = [first, { text: "Second answer." }];
+    const directBlockDeliveries: DirectBlockDelivery[] = [];
+    const typing = createTypingController({ typingIntervalSeconds: 0 });
+    try {
+      await runTurn(
+        async (options) => {
+          const handler = createBlockReplyDeliveryHandler({
+            onBlockReply: async (payload, context) => options?.onBlockReply?.(payload, context),
+            normalizeStreamingText: (payload) => ({ text: payload.text, skip: false }),
+            applyReplyToMode: (payload) => payload,
+            typingSignals: createTypingSignaler({ typing, mode: "never" }),
+            blockStreamingEnabled: false,
+            blockReplyPipeline: null,
+            directBlockDeliveries,
+          });
+          await options?.onBlockReply?.({ text: "Still checking." });
+          await handler(first, { completed: true });
+          expect(http.texts()).toContain("First answer.");
+          expect(http.texts()).not.toContain("Still checking.");
+          await options?.onAssistantMessageStart?.();
+          expect(http.texts()).toContain("First answer.");
+          const { replyPayloads } = await buildReplyPayloads({
+            payloads: finalReply,
+            blockStreamingEnabled: false,
+            blockReplyPipeline: null,
+            directBlockDeliveries,
+            replyToMode: "off",
+          });
+          finalReply.splice(0, finalReply.length, ...replyPayloads);
+        },
+        { mode: "progress", toolProgress: false, finalReply },
+      );
+      expect(sentTexts()).toEqual(["First answer.", "Second answer."]);
+      expect(http.texts()).toEqual(["First answer.", "Second answer."]);
+    } finally {
+      typing.cleanup();
+    }
+  });
 
   it.each([
     ["partial", ""],
