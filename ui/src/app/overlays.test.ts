@@ -912,6 +912,76 @@ describe("application approval overlays", () => {
     expect(decisionsSent(request)).toBe(2);
   });
 
+  it.each(["the pending lists", "a terminal event"])(
+    "keeps an unknown result checkable after %s no longer carry the request",
+    async (source) => {
+      vi.useFakeTimers();
+      vi.mocked(showToast).mockClear();
+      let available = false;
+      const answer = deferred<unknown>();
+      const request = vi.fn<RequestFn>(async (method) => {
+        if (method === "approval.resolve") {
+          return answer.promise;
+        }
+        if (method !== "approval.get") {
+          return [];
+        }
+        if (!available) {
+          throw new Error("gateway unavailable");
+        }
+        return record("saved", "allowed", "allow-once");
+      });
+      const { harness, overlays } = fixture(request);
+      await flushMicrotasks();
+      harness.emitApproval("saved", Date.now());
+      const decision = overlays.decideApproval("allow-once", "saved");
+      if (source === "the pending lists") {
+        harness.update({ phase: "reconnecting" });
+        answer.reject(new Error("gateway closed (1006)"));
+        await decision;
+        harness.update({ phase: "connected" });
+      } else {
+        harness.emitEvent("exec.approval.resolved", { id: "saved" });
+        answer.reject(new Error("request timed out"));
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expectQueue(overlays, "saved");
+      expectError(overlays, "saved", checking);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expectQueue(overlays, "saved");
+      expectError(overlays, "saved", unconfirmed);
+      expect(showToast).not.toHaveBeenCalled();
+
+      available = true;
+      await overlays.checkDecision("saved");
+      expectQueue(overlays);
+      expectError(overlays, "saved", undefined);
+      expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+        "Allowed: echo saved",
+      ]);
+      expect(decisionsSent(request)).toBe(1);
+    },
+  );
+
+  it("drops an unknown result when the person changes", async () => {
+    vi.useFakeTimers();
+    const request = vi.fn<RequestFn>(async (method) => {
+      if (method.startsWith("approval.")) {
+        throw new Error("gateway unavailable");
+      }
+      return [];
+    });
+    const { harness, overlays } = fixture(request);
+    harness.emitApproval("saved", Date.now());
+    void overlays.decideApproval("allow-once", "saved");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expectError(overlays, "saved", unconfirmed);
+    harness.update({ client: client(successfulRequest()) });
+    await flushMicrotasks();
+    expectQueue(overlays);
+    expect(overlays.snapshot.approvalErrors.size).toBe(0);
+  });
+
   it("does not leave a card checking after approval rights are withdrawn", async () => {
     const request = vi.fn<RequestFn>(async (method) => {
       if (method === "approval.resolve") {

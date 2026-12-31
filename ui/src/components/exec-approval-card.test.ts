@@ -535,6 +535,7 @@ describe("exec approval card", () => {
       "Couldn’t check whether your decision was saved.",
     );
     const check = buttons().find((button) => button.textContent?.trim() === "Check again");
+    expect(check?.getAttribute("aria-label")).toBe(`Check again: ${unsettled.request.command}`);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "Couldn’t check whether your decision was saved.",
     );

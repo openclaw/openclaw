@@ -33,10 +33,32 @@ suite.define(() => {
         expiresAtMs: Date.now() + 600_000,
         request,
       };
+      const replay = (...ids: string[]) => ({
+        key: sessionKey,
+        approvalReplay: {
+          sessionKey,
+          updatedAtMs: pending.createdAtMs,
+          truncated: false,
+          approvals: ids.map((id, index) => ({
+            id,
+            urlPath: `/approve/${id}`,
+            createdAtMs: pending.createdAtMs + index,
+            expiresAtMs: pending.expiresAtMs,
+            status: "pending",
+            presentation: {
+              kind: "exec",
+              commandText: id === pending.id ? request.command : "git status",
+              agentId: "main",
+              allowedDecisions: ["allow-once", "deny"],
+            },
+          })),
+        },
+      });
       const gateway = await installMockGateway(page, {
         sessionKey,
         deferredMethods: ["approval.resolve"],
         methodResponses: {
+          "sessions.messages.subscribe": replay(pending.id, "approval-next"),
           "approval.get": {
             approval: {
               id: pending.id,
@@ -66,6 +88,7 @@ suite.define(() => {
       await gateway.waitForRequest("approval.resolve");
 
       if (scenario.disconnect) {
+        await gateway.setMethodResponse("sessions.messages.subscribe", replay("approval-next"));
         await gateway.closeLatest(1006, "");
       } else {
         await gateway.rejectDeferred(
@@ -86,7 +109,11 @@ suite.define(() => {
       if (scenario.status === "pending") {
         await expect.poll(() => allow.isEnabled()).toBe(true);
       } else {
-        await card.waitFor({ state: "detached" });
+        await card.waitFor({ state: "detached", timeout: 5_000 });
+        const next = page.locator('.chat-inline-approval [data-approval-id="approval-next"]');
+        await expect
+          .poll(() => next.getByRole("button", { name: "Allow once" }).isEnabled())
+          .toBe(true);
       }
       await capture();
       expect(await page.getByText("Couldn’t check whether your decision was saved.").count()).toBe(

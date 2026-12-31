@@ -7,10 +7,17 @@ import {
   enqueueExecApprovalPrompt,
   parseApprovalRequestedEvent,
   readApprovalOutcome,
+  resolveApprovalRequest,
   refreshPendingApprovalQueue,
   type ExecApprovalPromptState,
   type ExecApprovalRequest,
 } from "./exec-approval.ts";
+
+const timing = vi.hoisted(() => ({ finish: vi.fn(), cancel: vi.fn() }));
+vi.mock("./interaction-timing.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./interaction-timing.ts")>()),
+  beginControlUiInteraction: () => timing,
+}));
 
 const parseExecApprovalRequested = (payload: unknown) =>
   parseApprovalRequestedEvent("exec.approval.requested", payload);
@@ -376,6 +383,14 @@ describe("approval queue ordering and countdown timer", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it("does not time an invalid decision answer as a success", async () => {
+  const { client } = createPromptState(async () => ({ applied: true }));
+  await expect(resolveApprovalRequest(client!, createExecApproval(), "allow-once")).rejects.toThrow(
+    "invalid approval record",
+  );
+  expect(timing.finish).not.toHaveBeenCalledWith("ok");
 });
 
 describe("refreshPendingApprovalQueue", () => {
