@@ -492,6 +492,39 @@ it("plans and applies project imports with manual review", async () => {
   await fs.access(path.join(reportDir, "summary.md"));
 });
 
+it.each([
+  { settings: "matching", desktopServer: { command: "npx" }, imported: true },
+  { settings: "different", desktopServer: { command: "bunx" }, imported: false },
+])(
+  "imports the rest when Claude Code and Claude Desktop share a server name with $settings settings",
+  async ({ desktopServer, imported }) => {
+    const source = path.join(root, ".claude");
+    const codeServer = { type: "stdio", command: "npx", args: [], env: {} };
+    const timeServer = { command: "uvx", args: ["mcp-server-time"] };
+    vi.spyOn(os, "homedir").mockReturnValue(root);
+    await writeFile(path.join(source, "CLAUDE.md"), "# Instructions\n");
+    await writeJson(path.join(root, ".claude.json"), { mcpServers: { filesystem: codeServer } });
+    await writeJson(
+      path.join(root, "Library/Application Support/Claude/claude_desktop_config.json"),
+      { mcpServers: { filesystem: desktopServer, time: timeServer } },
+    );
+    const context = configContext(source);
+
+    const plan = await provider.plan(context);
+    expect(plan.summary.conflicts).toBe(0);
+    const result = await provider.apply(context, plan);
+
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers).toEqual({
+      ...(imported ? { filesystem: codeServer } : {}),
+      time: timeServer,
+    });
+    expect(
+      result.items.filter((item) => item.kind === "manual").map((item) => item.message),
+    ).toEqual(imported ? [] : [expect.stringContaining("openclaw mcp set")]);
+  },
+);
+
 it("backs up the whole generated skill directory before overwriting it", async () => {
   const { targetDir, targetFile } = await commandFixture();
   const context = contextFor(projectDir, { reportDir });
