@@ -127,9 +127,13 @@ function assertCronSelfRemoveScope(
   if (!selfRemoveOnlyJobId || action === "status" || action === "list") {
     return;
   }
-  const invocationAction = ["next_check", "scratch_get", "scratch_set", "record_result"].includes(
-    action,
-  );
+  const invocationAction = [
+    "next_check",
+    "scratch_get",
+    "scratch_set",
+    "record_result",
+    "current_run",
+  ].includes(action);
   if (invocationAction || ["get", "remove", "runs"].includes(action)) {
     const id = readToolStringParam(params, "jobId") ?? readToolStringParam(params, "id");
     if (id === selfRemoveOnlyJobId || (invocationAction && !id)) {
@@ -150,7 +154,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
   const creationPlans = createCronCreationPlans(opts?.requireCreationPlan, opts?.runId);
-  const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
+  const {
+    activeRun,
+    nextCheckEnabled,
+    executionAvailable,
+    assertCurrent: assertCurrentRun,
+  } = automation;
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
   const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
   const tool: AnyAgentTool = {
@@ -163,6 +172,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
+      executionAvailable,
       allowCommandJobs,
       defaultDestinationConfigured:
         resolveCronDefaultDeliveryDestination({
@@ -178,6 +188,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
+      executionAvailable,
       management: !callerScoped,
     }),
     prepareArguments: prepareCronToolArguments,
@@ -713,6 +724,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             case "scratch_set":
             case "record_result":
             case "next_check":
+            case "current_run":
               return await automation.execute(action, params, callGateway, gatewayOpts);
             case "wake": {
               const text = readToolStringParam(params, "text", { required: true });

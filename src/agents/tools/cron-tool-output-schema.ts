@@ -249,6 +249,10 @@ export const CronToolOutputSchema = defineToolOutputSchema({
       ),
     }),
     scratch_set: CronScratchSetResultSchema,
+    current_run: closedObject({
+      executionId: Type.String(),
+      startedAtMs: Type.Integer({ minimum: 0 }),
+    }),
     record_result: Type.Union(
       AutomationResultSchema.anyOf.map((schema) =>
         closedObject({ ok: Type.Literal(true), ...schema.properties }),

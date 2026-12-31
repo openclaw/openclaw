@@ -67,6 +67,7 @@ const CRON_ACTIONS = [
   "scratch_set",
   "record_result",
   "next_check",
+  "current_run",
 ] as const;
 
 const CRON_SELF_ACTIONS = ["status", "list", "get", "remove", "runs"] as const;
@@ -86,6 +87,7 @@ type CronToolSchemaOptions = {
   selfRemoveOnly?: boolean;
   activeRun?: boolean;
   nextCheckEnabled?: boolean;
+  executionAvailable?: boolean;
   triggersEnabled?: boolean;
 };
 
@@ -408,6 +410,7 @@ const cronToolSchemas = createCachedToolSchema({
       options?.selfRemoveOnly === true,
       options?.activeRun === true,
       options?.nextCheckEnabled === true,
+      options?.executionAvailable === true,
       Boolean(options?.agentSessionKey?.trim()),
     ]),
   build: buildCronToolSchema,
@@ -532,6 +535,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
                     "scratch_get",
                     "scratch_set",
                     "record_result",
+                    ...(options.executionAvailable ? ["current_run"] : []),
                     ...(options.nextCheckEnabled ? ["next_check"] : []),
                   ]
                 : []),

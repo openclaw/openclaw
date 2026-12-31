@@ -117,6 +117,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
       ? createAutomationRunGuard(opts.runId, selfJobId)
       : undefined;
   const nextCheckEnabled = Boolean(activeRun && automationRun?.nextCheckEnabled);
+  const executionAvailable = Boolean(activeRun && automationRun?.execution);
   const recordResult =
     opts?.runId && selfJobId && activeRun
       ? createAutomationResultRecorder(opts.runId, selfJobId)
@@ -124,6 +125,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
   return {
     activeRun,
     nextCheckEnabled,
+    executionAvailable,
     assertCurrent: assertCurrentRun,
     execute: async (
       action: string,
@@ -170,6 +172,15 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
               : text,
             result,
           );
+        }
+        case "current_run": {
+          const execution = activeRun ? automationRun?.execution : undefined;
+          if (!execution) {
+            throw new Error(
+              "current_run is only available inside the currently running automation",
+            );
+          }
+          return jsonResult({ ...execution });
         }
         case "record_result": {
           if (!selfJobId || !recordResult) {
