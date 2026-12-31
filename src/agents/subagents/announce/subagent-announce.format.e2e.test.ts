@@ -875,6 +875,7 @@ describe("subagent announce formatting", () => {
         nextRunId: "run-parent-phase-2:wake",
         lifecycleGeneration,
         preserveFrozenResultFallback: true,
+        preserveRequesterSettleWake: true,
         task: expect.stringContaining("All pending descendants for that run have now settled"),
       });
       registry.replaceSubagentRunAfterSteerCore.mockClear();

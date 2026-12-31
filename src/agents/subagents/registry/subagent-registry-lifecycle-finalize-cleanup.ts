@@ -181,7 +181,17 @@ export const finalizeSubagentCleanup = async (
     );
     return;
   }
-  if (action === "delivered" || action === "requester_waiting") {
+  const awaitsDescendantsForRequester =
+    action === "requester_waiting" &&
+    Date.now() < resolveAnnounceDeliveryDeadline(entry, Date.now()) &&
+    (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
+      excludeSettledDelivery: true,
+    })) > 0;
+  assertCurrent();
+  if (
+    action === "delivered" ||
+    (action === "requester_waiting" && !awaitsDescendantsForRequester)
+  ) {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
       const shouldCreditDelivery =
