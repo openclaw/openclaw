@@ -1633,7 +1633,9 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             os.environ["XDG_MENU_PREFIX"] = ""
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "bare openclaw://dashboard":
                 raise RuntimeError("Registration stranded a working handler outside the active menu")
-        quoted.write_text(remaining.read_text().replace("router %u", "menu %u"))
+        menu_command = installed / "menu-router"
+        menu_command.symlink_to("/usr/bin/echo")
+        quoted.write_text(remaining.read_text().replace("/usr/bin/echo router", f"{menu_command.name} menu"))
         # After withdrawal the system index can serve both generic
         # openers while GIO keeps using the quoted image in the user row.
         generated.symlink_to(target)
@@ -1645,19 +1647,26 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         if self.chrome.command("xdg-open", "openclaw://dashboard") != "menu openclaw://dashboard":
             raise RuntimeError("The system router did not receive the URL")
         generated.unlink()
-        # A hidden user index can coexist with a different working
-        # router in another menu. Restart outside that menu.
-        for active, other in (("", "xfce-"), ("xfce-", "")):
+        # Restart outside the other menu. Its command can disappear
+        # during startup and return before the next link is opened.
+        for active, reconnect in product(("", "xfce-"), (False, True)):
+            other = "" if active else "xfce-"
             for prefix, handler in ((active, launcher), (other, quoted)):
                 system_index.with_name(prefix + system_index.name).write_text(
                     f"[MIME Cache]\n{mime}={handler.name};\n"
                 )
             cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
-            unchanged = {p: p.read_bytes() for p in (system_index, menu, quoted, preferences, local_package)}
+            unchanged = {
+                p: p.read_bytes() for p in (system_index, menu, quoted, remaining, preferences, local_package)
+            }
             for phase in ("before", "after"):
                 if phase == "after":
                     os.environ["XDG_MENU_PREFIX"] = active
+                    if reconnect:
+                        menu_command.unlink()
                     links.restart_for_registration()
+                    if reconnect:
+                        menu_command.symlink_to("/usr/bin/echo")
                     if cache.read_text() != f"[MIME Cache]\n{mime} ={remaining.name};\n":
                         raise RuntimeError("Package withdrawal exposed the shared row to another menu")
                 os.environ["XDG_MENU_PREFIX"] = other
@@ -1688,6 +1697,7 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             os.environ["XDG_MENU_PREFIX"] = old_prefix
         menu.unlink()
         quoted.unlink()
+        menu_command.unlink()
         target.unlink()
         # GIO calls Open on an activatable service even without Exec.
         # A bare command can serve generic XDG but drops the URI in GIO.
@@ -3127,6 +3137,7 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         surviving = f"{router.name};{alternate_router.name};"
         if f"{mime}={generated.name};{surviving}" not in cache.read_text().splitlines():
             raise RuntimeError("Recovery kept a deleted leader or reordered the surviving routers")
+        self.record("restart restores the earlier launcher behind a deleted cache entry")
         preferences.write_bytes(removed)
         links.restart_for_registration()
         links.expect_handler(router.name)
@@ -3348,10 +3359,6 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         desktop.unlink()
         router.unlink()
         self.record("restart preserves a shared router hidden by an outage or a lower desktop default")
-        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
-        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
-        preferences.write_bytes(single_default)
-        self.record("restart restores the earlier launcher behind a deleted cache entry")
 
         self.passed = True
         print("PASS: native desktop link registration", flush=True)

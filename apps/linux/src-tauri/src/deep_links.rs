@@ -2483,11 +2483,14 @@ fn register_handler(
     let serves = |id: &str, omit| {
         !excluded(id, omit) && generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly)
     };
-    // A removal withdraws an association, not a menu's explicit default.
+    // A hidden row must not preempt another menu when its command comes
+    // back online. A removal also leaves an explicit menu default intact.
     let may_expose = |id: &str, omit| {
         *visible
             || !lower_conflict(&|other| {
-                other.id != id && (other.explicit || serves(&other.id, omit))
+                other.id != id
+                    && (other.explicit
+                        || (!excluded(&other.id, omit) && !missing_launcher(&other.id)))
             })
     };
     // When GIO needs this row, leave its receiver first and let generic
