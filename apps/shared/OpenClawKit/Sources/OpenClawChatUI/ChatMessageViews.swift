@@ -191,7 +191,7 @@ struct ChatHistoryDividerRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(self.accessibilityLabel)
-        case .compaction, .reset:
+        case .compaction, .idleCompaction, .reset:
             #if os(iOS)
             ChatSystemRules(spacing: 12, thickness: 0.5) {
                 Text(self.caption)
