@@ -1980,7 +1980,7 @@ describe("talk realtime gateway relay", () => {
       { suppression: false, updated: true },
       { suppression: false, updated: false },
     ])(
-      "says once that the run failed (suppression=$suppression, update before it=$updated)",
+      "says that the run failed (suppression=$suppression, update before it=$updated)",
       async ({ suppression, updated }) => {
         const submitToolResult = vi.fn();
         const fixture = await createSteered("native", {
@@ -1994,14 +1994,19 @@ describe("talk realtime gateway relay", () => {
           await fixture.finishSpeaking();
         }
         emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
+        await fixture.timeOut();
+        await fixture.finishSpeaking();
         await fixture.finishSpeaking();
         await fixture.finishSpeaking();
 
-        expect(
-          fixture.spoken.filter((text) => text.startsWith("OpenClaw stopped before finishing.")),
-        ).toHaveLength(1);
+        expect(fixture.spoken.filter((text) => text !== "Checking the disks")).toEqual([
+          ...(suppression && updated
+            ? []
+            : ["OpenClaw stopped before finishing. Details are in the chat."]),
+          ...(suppression ? ["OpenClaw tool call timed out"] : []),
+        ]);
         const closed = submitToolResult.mock.calls.filter(
-          ([id, , options]) => id !== "native" && !options?.willContinue,
+          ([id, , options]) => ["older", "newest"].includes(id) && !options?.willContinue,
         );
         expect(
           closed.map(([id, result, options]) => [

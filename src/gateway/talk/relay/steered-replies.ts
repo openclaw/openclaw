@@ -91,6 +91,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         progress && !sentReply,
       );
   }
+  const speaksOwnError = Boolean(forcedConsult ?? registration.speakSteeredResult);
   let owesAnswer = false;
   const settleFollowUps = (result: unknown) => {
     for (const id of followUps) {
@@ -110,7 +111,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     followUps.clear();
   };
   registration.onSteeredLineSent = () => {
-    owesAnswer ||= followUps.size > 0;
+    owesAnswer ||= followUps.size > 0 && !speaksOwnError;
     settleFollowUps({ ...buildAlreadyDeliveredToolResult(), reason: "steered_follow_up" });
   };
   const deliver = (text: string, sentReply = false) => {
