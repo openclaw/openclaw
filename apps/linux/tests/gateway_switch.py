@@ -1708,6 +1708,27 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             raise RuntimeError("Association cleanup replaced the explicit XFCE default")
         explicit.unlink()
         preferences.write_bytes(only_package)
+        # Expanding only the name or icon prevents generic xdg-open
+        # from appending the URL. Release the working router for both menus.
+        original = quoted.read_text()
+        menu.write_text(f"[MIME Cache]\n{mime}={quoted.name};\n")
+        for field in ("%c", "%i"):
+            quoted.write_text(original.replace("menu %u", f"menu {field}"))
+            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
+            os.environ["XDG_MENU_PREFIX"] = ""
+            if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+                raise RuntimeError("Expected the withdrawn package to lead the plain menu")
+            unchanged = {
+                p: p.read_bytes() for p in (preferences, system_index, menu, quoted, remaining, local_package)
+            }
+            links.restart_for_registration()
+            if cache.read_text() != f"[MIME Cache]\n{mime}={remaining.name};\n":
+                raise RuntimeError("A menu command without a URL kept the surviving router hidden")
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("The surviving shared router did not receive the full URL")
+            if any(p.read_bytes() != data for p, data in unchanged.items()):
+                raise RuntimeError("Recovering the router edited a menu or saved choice")
         self.record("restart preserves the other menu and the shared GIO handler")
         if old_prefix is None:
             del os.environ["XDG_MENU_PREFIX"]

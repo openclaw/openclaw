@@ -767,6 +767,13 @@ enum UriDelivery {
 }
 
 #[cfg(target_os = "linux")]
+impl UriDelivery {
+    fn can_forward(self) -> bool {
+        !matches!(self, Self::Missing | Self::ProgramOnly)
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn generic_program(entry: &str) -> Option<(&str, UriDelivery)> {
     // Both generic xdg-open versions read Exec without checking TryExec
     // or requiring GLib to parse the rest of the desktop file.
@@ -927,15 +934,16 @@ fn generic_route(
         // Generic openers can reach a sibling after skipping a missing
         // command. Preserve a live selection if any copy works, but only
         // promote a fallback that works in every directory order.
-        let combine = if selected {
-            UriDelivery::max
-        } else {
-            UriDelivery::min
-        };
         let mut found = None;
         if nested_match(std::iter::once(dir), id, |child| {
             if let Some(value) = generic_command(child, id)? {
-                found = Some(combine(value, found.unwrap_or(value)));
+                let previous = found.unwrap_or(value);
+                found = Some(if selected {
+                    // A name-only sibling must not erase a returning URL route.
+                    std::cmp::max_by_key(previous, value, |s| (s.can_forward(), *s))
+                } else {
+                    previous.min(value)
+                });
             }
             Ok(false)
         })? {
@@ -2228,10 +2236,13 @@ fn register_handler(
     let index = applications.join("mimeinfo.cache");
     let visible = std::cell::LazyCell::new(|| generic_leader(&index, &mime).is_some());
     let planned = std::cell::Cell::new(None);
-    let generic_route = |id: &str| {
+    let lookup = |id: &str, selected| {
         let user = if id == generated { planned.get() } else { None };
-        let selected = prior_order.first().is_some_and(|first| first == id) && *visible;
         generic_route(id, user, selected)
+    };
+    let generic_route = |id: &str| {
+        let selected = prior_order.first().is_some_and(|first| first == id) && *visible;
+        lookup(id, selected)
     };
     // A quoted user command can still lead 1.2.1 to a working
     // copy of the selected ID in a later data directory.
@@ -2552,14 +2563,15 @@ fn register_handler(
     let serves = |id: &str, omit| {
         !excluded(id, omit) && generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly)
     };
-    // A hidden row must not preempt another menu when its command comes
-    // back online. A removal also leaves an explicit menu default intact.
+    // Protect an existing menu selection through an outage. A launcher
+    // that consumes only a name or icon cannot forward the URL on return.
+    let competes = |id: &str, omit| {
+        !excluded(id, omit) && lookup(id, true).map_or(true, UriDelivery::can_forward)
+    };
     let may_expose = |id: &str, omit| {
         *visible
             || !lower_conflict(&|other| {
-                other.id != id
-                    && (other.explicit
-                        || (!excluded(&other.id, omit) && !missing_launcher(&other.id)))
+                other.id != id && (other.explicit || competes(&other.id, omit))
             })
     };
     // When GIO needs this row, leave its receiver first and let generic
@@ -2599,7 +2611,7 @@ fn register_handler(
             .as_deref()
             .unwrap_or_default();
             let expose = match lower.as_deref() {
-                Some(id) => id.is_empty() || excluded(id, omit),
+                Some(id) => id.is_empty() || !competes(id, omit),
                 None => !scan || queried.is_empty() || !serves(queried, omit),
             };
             let retained =
