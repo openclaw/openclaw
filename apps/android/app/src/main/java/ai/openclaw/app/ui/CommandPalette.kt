@@ -19,6 +19,7 @@ import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
+import ai.openclaw.app.ui.design.ClawSectionLabel
 import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.clickable
@@ -137,7 +138,7 @@ internal fun CommandPalette(
 
         if (actionRows.isNotEmpty() || sessionRows.isEmpty()) {
           item(key = "actions-heading") {
-            UppercaseSectionLabel(title = nativeString("Quick actions"), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.Start)
+            ClawSectionLabel(title = nativeString("Quick actions"))
           }
           item(key = "actions") {
             if (actionRows.isEmpty()) {
@@ -149,7 +150,7 @@ internal fun CommandPalette(
         }
 
         item(key = "threads-heading") {
-          UppercaseSectionLabel(title = nativeString("Threads"), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.Start)
+          ClawSectionLabel(title = nativeString("Threads"))
         }
 
         item(key = "threads") {

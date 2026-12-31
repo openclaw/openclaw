@@ -1044,6 +1044,8 @@ class ChatController internal constructor(
   internal val sessionRosterLoadingMore: StateFlow<Boolean> = sessionRosterLoadingMoreMutable.asStateFlow()
   private val sessionRosterLoadFailedMutable = MutableStateFlow(false)
   internal val sessionRosterLoadFailed: StateFlow<Boolean> = sessionRosterLoadFailedMutable.asStateFlow()
+  private val sessionRosterReadMutable = MutableStateFlow<Boolean?>(null)
+  internal val sessionRosterRead: StateFlow<Boolean?> = sessionRosterReadMutable.asStateFlow()
   private val sessionRosterLoadMutex = Mutex()
   private var retainedPinRead: Job? = null
   private val sessionWindowWakeMutable = MutableStateFlow<SessionWakeDeadline?>(null)
@@ -1085,6 +1087,7 @@ class ChatController internal constructor(
     sessionRosterNextOffset = null
     rosterNavigationOnlyKey = null
     sessionRosterLoadedLimit = null
+    sessionRosterReadMutable.value = null
     sessionRosterHasMoreMutable.value = false
     sessionRosterLoadingMoreMutable.value = false
     sessionRosterLoadFailedMutable.value = false
@@ -3461,10 +3464,10 @@ class ChatController internal constructor(
     }
   }
 
-  internal fun homeSessionKey(): String? {
+  internal fun homeSessionKey(selectedAgentId: String? = null): String? {
     val routing = sessionRouting()
     if (routing?.mainSessionKey == "global") return "global"
-    val agentId = resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
+    val agentId = selectedAgentId ?: resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
     if (routing == null) {
       val home =
         _sessions.value.firstOrNull {
@@ -5876,6 +5879,7 @@ class ChatController internal constructor(
           )
         }
         if (!archived) {
+          sessionRosterReadMutable.value = true
           persistSessions(requestCacheScope, requestAgentId, appliedSessions, retainedSessionKey)
         }
         return true
@@ -5883,6 +5887,7 @@ class ChatController internal constructor(
     } catch (err: CancellationException) {
       throw err
     } catch (err: Throwable) {
+      if (!archived && requestCacheScope == currentCacheScope()) sessionRosterReadMutable.compareAndSet(null, false)
       if (wake != null && wakeLease != null) {
         publishGatewayState(wakeLease, ::requestOwnerIsCurrent) {
           val rejection = (err as? GatewayRequestRejected)?.gatewayError
