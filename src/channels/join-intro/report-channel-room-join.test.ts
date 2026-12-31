@@ -151,6 +151,7 @@ describe("reportChannelRoomJoin", () => {
       message: input.message,
       baseSessionKey: input.sessionKey,
       hookExternalContentSource: input.job.payload.externalContentSource,
+      formattedTime: "2026-12-03 00:00",
       timeLine: "Current time: 2026-12-03T00:00:00Z",
     });
     expect(prompt).toContain(injection);

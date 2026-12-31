@@ -1171,6 +1171,7 @@ it.each([
                 ? job.payload.text.trim()
                 : "",
           baseSessionKey: "main",
+          formattedTime: "now",
           timeLine: "now",
         }).commandBody;
       const before = current();
