@@ -57,7 +57,10 @@ import {
 } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
-import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getInProcessGatewayRequestContext,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
@@ -381,8 +384,11 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
       { trackOwner: true },
     );
     const release = () => releaseAgentRunContext("cron-run-followup", claim);
+    const gateway = createContext([], () => config);
+    let resumedGateway: typeof gateway | undefined;
     vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((text, options) => {
       expect(options.sessionKey).toBe(sessionKey);
+      resumedGateway = getInProcessGatewayRequestContext();
       if (scenario === "ended cron") {
         release();
       }
@@ -396,7 +402,10 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
     const exec = backgroundExec(sessionKey, { agentId: "main" });
     try {
       const start = async () => {
-        const started = await exec("cron-followup", 'process.stdout.write("CRON_EXEC_DONE")');
+        const started = await withGatewayToolCallerIdentity(
+          { agentId: "main", sessionKey, gatewayContextResolver: () => gateway },
+          () => exec("cron-followup", 'process.stdout.write("CRON_EXEC_DONE")'),
+        );
         const { sessionId: processSessionId, followUp } = runningSession(started.details);
         await withinTest(waitForExecScope(sessionKey), signal);
         if (cron) {
@@ -460,6 +469,7 @@ test.for(["ordinary", "live cron", "queued cron", "ended cron", "cron ended duri
         expect(model).toHaveBeenCalledOnce();
         const [params] = expectDefined(model.mock.calls[0], "completion turn");
         expect(params.sessionKey).toBe(sessionKey);
+        expect(resumedGateway).toBe(gateway);
         if (scenario === "queued cron") {
           await withinTest(removed.promise, signal);
           expect(loadSessionEntry(exact)).toBeUndefined();

@@ -69,7 +69,10 @@ import {
   readCliStreamRefusalOutput,
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
-import { readGeminiCliNativeHistory } from "./cli-runner/gemini-history.js";
+import {
+  captureGeminiCliNativeTurn,
+  readGeminiCliNativeHistory,
+} from "./cli-runner/gemini-history.js";
 import {
   isBundledClaudeCliBackend,
   loadCliPromptImagesOrDegrade,
@@ -493,6 +496,16 @@ async function runPreparedCliAgentOwned(
       context.modelId,
       context.memoryScribe?.formatReport,
     );
+    const geminiHistoryStart =
+      context.geminiHistoryHome &&
+      !params.privateCompletion &&
+      !isHostGeneratedInputProvenance(params.inputProvenance)
+        ? await captureGeminiCliNativeTurn({
+            homeDir: context.geminiHistoryHome,
+            cliSessionId: cliSessionIdToUse,
+            abortSignal: params.abortSignal,
+          })
+        : undefined;
     const nativeOutput = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
@@ -624,6 +637,7 @@ async function runPreparedCliAgentOwned(
       assistantText,
       lastAssistant,
       nativeReplies,
+      geminiHistoryStart,
       nativeFinalText: nativeOutput.rawFinalText ?? nativeOutput.rawText ?? nativeOutput.text,
       sourceReplyWasDelivered: sourceReplyMirror.delivered,
       usedHistoryPrompt:
@@ -687,6 +701,7 @@ async function runPreparedCliAgentOwned(
         assistantText,
         lastAssistant,
         nativeReplies,
+        geminiHistoryStart,
         nativeFinalText,
         sourceReplyWasDelivered,
         usedHistoryPrompt,
@@ -737,6 +752,7 @@ async function runPreparedCliAgentOwned(
         let geminiIdentity: { cliSessionId: string; externalId: string } | undefined;
         if (
           context.geminiHistoryHome &&
+          geminiHistoryStart &&
           output.sessionId &&
           (output.toolSummary?.calls ?? 0) > 0 &&
           !terminalInterruption &&
@@ -753,6 +769,7 @@ async function runPreparedCliAgentOwned(
             cliSessionId: output.sessionId,
             terminalText: nativeFinalText,
             startedAt: context.started,
+            start: geminiHistoryStart,
             abortSignal: params.abortSignal,
           });
           params.abortSignal?.throwIfAborted();

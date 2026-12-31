@@ -18,4 +18,4 @@ export {
 } from "./api.js";
 export type { GoogleThinkingInputLevel, GoogleThinkingLevel } from "./api.js";
 export type { GoogleContinuationOptions } from "./transport-stream-types.js";
-export { readGeminiCliNativeHistory } from "./cli-native-history.js";
+export { captureGeminiCliNativeTurn, readGeminiCliNativeHistory } from "./cli-native-history.js";
