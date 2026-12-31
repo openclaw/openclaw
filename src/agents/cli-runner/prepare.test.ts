@@ -3958,7 +3958,7 @@ describe("prepareCliRunContext", () => {
       const response = { output: "Batch number: 784", details: { origin: "native read" } };
       const records: unknown[] = [];
       let singleUse = false;
-      setRawCliBackendForPrepareTest({
+      const backend: CliBackendPlugin = {
         id: "google-gemini-cli",
         pluginId: "google",
         modelProvider: "google",
@@ -4011,7 +4011,8 @@ describe("prepareCliRunContext", () => {
             yield { type: "result", status: "success", stats: { total_tokens: 10 } };
           },
         }),
-      });
+      };
+      setRawCliBackendForPrepareTest(backend);
       const parent = SessionManager.open(sessionTarget, dir);
       await parent.appendMessageAsync(
         makeUserMessage("Read the batch, then say only Recorded.", 1),
@@ -4076,6 +4077,31 @@ describe("prepareCliRunContext", () => {
 
       const resumed = await fixture.prepare({ ...child, cliSessionId: "healthy-child" });
       expect(resumed.openClawHistoryPrompt).toBeUndefined();
+      setRawCliBackendForPrepareTest({
+        ...backend,
+        config: {
+          ...backend.config,
+          reseedFromRawTranscriptWhenUncompacted: true,
+          freshSessionRecovery: "invalidated-only",
+        },
+      });
+      const retry = await fixture.prepare({ ...child, cliSessionId: "expired-child" });
+      expect(retry.reusableCliSession.mode).toBe("reuse");
+      expect(retry.openClawHistoryPrompt).toContain("Recorded.");
+      expect(retry.openClawHistoryPrompt).not.toContain("Batch number: 784");
+      await runCliRecovery({
+        context: retry,
+        executeAttempt: async (sessionId) => {
+          if (sessionId) {
+            throw new FailoverError("Session expired", { reason: "session_expired" });
+          }
+          expect(retry.openClawHistoryPrompt).toContain(
+            'Tool result (read_file): {"output":"Batch number: 784","details":{"origin":"native read"}}',
+          );
+          expect(retry.openClawHistoryPrompt).not.toContain("PARENT-ONLY");
+        },
+        finishAttempt: async () => ({ meta: { durationMs: 1 } }),
+      });
       singleUse = true;
       expect((await fixture.prepare(child)).openClawHistoryPrompt).not.toContain(
         "Batch number: 784",
