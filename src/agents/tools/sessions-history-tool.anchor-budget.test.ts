@@ -967,6 +967,36 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { details: { pending: [key], covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
+  const decision = { role: "user", timestamp: 300, content: "keep this decision", name: "Kai" };
+  const media = [{ kind: "image", url: "media://inbound/sketch" }];
+  const compact = historyFixture(
+    {
+      offset: 0,
+      nextOffset: 3,
+      hasMore: true,
+      totalMessages: 4,
+      messages: [
+        { role: "user", timestamp: 250, content: [], __openclaw: { media } },
+        { ...decision, __openclaw: { id: "wire-id" }, idempotencyKey: "wire-key" },
+        { role: "assistant", timestamp: 400, content: [{ type: "toolCall", name: "read" }] },
+      ],
+    },
+    { historyAfter: (session, result) => run1.historyAfter(session, result) },
+  );
+  const first = await compact.tool.execute("compact", {
+    sessionKey: key,
+    conversationOnly: true,
+    offset: 0,
+  });
+  expect(readHistoryDetails(first).messages).toEqual([
+    { role: "user", timestamp: 250, content: [], media },
+    decision,
+  ]);
+  expect(first.details).toMatchObject({ through: 400, nextOffset: 3 });
+  expect(JSON.stringify(first.content)).not.toMatch(/wire-id|wire-key|toolCall/);
+  run1.observe("sessions_history", first, false);
+  expect(() => run1.publicationWindow(key, 400)).toThrow("No complete read");
+  expect(run1.publicationWindow(key, 400, true)).toEqual({ listedAt: 450, partialBefore: 250 });
   const { tool: tool1 } = resumedHistory(run1, messages);
   const page0 = await tool1.execute("p0", {
     sessionKey: key,

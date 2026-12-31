@@ -95,6 +95,9 @@ owner's time zone).
    resumed chats and continuations. The limit counts stored rows before tool
    messages and previously learned history are filtered out. Let the reader
    narrow the page to fit rather than sampling a few rows first.
+   A page's `through` includes empty rows omitted from `messages`. Count it
+   toward the newest read timestamp, even if the page has no text. Continue
+   through empty pages and save `lessons: []` if only empty rows were read.
    Follow each returned `nextOffset` until `hasMore: false` or the saved
    checkpoint is reached. Never compute an offset from the number of visible
    messages or use an anchored read as proof that the whole window was read.
@@ -132,7 +135,7 @@ owner's time zone).
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
    array. Never call it for an unread or missing source. A source whose complete
-   history is empty (every page read through its continuation, zero messages) is
+   history is empty (all pages read, no messages and no page `through`) is
    skipped for this run: never call it for that source either, never synthesize
    a timestamp from listing metadata, and leave its checkpoint unchanged. The
    operation publishes the new claims and this window's checkpoint in the same

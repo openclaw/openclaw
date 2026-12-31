@@ -291,6 +291,48 @@ function sanitizeHistoryMessage(
   return { message: entry, truncated };
 }
 
+function compactLearningPage(rows: { message: unknown; truncated: boolean }[]) {
+  const messages: unknown[] = [];
+  const timestamps: number[] = [];
+  for (const { message, truncated } of rows) {
+    const entry = asOptionalRecord(message);
+    const timestamp = entry?.timestamp;
+    if (typeof timestamp === "number" && Number.isSafeInteger(timestamp)) {
+      timestamps.push(timestamp);
+    }
+    if (!entry || (entry.role !== "user" && entry.role !== "assistant")) {
+      messages.push(message);
+      continue;
+    }
+    const { role, content, text, name, provenance, sender, author, errorMessage, attachments } =
+      entry;
+    const media = asOptionalRecord(entry["__openclaw"])?.media ?? entry.media;
+    const empty = Array.isArray(content)
+      ? content.every((block) => {
+          const item = asOptionalRecord(block);
+          return item?.type === "text" && item.text === "";
+        })
+      : !content;
+    if (empty && !truncated && !text && !media && !attachments && !errorMessage) {
+      continue;
+    }
+    messages.push({
+      role,
+      timestamp,
+      content,
+      text,
+      name,
+      provenance,
+      sender,
+      author,
+      media,
+      attachments,
+      errorMessage,
+    });
+  }
+  return { messages, timestamps };
+}
+
 function boundPendingInputs(page: ChatPendingInputsPage) {
   const metadata = page.items.map(({ id, state, acceptedAt, endCause }) => ({
     id,
@@ -751,6 +793,8 @@ export function createSessionsHistoryTool(opts?: {
         run: async () => {
           const read = !messageId && opts?.historyAfter ? { sessionKey: displayKey } : undefined;
           const after = read ? opts?.historyAfter?.(displayKey, read) : undefined;
+          const tracking =
+            read && conversationOnly ? conversationReadActivity.get(read) : undefined;
           const skipWindow =
             !messageId && !cursor && !view ? opts?.historySkipWindow?.(displayKey) : undefined;
           const pageBudget = await resolveHistoryPageBudget(opts);
@@ -893,10 +937,12 @@ export function createSessionsHistoryTool(opts?: {
               skippedCoveredPages > 0 && !windowReset
                 ? (requestedOffset ?? firstPageOffset)
                 : pageOffset;
+            const compact = tracking ? compactLearningPage(sanitized) : undefined;
             const payload = {
               sessionKey: displayKey,
               ...(view ? { view } : {}),
-              messages: sanitized.map((item) => item.message),
+              messages: compact?.messages ?? sanitized.map((item) => item.message),
+              ...(compact?.timestamps.length ? { through: Math.max(...compact.timestamps) } : {}),
               truncated: droppedMessages || contentTruncated,
               droppedMessages,
               contentTruncated,
@@ -917,6 +963,9 @@ export function createSessionsHistoryTool(opts?: {
               ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
             };
             const historyResult = () => {
+              if (tracking && compact) {
+                tracking.timestamps = compact.timestamps;
+              }
               if (read && reachedCheckpoint) {
                 const tracked = conversationReadActivity.get(read);
                 if (tracked) {
