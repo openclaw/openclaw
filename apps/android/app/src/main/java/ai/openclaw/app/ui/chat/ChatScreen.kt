@@ -46,6 +46,7 @@ import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
@@ -102,6 +103,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -877,6 +879,7 @@ internal fun ChatScreen(
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
+        actionBelow = LocalDensity.current.fontScale >= LARGE_FONT_SCALE,
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
         trailingContent =
           if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
@@ -1502,6 +1505,7 @@ internal fun canStartNewChat(
 internal fun ChatNotice(
   title: String,
   body: String,
+  actionBelow: Boolean = false,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   Surface(
@@ -1520,8 +1524,9 @@ internal fun ChatNotice(
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
         Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        if (actionBelow) trailingContent?.invoke()
       }
-      trailingContent?.invoke()
+      if (!actionBelow) trailingContent?.invoke()
     }
   }
 }
