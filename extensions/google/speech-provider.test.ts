@@ -502,7 +502,7 @@ it("resolves provider config and directive overrides", () => {
     }),
   ).toEqual({
     ...settings,
-    baseUrl: undefined,
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     model: LEGACY,
     voiceName: "Leda",
   });

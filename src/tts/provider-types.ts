@@ -14,7 +14,6 @@ export type SpeechModelOverridePolicy = {
 
 type SpeechProviderSelection = {
   selectedExplicitly?: boolean;
-  savedKeyEligible?: boolean;
   agentDir?: string;
 };
 

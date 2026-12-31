@@ -132,6 +132,43 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     },
   );
 
+  it.each([
+    [undefined, undefined, "https://example.test/v1"],
+    ["https://model.example.test/v1/", undefined, "https://model.example.test/v1"],
+    [
+      "https://model.example.test/v1",
+      "https://speech.example.test/v1/",
+      "https://speech.example.test/v1",
+    ],
+  ])(
+    "prepares the actual speech destination for model=%s speech=%s",
+    async (modelUrl, speechUrl, expected) => {
+      const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
+      const cfg = {
+        models: {
+          providers: { demo: { baseUrl: modelUrl ?? "https://example.test/v1", models: [] } },
+        },
+      };
+      const resolved = expectDefined(
+        provider.resolveConfig?.({
+          cfg,
+          rawConfig: { providers: { demo: { baseUrl: speechUrl } } },
+          timeoutMs: 1000,
+        }),
+        "resolved speech config",
+      );
+      expect(resolved.baseUrl).toBe(expected);
+      const release = mockAudioResponse();
+      await provider.synthesize({
+        ...defaultRequest,
+        cfg,
+        providerConfig: { ...resolved, apiKey: "test-key" },
+      });
+      expect(mockFirstObjectArg(postJsonRequestMock).url).toBe(expected + "/audio/speech");
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reports credential availability through the async readiness check", async () => {
     const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
     vi.stubEnv("DEMO_API_KEY", "");

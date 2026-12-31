@@ -4,8 +4,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
+import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
+import { registerSecretValueForRedaction } from "../logging/redact.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { compareSpeechProviderOrder } from "./provider-registry-core.js";
@@ -15,6 +17,7 @@ import {
   listSpeechProviders,
   normalizeSpeechProviderId,
 } from "./provider-registry.js";
+import type { SpeechProviderConfiguredContext } from "./provider-types.js";
 import { withSpeakerSelectionCompat } from "./speaker.js";
 import type { SpeechProviderConfig } from "./tts-runtime-types.js";
 import {
@@ -148,7 +151,7 @@ function normalizeSpeechVoiceModelConfig(
   };
 }
 
-export function resolveConfiguredSpeechVoiceModelRefs(
+function resolveConfiguredSpeechVoiceModelRefs(
   cfg: OpenClawConfig | undefined,
   providers?: readonly SpeechProviderPlugin[],
   registry: TtsProviderRegistry = defaultProviderRegistry,
@@ -458,7 +461,7 @@ export function resolveChosenTtsProvider(
     : undefined;
 }
 
-export function resolveTtsSavedKeyEligibleProviders(
+export function resolveConfiguredTtsProviderIds(
   config: ResolvedTtsConfig,
   chosenProvider: TtsProvider | undefined,
   providers?: readonly SpeechProviderPlugin[],
@@ -471,6 +474,98 @@ export function resolveTtsSavedKeyEligibleProviders(
     ...(chosenProvider ? [chosenProvider] : []),
     ...configured.map((ref) => ref.provider),
   ]);
+}
+
+export async function resolveConfiguredSpeechProviders(
+  cfg: OpenClawConfig,
+  providers: readonly SpeechProviderPlugin[],
+  resolveProvider: (
+    providerId: string,
+  ) => SpeechProviderPlugin | undefined | Promise<SpeechProviderPlugin | undefined>,
+): Promise<SpeechProviderPlugin[]> {
+  const inventory = [...providers];
+  for (const { provider: providerId } of resolveVoiceModelRefs(cfg.agents?.defaults?.voiceModel)) {
+    if (findInventoryProvider(inventory, providerId)) {
+      continue;
+    }
+    const provider = await resolveProvider(providerId);
+    if (
+      provider &&
+      !findInventoryProvider(inventory, provider.id) &&
+      resolveConfiguredSpeechVoiceModelRefs(cfg, [provider]).length > 0
+    ) {
+      inventory.push(provider);
+    }
+  }
+  return inventory;
+}
+
+export async function prepareTtsProviderConfiguration(params: {
+  config: ResolvedTtsConfig;
+  provider: SpeechProviderPlugin;
+  context: SpeechProviderConfiguredContext;
+  allowSavedKey: boolean;
+}): Promise<{ configured: boolean; providerConfig: SpeechProviderConfig }> {
+  const { provider, context } = params;
+  const probe = (providerConfig: SpeechProviderConfig) =>
+    provider.isConfiguredAsync
+      ? provider.isConfiguredAsync({ ...context, providerConfig })
+      : provider.isConfigured({ ...context, providerConfig });
+  const configured = await probe(context.providerConfig);
+  if (
+    configured ||
+    !params.allowSavedKey ||
+    !context.cfg ||
+    normalizeOptionalString(context.providerConfig.apiKey)
+  ) {
+    return { configured, providerConfig: context.providerConfig };
+  }
+  const cfg = context.cfg;
+  const rawConfig = asNonArrayRecord(params.config.rawConfig);
+  const normalize = (providerConfig: SpeechProviderConfig) =>
+    provider.resolveConfig?.({
+      cfg,
+      timeoutMs: context.timeoutMs,
+      rawConfig: {
+        ...rawConfig,
+        providers: { ...asNonArrayRecord(rawConfig.providers), [provider.id]: providerConfig },
+        [provider.id]: providerConfig,
+      },
+    }) ?? providerConfig;
+  const providerConfig = normalize(context.providerConfig);
+  if (normalizeOptionalString(providerConfig.apiKey)) {
+    return { configured: false, providerConfig };
+  }
+  const modelProvider = resolveMergedModelProviderConfig(cfg, provider.id);
+  if (modelProvider?.auth === "none") {
+    const destination = (value: unknown) => {
+      const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
+      return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
+    };
+    const speechUrl = destination(providerConfig.baseUrl);
+    const modelUrl = destination(
+      normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl,
+    );
+    if (!speechUrl || !modelUrl || speechUrl === modelUrl) {
+      return { configured: false, providerConfig };
+    }
+  }
+  const { resolveProviderAuthProfileApiKey } =
+    await import("../plugins/provider-auth-availability.js");
+  const apiKey = normalizeOptionalString(
+    await resolveProviderAuthProfileApiKey({
+      provider: provider.id,
+      cfg,
+      agentDir: context.agentDir,
+      profileTypes: ["api_key"],
+    }),
+  );
+  if (!apiKey) {
+    return { configured: false, providerConfig };
+  }
+  registerSecretValueForRedaction(apiKey);
+  const recovered = { ...providerConfig, apiKey };
+  return { configured: await probe(recovered), providerConfig: recovered };
 }
 
 export function resolvePreparedTtsProvider(params: {
@@ -571,7 +666,8 @@ export function isTtsProviderConfigured(
 type SpeechSelection = {
   prefs: TtsUserPrefs;
   agentDir?: string;
-  savedKeyEligibleProviders?: ReadonlySet<TtsProvider>;
+  chosenProvider?: TtsProvider;
+  configuredProviderIds?: ReadonlySet<TtsProvider>;
 };
 
 function resolveSpeechProviderConfiguration(
@@ -587,29 +683,37 @@ function resolveSpeechProviderConfiguration(
   if (!resolvedProvider) {
     return undefined;
   }
-  const chosenProvider = resolveChosenTtsProvider(config, selection?.prefs, registry);
+  const chosenProvider =
+    selection && Object.hasOwn(selection, "chosenProvider")
+      ? selection.chosenProvider
+      : resolveChosenTtsProvider(config, selection?.prefs, registry);
   const persona = resolveTtsPersonaFromPrefs(config, selection?.prefs ?? {});
-  const savedKeyEligibleProviders =
-    selection?.savedKeyEligibleProviders ??
-    resolveTtsSavedKeyEligibleProviders(config, chosenProvider, undefined, registry);
+  const configuredProviderIds =
+    selection?.configuredProviderIds ??
+    resolveConfiguredTtsProviderIds(config, chosenProvider, undefined, registry);
   return {
     provider: resolvedProvider,
+    allowSavedKey:
+      configuredProviderIds.has(resolvedProvider.id) &&
+      (persona?.fallbackPolicy !== "fail" ||
+        resolvePersonaProviderConfig(persona, resolvedProvider) !== undefined),
     context: {
       cfg: effectiveCfg,
       agentDir: selection?.agentDir,
       selectedExplicitly: chosenProvider === resolvedProvider.id,
-      savedKeyEligible:
-        savedKeyEligibleProviders.has(resolvedProvider.id) &&
-        (persona?.fallbackPolicy !== "fail" ||
-          resolvePersonaProviderConfig(persona, resolvedProvider) !== undefined),
-      providerConfig: resolveLazyProviderConfig(
-        config,
-        resolvedProvider.id,
-        effectiveCfg,
-        undefined,
-        resolvedProvider,
-        registry,
-      ).providerConfig,
+      providerConfig: mergeProviderConfigWithPersona({
+        providerConfig: resolveLazyProviderConfig(
+          config,
+          resolvedProvider.id,
+          effectiveCfg,
+          undefined,
+          resolvedProvider,
+          registry,
+        ).providerConfig,
+        persona,
+        provider: resolvedProvider,
+        isModelFallback: false,
+      }).providerConfig,
       timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: resolvedProvider }),
     },
   };
@@ -672,11 +776,7 @@ async function isSpeechProviderConfiguredAsync(
         replacement: "isConfiguredAsync",
       });
     }
-    return (
-      (await (configured.provider.isConfiguredAsync
-        ? configured.provider.isConfiguredAsync(configured.context)
-        : configured.provider.isConfigured(configured.context))) ?? false
-    );
+    return (await prepareTtsProviderConfiguration({ config, ...configured })).configured;
   } catch (error) {
     onError?.(error);
     return false;

@@ -21,7 +21,11 @@ import { synthesizeSpeech, synthesizeTalkSpeech } from "./tts-synthesis.js";
 import { textToSpeechTelephony } from "./tts-telephony.js";
 
 const text = "Hello there.";
-const apiKey = (key: string) => ({ type: "api_key" as const, provider: "elevenlabs", key });
+const apiKey = (key: string, provider = "elevenlabs") => ({
+  type: "api_key" as const,
+  provider,
+  key,
+});
 
 function saveKey(state: OpenClawTestState, key: string, agentId?: string) {
   return state.writeAuthProfiles(
@@ -38,6 +42,7 @@ function withSpeech(
     refuse?: boolean;
     twoAgents?: boolean;
     workingOpenai?: boolean;
+    apiProvider?: "openai" | "elevenlabs";
   },
   run: (context: {
     cfg: OpenClawConfig;
@@ -48,8 +53,9 @@ function withSpeech(
   return withOpenClawTestState(
     {
       env: {
-        ELEVENLABS_API_KEY: options.envKey,
+        ELEVENLABS_API_KEY: options.apiProvider === "openai" ? undefined : options.envKey,
         XI_API_KEY: undefined,
+        OPENAI_API_KEY: options.apiProvider === "openai" ? options.envKey : undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       },
     },
@@ -57,7 +63,10 @@ function withSpeech(
       const keys: unknown[] = [];
       await withServer(
         (request, response) => {
-          keys.push(request.headers["xi-api-key"]);
+          keys.push(
+            request.headers["xi-api-key"] ??
+              request.headers.authorization?.replace(/^Bearer /u, ""),
+          );
           if (options.refuse) {
             response.writeHead(401, { "content-type": "application/json" });
             response.end(JSON.stringify({ detail: { message: "Invalid API key" } }));
@@ -72,14 +81,19 @@ function withSpeech(
         async (baseUrl) => {
           const cfg: OpenClawConfig = {
             agents: { entries: { main: {}, ...(options.twoAgents ? { work: {} } : {}) } },
-            plugins: { allow: options.workingOpenai ? ["elevenlabs", "openai"] : ["elevenlabs"] },
+            plugins: {
+              allow:
+                options.workingOpenai || options.apiProvider === "openai"
+                  ? ["elevenlabs", "openai"]
+                  : ["elevenlabs"],
+            },
             tts: {
               ...(options.provider ? { provider: options.provider } : {}),
               providers: {
                 ...(options.workingOpenai
                   ? { openai: { baseUrl, apiKey: "synthetic-openai" } }
                   : {}),
-                elevenlabs: {
+                [options.apiProvider ?? "elevenlabs"]: {
                   baseUrl,
                   ...(options.configKey ? { apiKey: options.configKey } : {}),
                 },
@@ -95,8 +109,50 @@ function withSpeech(
   );
 }
 
-describe("speech with a saved ElevenLabs key", () => {
+describe("speech with saved API keys", () => {
   afterEach(clearRuntimeConfigSnapshot);
+
+  it("does not advertise Azure speech when only a saved key is present", async () => {
+    await withOpenClawTestState(
+      {
+        env: {
+          AZURE_SPEECH_KEY: undefined,
+          AZURE_SPEECH_API_KEY: undefined,
+          SPEECH_KEY: undefined,
+          AZURE_SPEECH_REGION: undefined,
+          SPEECH_REGION: undefined,
+          AZURE_SPEECH_ENDPOINT: undefined,
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+        },
+      },
+      async (state) => {
+        const cfg: OpenClawConfig = {
+          plugins: { allow: ["azure-speech"] },
+          tts: { provider: "azure-speech", providers: { "azure-speech": {} } },
+        };
+        await state.writeConfig(cfg);
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            "azure-speech:manual": apiKey("synthetic-saved-azure", "azure-speech"),
+          },
+        });
+        setRuntimeConfigSnapshot(cfg, cfg);
+        await expect(
+          isTtsProviderConfiguredAsync(resolveTtsConfig(cfg), "azure-speech", cfg),
+        ).resolves.toBe(false);
+        const readyCfg: OpenClawConfig = {
+          ...cfg,
+          tts: { ...cfg.tts, providers: { "azure-speech": { region: "eastus" } } },
+        };
+        await state.writeConfig(readyCfg);
+        setRuntimeConfigSnapshot(readyCfg, readyCfg);
+        await expect(
+          isTtsProviderConfiguredAsync(resolveTtsConfig(readyCfg), "azure-speech", readyCfg),
+        ).resolves.toBe(true);
+      },
+    );
+  });
 
   it("uses the saved key for the voice list and every kind of speech", () =>
     withSpeech({ provider: "elevenlabs" }, async ({ cfg, keys, state }) => {
@@ -115,34 +171,50 @@ describe("speech with a saved ElevenLabs key", () => {
       expect(keys).toEqual(Array.from({ length: 5 }, () => "synthetic-saved"));
     }));
 
-  it("uses a saved key for configured speech fallbacks, not automatic or transcription candidates", () =>
-    withSpeech({ provider: "unavailable" }, async ({ cfg, keys, state }) => {
-      await saveKey(state, "synthetic-saved");
-      for (const fallbacks of [
-        [],
-        ["elevenlabs/scribe_v2"],
-        ["elevenlabs/eleven_multilingual_v2"],
-      ]) {
-        const configured = {
-          ...cfg,
-          agents: { ...cfg.agents, defaults: { voiceModel: { fallbacks } } },
-        };
-        await state.writeConfig(configured);
-        setRuntimeConfigSnapshot(configured, configured);
-        await expect(
-          isTtsProviderConfiguredAsync(resolveTtsConfig(configured), "elevenlabs", configured),
-        ).resolves.toBe(fallbacks[0] === "elevenlabs/eleven_multilingual_v2");
-        const result = await synthesizeSpeech({ text, cfg: configured });
-        if (fallbacks[0] === "elevenlabs/eleven_multilingual_v2") {
-          expect(result).toMatchObject({ success: true, provider: "elevenlabs" });
-          expect(result.audioBuffer).toEqual(Buffer.alloc(2048, 1));
-          expect(keys).toEqual(["synthetic-saved"]);
-        } else {
-          expect(result.success).toBe(false);
-          expect(keys).toEqual([]);
-        }
-      }
-    }));
+  it.each([
+    {
+      provider: "elevenlabs" as const,
+      speech: "eleven_multilingual_v2",
+      transcription: "scribe_v2",
+    },
+    { provider: "openai" as const, speech: "gpt-4o-mini-tts", transcription: "gpt-4o-transcribe" },
+  ])(
+    "uses a saved $provider key only for supported configured speech fallbacks",
+    ({ provider, speech, transcription }) =>
+      withSpeech(
+        { provider: "unavailable", apiProvider: provider },
+        async ({ cfg, keys, state }) => {
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: { [provider + ":manual"]: apiKey("synthetic-saved", provider) },
+          });
+          for (const fallbacks of [
+            [],
+            [provider + "/" + transcription],
+            [provider + "/" + speech],
+          ]) {
+            const configured = {
+              ...cfg,
+              agents: { ...cfg.agents, defaults: { voiceModel: { fallbacks } } },
+            };
+            await state.writeConfig(configured);
+            setRuntimeConfigSnapshot(configured, configured);
+            await expect(
+              isTtsProviderConfiguredAsync(resolveTtsConfig(configured), provider, configured),
+            ).resolves.toBe(fallbacks[0] === provider + "/" + speech);
+            const result = await synthesizeSpeech({ text, cfg: configured });
+            if (fallbacks[0] === provider + "/" + speech) {
+              expect(result).toMatchObject({ success: true, provider });
+              expect(result.audioBuffer).toEqual(Buffer.alloc(2048, 1));
+              expect(keys).toEqual(["synthetic-saved"]);
+            } else {
+              expect(result.success).toBe(false);
+              expect(keys).toEqual([]);
+            }
+          }
+        },
+      ),
+  );
 
   it.each([
     { configKey: "synthetic-config", envKey: "synthetic-env", used: "synthetic-config" },

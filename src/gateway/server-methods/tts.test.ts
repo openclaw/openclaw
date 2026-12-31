@@ -35,6 +35,13 @@ const mocks = vi.hoisted(() => ({
     fileExtension: ".mp3",
   })),
   textToSpeech: vi.fn(),
+  resolveProviderAuthProfileApiKey:
+    vi.fn<(params: { provider: string }) => Promise<string | undefined>>(),
+}));
+
+vi.mock("../../plugins/provider-auth-availability.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/provider-auth-availability.js")>()),
+  resolveProviderAuthProfileApiKey: mocks.resolveProviderAuthProfileApiKey,
 }));
 
 vi.mock("../../tts/tts-settings-write-worker.js", async (importOriginal) => ({
@@ -107,7 +114,7 @@ function makeProvider(id: string, label: string, configured: boolean, autoSelect
     autoSelectOrder,
     models: [`${id}-speech-model`],
     voices: [`${id}-voice`],
-    isConfigured: vi.fn(() => configured),
+    isConfigured: vi.fn((_ctx: SpeechProviderConfiguredContext) => configured),
   };
 }
 
@@ -133,30 +140,35 @@ describe("ttsHandlers", () => {
     ["tts.status", "tts.providers"].flatMap((method) =>
       (
         [
-          [false, undefined, false, true],
-          [true, undefined, false, true],
-          [true, "missing", false, false],
-          [true, "present", false, true],
-          [true, "missing", true, true],
+          [false, undefined, false, true, false],
+          [true, undefined, false, true, false],
+          [true, "missing", false, false, false],
+          [true, "present", false, true, false],
+          [true, "missing", true, true, false],
+          [true, undefined, false, true, true],
         ] as const
-      ).map(([configuredFallback, binding, directKey, ready]) => ({
+      ).map(([configuredFallback, binding, directKey, ready, inventoryMiss]) => ({
         method,
         configuredFallback,
         binding,
         directKey,
         ready,
+        inventoryMiss,
       })),
     ),
   )(
-    "$method reports configuredFallback=$configuredFallback binding=$binding directKey=$directKey with one availability probe",
-    async ({ method, configuredFallback, binding, directKey, ready }) => {
+    "$method reports configuredFallback=$configuredFallback binding=$binding directKey=$directKey inventoryMiss=$inventoryMiss without repeating unchanged probes",
+    async ({ method, configuredFallback, binding, directKey, ready, inventoryMiss }) => {
+      mocks.resolveProviderAuthProfileApiKey.mockImplementation(async ({ provider }) =>
+        provider === "elevenlabs" ? "saved-key" : undefined,
+      );
       const providers = [
         makeProvider("openai", "OpenAI", false, 1),
         {
           ...makeProvider("elevenlabs", "ElevenLabs", false, 2),
           isConfigured: vi.fn(
-            ({ savedKeyEligible, providerConfig }: SpeechProviderConfiguredContext) =>
-              !configuredFallback || Boolean(providerConfig.apiKey) || savedKeyEligible === true,
+            ({ providerConfig }: SpeechProviderConfiguredContext) =>
+              !configuredFallback || Boolean(providerConfig.apiKey),
           ),
         },
       ];
@@ -186,7 +198,7 @@ describe("ttsHandlers", () => {
       mocks.getSpeechProvider.mockImplementation((id) =>
         providers.find((entry) => entry.id === id),
       );
-      mocks.listSpeechProviders.mockReturnValue(providers);
+      mocks.listSpeechProviders.mockReturnValue(inventoryMiss ? providers.slice(0, 1) : providers);
       mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue({
         ...settings(""),
         config: resolveTtsConfig(cfg),
@@ -210,7 +222,13 @@ describe("ttsHandlers", () => {
             },
       );
       for (const provider of providers) {
-        expect(provider.isConfigured).toHaveBeenCalledTimes(1);
+        const recovered = provider.id === "elevenlabs" && configuredFallback && ready && !directKey;
+        expect(provider.isConfigured).toHaveBeenCalledTimes(recovered ? 2 : 1);
+        if (recovered) {
+          expect(
+            provider.isConfigured.mock.calls.map(([ctx]) => ctx.providerConfig.apiKey),
+          ).toEqual([undefined, "saved-key"]);
+        }
       }
     },
   );

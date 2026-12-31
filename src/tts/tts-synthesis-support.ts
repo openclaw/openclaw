@@ -25,8 +25,9 @@ import {
   getResolvedSpeechProviderConfigForVoiceModel,
   mergeProviderConfigWithPersona,
   resolveChosenTtsProvider,
-  resolveConfiguredSpeechVoiceModelRefs,
-  resolveTtsSavedKeyEligibleProviders,
+  resolveConfiguredSpeechProviders,
+  resolveConfiguredTtsProviderIds,
+  prepareTtsProviderConfiguration,
   resolvePersonaProviderConfig,
   resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
@@ -47,11 +48,7 @@ import {
   resolveTtsPrefsPathAsync,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
-import {
-  resolveVoiceModelRefs,
-  type VoiceModelRef,
-  type VoiceProviderCandidate,
-} from "./voice-models.js";
+import type { VoiceModelRef, VoiceProviderCandidate } from "./voice-models.js";
 
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
@@ -117,7 +114,7 @@ type TtsRequestSetupParams = {
 
 type TtsRequestSetup = {
   chosenProvider?: TtsProvider;
-  savedKeyEligibleProviders: ReadonlySet<TtsProvider>;
+  configuredProviderIds: ReadonlySet<TtsProvider>;
   agentDir?: string;
   cfg: OpenClawConfig;
   config: ResolvedTtsConfig;
@@ -172,7 +169,7 @@ export async function acquireTtsRequest(
         !overrideProvider && !preferredProvider ? config.provider : undefined,
         ...catalog.map((provider) => provider.id),
       ];
-      const providers = [...(await queries.resolveProviders({ cfg }))];
+      let providers = await queries.resolveProviders({ cfg });
       const lookups = new Map<string, SpeechProviderPlugin | undefined>();
       const requested = new Set(
         [...requestedInputs, ...providers.map((provider) => provider.id)].flatMap((id) => {
@@ -205,23 +202,15 @@ export async function acquireTtsRequest(
         params.isTalk ? undefined : prefs,
         providerRegistry,
       );
-      const voiceModels = resolveVoiceModelRefs(cfg.agents?.defaults?.voiceModel);
-      for (const { provider: providerId } of voiceModels) {
-        const fallback = await queries.resolveProvider({ providerId, cfg });
-        const canonical = normalizeSpeechProviderId(fallback?.id);
-        if (
-          fallback &&
-          canonical &&
-          !providers.some((entry) => normalizeSpeechProviderId(entry.id) === canonical) &&
-          resolveConfiguredSpeechVoiceModelRefs(cfg, [fallback]).length > 0
-        ) {
-          providers.push(fallback);
-          lookups.set(canonical, fallback);
-        }
+      providers = await resolveConfiguredSpeechProviders(cfg, providers, (providerId) =>
+        queries.resolveProvider({ providerId, cfg }),
+      );
+      for (const fallback of providers) {
+        lookups.set(fallback.id, fallback);
       }
       return {
         chosenProvider,
-        savedKeyEligibleProviders: resolveTtsSavedKeyEligibleProviders(
+        configuredProviderIds: resolveConfiguredTtsProviderIds(
           config,
           chosenProvider,
           providers,
@@ -286,7 +275,7 @@ type TtsProviderSuccess<TSynthesis> = {
 
 export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   chosenProvider?: TtsProvider;
-  savedKeyEligibleProviders: ReadonlySet<TtsProvider>;
+  configuredProviderIds: ReadonlySet<TtsProvider>;
   agentDir?: string;
   cfg: OpenClawConfig;
   config: ResolvedTtsConfig;
@@ -400,14 +389,16 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           cfg,
           agentDir: params.agentDir,
           selectedExplicitly: candidateProvider.id === params.chosenProvider,
-          savedKeyEligible: params.savedKeyEligibleProviders.has(candidateProvider.id),
           providerConfig: merged.providerConfig,
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
-        const configured = await (candidateProvider.isConfiguredAsync
-          ? candidateProvider.isConfiguredAsync(context)
-          : candidateProvider.isConfigured(context));
-        if (!configured) {
+        const prepared = await prepareTtsProviderConfiguration({
+          config,
+          provider: candidateProvider,
+          context,
+          allowSavedKey: params.configuredProviderIds.has(candidateProvider.id),
+        });
+        if (!prepared.configured) {
           return {
             kind: "skip",
             reasonCode: "not_configured",
@@ -424,7 +415,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         return {
           kind: "ready",
           provider: candidateProvider,
-          providerConfig: merged.providerConfig,
+          providerConfig: prepared.providerConfig,
           personaProviderConfig: merged.personaProviderConfig,
           synthesisPersona:
             persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"
@@ -489,7 +480,6 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         cfg,
         agentDir: params.agentDir,
         selectedExplicitly: resolvedProvider.provider.id === params.chosenProvider,
-        savedKeyEligible: params.savedKeyEligibleProviders.has(resolvedProvider.provider.id),
         providerConfig: prepared.providerConfig,
         target: params.target,
         providerOverrides: prepared.providerOverrides,

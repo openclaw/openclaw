@@ -14,6 +14,14 @@ TTS config lives under `tts` in `~/.openclaw/openclaw.json`. Pick a
 preset and adapt the provider block. The `speakerVoice`/`speakerVoiceId`
 fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still work.
 
+API-key speech providers can use a key saved with `openclaw models auth paste-api-key`
+when selected or named by a supported `agents.defaults.voiceModel` reference.
+Existing usable provider credentials take precedence. Automatic fallbacks and
+transcription-only references do not gain saved-key access. The speaking agent's
+auth order and shared-profile inheritance apply; personal accounts and OAuth
+are not converted into API keys. Provider-specific setup, such as an Azure region,
+is still required. Gateway readiness uses the same saved-key preparation as speech.
+
 <Tabs>
   <Tab title="Azure Speech">
 ```json5
