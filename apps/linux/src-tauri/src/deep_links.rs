@@ -754,6 +754,10 @@ fn read_desktop(path: &Path, bytes: &mut Vec<u8>, limit: u64) -> std::io::Result
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum UriDelivery {
     Missing,
+    // A disconnected executable may return. Only 1.1.3 will deliver
+    // a URI through a file field, and it never tries a lower copy.
+    OfflineFile,
+    Offline,
     ProgramOnly,
     // A file field works on 1.1.3 and a lower copy on 1.2.1.
     // Neither improves on the other. Keep the earlier entry on ties.
@@ -852,9 +856,18 @@ fn generic_command(dir: &Path, id: &str) -> std::io::Result<Option<UriDelivery>>
 
 #[cfg(target_os = "linux")]
 fn generic_delivery(entry: &str) -> UriDelivery {
-    generic_program(entry)
-        .and_then(|(cmd, support)| glib::find_program_in_path(cmd).map(|_| support))
-        .unwrap_or(UriDelivery::Missing)
+    let Some((cmd, support)) = generic_program(entry) else {
+        return UriDelivery::Missing;
+    };
+    if glib::find_program_in_path(cmd).is_some() {
+        support
+    } else if cmd.starts_with('"') || support == UriDelivery::ProgramOnly {
+        UriDelivery::Missing
+    } else if support == UriDelivery::OneOpener {
+        UriDelivery::OfflineFile
+    } else {
+        UriDelivery::Offline
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -867,13 +880,22 @@ fn generic_route(
     // use a lower copy after a missing executable or a file-only field.
     let mut first = None;
     let mut delivery = |support| match support {
-        UriDelivery::Missing | UriDelivery::OneOpener => {
-            first.get_or_insert(support);
+        UriDelivery::Missing
+        | UriDelivery::OfflineFile
+        | UriDelivery::Offline
+        | UriDelivery::OneOpener => {
+            // After a quoted first command, a lower URI command can still
+            // resume delivery on 1.2.1 when its drive comes back.
+            if first.is_none()
+                || first == Some(UriDelivery::Missing) && support == UriDelivery::Offline
+            {
+                first = Some(support);
+            }
             None
         }
         UriDelivery::ProgramOnly => Some(first.unwrap_or(support)),
         _ => Some(match first {
-            Some(UriDelivery::Missing) => UriDelivery::OneOpener,
+            Some(s) if s < UriDelivery::ProgramOnly => UriDelivery::OneOpener,
             Some(UriDelivery::OneOpener) => UriDelivery::BothOpeners,
             _ => support,
         }),
@@ -964,8 +986,9 @@ fn resolved_handler(id: &str) -> bool {
     // below a user launcher whose command is unavailable.
     installed_handler(id)
         || application_directories().any(|dir| {
-            let found = generic_command(&dir, id);
-            !matches!(found, Ok(None | Some(UriDelivery::Missing)))
+            generic_command(&dir, id).map_or(true, |found| {
+                found.is_some_and(|support| support >= UriDelivery::ProgramOnly)
+            })
         })
         || nested_launcher(application_directories(), id).unwrap_or(true)
 }
@@ -2403,7 +2426,7 @@ fn register_handler(
     };
     // A session backend can fail even though the generic opener reads
     // this row. Choose from the surviving files, after command repair.
-    let route = |skip: usize, exclude_generated: bool| {
+    let route = |skip: usize, exclude_generated: bool, keep_first: bool| {
         let gio_position = std::cell::LazyCell::new(gio_position);
         let mut leader = None;
         let mut best = UriDelivery::ProgramOnly;
@@ -2411,7 +2434,19 @@ fn register_handler(
             if excluded(id, exclude_generated) {
                 continue;
             }
-            let Ok(support) = generic_route(id) else {
+            // GIO may accept a different copy of this ID during an
+            // outage. Keep the user's slot until its command returns.
+            let support = generic_route(id);
+            if keep_first
+                && i == 0
+                && matches!(
+                    support,
+                    Err(_) | Ok(UriDelivery::Offline | UriDelivery::OfflineFile)
+                )
+            {
+                return None;
+            }
+            let Ok(support) = support else {
                 continue;
             };
             let generic = support.min(UriDelivery::BothOpeners);
@@ -2535,7 +2570,7 @@ fn register_handler(
             };
             let retained =
                 gio_position().filter(|&i| i >= skip && !excluded(&prior_order[i], omit));
-            if let Some(i) = route(skip, omit).or(retained.filter(|_| expose)) {
+            if let Some(i) = route(skip, omit, keep_first).or(retained.filter(|_| expose)) {
                 let expose = expose
                     && prior_order.get(i).is_some_and(|id| {
                         if !may_expose(id, omit) {
@@ -2578,7 +2613,7 @@ fn register_handler(
             return None;
         }
         let skip = stale_prefix(true).len();
-        route(skip, true).map(|i| (skip, i))
+        route(skip, true, false).map(|i| (skip, i))
     });
     let follow_router = || {
         let (skip, i) = (*surviving_route)?;
@@ -3399,6 +3434,18 @@ mod tests {
         .unwrap();
         assert!(!works("vendor-backup.desktop"));
         assert!(generic_program("[Desktop Action Edit]\nExec=/usr/bin/echo").is_none());
+        let offline = uuid::Uuid::new_v4();
+        for (field, expected) in [
+            ("%u", UriDelivery::Offline),
+            ("", UriDelivery::Offline),
+            ("%f", UriDelivery::OfflineFile),
+            ("%c", UriDelivery::Missing),
+        ] {
+            let entry = format!("[Desktop Entry]\nExec={offline} {field}");
+            assert_eq!(generic_delivery(&entry), expected);
+        }
+        let quoted = format!("[Desktop Entry]\nExec=\"{offline} image\" %u");
+        assert_eq!(generic_delivery(&quoted), UriDelivery::Missing);
         for (args, accepts) in [
             ("", UriDelivery::BothOpeners),
             ("--window", UriDelivery::BothOpeners),

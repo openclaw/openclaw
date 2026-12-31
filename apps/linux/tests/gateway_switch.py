@@ -1739,23 +1739,35 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             if self.chrome.command("xdg-mime", "query", "default", mime) != first.name:
                 raise RuntimeError("A later package removal changed the leading desktop ID")
         system_router.unlink()
-        # No other copy can serve the first router during startup. Its
-        # executable returns while OpenClaw is still running.
+        # The user command can return while OpenClaw is still running,
+        # even if GIO uses a quoted system copy of the same ID meanwhile.
         first_command = installed / "shared-router"
         first_command.symlink_to("/usr/bin/echo")
         router.write_text(remaining.read_text().replace("/usr/bin/echo router", f"{first_command.name} primary"))
-        cache.write_text(f"[MIME Cache]\n{mime}={router.name};{launcher.name};{remaining.name};\n")
-        for phase in ("before", "after"):
-            if phase == "after":
-                first_command.unlink()
-                links.restart_for_registration()
-                first_command.symlink_to("/usr/bin/echo")
-            for opener in (("xdg-open",), ("gio", "open")):
-                if self.chrome.command(*opener, "openclaw://dashboard") != "primary openclaw://dashboard":
-                    raise RuntimeError(f"Wrong shared router {phase} removing a later package")
-        expected_cache = f"[MIME Cache]\n{mime}={router.name};{remaining.name};\n"
-        if cache.read_text() != expected_cache or preferences.read_bytes() != only_package:
-            raise RuntimeError("Package cleanup changed the returning router's priority or preferences")
+        for shadow in (False, True):
+            if shadow:
+                command = remaining.read_text().replace("/usr/bin/echo router", f'"{receiver}" copy')
+                system_router.write_text(command)
+                system_index.write_text(f"[MIME Cache]\n{mime}={remaining.name};\n")
+            tail = "" if shadow else f"{remaining.name};"
+            cache.write_text(f"[MIME Cache]\n{mime}={router.name};{launcher.name};{tail}\n")
+            for phase in ("before", "after"):
+                if phase == "after":
+                    first_command.unlink()
+                    links.restart_for_registration()
+                    if shadow:
+                        output = self.chrome.command("gio", "open", "openclaw://dashboard")
+                        if output != "copy openclaw://dashboard":
+                            raise RuntimeError("The temporary GIO route did not reach the system copy")
+                    first_command.symlink_to("/usr/bin/echo")
+                for opener in (("xdg-open",), ("gio", "open")):
+                    if self.chrome.command(*opener, "openclaw://dashboard") != "primary openclaw://dashboard":
+                        raise RuntimeError(f"Wrong shared router {phase} removing a later package")
+            expected_cache = f"[MIME Cache]\n{mime}={router.name};{tail}\n"
+            if cache.read_text() != expected_cache or preferences.read_bytes() != only_package:
+                raise RuntimeError("Package cleanup changed the returning router's priority or preferences")
+        system_router.unlink()
+        system_index.write_bytes(original_index)
         first_command.unlink()
         # A TryExec check can give GIO and generic XDG different working
         # defaults. Removing a later entry should leave both alone.
