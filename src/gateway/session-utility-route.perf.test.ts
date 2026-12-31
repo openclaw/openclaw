@@ -119,6 +119,7 @@ it.skipIf(process.env.OPENCLAW_BENCH_SESSION_UTILITY_ROUTE !== "1")(
             page: { events: [], scannedMessages: 0 },
             notes: [],
             omitted: false,
+            verifiedRawSeq: 1,
           };
         });
       const runTrial = async (trial: number, variant: (typeof variants)[number]) => {

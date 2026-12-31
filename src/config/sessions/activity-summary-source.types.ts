@@ -31,5 +31,6 @@ export type SessionActivitySummaryBatchResult =
       };
       notes: string[];
       omitted: boolean;
+      verifiedRawSeq: number;
     }
   | undefined;

@@ -1,5 +1,8 @@
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
-import { sessionChanges } from "../../sessions/session-row-changes.js";
+import {
+  sessionChangeScopeAffectsStoredRows,
+  sessionChanges,
+} from "../../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
 
@@ -21,7 +24,9 @@ const retained = resolveGlobalSingleton(Symbol.for("openclaw.transcriptRewriteCo
   const hops = new Map<string, RetainedRewriteHops>();
   sessionChanges.subscribeFacts((change) => {
     if ("all" in change) {
-      hops.clear();
+      if (sessionChangeScopeAffectsStoredRows(change)) {
+        hops.clear();
+      }
       return;
     }
     if (change.factsInvalidated) {

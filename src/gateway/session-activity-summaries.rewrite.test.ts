@@ -1,3 +1,4 @@
+import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as utilityCompletion from "../agents/utility-completion.js";
@@ -8,9 +9,13 @@ import {
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionTranscriptWatermark } from "../config/sessions/session-accessor.sqlite-transcript-watermark.js";
+import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { rewriteTranscriptEventRowsExact } from "../config/sessions/session-accessor.transcript.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
+import { readTranscriptRewriteHops } from "../config/sessions/session-transcript-rewrite-continuity.js";
+import { transcriptMessage } from "../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -52,6 +57,7 @@ const savedRecap = (
   coveredMessages,
   totalMessages: source.snapshot.totalMessages,
   omittedContent: source.omitted,
+  verifiedRawSeq: source.verifiedRawSeq,
 });
 
 const readScope = () => ({
@@ -180,6 +186,59 @@ it("resumes a partial recap when an uncovered later row is rewritten", async () 
   expect(source?.covered).toBe(64);
 });
 
+it("restarts a saved recap when a recovery-lookahead reply is rewritten", async () => {
+  await messages(63);
+  await persistSessionTranscriptTurn(scope, {
+    messages: [
+      transcriptMessage("message-63", "message-62", {
+        role: "assistant",
+        stopReason: "error",
+        content: STREAM_ERROR_FALLBACK_TEXT,
+      }),
+      transcriptMessage("message-64", "message-63", {
+        role: "assistant",
+        content: "Booking confirmed.",
+      }),
+    ],
+    touchSessionEntry: false,
+  });
+  await waitForSessionTranscriptProjection(scope);
+  const initial = await readActivitySummarySource({ scope: readScope(), assertCurrent() {} });
+  expect(initial?.covered).toBe(0);
+  expect(initial?.page.scannedMessages).toBe(64);
+  expect(initial?.notes.some((note) => note.includes("failed to reply"))).toBe(false);
+  const previous = savedRecap(64, initial!);
+  expect(previous.verifiedRawSeq).toBeGreaterThan(64);
+
+  await rewriteMessage("message-64", (message) => ({
+    ...message,
+    content: "x".repeat(129 * 1024),
+  }));
+
+  const { worker, source } = await readBatches(previous);
+  expect(worker?.covered).toBe(0);
+  expect(worker?.previous).toBeUndefined();
+  expect(source?.covered).toBe(0);
+  expect(source?.previous).toBeUndefined();
+});
+
+it("keeps rewrite receipts across an unrelated agent-runs notification", async () => {
+  await messages(70);
+  await waitForSessionTranscriptProjection(scope);
+  const initial = await readActivitySummarySource({ scope: readScope(), assertCurrent() {} });
+  const previous = savedRecap(64, initial!);
+  await messages(1, 70);
+  await waitForSessionTranscriptProjection(scope);
+  await enrichLatestUserMessage("message-70");
+  expect(readTranscriptRewriteHops(scope).length).toBeGreaterThan(0);
+  sessionChanges.emit({ all: true, scope: "agent-runs" });
+  expect(readTranscriptRewriteHops(scope).length).toBeGreaterThan(0);
+
+  const { worker, source } = await readBatches(previous);
+  expect(worker?.covered).toBe(64);
+  expect(source?.covered).toBe(64);
+});
+
 it("restarts a saved recap when a covered row is rewritten", async () => {
   await messages(70);
   await waitForSessionTranscriptProjection(scope);
@@ -208,6 +267,56 @@ it("restarts a saved recap when rewrite proof is missing", async () => {
   expect(worker?.previous).toBeUndefined();
   expect(source?.covered).toBe(0);
   expect(source?.previous).toBeUndefined();
+});
+
+it("does not decode a previously omitted oversized message on recap continuation", async () => {
+  const oversized = `OVERSIZED-${"x".repeat(512 * 1024)}`;
+  await persistSessionTranscriptTurn(scope, {
+    messages: [
+      transcriptMessage("message-0", null, { role: "user", content: "Start" }),
+      transcriptMessage("message-1", "message-0", { role: "user", content: oversized }),
+    ],
+    touchSessionEntry: false,
+  });
+  await waitForSessionTranscriptProjection(scope);
+  const initial = await readActivitySummarySource({ scope: readScope(), assertCurrent() {} });
+  const previous = savedRecap(2, { ...initial!, omitted: true });
+  const parsedOversized = () =>
+    parse.mock.calls.some(
+      ([json]) =>
+        typeof json === "string" && json.includes("OVERSIZED-") && json.length > 128 * 1024,
+    );
+  const parse = vi.spyOn(JSON, "parse");
+  try {
+    await persistSessionTranscriptTurn(scope, {
+      messages: [transcriptMessage("message-2", "message-1", { role: "user", content: "Next" })],
+      touchSessionEntry: false,
+    });
+    await waitForSessionTranscriptProjection(scope);
+    parse.mockClear();
+    expect(readActivitySummaryBatch({ scope: readScope(), previous })?.covered).toBe(2);
+    expect(parsedOversized()).toBe(false);
+
+    await rewriteMessage("message-2", (message) => ({
+      ...message,
+      __openclaw: {
+        modelPromptProjection: {
+          version: 1,
+          text: `${String(message.content)}\nActive Memory intentionally skipped deep recall because this turn did not ask for past context.`,
+        },
+      },
+    }));
+    parse.mockClear();
+    expect(
+      readActivitySummaryBatch({
+        scope: readScope(),
+        previous: { ...previous, generation: previous.generation },
+      })?.covered,
+    ).toBe(2);
+    expect(parsedOversized()).toBe(false);
+  } finally {
+    parse.mockRestore();
+  }
 });
 
 it("keeps Gateway recap progress after later-row Active Memory and Codex rewrites", async () => {

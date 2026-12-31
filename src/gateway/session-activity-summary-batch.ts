@@ -37,7 +37,12 @@ import { projectTranscriptEntryMessage } from "./session-transcript-entry-messag
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 
 type Batch = NonNullable<SessionActivitySummaryBatchResult>;
-type Row = { event: unknown; seq: number };
+type Row = { event: unknown; seq: number; eventSeq?: number; rawSeq?: number };
+
+function rowRawSeq(row: Row | undefined): number | undefined {
+  const seq = row?.eventSeq ?? row?.rawSeq;
+  return typeof seq === "number" && Number.isSafeInteger(seq) ? seq : undefined;
+}
 
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
 
@@ -78,6 +83,7 @@ export function selectActivitySummaryBatch(params: {
   watermark: Batch["watermark"];
   rewriteHops?: readonly TranscriptRewriteHop[];
   coveredRawSeq?: number;
+  rawSeqAt?: (messageIndex: number) => number | undefined;
   isOnActivePath: (entryId: string) => boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
   messageById: (id: string) => Row | undefined;
@@ -97,7 +103,10 @@ export function selectActivitySummaryBatch(params: {
         hops: params.rewriteHops ?? [],
         previousGeneration: previous.generation,
         currentGeneration: snapshot.snapshot.generation ?? null,
-        coveredRawSeq: params.coveredRawSeq,
+        coveredRawSeq:
+          previous.verifiedRawSeq ??
+          params.coveredRawSeq ??
+          (previous.coveredMessages > 0 ? params.rawSeqAt?.(previous.coveredMessages - 1) : 0),
       })) ||
       previous.coveredMessages > snapshot.totalMessages ||
       (previous.leafEntryId && !params.isOnActivePath(previous.leafEntryId)))
@@ -148,9 +157,13 @@ export function selectActivitySummaryBatch(params: {
   const recovery = createChatHistoryRecoveryProjection(display);
   recovery.append(page.events.flatMap(projectRow));
   const next = covered + page.scannedMessages;
+  let verifiedRawSeq =
+    (next > 0 ? params.rawSeqAt?.(next - 1) : 0) ??
+    page.events.reduce((max, row) => Math.max(max, rowRawSeq(row) ?? 0), 0);
   if (recovery.pending && next < snapshot.totalMessages) {
     const end = Math.min(snapshot.totalMessages, next + SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES);
     for (const row of params.recoveryRows(next, end)) {
+      verifiedRawSeq = Math.max(verifiedRawSeq, rowRawSeq(row) ?? 0);
       recovery.append(projectRow(row));
       if (!recovery.pending) {
         break;
@@ -212,5 +225,6 @@ export function selectActivitySummaryBatch(params: {
     page: { ...page, events: page.events.map(({ event }) => ({ event })) },
     notes,
     omitted: earlierOmission === true || page.hasOversizedMessages === true,
+    verifiedRawSeq,
   };
 }

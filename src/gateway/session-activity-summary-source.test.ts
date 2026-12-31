@@ -281,7 +281,8 @@ it("keeps replica and worker recap coverage across later-row generation rotation
         omittedContent: false,
       });
       const saved = previous(64, hot.transcript.version.generation);
-      rewrite("message-69", (message) => ({
+      const beforeProjection = hot.transcript.version.generation;
+      rewrite("message-68", (message) => ({
         ...message,
         __openclaw: {
           modelPromptProjection: {
@@ -290,17 +291,20 @@ it("keeps replica and worker recap coverage across later-row generation rotation
           },
         },
       }));
-      rewrite("message-69", (message) => ({
+      const afterProjection = f.read().transcript.version.generation;
+      expect(afterProjection).not.toBe(beforeProjection);
+      rewrite("message-68", (message) => ({
         ...message,
         __openclaw: {
           ...(isRecord(message["__openclaw"]) ? message["__openclaw"] : {}),
-          mirrorIdentity: "message-69:prompt",
+          mirrorIdentity: "message-68:prompt",
           mirrorOrigin: "codex-app-server",
           mirrorSourceFingerprint: "codex-fingerprint",
           runId: "codex-run",
           upstreamUserText: message.content,
         },
       }));
+      expect(f.read().transcript.version.generation).not.toBe(afterProjection);
       seedReplica();
       const input = { scope: f.scope, previous: saved };
       expect(readActivitySummaryBatchFromReplica(input)?.covered).toBe(64);
