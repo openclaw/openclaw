@@ -140,7 +140,6 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
   isTracked: () => boolean;
   hasPendingDelivery: () => boolean;
   needsFailureNotice: () => boolean;
-  wasPartiallyDelivered: () => boolean;
   getFailureType: () => DispatchProcessedNote["errorType"];
   getDeliveredPayload: () => ReplyPayload | undefined;
   getAttemptedPayload: () => ReplyPayload | undefined;
@@ -159,7 +158,6 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
     isTracked: () => tracker.tracked,
     hasPendingDelivery: () => tracker.pending,
     needsFailureNotice: () => tracker.failure?.needsNotice === true,
-    wasPartiallyDelivered: () => tracker.failure?.errorType === "CHANNEL_PARTIAL_DELIVERY",
     getFailureType: () => tracker.failure?.errorType,
     getDeliveredPayload: () => tracker.deliveredPayload,
     getAttemptedPayload: () => tracker.attemptedPayload,
