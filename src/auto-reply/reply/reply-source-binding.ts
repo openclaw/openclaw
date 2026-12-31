@@ -1,10 +1,7 @@
-import { resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../../config/sessions/paths.js";
-import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -42,6 +39,7 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
 import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
+import { selectReplySession } from "./reply-session-selection.js";
 import {
   readReplyInputLane,
   replySource,
@@ -161,20 +159,9 @@ export async function prepareReplySourceInput(
   if (!sourceSessionKey) {
     return { options: prepared, created: false };
   }
-  const agentId = resolveSessionAgentId({
-    sessionKey: sourceSessionKey,
-    config: cfg,
-    fallbackAgentId: ctx.AgentId,
-  });
-  const sessionKey = canonicalizeMainSessionAlias({
-    cfg,
-    agentId,
-    sessionKey: resolveSessionKey(
-      cfg.session?.scope ?? "per-sender",
-      { ...ctx, SessionKey: sourceSessionKey },
-      cfg.session?.mainKey,
-      agentId,
-    ),
+  const { agentId, sessionKey } = selectReplySession(cfg, {
+    ...ctx,
+    SessionKey: sourceSessionKey,
   });
   const storePath =
     resolveExplicitSessionStorePathForScope({ agentId, sessionKey: sourceSessionKey }) ??

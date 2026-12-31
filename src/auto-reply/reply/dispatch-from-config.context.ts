@@ -4,14 +4,12 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
-import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../../config/sessions/paths.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -32,6 +30,7 @@ import {
 import type { FinalizedMsgContext } from "../templating.js";
 import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
 import { DispatchSessionRefreshRequiredError } from "./dispatch-session-refresh-error.js";
+import { selectReplySession } from "./reply-session-selection.js";
 import { isSlackDirectRoutedThreadTurn } from "./routed-delivery-thread.js";
 import {
   assertPreparedConversationBindingRoute,
@@ -67,27 +66,7 @@ export function selectDispatchSession(
   routedSessionKeys.set(ctx, routedSessionKey);
   const resolve = (value: string | undefined) => {
     const sessionKey = normalizeOptionalString(value);
-    if (!sessionKey) {
-      return undefined;
-    }
-    const agentId = resolveSessionAgentId({
-      sessionKey,
-      config: cfg,
-      fallbackAgentId: ctx.AgentId,
-    });
-    return {
-      agentId,
-      sessionKey: canonicalizeMainSessionAlias({
-        cfg,
-        agentId,
-        sessionKey: resolveSessionKey(
-          "global",
-          { ...ctx, SessionKey: sessionKey },
-          cfg.session?.mainKey,
-          agentId,
-        ),
-      }),
-    };
+    return sessionKey ? selectReplySession(cfg, { ...ctx, SessionKey: sessionKey }) : undefined;
   };
   const source = resolve(ctx.SessionKey);
   const target = resolve(ctx.CommandTargetSessionKey);
