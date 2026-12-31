@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Observation
 import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
@@ -27,7 +28,11 @@ struct IOSRecentChats: View {
             }
             .task(id: ready, priority: .background) {
                 guard let ready else { return }
-                await self.drawer.prepareRecentChats(ready, app: self.app)
+                let updates = Observations { (self.drawer.recentChatRefresh, self.app.displayedSidebarPins) }
+                for await _ in updates {
+                    guard !Task.isCancelled else { return }
+                    await self.drawer.prepareRecentChats(ready, app: self.app)
+                }
             }
     }
 
@@ -64,7 +69,6 @@ extension RootSidebarModel {
         let owner: IOSSidebarOwner
         let authority: UInt64
         let chat: String
-        let refresh: Int
     }
 
     func recentChatRead(app: NodeAppModel) -> RecentChatRead? {
@@ -72,11 +76,7 @@ extension RootSidebarModel {
               self.hasLiveRoster(for: owner, authority: app.operatorAuthorityGeneration),
               let chat = app.chatPresentation.viewModel, chat.sessionKey == app.chatSessionKey,
               chat.canReadInactiveChats, !app.isTalkCaptureActive else { return nil }
-        return RecentChatRead(
-            owner: owner,
-            authority: app.operatorAuthorityGeneration,
-            chat: chat.sessionKey,
-            refresh: self.recentChatRefresh)
+        return RecentChatRead(owner: owner, authority: app.operatorAuthorityGeneration, chat: chat.sessionKey)
     }
 
     func recentPage(for key: String, app: NodeAppModel) -> OpenClawChatRecentPage? {
@@ -129,8 +129,7 @@ extension RootSidebarModel {
         let mobile = path.isExpensive || path.usesInterfaceType(.cellular)
         let capacity = mobile ? 10 : 20
         do {
-            let pages = self.recentPages(read, app: app)
-            let missing = try await store.missingRecentPages(pages)
+            let missing = try await self.pendingRecentPages(read, app: app, store: store)
             for page in missing.prefix(capacity) {
                 guard !Task.isCancelled, self.recentChatRead(app: app) == read,
                       !ProcessInfo.processInfo.isLowPowerModeEnabled,
@@ -180,7 +179,11 @@ extension RootSidebarModel {
         } catch { return }
     }
 
-    private func recentPages(_ read: RecentChatRead, app: NodeAppModel) -> [OpenClawChatRecentPage] {
+    func pendingRecentPages(
+        _ read: RecentChatRead,
+        app: NodeAppModel,
+        store: OpenClawChatSQLiteTranscriptCache) async throws -> [OpenClawChatRecentPage]
+    {
         let sections = Self.sections(
             sessions: self.sessions,
             query: "",
@@ -195,9 +198,15 @@ extension RootSidebarModel {
         let recent = ChatSessionSidebarModel.recentRoots(in: layout.sections, limit: RootSidebar.recentSessionCap)
         let ordered = layout.pinnedNodes + recent.filter { $0.session.unread == true } +
             recent.filter { $0.session.unread != true }
-        return ordered.compactMap { node -> OpenClawChatRecentPage? in
+        let pages = ordered.compactMap { node -> OpenClawChatRecentPage? in
             guard node.id != read.chat, node.session.hasActiveRun != true else { return nil }
             return self.recentPage(for: node.id, app: app)
         }
+        let missing = try await store.missingRecentPages(pages)
+        guard !missing.isEmpty, !Task.isCancelled, app.sidebarOwner == read.owner,
+              app.personalPinsOwner == read.owner, app.operatorAuthorityGeneration == read.authority,
+              self.hasLiveRoster(for: read.owner, authority: read.authority) else { return [] }
+        await app.storeConfirmedSidebar(self.sessions, pins: app.personalSidebarPins, owner: read.owner)
+        return missing
     }
 }
