@@ -5,7 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { CliBackendParsedJsonlEvent } from "../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { projectClaudeProgressUpdates, readLoneText } from "./cli-output-claude-content.js";
+import { projectClaudeNotes, readClaudeNote } from "./cli-output-claude-content.js";
 import type {
   CliJsonlStreamingParserOptions,
   CliOutput,
@@ -72,7 +72,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let pendingClaudeText = "";
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
-  const shownNotes = new Set<unknown>();
+  let streamedClaudeText = "";
+  const shownNotes = new Set<string>();
   let pendingNativeText: string | undefined;
   const nativeReplies = createClaudeNativeReplies(
     params,
@@ -204,6 +205,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
     currentClaudeMessageText = "";
+    streamedClaudeText = "";
     shownNotes.clear();
   };
 
@@ -341,7 +343,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (parseErrorText) {
       return;
     }
-    const parsed = claudeStreamJson ? projectClaudeProgressUpdates(record) : record;
+    const parsed = claudeStreamJson ? projectClaudeNotes(record) : record;
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
     if (attributedParentToolUseId) {
       params.onAttributedSubagentProgress?.(attributedParentToolUseId);
@@ -598,15 +600,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       });
     }
 
-    const note = parsed === record ? undefined : readLoneText(assistant?.content);
-    const noteKey = parsed.uuid ?? note;
-    const previousText = currentClaudeMessageText;
-    let delta = parseClaudeCliStreamingDelta({ backend, providerId, parsed, previousText });
-    if (note) {
-      delta = shownNotes.has(noteKey) ? null : note;
-      shownNotes.add(noteKey);
-    }
+    const delta = parseClaudeCliStreamingDelta({
+      backend,
+      providerId,
+      parsed: record,
+      previousText: streamedClaudeText,
+    });
     if (delta) {
+      streamedClaudeText += delta;
       currentClaudeMessageText += delta;
       if (claudeStreamJson) {
         if (streamEvent) {
@@ -618,6 +619,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       } else {
         emitClaudeVisibleText(delta);
+      }
+    }
+
+    const source = parsed !== record && isRecord(record.message) ? record.message.content : [];
+    for (const block of Array.isArray(source) ? source : []) {
+      const note = readClaudeNote(block);
+      if (note && !shownNotes.has(note)) {
+        shownNotes.add(note);
+        currentClaudeMessageText += note;
+        emitClaudeVisibleText(note);
       }
     }
 

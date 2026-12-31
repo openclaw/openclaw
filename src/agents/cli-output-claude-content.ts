@@ -1,54 +1,45 @@
 import { toAnthropicProgressUpdateText } from "@openclaw/ai/internal/anthropic";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { claudeVisibleText } from "./cli-output-events.js";
 import { isClaudeSubagentRecord } from "./cli-output-records.js";
 import { isThinkingLikeBlock } from "./thinking-block.js";
 
 const CUT_OFF_STAND_IN = "This part of the response was interrupted before it finished.";
 
 /**
- * Claude Code sends notes written for the user as thinking blocks. This returns the row with those
- * notes as text. With display "updates", Anthropic leaves reasoning blocks empty, so any text is a
- * note, and its fragments wait for the complete row. With other displays the signature decides.
- * Anthropic's stand-in for a cut-off response stays thinking.
+ * Claude Code sends notes written for the user as thinking blocks. Only the signature tells them
+ * from reasoning: the display label repeats the request, which a model can ignore. Anthropic's
+ * stand-in for a cut-off response stays thinking.
  */
-export function projectClaudeProgressUpdates<T extends Record<string, unknown>>(record: T): T {
-  if (isClaudeSubagentRecord(record)) {
-    return record;
+export function readClaudeNote(block: unknown): string | undefined {
+  if (!isRecord(block) || block.type !== "thinking" || typeof block.thinking !== "string") {
+    return undefined;
   }
-  const updatesOnly = (record.thinking_display ?? record.thinkingDisplay) === "updates";
-  const { event, message } = record;
-  if (record.type === "stream_event" && isRecord(event) && isRecord(event.delta)) {
-    const { type, thinking } = event.delta;
-    return updatesOnly && type === "thinking_delta" && typeof thinking === "string" && thinking
-      ? { ...record, event: { ...event, delta: { type, thinking: "" } } }
-      : record;
-  }
-  if (record.type !== "assistant" || !isRecord(message) || !Array.isArray(message.content)) {
-    return record;
-  }
-  let changed = false;
-  const content = message.content.map((block: unknown) => {
-    if (!isRecord(block) || block.type !== "thinking" || typeof block.thinking !== "string") {
-      return block;
-    }
-    const { thinking, signature } = block;
-    const thinkingSignature = typeof signature === "string" ? signature : undefined;
-    const noteText = updatesOnly
-      ? thinking.trim()
-      : toAnthropicProgressUpdateText({ thinking, thinkingSignature })?.text.trim();
-    if (!noteText || noteText === CUT_OFF_STAND_IN) {
-      return block;
-    }
-    changed = true;
-    return { type: "text", text: thinking };
-  });
-  return changed ? { ...record, message: { ...message, content } } : record;
+  const { thinking, signature } = block;
+  const thinkingSignature = typeof signature === "string" ? signature : undefined;
+  const note = toAnthropicProgressUpdateText({ thinking, thinkingSignature })?.text;
+  const visible = note && claudeVisibleText(note);
+  return visible && visible.trim() !== CUT_OFF_STAND_IN
+    ? visible + note.slice(note.trimEnd().length)
+    : undefined;
 }
 
-export function readLoneText(content: unknown): string | undefined {
-  const blocks: unknown[] = Array.isArray(content) ? content : [];
-  const texts = blocks.flatMap((b) => (isRecord(b) && b.type === "text" && b.text ? [b.text] : []));
-  return texts.length === 1 && typeof texts[0] === "string" ? texts[0] : undefined;
+export function projectClaudeNotes<T extends Record<string, unknown>>(record: T): T {
+  const { message } = record;
+  if (
+    record.type !== "assistant" ||
+    isClaudeSubagentRecord(record) ||
+    !isRecord(message) ||
+    !Array.isArray(message.content) ||
+    !message.content.some(readClaudeNote)
+  ) {
+    return record;
+  }
+  const content = message.content.map((block: unknown) => {
+    const text = readClaudeNote(block);
+    return text ? { type: "text", text } : block;
+  });
+  return { ...record, message: { ...message, content } };
 }
 
 export function readClaudeReplyContent(content: unknown) {

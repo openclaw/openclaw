@@ -141,28 +141,33 @@ describe("cli session history", () => {
   );
 
   it("imports Claude progress updates as text and keeps reasoning as thinking", async () => {
-    const row = (uuid: string, signature: string, fields = {}, thinking = `${uuid} body`) => ({
+    const row = (uuid: string, signature?: string, display = "updates", thinking = uuid) => ({
       type: "assistant",
       uuid,
       message: { role: "assistant", content: [{ type: "thinking", thinking, signature }] },
-      ...fields,
+      thinkingDisplay: display,
     });
-    const reasoningSignature = "EgwKCkIIdGhpbmtpbmc=";
+    const narration = "Eg0KC0IJbmFycmF0aW9u";
+    const reasoning = "EgwKCkIIdGhpbmtpbmc=";
     const cutOff = "This part of the response was interrupted before it finished.";
     const { messages } = await readImportedHistory([
-      row("signed-note", "Eg0KC0IJbmFycmF0aW9u"),
-      row("labeled-note", reasoningSignature, { thinkingDisplay: "updates" }),
-      row("summary", reasoningSignature, { thinkingDisplay: "summarized" }),
-      row("unlabeled", "not a signature"),
-      row("cut-off", reasoningSignature, { thinkingDisplay: "updates" }, cutOff),
+      row("note", narration),
+      row("summarized note", narration, "summarized"),
+      row("ignored display", reasoning),
+      row("no signature"),
+      row("summary", reasoning, "summarized"),
+      row("tagged note", narration, "updates", "<think>Private.</think>Tagged note"),
+      row("cut-off", narration, "updates", cutOff),
     ]);
 
     expect(messages.map((message) => readRecord(message).content)).toEqual([
-      [{ type: "text", text: "signed-note body" }],
-      [{ type: "text", text: "labeled-note body" }],
-      [{ type: "thinking", thinking: "summary body", signature: reasoningSignature }],
-      [{ type: "thinking", thinking: "unlabeled body", signature: "not a signature" }],
-      [{ type: "thinking", thinking: cutOff, signature: reasoningSignature }],
+      [{ type: "text", text: "note" }],
+      [{ type: "text", text: "summarized note" }],
+      [{ type: "thinking", thinking: "ignored display", signature: reasoning }],
+      [{ type: "thinking", thinking: "no signature" }],
+      [{ type: "thinking", thinking: "summary", signature: reasoning }],
+      [{ type: "text", text: "Tagged note" }],
+      [{ type: "thinking", thinking: cutOff, signature: narration }],
     ]);
   });
 
@@ -183,6 +188,7 @@ describe("cli session history", () => {
           { type: "thinking", thinking: "Videos included.", signature: "Eg0KC0IJbmFycmF0aW9u" },
           { type: "tool_use", id: "tool-1", name: "Read", input: {} },
         ],
+        usage: { input_tokens: 3 },
       },
     };
     const { messages: imported } = await readImportedHistory([
@@ -203,16 +209,19 @@ describe("cli session history", () => {
       },
     };
     const read = () => merge([user("question", timestamp), local], imported).map(readRecord);
-    const shown = read().flatMap(({ content, __openclaw }) =>
-      (Array.isArray(content) ? content : [])
-        .filter((block) => block.type === "text")
-        .map((block) => [asOptionalRecord(__openclaw)?.id, block.text]),
+    const shown = read().flatMap(({ role, content, __openclaw }) =>
+      (role === "assistant" && Array.isArray(content) ? content : []).map((block) => [
+        asOptionalRecord(__openclaw)?.id,
+        block.text ?? block.type,
+      ]),
     );
 
-    expect(shown.filter(([, value]) => value !== "question")).toEqual([
+    expect(shown).toEqual([
       [replyId, text],
       ["row:1", "Videos included."],
+      ["row:2", "toolcall"],
     ]);
+    expect(imported.filter((message) => readRecord(message).usage)).toHaveLength(1);
     expect(read()).toEqual(read());
   });
 

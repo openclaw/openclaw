@@ -471,27 +471,20 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     const finalReply = { text: "The backup is complete.", phase: undefined };
     const noteReply = { text: note, phase: "commentary" };
 
-    it("shows a labeled note once, live and in the saved reply", () => {
-      const labels = { thinking_display: "updates" };
+    it.each(["updates", "summarized"])("shows a note as text with display %s", (display) => {
+      const labels = { thinking_display: display };
+      const replies = { note: noteReply, answer: finalReply };
       expect(runToolTurn(labels, narration)).toEqual({
         assistant: ["The backup is complete."],
         commentary: [note],
-        replies: { note: noteReply, answer: finalReply },
-        thinking: undefined,
+        replies,
+        thinking: note,
       });
       expect(runToolTurn(labels, narration, { commentaryLane: false })).toEqual({
         assistant: [note, "\n\nThe backup is complete."],
         commentary: [],
-        replies: { note: noteReply, answer: finalReply },
-        thinking: undefined,
-      });
-    });
-
-    it("shows a summarized-display note once its signature names it", () => {
-      expect(runToolTurn({ thinking_display: "summarized" }, narration)).toMatchObject({
-        assistant: ["The backup is complete."],
-        commentary: [note],
-        replies: { note: noteReply, answer: finalReply },
+        replies,
+        thinking: note,
       });
     });
 
@@ -500,35 +493,6 @@ describe("createCliJsonlStreamingParser reasoning", () => {
       expect(
         runToolTurn({ thinking_display: "updates" }, narration, { noteText }).commentary,
       ).toEqual([noteText]);
-    });
-
-    it("shows every summarized note of a message that calls several tools", () => {
-      const commentary: string[] = [];
-      const { parser } = createClaudeTaggedReasoningHarness({
-        onCommentaryText: (text) => commentary.push(text),
-      });
-      const step = (index: number, text: string) => {
-        const tool = { type: "tool_use", id: `tool-${index}`, name: "Read", input: {} };
-        return [
-          claudeBlockStart({ type: "thinking", thinking: "" }, index),
-          { ...claudeThinkingDelta(text, index), thinking_display: "summarized" },
-          {
-            type: "assistant",
-            message: { id: "msg-1", stop_reason: null, content: [thought(text, narration)] },
-            thinking_display: "summarized",
-          },
-          claudeBlockStop(index),
-          claudeBlockStart(tool, index + 1),
-          claudeBlockStop(index + 1),
-        ];
-      };
-      finishCliFrames(
-        parser,
-        claudeMessageStart("msg-1"),
-        ...step(0, "First note."),
-        ...step(2, "Second note."),
-      );
-      expect(commentary).toEqual(["First note.", "Second note."]);
     });
 
     it.each([
@@ -555,9 +519,8 @@ describe("createCliJsonlStreamingParser reasoning", () => {
           ["one", "note"],
           ["one", "note"],
           ["two", "second"],
-          ["three", "note"],
         ],
-        shown: ["Checking.", " First.", " Second.", " First."],
+        shown: ["Checking.", " First.", " Second."],
       },
       {
         name: "a note of a response fetched without streaming",
@@ -565,18 +528,44 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         stopReason: "tool_use",
         shown: ["Checking.", " First."],
       },
-    ])("sends only unseen text for $name", ({ rows, stopReason = null, shown }) => {
+      {
+        name: "text rows that follow a note",
+        streamed: "",
+        rows: [
+          ["one", "note"],
+          ["two", "text"],
+        ],
+        shown: [" First.", "Checking."],
+      },
+      {
+        name: "tagged reasoning that follows a note",
+        streamed: "",
+        rows: [
+          ["one", "note"],
+          ["two", "tagged"],
+        ],
+        shown: [" First.", "Checking."],
+      },
+      {
+        name: "a note that starts with tagged reasoning",
+        rows: [["one", "taggedNote"]],
+        shown: ["Checking.", "First."],
+      },
+    ])("sends only unseen text for $name", (testCase) => {
+      const { rows, stopReason = null, streamed = "Checking.", shown } = testCase;
       const blocks: Record<string, unknown> = {
         text: { type: "text", text: "Checking." },
+        tagged: { type: "text", text: "<think>Private.</think>Checking." },
         note: thought(" First.", narration),
         second: thought(" Second.", narration),
+        taggedNote: thought("<think>Private.</think>First.", narration),
       };
       const { assistant, parser } = createClaudeTaggedReasoningHarness();
       finishCliFrames(
         parser,
         claudeMessageStart("msg-1"),
         claudeBlockStart({ type: "text", text: "" }, 0),
-        claudeTextDelta("Checking.", 0),
+        claudeTextDelta(streamed, 0),
         ...rows.map(([uuid, ...kinds]) => ({
           type: "assistant",
           uuid,
@@ -593,7 +582,9 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     it.each([
       { name: "summarized display", labels: { thinking_display: "summarized" } },
       { name: "no display label", labels: {} },
-      { name: "an unknown display", labels: { thinking_display: "updates-v2" } },
+      { name: "a model that ignores the display", labels: { thinking_display: "updates" } },
+      { name: "no signature", labels: { thinking_display: "updates" }, signature: "" },
+      { name: "an unreadable signature", labels: { thinking_display: "updates" }, signature: "?" },
       {
         name: "a subagent",
         labels: { thinking_display: "updates", parent_tool_use_id: "agent-1" },
