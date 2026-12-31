@@ -272,7 +272,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         respondUpdateError(new AutomationEditError("enableSeparately"));
         return;
       }
-      patch.ownerProfileId ??= human.profileId;
+      patch.ownerProfileId = (ownerChange && patch.ownerProfileId) || human.profileId;
     }
     const keepsOwner =
       othersJob &&

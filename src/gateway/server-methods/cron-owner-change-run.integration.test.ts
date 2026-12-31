@@ -81,7 +81,7 @@ async function withOwners(
     bindLegacyPluginSdkResourceHost(resolveGatewayContext, resourceHost);
     const connect = (email: string) =>
       ({
-        connId: email,
+        connId: `${email}:${stateDir}`,
         connect: gatewayConnect(["operator.admin"]),
         authenticatedUserId: email,
         authenticatedUserProfile: gatewayProfile(ensureProfileForEmail(email).id),
@@ -416,3 +416,21 @@ it("a takeover keeps the lifetime of a one-time automation", async () => {
     expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, lifetime: "lasting" });
   });
 });
+
+it.each([false, true])(
+  "an administrator who changes the task becomes its owner (saved owner in the request: %s)",
+  async (sent) => {
+    await withOwners(async ({ add, update, readJob, runNow, nextOwner, probe }) => {
+      const id = await add({ payload: script });
+      const ownerProfileId = (await readJob(id))?.ownerProfileId;
+      expect(ownerProfileId).not.toBe(nextOwner);
+      await update("next", id, {
+        payload: { ...script, script: "await probe({}); const edited = {}; return edited;" },
+        ...(sent ? { ownerProfileId } : {}),
+      });
+      expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, enabled: true });
+      expect(await runNow("next", id)).toBe("ok");
+      expect(probe.mock.calls).toEqual([[nextOwner]]);
+    });
+  },
+);
