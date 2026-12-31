@@ -13,7 +13,7 @@ import {
   type CronStreamStopReason,
 } from "./cron-stream-job-owner.js";
 import type { CronStreamJob } from "./cron-stream-output.js";
-import { OWNER_STOPS } from "./cron-stream-source-authority.js";
+import { isOwnerStop } from "./cron-stream-source-authority.js";
 
 export type { CronStreamFireDisposition } from "./cron-stream-output.js";
 
@@ -196,7 +196,7 @@ export function createCronStreamWatchers({
     }
 
     for (const job of streamJobs) {
-      const stale = !owners.has(job.id) && OWNER_STOPS.includes(job.state.streamError);
+      const stale = !owners.has(job.id) && isOwnerStop(job.state.streamError);
       const owner = await getOrCreateOwner(job);
       if (!owner) {
         return;
@@ -205,7 +205,7 @@ export function createCronStreamWatchers({
         return;
       }
       if (stale && resolveStreamStopReason(job, enabled, triggersEnabled) === "restart-exhausted") {
-        const patch = { streamRestartExhausted: undefined };
+        const patch = { streamConsecutiveFailures: 0, streamRestartExhausted: undefined };
         const key = cronStreamScheduleKey(job.schedule, job.streamSandbox);
         await params.updateState(job.id, patch, key, owner.snapshot().sourceIdentity);
         Object.assign(job.state, patch);

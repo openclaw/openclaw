@@ -30,7 +30,7 @@ import {
 import type { CronStreamOwnerParams, CronStreamStopReason } from "./cron-stream-owner-types.js";
 import {
   CRON_STREAM_SOURCE_CHANGED,
-  OWNER_STOPS,
+  isOwnerStop,
   prepareCronStreamSourceAuthority,
 } from "./cron-stream-source-authority.js";
 import { spawnCronStreamSource } from "./cron-stream-source-launch.js";
@@ -592,7 +592,7 @@ export class CronStreamJobOwner {
     this.state = "stopped";
     const settledReason = reason === "shutdown" && !this.job.enabled ? "disabled" : reason;
     const { streamError } = this.params.getJob?.(this.id)?.state ?? {};
-    const ownerWait = OWNER_STOPS.includes(streamError) || readOperatorRefusalCause(streamError);
+    const ownerWait = isOwnerStop(streamError) || readOperatorRefusalCause(streamError);
     this.restartFailure ??= ownerWait ? streamError : undefined;
     await this.persistState(
       stoppedSourceState(settledReason, this.restartExhausted, this.restartFailure),
@@ -722,8 +722,8 @@ export class CronStreamJobOwner {
   }
 
   private async persistFailure(error: string, patch: Partial<CronJobState>): Promise<void> {
-    const alerted = OWNER_STOPS.includes(this.params.getJob?.(this.id)?.state.streamError);
-    if (alerted && (OWNER_STOPS.includes(error) || readOperatorRefusalCause(error))) {
+    const alerted = isOwnerStop(this.params.getJob?.(this.id)?.state.streamError);
+    if (alerted && (isOwnerStop(error) || readOperatorRefusalCause(error))) {
       await this.persistState({ ...patch, lastError: error });
       return;
     }
