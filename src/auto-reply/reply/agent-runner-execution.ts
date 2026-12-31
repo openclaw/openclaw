@@ -739,18 +739,19 @@ async function executeAgentTurnOutcome(
       try {
         const execution = await prepareReplyTurnExecution(executionParams, runId);
         let workspaceLease: CronWorkspaceLease | undefined;
-        let pendingLease: Promise<void> | undefined;
+        let acquiring: Promise<void> | undefined;
+        let closed = false;
         try {
           execution.preparedRunAdmission.assertSourceCurrent();
           const run = executionParams.followupRun.run;
           const entry = executionParams.getActiveSessionEntry();
-          const sessionKey = executionParams.sessionKey ?? run.sessionKey;
-          const readiness = captureAgentWorkspaceReadiness(sessionKey);
+          const readiness = captureAgentWorkspaceReadiness(executionParams.sessionKey);
+          let ready: Promise<void> | undefined;
           if (run.scheduledAutomation) {
             const { prepareCronSessionWorktree } = await import("../../cron/run-workspace.js");
             execution.preparedRunAdmission.assertSourceCurrent();
             const workspace = await prepareCronSessionWorktree({
-              sessionKey: sessionKey ?? run.sessionId,
+              sessionKey: executionParams.sessionKey ?? run.sessionKey ?? run.sessionId,
               entry,
               workspaceDir: run.workspaceDir,
               cwd: run.cwd,
@@ -779,8 +780,13 @@ async function executeAgentTurnOutcome(
               workspaceLease = await acquireWorktreeRunLease(id);
             };
             if (readiness?.isReady?.() === false) {
-              pendingLease = readiness.waitUntilReady().then(retain);
-              void pendingLease.catch(() => {});
+              ready = readiness.waitUntilReady().then(() => {
+                if (!closed) {
+                  acquiring = retain();
+                }
+                return acquiring;
+              });
+              void ready.catch(() => {});
             } else {
               await retain();
             }
@@ -798,15 +804,15 @@ async function executeAgentTurnOutcome(
               compaction,
               execution.scheduledMessageActionTurnCapability,
             );
-          const ready = pendingLease;
           return await (ready && readiness
             ? runWithAgentWorkspaceReadiness({ ...readiness, waitUntilReady: () => ready }, execute)
             : execute());
         } finally {
+          closed = true;
           try {
             await execution.close();
           } finally {
-            await pendingLease?.catch(() => {});
+            await acquiring?.catch(() => {});
             await workspaceLease?.release();
           }
         }

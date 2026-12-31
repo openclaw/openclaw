@@ -394,7 +394,13 @@ it(
       earlyGate.release.resolve();
       const result = await wait(nextCall.promise);
       expect(JSON.stringify(result.body.input)).toContain(fileContents.trim());
-      finishText(result.response, fileContents, "done");
+      try {
+        await expect(client.request("worktrees.remove", { id: facts.id })).rejects.toThrow(
+          /busy|in use/,
+        );
+      } finally {
+        finishText(result.response, fileContents, "done");
+      }
       await expectRun(early.runId);
 
       activeGate = undefined;
