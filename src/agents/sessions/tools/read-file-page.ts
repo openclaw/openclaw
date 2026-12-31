@@ -72,7 +72,7 @@ export async function captureReadFilePage(
     if (
       attachment?.class === "document" ||
       attachment?.class === "archive" ||
-      attachment?.class === "video"
+      attachment?.mime === "video/webm"
     ) {
       return { buffer };
     }

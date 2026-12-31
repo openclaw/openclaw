@@ -665,11 +665,11 @@ function createReadToolDefinitionInternal(
                   text: `Skipped binary archive${attachment.mime ? ` [${attachment.mime}]` : ""}. List or extract its files with an archive tool.`,
                 },
               ];
-            } else if (attachment?.class === "video") {
+            } else if (attachment?.mime === "video/webm") {
               content = [
                 {
                   type: "text",
-                  text: `Read cannot open this media container as text [${attachment.mime ?? "unknown"}]. For a voice recording, convert it to WAV or MP3 and attach the converted audio for transcription.`,
+                  text: `Read cannot open this media container as text [${attachment.mime}]. For a voice recording, convert it to WAV or MP3 and attach the converted audio for transcription.`,
                 },
               ];
             } else if (mimeType) {
