@@ -61,18 +61,29 @@ internal fun ChatWorkspaceNotice(
   val starts by viewModel.chatWorkspaceStarts.collectAsState()
   val dismissed by viewModel.dismissedWorkspaceConflicts.collectAsState()
   val nodes by viewModel.nodesDevicesSummary.collectAsState()
-  val machine = nodes.nodes.firstOrNull { it.id == placement.deviceId }?.displayName?.takeIf(String::isNotBlank) ?: placement.machineLabel
+  val machine =
+    nodes.nodes
+      .firstOrNull { it.id == placement.deviceId }
+      ?.displayName
+      ?.takeIf(String::isNotBlank) ?: placement.machineLabel
   val notice = chatPlacementNotice(placement, starts[sessionId])
   val conflict = placement.conflict?.takeIf { it.stagedResultRef !in dismissed }
   when {
-    notice != null && notice != ChatPlacementNotice.Ready ->
+    notice != null && notice != ChatPlacementNotice.Ready -> {
       PlacementStrip(notice, canRetry = connected && writable && viewModel.canRestartChatWorkspace(), onRetry = viewModel::restartChatWorkspace, onDismiss = {})
+    }
 
-    conflict != null -> ConflictStrip(chatTitle, onReview = { onReviewConflict(conflict) }, onDismiss = { viewModel.dismissWorkspaceConflict(conflict.stagedResultRef) })
+    conflict != null -> {
+      ConflictStrip(chatTitle, onReview = { onReviewConflict(conflict) }, onDismiss = { viewModel.dismissWorkspaceConflict(conflict.stagedResultRef) })
+    }
 
-    placement.disk?.low == true -> DiskNotice(placement, machine)
+    placement.disk?.low == true -> {
+      DiskNotice(placement, machine)
+    }
 
-    notice != null -> PlacementStrip(notice, canRetry = false, onRetry = {}, onDismiss = { viewModel.dismissChatWorkspaceStart(sessionId) })
+    notice != null -> {
+      PlacementStrip(notice, canRetry = false, onRetry = {}, onDismiss = { viewModel.dismissChatWorkspaceStart(sessionId) })
+    }
   }
 }
 

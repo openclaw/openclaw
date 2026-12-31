@@ -96,18 +96,25 @@ internal fun chatPlacementNotice(
   start: ChatWorkspaceStart?,
 ): ChatPlacementNotice? =
   when (placement?.state) {
-    ChatPlacementState.Preparing -> ChatPlacementNotice.Starting
+    ChatPlacementState.Preparing -> {
+      ChatPlacementNotice.Starting
+    }
 
-    ChatPlacementState.Failed ->
+    ChatPlacementState.Failed -> {
       when {
         start?.failedGeneration == placement.generation -> ChatPlacementNotice.Starting
         placement.canRestart -> ChatPlacementNotice.FailedWithRetry
         else -> ChatPlacementNotice.Failed
       }
+    }
 
-    ChatPlacementState.Active -> ChatPlacementNotice.Ready.takeIf { start != null }
+    ChatPlacementState.Active -> {
+      ChatPlacementNotice.Ready.takeIf { start != null }
+    }
 
-    else -> null
+    else -> {
+      null
+    }
   }
 
 /** The draft waits while its workspace is down. A first start keeps accepting messages, as the Gateway holds them. */

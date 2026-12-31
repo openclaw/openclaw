@@ -65,8 +65,7 @@ internal fun ChatWorkspaceConflictSheet(
   }
 }
 
-private fun conflictTitle(conflict: ChatWorkspaceConflict): String =
-  if (conflict.totalCount == 1) nativeString("1 file in conflict") else nativeString("\$count files in conflict", conflict.totalCount)
+private fun conflictTitle(conflict: ChatWorkspaceConflict): String = if (conflict.totalCount == 1) nativeString("1 file in conflict") else nativeString("\$count files in conflict", conflict.totalCount)
 
 @Composable
 private fun symbol(

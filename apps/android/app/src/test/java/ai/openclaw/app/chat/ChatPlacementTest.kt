@@ -28,14 +28,18 @@ class ChatPlacementTest {
           requestGateway = { method, params ->
             calls += method
             when (method) {
-              "sessions.list" -> """{"sessions":[{"key":"agent:main:main","sessionId":"s","updatedAt":1,"placement":{$row}}]}"""
+              "sessions.list" -> {
+                """{"sessions":[{"key":"agent:main:main","sessionId":"s","updatedAt":1,"placement":{$row}}]}"""
+              }
 
               "sessions.dispatch" -> {
                 assertTrue(params.orEmpty().contains("\"profileId\":\"studio\""))
                 reply.await()
               }
 
-              else -> emptyChatGatewayResponse(method)
+              else -> {
+                emptyChatGatewayResponse(method)
+              }
             }
           },
         )
@@ -43,7 +47,10 @@ class ChatPlacementTest {
       controller.refreshSessions()
       runCurrent()
 
-      fun saved() = controller.sessions.value.single().placement
+      fun saved() =
+        controller.sessions.value
+          .single()
+          .placement
 
       fun start() = controller.workspaceStarts.value["s"]
       assertEquals(ChatPlacementNotice.FailedWithRetry, chatPlacementNotice(saved(), start()))

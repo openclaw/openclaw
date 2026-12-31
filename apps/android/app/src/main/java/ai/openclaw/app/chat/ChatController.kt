@@ -8229,7 +8229,6 @@ class ChatController internal constructor(
     }
   }
 
-
   private val _workspaceStarts = MutableStateFlow(emptyMap<String, ChatWorkspaceStart>())
   val workspaceStarts: StateFlow<Map<String, ChatWorkspaceStart>> = _workspaceStarts.asStateFlow()
 
@@ -8265,6 +8264,7 @@ class ChatController internal constructor(
   }
 
   fun dismissWorkspaceStart(sessionId: String) = _workspaceStarts.update { it - sessionId }
+
   private fun handleProgressCardChanged(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
     val eventSessionKey = payload["sessionKey"].asJsonStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return
