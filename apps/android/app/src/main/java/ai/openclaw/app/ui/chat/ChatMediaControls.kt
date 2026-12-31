@@ -54,7 +54,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
-private val VideoStage = Color(0xFF121315)
+internal val ChatMediaStage = Color(0xFF121315)
 
 private val WAVE_HEIGHTS = intArrayOf(6, 10, 18, 24, 16, 10, 6, 12, 19, 26, 18, 9, 6, 14, 17, 9, 6, 4, 12, 24, 18, 8, 6, 12, 18, 10, 6, 4, 8, 12, 6)
 
@@ -98,7 +98,7 @@ internal fun ChatVideoPlayer(
   expanded: Boolean,
   onExpandedChange: (Boolean) -> Unit,
 ) {
-  Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = VideoStage, contentColor = Color.White) {
+  Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = ChatMediaStage, contentColor = Color.White) {
     Column {
       ChatVideoFrame(title, player.takeUnless { expanded }, poster, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
       ChatVideoControls(state, expanded = false) { onExpandedChange(true) }
@@ -130,7 +130,7 @@ private fun ChatVideoFullScreen(
         .fillMaxWidth()
         .weight(1f)
         .padding(bottom = 12.dp)
-        .background(VideoStage),
+        .background(ChatMediaStage),
     ) {
       ChatVideoFrame(title, player, poster, Modifier.fillMaxWidth().weight(1f).heightIn(min = 96.dp))
       ChatVideoControls(state, expanded = true, onToggleExpanded = onDismiss)
