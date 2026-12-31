@@ -284,11 +284,13 @@ export function installEmbeddedAttemptStreamGuards(
     },
   };
   let lastReplyScrubbedEndingToolName: string | undefined;
+  let lastReplyOpenToolNames: string[] = [];
   installStreamWrapper(
     wrapStreamFnPromoteStandaloneTextToolCalls,
     liveAllowedToolNames,
-    (value) => {
-      lastReplyScrubbedEndingToolName = value;
+    (scrubbed, open) => {
+      lastReplyScrubbedEndingToolName = scrubbed;
+      lastReplyOpenToolNames = open;
     },
     toolCallGuard,
   );
@@ -579,5 +581,6 @@ export function installEmbeddedAttemptStreamGuards(
     getPromptCacheObservation: cacheObserver.getObservation,
     isModelCallActive: () => activeModelCallId !== undefined,
     lastReplyScrubbedEndingToolName: () => lastReplyScrubbedEndingToolName,
+    lastReplyOpenToolNames: () => lastReplyOpenToolNames,
   };
 }
