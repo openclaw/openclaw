@@ -91,7 +91,7 @@ function takeLinePiece(rest: string, budget: number): { text: string; chars: num
       breakChars = chars;
     }
   }
-  return breakEnd > 0 && !/\s/u.test(rest[end] ?? "")
+  return breakEnd * 2 >= end && !/\s/u.test(rest[end] ?? "")
     ? { text: rest.slice(0, breakEnd), chars: breakChars }
     : { text: rest.slice(0, end), chars };
 }
