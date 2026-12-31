@@ -83,6 +83,7 @@ import {
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
 import {
   isArtifactPreservingStateRead,
+  isTemporaryStateRead,
   withArtifactPreservingStateReads,
 } from "./artifact-preserving-state-reads.js";
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
@@ -201,7 +202,15 @@ export async function discoverDatabases(
         const prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: true,
         });
-        image = await withPreparedSqliteSnapshot(prepared, inspect);
+        if (isTemporaryStateRead()) {
+          image = await withPreparedSqliteSnapshot(prepared, inspect);
+        } else {
+          try {
+            image = inspect(prepared.location);
+          } finally {
+            await prepared.cleanupAsync();
+          }
+        }
       } else {
         image = inspect(pathname);
       }

@@ -314,6 +314,46 @@ it("inventories live stores in place during the update check while a writer comm
   }
 });
 
+it("keeps best-effort journal cleanup distinct from strict preview cleanup", async () => {
+  const root = dirs.make("state-boundary-journal-cleanup-");
+  const { main, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  stores.forEach((db) => db.close());
+  const journal = `${main.file}-journal`;
+  const header = Buffer.alloc(512);
+  fs.writeFileSync(journal, header);
+  const cleanup = vi.fn(async () => false);
+  const prepare = sqliteSource.prepareSqliteReadOnlyLocation;
+  vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation").mockImplementation(
+    async (file, options) => {
+      const snapshot = await prepare(file, options);
+      if (file !== main.file) {
+        return snapshot;
+      }
+      return {
+        ...snapshot,
+        cleanupAsync: async () => {
+          await snapshot.cleanupAsync();
+          return cleanup();
+        },
+      };
+    },
+  );
+  const discover = () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
+  const inventory = await discover();
+  expect(new Map(inventory.targets.map((target) => [target.path, target.version]))).toEqual(
+    expected,
+  );
+  expect(cleanup).toHaveBeenCalledOnce();
+  const failure = new Error("cleanup rejected");
+  cleanup.mockRejectedValueOnce(failure);
+  await expect(discover()).rejects.toBe(failure);
+  await expect(
+    withArtifactPreservingStateReads(discover, { temporary: true, agentDatabases: true }),
+  ).rejects.toThrow("SQLite snapshot cleanup failed");
+  expect(cleanup).toHaveBeenCalledTimes(3);
+  expect(fs.readFileSync(journal)).toEqual(header);
+});
+
 it.each([
   { legacyAuthScan: false, symlink: false },
   { legacyAuthScan: true, symlink: false },

@@ -30,6 +30,7 @@ import { sqliteSnapshotSourceFileSize } from "./sqlite-snapshot-policy.js";
 import {
   acquireSqliteSnapshotToken as snapshotToken,
   beginSqliteSnapshotRetirement,
+  isSqliteSnapshotStagingName,
   SQLITE_SNAPSHOT_PREFIX as prefix,
 } from "./sqlite-snapshot-retirement.js";
 import type { SqliteStagingToken as SnapshotToken } from "./sqlite-staging-token.js";
@@ -97,13 +98,17 @@ export function sqliteSnapshotStagingError(
       capacityDetail = `; estimated ${estimatedBytes} bytes needed; ${availableBytes === undefined ? "available bytes unknown" : `${availableBytes} bytes available`}; source ${liveWal ? "has live WAL sidecars" : "has no live WAL sidecars"}`;
     } catch {}
   }
+  let root = allocation ? tempDir : path.dirname(tempDir);
+  const temporary = tmpdir();
+  while (root !== temporary && isSqliteSnapshotStagingName(path.basename(root))) {
+    root = path.dirname(root);
+  }
   const temporaryVariable = process.platform === "win32" ? "TEMP" : "TMPDIR";
   const selector =
-    process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ||
-    (allocation ? tempDir : path.dirname(tempDir)) === tmpdir()
+    process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" || root === temporary
       ? temporaryVariable
       : "XDG_CACHE_HOME";
-  const message = `${cause instanceof Error ? cause.message : String(cause)}${sqliteErrcode !== undefined ? ` (SQLite errcode=${sqliteErrcode})` : ""}; snapshot staging root ${allocation ? tempDir : path.dirname(tempDir)}${capacityDetail}: ${guidance} or set ${selector} to a writable filesystem`;
+  const message = `${cause instanceof Error ? cause.message : String(cause)}${sqliteErrcode !== undefined ? ` (SQLite errcode=${sqliteErrcode})` : ""}; snapshot staging root ${root}${capacityDetail}: ${guidance} or set ${selector} to a writable filesystem`;
   const error =
     capacity && !cleanupFailure && readSqliteInspectionOperation(cause) !== "source"
       ? new SqliteSnapshotCapacityError(message, { cause })

@@ -1,9 +1,11 @@
 import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as sqliteCopy from "./sqlite-file-copy.js";
+import { removeTempDirectoryAsync } from "./sqlite-readonly-location-cleanup.js";
 import {
   prepareSqliteReadOnlyCopyInProcess,
   prepareSqliteReadOnlyLocationInProcess,
@@ -13,6 +15,7 @@ import {
   isSqliteSnapshotCapacityError,
   SqliteSnapshotCapacityError,
 } from "./sqlite-snapshot-capacity-error.js";
+import { createSqliteSnapshotStagingDirectorySync } from "./sqlite-snapshot-staging.js";
 import { createVerifiedSqliteSnapshot } from "./sqlite-snapshot.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
@@ -62,6 +65,28 @@ it.each([
   }
   expect(fs.readFileSync(databasePath)).toEqual(original);
   expect(fs.readdirSync(stagingRoot)).toEqual([]);
+});
+
+it("reports the worker's temporary parent when a preview cannot fit a closed WAL store", async () => {
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+  const file = createTempDatabasePath("PRAGMA journal_mode=WAL; CREATE TABLE probe(value);");
+  const original = fs.readFileSync(file);
+  const entries = fs.readdirSync(path.dirname(file));
+  const outer = createSqliteSnapshotStagingDirectorySync(tmpdir());
+  try {
+    const copy = vi.spyOn(sqliteCopy, "copySqliteFile");
+    const space = fs.statfsSync(outer);
+    vi.spyOn(fs, "statfsSync").mockReturnValue(Object.assign(space, { bavail: 0 }));
+    const preparation = prepareSqliteReadOnlyCopyInProcess(file, outer);
+    await expect(preparation).rejects.toBeInstanceOf(SqliteSnapshotCapacityError);
+    const variable = process.platform === "win32" ? "TEMP" : "TMPDIR";
+    await expect(preparation).rejects.toThrow(`set ${variable} to a writable filesystem`);
+    expect(copy).not.toHaveBeenCalled();
+    expect(fs.readdirSync(path.dirname(file))).toEqual(entries);
+    expect(fs.readFileSync(file)).toEqual(original);
+  } finally {
+    expect(await removeTempDirectoryAsync(outer)).toBe(true);
+  }
 });
 
 it.each(["overwrite WAL", "WAL-only growth"] as const)(
