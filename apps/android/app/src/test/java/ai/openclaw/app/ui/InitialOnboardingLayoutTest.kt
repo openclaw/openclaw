@@ -915,6 +915,9 @@ class InitialOnboardingLayoutTest {
     }
 
     composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
+    composeRule.onNodeWithText("Certificate changed").assertIsDisplayed()
+    composeRule.onNodeWithText("Connect").assertIsNotEnabled()
+    composeRule.onNodeWithText("Use Android system trust").performClick()
     composeRule.onNodeWithText("Connect").performClick()
     composeRule.onNodeWithText("Trust only this certificate").performClick()
     composeRule.onNodeWithText("Connect").performClick()

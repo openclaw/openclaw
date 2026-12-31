@@ -246,7 +246,7 @@ class ScreenTypographyLayoutTest {
     showApp { OnboardingFlow(model) }
     val layouts = mutableListOf<TextLayoutResult>()
     composeRule
-      .onNodeWithText("Welcome to OpenClaw", useUnmergedTree = true)
+      .onNodeWithText("OpenClaw", useUnmergedTree = true)
       .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     assertEquals(
       1.25f,

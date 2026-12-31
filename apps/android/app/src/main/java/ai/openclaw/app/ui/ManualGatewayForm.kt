@@ -54,6 +54,7 @@ internal class ManualGatewayFormState(
   address: String = "",
   tlsChoice: Boolean? = null,
   method: GatewayCredentialMethod = GatewayCredentialMethod.Token,
+  private val secureByDefault: Boolean = false,
 ) {
   var address by mutableStateOf(address)
     private set
@@ -67,8 +68,8 @@ internal class ManualGatewayFormState(
   val token: String get() = if (method == GatewayCredentialMethod.Token) secret else ""
   val password: String get() = if (method == GatewayCredentialMethod.Password) secret else ""
 
-  /** The address decides when it names a scheme; otherwise the switch does, starting safe for every remote host. */
-  val secure: Boolean get() = explicitTls(address) ?: tlsChoice ?: !local
+  /** The address decides when it names a scheme. Without one, a remote host is always secure and the switch decides for a private host. */
+  val secure: Boolean get() = explicitTls(address) ?: if (address.isBlank()) tlsChoice ?: true else !local || (tlsChoice ?: secureByDefault)
   val local: Boolean get() = isLocalCleartextGatewayHost(manualGatewayHost(address))
   val blocked: Boolean get() = address.isNotBlank() && !secure && !local
 
@@ -84,7 +85,8 @@ internal class ManualGatewayFormState(
 
   fun chooseTls(enabled: Boolean) {
     tlsChoice = enabled
-    if (explicitTls(address) != null) address = (if (enabled) "https://" else "http://") + address.trim().substringAfter("://")
+    // Naming the scheme lets the form explain why a remote address cannot go without encryption.
+    if (explicitTls(address) != null || (!enabled && address.isNotBlank() && !local)) address = (if (enabled) "https://" else "http://") + address.trim().substringAfter("://")
     error = null
   }
 

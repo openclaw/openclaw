@@ -174,7 +174,8 @@ class SettingsScreensTest {
     assertEquals("Limited", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = false))
     assertEquals("Full", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = true))
     assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = false).contains("Ask a Gateway admin"))
-    assertFalse(gatewayLimitedAccessText(roleAllowsAdmin = null).contains("Ask a Gateway admin"))
+    assertFalse(gatewayLimitedAccessText(roleAllowsAdmin = true).contains("Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = null).contains("openclaw qr"))
   }
 
   @Test
