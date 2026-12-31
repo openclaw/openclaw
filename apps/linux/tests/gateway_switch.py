@@ -740,7 +740,7 @@ class GatewaySwitchFixture(GatewayFixture):
         for state in ("linked", "withdrawn", "dangling", "invalid", "no-type", "bad-list"):
             removals = withdrawal if state == "withdrawn" else only_package
             preferences.write_bytes(removals)
-            extra = f"{generated.name};" if state == "withdrawn" else ""
+            extra = f"{generated.name};" if state in ("withdrawn", "dangling") else ""
             if state in malformed:
                 generated.write_bytes(malformed[state])
             else:
@@ -760,7 +760,8 @@ class GatewaySwitchFixture(GatewayFixture):
                 None if state == "dangling" else without_type
             ):
                 raise RuntimeError("Package cleanup changed a user link or its destination")
-            if cache.read_text() != f"[MIME Cache]\n{mime}={remaining.name};\n{other_row}\n":
+            backup = extra if state == "dangling" else ""
+            if cache.read_text() != f"[MIME Cache]\n{mime}={remaining.name};{backup}\n{other_row}\n":
                 raise RuntimeError("Package removal did not preserve the other routes")
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A user launcher blocked package removal")
@@ -859,18 +860,27 @@ class GatewaySwitchFixture(GatewayFixture):
         remaining.write_text(
             f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo router %u\nMimeType={mime};\n"
         )
-        ordered = f"[Default Applications]\n{mime}={remaining.name};{generated.name};\n".encode()
-        preferences.write_bytes(ordered)
-        cache.write_text(f"[MIME Cache]\n{mime}={remaining.name};{generated.name};\n")
-        indexed = cache.read_bytes()
-        app = restart_for_registration()
-        for opener in (("xdg-open",), ("gio", "open")):
-            if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
-                raise RuntimeError("Updating the native backup displaced the primary")
-        if preferences.read_bytes() != ordered or cache.read_bytes() != indexed:
-            raise RuntimeError("Updating the native backup reordered desktop handlers")
-        remaining.unlink()
-        expect_current_handler()
+        package_binary.unlink()
+        package_binary.symlink_to("/usr/bin/echo")
+        launcher.write_bytes(link_package)
+        for primary, prefix in ((remaining, "router "), (launcher, "")):
+            generated.write_text(old_entry)
+            order = f"{mime}={primary.name};{generated.name};\n"
+            ordered = f"[Default Applications]\n{order}".encode()
+            preferences.write_bytes(ordered)
+            indexed = f"[MIME Cache]\n{order}".encode()
+            cache.write_bytes(indexed)
+            app = restart_for_registration()
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != prefix + "openclaw://dashboard":
+                    raise RuntimeError("Updating the native backup displaced the primary")
+            if preferences.read_bytes() != ordered or cache.read_bytes() != indexed:
+                raise RuntimeError("Updating the native backup reordered desktop handlers")
+            primary.unlink()
+            expect_current_handler()
+        launcher.write_bytes(package_bytes)
+        package_binary.unlink()
+        package_binary.symlink_to(binary)
 
         # Without qtxdg-mat on LXQt, xdg-utils exits 3. Indexing the launcher
         # still makes links work for GIO without writing a default.
@@ -1255,9 +1265,25 @@ class GatewaySwitchFixture(GatewayFixture):
             # Legacy packages without %u still receive URLs in generic
             # XDG. A quoted image must not take the package's working slot.
             preferences.unlink()
-            local_package.write_bytes(package_bytes)
             package_binary.unlink()
             package_binary.symlink_to("/usr/bin/echo")
+            legacy_package = alternate / launcher.name
+            legacy_package.write_bytes(package_bytes)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+            for reindexed in (False, True):
+                if reindexed:
+                    cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+                app = restart_for_registration(inner)
+                expect_current_handler(spaced_image, declaration=mime)
+                if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+                    raise RuntimeError("Adding the GIO handler displaced the system package")
+                for opener in (("xdg-open",), ("gio", "open")):
+                    if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
+                        raise RuntimeError("The old package or quoted image dropped the URL")
+            generated.unlink()
+            cache.unlink()
+            legacy_package.rename(local_package)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
             original = f"[MIME Cache]\n{mime}={launcher.name};{router.name};\n"
             cache.write_text(original)
             app = restart_for_registration(inner)

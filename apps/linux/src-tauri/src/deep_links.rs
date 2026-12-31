@@ -589,7 +589,7 @@ fn update_cached_handler(
                 if let Some(id) = order.get(router) {
                     ids.extend([id.as_str(), handler]);
                     skip += 1;
-                } else if gio_only {
+                } else if gio_only && position.is_none() {
                     ids.push(handler);
                 }
             }
@@ -1459,11 +1459,12 @@ fn saved_registration(
                     // preference protects the router across desktops.
                     let user_defaults = name == "defaults.list"
                         && dir == glib::user_data_dir().join("applications");
-                    // A test alternative only appends behind a live,
-                    // selected legacy ID that already leads the index.
+                    // Never offer a new slot behind a selected package.
+                    let named = rest.iter().any(|id| id.as_str() == generated);
+                    let native_backup = named && existing_slot && !may_offer;
                     let agreed = !higher_default
                         && first.as_str() == gio
-                        && gio != package
+                        && (gio != package || native_backup)
                         && (gio == xdg
                             || (query_failed
                                 && legacy_profile
@@ -1485,8 +1486,7 @@ fn saved_registration(
                         && literal_default(&file, mime, gio)
                         && (existing_slot || !rest.iter().any(|id| backup(id.as_str())));
                     let protect_backup = eligible && !existing_slot && has_backup();
-                    let named = rest.iter().any(|id| id.as_str() == generated);
-                    selected = Some(if eligible && named && existing_slot && !may_offer {
+                    selected = Some(if eligible && native_backup {
                         // A recorded native backup needs its command repaired
                         // even while the selected router is still available.
                         Registration::RepairCommand
@@ -1952,6 +1952,24 @@ fn register_handler(
     // A remaining package entry can still win xdg-mime after the program
     // leaves PATH. Verify its command on disk, even when GIO skips it.
     let applications = app.path().data_dir()?.join("applications");
+    let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
+    let lower_route = || {
+        let prefix = std::env::var("XDG_MENU_PREFIX").unwrap_or_default();
+        application_directories()
+            .skip(1)
+            .find_map(|dir| indexed_route(&dir, &prefix, &mime))
+    };
+    // A database rebuild can normalize a GIO-only row. Check that the
+    // system package is still the next generic route before restoring it.
+    let system_package = || {
+        if prior_order.is_empty() {
+            return default.as_deref().ok() == Some(launcher.as_str());
+        }
+        prior_order.len() == 1
+            && prior_order.first() == Some(&generated)
+            && default.as_deref().ok() == Some(generated.as_str())
+            && lower_route().as_ref() == Some(&launcher)
+    };
     let entry = KeyFile::new();
     let mut local_declaration = None;
     let package = if let Ok(path) = entry.load_from_data_dirs(
@@ -1980,9 +1998,12 @@ fn register_handler(
             let binary = glib::find_program_in_path(name);
             if binary.is_none() {
                 PackageLauncher::Offline(path)
-            } else if exec == Some(name) && needs_quotes {
-                // Generic XDG appends the URL to the bare command but
-                // cannot run our quoted replacement. Keep that route.
+            } else if exec == Some(name)
+                && needs_quotes
+                && (path.starts_with(&applications) || !system_package())
+            {
+                // Only a lower package can keep serving generic XDG
+                // through its own index when we add a GIO-only row.
                 PackageLauncher::Separate(path)
             } else if exec == Some(name) {
                 PackageLauncher::DropsUrl(path)
@@ -2034,7 +2055,6 @@ fn register_handler(
     let types = declared.as_deref().unwrap_or_default();
     let advertises = types.split(';').any(|value| value == mime);
     let drops_url = matches!(package, PackageLauncher::DropsUrl(_));
-    let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
     let legacy_profile = profile.and_then(|_| {
         let id = handler_id(name, None);
         let path = applications.join(&id);
@@ -2143,7 +2163,7 @@ fn register_handler(
             .then(|| withdrawal(true));
         // Removal names a desktop ID. We can retire its slot even when
         // we cannot read or do not own the file behind that ID.
-        if linked || commands.is_err() {
+        if (linked && removed) || commands.is_err() {
             if removed && cached {
                 update(&generated, None, clear)?;
             }
@@ -2154,8 +2174,18 @@ fn register_handler(
             return Ok(());
         }
         let mut local = Vec::new();
+        let gio_only = matches!(action, Registration::Repair) && drops_url && needs_quotes;
         let adjustment = match action {
             Registration::BehindBackup => default.as_deref().ok().map(CacheAdjustment::Preserve),
+            Registration::Repair if gio_only => {
+                // The bare package accepts a URL only from generic XDG.
+                // Leave that lookup alone while giving GIO a %u command.
+                Some(CacheAdjustment::FollowRouter {
+                    order: &prior_order,
+                    router: prior_order.len(),
+                    gio_only: true,
+                })
+            }
             Registration::Repair
                 if drops_url && default.as_deref().ok() == Some(launcher.as_str()) =>
             {
@@ -2249,10 +2279,19 @@ fn register_handler(
         // XDG may still report the package we're removing. A repaired
         // command can become the first slot even without a saved default.
         let was_quoted = command.as_deref().is_some_and(|line| line.starts_with('"'));
-        let surviving_route = if (needs_quotes || was_quoted)
+        // A disconnected link still owns its ID. Move its cache slot only
+        // behind a working route and only if no other launcher serves the ID.
+        let dangling = linked
+            && evict_package
+            && cached
+            && matches!(file.try_exists(), Ok(false))
+            && owns_entry(&generated, Some(&file), None)?
+            && !nested_launcher(application_directories(), &generated)?;
+        let surviving_route = if (dangling || needs_quotes || was_quoted)
             && !prior_order.is_empty()
             && default.is_ok()
-            && ((evict_package && advertises)
+            && (dangling
+                || (evict_package && advertises)
                 || matches!(
                     action,
                     Registration::Selected { .. } | Registration::RepairCommand
@@ -2267,13 +2306,7 @@ fn register_handler(
             };
             match prior_order.get(first) {
                 Some(id) => usable(id),
-                None => {
-                    let prefix = std::env::var("XDG_MENU_PREFIX").unwrap_or_default();
-                    application_directories()
-                        .skip(1)
-                        .find_map(|dir| indexed_route(&dir, &prefix, &mime))
-                        .is_some_and(|id| usable(&id) && !local_opt_out(&id))
-                }
+                None => lower_route().is_some_and(|id| usable(&id) && !local_opt_out(&id)),
             }
             .then_some(first)
         } else {
@@ -2295,7 +2328,7 @@ fn register_handler(
                         // the advertised slot for other GIO sessions unless a
                         // shared selection reaches it without this cache row.
                         gio_only: router == prior_order.len()
-                            && advertises
+                            && (dangling || advertises)
                             && !matches!(
                                 action,
                                 Registration::Selected {
@@ -2309,6 +2342,10 @@ fn register_handler(
             }
             Ok(false)
         };
+        if linked {
+            follow_router(dangling)?;
+            return Ok(());
+        }
         // GIO can open a quoted path while generic XDG uses the fallback.
         let quoted_fallback = needs_quotes
             && match action {
@@ -2558,7 +2595,7 @@ fn register_handler(
                 }
             }
             let write = registered.as_deref() != Some(exec.as_str())
-                || (!preserve_discovery && !selection_only && types == mime)
+                || (!preserve_discovery && !selection_only && !gio_only && types == mime)
                 || restore_order
                 || (!record_only && command.as_deref() != Some(exec.as_str()))
                 || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
@@ -2587,6 +2624,8 @@ fn register_handler(
                 }
                 entry.set_value("Desktop Entry", "MimeType", "");
                 entry.set_string("Desktop Entry", WITHDRAWN, &mime);
+            } else if gio_only {
+                entry.set_value("Desktop Entry", "MimeType", &mime);
             } else if !installed || (!selection_only && !preserve_discovery) {
                 // The generic cacheless scan needs a literal trailing delimiter.
                 entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
@@ -2631,7 +2670,7 @@ fn register_handler(
         }
         // A directory rebuild drops system-only fallbacks from other schemes.
         // Edit just our row, leaving earlier routers ahead of a broken package.
-        let position = if recover_xdg {
+        let position = if recover_xdg || gio_only {
             Some(0)
         } else if drops_url {
             cached_before(&prior_order, &launcher, &generated)
