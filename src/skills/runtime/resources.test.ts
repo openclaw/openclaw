@@ -430,6 +430,11 @@ it("delivers long flat descriptions and skips stale instructions", async () => {
   for (const name of ["healthy", "stale"]) {
     await fs.writeFile(path.join(directory, `${name}.md`), flatMarkdown);
   }
+  await Promise.all(
+    Array.from({ length: 513 }, (_, index) =>
+      fs.writeFile(path.join(directory, `support-${index}.txt`), "Unrelated documentation.\n"),
+    ),
+  );
   const snapshot = await buildSkillSnapshot(workspace, {
     entries: loadSkillRootRecords({
       dir: directory,
@@ -456,6 +461,36 @@ it("delivers long flat descriptions and skips stale instructions", async () => {
     invalidBundle(/skill="stale".*root=.*agents/s),
   );
 });
+
+it.runIf(process.platform !== "win32").each(["outside", "sibling", "hardlink", "oversized"])(
+  "rejects a flat instruction replaced with %s content",
+  async (kind) => {
+    const directory = path.join(workspace, "agents");
+    await fs.mkdir(directory);
+    const instruction = path.join(directory, "reviewer.md");
+    await fs.writeFile(instruction, markdown);
+    const snapshot = await buildSkillSnapshot(workspace, {
+      entries: loadSkillRootRecords({
+        dir: directory,
+        source: "openclaw-extra",
+        markdownFiles: true,
+      }),
+      watch: false,
+    });
+    releases.push(() => closeSkillsWatchers(true));
+    await fs.unlink(instruction);
+    if (kind === "oversized") {
+      await fs.writeFile(instruction, Buffer.alloc(1024 * 1024 + 1, "x"));
+    } else {
+      const target = path.join(kind === "outside" ? workspace : directory, "replacement.txt");
+      await fs.writeFile(target, "Unselected instructions.\n");
+      await (kind === "hardlink" ? fs.link(target, instruction) : fs.symlink(target, instruction));
+    }
+    await expect(prepare(snapshot)).rejects.toMatchObject(
+      invalidBundle(/skill="reviewer".*root=.*agents/s),
+    );
+  },
+);
 
 it("names an unavailable explicit skill and root", async () => {
   await writeSkill("visible");

@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { parseFrontmatterBlockResult } from "../../../packages/markdown-core/src/frontmatter.js";
+import {
+  extractFrontmatterBlock,
+  parseFrontmatterBlockResult,
+} from "../../../packages/markdown-core/src/frontmatter.js";
 import {
   isRootFileMissingFailure,
   openRootFileSync,
@@ -11,6 +14,7 @@ import type { ParsedSkillFrontmatter } from "../types.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import type { Skill } from "./skill-contract.js";
 import { materializeSkill } from "./skill-materializer.js";
+import { isDirectorySkillInstruction } from "./skill-root-discovery.js";
 import { tryRealpath } from "./symlink-targets.js";
 
 export type LoadedLocalSkill = {
@@ -258,6 +262,13 @@ export function loadSingleSkillDirectory(params: {
     }
     const name = frontmatter.name?.trim() || fallbackName;
     const description = frontmatter.description?.trim();
+    if (
+      params.fileName &&
+      !isDirectorySkillInstruction(params.fileName) &&
+      !extractFrontmatterBlock(raw)
+    ) {
+      return null;
+    }
     if (!name || !description) {
       params.onDiagnostic?.({
         kind: "invalid",

@@ -374,7 +374,7 @@ describe("resolvePluginSkillRoots", () => {
       "Plugin skill file not found",
     );
     const target = path.join(f.w, "sandbox");
-    const staged = path.join(target, "skills", "agents");
+    const staged = path.join(target, "skills", "reviewer");
     await fs.mkdir(staged, { recursive: true });
     await fs.writeFile(path.join(staged, "retained.md"), "Unselected cached instruction.\n");
     const usage = await syncWorkspaceSkills({
@@ -394,6 +394,40 @@ describe("resolvePluginSkillRoots", () => {
     expect(usage.map((entry) => entry.readPath)).toEqual([path.join(staged, "reviewer.md")]);
     expect(await fs.readdir(staged)).toEqual(["reviewer.md"]);
     expect(await fs.readFile(path.join(staged, "reviewer.md"), "utf8")).toBe(body);
+  });
+  it("ignores plain flat Markdown without hiding invalid agent metadata", async () => {
+    const agents = path.join(f.p, "agents");
+    await fs.mkdir(agents);
+    await fs.writeFile(path.join(agents, "README.md"), "# Agent documentation\n");
+    await fs.writeFile(path.join(agents, "invalid.md"), "---\nname: invalid\n---\n");
+    await fs.writeFile(
+      path.join(agents, "reviewer.md"),
+      "---\ndescription: Review code\n---\nReview instructions.\n",
+    );
+    register(
+      makePlugin(f.p, {
+        format: "bundle",
+        bundleFormat: "claude",
+        bundleCapabilities: ["skills"],
+        skills: ["agents"],
+      }),
+    );
+    const warn = captureWarningLogger();
+    try {
+      expect(
+        loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m })
+          .filter(({ skill }) => skill.filePath.startsWith(agents))
+          .map(({ skill }) => skill.name),
+      ).toEqual(["reviewer"]);
+      const warnings = warn.mock.calls.flat().join("\n");
+      expect(warnings).toContain("invalid.md");
+      expect(warnings).toContain("description is required");
+      expect(warnings).not.toContain("README.md");
+    } finally {
+      setLoggerOverride(null);
+      loggingState.rawConsole = null;
+      resetLogger();
+    }
   });
   it.each([
     ["agent", "shared-guide", "a-alias"],

@@ -230,7 +230,12 @@ export async function syncWorkspaceSkills(params: {
       }
       let destinationPath: string;
       try {
-        const base = (entry.syncDirName ?? path.basename(entry.skill.baseDir)).trim();
+        const base = (
+          entry.syncDirName ??
+          (isDirectorySkillInstruction(entry.skill.filePath)
+            ? path.basename(entry.skill.baseDir)
+            : path.basename(entry.skill.filePath, path.extname(entry.skill.filePath)))
+        ).trim();
         if (!base || base === "." || base === "..") {
           throw new Error("invalid source directory name");
         }
