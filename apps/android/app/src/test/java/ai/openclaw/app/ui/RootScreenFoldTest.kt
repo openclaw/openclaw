@@ -308,7 +308,8 @@ class RootScreenFoldTest {
   @Config(qualifiers = "w1000dp-h650dp-mdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun expandedWidthRoundTripPreservesAnOffTailLogicalGlyphAndExplicitFollowing() {
-    val text = (1..80).joinToString("\n") { "Reading point $it: this earlier response must remain readable while navigation changes beside it." }
+    // Longer replies fold once a newer one exists.
+    val text = (1..60).joinToString("\n") { "Reading point $it: this earlier response must remain readable while navigation changes beside it." }
     withRoot(
       completed = true,
       destination = HomeDestination.Chat,
