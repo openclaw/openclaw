@@ -387,6 +387,8 @@ export function prepareExactSessionEntryRowReads(
     includeMembership?: boolean;
     includeWindowFacts?: true;
     includeRowTranscriptProjection?: true;
+    includeRawDiffBaseline?: boolean;
+    includeMetadataColumns?: boolean;
     onParticipantProjectionError?: (sessionKey: string) => void;
     projectParticipants?: false;
   },
@@ -428,7 +430,15 @@ export function prepareExactSessionEntryRowReads(
   }
   return runSqliteReadOperationSync(database.db, () => {
     const readRows = (selection: string | readonly string[]) =>
-      readSelectedSessionEntryRows(database, selection, projection, validation, options);
+      readSelectedSessionEntryRows(
+        database,
+        selection,
+        options?.includeRawDiffBaseline && projection === "list"
+          ? ["sessionDiffBaseline"]
+          : projection,
+        validation,
+        options,
+      );
     let rows: ReadableSessionEntryRow[];
     try {
       rows = readRows(sessionKeys);
@@ -438,6 +448,8 @@ export function prepareExactSessionEntryRowReads(
         options?.includeMembership ||
         options?.includeWindowFacts ||
         options?.includeRowTranscriptProjection ||
+        options?.includeRawDiffBaseline ||
+        options?.includeMetadataColumns ||
         options?.onParticipantProjectionError ||
         options?.projectParticipants === false
       ) {

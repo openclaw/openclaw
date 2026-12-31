@@ -307,23 +307,28 @@ extension ChatToolActivityItem {
         return [identity, chatName ?? display.detail].compactMap(\.self).joined(separator: " ")
     }
 
-    private func operationCall(addressedName: String?) -> ChatToolOperationCopy.Call {
-        func plain(_ value: AnyCodable?) -> Any? {
-            guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
-            return try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
-        }
-        let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
-        let outcome: ChatToolOperationCopy.Outcome = switch self.displayState {
+    private var operationOutcome: ChatToolOperationCopy.Outcome {
+        switch self.displayState {
         case .running: .running
         case .finished: .succeeded
         case .failed: .failed
+        case .unavailable: .unknown
         default: .other
         }
+    }
+
+    private static func plain(_ value: AnyCodable?) -> Any? {
+        guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+    }
+
+    private func operationCall(addressedName: String?) -> ChatToolOperationCopy.Call {
+        let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
         return .init(
             name: call.name ?? "",
-            args: plain(call.args) as? [String: Any] ?? [:],
-            outcome: outcome,
-            details: plain(self.receiptDetails) as? [String: Any],
+            args: Self.plain(call.args) as? [String: Any] ?? [:],
+            outcome: self.operationOutcome,
+            details: Self.plain(self.receiptDetails) as? [String: Any],
             resultText: self.receiptText,
             addressedName: addressedName,
             exitCode: self.exitCode)
@@ -333,6 +338,43 @@ extension ChatToolActivityItem {
     var namesChatInTitle: Bool {
         self.callName == "sessions_send"
     }
+
+    #if os(iOS)
+    private var sendReceipt: (action: String, receipt: [String: Any])? {
+        guard self.namesChatInTitle, !self.isLive else { return nil }
+        let receipt = ChatToolOperationCopy.sessionSendReceipt(
+            details: Self.plain(self.receiptDetails) as? [String: Any], text: self.receiptText)
+        let action = ChatToolOperationCopy.sessionSendAction(outcome: self.operationOutcome, receipt: receipt)
+        guard action != "send", action != "sending",
+              ChatPayloadDecoding.trimmedNonEmptyString(receipt["status"] as? String) != nil else { return nil }
+        return (action, receipt)
+    }
+
+    var sentMessage: ChatSentMessage? {
+        guard let (action, receipt) = self.sendReceipt, let args = self.call.args,
+              let text = args["message"]?.stringValue, ChatPayloadDecoding.trimmedNonEmptyString(text) != nil
+        else { return nil }
+        let requestedKey = ChatPayloadDecoding.trimmedNonEmptyString(args["sessionKey"]?.stringValue)
+        guard let key = ChatPayloadDecoding.trimmedNonEmptyString(receipt["sessionKey"] as? String) ?? requestedKey
+        else { return nil }
+        let uncertainty = ["replyTimedOut", "unconfirmed"].contains(action)
+            ? (receipt["error"] as? String)?.components(separatedBy: "\n\n").first : nil
+        return ChatSentMessage(
+            text: text,
+            action: action,
+            sessionKey: key,
+            label: requestedKey == nil ? self.callLabel : nil,
+            hasReply: ChatPayloadDecoding.trimmedNonEmptyString(receipt["reply"] as? String) != nil,
+            uncertainty: ChatPayloadDecoding.trimmedNonEmptyString(uncertainty))
+    }
+
+    private var isShownAsMessage: Bool {
+        guard self.isResultFragment else { return self.sentMessage?.hasReply == false }
+        return self.sendReceipt.map {
+            ChatPayloadDecoding.trimmedNonEmptyString($0.receipt["reply"] as? String) == nil
+        } ?? false
+    }
+    #endif
 
     /// The chat a call addresses by key (web readAddressedSessionKey, chat-spawned-subagent.ts:190-210).
     var addressedSessionKey: String? {
@@ -443,7 +485,7 @@ extension ChatToolActivityItem {
     }
 
     #if os(iOS)
-    static let transcriptHiddenToolNames: Set<String> = ["sessions_yield", "progress_card"]
+    static let transcriptHiddenToolNames: Set<String> = ["sessions_yield", "progress_card", "sessions_send"]
     #else
     static let transcriptHiddenToolNames: Set<String> = ["sessions_yield"]
     #endif
@@ -451,6 +493,7 @@ extension ChatToolActivityItem {
     var isHiddenFromTranscript: Bool {
         #if os(iOS)
         if ToolDisplayRegistry.isProgressUpdate(name: self.name, args: self.arguments) { return true }
+        if self.isShownAsMessage { return true }
         #endif
         return self.isYieldContext
     }
@@ -501,9 +544,14 @@ extension OpenClawChatMessage {
         self.recordedToolCalls.contains { ToolDisplayRegistry.isProgressUpdate(name: $0.name, args: $0.args) }
     }
 
-    var recordsOnlyProgressUpdates: Bool {
-        let calls = self.recordedToolCalls
-        return !calls.isEmpty && calls.allSatisfy { ToolDisplayRegistry.isProgressUpdate(name: $0.name, args: $0.args) }
+    var recordsSessionSend: Bool {
+        self.recordedToolNames.contains("sessions_send")
+    }
+
+    var recordsOnlyHiddenCalls: Bool {
+        let names = self.recordedToolNames
+        guard !names.isEmpty, names.allSatisfy({ $0 == "progress_card" || $0 == "sessions_send" }) else { return false }
+        return !names.contains("sessions_send") || ChatToolActivity.items(message: self).isEmpty
     }
     #endif
 
