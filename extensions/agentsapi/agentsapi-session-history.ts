@@ -16,7 +16,7 @@ export function createAgentsApiSessionHistory(options: {
   rememberItemTurn: (itemId: string, turnId: string) => void;
   observeInputItems: (items: Set<string>) => void;
   callbacks: {
-    onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void | boolean>;
+    onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void>;
     onReconcileHistory?: (entries: Array<{ turn: Turn; items: AgentsApiItem[] }>) => Promise<void>;
     onUsageError?: (error: unknown) => void;
   };
@@ -68,14 +68,11 @@ export function createAgentsApiSessionHistory(options: {
     entries: Array<{ turn: Turn; items: AgentsApiItem[] }>,
     readSignal: AbortSignal,
   ) => {
-    let transcriptReady = true;
     for (const { turn, items } of entries) {
       readSignal.throwIfAborted();
-      const ready = await options.callbacks.onReconcile?.(turn, items);
-      transcriptReady = ready !== false && transcriptReady;
+      await options.callbacks.onReconcile?.(turn, items);
       readSignal.throwIfAborted();
     }
-    return transcriptReady;
   };
   const reconcilePriorHistory = async (
     readClient: AgentsApiClient,
@@ -130,7 +127,6 @@ export function createAgentsApiSessionHistory(options: {
   };
 
   return {
-    readItemsByTurn,
     readSavedState,
     projectSavedState,
     reconcilePriorHistory,

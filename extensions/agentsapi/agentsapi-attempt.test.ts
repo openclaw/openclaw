@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { onInternalSessionTranscriptUpdate } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   createMockPluginRegistry,
   initializeGlobalHookRunner,
@@ -17,7 +18,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import * as transcriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
+import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
@@ -230,40 +231,87 @@ describe("Agents API completed reply settlement", () => {
     const messages = await fixture.messages();
     expect(messages.filter(isNativeCommand)).toEqual(nativeRows);
     expect(messages.at(-1)).toMatchObject({ __openclaw: { runId: "next-openclaw-run" } });
-    await expect(
-      recordAgentsApiNativeToolTranscript(
+  });
+
+  it("keeps a stopped command's first saved result when a later turn reads it back", async () => {
+    const fixture = await createAttempt();
+    const command: AgentsApiItem = {
+      id: "command-stopped",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "incomplete",
+      command: "sleep 60",
+      cwd: "/workspace",
+    };
+    const save = async (options: { enclosingStatus?: string; capturedOutput?: string }) => {
+      await recordAgentsApiNativeToolTranscript(
         fixture.params,
+        createSessionTurnHistory(fixture.target),
         "session-fixture",
         completedTurn.id,
-        { ...command, command: "different command" },
+        command,
         () => {},
         Date.now,
-        { historical: true },
-      ),
-    ).rejects.toThrow("conflicts with the admitted message");
+        options,
+      );
+      return await fixture.messages();
+    };
+    const saved = await save({ capturedOutput: "partial output" });
+    expect(saved).toHaveLength(2);
+    expect(await save({ enclosingStatus: "cancelled" })).toEqual(saved);
+  });
+
+  it("saves output recovered after a reconnect when the finished event carries none", async () => {
+    const fixture = await createAttempt();
+    const projection = new AgentsApiMessageProjection(
+      fixture.params,
+      createSessionTurnHistory(fixture.target),
+      "session-fixture",
+      () => {},
+      () => {},
+    );
+    const command: AgentsApiItem = {
+      id: "command-recovered",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "in_progress",
+      command: "build",
+      cwd: "/workspace",
+      output: "recovered output",
+    };
+    await projection.reconcile({ ...completedTurn, status: "in_progress" }, [command]);
+    await projection.observe({
+      type: "agent.session.turn.item.done",
+      item: { ...command, status: "completed", exit_code: 0, output: undefined },
+    });
+    expect((await fixture.messages()).at(-1)).toMatchObject({
+      role: "toolResult",
+      content: [{ type: "text", text: "recovered output" }],
+    });
   });
 
   it("publishes exact committed item identities without acquiring a newer preview", async () => {
     const fixture = await createAttempt();
     const events = vi.fn<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>();
+    const history = createSessionTurnHistory({ ...fixture.target, runId: fixture.params.runId });
+    const appending = createDeferred<void>();
+    const release = createDeferred<void>();
     const projection = new AgentsApiMessageProjection(
       fixture.params,
+      {
+        ...history,
+        append: async (...args) => {
+          appending.resolve();
+          await release.promise;
+          return history.append(...args);
+        },
+      },
       "session-fixture",
       events,
       () => {},
     );
-    const append = transcriptRuntime.appendSessionTranscriptMessageByIdentityStrict;
-    const appending = createDeferred<void>();
-    const release = createDeferred<void>();
-    vi.spyOn(
-      transcriptRuntime,
-      "appendSessionTranscriptMessageByIdentityStrict",
-    ).mockImplementation(async (params) => {
-      appending.resolve();
-      await release.promise;
-      return append(params);
-    });
-    const publish = vi.spyOn(transcriptRuntime, "publishSessionTranscriptUpdateByIdentity");
+    const publish = vi.fn<Parameters<typeof onInternalSessionTranscriptUpdate>[0]>();
+    const unsubscribe = onInternalSessionTranscriptUpdate(publish);
     const completion = projection.commit(completedTurn, [completedItem]);
     try {
       await appending.promise;
@@ -290,16 +338,15 @@ describe("Agents API completed reply settlement", () => {
       const saved = manager.getBranch().find((entry) => entry.type === "message");
       assert(saved?.type === "message");
       expect(saved.message).toMatchObject({ __openclaw: { runId: fixture.params.runId } });
-      expect(publish).toHaveBeenCalledExactlyOnceWith({
-        ...fixture.target,
-        update: {
+      expect(publish).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
           message: saved.message,
           messageId: saved.id,
           anchor: expect.objectContaining({ entryId: saved.id, displaySeq: 1 }),
           runId: fixture.params.runId,
           assistantItemIds: [`${replyKey}:answer-fixture`, `${replyKey}:reply`],
-        },
-      });
+        }),
+      );
       expect(events.mock.lastCall?.[0]).toMatchObject({
         stream: "assistant",
         data: {
@@ -308,6 +355,7 @@ describe("Agents API completed reply settlement", () => {
         },
       });
     } finally {
+      unsubscribe();
       release.resolve();
       await completion;
     }

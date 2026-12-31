@@ -83,19 +83,40 @@ it("saves a retried turn once, in order, behind a slow user save", async () => {
 });
 
 it("rejects later saves once one failed, so no later text hides a gap", async () => {
+  await createSessionTurnHistory({ ...scope, runId: "run-1" }).append([answer("first", "a1")]);
+  const history = createSessionTurnHistory({ ...scope, runId: "run-1" });
+  await expect(history.append([answer("changed", "a1")])).rejects.toThrow("conflicts");
+  await expect(history.append([answer("later", "a2")])).rejects.toThrow("conflicts");
+  expect(await savedKeys()).toEqual(["a1"]);
+});
+
+it("saves again once a refused source allows it", async () => {
   let allowed = false;
   const history = createSessionTurnHistory({
     ...scope,
     runId: "run-1",
-    config: {},
     source: () => {
       if (!allowed) {
-        throw new Error("turn is no longer current");
+        throw new Error("turn is stopped");
       }
     },
   });
-  await expect(history.append([answer("lost", "a1")])).rejects.toThrow("no longer current");
+  await expect(history.append([answer("refused", "a1")])).rejects.toThrow("turn is stopped");
   allowed = true;
-  await expect(history.append([answer("later", "a2")])).rejects.toThrow("no longer current");
-  expect(await savedKeys()).toEqual([]);
+  await history.append([answer("final", "a2")]);
+  expect(await savedKeys()).toEqual(["a2"]);
+});
+
+it("skips saved rows and fills gaps when only unsaved rows are wanted", async () => {
+  await createSessionTurnHistory({ ...scope, runId: "run-1" }).append([answer("first", "a1")]);
+  const later = createSessionTurnHistory({ ...scope, runId: "run-2" });
+  const saved = await later.append([answer("changed", "a1"), answer("missing", "a2")], {
+    onlyUnsaved: true,
+  });
+  expect(saved.map(({ appended }) => appended)).toEqual([true]);
+  const messages = await readVisibleSessionTranscriptMessageEntries(scope);
+  expect(messages.map(({ message }) => message)).toMatchObject([
+    { content: [{ text: "first" }], __openclaw: { runId: "run-1" } },
+    { content: [{ text: "missing" }], __openclaw: { runId: "run-2" } },
+  ]);
 });

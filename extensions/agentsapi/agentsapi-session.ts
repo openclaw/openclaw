@@ -1,5 +1,4 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { APIUserAbortError } from "openai";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
@@ -9,11 +8,7 @@ import {
   type AgentsApiFunctionCall,
   type AgentsApiItem,
 } from "./agentsapi-client.js";
-import {
-  AgentsApiError,
-  isAgentsApiOptionalHistoryReadFailure,
-  isAgentsApiTransportDisconnect,
-} from "./agentsapi-errors.js";
+import { AgentsApiError, isAgentsApiTransportDisconnect } from "./agentsapi-errors.js";
 import {
   createAgentsApiSessionHistory,
   waitForAgentsApiEventOrRecovery,
@@ -28,11 +23,10 @@ export function createAgentsApiSession(options: {
   assertCurrent: () => void;
   initialInputSubmitted?: true;
   onEvent: (event: AgentsApiEvent) => void | Promise<void>;
-  onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void | boolean>;
+  onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void>;
   onReconcileHistory?: (entries: Array<{ turn: Turn; items: AgentsApiItem[] }>) => Promise<void>;
   onSettled?: () => void;
   onUsageError?: (error: unknown) => void;
-  onTranscriptOrderingGap?: () => void;
   executeFunction?: (call: AgentsApiFunctionCall) => Promise<AgentsApiToolExecutionResult>;
   onFunctionResult?: (
     call: AgentsApiFunctionCall,
@@ -232,23 +226,6 @@ export function createAgentsApiSession(options: {
         }
         latestInputTurnId = latestTurn.id;
         const admittedCount = admittedMessageCount;
-        let itemsByTurn: Map<string, AgentsApiItem[]> | undefined;
-        const prefixSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
-        try {
-          itemsByTurn = await history.readItemsByTurn(client, prefixSignal);
-          assertCurrent();
-        } catch (error) {
-          signal.throwIfAborted();
-          assertCurrent();
-          const prefixAborted =
-            prefixSignal.aborted &&
-            (error === prefixSignal.reason || error instanceof APIUserAbortError);
-          if (!prefixAborted && !isAgentsApiOptionalHistoryReadFailure(error)) {
-            throw error;
-          }
-          options.onTranscriptOrderingGap?.();
-          assertCurrent();
-        }
         for (const call of calls) {
           if (
             call.turn_id !== latestTurn.id ||
@@ -262,29 +239,6 @@ export function createAgentsApiSession(options: {
           const admission = callAdmissions.get(identity)!;
           if (admission.relayed) {
             continue;
-          }
-          const items = itemsByTurn?.get(call.turn_id);
-          const callIndex =
-            items?.findIndex(
-              (item) => item.type === "function_call" && item.call_id === call.call_id,
-            ) ?? -1;
-          if (items) {
-            const prefix = callIndex >= 0 ? items.slice(0, callIndex) : items;
-            const transcriptReady = await history.projectSavedState(
-              turns.map((turn) => ({
-                turn,
-                items: turn.id === call.turn_id ? prefix : (itemsByTurn!.get(turn.id) ?? []),
-              })),
-              signal,
-            );
-            assertCurrent();
-            if (!transcriptReady || callIndex < 0) {
-              options.onTranscriptOrderingGap?.();
-              assertCurrent();
-            }
-          } else {
-            options.onTranscriptOrderingGap?.();
-            assertCurrent();
           }
           if (submissionFence !== submission || admittedCount !== admittedMessageCount) {
             return relayFunctions();
@@ -422,6 +376,8 @@ export function createAgentsApiSession(options: {
           throw new Error(session.error ?? "Agents API session failed");
         }
         if (session.status === "requires_action") {
+          await history.projectSavedState(snapshot.entries, signal);
+          assertCurrent();
           await relayFunctions();
           if (settled) {
             return;
@@ -586,7 +542,7 @@ export function createAgentsApiSession(options: {
             );
           }
           if (event.type === "agent.session.requires_action") {
-            await relayFunctions();
+            await (reconciliationPending ? settleFromSavedState(true) : relayFunctions());
             continue;
           }
           if (event.type === "agent.session.failed") {

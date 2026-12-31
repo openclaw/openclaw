@@ -730,7 +730,17 @@ function createProjection() {
   const events: AgentEvent[] = [];
   const emit = (event: AgentEvent) => void events.push(event);
   const params = createAttemptParams();
-  const projection = new AgentsApiMessageProjection(params, "session-fixture", emit, () => {});
+  const projection = new AgentsApiMessageProjection(
+    params,
+    {
+      append: async (messages) =>
+        messages.map((message) => ({ message, messageId: "saved", appended: true })),
+      user: async () => {},
+    },
+    "session-fixture",
+    emit,
+    () => {},
+  );
   return { projection, events };
 }
 

@@ -9,17 +9,18 @@ import type {
 } from "./session-accessor.types.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
 
-type SessionTurnHistoryMessage = AgentMessage & { idempotencyKey: string };
+type SessionTurnHistoryMessage = AgentMessage & { idempotencyKey: string; __openclaw?: unknown };
 
 export type SessionTurnHistory = {
   /**
    * Saves one message, or a tool call with its results, after everything queued before it.
    * `itemIds` are the live assistant stream items the saved text replaces on screen.
+   * With `onlyUnsaved`, a message whose key is already saved is skipped and left out of the result.
    * A failed save rejects every later append of this turn.
    */
   append: (
     messages: readonly SessionTurnHistoryMessage[],
-    options?: { itemIds?: readonly string[] },
+    options?: { itemIds?: readonly string[]; onlyUnsaved?: boolean },
   ) => Promise<TranscriptMessageAppendResult<AgentMessage>[]>;
   /** Runs a user message's own save after everything queued before it. */
   user: (persist: () => Promise<unknown>) => Promise<void>;
@@ -29,7 +30,7 @@ export type SessionTurnHistory = {
 export function createSessionTurnHistory(
   params: SessionTranscriptWriteScope & {
     sessionId: string;
-    runId: string;
+    runId?: string;
     config?: OpenClawConfig;
     source?: SessionSourceAssertion;
   },
@@ -53,7 +54,7 @@ export function createSessionTurnHistory(
             config,
             runId,
             expectedSessionId: scope.sessionId,
-            atomicGroup: true,
+            atomicGroup: !options?.onlyUnsaved,
             updateMode: "inline",
             assistantItemIds: options?.itemIds,
             messages: messages.map((message) => ({
@@ -61,14 +62,26 @@ export function createSessionTurnHistory(
               message: sanitizeTranscriptMessageForStorage(message),
               now: Date.now(),
               ...(source ? { preparation: { source } } : {}),
+              ...(options?.onlyUnsaved
+                ? {
+                    predicate: {
+                      kind: "message-unsaved" as const,
+                      idempotencyKey: message.idempotencyKey,
+                    },
+                  }
+                : {}),
             })),
           });
-          if (turn.rejectedReason || turn.messages.length !== messages.length) {
+          if (
+            turn.rejectedReason ||
+            (!options?.onlyUnsaved && turn.messages.length !== messages.length)
+          ) {
             throw new Error("Session changed before the turn was saved");
           }
           // SAFETY: Each result carries the message this call supplied.
           return turn.messages as TranscriptMessageAppendResult<AgentMessage>[];
         } catch (error) {
+          source?.();
           failure = { error };
           throw error;
         }
