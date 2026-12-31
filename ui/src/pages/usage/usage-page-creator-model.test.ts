@@ -395,6 +395,47 @@ it("distinguishes a recorded unknown ID from missing metadata in either dimensio
   }
 });
 
+it("names the recorded counterpart when a comparison selects a missing ID", async () => {
+  const source = session("Alex", [
+    ["cloud", 20, null],
+    [undefined, 10, "Atlas"],
+  ]);
+  const { page } = await loadUsagePage(async (method: string, params?: Params) =>
+    method === "sessions.usage"
+      ? report(params, [{ ...source, usage: { ...source.usage!, ...usageTotals(110, 1) } }])
+      : { providers: [] },
+  );
+  for (const [choice, label, tokens] of [
+    ["Model not recorded, Recorded providers", "Model not recorded · Recorded providers", "20"],
+    ["Recorded models, Provider not recorded", "Recorded models · Provider not recorded", "10"],
+  ] as const) {
+    await pick(page.element, choice);
+    await waitForSolid(() => expect(cells(page.element)).toEqual([tokens]));
+    expect(page.querySelector(selector)?.textContent).toContain(label);
+    expect(page.read().data.totals?.totalTokens).toBe(110);
+  }
+});
+
+it("preserves the scoped time-budget recovery hint without changing the full report", async () => {
+  const hint =
+    "Usage request exceeded its 15-second budget; narrow the date range or select a session.";
+  const { page } = await loadUsagePage(async (method: string, params?: Params) =>
+    method !== "sessions.usage"
+      ? { providers: [] }
+      : params?.creatorModel
+        ? { ...report(params), partial: { reason: "time-budget", message: hint } }
+        : report(params),
+  );
+  await pick(page.element, "shared, first");
+  await waitForSolid(() =>
+    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(hint),
+  );
+  expect(cells(page.element)).toEqual(["81"]);
+  expect(page.read().data.partialNotice).toBeNull();
+  await pick(page.element, "All models and providers");
+  expect(page.querySelector(".usage-creators [role=status]")).toBeNull();
+});
+
 it("makes both sides of a merged legacy identity reachable without inventing a split", async () => {
   const source = [
     session("Alex", [

@@ -165,13 +165,14 @@ function CreatorModelPicker(
   });
   const modelName = (scope: CreatorModel) =>
     scope.model === undefined
-      ? t("usage.creators.allModels")
+      ? t(scope.provider === null ? "usage.creators.recordedModels" : "usage.creators.allModels")
       : (scope.model ?? t("usage.creators.modelNotRecorded"));
   const providerName = (scope: CreatorModel) =>
     scope.provider === undefined
-      ? t("usage.creators.allProviders")
+      ? t(scope.model === null ? "usage.creators.recordedProviders" : "usage.creators.allProviders")
       : (scope.provider ?? t("usage.creators.providerNotRecorded"));
   const selected = () => props.modelScope?.model;
+  const missingAxis = () => selected()?.model === null || selected()?.provider === null;
   const selectedLabel = () => {
     const scope = selected();
     return scope ? `${modelName(scope)} · ${providerName(scope)}` : t("usage.creators.allUsage");
@@ -197,7 +198,12 @@ function CreatorModelPicker(
       onToggle={(value) => props.onModelChange(scopes().get(value))}
       trigger={
         <>
-          <span class="usage-creator-trigger__label">{selectedLabel()}</span>
+          <span
+            class="usage-creator-trigger__label"
+            style={missingAxis() ? { "white-space": "normal", "line-height": "1.15" } : undefined}
+          >
+            {selectedLabel()}
+          </span>
           <Icon name="chevronDown" />
         </>
       }
@@ -416,7 +422,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
             >
               <Show when={props.modelScope?.partial}>
                 <p class="muted" role="status">
-                  {t("usage.partialShort")}
+                  {props.modelScope?.partialMessage || t("usage.partialShort")}
                 </p>
               </Show>
               <Show

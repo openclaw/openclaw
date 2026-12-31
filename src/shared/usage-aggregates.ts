@@ -125,10 +125,12 @@ function summarizeLatency(value: LatencyAccumulator): Omit<SessionLatencyStats, 
 export function mergeUsageModelMetadata(
   target: Pick<SessionModelUsage, "provider" | "model">,
   source: Pick<SessionModelUsage, "provider" | "model">,
+  firstOnTie = false,
 ) {
   const fields = (row: typeof target) =>
     Number(row.provider !== undefined) + Number(row.model !== undefined);
-  if (fields(source) > fields(target)) {
+  const difference = fields(source) - fields(target);
+  if (difference > 0 || (firstOnTie && difference === 0)) {
     target.provider = source.provider;
     target.model = source.model;
   }

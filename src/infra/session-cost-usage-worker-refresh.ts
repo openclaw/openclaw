@@ -29,6 +29,7 @@ import {
   parseUsageCostTranscriptRecord,
   readLargeUsageCostTranscriptRecord,
 } from "./session-cost-usage-pricing.js";
+import { matchesUsageCostSqliteGeneration } from "./session-cost-usage-refresh-inputs.worker.js";
 import {
   USAGE_COST_ROLLUP_VERSION,
   type UsageCostRollupEntry,
@@ -584,7 +585,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
   const eventCount = params.file.eventCount ?? 0;
   const generation = await params.readGeneration(scope);
   const prefix = params.verifyPrefix;
-  if (prefix && (generation ?? null) !== (prefix.generation ?? null)) {
+  if (prefix && !matchesUsageCostSqliteGeneration(prefix, generation)) {
     throw new Error("SQLite usage checkpoint generation changed");
   }
   const previousCheckpoint =

@@ -171,13 +171,20 @@ export function usageRefreshInputs(databasePath: string) {
   };
 }
 
+export function matchesUsageCostSqliteGeneration(
+  checkpoint: Pick<StatsCheckpoint, "generation">,
+  generation: string | null | undefined,
+): boolean {
+  return (checkpoint.generation ?? null) === (generation ?? null);
+}
+
 export function matchesUsageCostSqliteMutation(
   checkpoint: Pick<StatsCheckpoint, "mtimeMs" | "generation">,
   mutation: { mtimeMs: number; generation?: string | null },
 ): boolean {
   return (
     checkpoint.mtimeMs === mutation.mtimeMs &&
-    (checkpoint.generation ?? null) === mutation.generation
+    matchesUsageCostSqliteGeneration(checkpoint, mutation.generation)
   );
 }
 

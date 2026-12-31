@@ -22,6 +22,7 @@ export function createCreatorModelScope(
     | {
         query: SessionUsageQuery;
         partial: boolean;
+        partialMessage?: string;
         usage: NonNullable<SessionsUsageResult["overview"]>["creatorModelUsage"];
         groups: SessionsUsageResult["aggregates"]["byCreator"];
       }
@@ -35,6 +36,7 @@ export function createCreatorModelScope(
             query,
             usage,
             groups: result.aggregates.byCreator,
+            partialMessage: result.partial?.message ?? result.cacheStatus?.partial?.message,
             partial: Boolean(
               result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"),
             ),
@@ -128,6 +130,7 @@ export function createCreatorModelScope(
         rows: current?.usage?.rows,
         unavailable: Boolean(current && !current.usage),
         partial: current?.partial,
+        partialMessage: current?.partialMessage,
         groups: current?.groups,
         loading,
         retained: Boolean(current && !sameSearch),

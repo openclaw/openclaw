@@ -117,6 +117,8 @@ const enUsage = {
       allUsage: "All models and providers",
       allModels: "All models",
       allProviders: "All providers",
+      recordedModels: "Recorded models",
+      recordedProviders: "Recorded providers",
       selectModel: "Filter Started by tokens by model or provider",
       searchModel: "Search models or providers",
       modelNotRecorded: "Model not recorded",

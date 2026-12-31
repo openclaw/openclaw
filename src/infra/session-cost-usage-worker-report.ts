@@ -25,7 +25,10 @@ import {
   readSessionUsageSourceRowsInDatabase,
 } from "./session-cost-usage-partitions.worker.js";
 import { projectSessionCostSummaries } from "./session-cost-usage-projection.js";
-import type { createUsageCostCollectionAccess } from "./session-cost-usage-refresh-inputs.worker.js";
+import {
+  matchesUsageCostSqliteGeneration,
+  type createUsageCostCollectionAccess,
+} from "./session-cost-usage-refresh-inputs.worker.js";
 import {
   decodeUsageCostRollup,
   decodeUsageCostRollupEnvelope,
@@ -539,7 +542,7 @@ export async function projectUsageCostSessionsInWorker(params: {
               if (
                 appliedSeq !== undefined &&
                 checkpoint.kind === "sqlite" &&
-                sourceEntry.checkpointGeneration !== (checkpoint.generation ?? null)
+                !matchesUsageCostSqliteGeneration(checkpoint, sourceEntry.checkpointGeneration)
               ) {
                 continue;
               }

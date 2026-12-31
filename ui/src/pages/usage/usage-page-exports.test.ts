@@ -403,6 +403,51 @@ it.each([false, true])("exports unchanged cohorts (tied agents: %s)", async (tie
   });
 });
 
+it("exports the first equally complete identity across interleaved model cohorts", async () => {
+  const { result } = cacheSnapshot("fresh");
+  const rows = ["atlas", "nova", "atlas"].map((model, i) => {
+    const entry =
+      i === 0
+        ? { provider: "cloud", model }
+        : i === 1
+          ? { provider: undefined, model: "unknown" }
+          : { provider: "unknown", model: undefined };
+    const totals = usageTotals(10, 1);
+    return {
+      key: "agent:main:interleaved-" + i,
+      model,
+      usage: {
+        ...totals,
+        modelUsage: [{ ...entry, totals, count: 1 }],
+        dailyModelUsage: [{ ...entry, date: result.startDate, tokens: 10, cost: 1, count: 1 }],
+      },
+    };
+  });
+  const options = { query: "model:atlas model:nova" };
+  const dayBucket = { mode: "utc-offset", utcOffsetMinutes: 0 } as const;
+  const selection = selectUsageModelCohorts(prepareUsageModelCohorts(rows, dayBucket), options)!;
+  expect(selection.cohorts.map((c) => c.indices)).toEqual([[0, 2], [1]]);
+  const overview = buildUsageModelCohortReport(
+    selection,
+    options,
+    dayBucket,
+    rows.map((row) => compactUsageOverviewSession(row, new Set())),
+  );
+  const details = buildUsageOverview({ rows, options, dayBucket, compact: false });
+  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const { page } = await loadUsagePage(async (method: string, params?: { projection?: string }) =>
+    method === "sessions.usage"
+      ? { ...result, ...(params?.projection === "overview" ? overview : details) }
+      : { providers: [] },
+  );
+  await queryUsagePage(page, options.query);
+  await selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+  expect(overview.aggregates.byModel).toEqual(details.aggregates.byModel);
+  expect(overview.aggregates.modelDaily).toEqual(details.aggregates.modelDaily);
+  expect(JSON.parse(download.mock.calls[0]![1])).toMatchObject({ totals: { totalTokens: 30 } });
+});
+
 it("exports the detailed latency percentile after refreshing the overview", async () => {
   const totals = usageTotals(101, 12.625);
   let count = 101;
