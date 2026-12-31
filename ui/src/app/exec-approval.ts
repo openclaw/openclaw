@@ -349,10 +349,10 @@ export async function resolveApprovalRequest(
       kind: approval.kind,
       decision,
     });
-    approvalTiming?.finish("ok");
     if (!validateApprovalResolveResult(result) || result.approval.id !== approval.id) {
       throw new Error("The Gateway returned an invalid approval record");
     }
+    approvalTiming?.finish("ok");
     const recorded = result.approval;
     return "decision" in recorded && recorded.decision === decision ? null : recorded.status;
   } catch (err) {

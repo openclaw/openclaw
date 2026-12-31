@@ -194,6 +194,10 @@ function DecisionError(
         <button
           type="button"
           class="btn btn--xs"
+          aria-label={t("execApproval.decisionRequest", {
+            decision: t("execApproval.checkAgain"),
+            command: compactApprovalCommand(props.approval.request.command),
+          })}
           disabled={!props.connected}
           onClick={() => void application?.overlays.checkDecision(props.approval.id)}
         >

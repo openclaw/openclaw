@@ -40,6 +40,7 @@ export type ApplicationUpdateOverlaySnapshot = {
 
 export type ApplicationOverlaySnapshot = ApplicationUpdateOverlaySnapshot & {
   approvalQueue: readonly ExecApprovalRequest[];
+  settledApprovalId?: string;
   approvalBusy: boolean;
   approvalCanGrant: boolean;
   approvalErrors: ReadonlyMap<string, string>;

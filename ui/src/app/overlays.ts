@@ -97,15 +97,25 @@ export function createApplicationOverlays(
 
   function publish() {
     refreshApprovalNodeNames();
+    const queue = promptState.execApprovalQueue;
+    const unlisted = [...unsettledApprovals.values()].filter(
+      ({ approval }) => !queue.some(({ id }) => id === approval.id),
+    );
     snapshot = {
       ...snapshot,
       ...updates.snapshot,
-      approvalQueue: promptState.execApprovalQueue,
+      approvalQueue: unlisted.length ? [...queue, ...unlisted.map((item) => item.approval)] : queue,
       approvalBusy: promptState.execApprovalBusy,
       approvalCanGrant:
         gateway.snapshot.phase === "connected" &&
         readGatewayOperatorAccess(gateway.snapshot).canGrantApprovals,
-      approvalErrors: new Map(promptState.execApprovalErrors),
+      approvalErrors: new Map([
+        ...promptState.execApprovalErrors,
+        ...Array.from(unsettledApprovals, ([id, { reading }]): [string, string] => [
+          id,
+          t(reading ? "execApproval.decisionChecking" : "execApproval.decisionUnconfirmed"),
+        ]),
+      ]),
       approvalNodeNames: new Map(approvalNodeNames),
       ...(pairing ? pairing.runtime.readDevicePairSetupSnapshot(pairing.state) : {}),
     };
@@ -133,6 +143,7 @@ export function createApplicationOverlays(
       promptState.execApprovalErrors.set(approval.id, describeUnsavedDecision(error));
       return;
     }
+    snapshot = { ...snapshot, settledApprovalId: approval.id };
     clearResolvedExecApprovalPrompt(promptState, approval.id);
     showToast({
       severity: "info",
@@ -149,7 +160,6 @@ export function createApplicationOverlays(
     const epoch = connectedEpoch;
     const deadline = Date.now() + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
     unsettled.reading = true;
-    promptState.execApprovalErrors.set(approval.id, t("execApproval.decisionChecking"));
     publish();
     if (!client) {
       return;
@@ -176,7 +186,6 @@ export function createApplicationOverlays(
       }
       if (!retryDelayMs || Date.now() + retryDelayMs >= deadline) {
         unsettled.reading = false;
-        promptState.execApprovalErrors.set(approval.id, t("execApproval.decisionUnconfirmed"));
         publish();
         return;
       }
@@ -313,7 +322,6 @@ export function createApplicationOverlays(
       accessTransition.reviewChanged ||
       accessTransition.grantRevoked
     ) {
-      unsettledApprovals.forEach((_, id) => promptState.execApprovalErrors.delete(id));
       unsettledApprovals.clear();
     }
     if (identityChanged || !next.client) {
