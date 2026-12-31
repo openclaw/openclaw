@@ -68,38 +68,38 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
         # the Ubuntu 22 and 24 AT-SPI API shapes.
         return Atspi.Text.get_text(text, 0, -1)
 
-    def nodes():
-        desktop = Atspi.get_desktop(0)
-        for index in range(desktop.get_child_count()):
-            owner = desktop.get_child_at_index(index)
-            if owner is None or owner.get_process_id() != app.pid:
-                continue
-            pending = [owner]
-            visited = 0
-            while pending:
-                node = pending.pop()
-                # A child can disappear while WebKit builds or replaces its tree.
-                if node is None:
-                    continue
-                visited += 1
-                if visited > 500:
-                    raise RuntimeError("First-run accessibility tree exceeded 500 nodes")
-                yield node
-                pending.extend(
-                    node.get_child_at_index(child)
-                    for child in range(node.get_child_count())
-                )
-
     def wait(label, role=None, *, prefix=False, predicate=None):
         deadline = time.monotonic() + 30
         last_error = None
         while time.monotonic() < deadline:
             if app.poll() is not None:
                 raise RuntimeError(f"Native app exited with {app.returncode} waiting for {label!r}")
+            last_headings.clear()
+            last_controls.clear()
+            last_error = None
             try:
-                last_headings.clear()
-                last_controls.clear()
-                for node in nodes():
+                desktop = Atspi.get_desktop(0)
+                pending = [(desktop, index) for index in reversed(range(desktop.get_child_count()))]
+            except GLib.Error as error:
+                last_error = error
+                pending = []
+            # After a restart WebKit can leave an inaccessible process ahead
+            # of a live window. Resolve one child at a time so a stale object
+            # cannot prevent the rest of this scan from reaching the button.
+            visited = 0
+            while pending:
+                parent, index = pending.pop()
+                try:
+                    node = parent.get_child_at_index(index)
+                    if node is None:
+                        continue
+                    if parent is desktop:
+                        if node.get_process_id() != app.pid:
+                            continue
+                        visited = 0
+                    visited += 1
+                    if visited > 500:
+                        raise RuntimeError("First-run accessibility tree exceeded 500 nodes")
                     name = node.get_name()
                     # WebKitGTK 2.50.4 emits shifted numeric AT-SPI roles. Ask it
                     # for the role name instead; the child locale is C.UTF-8.
@@ -136,10 +136,11 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
                     ):
                         print(f"Observed {label}", flush=True)
                         return node
-                last_error = None
-            except GLib.Error as error:
-                # WebKit can replace accessible objects during a screen transition.
-                last_error = error
+                    pending.extend((node, child) for child in range(node.get_child_count()))
+                except GLib.Error as error:
+                    last_error = error
+                    if time.monotonic() >= deadline:
+                        break
             time.sleep(0.1)
         raise RuntimeError(
             f"Timed out waiting for {label!r}; headings={sorted(last_headings)!r}; "
