@@ -3333,7 +3333,7 @@ private fun execApprovalSource(approval: GatewayExecApprovalSummary): String {
       val agentId = displayId(it)
       nativeString("Agent \${agentId}", agentId)
     }
-  return listOfNotNull(target, agent).joinToString(" · ")
+  return listOfNotNull(target, agent, approval.cwd).joinToString(" · ")
 }
 
 internal fun execApprovalMetadata(

@@ -1316,6 +1316,44 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "checks the named script in a login command at approval and immediately before use",
+    async () => {
+      const cwd = fixtureDir("login-nested-script-");
+      const script = path.join(cwd, "report.sh");
+      fs.writeFileSync(script, "echo first\n");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const text = "/bin/sh " + script;
+      const command = buildNodeShellCommand(text, "linux");
+      const prepared = await buildSystemRunApprovalPlan({
+        command,
+        rawCommand: text,
+        cwd,
+        agentId: "main",
+      });
+      requireApprovalPlan(prepared);
+      const request = {
+        preparedPlan: prepared.plan,
+        security: "allowlist",
+        ask: "on-miss",
+        approvalDecision: "allow-once",
+      } as const;
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(script, "echo replaced\n");
+          return assertCurrent;
+        },
+      });
+      expect.soft(changed.runCommand).not.toHaveBeenCalled();
+      expect((await runLocal(request)).runCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "reuses a direct login approval only for the reviewed script on a fresh request",
     async () => {
       const cwd = fixtureDir("login-script-");

@@ -29,7 +29,6 @@ import {
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
-  isLoginScriptPayload,
   prepareLoginOperation,
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
@@ -302,9 +301,7 @@ export async function buildSystemRunApprovalPlan(
   const commandPreview =
     command.previewText && command.previewText !== commandText ? command.previewText : null;
   const loginScript =
-    login &&
-    command.shellPayload &&
-    (await isLoginScriptPayload(command.shellPayload, hardening.cwd));
+    command.shellPayload && login?.binding.operands.some((operand) => !operand.executable);
   const mutableFileOperand =
     bindApproval && !loginScript && !login?.directOperand
       ? await resolveMutableFileOperandSnapshot({

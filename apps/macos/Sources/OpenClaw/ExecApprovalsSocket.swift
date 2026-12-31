@@ -8,12 +8,18 @@ let execApprovalsSocketTimeoutMs = 15000
 
 struct ExecLoginDetails {
     let target: String?
+    let directory: String?
+    private let host: String?
+    private let nodeId: String?
     private let identity: String
     private let scope: ApprovalScope?
 
-    init?(warning: String?, host: String?, nodeId: String?, agentId: String?, scope: ApprovalScope?) {
+    init?(warning: String?, host: String?, nodeId: String?, agentId: String?, scope: ApprovalScope?, cwd: String?) {
         guard ExecLoginReview.matches(warning) else { return nil }
-        switch host {
+        self.host = host
+        self.nodeId = nodeId
+        self.directory = ExecLoginReview.directory(cwd).map(ExecApprovalCommandDisplaySanitizer.sanitize)
+        switch self.directory == nil ? nil : host {
         case "node":
             self.target = ExecApprovalsPromptPresenter.sanitizedContextValue(nodeId).map {
                 String(format: String(localized: "Node %@"), $0)
@@ -29,6 +35,10 @@ struct ExecLoginDetails {
         }
         self.identity = text
         self.scope = scope
+    }
+
+    func matches(host: String?, nodeId: String?) -> Bool {
+        self.host == host && self.nodeId == nodeId
     }
 
     func summary(offersAlways: Bool) -> String {
@@ -79,7 +89,8 @@ struct ExecApprovalPromptRequest: Codable {
             host: self.host,
             nodeId: self.nodeId,
             agentId: self.agentId,
-            scope: self.scope)
+            scope: self.scope,
+            cwd: self.cwd)
     }
 
     static func allowedDecisions(

@@ -101,6 +101,7 @@ describe("openclaw-exec-approval", () => {
       const shown = createExecRequest({
         request: {
           command: "echo shown",
+          cwd: "/work",
           host: "node",
           nodeId: "node-lab-east",
           warningText: LOGIN_APPROVAL_WARNING,
@@ -129,6 +130,7 @@ describe("openclaw-exec-approval", () => {
   it("updates login disclosure with the choices in the open dialog", async () => {
     const request = {
       command: "echo shown",
+      cwd: "/work",
       host: "gateway" as const,
       warningText: LOGIN_APPROVAL_WARNING + "\nExtra warning",
       scope: {

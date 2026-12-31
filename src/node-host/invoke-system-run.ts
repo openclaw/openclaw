@@ -766,7 +766,11 @@ async function executeSystemRunPhase(
     return;
   }
   const expectedMutableFileOperand =
-    (!phase.loginOperation || !resolveShellWrapperTransportArgv(phase.argv)) &&
+    !(
+      phase.loginOperation &&
+      phase.shellPayload &&
+      phase.executableBinding?.operands.some((operand) => !operand.executable)
+    ) &&
     phase.approvalPlan &&
     !phase.approvalPlan.mutableFileOperand &&
     (phase.policy.approvedByAsk ||

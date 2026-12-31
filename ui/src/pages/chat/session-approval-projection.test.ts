@@ -103,10 +103,13 @@ describe("session approval projection", () => {
     expect(select()?.request.cwd).toBeUndefined();
     expect(select({ ...prod, id: "other" })?.request.cwd).toBeUndefined();
     expect(select({ ...prod, createdAtMs: 1 })?.request.cwd).toBeUndefined();
+    expect(select({ ...prod, expiresAtMs: 1 })?.request.cwd).toBeUndefined();
     for (const mismatch of [
       { sessionKey: sourceSessionKey },
       { agentId: "other" },
       { warningText: null },
+      { command: "pwd" },
+      { host: "node" },
     ]) {
       expect(
         select({ ...prod, request: { ...prod.request, ...mismatch } })?.request.cwd,

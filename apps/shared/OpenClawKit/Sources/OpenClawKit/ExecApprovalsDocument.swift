@@ -41,6 +41,14 @@ public enum ExecLoginReview {
         return result
     }
 
+    public static func directory(_ value: String?) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !value.contains("…[truncated]"),
+              value != "[exec approval command exceeds display size limit; full text suppressed]"
+        else { return nil }
+        return value
+    }
+
     public static func matches(_ text: String?) -> Bool {
         guard let text, !text.contains("…[truncated]"),
               !text.contains("[exec approval warning exceeds display size limit; full text suppressed]")

@@ -70,6 +70,7 @@ it("matches the same login scope from replay and live approval regardless of fie
   const shown = createExecApproval({
     request: {
       command: scope.command,
+      cwd: "/work",
       host: "gateway",
       warningText: LOGIN_APPROVAL_WARNING,
       scope,
@@ -97,11 +98,20 @@ it("matches the same login scope from replay and live approval regardless of fie
 it("acknowledges only a complete login disclosure on the affirmative exec action", async () => {
   const request = vi.fn<RequestFn>().mockResolvedValue({});
   const entry = createExecApproval({
-    request: { command: "echo ok", host: "gateway", warningText: LOGIN_APPROVAL_WARNING },
+    request: {
+      command: "echo ok",
+      host: "gateway",
+      cwd: "/work",
+      warningText: LOGIN_APPROVAL_WARNING,
+    },
   });
   await expect(resolveApprovalRequest({ request }, entry, "allow-once")).rejects.toThrow(
     "approval changed",
   );
+  const incomplete = { ...entry, request: { ...entry.request, cwd: null } };
+  await expect(
+    resolveApprovalRequest({ request }, incomplete, "allow-once", incomplete),
+  ).rejects.toThrow("approval changed");
   const missing = { ...entry, request: { ...entry.request, host: "node" } };
   await expect(resolveApprovalRequest({ request }, missing, "allow-once", missing)).rejects.toThrow(
     "approval changed",

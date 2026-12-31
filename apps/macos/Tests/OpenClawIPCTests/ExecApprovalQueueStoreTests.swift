@@ -12,6 +12,9 @@ private struct ApprovalFixtureRequest: Encodable, Sendable {
         let description: String?
         let sessionKey: String?
         let allowedDecisions: [String]?
+        let cwd: String?
+        let warningText: String?
+        let host: String?
     }
 
     let id: String
@@ -28,13 +31,21 @@ private struct ApprovalFixtureRequest: Encodable, Sendable {
         createdOffsetMs: Int = 0,
         createdAtMs: Int? = nil,
         expiresOffsetMs: Int = 60000,
-        allowedDecisions: [String]? = nil)
+        allowedDecisions: [String]? = nil,
+        cwd: String? = nil,
+        warningText: String? = nil)
     {
         let nowMs = Int(Date().timeIntervalSince1970 * 1000)
         self.id = id
         self.request = Command(
-            command: command, title: title, description: description,
-            sessionKey: sessionKey, allowedDecisions: allowedDecisions)
+            command: command,
+            title: title,
+            description: description,
+            sessionKey: sessionKey,
+            allowedDecisions: allowedDecisions,
+            cwd: cwd,
+            warningText: warningText,
+            host: warningText == nil ? nil : "gateway")
         self.createdAtMs = createdAtMs ?? nowMs + createdOffsetMs
         self.expiresAtMs = nowMs + expiresOffsetMs
     }
@@ -706,6 +717,36 @@ struct ExecApprovalQueueStoreTests {
         await fixture.withStore { store in
             await store.refresh()
             #expect(store.requests.map(\.preview) == (exactID ? ["echo canonical"] : []))
+        }
+    }
+
+    @Test(arguments: ["/work/dev", "/work/prod", "", "/work/…[truncated]"])
+    func `login directory belongs to the current queue request`(directory: String) async throws {
+        let warning = try #require(String(data: JSONEncoder().encode(ExecLoginReview.warning), encoding: .utf8))
+        let request = ApprovalFixtureRequest(id: "current", cwd: directory, warningText: ExecLoginReview.warning)
+        let other = ApprovalFixtureRequest(id: "other", cwd: "/work/old", warningText: ExecLoginReview.warning)
+        let fixture = ApprovalGatewayFixture(
+            initialRequests: { [request, other] },
+            presentation: { id in
+                let item = id == request.id ? request : other
+                let command = id == request.id ? "echo safe" : "echo changed"
+                return """
+                {"approval":{"id":"\(id)","urlPath":"/approve/\(id)","status":"pending",
+                "createdAtMs":\(item.createdAtMs),"expiresAtMs":\(item.expiresAtMs),
+                "presentation":{"kind":"exec","commandText":"\(command)","warningText":\(warning),
+                "host":"gateway","allowedDecisions":["allow-once","deny"]}}}
+                """
+            },
+            advertisedMethods: ["approval.get"])
+        try await fixture.withStore { store in
+            await store.refresh()
+            let current = try #require(store.requests.first { $0.id == request.id })
+            let valid = directory == "/work/dev" || directory == "/work/prod"
+            #expect(current.loginDetails?.directory == (valid ? directory : nil))
+            #expect(current.allowedDecisions == (valid ? [.allowOnce, .deny] : [.deny]))
+            let stale = try #require(store.requests.first { $0.id == other.id })
+            #expect(stale.loginDetails?.directory == nil)
+            #expect(stale.allowedDecisions == [.deny])
         }
     }
 

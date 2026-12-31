@@ -8,6 +8,7 @@ import type {
   PendingApprovalSnapshot,
   ExecApprovalPresentation,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { LOGIN_APPROVAL_WARNING } from "../../../../src/infra/exec-approvals-core.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
@@ -145,6 +146,64 @@ function text(page: TestApprovalPage, selector: string) {
 function busy(page: TestApprovalPage) {
   return page.querySelector(".approval-page__card")?.getAttribute("aria-busy");
 }
+
+it("shows only the matching private login directory and keeps denial and retry available", async () => {
+  const presentation = {
+    ...execPresentation,
+    host: "node",
+    nodeId: "node-east",
+    agentId: "reports",
+    warningText: LOGIN_APPROVAL_WARNING,
+  };
+  const pending = pendingApproval({ presentation });
+  const detail = {
+    ...presentation,
+    id: pending.id,
+    expiresAtMs: pending.expiresAtMs,
+    loginOperation: "a".repeat(64),
+    cwd: "/work/dev",
+  };
+  let current = detail;
+  const request = vi.fn<GatewayRequestHandler>(async (method) => {
+    if (method === "approval.resolve") {
+      return allowed();
+    }
+    return method === "approval.get" ? get(pending) : current;
+  });
+  const { page } = await createPage(request, operator());
+  await waitForSolid(() => expect(page.textContent).toContain("/work/dev"));
+  expect(decision(page).disabled).toBe(false);
+  for (const change of [
+    { id: "other" },
+    { commandText: "pwd" },
+    { agentId: "other" },
+    { nodeId: "other" },
+    { expiresAtMs: 1 },
+    { warningText: "other" },
+    { cwd: "" },
+    { cwd: "/work/…[truncated]" },
+  ]) {
+    current = { ...detail, cwd: "/work/prod", ...change };
+    refresh();
+    await settle(page, 4);
+    expect(page.textContent).not.toContain("/work/");
+    expect(decision(page)).toBeNull();
+    expect(decision(page, "deny").disabled).toBe(false);
+  }
+  current = { ...detail, cwd: "/work/prod" };
+  page.querySelector<HTMLButtonElement>(".approval-page__callout button")!.click();
+  await waitForSolid(() => expect(page.textContent).toContain("/work/prod"));
+  decision(page).click();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("approval.resolve", {
+      kind: "exec",
+      id: pending.id,
+      decision: "allow-once",
+      reviewedOperation: "dynamic-login",
+    }),
+  );
+  await waitForSolid(() => expect(page.textContent).not.toContain("/work/prod"));
+});
 
 const systemId = "system-agent:complete";
 const systemHash = "b".repeat(64);

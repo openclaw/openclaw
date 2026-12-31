@@ -267,8 +267,16 @@ export async function prepareLoginOperation(params: {
       return undefined;
     }
     payload = { kind: "segments", segments };
-  } else if (!payload && extractShellWrapperInlineCommand(argv) === null) {
-    payload = { kind: "argv", argv };
+  } else if (!payload) {
+    const inline = extractShellWrapperInlineCommand(argv);
+    if (inline === null) {
+      payload = { kind: "argv", argv };
+    } else if (params.host === "node") {
+      const script = await loginScriptArgv(inline, cwd);
+      if (script) {
+        payload = { kind: "argv", argv: script };
+      }
+    }
   }
   const resolution = await resolveCommandResolutionFromArgv(argv, cwd, env, process.platform, {
     useCache: false,
@@ -329,7 +337,7 @@ export async function prepareLoginOperation(params: {
     operation,
     binding: prepared.binding,
     directOperand:
-      payload?.kind === "argv"
+      payload?.kind === "argv" && payload.argv === argv
         ? prepared.binding.operands.find((operand) => !operand.executable)?.snapshot
         : undefined,
     rule,
@@ -449,17 +457,17 @@ export function toSystemRunApprovalMismatchError(params: {
   };
 }
 
-export async function isLoginScriptPayload(command: string, cwd?: string) {
+async function loginScriptArgv(command: string, cwd: string) {
   const argv = splitShellArgs(command, { rejectShellSyntax: true });
   if (
     !argv?.length ||
     !isPosixScriptShell(argv[0] ?? "") ||
     !hasLiteralShellWords({ raw: command, argv })
   ) {
-    return false;
+    return;
   }
   const target = await resolveSystemRunMutableFileOperandTarget({ argv, cwd, shellCommand: null });
-  return target.ok && target.argvIndex !== null;
+  return target.ok && target.argvIndex !== null ? argv : undefined;
 }
 
 export async function resolveMutableFileOperandSnapshot(params: {

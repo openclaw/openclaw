@@ -8735,11 +8735,27 @@ class NodeRuntime internal constructor(
         method = method,
         paramsJson = buildGatewayExecApprovalGetParams(id).toString(),
       )
-    return if (methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical) {
-      parseGatewayExecApprovalGetPayload(response, json, expectedId = id)
-    } else {
-      parseLegacyGatewayExecApprovalGetPayload(response, json, expectedId = id, createdAtMs = createdAtMs)
-    } ?: error("Malformed $method response")
+    val canonical = methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical
+    val snapshot =
+      if (canonical) {
+        parseGatewayExecApprovalGetPayload(response, json, expectedId = id)
+      } else {
+        parseLegacyGatewayExecApprovalGetPayload(response, json, expectedId = id, createdAtMs = createdAtMs)
+      } ?: error("Malformed $method response")
+    if (snapshot !is GatewayExecApprovalSnapshot.Pending || !snapshot.summary.reviewsLogin()) return snapshot
+    val detail =
+      if (canonical) {
+        try {
+          requestGatewayApprovalData(gatewayScope, methodsSnapshot, "exec.approval.get", buildGatewayExecApprovalGetParams(id).toString())
+        } catch (err: CancellationException) {
+          throw err
+        } catch (_: Exception) {
+          return snapshot
+        }
+      } else {
+        response
+      }
+    return snapshot.copy(summary = snapshot.summary.withLoginDirectory(detail, json))
   }
 
   private suspend fun resolveExecApprovalOnGateway(

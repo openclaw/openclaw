@@ -187,6 +187,7 @@ export function currentInlineSessionApproval(
         entry.kind === "exec" &&
         entry.id === session.id &&
         entry.createdAtMs === session.createdAtMs &&
+        entry.expiresAtMs === session.expiresAtMs &&
         (session.sourceSessionKey
           ? approvalStreamMatchesSession(
               session.sourceSessionKey,
@@ -198,6 +199,9 @@ export function currentInlineSessionApproval(
     const envKeys = live?.envKeys;
     const cwd =
       live?.cwd &&
+      live.command === session.request.command &&
+      live.host === session.request.host &&
+      (live.nodeId ?? null) === (session.request.nodeId ?? null) &&
       live.agentId === session.request.agentId &&
       live.warningText === session.request.warningText &&
       requiresLoginReview(session.kind, live.warningText)

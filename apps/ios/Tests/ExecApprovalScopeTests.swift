@@ -21,17 +21,31 @@ struct ExecApprovalScopeTests {
         }}
         """#
         let decoded = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(payload, approvalID: "scope-approval")
-        let prompt = try #require(decoded)
+        let pending = try #require(decoded)
+        let live = try #"""
+        {"id":"scope-approval","commandText":"echo ok","warningText":\#(Self.warningJSON),
+        "host":"node","nodeId":"node-lab-east","agentId":"main","expiresAtMs":200,
+        "loginOperation":"\#(String(repeating: "a", count: 64))","cwd":"/work/dev",
+        "allowedDecisions":["allow-once","allow-always","deny"]}
+        """#
+        let prompt = pending.withLoginDirectory(from: Data(live.utf8))
+        #expect(ApprovalOrigin(prompt: prompt).rows.contains { $0.value == "/work/dev" })
+        #expect(prompt.reviewDecisions == [.deny, .allowAlways, .allowOnce])
+        for key in ["scope-approval", "echo ok", "node-lab-east", "main", "/work/dev", "200"] {
+            let stale = live.replacingOccurrences(of: key, with: "…[truncated]")
+            #expect(pending.withLoginDirectory(from: Data(stale.utf8)).reviewDecisions == [.deny])
+        }
         let restored = try JSONDecoder().decode(
             NodeAppModel.ExecApprovalPrompt.self,
             from: JSONEncoder().encode(prompt))
         #expect(restored.warningText == ExecLoginReview.warning)
         #expect(restored.allowedDecisions == ["allow-once", "allow-always", "deny"])
         #expect(restored.cardDecisions == [.deny])
-        #expect(restored.reviewDecisions == [.deny, .allowAlways, .allowOnce])
+        #expect(restored.reviewDecisions == [.deny])
+        #expect(restored.loginCwd == nil)
         let startup = ExecLoginReview.warning.components(separatedBy: "\n\n")[0]
         let scope = ExecApprovalScope.standingGrant(automation: "Nightly", command: "echo ok", expiresInDays: 7)
-        for choices in [restored.cardDecisions, restored.reviewDecisions, restored.cardDecisions] {
+        for choices in [restored.cardDecisions, prompt.reviewDecisions, restored.cardDecisions] {
             let always = choices.contains(.allowAlways)
             let text = ExecLoginReview.attributedWarning(ExecLoginReview.warning + "\nExtra", offersAlways: always)
             #expect(String(text.characters) == (always ? ExecLoginReview.warning : startup) + "\nExtra")
@@ -64,7 +78,13 @@ struct ExecApprovalScopeTests {
             }}
             """#
             let decoded = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(payload, approvalID: "scope-approval")
-            let prompt = try #require(decoded)
+            let pending = try #require(decoded)
+            let live = try #"""
+            {"id":"scope-approval","commandText":"echo ok","warningText":\#(Self.warningJSON),
+            \#(origin)"expiresAtMs":200,"cwd":"/work/prod","loginOperation":"\#(String(repeating: "b", count: 64))",
+            "allowedDecisions":["allow-once","allow-always","deny"]}
+            """#
+            let prompt = pending.withLoginDirectory(from: Data(live.utf8))
             #expect(prompt.allowsAllowOnce == complete)
             #expect(prompt.allowsAllowAlways == complete)
             #expect(prompt.allowsDeny)

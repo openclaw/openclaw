@@ -219,6 +219,7 @@ final class NodeAppModel {
         fileprivate(set) var scope: ExecApprovalScope?
         // Discovery provenance is transient: cached approvals must rediscover their
         // source under the current operator before contributing session attention.
+        fileprivate(set) var loginCwd: String?
         var attentionSource: ApprovalAttentionSource?
         var createdAtMs: Double?
 
@@ -250,8 +251,25 @@ final class NodeAppModel {
             self.kind == ApprovalKind.exec.rawValue && ExecLoginReview.matches(self.warningText)
         }
 
+        func withLoginDirectory(from data: Data) -> Self {
+            var prompt = self
+            prompt.loginCwd = nil
+            guard self.requiresLoginReview,
+                  let detail = try? JSONDecoder().decode(LegacyExecApprovalGetResult.self, from: data),
+                  ExecApprovalIdentifier.matches(detail.id, self.id),
+                  detail.expiresAtMs == self.expiresAtMs,
+                  detail.commandText.utf8.elementsEqual(self.commandText.utf8),
+                  detail.warningText == self.warningText,
+                  detail.host == self.host, detail.nodeId == self.nodeId, detail.agentId == self.agentId,
+                  let operation = detail.loginOperation, operation.utf8.count == 64,
+                  operation.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { return prompt }
+            prompt.loginCwd = ExecLoginReview.directory(detail.cwd)
+            return prompt
+        }
+
         var loginDestination: String? {
-            guard self.requiresLoginReview else { return nil }
+            guard self.requiresLoginReview, self.loginCwd != nil else { return nil }
             switch self.host {
             case "gateway": return self.host
             case "node": return self.nodeId?.isEmpty == false ? self.nodeId : nil
@@ -360,6 +378,8 @@ final class NodeAppModel {
     }
 
     private struct LegacyExecApprovalGetResult: Decodable {
+        let cwd: String?
+        let loginOperation: String?
         let id: String
         let commandText: String
         let commandPreview: String?
@@ -9698,7 +9718,7 @@ extension NodeAppModel {
             else {
                 return .failed(message: "route_changed")
             }
-            let outcome = try rpcFamily == .legacy
+            var outcome = try rpcFamily == .legacy
                 ? Self.decodeLegacyExecApprovalGet(
                     response,
                     approvalId: approvalId,
@@ -9707,6 +9727,18 @@ extension NodeAppModel {
                     response,
                     approvalId: approvalId,
                     gatewayStableID: context.gatewayStableID)
+            if case let .loaded(prompt) = outcome, prompt.requiresLoginReview {
+                let detail = rpcFamily == .legacy ? response : try? await self.operatorGateway.request(
+                    method: "exec.approval.get",
+                    paramsJSON: payloadJSON,
+                    timeoutSeconds: 12,
+                    ifCurrentRoute: context.route)
+                guard !Task.isCancelled, await self.isCurrentGatewaySessionRoute(
+                    context,
+                    shouldContinue: shouldContinue)
+                else { return .failed(message: "route_changed") }
+                if let detail { outcome = .loaded(prompt.withLoginDirectory(from: detail)) }
+            }
             return self.recordCanonicalExecApprovalFetchOutcome(outcome, fence: readbackFence)
         } catch is CancellationError {
             return .failed(message: "route_changed")

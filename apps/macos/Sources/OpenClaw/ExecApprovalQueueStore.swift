@@ -69,7 +69,8 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
                 host: request.decodeIfPresent(String.self, forKey: .host),
                 nodeId: request.decodeIfPresent(String.self, forKey: .nodeId),
                 agentId: self.agentID,
-                scope: request.decodeIfPresent(ApprovalScope.self, forKey: .scope))
+                scope: request.decodeIfPresent(ApprovalScope.self, forKey: .scope),
+                cwd: request.decodeIfPresent(String.self, forKey: .cwd))
         }
         let command = try request.decodeIfPresent(String.self, forKey: .command)
         let title = try request.decodeIfPresent(String.self, forKey: .title)
@@ -102,12 +103,25 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         switch (self.kind, pending.presentation) {
         case let (.exec, .exec(presentation)):
             result.warningText = presentation.warningtext?.value as? String
+            let host = presentation.host?.value as? String
+            let node = presentation.nodeid?.value as? String
+            let agent = presentation.agentid?.value as? String
+            let sameRequest = pending.createdatms == self.createdAtMs && pending.expiresatms == self.expiresAtMs &&
+                self.warningText == result.warningText && self.agentID == agent &&
+                self.preview.utf8.elementsEqual(Self.safePreview([presentation.commandtext]).utf8) &&
+                self.loginDetails?.matches(host: host, nodeId: node) == true
             result.loginDetails = ExecLoginDetails(
                 warning: result.warningText,
-                host: presentation.host?.value as? String,
-                nodeId: presentation.nodeid?.value as? String,
-                agentId: presentation.agentid?.value as? String,
-                scope: presentation.scope)
+                host: host,
+                nodeId: node,
+                agentId: agent,
+                scope: presentation.scope,
+                cwd: sameRequest ? self.loginDetails?.directory : nil)
+            if self.loginDetails != nil, result.loginDetails == nil {
+                result = self
+                result.decisions = self.decisions.filter { $0 == .deny }
+                return result
+            }
             text = [presentation.commandtext]
             decisions = presentation.alloweddecisions.map(\.rawValue)
         case let (.plugin, .plugin(presentation)):
@@ -139,7 +153,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     }
 
     private enum RequestCodingKeys: String, CodingKey {
-        case command, title, description, sessionKey, agentId, allowedDecisions, warningText, host, nodeId, scope
+        case command, title, description, sessionKey, agentId, allowedDecisions, warningText, host, nodeId, scope, cwd
     }
 }
 

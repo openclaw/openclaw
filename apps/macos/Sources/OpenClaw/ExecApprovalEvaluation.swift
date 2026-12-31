@@ -308,7 +308,8 @@ enum ExecLoginApproval {
         }
         if let inner = launchers.last?.argv,
            let script = ExecInlineCommandParser.posixLoginStartup(
-               inner, flags: ExecShellWrapperParser.posixInlineFlags).script
+               inner, flags: ExecShellWrapperParser.posixInlineFlags).script ??
+           (self.applies(to: command) ? ExecCommandResolution.literalShellScript(inner) : nil)
         {
             let outer = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
             let path = (script as NSString).isAbsolutePath ? script : (cwd as NSString).appendingPathComponent(script)

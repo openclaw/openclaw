@@ -264,6 +264,7 @@ class GatewayExecApprovalRuntimeTest {
         host = "gateway",
         allowedDecisions = listOf("allow-once", "allow-always", "deny"),
         warningText = warning,
+        cwd = "/work/dev",
       )
     val once = LOGIN_REVIEW_WARNING.substringBefore("\n\n") + "\nExtra warning"
     assertEquals(once, offer.displayWarning(offersAlways = false))
@@ -279,10 +280,47 @@ class GatewayExecApprovalRuntimeTest {
   }
 
   @Test
+  fun loginReviewUsesOnlyTheMatchingLiveDirectory() =
+    runBlocking {
+      val gateway = createGateway(unifiedMethods + "exec.approval.get")
+      val runtime = gateway.runtime
+      val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
+      val pending = unifiedGet("pending", null).replace("\"warningText\":null", "\"warningText\":$warning")
+      val live = legacyGet().replace(
+        "\"id\":\"approval-1\",",
+        """"id":"approval-1","warningText":$warning,"loginOperation":"${"a".repeat(64)}","cwd":"/work/dev",""",
+      )
+      for ((details, directory) in listOf(
+        live to "/work/dev",
+        live.replace("echo ok", "other") to null,
+        live.replace("approval-1", "approval-2") to null,
+        live.replace("/work/dev", "/work/…[truncated]") to null,
+        live.replace("/work/dev", "/work/prod") to "/work/prod",
+      )) {
+        gateway.respond = { request ->
+          when (request.method) {
+            "approval.get" -> pending
+            "exec.approval.get" -> details
+            else -> null
+          }
+        }
+        seedApprovals(runtime, emptyList())
+        invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
+        waitUntil { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
+        val offer = runtime.execApprovalInbox.value.approvals.single()
+        assertEquals(directory, offer.cwd)
+        assertEquals(directory != null, "allow-once" in offer.localDecisions)
+        assertTrue("deny" in offer.localDecisions)
+        if (directory != null) assertTrue(ai.openclaw.app.ui.execApprovalMetadata(offer).contains(directory))
+      }
+    }
+
+  @Test
   fun onlyTheCurrentDisclosedLoginOfferCanBeAcknowledged() =
     runBlocking {
-      val login = approvalSummary().copy(host = "node", nodeId = "node-lab-east", warningText = LOGIN_REVIEW_WARNING)
+      val login = approvalSummary().copy(host = "node", nodeId = "node-lab-east", warningText = LOGIN_REVIEW_WARNING, cwd = "/work/dev")
       assertEquals(listOf("deny"), login.copy(nodeId = null).localDecisions)
+      assertEquals(listOf("deny"), login.copy(cwd = null).localDecisions)
       assertEquals(listOf("deny"), login.copy(host = null).localDecisions)
       assertEquals(login.allowedDecisions, login.copy(host = "gateway", nodeId = null).localDecisions)
       assertEquals(login.allowedDecisions, login.copy(nodeId = null, warningText = null).localDecisions)
@@ -294,6 +332,7 @@ class GatewayExecApprovalRuntimeTest {
       }
       runtime.resolveExecApproval(offer.id, "allow-once")
       runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(nodeId = "node-lab-west"))
+      runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(cwd = "/work/prod"))
       runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(warningText = "A separate warning"))
       runtime.resolveExecApproval(offer.id, "allow-once", offer)
       waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }

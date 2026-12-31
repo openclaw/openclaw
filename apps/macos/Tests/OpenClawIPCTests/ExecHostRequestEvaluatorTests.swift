@@ -105,7 +105,7 @@ struct ExecHostRequestEvaluatorTests {
         #expect(ExecLoginReview.matches(ExecLoginReview.warning + "\nMore"))
         for node in ["node-lab-east", "node-lab-west", ""] {
             let request = """
-            {"command":"echo shown","host":"node","nodeId":"\(node)","warningText":\(warning),
+            {"command":"echo shown","cwd":"/work/dev","host":"node","nodeId":"\(node)","warningText":\(warning),
              "scope":{"kind":"standing-grant","command":"hidden","automation":"Nightly report","expiresInDays":7},
              "allowedDecisions":["allow-once","allow-always","deny"]}
             """
@@ -130,11 +130,15 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func `login approval binds the reviewed script on fresh requests`(nested: Bool) throws {
+    @Test(arguments: ["direct", "nested", "inline"])
+    func `login approval binds the reviewed script on fresh requests`(mode: String) throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
-        let command = nested ? ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"] : ["/bin/bash", "-l", file.path]
+        let command = switch mode {
+        case "nested": ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
+        case "inline": ["/bin/sh", "-lc", "/bin/bash -e '\(file.path)'"]
+        default: ["/bin/bash", "-l", file.path]
+        }
         let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
         func operation() -> String? {
             ExecLoginApproval.operation(

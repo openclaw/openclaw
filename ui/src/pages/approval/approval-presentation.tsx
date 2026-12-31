@@ -31,6 +31,7 @@ type ApprovalPageView = {
     resolutionOrigin: ResolutionOrigin;
     requestError: "access" | "connection" | "unavailable" | null;
     canDecide?: boolean;
+    loginCwd?: string | null;
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
@@ -176,6 +177,7 @@ function renderMetaRow(label: string, value?: string | null) {
 function renderApprovalPresentation(
   presentation: Exclude<ApprovalPresentation, { kind: "system-agent" }>,
   canDecide: boolean,
+  loginCwd?: string | null,
 ) {
   const offersAlways = canDecide && presentation.allowedDecisions.includes("allow-always");
   const login =
@@ -218,6 +220,7 @@ function renderApprovalPresentation(
         <dl class="approval-page__meta">
           {renderMetaRow(t("execApproval.labels.host"), approvalHostLabel(presentation.host))}
           {renderMetaRow(t("approvalPage.nodeLabel"), presentation.nodeId)}
+          {renderMetaRow(t("execApproval.labels.directory"), loginCwd)}
         </dl>
       </>
     );
@@ -342,14 +345,27 @@ export function ApprovalContent(props: {
         )}
       </Show>
       <Show when={otherPresentation()}>
-        {(value) => <>{renderApprovalPresentation(value(), pending() && props.page.canDecide())}</>}
+        {(value) => (
+          <>
+            {renderApprovalPresentation(
+              value(),
+              pending() && props.page.canDecide(),
+              props.page.read().loginCwd,
+            )}
+          </>
+        )}
       </Show>
       <Show when={pluginPresentation() && props.page.read().pluginReviewEvidence !== null}>
         <pre class="approval-page__preview mono" dir="ltr" data-plugin-review-evidence>
           {escapeApprovalReviewText(props.page.read().pluginReviewEvidence ?? "")}
         </pre>
       </Show>
-      <Show when={pending() && props.page.read().systemAgentEvidenceUnavailable}>
+      <Show
+        when={
+          pending() &&
+          (props.page.read().systemAgentEvidenceUnavailable || props.page.read().loginCwd === null)
+        }
+      >
         <div class="approval-page__callout" role="alert">
           <div>
             <strong>{t("approvalPage.evidenceUnavailableTitle")}</strong>

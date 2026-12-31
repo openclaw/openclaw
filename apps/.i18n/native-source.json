@@ -7522,6 +7522,7 @@
     {"path":"apps/ios/Sources/Gateway/ApprovalReviewSheet.swift","kind":"ui-call","surface":"apple","id":"native.apple.f96f5264a81c9824","source":"This approval is no longer available."},
     {"path":"apps/ios/Sources/Gateway/ApprovalReviewSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.cec469bca79a29dc","source":"Agent"},
     {"path":"apps/ios/Sources/Gateway/ApprovalReviewSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ecb5282e01bc770a","source":"Destination"},
+    {"path":"apps/ios/Sources/Gateway/ApprovalReviewSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.84f1b4a8b0baa683","source":"Directory"},
     {"path":"apps/ios/Sources/Gateway/ApprovalReviewSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a5e48e7dc1c423d8","source":"Expires in %@"},
     {"path":"apps/ios/Sources/Gateway/ApprovalReviewSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5f2d54dd640c4254","source":"Host"},
     {"path":"apps/ios/Sources/Gateway/ApprovalReviewSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.0fee5a60ac57aa5d","source":"Node"},

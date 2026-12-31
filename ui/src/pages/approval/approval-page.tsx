@@ -25,6 +25,7 @@ import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/c
 import {
   loadSystemAgentApprovalEvidence,
   missingLoginTarget,
+  requiresLoginReview,
   reviewedLoginOperation,
 } from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
@@ -86,6 +87,7 @@ function createApprovalPage(
   const approvalId = () => host.approvalId;
   const state: {
     approval: ApprovalSnapshot | null;
+    loginCwd?: string | null;
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
@@ -170,6 +172,7 @@ function createApprovalPage(
       operationGeneration += 1;
       retirePresentation();
       clearPollTimer();
+      state.loginCwd = undefined;
       state.approval = null;
       state.canDecide = undefined;
       state.pluginReviewEvidence = null;
@@ -221,7 +224,12 @@ function createApprovalPage(
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
       }
-      if (clientChanged || (approvalAccessChanged && !state.approvalsAccess)) {
+      if (
+        clientChanged ||
+        (approvalAccessChanged && !state.approvalsAccess) ||
+        (state.loginCwd !== undefined && (connectionChanged || approvalGrantAccessChanged))
+      ) {
+        state.loginCwd = undefined;
         state.approval = null;
         state.canDecide = undefined;
       }
@@ -294,6 +302,7 @@ function createApprovalPage(
         return;
       }
       if (!validateApprovalGetResult(result) || result.approval.id !== id) {
+        state.loginCwd = undefined;
         state.approval = null;
         state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
@@ -301,6 +310,43 @@ function createApprovalPage(
         state.requestError = "unavailable";
         return;
       }
+      const { presentation } = result.approval;
+      let loginCwd: string | null | undefined;
+      if (
+        result.approval.status === "pending" &&
+        presentation.kind === "exec" &&
+        requiresLoginReview(presentation.kind, presentation.warningText)
+      ) {
+        const detail = await client.request<unknown>("exec.approval.get", { id }).catch(() => null);
+        if (!isCurrentOperation(client, generation, id)) {
+          return;
+        }
+        const cwd =
+          isRecord(detail) &&
+          detail.id === id &&
+          detail.expiresAtMs === result.approval.expiresAtMs &&
+          detail.commandText === presentation.commandText &&
+          detail.warningText === presentation.warningText &&
+          detail.host === presentation.host &&
+          (detail.nodeId ?? null) === (presentation.nodeId ?? null) &&
+          (detail.agentId ?? null) === (presentation.agentId ?? null) &&
+          typeof detail.loginOperation === "string" &&
+          /^[a-f0-9]{64}$/.test(detail.loginOperation) &&
+          typeof detail.cwd === "string"
+            ? detail.cwd
+            : null;
+        loginCwd = missingLoginTarget("exec", { ...presentation, cwd }) ? null : cwd;
+        if (!loginCwd) {
+          result.approval = {
+            ...result.approval,
+            presentation: {
+              ...presentation,
+              allowedDecisions: presentation.allowedDecisions.filter((item) => item === "deny"),
+            },
+          };
+        }
+      }
+      state.loginCwd = loginCwd;
       const previousApproval = state.approval;
       state.pluginReviewEvidence =
         result.approval.status === "pending" && result.approval.presentation.kind === "plugin"
@@ -316,16 +362,6 @@ function createApprovalPage(
         previousApproval.presentation.proposalHash === result.approval.presentation.proposalHash;
       state.requestError = null;
       state.canDecide = result.canDecide;
-      const { presentation } = result.approval;
-      if (
-        result.approval.status === "pending" &&
-        presentation.kind === "exec" &&
-        missingLoginTarget(presentation.kind, presentation)
-      ) {
-        presentation.allowedDecisions = presentation.allowedDecisions.filter(
-          (item) => item === "deny",
-        );
-      }
       state.approval = result.approval;
       if (!sameSystemAgentProposal) {
         state.systemAgentEvidence = null;
@@ -363,6 +399,7 @@ function createApprovalPage(
       const refused = error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN";
       if (refused || isUnavailableApprovalError(error)) {
         state.requestError = refused && !state.approval ? "access" : "unavailable";
+        state.loginCwd = undefined;
         state.approval = null;
         state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
@@ -413,6 +450,9 @@ function createApprovalPage(
       decision,
       approval.presentation.kind === "exec" ? approval.presentation.warningText : undefined,
     );
+    if (review.reviewedOperation && (!state.loginCwd || approval.expiresAtMs <= Date.now())) {
+      return;
+    }
     const generation = ++operationGeneration;
     completion.resolve();
     const isCurrentDecision = () => isCurrentOperation(client, generation, id) && canDecide();
@@ -462,6 +502,7 @@ function createApprovalPage(
           state.requestError = "connection";
           shouldRecoverCanonicalState = true;
         } else {
+          state.loginCwd = undefined;
           state.approval = result.approval;
           state.pluginReviewEvidence = null;
           state.systemAgentEvidence = null;

@@ -34,6 +34,7 @@ struct ApprovalOrigin: View {
             (String(localized: "Host"), prompt.host),
             (String(localized: "Node"), prompt.nodeId),
             (String(localized: "Agent"), prompt.agentId),
+            (String(localized: "Directory"), prompt.loginCwd),
             (String(localized: "Plugin"), prompt.pluginId),
             (String(localized: "Tool"), prompt.toolName),
             (String(localized: "Severity"), prompt.pluginSeverity),

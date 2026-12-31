@@ -50,6 +50,7 @@ data class GatewayExecApprovalSummary(
   val externalResolutionLabel: String? = null,
   val externalResolutionDecisions: List<String> = emptyList(),
   val scope: GatewayApprovalScope? = null,
+  val cwd: String? = null,
 )
 
 internal data class GatewayExecApprovalInboxState(
@@ -237,7 +238,32 @@ internal fun GatewayExecApprovalSummary.displayWarning(offersAlways: Boolean): S
 }
 
 internal val GatewayExecApprovalSummary.missingLoginTarget: Boolean
-  get() = reviewsLogin() && host != "gateway" && !(host == "node" && !nodeId.isNullOrBlank())
+  get() =
+    hasLoginNotice() &&
+      (!reviewsLogin() || cwd.isNullOrBlank() || (host != "gateway" && !(host == "node" && !nodeId.isNullOrBlank())))
+
+internal fun GatewayExecApprovalSummary.withLoginDirectory(payload: String, json: Json): GatewayExecApprovalSummary {
+  val directory =
+    parseApprovalObject(payload, json) { detail ->
+      if (
+        detail.strictApprovalId("id") != id ||
+        detail.strictNonNegativeLong("expiresAtMs") != expiresAtMs ||
+        detail.strictString("commandText")?.let(::verbatimText) != commandText ||
+        detail.strictString("warningText") != warningText ||
+        detail.strictString("host") != host ||
+        detail.strictString("nodeId") != nodeId ||
+        detail.strictString("agentId") != agentId ||
+        detail.strictString("loginOperation")?.matches(Regex("[a-f0-9]{64}")) != true
+      ) {
+        return@parseApprovalObject null
+      }
+      detail.strictString("cwd")?.takeIf {
+        it.isNotBlank() && !it.contains("…[truncated]") &&
+          it != "[exec approval command exceeds display size limit; full text suppressed]"
+      }
+    }
+  return copy(cwd = directory)
+}
 
 internal val GatewayExecApprovalSummary.localDecisions: List<String>
   get() = allowedDecisions.filterNot { it in externalResolutionDecisions || (it != "deny" && missingLoginTarget) }
@@ -355,7 +381,8 @@ internal fun parseLegacyGatewayExecApprovalGetPayload(
     if (id != expectedId) return null
     val normalizedCreatedAtMs = createdAtMs?.takeIf { it >= 0 } ?: return null
     val expiresAtMs = obj.strictNonNegativeLong("expiresAtMs") ?: return null
-    parseExecApprovalCommand(obj, id, normalizedCreatedAtMs, expiresAtMs)
+    val command = if (obj["scope"] is JsonNull) JsonObject(obj - "scope") else obj
+    parseExecApprovalCommand(command, id, normalizedCreatedAtMs, expiresAtMs)
       ?.let(GatewayExecApprovalSnapshot::Pending)
   }
 

@@ -688,7 +688,7 @@ describe("hardenApprovedExecutionPaths", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "binds the login operation without claiming the script selected after startup",
+    "binds a literal script in the login operation without changing the outer argv",
     async () => {
       const { tmp } = makeScriptFixture("login-script-");
       const text = "/bin/sh ./run.sh 'two words' ''";
@@ -703,6 +703,15 @@ describe("hardenApprovedExecutionPaths", () => {
       expect(prepared.plan.argv).toEqual(command);
       expect(prepared.plan.loginOperation).toMatch(/^[a-f0-9]{64}$/u);
       expect(prepared.plan.mutableFileOperand).toBeUndefined();
+      fs.writeFileSync(path.join(tmp, "run.sh"), "echo replaced\n");
+      const changed = await buildSystemRunApprovalPlan(
+        { command, rawCommand: text, cwd: tmp, agentId: "main" },
+        true,
+        [],
+        "node-1",
+      );
+      requireSuccess(changed);
+      expect(changed.plan.loginOperation).not.toBe(prepared.plan.loginOperation);
     },
   );
 

@@ -226,6 +226,17 @@ struct ExecCommandResolution {
             options: .regularExpression) != nil
     }
 
+    static func literalShellScript(_ command: [String]) -> String? {
+        let flags = ExecShellWrapperParser.posixInlineFlags
+        guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true),
+              self.isStaticShellPayload(text) else { return nil }
+        let words = self.tokenizeShellWords(text)
+        guard let executable = words.first,
+              ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(executable))
+        else { return nil }
+        return ExecInlineCommandParser.posixLoginStartup(words, flags: flags).script
+    }
+
     private static func isStaticShellPayload(_ payload: String) -> Bool {
         var inSingle = false
         var inDouble = false

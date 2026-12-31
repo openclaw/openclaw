@@ -305,12 +305,15 @@ export function requiresLoginReview(kind: string, warningText: string | null | u
 
 export function missingLoginTarget(
   kind: string,
-  request: Pick<ExecApprovalRequestPayload, "host" | "nodeId" | "warningText">,
+  request: Pick<ExecApprovalRequestPayload, "host" | "nodeId" | "warningText" | "cwd">,
 ) {
   return (
     requiresLoginReview(kind, request.warningText) &&
-    request.host !== "gateway" &&
-    !(request.host === "node" && request.nodeId?.trim())
+    (!hasCompleteLoginApprovalWarning(request.warningText) ||
+      !request.cwd?.trim() ||
+      request.cwd.includes("…[truncated]") ||
+      request.cwd === "[exec approval command exceeds display size limit; full text suppressed]" ||
+      (request.host !== "gateway" && !(request.host === "node" && request.nodeId?.trim())))
   );
 }
 
