@@ -35,6 +35,25 @@ describe("write tool", () => {
     return filePath;
   }
 
+  it.each([
+    ["chapter.md", "# Title\n\nOne  two\tthree\r\n四 五\n", 7],
+    ["notes.MARKDOWN", "  \n\t", 0],
+    ["story.txt", "hello\u00a0there 🦊\n".repeat(500), 1500],
+  ] as const)(
+    "reports whitespace-delimited words for %s on write and retry",
+    async (name, content, count) => {
+      const filePath = await createTempPath(name);
+      for (const changed of [true, false]) {
+        const result = await write(filePath, content);
+        expect(result.details).toMatchObject({ changed });
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining(`${count} words`),
+        });
+        expect(await fs.readFile(filePath, "utf8")).toBe(content);
+      }
+    },
+  );
+
   function createRecoverableOperations(writeFile: WriteOperations["writeFile"]): WriteOperations {
     return {
       mkdir: (dir) => fs.mkdir(dir, { recursive: true }).then(() => {}),

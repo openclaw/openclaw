@@ -138,9 +138,21 @@ function isWriteRecoveryCandidate(error: unknown, signal: AbortSignal | undefine
   );
 }
 
+function proseWriteSummary(path: string, content: string): string {
+  if (!/\.(?:md|markdown)$/i.test(path) && !(content.length >= 1024 && /\.txt$/i.test(path))) {
+    return "";
+  }
+  const word = /\S+/gu;
+  let count = 0;
+  while (word.test(content)) {
+    count++;
+  }
+  return `\n${count} ${count === 1 ? "word" : "words"} (whitespace-delimited).`;
+}
+
 function successfulWriteResult(path: string, content: string, details: WriteToolDetails) {
   return textResult(
-    `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${path}`,
+    `Successfully wrote ${Buffer.byteLength(content, "utf8")} bytes to ${path}${proseWriteSummary(path, content)}`,
     details,
   );
 }
@@ -175,7 +187,7 @@ export function createWriteTool(
           if (precheck.state === "same") {
             observer?.record(requestedContent, requestedContent);
             return textResult(
-              `No changes made to ${path}. The file already has identical content.`,
+              `No changes made to ${path}. The file already has identical content.${proseWriteSummary(path, requestedContent)}`,
               {
                 changed: false,
               } satisfies WriteToolDetails,
