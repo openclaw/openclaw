@@ -663,7 +663,16 @@ extension SettingsProTab {
                 SettingsFootnote(verbatim: gatewayActionStatusText)
             }
         }
-        .task { _ = try? await self.appModel.watchMessageJournal() }
+        .task(id: self.gatewayRegistry.entries.isEmpty) {
+            await Self.prepareGatewayWatchJournal(
+                appModel: self.appModel,
+                hasSavedGateways: !self.gatewayRegistry.entries.isEmpty)
+        }
+    }
+
+    static func prepareGatewayWatchJournal(appModel: NodeAppModel, hasSavedGateways: Bool) async {
+        guard !appModel.isLocalGatewayFixtureEnabled, hasSavedGateways else { return }
+        _ = try? await appModel.watchMessageJournal()
     }
 
     /// Offered for the selected Gateway when it is reached through Tailscale Serve.
