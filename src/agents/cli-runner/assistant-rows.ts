@@ -92,15 +92,7 @@ export function resolveCliRestartRows(
     output.restartSegments?.findIndex((segment) =>
       segment.ranges.some((range) => range.deliveryResultId === checkpoint.resultId),
     );
-  const delivered =
-    deliveredText && boundary !== undefined && boundary >= 0
-      ? output.restartSegments?.findLast(
-          (segment, index) =>
-            index <= boundary &&
-            applyPluginTextReplacements(segment.text.trimEnd(), replacements).trim() ===
-              deliveredText,
-        )
-      : undefined;
+  let delivered: CliReplySegment | undefined;
   let atDelivery = false;
   const consume = (text: string) => {
     const value = text.trim();
@@ -140,12 +132,13 @@ export function resolveCliRestartRows(
       }
     }
   }
+  const receiptText = (segment: CliReplySegment, start = 0, end = segment.text.length) =>
+    applyPluginTextReplacements(segment.text.slice(start, end).trimEnd(), replacements).trim();
   const matchReceipt = (segment: CliReplySegment, start = 0, end = segment.text.length) => {
     if (!receipts.size) {
       return false;
     }
-    const raw = segment.text.slice(start, end).trimEnd();
-    const receipt = consume(applyPluginTextReplacements(raw, replacements));
+    const receipt = consume(receiptText(segment, start, end));
     if (!receipt) {
       return false;
     }
@@ -179,7 +172,12 @@ export function resolveCliRestartRows(
     }
     return true;
   };
-  const receiptEnd = (segment: CliReplySegment, i: number, start: number) => {
+  const receiptEnd = (
+    segment: CliReplySegment,
+    i: number,
+    start: number,
+    matches = matchReceipt,
+  ) => {
     for (let j = i; j < segment.ranges.length; j++) {
       const range = segment.ranges[j]!;
       if (range.kind === "commentary") {
@@ -192,13 +190,25 @@ export function resolveCliRestartRows(
         if (segment.text.slice(start, end).trim().length > maxLength) {
           return start;
         }
-        if (matchReceipt(segment, start, end)) {
+        if (matches(segment, start, end)) {
           return end;
         }
       }
     }
     return start;
   };
+  if (deliveredText && boundary !== undefined && boundary >= 0) {
+    const matches = (segment: CliReplySegment, start = 0, end = segment.text.length) =>
+      receiptText(segment, start, end) === deliveredText;
+    delivered = output.restartSegments.findLast(
+      (segment, index) =>
+        index <= boundary &&
+        (matches(segment) ||
+          segment.ranges.some(
+            (range, i) => receiptEnd(segment, i, range.start, matches) > range.start,
+          )),
+    );
+  }
   let deliveredHeld: number | undefined;
   for (const [index, segment] of output.restartSegments.entries()) {
     atDelivery = segment === delivered || delivered?.heldIndex === index;

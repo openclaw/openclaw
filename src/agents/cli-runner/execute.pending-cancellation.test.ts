@@ -15,6 +15,7 @@ import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import {
   claudeBlockStart,
   claudeMessageStart,
+  claudeMessageStop,
   claudeTextDelta,
 } from "../cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
@@ -190,7 +191,7 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each([false, true, "terminal", "later", "unheld", "offset"] as const)(
+  it.each([false, true, "terminal", "later", "unheld", "offset", "paragraph"] as const)(
     "does not save output suppressed by a final source send on restart (note: %s)",
     async (note) => {
       const reason = createAgentRunRestartAbortError();
@@ -217,12 +218,14 @@ describe("CLI execution cancellation", () => {
         async function* (execution) {
           execution.registerTurnInterrupt?.({ interrupt });
           yield { type: "system", subtype: "init", session_id: "sdk-session" };
-          if (note === "later" || note === "unheld" || note === "offset") {
+          if (note === "later" || note === "unheld" || note === "offset" || note === "paragraph") {
             for (const [id, text] of [
               ["first", "Delivered."],
               ["middle", "Checking."],
               ["last", "Delivered."],
-              ...(note === "offset" ? [["other", "Working."] as const] : []),
+              ...(note === "offset" || note === "paragraph"
+                ? [["other", "Working."] as const]
+                : []),
             ] as const) {
               yield claudeMessageStart(id);
               yield claudeTextDelta(text);
@@ -236,8 +239,17 @@ describe("CLI execution cancellation", () => {
                   content: [{ type: "text", text }],
                 },
               };
+              if (note === "paragraph" && id === "last") {
+                yield claudeTextDelta("\n\n");
+                yield claudeMessageStop();
+                continue;
+              }
               if (note !== "unheld" || id !== "last") {
-                yield { type: "result", result: text, openclaw_interim_result: true };
+                yield {
+                  type: "result",
+                  result: note === "paragraph" && id === "other" ? "Delivered.\n\nWorking." : text,
+                  openclaw_interim_result: true,
+                };
               }
             }
           } else if (note) {
@@ -319,11 +331,11 @@ describe("CLI execution cancellation", () => {
         reason,
       );
       expect(interrupt).toHaveBeenCalledWith("source_reply");
-      if (note === "later" || note === "unheld" || note === "offset") {
+      if (note === "later" || note === "unheld" || note === "offset" || note === "paragraph") {
         expect(append.mock.calls.map(([row]) => row.message)).toMatchObject([
           { content: [{ text: "Delivered." }], __openclaw: { externalId: "first" } },
           { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
-          ...(note === "offset"
+          ...(note === "offset" || note === "paragraph"
             ? [{ content: [{ text: "Working." }], __openclaw: { externalId: "other" } }]
             : []),
         ]);
