@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { writeChannelPairingStateSnapshot } from "../pairing/pairing-store-sqlite.test-helpers.js";
 import { buildPluginCapabilityConsentReview } from "../plugins/capability-summary.js";
+import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { withEnv } from "../test-utils/env.js";
 import { noteDoctorConfigPreflightIssues } from "./doctor-config-analysis.js";
@@ -19,6 +20,7 @@ import {
   getDoctorConfigInputForTest,
   runDoctorConfigWithInput,
 } from "./doctor-config-flow.test-utils.js";
+import { resolveHeartbeatAutomationModel } from "./doctor-heartbeat-model.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
 import type { DoctorConfigPreflightResult } from "./doctor/shared/config-migration-result.js";
 
@@ -37,6 +39,7 @@ const collectTailscaleConfigWarningsMock = vi.hoisted(() =>
   vi.fn<typeof import("./doctor-tailscale.js").collectTailscaleConfigWarnings>(async () => []),
 );
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: terminalNoteMock }));
+vi.mock("./doctor-heartbeat-model.js", { spy: true });
 
 vi.mock("../gateway/call.js", () => ({ callGateway: (opts: unknown) => callGatewayMock(opts) }));
 
@@ -442,6 +445,46 @@ describe("doctor config flow", () => {
 
     expect(result.shouldWriteConfig).toBe(false);
     expect(result.cfg.agents?.entries).toEqual({ main: {} });
+  });
+
+  it.each([
+    { name: "retained", repair: false },
+    { name: "retired", repair: true },
+  ])("reads a $name heartbeat model inside the plugin scope", async ({ repair }) => {
+    const { resolveHeartbeatAutomationModel: resolveActual } = await vi.importActual<
+      typeof import("./doctor-heartbeat-model.js")
+    >("./doctor-heartbeat-model.js");
+    const scoped: boolean[] = [];
+    vi.mocked(resolveHeartbeatAutomationModel).mockImplementation((...args) => {
+      scoped.push(
+        getCurrentPluginMetadataSnapshot({
+          allowScopedSnapshot: true,
+          allowWorkspaceScopedSnapshot: true,
+        }) !== undefined,
+      );
+      return resolveActual(...args);
+    });
+    const defaults = {
+      model: { primary: "openai/gpt-5.5" },
+      modelPolicy: { allow: ["openai/gpt-5.5", "deepseek/deepseek-v4-pro"] },
+    };
+    const legacy = {
+      agents: {
+        defaults: { ...defaults, heartbeat: { every: "30m", model: "openai/gpt-5.5" } },
+        entries: { main: {} },
+      },
+    };
+    if (!repair) {
+      preflightFacts.value = { heartbeatMigrationSource: legacy };
+    }
+
+    await inspectConfig({
+      config: repair ? legacy : { agents: { defaults, entries: { main: {} } } },
+      repair,
+    });
+
+    expect(scoped).not.toHaveLength(0);
+    expect(scoped).not.toContain(false);
   });
 
   it("releases metadata scope only after disposal or preparation failure", async () => {
