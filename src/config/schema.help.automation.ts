@@ -156,6 +156,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     "Default announce destination for this person's automations that name no route. Wins over `cron.agents.<agentId>.delivery` and `cron.delivery`; replaces them whole.",
   "cron.creators.*.failureAlert":
     "Default failure-alert route (`mode`, `channel`, `to`, `threadId`, `accountId`) for this person's automations. Wins over the owner agent's route and replaces the `cron.failureAlert` route fields whole; `enabled`, `after`, `cooldownMs`, and `includeSkipped` stay Gateway-wide.",
+  "cron.retiredJobRetention":
+    "How long to keep a temporary automation after retirement (positive duration, default: `30d`). Does not remove paused or lasting automations or change run history retention.",
   "cron.sessionRetention":
     "Controls how long completed automation run sessions are kept before pruning (`24h`, `7d`, `1h30m`, or `false` to disable pruning; a zero duration such as `0h` also disables; default: `24h`). Use shorter retention to reduce storage growth on high-frequency schedules.",
   transcripts:

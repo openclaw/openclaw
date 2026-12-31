@@ -541,6 +541,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "cron.creators": "Automations Per-creator Defaults",
   "cron.creators.*.delivery": "Creator Automations Default Delivery",
   "cron.creators.*.failureAlert": "Creator Automations Failure Alert Route",
+  "cron.retiredJobRetention": "Retired Automation Retention",
   "cron.sessionRetention": "Automations Session Retention",
   transcripts: "Transcripts",
   "transcripts.enabled": "Transcripts Enabled",

@@ -39,6 +39,7 @@ export type CronCompactJob = Pick<
 > &
   Pick<
     CronJob["state"],
+    | "retiredAtMs"
     | "oneShotEnded"
     | "lastMeaningfulResult"
     | "review"
