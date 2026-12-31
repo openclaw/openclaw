@@ -611,7 +611,7 @@ export async function prepareNodeSystemRun(params: {
     },
     { signal: params.request.signal },
   );
-  const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload);
+  const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload, params.target.argv);
   if (!prepared) {
     throw new Error("invalid system.run.prepare response");
   }
@@ -706,7 +706,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   const sameArgv =
     transport.length === params.prepared.argv.length &&
     transport.every((arg, index) => arg === params.prepared.argv[index]);
-  const isNodeTransport = preparedShellPayload === params.request.command && sameArgv;
+  const isNodeTransport = !params.target.machine && preparedShellPayload === params.request.command && sameArgv;
   const windows = isWindowsNodePlatform(params.target.platform);
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
@@ -843,7 +843,7 @@ export async function analyzeNodeApprovalRequirement(params: {
                   allowlistEval.segments,
                   entry.cwd,
                   rule,
-                  transport,
+                  params.target.argv,
                   preparedCoverage.windowsScriptBinding,
                 ),
               );

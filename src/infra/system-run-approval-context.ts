@@ -123,14 +123,24 @@ function normalizeAllowAlwaysCoverage(raw: unknown): NodeAllowAlwaysCoverage | n
   return result;
 }
 
-export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload | null {
+export function parsePreparedSystemRunPayload(
+  raw: unknown,
+  requestedArgv?: readonly string[],
+): PreparedRunPayload | null {
   if (!isRecord(raw)) {
     return null;
   }
   const execPolicy = normalizePreparedRunExecPolicy(raw.execPolicy);
   const allowAlwaysCoverage = normalizeAllowAlwaysCoverage(raw.allowAlwaysCoverage);
   const plan = normalizeSystemRunApprovalPlan(raw.plan);
-  if (!plan || allowAlwaysCoverage === null) {
+  if (
+    !plan ||
+    allowAlwaysCoverage === null ||
+    (requestedArgv &&
+      (requestedArgv.length !== plan.argv.length ||
+        requestedArgv.some((arg, index) => arg !== plan.argv[index]) ||
+        !resolveSystemRunCommandRequest({ command: plan.argv, rawCommand: plan.commandText }).ok))
+  ) {
     return null;
   }
   return {

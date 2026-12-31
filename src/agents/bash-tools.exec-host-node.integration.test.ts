@@ -81,6 +81,7 @@ let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let afterPrepare: (payload: {
+  plan: { argv: string[]; commandText: string };
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
   appSupportsCwdArgvV2?: boolean;
 }) => Promise<void>;
@@ -1879,6 +1880,28 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
     }),
   ]);
 });
+
+it.each(["shell", "flags", "payload", "prefix"] as const)(
+  "rejects changes to the %s in a prepared shell command before dispatch",
+  async (change) => {
+    saveRules([{ pattern: printfRealPath }], { security: "allowlist", ask: "off" });
+    afterPrepare = async ({ plan }) => {
+      if (change === "shell") {
+        plan.argv[0] = "/bin/bash";
+      } else if (change === "flags") {
+        plan.argv[1] = "-ec";
+      } else if (change === "prefix") {
+        plan.argv.unshift("/usr/bin/nice");
+      } else {
+        plan.argv[2] = "/usr/bin/printf other";
+      }
+      plan.commandText = formatExecCommand(plan.argv);
+    };
+    await expect(execute({ security: "allowlist" })).rejects.toThrow(/system.run.prepare/);
+    expect(invokeCount).toBe(0);
+    expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
 
 it("uses prepared node policy without administrator access", async () => {
   rawPolicyReadable = false;

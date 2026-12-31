@@ -22,6 +22,7 @@ import {
   execApprovalRenewalHint,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
+  matchAllowlist,
   maxAsk,
   minSecurity,
   resolveApprovalAuditTrustPath,
@@ -29,6 +30,7 @@ import {
   resolveDurableExecApprovalRequirement,
   resolveExecApprovalsLocked,
   type ExecApprovalUsageAuthorization,
+  type SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
 import { planExecAuthorization } from "../infra/exec-authorization-plan.js";
 import { resolveUnpinnedAutoApprovalEligibility } from "../infra/exec-auto-approval-eligibility.js";
@@ -61,9 +63,9 @@ import {
 import { buildExecRoutingEnv, SUBAGENT_EXEC_ENV_VAR } from "../infra/openclaw-exec-env.js";
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
+  APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   prepareSystemRunExecutableIdentityBinding,
   prepareSystemRunMutableFileBinding,
-  resolvePreparedFileOperandSnapshot,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
@@ -95,6 +97,7 @@ import {
   buildEnvOverrideRejectionMessage,
   getEnvAssignmentError,
   hardenApprovedExecutionPaths,
+  resolveSystemRunFiles,
   revalidateApprovedExecutionPaths,
 } from "./invoke-system-run-plan.js";
 import type { ExecEventPayload, RunResult, SystemRunParams } from "./invoke-types.js";
@@ -244,12 +247,17 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   }
   const explicitApproval = approved || approvalDecision !== null;
   const forwardedDelayedApproval = approvalSource === "auto-review" || explicitApproval;
+  if (
+    approvalPlan &&
+    (!argvArraysMatch(approvalPlan.argv, command.argv) || approvalPlan.cwd !== (cwd ?? null))
+  ) {
+    return invalid("command and cwd must match systemRunPlan");
+  }
   if (approvalSource != null || explicitApproval) {
     const planMatchesRequest =
       approvalPlan !== null &&
-      argvArraysMatch(approvalPlan.argv, command.argv) &&
+      approvalPlan.cwd !== null &&
       approvalPlan.commandText === commandText &&
-      approvalPlan.cwd === cwd &&
       normalizeOptionalString(approvalPlan.agentId) === agentId &&
       normalizeOptionalString(approvalPlan.sessionKey) === requestedSessionKey;
     if (!planMatchesRequest) {
@@ -659,6 +667,7 @@ async function evaluateSystemRunPolicyPhase(
     strictInlineEval,
     inlineEvalHit,
     allowlistMatches,
+    segmentAllowlistEntries,
     allowlistAuthorizationSatisfied,
     segments,
     segmentSatisfiedBy,
@@ -672,51 +681,63 @@ async function evaluateSystemRunPolicyPhase(
 
 async function revalidateSystemRunApprovedPathBindings(
   phase: SystemRunPolicyPhase,
-): Promise<boolean> {
+  previous?: SystemRunApprovalPlan["mutableFileOperand"],
+) {
   const failure = await revalidateApprovedExecutionPaths({
-    argv: phase.argv,
     cwd: phase.cwd,
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
-    env: phase.env,
     executableBinding: phase.executableBinding,
-    mutableFileOperand: phase.approvalPlan?.mutableFileOperand,
   });
-  if (!failure) {
-    return true;
+  if (failure) {
+    logWarn(`security: system.run approval ${failure.kind} drift blocked (runId=${phase.runId})`);
+    return phase.deny(failure.message);
   }
-  logWarn(`security: system.run approval ${failure.kind} drift blocked (runId=${phase.runId})`);
-  await phase.deny(failure.message);
-  return false;
+  const expected = phase.approvalPlan?.mutableFileOperand ?? previous;
+  const bindOperand =
+    phase.approvalPlan !== null &&
+    (Boolean(expected) ||
+      phase.policy.approvedByAsk ||
+      phase.approvalSource !== undefined ||
+      phase.security === "allowlist");
+  if (!bindOperand && phase.security !== "allowlist" && !phase.policy.approvedByAsk) {
+    return { snapshot: null, receiver: undefined };
+  }
+  const files = await resolveSystemRunFiles({
+    argv: phase.argv,
+    cwd: phase.cwd,
+    shellCommand: phase.shellPayload,
+    env: phase.env,
+    bindOperand,
+  });
+  if (!files.ok) {
+    return phase.deny(files.message);
+  }
+  if (
+    (bindOperand || previous !== undefined) &&
+    (expected?.argvIndex !== files.snapshot?.argvIndex ||
+      expected?.path !== files.snapshot?.path ||
+      expected?.sha256 !== files.snapshot?.sha256)
+  ) {
+    if (files.receiver) {
+      return phase.deny(
+        "SYSTEM_RUN_DENIED: the shell or script changed before execution or the plan lacks its identity. Prepare the command again with the intended absolute executable path and working directory.",
+      );
+    }
+    return phase.deny(
+      expected
+        ? APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE
+        : APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE,
+    );
+  }
+  return files;
 }
 
 async function executeSystemRunPhase(
   opts: HandleSystemRunInvokeOptions,
   phase: SystemRunPolicyPhase,
 ): Promise<void> {
-  if (!(await revalidateSystemRunApprovedPathBindings(phase))) {
-    return;
-  }
-  const expectedMutableFileOperand =
-    phase.approvalPlan &&
-    !phase.approvalPlan.mutableFileOperand &&
-    (phase.policy.approvedByAsk ||
-      phase.approvalSource !== undefined ||
-      phase.security === "allowlist")
-      ? await resolvePreparedFileOperandSnapshot({
-          argv: phase.argv,
-          cwd: phase.cwd,
-          shellCommand: phase.shellPayload,
-          env: phase.env,
-        })
-      : null;
-  if (expectedMutableFileOperand && !expectedMutableFileOperand.ok) {
-    logWarn(`security: system.run approval script binding blocked (runId=${phase.runId})`);
-    await phase.deny(expectedMutableFileOperand.message);
-    return;
-  }
-  if (expectedMutableFileOperand?.snapshot) {
-    logWarn(`security: system.run approval script binding missing (runId=${phase.runId})`);
-    await phase.deny(APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE);
+  const files = await revalidateSystemRunApprovedPathBindings(phase);
+  if (!files) {
     return;
   }
   const execArgv = await resolveSystemRunExecArgv({
@@ -733,6 +754,36 @@ async function executeSystemRunPhase(
   if (!execArgv) {
     await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
     return;
+  }
+  if (
+    files.receiver &&
+    phase.shellPayload !== null &&
+    (phase.approvalGrantSource === "auto-review" ||
+      (phase.security === "allowlist" && !phase.policy.approvedByAsk))
+  ) {
+    const { execution, argvIndex } = files.receiver;
+    const match = matchAllowlist(
+      phase.approvals.allowlist.filter(
+        (entry) =>
+          entry.pattern === execution.resolvedRealPath &&
+          !phase.segmentAllowlistEntries.some(
+            (child) => child?.pattern === entry.pattern && child.argPattern === entry.argPattern,
+          ),
+      ),
+      execution,
+      execArgv.slice(argvIndex),
+      process.platform,
+      phase.cwd,
+    );
+    if (!match) {
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: allowlist miss for the shell invocation. Approve the exact shell and arguments or review the command once.",
+        "allowlist-miss",
+      );
+      return;
+    }
+    const receiverMatch = { ...match, resolvedPath: execution.resolvedRealPath };
+    phase.allowlistMatches.push(receiverMatch);
   }
 
   if (opts.preferMacAppExecHost) {
@@ -894,7 +945,7 @@ async function executeSystemRunPhase(
     return;
   }
 
-  if (!(await revalidateSystemRunApprovedPathBindings(phase))) {
+  if (!(await revalidateSystemRunApprovedPathBindings(phase, files.snapshot))) {
     return;
   }
 
