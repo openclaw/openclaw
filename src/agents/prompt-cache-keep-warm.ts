@@ -324,6 +324,7 @@ async function readPlan(
   /** Window of the reply that just settled, when planning the summary ahead of the trigger. */
   settledWindow?: number,
   previous?: ServedRoute,
+  betweenTools = false,
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
@@ -386,7 +387,7 @@ async function readPlan(
       return "idle summary held";
     }
   }
-  const settled = readSettledReply(branch, entry.status === "done");
+  const settled = readSettledReply(branch, entry.status === "done", betweenTools);
   if (
     !last ||
     !settled ||
@@ -718,6 +719,7 @@ async function readHandoffOrigin(
 function readSettledReply(
   branch: ReturnType<SessionManager["getBranch"]>,
   runDone: boolean,
+  betweenTools: boolean,
 ): { reply: AssistantHistoryMessage; index: number; handoff: boolean } | undefined {
   const batch = readTrailingToolBatch(branch);
   if (!batch) {
@@ -740,8 +742,10 @@ function readSettledReply(
             details: readToolResultPayload(result),
           }))),
   );
-  return reply.stopReason === "toolUse" && yielded && batch.outstanding.length === 0
-    ? { reply, index, handoff: true }
+  return reply.stopReason === "toolUse" &&
+    (yielded || betweenTools) &&
+    batch.outstanding.length === 0
+    ? { reply, index, handoff: yielded }
     : undefined;
 }
 
@@ -1649,6 +1653,8 @@ function trackSummary(
   return summary;
 }
 
+type RunningTurn = { promptTokens: number; contextWindow: number; onStarted: () => void };
+
 async function writeEarlySummary(
   cfg: OpenClawConfig,
   candidate: Candidate,
@@ -1657,6 +1663,7 @@ async function writeEarlySummary(
   tracked: BackgroundSummary,
   nearHistoryGuard: boolean,
   compacting?: CompactingRequest,
+  turn?: RunningTurn,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1672,8 +1679,9 @@ async function writeEarlySummary(
     held,
     signal,
     observed,
-    previous ? undefined : entry.contextTokens,
+    previous ? undefined : (turn?.contextWindow ?? entry.contextTokens),
     previous,
+    turn !== undefined,
   );
   if (typeof plan === "string" || !plan.source || !plan.series.compaction) {
     log.info("Early compaction summary not started", {
@@ -1800,6 +1808,7 @@ export async function startEarlySummary(
   signal: AbortSignal,
   /** The compaction that is about to run, which wants a summary at any fill level. */
   compacting?: CompactingRequest,
+  turn?: RunningTurn,
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
@@ -1817,8 +1826,8 @@ export async function startEarlySummary(
   }
   let nearHistoryGuard = !compacting && state.nearHistoryGuard.delete(key);
   if (!compacting?.previous) {
-    const promptTokens = resolveFreshSessionTotalTokens(session.entry);
-    const contextWindow = session.entry.contextTokens;
+    const promptTokens = turn?.promptTokens ?? resolveFreshSessionTotalTokens(session.entry);
+    const contextWindow = turn?.contextWindow ?? session.entry.contextTokens;
     if (!contextWindow || !promptTokens || promptTokens < MIN_PROMPT_TOKENS) {
       return undefined;
     }
@@ -1850,6 +1859,11 @@ export async function startEarlySummary(
     return undefined;
   }
   const running = state.summaries.get(key);
+  if (running?.notesUnclaimed && !turn && !compacting) {
+    delete running.notesUnclaimed;
+    await racePromiseWithAbortSignal(running.done, signal);
+    return state.held.get(key, session.target)?.notesDue ? compactionCount : undefined;
+  }
   if (
     running?.early ||
     [...state.summaries.values()].filter(({ early }) => early).length >= MAX_EARLY_SUMMARIES ||
@@ -1861,6 +1875,10 @@ export async function startEarlySummary(
   const idle = running?.idle;
   const summary = running ?? trackSummary(source, model, signal);
   summary.early = true;
+  if (turn) {
+    summary.notesUnclaimed = true;
+    turn.onStarted();
+  }
   const work = AbortSignal.any([signal, summary.signal]);
   const ready = await runWithGatewayIndependentRootWorkAdmission(
     async () => {
@@ -1874,7 +1892,16 @@ export async function startEarlySummary(
           : await readCandidateSession(source, work);
       }
       return latest
-        ? await writeEarlySummary(cfg, source, latest, work, summary, nearHistoryGuard, compacting)
+        ? await writeEarlySummary(
+            cfg,
+            source,
+            latest,
+            work,
+            summary,
+            nearHistoryGuard,
+            compacting,
+            turn,
+          )
         : false;
     },
     "early-compaction-summary",

@@ -12,8 +12,10 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
+import { getGatewayRestartDrainSignal } from "../../../process/gateway-work-admission.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { runOutsideAsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -31,6 +33,7 @@ import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
   readsForeignIdleSummary,
+  resolveEarlySummaryLead,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
 import { persistAppliedIdleSummary } from "../../prompt-cache-idle-summary-store.js";
@@ -204,6 +207,7 @@ export function createRequestBoundaryCompaction(params: {
   let handedOffFailure =
     summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
   let failed = handedOffFailure !== undefined;
+  let earlySummaryStarted = false;
   let guardSummaryFailed = failed;
   let overWindowSummaryFailed = false;
   let liveHistoryDropped = false;
@@ -738,6 +742,41 @@ export function createRequestBoundaryCompaction(params: {
         ? Math.ceil(omitted * SAFETY_MARGIN)
         : omitted);
     if (!historyGuard.shouldCompact && !overWindow && retryInputTokens < softTriggerTokens) {
+      const storePath = manager.getSessionTarget()?.storePath;
+      if (
+        !earlySummaryStarted &&
+        !params.discardsHistory &&
+        afterToolResult &&
+        params.isToolBoundarySafe?.() === true &&
+        agentId &&
+        sessionKey &&
+        idleKey &&
+        storePath &&
+        (promptCacheKeepWarmState.nearHistoryGuard.has(idleKey) ||
+          retryInputTokens >= softTriggerTokens - resolveEarlySummaryLead(contextTokens))
+      ) {
+        const turn = {
+          promptTokens: retryInputTokens,
+          contextWindow: contextTokens,
+          onStarted: () => {
+            earlySummaryStarted = true;
+          },
+        };
+        const { startEarlySummary } = await import("../../prompt-cache-keep-warm.js");
+        const signals = [getGatewayRestartDrainSignal(), requestOptions.signal];
+        runWithoutOwnedSessionTranscriptWrites(() =>
+          runOutsideAsyncWorkScope(() =>
+            startEarlySummary(
+              { agentId, sessionKey, storePath },
+              AbortSignal.any(signals.filter((signal) => signal !== undefined)),
+              undefined,
+              turn,
+            ),
+          ),
+        ).catch((error: unknown) => {
+          log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
+        });
+      }
       return undefined;
     }
     if (
