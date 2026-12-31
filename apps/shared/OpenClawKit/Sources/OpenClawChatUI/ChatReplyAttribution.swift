@@ -88,12 +88,13 @@ enum ChatReplyAttribution {
             }
             guard role == "assistant", !answered, ChatMessageVisibleText.hasVisibleText(in: message) else { continue }
             answered = true
-            guard !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
+            guard !message.isForwardedTurnBoundary, let prompt,
+                  let name = prompt.openingAgentID ?? prompt.chatSender?.name else { continue }
             #if os(iOS)
-            attach(ChatReplyLine(name: sender.name, original: prompt), to: message)
+            attach(ChatReplyLine(name: name, original: prompt), to: message)
             #else
             attach(ChatReplyLine(
-                name: sender.name, targetID: prompt.presentationID, avatar: ChatReplyAvatarSource(prompt)), to: message)
+                name: name, targetID: prompt.presentationID, avatar: ChatReplyAvatarSource(prompt)), to: message)
             #endif
         }
         return lines
@@ -117,7 +118,9 @@ enum ChatReplyAttribution {
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
         let avatar = original.flatMap(ChatReplyAvatarSource.init)
         let sender = original?.chatSender?.name
-        let name = if case .profile = avatar {
+        let name: String? = if case let .agent(id) = avatar {
+            id
+        } else if case .profile = avatar {
             sender ?? recorded
         } else {
             recorded ?? sender
@@ -137,13 +140,14 @@ struct ChatReplyAttributionLine: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawChatUserAccent) private var userAccent
     @Environment(\.openClawAssistantRunContent) private var isRunContent
+    @Environment(OpenClawChatViewModel.self) private var model: OpenClawChatViewModel?
     let line: ChatReplyLine?
     let showsAssistantAvatar: Bool
     let isAssistant: Bool
     let open: ((UUID) -> Void)?
 
     var body: some View {
-        if let line {
+        if let line = self.resolvedLine {
             Group {
                 if let target = line.targetID, let open {
                     Button { open(target) } label: { self.label(line, isLink: true) }
@@ -159,6 +163,12 @@ struct ChatReplyAttributionLine: View {
             // Agent text starts after the avatar column on wide layouts; the line starts with it.
             .padding(.leading, self.isAssistant && self.showsAssistantAvatar && !self.isRunContent ? 38 : 0)
         }
+    }
+
+    private var resolvedLine: ChatReplyLine? {
+        guard let line, case let .agent(id) = line.avatar, let model else { return self.line }
+        return ChatReplyLine(
+            name: model.openingAgentName(id), targetID: line.targetID, preview: line.preview, avatar: line.avatar)
     }
 
     private func accessibilityLabel(_ line: ChatReplyLine) -> String {
@@ -212,6 +222,12 @@ struct ChatReplyAvatar: View {
             switch self.source {
             case .assistant:
                 ChatReplyAssistantAvatar(name: self.name)
+            case let .agent(id):
+                #if os(iOS)
+                ChatOpeningAgentAvatar(id: id, size: 16)
+                #else
+                Self.initial(self.name)
+                #endif
             case let .profile(id, revision):
                 ChatReplyProfileAvatar(id: id, revision: revision, name: self.name)
             case nil:
