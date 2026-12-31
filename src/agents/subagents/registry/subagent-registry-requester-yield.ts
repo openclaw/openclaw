@@ -18,6 +18,7 @@ import { hasSubagentKill, isSubagentCompletionCancelled } from "./subagent-contr
 import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
 import {
   hasQueuedSubagentCompletion,
+  isRequesterAnnouncementWithheld,
   isSubagentRetirementSettled,
   isTerminalDiscardedSubagentRun,
 } from "./subagent-delivery-state.js";
@@ -68,6 +69,29 @@ export function hasSingleRunWakeBatch(entry: SubagentRunRecord): boolean {
   return batch?.length === 1 && batch[0] === entry.runId;
 }
 
+export async function announceSteeredSubagentRun(params: {
+  runId: string;
+  requesterSessionKey: string;
+  requesterAgentId: string;
+}): Promise<void> {
+  await mutateSubagentRuns([params.runId], (rows) => {
+    const entry = rows.get(params.runId);
+    if (
+      !entry ||
+      !isRequesterAnnouncementWithheld(entry) ||
+      hasSubagentRunEnded(entry) ||
+      entry.requesterSessionKey !== params.requesterSessionKey ||
+      resolveRecordedRequester(entry) !== params.requesterAgentId
+    ) {
+      return { value: undefined };
+    }
+    const next = structuredClone(entry);
+    next.expectsCompletionMessage = true;
+    next.delivery = { status: "pending" };
+    return { value: undefined, postimages: new Map([[entry.runId, next]]) };
+  });
+}
+
 export async function adoptSubagentRunForRequesterTurnInRuns(params: {
   expected: SubagentRunRecord;
   requesterSessionKey: string;
@@ -82,10 +106,6 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
     [params.expected.runId],
     (rows) => {
       const entry = rows.get(params.expected.runId);
-      const joinsUnannouncedRun =
-        entry?.expectsCompletionMessage === false &&
-        entry.delivery?.status === "not_required" &&
-        typeof entry.execution.endedAt !== "number";
       if (
         !entry ||
         !(
@@ -94,7 +114,7 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
           entry.requesterSessionKey === params.requesterSessionKey &&
           resolveRecordedRequester(entry) === params.requesterAgentId &&
           (!hasPendingRequesterTurnResult(entry) || hasRequesterTurn(entry, requesterTurnRunId)) &&
-          (entry.expectsCompletionMessage === true || joinsUnannouncedRun) &&
+          entry.expectsCompletionMessage === true &&
           entry.collect !== true &&
           !isSubagentCompletionCancelled(entry) &&
           entry.cleanupCompletedAt === undefined &&
@@ -104,9 +124,7 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
             : hasSingleRunWakeBatch(entry)) &&
           (entry.requesterSettleWake?.requesterYieldBatch !== true ||
             entry.requesterSettleWake.rearmGeneration !== undefined) &&
-          (joinsUnannouncedRun ||
-            entry.delivery?.status === "pending" ||
-            entry.delivery?.status === "failed")
+          (entry.delivery?.status === "pending" || entry.delivery?.status === "failed")
         )
       ) {
         return { value: undefined };
@@ -123,11 +141,6 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
       const next = structuredClone(entry);
       next.requesterTurnRunId = requesterTurnRunId;
       next.requesterTurnYielded = undefined;
-      if (joinsUnannouncedRun) {
-        next.expectsCompletionMessage = true;
-        next.completion = { ...next.completion, required: true };
-        next.delivery = { status: "pending" };
-      }
       if (next.requesterSettleWake?.requesterYieldBatch === true) {
         delete next.requesterSettleWake.requesterYieldBatch;
         delete next.requesterSettleWake.batchRunIds;

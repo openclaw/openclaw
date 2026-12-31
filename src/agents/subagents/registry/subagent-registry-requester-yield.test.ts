@@ -301,28 +301,6 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
     },
   );
 
-  it.each([
-    { turn: "running", joins: true },
-    { turn: "finished", joins: false },
-  ])("lets the parent claim a $turn unannounced turn: $joins", async ({ turn, joins }) => {
-    const child = runningRun(`unannounced-${turn}`, {
-      expectsCompletionMessage: false,
-      completion: { required: false },
-      delivery: { status: "not_required" },
-      ...(turn === "finished"
-        ? { execution: { status: "terminal", startedAt: 1, endedAt: 2, outcome: { status: "ok" } } }
-        : {}),
-    });
-    const params = adoption(child);
-    const receipt = await adoptSubagentRunForRequesterTurnInRuns(params);
-    expect(receipt?.expectsCompletionMessage).toBe(joins ? true : undefined);
-    expect(params.runs.get(child.runId)).toMatchObject({
-      expectsCompletionMessage: joins,
-      completion: { required: joins },
-      delivery: { status: joins ? "pending" : "not_required" },
-    });
-  });
-
   it.each<{ reason: string; changes: Partial<SubagentRunRecord>; replaced?: boolean }>([
     { reason: "replaced execution", changes: { generation: 2 }, replaced: true },
     {
