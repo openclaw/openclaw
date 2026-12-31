@@ -70,7 +70,9 @@ vi.mock("../../model-auth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../model-auth.js")>()),
   getApiKeyForModelCore: async ({ profileId }: { profileId: string }) =>
     ({
-      apiKey: profileId?.startsWith("github-copilot:") ? "fixture-token" : "fixture-key",
+      apiKey: profileId?.startsWith("github-copilot:")
+        ? `fixture-${profileId.split(":")[1]}`
+        : "fixture-key",
       mode:
         profileId === "openai:subscription" || profileId?.startsWith("github-copilot:")
           ? "token"
@@ -319,16 +321,22 @@ describe("selected route thinking metadata at runtime preparation", () => {
       both: { id: "gpt-5.6-order-fixture", reported: ["none", "low", "medium"] },
     };
     const baseUrl = "https://api.individual.githubcopilot.com";
-    const profileId = "github-copilot:fixture";
-    const apiKey = "fixture-token";
+    const first = { profileId: "github-copilot:first", token: "fixture-first" };
+    const second = { profileId: "github-copilot:second", token: "fixture-second" };
+    const rotatedEfforts = ["none", "medium"];
     await state.writeAuthProfiles({
       version: 1,
-      profiles: { [profileId]: { type: "token", provider: providerId, token: apiKey } },
+      profiles: {
+        [first.profileId]: { type: "token", provider: providerId, token: first.token },
+        [second.profileId]: { type: "token", provider: providerId, token: second.token },
+      },
     } satisfies AuthProfileStore);
     const facade = await loadBundledPluginFacade<{
       default: Parameters<typeof registerSingleProviderPlugin>[0];
     }>({ pluginId: providerId, artifactBasename: "index.js" });
     const provider = await registerSingleProviderPlugin(facade.default);
+    assert(provider.resolveDynamicModel);
+    using resolveDynamicModel = vi.spyOn(provider, "resolveDynamicModel");
     const pluginDir = path.resolve("extensions/github-copilot");
     const loaded = loadPluginManifest(pluginDir);
     assert(loaded.ok);
@@ -339,7 +347,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
     pluginRegistry.providers.push({ pluginId: providerId, source: pluginDir, provider });
     const configuredEfforts = ["none", "low", "medium"];
     const config: OpenClawConfig = {
-      auth: { order: { [providerId]: [profileId] } },
+      auth: { order: { [providerId]: [first.profileId, second.profileId] } },
       models: {
         providers: {
           [providerId]: {
@@ -382,7 +390,8 @@ describe("selected route thinking metadata at runtime preparation", () => {
     };
     const discoveryFetch = vi.fn<typeof fetch>(async (input, init) => {
       const request = new Request(input, init);
-      expect(request.headers.get("authorization")).toBe("Bearer fixture-token");
+      const bearer = request.headers.get("authorization");
+      expect([`Bearer ${first.token}`, `Bearer ${second.token}`]).toContain(bearer);
       if (request.url === "https://api.github.com/copilot_internal/user") {
         return Response.json({ endpoints: { api: baseUrl } });
       }
@@ -396,7 +405,14 @@ describe("selected route thinking metadata at runtime preparation", () => {
           model_picker_enabled: true,
           capabilities: {
             type: "chat",
-            supports: { tool_calls: true, streaming: true, reasoning_effort: reported },
+            supports: {
+              tool_calls: true,
+              streaming: true,
+              reasoning_effort:
+                id === models.low.id && bearer === `Bearer ${second.token}`
+                  ? rotatedEfforts
+                  : reported,
+            },
             limits: { max_context_window_tokens: 200_000, max_output_tokens: 8_192 },
           },
         })),
@@ -508,8 +524,8 @@ describe("selected route thinking metadata at runtime preparation", () => {
             prompt: "Reply briefly.",
             timeoutMs: 5_000,
             config,
-            authProfileId: profileId,
-            authProfileIdSource: "user" as const,
+            authProfileId: first.profileId,
+            authProfileIdSource: "auto" as const,
             requestedThinkLevel: "off" as const,
             thinkLevel: "off" as const,
             thinkingExplicit: true,
@@ -530,15 +546,22 @@ describe("selected route thinking metadata at runtime preparation", () => {
               preparedModelRuntime: copilotRuntime,
             }),
           );
-          try {
+          const exercise = async (
+            credential: typeof first,
+            observedEfforts: readonly string[],
+            expectedEffort: "low" | "medium" | undefined,
+          ) => {
+            const testCase = `${caller} ${mandatory ? "mandatory" : "ordinary"} ${credential.profileId} ${scenario.model}: ${offer}`;
             const selected = runtime.snapshot();
-            expect(selected.lastProfileId).toBe(profileId);
-            expect(selected.effectiveModel.compat).toMatchObject({
-              supportedReasoningEfforts: configuredEfforts,
+            expect(selected.lastProfileId).toBe(credential.profileId);
+            expect(selected.effectiveModel).toMatchObject({
+              id: modelId,
+              baseUrl,
+              compat: { supportedReasoningEfforts: configuredEfforts },
             });
-            expect(readAccountReasoningEfforts(selected.effectiveModel)).toEqual(
-              reported.map((effort) => effort.trim().toLowerCase()),
-            );
+            expect
+              .soft(readAccountReasoningEfforts(selected.effectiveModel), testCase)
+              .toEqual(observedEfforts.map((effort) => effort.trim().toLowerCase()));
             expect(selected.effectiveModel).not.toHaveProperty("accountReasoningEfforts");
             expect(selected.canRetryThinkingLevel("medium")).toBe(true);
             const send = async () => {
@@ -630,15 +653,14 @@ describe("selected route thinking metadata at runtime preparation", () => {
               runtime.setThinkLevel(decision.outcome.thinkLevel, selected);
               expect((await send()).stopReason).toBe("stop");
             }
-            const testCase = `${caller} ${mandatory ? "mandatory" : "ordinary"} ${scenario.model}: ${offer}`;
             expect.soft(requests.slice(baseline), testCase).toEqual(
-              (expected ? ["none", expected] : ["none"]).map((effort) => ({
+              (expectedEffort ? ["none", expectedEffort] : ["none"]).map((effort) => ({
                 body: expect.objectContaining({ reasoning: expect.objectContaining({ effort }) }),
-                authorization: "Bearer fixture-token",
+                authorization: `Bearer ${credential.token}`,
                 method: "POST",
               })),
             );
-            if (expected) {
+            if (expectedEffort) {
               expect.soft(decision.error, testCase).toBeUndefined();
               expect.soft(decision.outcome?.action, testCase).toBe("retry");
               if (decision.outcome?.action === "retry") {
@@ -653,13 +675,58 @@ describe("selected route thinking metadata at runtime preparation", () => {
                   : { status: 400, message: expect.stringContaining("medium") },
               );
             }
+            return selected;
+          };
+          try {
+            const initial = await exercise(first, reported, expected);
+            if (scenario.model === "low" && offer === "medium") {
+              const sharedRegistry = runtime.modelRegistry;
+              expect(
+                await withPluginRuntimeGenerationScope(copilotRuntime, () =>
+                  runtime.advanceAttemptAuthProfile(),
+                ),
+              ).toBe(true);
+              expect(runtime.modelRegistry).toBe(sharedRegistry);
+              const rotated = runtime.snapshot();
+              expect(rotated.attemptedThinking).not.toBe(initial.attemptedThinking);
+              expect(rotated.attemptedThinking.size).toBe(0);
+              expect(readAccountReasoningEfforts(initial.effectiveModel)).toEqual(["none", "low"]);
+              await exercise(second, rotatedEfforts, "medium");
+              for (const [credential, expectedEfforts] of [
+                [first, ["none", "low"]],
+                [second, rotatedEfforts],
+              ] as const) {
+                const context = resolveDynamicModel.mock.calls.findLast(
+                  ([call]) =>
+                    call.modelRegistry === sharedRegistry &&
+                    call.modelId === modelId &&
+                    call.authProfileId === credential.profileId,
+                )?.[0];
+                assert(context);
+                const cachedModel = withPluginRuntimeGenerationScope(copilotRuntime, () =>
+                  providerRuntime.runProviderDynamicModel({
+                    provider: providerId,
+                    config,
+                    workspaceDir: root,
+                    context,
+                  }),
+                );
+                assert(cachedModel);
+                expect
+                  .soft(readAccountReasoningEfforts(cachedModel), credential.profileId)
+                  .toEqual(expectedEfforts);
+              }
+            }
           } finally {
             runtime.stopRuntimeAuthRefreshTimer();
           }
         }
       }
-      expect(guardedFetch).toHaveBeenCalledWith(
-        expect.objectContaining({ url: `${baseUrl}/models` }),
+      const discoveryBearers = guardedFetch.mock.calls
+        .filter(([request]) => request.url === `${baseUrl}/models`)
+        .map(([request]) => new Headers(request.init?.headers).get("authorization"));
+      expect(discoveryBearers).toEqual(
+        expect.arrayContaining([`Bearer ${first.token}`, `Bearer ${second.token}`]),
       );
     } finally {
       selectedHarness.id = previousHarness;
