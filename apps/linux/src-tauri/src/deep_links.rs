@@ -903,7 +903,7 @@ fn generic_delivery(entry: &str) -> UriDelivery {
 fn menu_precedes(first: &Path, later: &Path) -> bool {
     // A parent always wins. For siblings, some shells use byte order and
     // others use the client's locale, which can differ from the app's.
-    // Only prune on a plain letter comparison that agrees in both orders.
+    // Only prune on letters ordered the same with and without case.
     let Some((a, b)) = first.iter().zip(later).find(|(a, b)| a != b) else {
         return later.starts_with(first);
     };
@@ -912,9 +912,10 @@ fn menu_precedes(first: &Path, later: &Path) -> bool {
         .zip(b.as_encoded_bytes())
         .find(|(x, y)| x != y)
         .is_some_and(|(x, y)| {
-            x < y
-                && ((x.is_ascii_lowercase() && y.is_ascii_lowercase())
-                    || (x.is_ascii_uppercase() && y.is_ascii_uppercase()))
+            x.is_ascii_alphabetic()
+                && y.is_ascii_alphabetic()
+                && x < y
+                && x.to_ascii_lowercase() < y.to_ascii_lowercase()
         })
 }
 
@@ -970,18 +971,17 @@ fn generic_route(
         // require delivery in every order and preserve any live selection.
         let mut found = None;
         let mut menu = None;
-        let mut stop = None;
+        let mut blockers = Vec::<PathBuf>::new();
         if nested_match(std::iter::once(dir), id, |child| {
-            if stop
-                .as_deref()
-                .is_some_and(|path| menu_precedes(path, child))
-            {
+            if blockers.iter().any(|path| menu_precedes(path, child)) {
                 return Ok(false);
             }
             if let Some(value) = generic_command(child, id, check)? {
                 if check == RouteCheck::Menu {
                     if value == UriDelivery::ProgramOnly {
-                        stop.get_or_insert_with(|| child.to_owned());
+                        // Two names can sort differently across shells, but
+                        // either can still rule out a later URL command.
+                        blockers.push(child.to_owned());
                         return Ok(false);
                     }
                     menu = delivery(value);
@@ -999,7 +999,7 @@ fn generic_route(
         })? {
             return menu.ok_or_else(|| std::io::Error::other("Incomplete desktop search"));
         }
-        if stop.is_some() {
+        if !blockers.is_empty() {
             return Ok(first.unwrap_or(UriDelivery::ProgramOnly));
         }
         if let Some(route) = found.and_then(&mut delivery) {
