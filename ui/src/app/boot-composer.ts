@@ -43,7 +43,6 @@ const bootInput = () => globalThis.document?.getElementById?.("openclaw-boot-com
 
 let element: HTMLTextAreaElement | null = null;
 let pendingSession: string | undefined;
-let enteredHere = false;
 let preview: { textarea: HTMLTextAreaElement | null; release: () => void } | undefined;
 let scroll: readonly [left: number, top: number] = [0, 0];
 let stopReloadGuard: (() => void) | undefined;
@@ -53,21 +52,6 @@ export function requireBootDraftReview(): void {
   element?.removeAttribute("data-submit-queued");
   element?.setAttribute("data-review-required", "");
 }
-
-function watchBootInput() {
-  const input = bootInput();
-  if (input && input instanceof HTMLTextAreaElement) {
-    return listen(input, "beforeinput", () => {
-      if (!input.value) {
-        enteredHere = true;
-        input.autocomplete = "off";
-      }
-    });
-  }
-  return undefined;
-}
-
-let stopInput = watchBootInput();
 
 export function finishBootFrame(region?: "sidebar" | "transcript"): void {
   if (!region || committedBootRegions.add(region).size === 2) {
@@ -142,12 +126,7 @@ export function takeBootComposer(
   }
   if (pending) {
     pendingSession = sessionKey;
-    if (
-      preview ||
-      !pendingPreview ||
-      (!enteredHere &&
-        (!textarea.value || document.documentElement.hasAttribute("data-openclaw-boot-reload")))
-    ) {
+    if (preview || !pendingPreview || !textarea.hasAttribute("data-typed")) {
       return null;
     }
     preview = pendingPreview;
@@ -169,8 +148,6 @@ export function takeBootComposer(
 }
 
 export function retireBootComposer(): void {
-  stopInput?.();
-  stopInput = undefined;
   preview?.textarea?.removeAttribute("autocomplete");
   preview?.release();
   preview = undefined;
@@ -179,6 +156,5 @@ export function retireBootComposer(): void {
   (element ?? bootInput())?.remove();
   element = null;
   pendingSession = undefined;
-  enteredHere = false;
   scroll = [0, 0];
 }

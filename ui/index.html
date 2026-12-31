@@ -1610,6 +1610,12 @@
             !input.hasAttribute("data-review-required") && input.value.trim() !== "",
           );
         });
+        input.addEventListener("beforeinput", function () {
+          if (!input.value) {
+            input.setAttribute("data-typed", "");
+            input.autocomplete = "off";
+          }
+        });
         input.addEventListener("input", function () {
           input.removeAttribute("data-submit-queued");
         });

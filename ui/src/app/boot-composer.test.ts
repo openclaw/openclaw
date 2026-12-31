@@ -82,6 +82,16 @@ describe("boot composer", () => {
     expect(canReloadControlUiDocument()).toBe(true);
   });
 
+  it("does not preview a restored value as typing from this page", () => {
+    const textarea = bootDocument();
+    textarea.value = "Previously saved draft";
+    adoptBootComposer(true);
+    const preview = { textarea: document.createElement("textarea"), release: () => {} };
+    expect(takeBootComposer("chat", true, preview)).toBeNull();
+    expect(bootComposerElement()?.value).toBe("Previously saved draft");
+    expect(preview.textarea.value).toBe("");
+  });
+
   it("captures the connected viewport before a frame move without waiting for scroll events", () => {
     const textarea = bootDocument();
     textarea.value = "First line\nSecond line\nThird line";

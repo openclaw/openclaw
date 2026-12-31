@@ -20,6 +20,7 @@ import {
   createControlUiE2eSuite,
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI boot composer" });
 const sessionKey = "agent:main:boot-composer";
@@ -90,7 +91,7 @@ async function retryProfile(gateway: MockGatewayControls) {
   });
 }
 
-function expectDraftAccount(page: Page, account: "matched" | "unknown") {
+function expectDraftAccount(page: Page, account: "matched" | "unknown" | "changed") {
   return expect
     .poll(() => evaluateControlUiContext(page, (ctx) => ctx.bootDraftAccount))
     .toBe(account);
@@ -404,6 +405,95 @@ suite.define(() => {
       }
     });
   });
+
+  it.each(["demo", "demo-other"])(
+    "keeps first-paint edits private through a profile retry on reload (viewer: %s)",
+    async (id) => {
+      await suite.withPage({ viewport }, async ({ page }) => {
+        await page.clock.install();
+        const gateway = await bootGateway(
+          page,
+          ["connect", "sessions.resolve", "users.self"],
+          true,
+        );
+        const profile = (viewer: string) => ({
+          profile: { id: viewer, displayName: viewer, emails: [], updatedAt: 1 },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const changed = id !== "demo";
+        const saved = "Private notes from the previous sign-in";
+        if (changed) {
+          await connect(gateway);
+          await gateway.waitForRequest("users.self");
+          await gateway.resolveDeferred("users.self", profile("demo"));
+          await gateway.waitForRequest("sessions.resolve");
+          await gateway.resolveDeferred("sessions.resolve");
+          await page.locator(".agent-chat__composer-combobox textarea").fill(saved);
+          await waitForCommittedComposerDraft(
+            page,
+            `chat:v3:${sessionKey}\u0000agent:main`,
+            saved,
+            0,
+          );
+          await page.addInitScript((privateText) => {
+            requestAnimationFrame(function sample() {
+              const fields = [...document.querySelectorAll("textarea")];
+              const shown = fields.some((field) => field.value.includes(privateText));
+              Reflect.set(window, "privateDraftShown", shown);
+              if (!shown) {
+                requestAnimationFrame(sample);
+              }
+            });
+          }, saved);
+        }
+        const hello = changed
+          ? await evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.hello)
+          : null;
+        const entry = await holdModuleResponse(
+          page,
+          controlUiE2eBuiltModuleRequest("ui/src/main.ts"),
+        );
+        onTestFinished(entry.release);
+        await page.reload({ waitUntil: "commit" });
+        await entry.request;
+        expect(await page.locator("#openclaw-boot-composer").inputValue()).toBe("");
+        const draft = "Check the itinerary";
+        const { boot, composer } = await enterBootDraft(page, draft);
+        expect(await boot.getAttribute("data-submit-queued")).toBe("");
+        expect(await gateway.getRequests("connect")).toEqual([]);
+        entry.release();
+        await gateway.waitForRequest("connect");
+        if (changed) {
+          assert(hello?.auth?.recoveryScope);
+          await gateway.resolveDeferred("connect", {
+            ...hello,
+            auth: { ...hello.auth, recoveryScope: "other-account" },
+          });
+        } else {
+          await gateway.resolveDeferred("connect");
+        }
+        await gateway.waitForRequest("users.self");
+        await retryProfile(gateway);
+        await gateway.waitForRequest("sessions.resolve");
+        await gateway.resolveDeferred("sessions.resolve");
+        await page.getByText("Earlier reply", { exact: true }).waitFor();
+        await page.clock.fastForward(30_000);
+        await gateway.waitForRequest("users.self", { after: 1 });
+        expect(await composer.inputValue()).toBe(draft);
+        await page.keyboard.type(" for Friday");
+        expect(await composer.inputValue()).toBe(`${draft} for Friday`);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await gateway.resolveDeferred("users.self", profile(id));
+        await expectDraftAccount(page, changed ? "changed" : "matched");
+        await twoFrames(page);
+        expect(await composer.inputValue()).toBe(changed ? "" : `${draft} for Friday`);
+        if (changed) {
+          expect(await page.evaluate(() => Reflect.get(window, "privateDraftShown"))).toBe(false);
+        }
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+      });
+    },
+  );
 
   it.each(["continuous", "before handoff", "reconnect", "retry"] as const)(
     "keeps a startup command bound to its connection (%s)",
