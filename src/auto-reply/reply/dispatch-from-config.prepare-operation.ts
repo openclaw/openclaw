@@ -168,11 +168,10 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         normalizeOptionalString(state.messageIdForHook),
         state.hookState.inboundClaimContext,
       );
-      const transcriptSessionKey = sessionStoreEntry.sessionKey ?? sessionKey;
       const metadata =
-        transcriptSessionKey && commandId
+        sourceSessionKey && commandId
           ? {
-              sessionKey: transcriptSessionKey,
+              sessionKey: sourceSessionKey,
               agentId: sessionAgentId,
               expectedSessionId: sessionStoreEntry.entry?.sessionId,
               commandText: ctx.commandText,
