@@ -8,12 +8,13 @@ const readers = [
   (text: string) => htmlReader.render(text),
   renderCommonMarkHtml,
   (text: string) => plainReader.render(text),
+  (text: string) => htmlReader.render(asGitHubReads(text)),
 ];
 const lineBreak = /\r\n?|\n/u;
 const tagsGitHubShowsAsText =
   /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)\b)/giu;
+const ruleLine = /^[ \t>]*[|:=-][-|:= \t]*$/mu;
 const tagLine = /^\s*<\/?[a-z][a-z\d-]*(?:\s(?:"[^"\n]*"|'[^'\n]*'|[^"'<>\n])*)?\/?>\s*$/imu;
-const tagAsLinkTarget = /\]:\s*<[a-z][a-z\d-]*(?:\s[^<>\n]*)?\/?>/iu;
 
 export function closeMarkdownTurn(parts: string[]): string {
   if (!parts.some((part) => /```|~~~|</u.test(part))) {
@@ -31,89 +32,88 @@ export function closeMarkdownTurn(parts: string[]): string {
 }
 
 function laterPartsLeaveOpen(text: string, later: string[]): boolean {
-  const open = openTags(text);
-  const openAtEnd = openTags([text, ...later].join("\n\n"));
-  const inCode = open[0] === "</code>";
-  return (
-    Boolean(findOpenBlock(htmlReader, text, later)) ||
-    (inCode && Boolean(findOpenBlock(plainReader, text, later))) ||
-    (!inCode && open.length > 0 && open.at(-1) === openAtEnd.at(-1))
-  );
+  const pages = openElements(text);
+  const page = pages.findIndex((open) => open.length);
+  const openAtEnd = openElements([text, ...later].join("\n\n"))[page]?.at(-1);
+  const stillOpen = openAtEnd && openAtEnd.position === pages[page]?.at(-1)?.position;
+  return Boolean(stillOpen || findOpenFence(text, later));
 }
 
 function closeMarkdown(text: string): string {
   const closer = openFenceCloser(text);
   const closed = text + (closer && (/[\r\n]$/u.test(text) ? closer : `\n${closer}`));
   const fencesClosed = `${text}\n${closeAnyFence(text)}`;
-  for (const ended of gitHubMayOpenTag(text) ? [] : [closed, `${fencesClosed}-->`]) {
-    const tags = openTags(ended);
-    if (!tags.length) {
-      return ended;
-    }
-    const result = `${ended}\n\n${tags.join("\n")}`;
+  let result = text;
+  for (const ended of [closed, `${fencesClosed}-->`, fencesClosed + closeAnyHtml(text)]) {
+    const tags = openTags(ended).join("\n");
+    result = tags ? `${ended}\n\n${tags}` : ended;
     if (!openTags(result).length) {
-      return result;
+      break;
     }
   }
-  const ended = `${fencesClosed}${closeAnyHtml(text)}`;
-  return ended + openTags(ended).join("");
+  return result;
 }
 
-function gitHubMayOpenTag(text: string): boolean {
-  const lines = text.split(lineBreak);
-  const blocks = htmlReader
-    .parse(text, {})
-    .filter(({ level, map }) => level > 1 || (map && lines[map[0] - 1]?.trim()));
-  return (
-    tagAsLinkTarget.test(text) ||
-    blocks.some(({ type, content }) => type === "inline" && tagLine.test(content))
-  );
+function asGitHubReads(text: string): string {
+  const source = text
+    .replace(/\r\n?/gu, "\n")
+    .replace(/.+(?:\n.+)*/gu, (lines) =>
+      ruleLine.test(lines) ? lines.replace(/\]:(?=\s*<)/gu, "]") : lines,
+    );
+  const lines = source.split("\n");
+  let htmlEnd = 0;
+  for (const { type, level, map } of htmlReader.parse(source, {})) {
+    const [start, end] = map ?? [0, 0];
+    if (type === "tr_open" || (type === "inline" && (level > 1 || lines[start - 1]?.trim()))) {
+      const first = Math.max(start, htmlEnd);
+      const tag = lines.slice(first, end).findIndex((line) => tagLine.test(line));
+      if (tag >= 0) {
+        lines[first + tag] = `\n${lines[first + tag]?.trim()}`;
+        const length = lines.slice(first + tag).findIndex((line) => !line.trim());
+        htmlEnd = length < 0 ? lines.length : first + tag + length;
+      }
+    }
+  }
+  return lines.join("\n");
 }
 
 function openTags(text: string): string[] {
-  const nextSpeaker = generateUUID();
-  for (const render of readers) {
-    const page = render(`${text}\n\n## ${nextSpeaker}`);
-    for (const html of new Set([page, page.replace(tagsGitHubShowsAsText, "&lt;")])) {
-      const tags: string[] = [];
-      let element = new DOMParser().parseFromString(html, "text/html").body.lastElementChild;
-      while (element && !(element.localName === "h2" && element.innerHTML === nextSpeaker)) {
-        tags.unshift(`</${element.localName}>`);
-        element = element.lastElementChild;
-      }
-      if (tags.length) {
-        return tags;
-      }
-    }
-  }
-  return [];
+  return (openElements(text).find((open) => open.length) ?? []).map(({ tag }) => tag);
 }
 
-function findOpenBlock(reader: typeof htmlReader, text: string, later: string[] = []) {
-  const source = [text, ...later, "##"].join("\n\n");
+function openElements(text: string) {
+  const nextSpeaker = generateUUID();
+  return readers
+    .map((render) => render(`${text}\n\n## ${nextSpeaker}`))
+    .flatMap((page) => [page, page.replace(tagsGitHubShowsAsText, "&lt;")])
+    .map((page) => {
+      const { body } = new DOMParser().parseFromString(page, "text/html");
+      const elements = Array.from(body.querySelectorAll("*"));
+      const open: { tag: string; position: number }[] = [];
+      let element = body.lastElementChild;
+      while (element && !(element.localName === "h2" && element.innerHTML === nextSpeaker)) {
+        open.unshift({ tag: `</${element.localName}>`, position: elements.indexOf(element) });
+        element = element.lastElementChild;
+      }
+      return open;
+    });
+}
+
+function findOpenFence(text: string, later: string[] = []) {
   const textEnd = `${text}\n`.split(lineBreak).length - 1;
-  const sourceEnd = source.split(lineBreak).length;
-  return reader
-    .parse(`${source}\n`, {})
-    .find(
-      ({ type, map, content }) =>
-        map &&
-        map[0] < textEnd &&
-        map[1] >= textEnd &&
-        (type === "fence"
-          ? map[1] - map[0] === content.split("\n").length
-          : type === "html_block" && map[1] === sourceEnd),
-    );
+  return htmlReader
+    .parse([text, ...later, "##\n"].join("\n\n"), {})
+    .find(({ type, map, content }) => {
+      const [start, end] = map ?? [textEnd, 0];
+      const spansEnd = start < textEnd && end >= textEnd;
+      return type === "fence" && spansEnd && end - start === content.split("\n").length;
+    });
 }
 
 function openFenceCloser(text: string): string {
-  const block = findOpenBlock(htmlReader, text);
-  if (block?.type !== "fence" || !block.map) {
-    return "";
-  }
-  const opener = text.split(lineBreak)[block.map[0]] ?? "";
-  const indent = opener.slice(0, opener.indexOf(block.markup)).replace(/[^> \t]/gu, " ");
-  return indent + block.markup;
+  const { map, markup = "" } = findOpenFence(text) ?? {};
+  const opener = (map && text.split(lineBreak)[map[0]]) ?? "";
+  return opener.slice(0, opener.indexOf(markup)).replace(/[^> \t]/gu, " ") + markup;
 }
 
 function closeAnyFence(text: string): string {

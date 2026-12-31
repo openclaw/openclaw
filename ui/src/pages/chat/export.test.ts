@@ -223,6 +223,10 @@ it.each([
   "~~~js\nconst ok = true;\n~~~\nAfter tilde.",
   "1. item\n\n   ```js\n   x = 1\n\nNot indented",
   "```foo`bar\nplain",
+  "```md\n[x]: <note>\n```",
+  "[x]: <note>\n\nSee `[y]: <note>`.",
+  "<details>\n\n- Item\n</details>",
+  "- Item\n<br>",
   "<details>\n<summary>Log</summary>\n\n```js\nx\n```\n\n</details>\n\n<img src='x'>\n\nif a < b",
 ])("keeps a finished turn as it was saved: %j", (text) => {
   expect(exportTurns([[text], ["Next turn"]])).toBe(turnsAsSaved([[text], ["Next turn"]]));
@@ -260,6 +264,11 @@ it("keeps a block that closes later in the same turn and closes a block that con
       text: "<details>\nLog",
       summaries: ["Incident summary."],
       expected: "<details>\nLog\n\n</details>\n\nIncident summary.",
+    },
+    {
+      text: "<details>\nLog",
+      summaries: ["More log.\n\n</details>\n\n<details>\nSecond"],
+      expected: "<details>\nLog\n\nMore log.\n\n</details>\n\n<details>\nSecond\n\n</details>",
     },
     {
       text: "<!-- notes\n```",
@@ -378,10 +387,25 @@ it.each<{ name: string; turns: string[][] }>([
 });
 
 it.each([
-  { name: "a quote", text: "> quoted\n<note>" },
-  { name: "a list item, written as empty", text: "- Item\n<note/>" },
-  { name: "an indented line in a quote", text: "> > quoted\n    # title\nmore\n<note>" },
-  { name: "a link target before a table", text: "[x]: <note>\na | b\n--- | ---" },
-])("closes a tag only GitHub leaves open after $name", ({ text }) => {
-  expect(exportTurns([[text], ["Next turn"]])).toContain("</note>");
+  { name: "a quote", text: "> quoted\n<a>", gitHub: "> quoted\n\n<a>" },
+  { name: "a list item, written as empty", text: "- Item\n<b/>", gitHub: "- Item\n\n<b/>" },
+  {
+    name: "an indented line in a quote",
+    text: "> > quoted\n    # title\nmore\n<a>",
+    gitHub: "> > quoted\n    # title\nmore\n\n<a>",
+  },
+  {
+    name: "a link target before a table",
+    text: "[x]: <a>\na | b\n--- | ---",
+    gitHub: "\\[x]: <a>\na | b\n--- | ---",
+  },
+])("closes a tag only GitHub leaves open after $name", ({ text, gitHub }) => {
+  const markdown = exportTurns([[text], ["Next turn"]]);
+  expect(markdown).toContain(text);
+  const page = new DOMParser().parseFromString(
+    renderCommonMarkHtml(markdown.replace(text, gitHub)),
+    "text/html",
+  ).body;
+  expect(page.lastElementChild?.outerHTML).toBe("<p>Next turn</p>");
+  expect(page.lastElementChild?.previousElementSibling?.outerHTML).toBe("<h2>Speaker 2</h2>");
 });
