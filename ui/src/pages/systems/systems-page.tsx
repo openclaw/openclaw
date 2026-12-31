@@ -93,7 +93,6 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
         }
       }
     };
-    // A device opens inside this page without a history entry, so native Back closes it first.
     const nativeBack = (event: Event) => {
       const active = controller();
       if (props.presented && active.current() && !active.overviewSelected()) {
@@ -173,7 +172,6 @@ function SystemsWorkspace(props: {
   const row = () => controller().selected();
   const overview = () => controller().overviewSelected();
   const inventoryKnown = () => controller().state.inventory !== null;
-  // The Android app hides the web sidebar that otherwise lists and searches devices.
   const listsDevices = nativeEmbedHost()?.platform === "android";
   const readStatus = () => {
     latest(props.inventoryRead.read);
