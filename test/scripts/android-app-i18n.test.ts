@@ -190,7 +190,7 @@ describe("Android app i18n resources", () => {
     try {
       const catalog = await installCompleteAndroidFixtures(translations);
       const xml = catalog.resources.get(
-        path.join(GENERATED_RESOURCE_ROOT, "values-fr", "strings.xml"),
+        path.join(GENERATED_RESOURCE_ROOT, "values-fr", "native_strings.xml"),
       );
       const values = [...parseStringValues(xml ?? "").values()];
       expect(values).toContain("Commandes partagées");

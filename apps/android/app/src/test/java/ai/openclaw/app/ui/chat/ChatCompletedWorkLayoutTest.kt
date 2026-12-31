@@ -715,7 +715,8 @@ class ChatCompletedWorkLayoutTest {
       listOf(toolResult("unknown", "exec", "Retained output", isError = false)),
       Json.parseToJsonElement("""[{"messageId":"unknown","items":[{"itemId":"tool:unknown","toolCallId":"unknown","kind":"tool","phase":"end","title":"Outcome unknown"}]}]""") as JsonArray,
     )
-    composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")))
+    composeRule
+      .onNode(hasClickAction() and hasText(nativeString("Tool activity")))
       .assertIsDisplayed()
       .assert(hasText(nativeString("Outcome unknown")))
   }

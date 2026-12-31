@@ -49,8 +49,11 @@ internal fun completedToolGroupSummary(
         .removePrefix("mcp_openclaw_")
     val kind =
       when {
-        name != "terminal" && completedToolKind(name) == CompletedToolKind.Command -> ToolHeadlineKind.Commands
-        else ->
+        name != "terminal" && completedToolKind(name) == CompletedToolKind.Command -> {
+          ToolHeadlineKind.Commands
+        }
+
+        else -> {
           when (name) {
             "read", "read_file", "readfile", "notebookread", "notebook_read", "skills_read" -> ToolHeadlineKind.Reads
             "edit", "apply_patch", "applypatch", "patch", "edit_file", "multiedit", "multi_edit", "notebookedit", "notebook_edit", "write", "write_file", "create_file" -> ToolHeadlineKind.Changes
@@ -63,6 +66,7 @@ internal fun completedToolGroupSummary(
             "ask_user" -> ToolHeadlineKind.Questions
             else -> ToolHeadlineKind.Other
           }
+        }
       }
     val phase =
       when {

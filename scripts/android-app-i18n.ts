@@ -430,11 +430,17 @@ export function collectToolDisplaySources(
 
 export function collectToolActivitySources(value: unknown): Set<string> {
   const sources = new Set<string>();
-  if (!value || typeof value !== "object" || !("labels" in value)) return sources;
+  if (!value || typeof value !== "object" || !("labels" in value)) {
+    return sources;
+  }
   const labels = value.labels;
-  if (!labels || typeof labels !== "object" || !("activity" in labels)) return sources;
+  if (!labels || typeof labels !== "object" || !("activity" in labels)) {
+    return sources;
+  }
   const activity = labels.activity;
-  if (!activity || typeof activity !== "object") return sources;
+  if (!activity || typeof activity !== "object") {
+    return sources;
+  }
   for (const [key, text] of Object.entries(activity)) {
     if (
       /^(?:commands|readChanges|reads|changes|searches|fetches|memoryReads|memoryUpdates|memoryReadUpdates|memory|messages|waits|questions|other|unknown)(?:Running|Summary|Pending)$/.test(
