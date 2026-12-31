@@ -302,6 +302,7 @@ export default definePluginEntry({
           search: (vector, remainingMs) =>
             db.search(agentId, vector, limit + DEFAULT_TOOL_RECALL_OVERFETCH_EXTRA, 0.1, {
               timeoutMs: remainingMs,
+              omitReplyRetries: true,
             }),
         });
         let recall: Awaited<typeof recallOperation.result>;
@@ -545,6 +546,7 @@ export default definePluginEntry({
             search: (vector, remainingMs) =>
               db.search(agentId, vector, AUTO_RECALL_OVERFETCH_LIMIT, 0.3, {
                 timeoutMs: remainingMs,
+                omitReplyRetries: true,
               }),
           });
           const recall = await recallOperation.result;

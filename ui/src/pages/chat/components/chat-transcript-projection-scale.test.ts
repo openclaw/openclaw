@@ -26,11 +26,11 @@ import { render, renderChatThread } from "../test-helpers/chat-transcript-native
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import { getTranscriptState, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
+import { ChatTranscriptHost } from "./chat-transcript-host.ts";
 import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import * as transcriptIndex from "./chat-transcript-message-index.ts";
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
 import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
-import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -556,7 +556,7 @@ describe("transcript projection", () => {
       }),
     );
     const props = threadProps("long-turn", "agent:main:long-turn", replies.slice(39));
-    const session = new ChatSessionVirtualizerHost(() => {});
+    const session = new ChatTranscriptHost(() => {});
     cleanups.push(() => session.dispose());
     const renderSpy = vi.spyOn(session, "render");
     const project = () => {
@@ -580,42 +580,6 @@ describe("transcript projection", () => {
       .filter((key) => !transcriptArraysEqual(before.get(key)!, after.get(key)!));
     expect(kept.length).toBeGreaterThan(100);
     expect(redrawn).toEqual([]);
-  });
-
-  it("does not adopt conversation footprints for a matching search row", () => {
-    const props = threadProps("search-footprint", "agent:main:search-footprint", [
-      msg("assistant", "needle", 1_000, { __openclaw: { id: "matching-row" } }),
-    ]);
-    props.chatBubbleMode = true;
-    const heights = new Proxy<Record<string, number>>({}, { get: () => 700 });
-    const read = vi.fn(() => heights);
-    props.widgetLayout = {
-      read: (key) => heights[key],
-      readRows: read,
-      write: vi.fn(),
-      writeRows: vi.fn(),
-      invalidateRow: vi.fn(),
-    };
-    const session = new ChatSessionVirtualizerHost(() => {});
-    cleanups.push(() => session.dispose());
-    session.layout.rowWidth = 768;
-    session.layout.paneWidth = 1100;
-    session.layout.rowGutter = 166;
-    const project = () => projectChatTranscript(props, session).renderRows();
-    project();
-    const row = session.layout.rows[0];
-    expect(session.layout.rowMinimum(0)).toBe(700);
-    const search = getTranscriptState(props.paneId).search;
-    search.toggle();
-    search.setQuery(compileTranscriptSearch("needle"));
-    read.mockClear();
-    project();
-    expect(session.layout.rows[0]).toMatchObject({ key: row?.key, revision: row?.revision });
-    expect(session.layout.rowMinimum(0)).toBe(0);
-    expect(read).not.toHaveBeenCalled();
-    search.close();
-    project();
-    expect(session.layout.rowMinimum(0)).toBe(700);
   });
 
   it("keeps search and gallery caches warm while refreshing streamed and replaced messages", () => {

@@ -132,6 +132,7 @@ export async function disableCronJobsBoundToSessions(params: {
   cron: Pick<CronServiceContract, "list" | "updateWithPrecondition" | "getDefaultAgentId">;
   cfg: OpenClawConfig;
   sessions: ReadonlyMap<string, CronSessionLifecycleTarget>;
+  action?: "archive" | "delete";
   prepareGuard: (sessionKey: string) => Promise<() => void>;
 }) {
   let paused = 0;
@@ -158,7 +159,7 @@ export async function disableCronJobsBoundToSessions(params: {
     const keys =
       retire && source
         ? [source.sessionKey]
-        : job.enabled
+        : params.action !== "delete" && job.enabled
           ? [...bindings].flatMap(([key, agentId]) => {
               const target = params.sessions.get(key);
               return target?.agentId === agentId ? [key] : [];

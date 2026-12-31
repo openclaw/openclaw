@@ -12,7 +12,10 @@ import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
+import { ensureTranscriptV2Schema } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import {
   drainTranscriptIndexStatus,
   resumeTranscriptIndexScan,
@@ -553,6 +556,56 @@ it("finishes a long traversal in two writer turns when a reader scans ahead", ()
   const second = turn(scan);
   expectStatus(withoutTraversal(second), ["s-1500", "s-300"]);
   expect(db.prepare("SELECT session_id FROM session_transcript_fts_rows").all()).toEqual([]);
+});
+
+it("pages chats by index once shared history exists and still finds a fork without rows", () => {
+  const { db, other } = pairedDatabases("index-scan-shared-");
+  seedSessions(db, "s-", 600);
+  persistAgentSchemaMetadata(db, "main", OPENCLAW_AGENT_SCHEMA_VERSION);
+  transaction(db, () => {
+    ensureTranscriptV2Schema(db);
+    db.exec(`INSERT INTO transcript_events (session_id, seq, event_json, created_at)
+        VALUES ('s-000', 1, '{}', 1);
+      INSERT INTO session_transcript_active_events
+        (session_id, active_position, event_seq, context_eligible) VALUES ('s-000', 1, 1, 1);
+      UPDATE session_transcript_index_state SET indexed_seq = 1, active_event_count = 2
+        WHERE session_id = 's-000';`);
+    seedCleanSession(db, "t-fork");
+    db.exec(`DELETE FROM transcript_events WHERE session_id = 't-fork';
+      DELETE FROM session_transcript_active_events WHERE session_id = 't-fork';
+      DELETE FROM session_transcript_index_state WHERE session_id = 't-fork';
+      INSERT INTO transcript_v2_heads (session_id) VALUES ('t-fork');
+      INSERT INTO transcript_v2_ranges (session_id, first_seq, end_seq, owner_id)
+        VALUES ('t-fork', 1, 2, 's-000');`);
+  });
+  admitSqliteSchema(db);
+  const pageSql = new Set<string>();
+  const observers = [db, other].map((connection) =>
+    trackSqliteStatementExecutions(connection, ["page"], (sql) => {
+      if (!sql.includes('"session_keys"')) {
+        return null;
+      }
+      pageSql.add(sql);
+      return "page";
+    }),
+  );
+  try {
+    const first = transaction(db, () => maintainSessionTranscriptIndexStatus(db));
+    expect(scanAhead(other, first).sessionIds).toEqual(["t-fork"]);
+    expectStatus(settle(db), ["t-fork"]);
+  } finally {
+    for (const observer of observers) {
+      observer.restore();
+    }
+  }
+  expect(pageSql.size).toBe(3);
+  for (const sql of pageSql) {
+    const plan = db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all()
+      .map((row) => String(row.detail));
+    expect(plan.filter((detail) => /transcript_v2_|AUTOMATIC/u.test(detail))).toEqual([]);
+  }
 });
 
 it("repeats the traversal when another connection writes behind a finished scan", () => {

@@ -192,7 +192,7 @@ describe("session activity", () => {
     );
     const expansions = new Map<string, boolean>();
     const index = projectTranscriptIndex(projection, expansions, { assistantName: "OpenClaw" });
-    expect([...index.messageRowKeysById.values()]).toEqual([group.key, group.key, group.key]);
+    expect([...index.messageRowKeysById.values()]).toEqual(messages.map(() => index.rows[0]!.key));
     expect(index.loadedReplySources.get("second")?.message).toBe(messages[1]);
     expect(index.positionIndex.markers).toHaveLength(0);
     expandReplyTargetWork(projection.transcriptItems, expansions, "second");

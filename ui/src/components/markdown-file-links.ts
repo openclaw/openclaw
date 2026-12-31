@@ -4,8 +4,8 @@ const HOST_LOCAL_FILE_HREF_RE =
   /^(?:~\/|\/(?:Users|home|tmp|private\/tmp|var\/folders|private\/var\/folders)\/|\/[A-Za-z]:\/|[A-Za-z]:[\\/])/;
 const FILE_SEGMENT_SOURCE = "[\\p{L}\\p{M}\\p{N}_.@#+-]+";
 const AUTHORED_FILE_SEGMENT_SOURCE = "[^/\\\\:?\\p{Cc}]+";
-const SCANNED_EXTENSION_SOURCE = "[A-Za-z][A-Za-z0-9]{0,7}";
-const AUTHORED_EXTENSION_SOURCE = "[A-Za-z0-9]{1,8}";
+const SCANNED_EXTENSION_SOURCE = "[A-Za-z][A-Za-z0-9]{0,11}(?:_[A-Za-z0-9]{1,6})?";
+const AUTHORED_EXTENSION_SOURCE = "[A-Za-z0-9]{1,12}(?:_[A-Za-z0-9]{1,6})?";
 const FILE_LINE_SUFFIX_SOURCE = ":\\d{1,6}(?:[-:]\\d{1,6})?";
 function fileGrammar(extension: string, segment = FILE_SEGMENT_SOURCE) {
   const name = `${segment}\\.${extension}`;
@@ -45,6 +45,7 @@ const AUTOLINK_FILE_EXTENSIONS = new Set([
   "csv",
   "diff",
   "fish",
+  "glb",
   "go",
   "h",
   "hpp",
@@ -56,6 +57,8 @@ const AUTOLINK_FILE_EXTENSIONS = new Set([
   "json",
   "jsonc",
   "jsx",
+  "kicad_pcb",
+  "kicad_sch",
   "kt",
   "kts",
   "less",
@@ -65,6 +68,7 @@ const AUTOLINK_FILE_EXTENSIONS = new Set([
   "md",
   "mdx",
   "mjs",
+  "obj",
   "patch",
   "plist",
   "proto",
@@ -74,6 +78,9 @@ const AUTOLINK_FILE_EXTENSIONS = new Set([
   "scss",
   "sh",
   "sql",
+  "step",
+  "stl",
+  "stp",
   "svelte",
   "svg",
   "swift",

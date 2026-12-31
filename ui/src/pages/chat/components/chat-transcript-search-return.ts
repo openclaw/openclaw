@@ -11,18 +11,12 @@ export class TranscriptSearchReturn {
   #searchReturn: ReaderPlace | string | typeof searchEnd | null = null;
   #searchPlacement: "reader" | "end" | null = null;
   tablePans?: SearchTablePans;
-  firstMessageKey: string | undefined;
   #source?: TranscriptProjectionSource;
-  private firstSourceMessage: unknown;
 
   constructor(
     private readonly messageElements: ReadonlyMap<string, HTMLElement>,
-    private readonly returnTo: (place: ReaderPlace & { rowKey: string | null }) => void,
+    private readonly returnTo: (place: ReaderPlace) => void,
   ) {}
-
-  get returningReader(): boolean {
-    return this.#searchPlacement === "reader";
-  }
 
   commitSearchReturn(restoreEnd: () => void): void {
     const end = this.#searchPlacement === "end";
@@ -74,26 +68,14 @@ export class TranscriptSearchReturn {
       if (position === searchEnd) {
         this.#searchPlacement = "end";
       } else if (position && this.messageKeys.has(position.messageKey)) {
-        this.returnTo({ ...position, rowKey: this.messageKeys.get(position.messageKey) ?? null });
+        this.returnTo(position);
         this.#searchPlacement = "reader";
       }
     }
   }
 
-  get hasPrepend(): boolean {
-    return Boolean(
-      this.firstMessageKey &&
-      this.firstMessageKey !== this.messageKeys.keys().next().value &&
-      (this.messageKeys.has(this.firstMessageKey) ||
-        (this.firstSourceMessage !== undefined &&
-          (this.#source?.messages.indexOf(this.firstSourceMessage) ?? -1) > 0)),
-    );
-  }
-
   commit(rows: ReadonlyMap<string, string>): void {
     this.#committedMessageRows = rows;
-    this.firstMessageKey = this.messageKeys.keys().next().value;
-    this.firstSourceMessage = this.#source?.messages[0];
   }
 
   setSearchReturn(entryId?: string): void {
@@ -118,8 +100,6 @@ export class TranscriptSearchReturn {
     this.clear();
     this.tablePans = undefined;
     this.#searchReturn = null;
-    this.firstMessageKey = undefined;
-    this.firstSourceMessage = undefined;
     this.#source = undefined;
     this.messageKeys = new Map();
     this.#committedMessageRows = new Map();

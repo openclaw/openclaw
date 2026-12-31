@@ -202,7 +202,7 @@ const completionDeliveryMocks = vi.hoisted(() => ({
 }));
 
 const gatewayMocks = vi.hoisted(() => ({
-  callGateway: vi.fn(async (_opts: CallGatewayOptions) => ({})),
+  callGateway: vi.fn(async (_opts: Pick<CallGatewayOptions, "method">) => ({})),
 }));
 
 const helperMocks = vi.hoisted(() => ({
@@ -360,7 +360,7 @@ function makeRunModeCleanupEntry(
 
 function createLifecycleController(params: Parameters<typeof createLifecycleControllerFixture>[0]) {
   return createLifecycleControllerFixture(params, {
-    callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions): Promise<T> =>
+    callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions<T>): Promise<T> =>
       (await gatewayMocks.callGateway(opts)) as T,
     cleanupBrowserSessionsForLifecycleEnd:
       browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,

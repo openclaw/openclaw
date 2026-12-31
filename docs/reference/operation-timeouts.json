@@ -938,7 +938,7 @@
     {"surface":"operation","key":"plugin.memory-core.search-manager-close","unit":"ms","fallback":30000,"locations":["extensions/memory-core/src/tools.ts:129"]},
     {"surface":"operation","key":"plugin.memory-core.session-index-page","unit":"ms","fallback":60000,"locations":["extensions/memory-core/src/memory/manager-cpu-worker-runtime.ts:403"]},
     {"surface":"operation","key":"plugin.memory-core.vector-extension-load","unit":"ms","fallback":30000,"locations":["extensions/memory-core/src/memory/manager-sync-base.ts:639"]},
-    {"surface":"operation","key":"plugin.memory-lancedb.auto-recall","unit":"ms","fallback":15000,"locations":["extensions/memory-lancedb/index.ts:535"]},
+    {"surface":"operation","key":"plugin.memory-lancedb.auto-recall","unit":"ms","fallback":15000,"locations":["extensions/memory-lancedb/index.ts:536"]},
     {"surface":"operation","key":"plugin.memory-lancedb.provider-search","unit":"ms","fallback":15000,"locations":["extensions/memory-lancedb/provider-runtime.ts:154"]},
     {"surface":"operation","key":"plugin.memory-lancedb.table-reader","unit":"ms","fallback":60000,"locations":["extensions/memory-lancedb/memory-stats.ts:29"]},
     {"surface":"operation","key":"plugin.memory-lancedb.tool-recall","unit":"ms","fallback":15000,"locations":["extensions/memory-lancedb/index.ts:288"]},
