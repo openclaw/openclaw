@@ -200,6 +200,7 @@ function requestCronRunsInDatabase(
       (request.mode === "scheduled" &&
         input.nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)) ||
       job.openClawIdSuspension ||
+      job.state.retiredAtMs !== undefined ||
       resolveCronJobConfigRevision(job) !== request.configRevision ||
       (!isJobEnabled(job) && (request.mode !== "force" || isPluginCommandCronJob(job))) ||
       (request.mode === "on-exit" && !matchingExit(job, request)) ||
@@ -479,7 +480,8 @@ function drainCronQueueInDatabase(
             receipt.configRevision !== resolveCronJobConfigRevision(job) ||
             job.state.restartResume.phase !== "pending")
         ? "cron: interrupted job is no longer eligible to resume"
-        : job.openClawIdSuspension ||
+        : job.state.retiredAtMs !== undefined ||
+            job.openClawIdSuspension ||
             (!isJobEnabled(job) &&
               ((context.mode !== "force" && context.mode !== "on-exit") ||
                 isPluginCommandCronJob(job))) ||

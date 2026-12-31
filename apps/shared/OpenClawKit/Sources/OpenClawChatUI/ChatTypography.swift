@@ -77,6 +77,12 @@ public enum OpenClawChatTypography {
         body(size: self.transcriptBodySize, weight: .regular, relativeTo: .body)
     }
 
+    static let transcriptWorkSize: CGFloat = 14
+
+    static var transcriptWork: Font {
+        body(size: self.transcriptWorkSize, weight: .regular, relativeTo: .body)
+    }
+
     #if os(iOS)
     /// SF Symbol glyphs in the composer and the talk banner still draw at the compact size that chat
     /// text used before it moved to the system styles; text never goes through this.

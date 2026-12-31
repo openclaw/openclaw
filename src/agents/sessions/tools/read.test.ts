@@ -438,6 +438,25 @@ console.log("headless-read-ok");`,
     },
   );
 
+  it.each([0, 5_000])("does not decode ZIP archive bytes with %i extra lines", async (padding) => {
+    const zip = new JSZip();
+    zip.file("notes.txt", "hello from the archive\n");
+    if (padding) {
+      zip.file("padding.txt", "synthetic archive line\n".repeat(padding));
+    }
+    const bytes = await zip.generateAsync({ type: "nodebuffer", compression: "STORE" });
+    const { tool } = await fileFixture("archive.bin", bytes);
+    const result = await executeRead(tool, { path: "archive.bin" });
+    const preview = textContent(result);
+    const notice =
+      "Skipped binary archive [application/zip]. List or extract its files with an archive tool.";
+    expect({
+      start: preview.slice(0, notice.length),
+      bytes: Buffer.byteLength(preview),
+      hasMemberText: preview.includes("hello from the archive"),
+    }).toEqual({ start: notice, bytes: Buffer.byteLength(notice), hasMemberText: false });
+  });
+
   it("counts filename-resolution notes inside the complete 50 KiB read ceiling", async () => {
     const { tool } = await fileFixture(
       "re\u0301sume\u0301 3.04\u202fPM d\u2019accord.txt",

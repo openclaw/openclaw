@@ -20,6 +20,7 @@ import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import { replaceRequesterCronAuthorityEntry } from "../requester-cron-authority.js";
 import {
+  matchesSubagentChildSessionIdentity,
   matchesSubagentChildSessionOwner,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
@@ -57,6 +58,7 @@ import {
   isSameSubagentRunOwner,
   nextSubagentRunGeneration,
 } from "./subagent-run-generation.js";
+import { retainedRecoveryReceipts } from "./subagent-run-recovery-control.js";
 import {
   getSubagentSessionRuntimeMs,
   getSubagentSessionStartedAt,
@@ -200,6 +202,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   }
 
   readonly adoptPausedSubagentRunForFollowUp = async (params: {
+    recoveryAttempt?: SubagentRunRecord["recoveryAttempt"];
     childSessionKey: string;
     startedByPluginId?: string;
     childAgentId?: string;
@@ -241,6 +244,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       onPublished: params.onPublished,
       previousRunId: paused.runId,
       nextRunId: runId,
+      recoveryAttempt: params.recoveryAttempt,
       startedByPluginId: params.startedByPluginId,
       expected: paused,
       sessionEntry: params.sessionEntry,
@@ -377,6 +381,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   };
 
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {
+    recoveryAttempt?: SubagentRunRecord["recoveryAttempt"];
     startedByPluginId?: string;
     previousRunId: string;
     nextRunId: string;
@@ -589,6 +594,14 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             endedReason: undefined,
             pauseReason: undefined,
             waitForMessage: undefined,
+            recovery: undefined,
+            recoveryReceipts:
+              !preserveCompletedRun &&
+              childAuthority.status === "verified" &&
+              matchesSubagentChildSessionIdentity(source, childSessionIdentity ?? null)
+                ? retainedRecoveryReceipts(source)
+                : undefined,
+            recoveryAttempt: preserveCompletedRun ? undefined : replaceParams.recoveryAttempt,
             endedHookEmittedAt: undefined,
             browserCleanupDispatchedAt: undefined,
             deleteCleanupDispatchedAt: undefined,

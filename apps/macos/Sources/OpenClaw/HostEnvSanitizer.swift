@@ -104,10 +104,11 @@ enum HostEnvSanitizer {
     static func sanitize(
         searchPaths: [String],
         overrides: [String: String]?,
-        shellWrapper: Bool = false) -> [String: String]
+        shellWrapper: Bool = false,
+        inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String]
     {
         var merged: [String: String] = [:]
-        for (rawKey, value) in ProcessInfo.processInfo.environment {
+        for (rawKey, value) in inherited {
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else { continue }
             let upper = key.uppercased()
@@ -127,7 +128,7 @@ enum HostEnvSanitizer {
                 }
                 continue
             }
-            if self.isBlockedInherited(upper) { continue }
+            if upper == "FORCE_COLOR" || self.isBlockedInherited(upper) { continue }
             merged[key] = value
         }
 

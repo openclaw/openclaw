@@ -5,7 +5,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
 import { requireSlackMessageEvent, type SlackMessageEvent } from "../types.js";
 import { resolveSlackMessageText } from "./block-text.js";
@@ -73,6 +73,25 @@ function mockReplayGuard(guard: Partial<DispatchReplayGuard>) {
   vi.spyOn(dedupe, "createSlackMessageDispatchReplayGuard").mockReturnValueOnce(
     guard as DispatchReplayGuard,
   );
+}
+
+async function prepareTextBatch(params: Parameters<typeof prepareMock>[0]) {
+  assert(params);
+  const content = await resolveSlackMessageContent({
+    message: params.message,
+    isThreadReply: false,
+    threadStarter: null,
+    isBotMessage: false,
+    botToken: "xoxb-fixture",
+    mediaLimit: createInboundSlackTestContext({ cfg: {} }).mediaLimit,
+  });
+  assert(content);
+  return {
+    ...content,
+    message: params.message,
+    ctxPayload: { BodyForAgent: content.rawBody, MessageSid: params.message.ts },
+    route: { sessionKey: "shared" },
+  };
 }
 
 const debouncedConfig = { messages: { inbound: { debounceMs: 10 } } };
@@ -358,24 +377,7 @@ describe("createSlackMessageHandler", () => {
         const queued: PreparedSlackMessage[] = [];
         const texts = ["first", "middle", "last"];
         const timestamps = ["1.0", "1.1", "1.2"];
-        prepareMock.mockImplementation(async (params) => {
-          const content = await resolveSlackMessageContent({
-            message: params!.message,
-            isThreadReply: false,
-            threadStarter: null,
-            isBotMessage: false,
-            botToken: "xoxb-fixture",
-            mediaLimit: createInboundSlackTestContext({ cfg: {} }).mediaLimit,
-          });
-          if (!content) {
-            throw new Error("Batch fixture has no message content");
-          }
-          return {
-            ctxPayload: { BodyForAgent: content.rawBody },
-            queuedMessage: content.queuedMessage,
-            route: { sessionKey: "shared" },
-          };
-        });
+        prepareMock.mockImplementation(prepareTextBatch);
         dispatchMock.mockImplementation(async (prepared) => {
           prepared.turnAdoptionLifecycle?.onDeferred?.();
           queued.push(prepared);
@@ -429,6 +431,63 @@ describe("createSlackMessageHandler", () => {
       });
     },
   );
+
+  it.each([
+    ["buffered", 0],
+    ["buffered", 2],
+    ["preparing", 0],
+    ["preparing", 2],
+  ] as const)("assembles surviving entries after %s deletion of %s", async (phase, deleted) => {
+    await withDurableDms(async ({ flush, receive, receiveDm, queue }) => {
+      const texts = ["first", "middle", "last"];
+      const timestamps = ["3.0", "3.1", "3.2"];
+      const delivered: Array<{ text?: string; messageId?: string; sourceIds?: unknown }> = [];
+      const remove = async () => {
+        const notification = createReceiverEvent("delete-before-assembly");
+        notification.body.event = {
+          type: "message",
+          subtype: "message_deleted",
+          channel: "D_TEST",
+          deleted_ts: timestamps[deleted]!,
+        };
+        await receive(notification);
+        await vi.waitFor(async () =>
+          expect((await queue.listClaims()).some((row) => row.id === texts[deleted])).toBe(false),
+        );
+      };
+      let removed = false;
+      prepareMock.mockImplementation(async (params) => {
+        if (phase === "preparing" && !removed) {
+          removed = true;
+          await remove();
+        }
+        return prepareTextBatch(params);
+      });
+      dispatchMock.mockImplementation(async (turn) => {
+        await turn.turnAdoptionLifecycle?.onAdopted();
+        delivered.push({
+          text: turn.ctxPayload.BodyForAgent,
+          messageId: turn.ctxPayload.MessageSid,
+          sourceIds: turn.ctxPayload.MessageSids,
+        });
+      });
+      for (const [index, text] of texts.entries()) {
+        await receiveDm(text, timestamps[index]!, { text });
+      }
+      if (phase === "buffered") {
+        await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(3));
+        await remove();
+      }
+      await flush(...timestamps);
+      await vi.waitFor(() => expect(delivered).toHaveLength(1));
+      const remaining = texts.filter((_, index) => index !== deleted);
+      const sourceIds = timestamps.filter((_, index) => index !== deleted);
+      expect(delivered).toEqual([
+        { text: remaining.join("\n"), messageId: sourceIds.at(-1), sourceIds },
+      ]);
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
 
   it.each(["D", "C"])("retries message batches before migrations (%s)", async (prefix) => {
     const now = Date.now.bind(Date);

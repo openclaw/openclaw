@@ -1455,6 +1455,7 @@ class NodeRuntime internal constructor(
         _remoteAddress.value = hello.remoteAddress
         _gatewayVersion.value = hello.serverVersion
         _gatewayUpdateAvailable.value = hello.updateAvailable
+        chat.onOperatorHello(hello)
         val operatorScopes = normalizeOperatorScopes(hello.authScopes)
         _operatorScopes.value = operatorScopes
         _operatorRoleAllowsAdmin.value = hello.authRoleAllowsAdmin
