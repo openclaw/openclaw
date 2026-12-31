@@ -31,7 +31,7 @@ export function emitMessageProcessedDiagnosticEvent(
     {
       type: "message.processed" as const,
       ...event,
-      trace: getParticipantProcessingTrace() ?? event.trace,
+      trace: event.trace ?? getParticipantProcessingTrace(),
     },
     hasContent ? { messageContent } : undefined,
   );

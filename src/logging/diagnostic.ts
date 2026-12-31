@@ -404,6 +404,7 @@ export function logMessageDispatchCompleted(
   }
   emitDiagnosticEvent({
     type: "message.dispatch.completed",
+    trace: getParticipantProcessingTrace(),
     sessionId: params.sessionId,
     sessionKey: resolveDiagnosticSessionKey(params),
     channel: params.channel,

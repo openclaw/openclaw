@@ -16,6 +16,7 @@ import {
 import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
+  runWithParticipantProcessingTrace,
 } from "../infra/diagnostic-trace-context.js";
 import * as workerCpu from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
@@ -35,6 +36,8 @@ import * as stabilityBundle from "./diagnostic-stability-bundle.js";
 import * as stability from "./diagnostic-stability.js";
 import {
   diagnosticLogger,
+  logMessageDispatchCompleted,
+  logMessageDispatchStarted,
   logMessageQueued,
   logSessionStateChange,
   logWebhookReceived,
@@ -163,22 +166,49 @@ it("samples quiet audit buffers on heartbeat without public events or early pers
 
 const MAX_DIAGNOSTIC_CONTENT_CHARS = 128 * 1024;
 
-it("retains an explicitly captured trace for a processed message", async () => {
+it.each([false, true])(
+  "retains an explicitly captured processed trace in participant scope %s",
+  async (participant) => {
+    const events: DiagnosticEventPayload[] = [];
+    cleanups.push(onDiagnosticEvent((event) => events.push(event)));
+    const captured = createDiagnosticTraceContext();
+    const active = createDiagnosticTraceContext();
+    runWithDiagnosticTraceContext(active, () => {
+      const emit = () =>
+        emitMessageProcessedDiagnosticEvent({
+          channel: "test",
+          outcome: "completed",
+          trace: captured,
+        });
+      return participant ? runWithParticipantProcessingTrace(emit) : emit();
+    });
+    await waitForDiagnosticEventsDrained();
+    expect(events.filter((event) => event.type === "message.processed")).toMatchObject([
+      { trace: captured },
+    ]);
+  },
+);
+
+it("pairs participant dispatch start and completion with the same trace", async () => {
   const events: DiagnosticEventPayload[] = [];
   cleanups.push(onDiagnosticEvent((event) => events.push(event)));
-  const captured = createDiagnosticTraceContext();
-  const active = createDiagnosticTraceContext();
-  runWithDiagnosticTraceContext(active, () =>
-    emitMessageProcessedDiagnosticEvent({
-      channel: "test",
-      outcome: "completed",
-      trace: captured,
+  const turn = createDiagnosticTraceContext();
+  runWithDiagnosticTraceContext(turn, () =>
+    runWithParticipantProcessingTrace(() => {
+      logMessageDispatchStarted({ channel: "test", source: "replyResolver" });
+      logMessageDispatchCompleted({
+        channel: "test",
+        source: "replyResolver",
+        outcome: "completed",
+        durationMs: 1,
+      });
     }),
   );
   await waitForDiagnosticEventsDrained();
-  expect(events.filter((event) => event.type === "message.processed")).toMatchObject([
-    { trace: captured },
-  ]);
+  const started = events.find((event) => event.type === "message.dispatch.started");
+  const completed = events.find((event) => event.type === "message.dispatch.completed");
+  expect(started?.trace).toMatchObject({ traceId: turn.traceId, parentSpanId: turn.spanId });
+  expect(completed?.trace).toEqual(started?.trace);
 });
 
 it("bounds captured content and preserves ingesting-agent attribution on dispatch", () => {
