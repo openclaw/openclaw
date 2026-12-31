@@ -12,6 +12,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawOutlinedField
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSectionLabel
+import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
@@ -251,19 +252,19 @@ private fun GoalChangeStatus(
     }
 
     change.state == ChatGoalChangeState.Rejected -> {
-      ClawStatusStrip(nativeString("Couldn’t change the goal. Review its status and try again."), spacing, symbol(R.drawable.ic_symbol_error_outline))
+      ClawStatusStrip(nativeString("Couldn’t change the goal. Review its status and try again."), spacing, symbol(R.drawable.ic_symbol_error_outline), ClawStatus.Danger)
     }
 
     change.action is ChatGoalAction.Edit -> {
-      ClawStatusStrip(nativeString("Couldn’t confirm the change."), spacing, symbol(R.drawable.ic_symbol_sync_problem))
+      ClawStatusStrip(nativeString("Couldn’t confirm the change."), spacing, symbol(R.drawable.ic_symbol_sync_problem), ClawStatus.Danger)
     }
 
     change.state == ChatGoalChangeState.NotSaved -> {
-      ClawStatusStrip(nativeString("The saved goal hasn’t changed."), spacing, symbol(R.drawable.ic_symbol_sync_problem))
+      ClawStatusStrip(nativeString("The saved goal hasn’t changed."), spacing, symbol(R.drawable.ic_symbol_sync_problem), ClawStatus.Danger)
     }
 
     else -> {
-      ClawStatusStrip(nativeString("Couldn’t confirm the change."), spacing, symbol(R.drawable.ic_symbol_sync_problem), actionLabel = nativeString("Check again"), onAction = actions.onCheck)
+      ClawStatusStrip(nativeString("Couldn’t confirm the change."), spacing, symbol(R.drawable.ic_symbol_sync_problem), ClawStatus.Danger, actionLabel = nativeString("Check again"), onAction = actions.onCheck)
     }
   }
 }
