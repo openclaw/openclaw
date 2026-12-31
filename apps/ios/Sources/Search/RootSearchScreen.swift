@@ -453,17 +453,18 @@ struct RootSearchScreen: View {
     }
 
     static func messagePreview(_ snippet: String, query: String) -> some View {
-        HStack(spacing: 0) {
+        ViewThatFits(in: .horizontal) {
+            Text(self.highlighted(snippet, query: query))
             if let match = self.match(in: snippet, query: query) {
-                Text(verbatim: String(snippet[..<match.lowerBound]))
-                    .truncationMode(.head)
-                Text(verbatim: String(snippet[match]))
-                    .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                    .background(OpenClawSidebarPalette.selection)
-                    .layoutPriority(1)
-                Text(verbatim: String(snippet[match.upperBound...]))
-            } else {
-                Text(verbatim: snippet)
+                ForEach([24, 12, 6], id: \.self) { context in
+                    let start = snippet[..<match.lowerBound].suffix(context).startIndex
+                    let end = snippet[match.upperBound...].prefix(context).endIndex
+                    let leading = start == snippet.startIndex ? "" : "…"
+                    let trailing = end == snippet.endIndex ? "" : "…"
+                    let excerpt = leading + snippet[start..<end] + trailing
+                    Text(self.highlighted(String(excerpt), query: query))
+                }
+                Text(self.highlighted(String(snippet[match]), query: query))
             }
         }
         .font(OpenClawType.footnote)
