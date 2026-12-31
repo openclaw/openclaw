@@ -22,7 +22,6 @@ export function registerFailureSelectorTests(deps: {
     async ({ name, run }) => {
       const failure = new Error(name === "update" ? "Git update failed" : "Config snapshot failed");
       if (name === "update") {
-        // Target selection reads config before an admitted update installs failure triage.
         vi.mocked(deps.updateGitRelease).mockRejectedValueOnce(failure);
       } else {
         vi.mocked(deps.readConfigFileSnapshot).mockRejectedValueOnce(failure);
@@ -74,7 +73,6 @@ export function reportUpdateCliHomeCleanupFailure(temporary: TempHomeEnv | undef
   if (!home) {
     return;
   }
-  // Preserve a bounded fixture inventory before outer teardown removes it.
   try {
     const inspect = (name: string) => {
       try {
@@ -115,7 +113,5 @@ export function reportUpdateCliHomeCleanupFailure(temporary: TempHomeEnv | undef
       entries,
       truncated,
     });
-  } catch {
-    // Diagnostics cannot replace the original cleanup failure.
-  }
+  } catch {}
 }

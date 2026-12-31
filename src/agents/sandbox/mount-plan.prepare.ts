@@ -20,7 +20,6 @@ import {
 export type SandboxMountPlan = {
   binds: string[];
   protectedTargets: string[];
-  /** Writable self-binds pinning protected mounts' ancestors; upgrade-safe like protectedTargets. */
   pinnedAncestors?: readonly string[];
   skippedBinds: string[];
   readOnlyWorkspaceSkillMounts: ReturnType<
@@ -29,13 +28,10 @@ export type SandboxMountPlan = {
   tmpfs: ReturnType<typeof resolveSandboxTmpfsMounts>;
 };
 
-/** Returns whether the Gateway sees a managed directory through a read-only bind. */
 function gatewaySourceIsReadOnly(
   namespace: readonly InspectedSandboxMount[],
   hostPath: string,
 ): boolean {
-  // Ancestors may not exist yet; the covering bind of their nearest existing
-  // parent is the one the engine would project.
   const source = resolveSandboxHostPathViaExistingAncestor(path.resolve(hostPath));
   const covering = namespace
     .filter((entry) => isPathInside(entry.destination, source))
@@ -69,18 +65,13 @@ export async function prepareSandboxMountPlanFilesystem(
     selection.readOnlyWorkspaceSkillMounts.some((mount) => mount.containerPath === skillTarget)
       ? path.join(params.workspaceDir, relativeSkillMount)
       : undefined;
-  // A Gateway read-only bind under the workspace is already projected as its own
-  // mountpoint (with its writable children intact), so it needs no extra pin.
   const ancestors = resolveProtectedMountAncestors(selection.mounts).filter(
     (ancestor) => !namespace || !gatewaySourceIsReadOnly(namespace, ancestor.hostPath),
   );
   for (const ancestor of ancestors) {
-    // The managed scaffold below admits its whole ancestor chain once.
     if (managedSkillMount && isPathInside(ancestor.hostPath, managedSkillMount)) {
       continue;
     }
-    // Bind sources must exist before create; engines would otherwise create them
-    // root-owned (Docker) or refuse the bind (Podman). Symlinked ancestors fail closed.
     const owner = await openFsSafeRoot(ancestor.ownerHostPath, {
       mode: 0o755,
       mutationSymlinks: "reject",
@@ -89,9 +80,6 @@ export async function prepareSandboxMountPlanFilesystem(
     await owner.mkdir(ancestor.relativePath);
   }
   if (managedSkillMount) {
-    // Engine-created nested mountpoints can be owned by a different user namespace.
-    // Allocate the empty scaffold as its workspace owner before mounting read-only
-    // instructions, so normal workspace retention can later remove it without chmod.
     try {
       const workspace = await openFsSafeRoot(params.workspaceDir, {
         mode: 0o755,
@@ -100,7 +88,6 @@ export async function prepareSandboxMountPlanFilesystem(
       });
       await workspace.mkdir(relativeSkillMount);
     } catch (error) {
-      // Older fs-safe versions wrap traversal denials as path-alias failures.
       const permissionError = collectNestedErrorCandidates(error).find(
         (candidate) => hasErrnoCode(candidate, "EACCES") || hasErrnoCode(candidate, "EPERM"),
       );
@@ -146,7 +133,6 @@ export async function prepareSandboxMountPlanFilesystem(
     ancestors.map((ancestor) => normalizeMountContainerPath(ancestor.containerPath)),
   );
   for (const mount of selection.mounts) {
-    // Keep each self-bind ancestor directly before the first protected mount it pins.
     for (const ancestor of ancestorsByProtectedTarget.get(
       normalizeMountContainerPath(mount.containerPath),
     ) ?? []) {
@@ -186,8 +172,6 @@ export async function prepareSandboxMountPlanFilesystem(
       );
     }
   }
-  // Custom mounts retain their daemon-host contract. Protected instruction mounts
-  // win exact collisions; other explicit overrides match filesystem bridge policy.
   for (const bind of selection.custom) {
     const parsed = splitSandboxBindSpec(bind);
     const target = parsed ? normalizeMountContainerPath(parsed.container) : bind;

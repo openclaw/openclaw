@@ -38,8 +38,6 @@ root = Path(sys.argv[1]).resolve()
 file_count = int(sys.argv[sys.argv.index("--files") + 1]) if "--files" in sys.argv else 62000
 assert 2 <= file_count <= 100000
 if "--measure" in sys.argv:
-    # macOS native timing: every Git launch has its own wait4 CPU receipt,
-    # including native grandchildren. JS owner CPU/allocation is reported separately.
     assert sys.platform == "darwin", "native CPU wrapper currently uses macOS time -l"
     baseline = Path(sys.argv[sys.argv.index("--base-file") + 1]).resolve()
     assert baseline.is_file()
@@ -77,7 +75,6 @@ if "--measure" in sys.argv:
     assert samples > 0
     results = []
     for pair in range(samples):
-        # ABAB followed by BABA avoids always favoring the second filesystem read.
         for arm in (["base", "candidate"] if pair % 2 == 0 else ["candidate", "base"]):
             label = f"{pair}-{arm}"
             arm_root = run_root / label
@@ -236,7 +233,6 @@ assert 0 <= extra_packs <= 600_000
 if extra_packs:
     history = git(origin, "ls-tree", "-r", "--format=%(objectname)", "history").splitlines()
     for index in range(extra_packs):
-        # Duplicate historical objects model fragmented fetches without repacking the seed.
         objects = history[index::extra_packs]
         packed = subprocess.check_output(
             ["git", "-C", str(origin), "pack-objects", "--window=0", "--threads=1",
@@ -276,8 +272,6 @@ if "--advancing" in sys.argv:
     base = git(seed, "rev-parse", "HEAD~1")
     git(seed, "update-ref", "refs/heads/main", base)
     git(seed, "update-ref", "refs/remotes/origin/main", base)
-    # Bulk packs contain the old tree/history. Remove the clone's new-tip objects
-    # so refresh must actually acquire the advancing commit, not just update a ref.
     for pack in clone_packs:
         for suffix in (".pack", ".idx", ".rev", ".promisor"):
             pack.with_suffix(suffix).unlink(missing_ok=True)
@@ -285,8 +279,6 @@ if "--advancing" in sys.argv:
 linked = int(sys.argv[sys.argv.index("--linked-worktrees") + 1]) if "--linked-worktrees" in sys.argv else 0
 assert 0 <= linked <= extra_refs
 if linked:
-    # Seed the native layout once, then construct the same no-checkout metadata.
-    # Running worktree-add N times also scans the growing list N times during setup.
     directory = root / "linked"
     directory.mkdir()
     git(seed, "worktree", "add", "--no-checkout", str(directory / "session-0"), "synthetic-0")

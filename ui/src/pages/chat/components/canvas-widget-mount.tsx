@@ -52,8 +52,6 @@ function CanvasWidgetHost(props: {
   let container!: HTMLSpanElement;
   const [element, setElement] = createSignal<OpenClawCanvasWidgetView>();
   onSettled(() => {
-    // The predecessor belongs to this keyed mount, not to later property updates.
-    // Use a callback from the caller so this read does not create a lazy JSX memo.
     const inputKey = props.inputKey();
     const onElement = props.onElement;
     const retained =
@@ -67,13 +65,9 @@ function CanvasWidgetHost(props: {
     const prior =
       !retained && inputKey && container.isConnected ? parkedWidgets.get(inputKey) : undefined;
     if (prior && inputKey && prior.element.inputPreview && prior.element.previewFrame) {
-      // Move the already-painted inert view, not its markup. The real document
-      // loads in a different frame with its own permissions and private port.
       const layers = document.createElement("span");
       const cover = document.createElement("span");
       const output = document.createElement("span");
-      // Only the visible preview contributes geometry until the document paints.
-      // A history receipt can drop the provisional height before that happens.
       layers.style.cssText = "display:block;position:relative";
       cover.style.display = "contents";
       output.style.cssText = "position:absolute;inset:0;visibility:hidden";
@@ -116,8 +110,6 @@ function CanvasWidgetHost(props: {
         parkingRoot.style.cssText = "position:fixed;left:-100000px;top:0;pointer-events:none";
         document.body.append(parkingRoot);
       }
-      // Atomic moves retain the iframe while its transcript row changes identity.
-      // Reuse the last layout delivery rather than forcing layout during row teardown.
       const box = view.previewFrameSize ?? (view.previewFrame ?? container).getBoundingClientRect();
       const parkedContainer = document.createElement("div");
       parkedContainer.style.width = `${box.width}px`;
@@ -143,7 +135,6 @@ function CanvasWidgetHost(props: {
     >
       <Show when={element()} keyed>
         {(view) => {
-          // Bind after adoption so an outgoing row can park its existing widget first.
           spread(
             view,
             () => ({

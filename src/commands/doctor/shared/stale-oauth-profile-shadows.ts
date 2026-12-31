@@ -81,7 +81,6 @@ async function loadLegacyAuthProfileStore(
 
 function hasLegacyOAuthSidecarRef(raw: Record<string, unknown> | null, profileId: string): boolean {
   const profile = raw && isRecord(raw.profiles) ? raw.profiles[profileId] : undefined;
-  // Sidecar-backed profiles need legacy migration, never shadow cleanup.
   return (
     isRecord(profile) &&
     profile.type === "oauth" &&
@@ -227,8 +226,7 @@ function canSharedOAuthGrantReplaceLocal(local: OAuthCredential, main: OAuthCred
   ) {
     return false;
   }
-  const localProjectId = normalizeOptionalString(local.projectId);
-  if (localProjectId !== undefined && localProjectId !== normalizeOptionalString(main.projectId)) {
+  if (normalizeOptionalString(local.projectId) !== normalizeOptionalString(main.projectId)) {
     return false;
   }
   const localTokenEndpoint = normalizeOptionalString(local.tokenEndpoint);
@@ -322,18 +320,8 @@ function collectScopedUsageModels(stores: readonly AuthProfileStore[]): string[]
       if (resetModel) {
         models.add(resetModel);
       }
-      const otherModelCooldowns = (
-        stats as ProfileUsageStats & {
-          otherModelCooldowns?: ReadonlyArray<{ model?: unknown }>;
-        }
-      ).otherModelCooldowns;
-      if (Array.isArray(otherModelCooldowns)) {
-        for (const entry of otherModelCooldowns) {
-          const secondaryModel = normalizeOptionalString(entry?.model);
-          if (secondaryModel) {
-            models.add(secondaryModel);
-          }
-        }
+      for (const { model } of stats.otherModelCooldowns ?? []) {
+        models.add(model);
       }
     }
   }
@@ -534,7 +522,6 @@ function removeStaleProfilesFromStore(params: {
   return removedProfileIds;
 }
 
-/** Format warnings for stale per-agent OAuth profile shadows. */
 export function collectStaleOAuthProfileShadowWarnings(params: {
   hits: StaleOAuthProfileShadow[];
   doctorFixCommand: string;
@@ -545,7 +532,6 @@ export function collectStaleOAuthProfileShadowWarnings(params: {
   );
 }
 
-/** Remove stale per-agent OAuth profile shadows after rechecking each locked store. */
 export async function repairStaleOAuthProfileShadows(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

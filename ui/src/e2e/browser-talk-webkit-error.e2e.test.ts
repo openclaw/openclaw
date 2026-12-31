@@ -1,4 +1,3 @@
-// Real Chromium UI and local WebRTC peer; injected legacy WebKit acquisition failure.
 import { expect, it } from "vitest";
 import {
   createTalkRegressionSuite,
@@ -80,14 +79,11 @@ suite.define(() => {
           const retiredButton = await recovery.elementHandle();
           await page.getByRole("button", { name: "Dismiss voice input error" }).click();
           await expect.poll(() => alert.count()).toBe(0);
-          // A queued activation of the retired control cannot regain consent.
           await retiredButton!.evaluate((button) => (button as HTMLButtonElement).click());
           await retiredButton!.dispose();
           expect(await requests()).toHaveLength(1);
           await expectNoSession();
         } else {
-          // Use a real pointer activation; the owner unit test covers the
-          // pre-render double-click race, and this checks stale DOM activation.
           const retiredButton = await recovery.elementHandle();
           await recovery.click();
           await retiredButton!.evaluate((button) => (button as HTMLButtonElement).click());
@@ -98,8 +94,6 @@ suite.define(() => {
               .toContain("Microphone access is blocked");
             await expectNoSession();
           } else {
-            // The error-state activity also renders a listening marker; it is not
-            // evidence that the recovery allocated its new provider session.
             await gateway.waitForRequest("talk.client.create");
             await expect.poll(() => alert.count()).toBe(0);
             await expect

@@ -247,7 +247,6 @@ describe("SQLite session participants", () => {
         throw new Error("rollback schema");
       }, target),
     ).toThrow("rollback schema");
-    // Retry before a cache read can observe the rolled-back schema version.
     contribute(target, profile("a"), 10);
     contribute(sibling, profile("a"), 10);
     database.db
@@ -701,7 +700,6 @@ describe("SQLite session participants", () => {
       sql.includes('from "session_participants"'),
     );
     runOpenClawAgentWriteTransaction(() => {
-      // The second transfer consumes the aggregate written earlier in this transaction.
       for (const keys of [
         [canonical.sessionKey, first.sessionKey, second.sessionKey],
         [first.sessionKey],

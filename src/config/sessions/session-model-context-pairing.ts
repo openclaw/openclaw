@@ -24,13 +24,11 @@ type CompactFrame = {
 export type ModelContextPairingFacts = ReadonlyMap<AgentMessage, Owner>;
 
 type ModelContextPairing = {
-  /** False means this append needs the canonical history before the cache can be reused. */
   append: (messages: readonly AgentMessage[]) => boolean;
   retain: (messages: readonly AgentMessage[]) => void;
   read: () => ModelContextPairingFacts;
 };
 
-/** Keep occurrence evidence, never old result bodies or a frame's unbounded remainder. */
 function compactFrame(
   frame: Frame,
   identity: OwnedResult,
@@ -90,7 +88,6 @@ function compactFrame(
   };
 }
 
-/** Incremental canonical pairing for a bounded context; unusual displaced results can reseed. */
 export function createModelContextPairing(
   messages: readonly AgentMessage[],
   retainedMessages: readonly AgentMessage[],
@@ -129,7 +126,6 @@ export function createModelContextPairing(
     const bounded: CompactFrame[] = [];
     let count = 0;
     let bytes = 0;
-    // Retained frames already fit the context window. Bound only discarded prefix evidence.
     for (let index = frames.length - 1; index >= 0; index -= 1) {
       const frame = frames[index]!;
       const occurrences = frame.assistant.content.length;

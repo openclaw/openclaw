@@ -10,13 +10,11 @@ type SystemPromptToolListParams = {
   acpSpawnRuntimeEnabled: boolean;
 };
 
-/** Server-level guidance an MCP server published in its initialize result. */
 export type McpServerInstruction = {
   server: string;
   instructions: string;
 };
 
-/** Render the visible tool list with stable core ordering and caller-provided names. */
 export function buildSystemPromptToolLines(params: SystemPromptToolListParams): string[] {
   const { visibleTools, availableTools, promptSurface, acpSpawnRuntimeEnabled } = params;
   const coreToolSummaries: Record<string, string> = {
@@ -35,7 +33,6 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     process: "Control background exec",
     web_search: "Web search",
     web_fetch: "Fetch/extract URL",
-    // Channel docking: add login tools here when a channel needs interactive linking.
     browser: "Control browser",
     screen: "Drive operator web UI",
     theme: "List, select, and create appearance themes",
@@ -71,7 +68,6 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   };
 
   const toolOrder = Object.keys(coreToolSummaries);
-  // These summaries retain alphabetical extra-tool placement after the ordered core list.
   const summaries: Record<string, string> = {
     ...coreToolSummaries,
     wait: "Resume a suspended Code Mode exec",
@@ -87,7 +83,6 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   });
 }
 
-/** Tool availability and setup guidance share the admitted prompt surface. */
 export function buildSystemPromptToolingSection(params: {
   includeToolGuidance: boolean;
   toolLines: string[];
@@ -95,6 +90,7 @@ export function buildSystemPromptToolingSection(params: {
   promptSurface: AgentPromptSurfaceKind;
   availableTools: ReadonlySet<string>;
   webSearchUnconfigured?: boolean;
+  controlUiLinkBase?: string | null;
   mcpServerInstructions?: readonly McpServerInstruction[];
 }): string[] {
   const {
@@ -119,6 +115,11 @@ export function buildSystemPromptToolingSection(params: {
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),
           "A Tools section in AGENTS.md guides usage. It never makes a tool available.",
+          ...(availableTools.has("web_fetch")
+            ? [
+                "Provider-hosted web tools cannot reach internal URLs. Use OpenClaw's `web_fetch` for localhost, private networks, and tailnet hosts (*.ts.net, 100.64.0.0/10) when fetch policy permits; report a policy denial.",
+              ]
+            : []),
           ...(mcpServerInstructions.length > 0
             ? [
                 "",
@@ -134,7 +135,9 @@ export function buildSystemPromptToolingSection(params: {
       : []),
     ...(params.webSearchUnconfigured && !availableTools.has("web_search")
       ? [
-          "`web_search` is unavailable until web search is configured: `openclaw configure --section web` or Settings → Ask OpenClaw.",
+          params.controlUiLinkBase === null
+            ? "`web_search` is unavailable until web search is configured. If the user needs search, direct them to run `openclaw configure --section web`."
+            : `\`web_search\` is unavailable until web search is configured. If the user needs search, direct them to the Control UI Plugins page${params.controlUiLinkBase ? ` (${params.controlUiLinkBase}/plugins?category=web&capabilities=web-search)` : ""} to choose a web search plugin. For this setup suggestion, do not recommend a specific plugin or offer an install card. If the user explicitly asks to install a named plugin, follow the normal install flow. Terminal alternative: \`openclaw configure --section web\`.`,
         ]
       : []),
   ];

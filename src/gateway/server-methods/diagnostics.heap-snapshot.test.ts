@@ -25,6 +25,7 @@ import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayRequestOptions } from "./types.js";
 
 const native = vi.hoisted(() => ({ write: vi.fn(), warn: vi.fn() }));
@@ -33,8 +34,6 @@ vi.mock("node:v8", async (importOriginal) => ({
   writeHeapSnapshot: native.write,
   getHeapSpaceStatistics: () => [],
 }));
-// Mocked captures must not clear the test worker's own profiler state. Only the worker relay
-// domain reaches a real session, because it addresses the real Worker under test.
 vi.mock("node:inspector/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:inspector/promises")>();
   return {
@@ -121,14 +120,10 @@ async function request(
 }
 
 function expectUnavailable(respond: Awaited<ReturnType<typeof request>>, reason: string) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "UNAVAILABLE",
-      details: { reason, cleanupFailed: false },
-    }),
-  );
+  expectRpcError(respond, {
+    code: "UNAVAILABLE",
+    details: { reason, cleanupFailed: false },
+  });
 }
 
 const workers = new Set<import("node:worker_threads").Worker>();
@@ -212,26 +207,17 @@ describe("diagnostics.heapSnapshot", () => {
   ])("rejects $role/$scopes before native work", async (options) => {
     const respond = await request(options);
     expect(native.write).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: options.role === "node" ? "INVALID_REQUEST" : "FORBIDDEN" }),
-    );
+    expectRpcError(respond, { code: options.role === "node" ? "INVALID_REQUEST" : "FORBIDDEN" });
   });
 
   it("rejects path-controlling params", async () => {
     const respond = await request({ params: { path: "/tmp/override" } });
     expect(native.write).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST" }),
-    );
+    expectRpcError(respond, { code: "INVALID_REQUEST" });
   });
 
   it("writes a native snapshot without enabling heap sampling, privately and with cooldown", async () => {
     const stat = fs.stat.bind(fs);
-    // Model queued allocations running after native capture while metadata is awaited.
     vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
       const result = await stat(...args);
       if (String(args[0]).endsWith(".heapsnapshot")) {
@@ -241,17 +227,13 @@ describe("diagnostics.heapSnapshot", () => {
     });
     const respond = await request({ params: { reason: "retention baseline" } });
     const result = respond.mock.calls[0]?.[1];
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      {
-        path: expect.stringMatching(/heap-.*\.heapsnapshot$/),
-        sizeBytes: 16,
-        heapUsedBefore: 1024,
-        heapUsedAfter: 1024,
-        elapsedMs: 25,
-      },
-      undefined,
-    );
+    expectRpcResult(respond, {
+      path: expect.stringMatching(/heap-.*\.heapsnapshot$/),
+      sizeBytes: 16,
+      heapUsedBefore: 1024,
+      heapUsedAfter: 1024,
+      elapsedMs: 25,
+    });
     expect(path.dirname(result.path)).toBe(path.join(stateDir, "diagnostics"));
     if (process.platform !== "win32") {
       expect((await fs.stat(result.path)).mode & 0o777).toBe(0o600);
@@ -309,11 +291,7 @@ describe("diagnostics.heapSnapshot", () => {
     expectUnavailable(await request(), "capture-failed");
     expect(await fs.readdir(path.join(stateDir, "diagnostics"))).toEqual([]);
     clock += 60_001;
-    expect(await request()).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({ sizeBytes: 16 }),
-      undefined,
-    );
+    expectRpcResult(await request(), expect.objectContaining({ sizeBytes: 16 }));
   });
 
   it("writes one direct worker's snapshot privately and with the shared cooldown", async () => {
@@ -327,19 +305,15 @@ describe("diagnostics.heapSnapshot", () => {
       params: { threadId: worker.threadId, reason: "worker retention" },
     });
     const result = respond.mock.calls[0]?.[1];
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      {
-        path: expect.stringMatching(/heap-.*\.heapsnapshot$/),
-        sizeBytes: expect.any(Number),
-        threadId: worker.threadId,
-        script: "other",
-        heapUsedBefore: expect.any(Number),
-        heapUsedAfter: expect.any(Number),
-        elapsedMs: expect.any(Number),
-      },
-      undefined,
-    );
+    expectRpcResult(respond, {
+      path: expect.stringMatching(/heap-.*\.heapsnapshot$/),
+      sizeBytes: expect.any(Number),
+      threadId: worker.threadId,
+      script: "other",
+      heapUsedBefore: expect.any(Number),
+      heapUsedAfter: expect.any(Number),
+      elapsedMs: expect.any(Number),
+    });
     expect(native.write).not.toHaveBeenCalled();
     expect(native.warn).toHaveBeenCalledWith(
       expect.stringContaining("worker heap snapshot"),
@@ -466,14 +440,10 @@ try {
       return handle;
     });
     const respond = await request({ params: { threadId: worker.threadId } });
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "UNAVAILABLE",
-        details: { reason: "cleanup-failed", cleanupFailed: true },
-      }),
-    );
+    expectRpcError(respond, {
+      code: "UNAVAILABLE",
+      details: { reason: "cleanup-failed", cleanupFailed: true },
+    });
     expect(await diagnosticsFiles()).toEqual([]);
   });
 
@@ -518,21 +488,13 @@ try {
             : "worker-not-found",
       );
       expect(await diagnosticsFiles()).toEqual([]);
-      expect(await request()).toHaveBeenCalledWith(
-        true,
-        expect.objectContaining({ sizeBytes: 16 }),
-        undefined,
-      );
+      expectRpcResult(await request(), expect.objectContaining({ sizeBytes: 16 }));
     },
   );
 
   it.each([0, -1, 1.5, "1"])("rejects threadId %s", async (threadId) => {
     const respond = await request({ params: { threadId } });
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST" }),
-    );
+    expectRpcError(respond, { code: "INVALID_REQUEST" });
   });
 
   it.for([
@@ -685,9 +647,9 @@ try {
   ])("captures a native snapshot: $name", { timeout: 30_000 }, async ({ tracking }, { signal }) => {
     vi.restoreAllMocks();
     const ownerUrl = resolveRuntimeWorkerUrl(diagnosticProfileEntrypoints.snapshot);
-    let sealedPath: string | undefined;
+    let statePath: string | undefined;
     if (!tracking) {
-      sealedPath = openOpenClawStateDatabase().path + ".seal";
+      statePath = openOpenClawStateDatabase().path;
       await closeOpenClawStateDatabaseAsync();
     }
     const cpuOwnerUrl = resolveRuntimeWorkerUrl(diagnosticProfileEntrypoints.cpu);
@@ -698,14 +660,14 @@ import { Session, url } from 'node:inspector/promises';
 import path from 'node:path';
 import { captureDiagnosticHeapSnapshot } from ${JSON.stringify(ownerUrl.href)};
 const tracking = ${JSON.stringify(tracking)};
-const sealedPath = ${JSON.stringify(sealedPath)};
-let sealBefore;
+const statePath = ${JSON.stringify(statePath)};
+let stateBefore;
 if (!tracking) {
-  sealBefore = await readFile(sealedPath, 'utf8');
+  stateBefore = await readFile(statePath);
   const { captureDiagnosticCpuProfile } = await import(${JSON.stringify(cpuOwnerUrl.href)});
   const cpu = await captureDiagnosticCpuProfile({ windows: 1, windowMs: 100, signal: new AbortController().signal, hasAuthority: () => true });
   assert.equal(cpu.status, 'complete', JSON.stringify(cpu));
-  assert.equal(await readFile(sealedPath, 'utf8'), sealBefore);
+  assert.deepEqual(await readFile(statePath), stateBefore);
 }
 if (tracking) assert.equal(process.versions.bun, undefined, 'V8 tracking regression requires real Node');
 else assert.equal(process.versions.bun ?? null, ${JSON.stringify(process.versions.bun ?? null)});
@@ -717,7 +679,7 @@ try {
   const tracked = await observer?.post('Runtime.evaluate', { expression: 'globalThis.snapshotMarker' });
   const outcome = await captureDiagnosticHeapSnapshot({ signal: new AbortController().signal, hasAuthority: () => true });
   assert.equal(outcome.status, 'complete', JSON.stringify(outcome));
-  if (sealedPath) assert.equal(await readFile(sealedPath, 'utf8'), sealBefore);
+  if (statePath) assert.deepEqual(await readFile(statePath), stateBefore);
   const result = outcome.result;
   const metadata = await stat(result.path);
   assert.ok(result.sizeBytes > 0);
@@ -763,10 +725,7 @@ try {
         },
         undefined,
       );
-      expect(inspection?.startupMetrics).toMatchObject({
-        stateIntegrityCheckCount: 0,
-        stateSealCount: 1,
-      });
+      expect(inspection?.schemas).toEqual({ incompatible: [], indeterminate: [] });
     }
   });
 });

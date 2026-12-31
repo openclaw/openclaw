@@ -972,6 +972,7 @@ describe("stale OAuth profile shadow doctor repair", () => {
         return await originalReaddir(...args);
       });
     } else {
+      await cleanupSessionStateForTest({ stateDir });
       await fs.rm(path.join(stateDir, "agents"), { recursive: true, force: true });
     }
 
@@ -1138,6 +1139,76 @@ describe("stale OAuth profile shadow doctor repair", () => {
     const scan = await scanStaleOAuthProfileShadows({ cfg: {}, now });
     expect(scan.hits).toEqual([]);
   });
+
+  it("keeps an implicit Gemini project when the shared copy would select a quota project", async () => {
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    const mainDir = path.join(stateDir, "agents", "main", "agent");
+    const id = "google-gemini-cli:work";
+    const local = shadowStore(id, now, "child", { expires: now + 600_000 });
+    writePersistedAuthProfileStoreRaw(shadowStore(id, now, "main", { projectId: "shared-quota" }));
+    writePersistedAuthProfileStoreRaw(local, mainDir);
+
+    expect((await scanStaleOAuthProfileShadows({ cfg: {}, now })).hits).toEqual([]);
+    expect((await repairStaleOAuthProfileShadows({ cfg: {} })).changes).toEqual([]);
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual(local.profiles);
+  });
+
+  it.each([true, false])(
+    "checks the persisted secondary model cooldown before retirement (secondary: %s)",
+    async (secondary) => {
+      writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+      const mainDir = path.join(stateDir, "agents", "main", "agent");
+      const id = "google:work";
+      const other = "google:personal";
+      const work = oauthCredential({
+        provider: "google",
+        accountId: "work",
+        email: "work@example.com",
+      });
+      const personal = oauthCredential({
+        provider: "google",
+        accountId: "personal",
+        email: "personal@example.com",
+      });
+      const cooldown = { cooldownModel: "model-a", cooldownReason: "rate_limit" as const };
+      writePersistedAuthProfileStoreRaw({
+        version: 1,
+        profiles: { [id]: work, [other]: personal },
+        usageStats: {
+          [id]: { lastUsed: now - 60_000 },
+          [other]: { ...cooldown, cooldownUntil: now + 900_000, lastUsed: now - 30_000 },
+        },
+      });
+      writePersistedAuthProfileStoreRaw(
+        {
+          version: 1,
+          profiles: { [id]: work },
+          usageStats: {
+            [id]: {
+              ...cooldown,
+              cooldownUntil: now + 600_000,
+              lastUsed: now - 60_000,
+              ...(secondary
+                ? {
+                    otherModelCooldowns: [
+                      { model: "model-b", at: now + 300_000, reason: "rate_limit" as const },
+                    ],
+                  }
+                : {}),
+            },
+          },
+        },
+        mainDir,
+      );
+
+      const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+      expect(hits.map((hit) => hit.profileId)).toEqual(secondary ? [] : [id]);
+      await repairStaleOAuthProfileShadows({ cfg: {} });
+      expect(loadPersistedAuthProfileStore(mainDir)?.profiles[id]).toEqual(
+        secondary ? work : undefined,
+      );
+    },
+  );
 
   it("preserves a local profile when a competing profile's model-scoped cooldown hides a cross-model order flip", async () => {
     const sharedWork = oauthCredential({

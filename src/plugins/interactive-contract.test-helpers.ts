@@ -1,4 +1,3 @@
-/** Shared helpers for interactive plugin contract tests. */
 type ConversationBindingHelpers = {
   requestConversationBinding: (...args: unknown[]) => unknown;
   detachConversationBinding: (...args: unknown[]) => unknown;
@@ -17,7 +16,6 @@ type BaseInteractiveContext<TChannel extends string> = ConversationBindingHelper
 
 export type TelegramInteractiveHandlerContext = BaseInteractiveContext<"telegram"> & {
   callbackId: string;
-  senderUsername?: string;
   threadId?: number;
   isGroup?: boolean;
   isForum?: boolean;

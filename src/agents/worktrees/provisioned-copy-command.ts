@@ -4,8 +4,6 @@ import { createInterface } from "node:readline";
 import { hasErrnoCode } from "../../infra/errno.js";
 import type { ProvisionCopyDetails } from "../../infra/fs-safe-copy-worker-contract.js";
 
-// Only descriptor numbers cross stdin. FD 3 pins the parent's procfs descriptor table.
-// Forking cp here avoids copying the large Gateway's page tables for every batch.
 const command = `test -d "/proc/self/fd/3/$1" || exit 77
 version=$(cp --version 2>/dev/null) || exit 78
 case "$version" in 'cp (GNU coreutils)'*) ;; *) exit 78 ;; esac
@@ -86,7 +84,6 @@ export function createProvisionCopyCommand(
       }
       throw new Error("Provisioning copy returned no batch receipt");
     } catch (error) {
-      // A failed pipe is not settlement: cp may still hold the staging directory.
       stdin.end();
       await closed;
       throw failure ?? error;
@@ -126,7 +123,6 @@ export function createProvisionCopyCommand(
         });
         if (details) {
           for (const [index, source] of sources.entries()) {
-            // Older cp has no transfer report; never label an unobserved result a clone.
             const method = methods.length === sources.length ? methods[index] : undefined;
             const kind =
               method === "yes"
@@ -154,8 +150,6 @@ export function createProvisionCopyCommand(
                       : ("unknown" as const);
               details.reflinkFallbackErrno = errno(method);
               if (method === "unsupported") {
-                // Older cp discards errno. One clone-only probe retains descriptor custody;
-                // its result is separate because a retry cannot prove the original errno.
                 details.reflinkFallbackProbeErrno = "unknown";
                 stdin.write(`?${target}\n${source.fd}\n`);
                 await receive(".", (line) => {

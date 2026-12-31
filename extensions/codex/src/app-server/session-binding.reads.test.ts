@@ -107,6 +107,49 @@ function createReadFixture() {
   return { state, store, readValue, syncLookup, lookup, lookupMany };
 }
 
+it("reads only matching rows when checking native thread ownership", async () => {
+  const { state } = await createPersistedState("thread-owner", 64);
+  const own = { kind: "conversation" as const, bindingId: "current" };
+  const other = { kind: "session" as const, agentId: "main", sessionId: "other" };
+  const entriesRead: string[] = [];
+  const trackEntries = <T extends { key: string }>(entries: T[]): T[] => {
+    entriesRead.push(...entries.map(({ key }) => key));
+    return entries;
+  };
+  const readAll = state.asyncReads.entries;
+  vi.spyOn(state.asyncReads, "entries").mockImplementation(async () =>
+    trackEntries(await readAll()),
+  );
+  const store = createLazyCodexAppServerBindingStore({
+    ...state,
+    asyncReads: {
+      ...state.asyncReads,
+      entriesInKeyRange: async (range) =>
+        trackEntries(await state.asyncReads.entriesInKeyRange(range)),
+    },
+  });
+  for (let index = 0; index < 32; index++) {
+    state.register(
+      `session:main:unrelated-${index}`,
+      activeRow({
+        threadId: `unrelated-${index}`,
+        cwd: "/repo",
+        agentWorkspaceDeveloperInstructions: "x".repeat(26_000),
+      }),
+    );
+  }
+  const binding = { threadId: "target", cwd: "/repo" };
+  state.register(bindingStoreKey(own), activeRow(binding));
+  await expect(state.asyncReads.lookup(bindingStoreKey(own))).resolves.toEqual(activeRow(binding));
+  await expect(store.hasOtherThreadOwner("target", own)).resolves.toBe(false);
+  expect(entriesRead.splice(0)).toEqual([bindingStoreKey(own)]);
+  state.register(bindingStoreKey(other), activeRow(binding));
+  await expect(store.hasOtherThreadOwner("target", own)).resolves.toBe(true);
+  expect(entriesRead.splice(0)).toEqual([bindingStoreKey(own), bindingStoreKey(other)]);
+  await expect(store.hasOtherThreadOwner("missing", own)).resolves.toBe(false);
+  expect(entriesRead).toEqual([]);
+});
+
 it.each([
   ["thread", "thread-new", "client-old", "client-old"],
   ["physical client", "thread-old", "client-new", "client-old"],

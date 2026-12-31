@@ -351,7 +351,6 @@ export function registerAbortAcpCases({
       await entered.promise;
       const signaledBeforeAcpWait = native.abortSignal.aborted;
       if (!signaledBeforeAcpWait) {
-        // A regression leaves real parent work alive during the ACP wait.
         await registerSubagentRun({
           runId: "during-acp-wait",
           childSessionKey: "agent:main:subagent:during-acp-wait",

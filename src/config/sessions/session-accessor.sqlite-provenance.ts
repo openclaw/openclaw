@@ -1,13 +1,15 @@
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasStoredTranscriptEvents } from "./session-accessor.sqlite-transcript-presence.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
+import { isDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import {
   sessionEntryWindowColumns,
   type SessionEntryWindowFacts,
   type SessionEntryWindowRow,
 } from "./session-entry-window.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 type SessionEntryWindowFactSelection = {
@@ -20,7 +22,7 @@ const sessionEntryWindowFactSelections = sessionEntryWindowColumns.map(
 );
 
 export function selectSessionEntryWindowFacts(database: Pick<OpenClawAgentDatabase, "db">) {
-  return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+  return getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_windows")
     .select(sessionEntryWindowFactSelections)
     .as("entry_window");
@@ -32,7 +34,6 @@ type JoinedSessionEntryWindow = {
     | null;
 };
 
-/** Detach the scalar LEFT JOIN projection from the canonical node columns. */
 export function takeSessionEntryWindowFacts(
   row: JoinedSessionEntryWindow & { session_key: string },
 ): SessionEntryWindowRow | null {
@@ -56,8 +57,6 @@ type SessionProvenanceRow = {
 
 export function bindSessionEntryProvenance(entry: SessionEntry): SessionProvenanceRow {
   const hookSource = entry.hookExternalContentSource;
-  // Existing session schemas only admit Gmail/webhook; retain explicit email
-  // as generic untrusted provenance instead of dropping its security marker.
   const persistedHookSource = hookSource === "email" ? "webhook" : hookSource;
   return {
     session_entry_provenance: 1,
@@ -88,7 +87,7 @@ export function prepareSessionEntryWindowRow<
   postimage: SessionEntryWindowRow;
   changed: boolean;
 } {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(params.database.db);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(params.database.db);
   const actor = readSessionActorTransactionState(params.database, {
     sessionId: params.entry.sessionId,
   });
@@ -104,17 +103,19 @@ export function prepareSessionEntryWindowRow<
             .select(sessionEntryWindowColumns)
             .where("session_id", "=", params.entry.sessionId),
         );
+  if (existingRoot && isDeletedSessionStateKey(existingRoot.session_key, params.entry.sessionId)) {
+    throw new Error(
+      `Session ${params.entry.sessionId} was deleted and its history is still being removed. Try again in a few minutes.`,
+    );
+  }
   const transcriptUpdatedAt =
     existingRoot && !actor && params.stagedTranscriptUpdatedAt !== undefined
       ? Math.max(existingRoot.transcript_updated_at ?? 0, params.stagedTranscriptUpdatedAt)
       : (existingRoot?.transcript_updated_at ?? null);
-  // Registry writes snapshot the current transcript watermark so recovery can
-  // distinguish same-millisecond transcript writes before and after this row.
   let row = {
     ...params.boundSessionRow,
     transcript_observed_at: transcriptUpdatedAt ?? params.entry.updatedAt,
   };
-  // Updates cannot prove provenance for a migrated transcript. Known exclusion metadata is monotonic.
   if (
     existingRoot?.session_entry_provenance === 0 &&
     (params.previousEntry?.sessionId === params.entry.sessionId ||
@@ -149,7 +150,6 @@ export function prepareSessionEntryWindowRow<
       !existingRoot ||
       Object.entries(row).some(
         ([key, value]) =>
-          // Conflict updates retain creation time and, for metadata patches, window ownership.
           key !== "created_at" &&
           !(params.retainOwner && key === "session_key") &&
           previous.get(key) !== value,

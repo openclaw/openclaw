@@ -36,7 +36,6 @@ export function createWatchdogClock() {
         if (nativeDepth > 0) {
           return nativeSetTimeout(callback, delayMs, ...args);
         }
-        // Use a genuine, already-cleared handle without leaving a native timer running.
         const handle = nativeSetTimeout(() => {}, 0);
         nativeClearTimeout(handle);
         timers.set(handle, { at: now + (delayMs ?? 0), callback: () => callback(...args) });
@@ -83,7 +82,6 @@ export function createWatchdogClock() {
         nativeDepth--;
       }
     },
-    // A suspended event loop observes elapsed time before it can dispatch overdue timers.
     jump: (ms: number) => {
       now += ms;
     },

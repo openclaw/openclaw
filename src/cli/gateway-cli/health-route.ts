@@ -1,6 +1,5 @@
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 
-/** Run the successful JSON path without loading text presentation modules. */
 export async function runGatewayHealthJsonRoute(
   args: {
     rpc: Parameters<typeof import("../gateway-rpc.js").callGatewayFromCliWithTransport>[1];
@@ -50,6 +49,7 @@ export async function runGatewayHealthJsonRoute(
       config: rpc.config ?? (await readNonObservingHealthConfig()),
       runtime,
       timeoutMs: Number(rpc.timeout ?? "10000"),
+      ...(rpc.url ? { url: rpc.url } : {}),
       token: rpc.token,
       password: rpc.password,
       localPortOverride: rpc.localPortOverride,

@@ -144,7 +144,6 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
       if (closed) {
         return { expires: performance.now() + GROUP_META_TTL_MS };
       }
-      // Baileys uses this cache for sender-key recipients, not just display metadata.
       if (revision !== cacheRevision) {
         return entry;
       }

@@ -20,7 +20,6 @@ export function usePostgresFixture() {
     cleanups,
     nativeDatabase,
     connection() {
-      // Exercise the real connection methods without starting a bridge.
       const db = Object.create(PostgresSyncConnection.prototype) as PostgresSyncConnection;
       Object.defineProperties(db, {
         [Symbol.for("openclaw.postgres-sync-connection")]: { value: true },

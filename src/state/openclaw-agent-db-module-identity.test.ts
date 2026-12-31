@@ -23,7 +23,6 @@ it("shares agent ownership, worker publication, reclamation queues, and commit o
       path.join(root, "plugin.ts"),
       'export * from "openclaw/plugin-sdk/sqlite-runtime";\n',
     );
-    // Standalone/watch still needs the packaged graph, rebuilt from current source.
     if (hostUrl.pathname.endsWith(".ts")) {
       const { build } = await import("tsdown");
       const dist = path.join(root, "dist");

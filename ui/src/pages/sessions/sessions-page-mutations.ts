@@ -1,7 +1,10 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { requestCloudWorkerStop } from "../../components/cloud-worker-stop.runtime.ts";
+import {
+  discardUnsavedGeneration,
+  requestCloudWorkerStop,
+  stopCloudWorkerMessage,
+} from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import {
@@ -9,12 +12,12 @@ import {
   withBoundAutomationNotice,
 } from "../../components/session-automation-confirm.tsx";
 import {
-  formatBatchSessionRemovalError,
+  formatBatchSessionDeleteErrors,
   withSessionWorkspaceRecovery,
 } from "../../components/session-workspace-recovery.runtime.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
-import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import { resolveSessionDisplayName, resolveSessionRowTitle } from "../../lib/session-display.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccessRequest,
@@ -59,7 +62,6 @@ type SessionsPageMutationHost = {
   ) => void;
 };
 
-/** Commands retain the page's synchronous scope authority and settlement policy. */
 export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   const {
     application,
@@ -165,7 +167,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       only && rows.length === 1
         ? {
             title: t("sessionsView.deleteSessionTitle", {
-              session: normalizeOptionalString(only.label) ?? only.key,
+              session: resolveSessionRowTitle(only),
             }),
             message: sessionDeleteConfirmationMessage(rows),
           }
@@ -179,8 +181,6 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     return deleteSessions(rows.filter((row) => state.selectedSessions.get(row.key) === row));
   }
 
-  // Selections keep captured row copies across same-incarnation refreshes;
-  // automation facts come from the roster row for that incarnation when present.
   function currentAutomationFlag(row: SessionDeleteRow): boolean | undefined {
     const current = state.result?.sessions.find(
       (entry) => entry.key === row.key && entry.sessionId === row.sessionId,
@@ -188,7 +188,6 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     return (current ?? row).hasAutomation;
   }
 
-  // Bound automations turn the delete confirm into an explicit pause warning.
   function confirmDelete(
     prompt: { title: string; message: string },
     rows: readonly SessionDeleteRow[],
@@ -206,7 +205,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
         sessions: rows.map((row) => ({
           key: row.key,
           agentId: sessionAgentId(row.key, scope.context),
-          label: normalizeOptionalString(row.label) ?? row.key,
+          label: resolveSessionRowTitle(row),
           hasAutomation: currentAutomationFlag(row),
         })),
         gateway: scope.gateway,
@@ -269,7 +268,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
               action: "delete",
               session: {
                 ...row,
-                label: row.label || row.displayName || row.key,
+                label: resolveSessionRowTitle(row),
                 agentId: requests[0]!.agentId,
               },
               scope,
@@ -290,9 +289,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       return result.errors.length > 0
         ? {
             status: "failed",
-            error: result.errors
-              .map(({ error }) => formatBatchSessionRemovalError(error))
-              .join("; "),
+            error: formatBatchSessionDeleteErrors(rows, result.errors),
           }
         : "completed";
     });
@@ -303,22 +300,16 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     if (!scope || state.loading || sessionMutations.pending || state.preparingArchivedDelete) {
       return;
     }
-    // The rendered list is bounded by the page's limit filter; re-enumerate the
-    // full archived set so "all archived" means all of them. Any abnormal page
-    // (failure, non-advancing offset) aborts: deleting a partial enumeration
-    // would silently violate the "all archived" contract.
     state.preparingArchivedDelete = true;
     let rows: GatewaySessionRow[];
     try {
-      // One options snapshot for every page: filter edits made while pages load
-      // must not mix populations; a deep link never narrows "all archived".
       const {
         search: _deepLinkSearch,
         agentId: _linkedAgentId,
         ...filters
       } = sessionListOptions(scope.context);
       const agentId = scope.context.agentSelection.state.scopeId?.trim();
-      const listOptions = { ...filters, ...(agentId ? { agentId } : {}) };
+      const listOptions = { ...filters, ...(agentId ? { agentId } : {}), excludeSubagents: true };
       const listed = await fetchPagedSessionRows({
         list: (offset) => scope.sessions.list({ ...listOptions, limit: 1000, offset }),
         isCurrent: () => isRequestScopeCurrent(scope),
@@ -355,7 +346,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   }
 
   async function deleteSessionFromMenu(row: GatewaySessionRow) {
-    const label = normalizeOptionalString(row.label) ?? row.key;
+    const label = resolveSessionRowTitle(row);
     const scope = captureRequestScope({ allowDeferred: true });
     if (
       !scope ||
@@ -381,11 +372,12 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     }
     const scope = captureRequestScope();
     const session = resolveSessionDisplayName(row.key, row);
+    const discardGeneration = discardUnsavedGeneration(row);
     if (
       !scope ||
       !(await confirmMutation({
         title: t(`${stopAction.copyKey}Confirm`, { session }),
-        message: t(`${stopAction.copyKey}Description`),
+        message: stopCloudWorkerMessage(stopAction, discardGeneration),
         details: t("sessionsView.stopCloudWorkerTarget", { session }),
         confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
         signal: scope.signal,
@@ -394,6 +386,13 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       mutationAccessError(scope, stopAction)
     ) {
       return;
+    }
+    const current = state.result?.sessions.find((entry) => entry.key === row.key);
+    if (
+      discardGeneration !== undefined &&
+      discardUnsavedGeneration(current) !== discardGeneration
+    ) {
+      return publishRequestError(scope, t("sessionsView.stopCloudWorkerStale", { session }));
     }
     return sessionMutations.run(scope, async () => {
       const agentId = resolveUiSessionRowAgentId(row, sessionPathAgentId(row.key, scope.context));
@@ -404,6 +403,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
           ...(agentId ? { agentId } : {}),
         },
         scope.context.placementStartup,
+        discardGeneration,
       );
       if (isRequestScopeCurrent(scope)) {
         await refreshSessionList(scope);
@@ -425,8 +425,6 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     } = {},
   ): Promise<SessionsPageMutationResult> {
     if (!scope) {
-      // Nothing was attempted (e.g. rename dialog submitted after the gateway
-      // dropped); say so instead of silently swallowing the edit.
       state.error = t("sessionsView.actionRequiresConnection");
       return { status: "failed", error: t("sessionsView.actionRequiresConnection") };
     }

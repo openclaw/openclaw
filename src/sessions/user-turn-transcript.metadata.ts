@@ -5,8 +5,10 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
+import { readReplyRecipient } from "./reply-recipient.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
@@ -23,7 +25,11 @@ export function normalizePersistedSteerTargetRunId(value: unknown): string | und
   return normalized && normalized.length <= STEER_TARGET_RUN_ID_MAX_CHARS ? normalized : undefined;
 }
 
-/** Channel source facts qualify an observation, never an authenticated Gateway profile. */
+export function isSteeredTurnInput(message: object): boolean {
+  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  return typeof meta?.steerTargetRunId === "string";
+}
+
 export function buildChannelUserTurnSender(ctx: MsgContext): UserTurnInput["sender"] {
   const id = normalizeOptionalString(ctx.SenderId);
   return {
@@ -46,7 +52,6 @@ export function buildChannelUserTurnSender(ctx: MsgContext): UserTurnInput["send
   };
 }
 
-/** Reads the display-only credit for an approved suggestion from stored or supplied metadata. */
 export function readSuggestedBy(value: unknown): UserTurnInput["suggestedBy"] {
   const record = asOptionalRecord(value);
   const id = normalizeOptionalString(record?.id);
@@ -67,6 +72,9 @@ export function buildPersistedUserTurnMetadata(
   const senderIdentity = externalChannelTurn
     ? readTranscriptSenderIdentity(input.sender?.identity)
     : undefined;
+  const externalReply = externalChannelTurn
+    ? readExternalReplyReference(input.externalReply)
+    : undefined;
   const replyToId = normalizeOptionalString(input.replyToId);
   const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
   const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
@@ -78,7 +86,6 @@ export function buildPersistedUserTurnMetadata(
     ...(input.subagentCompletions?.length
       ? { subagentCompletions: input.subagentCompletions.map((completion) => ({ ...completion })) }
       : {}),
-    // Privileged synthetic handoffs may execute owner tools but never author trusted memory.
     ...(input.senderIsOwner === undefined
       ? {}
       : {
@@ -91,12 +98,14 @@ export function buildPersistedUserTurnMetadata(
     ...(senderIdentity && senderIdentity.id === senderId ? { senderIdentity } : {}),
     ...(suggestedBy ? { suggestedBy } : {}),
     ...(externalChannelTurn && input.sender?.forwarded === true ? { forwarded: true } : {}),
+    ...(externalReply ? { externalReply } : {}),
     ...(input.workContext ? { workContext: structuredClone(input.workContext) } : {}),
     ...(input.appContext ? { appContext: structuredClone(input.appContext) } : {}),
     ...(input.mentions?.length
       ? { humanMentions: input.mentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(input.humanAddressed ? { humanAddressed: true } : {}),
+    ...(input.replyRecipient ? { replyRecipient: { ...input.replyRecipient } } : {}),
     ...(replyToId ? { replyToId } : {}),
     ...(replyPreviewText
       ? {
@@ -150,10 +159,6 @@ export function rewritePersistedSteerTargetRunId(
   return nextMessage;
 }
 
-/**
- * Runtime hooks may rewrite roles and redact display/transport fields. Restore only
- * operational facts here; canonical admission preparation deliberately protects more.
- */
 export function restorePreparedUserTurnOperationalMetaForRuntime<
   TMessage extends AgentMessage,
 >(params: { runtimeMessage: TMessage; preparedMessage?: PersistedUserTurnMessage }): TMessage {
@@ -199,12 +204,10 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
     params.runtimeMessage.content,
     params.preparedMessage.content,
   );
-  // A rewritten runtime input cannot retain an alternate copy of the original words.
   if (!contentUnchanged) {
     delete runtimeMeta.workContext;
     delete runtimeMeta.appContext;
   }
-  // Selections belong to the submitted bytes, not a hook's rewritten text.
   delete runtimeMeta.humanMentions;
   if (preparedMeta?.humanMentions !== undefined && contentUnchanged) {
     runtimeMeta.humanMentions = preparedMeta.humanMentions;
@@ -213,6 +216,11 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
   if (preparedMeta?.humanAddressed === true) {
     runtimeMeta.humanAddressed = true;
   }
+  delete runtimeMeta.replyRecipient;
+  const replyRecipient = readReplyRecipient(params.preparedMessage);
+  if (replyRecipient) {
+    runtimeMeta.replyRecipient = replyRecipient;
+  }
   delete nextMessage["__openclaw"];
   if (Object.keys(runtimeMeta).length > 0) {
     nextMessage["__openclaw"] = runtimeMeta;
@@ -220,7 +228,6 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
   return nextMessage;
 }
 
-/** Snapshots producer evidence before hooks can replace or mutate the message. */
 export function applyTranscriptSenderIdentityToWrite(
   message: AgentMessage,
   write: () => AgentMessage | null | undefined,
@@ -247,13 +254,18 @@ export function applyTranscriptSenderIdentityToWrite(
   return Object.assign({ ...next }, { __openclaw: redacted });
 }
 
-/** Applies before-message hooks while preserving user-turn transcript metadata. */
+function holdRecordingForReplay(message: PersistedUserTurnMessage): PersistedUserTurnMessage {
+  return message["__openclaw"]?.chatSendRuntime?.recordingRevision
+    ? { ...message, excludeFromContext: true }
+    : message;
+}
+
 export function preparePersistedUserTurnMessageForTranscriptWrite(
   message: PersistedUserTurnMessage,
   params: Pick<UserTurnMessagePersistenceParams, "agentId" | "sessionKey" | "beforeMessageWrite">,
 ): PersistedUserTurnMessage | undefined {
   if (!params.beforeMessageWrite) {
-    return message;
+    return holdRecordingForReplay(message);
   }
   const originalIdempotencyKey = Reflect.get(message, "idempotencyKey");
   const idempotencyKey =
@@ -286,15 +298,15 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
         ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
       }
     : undefined;
+  const externalReply = readExternalReplyReference(originalMeta?.externalReply);
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
   const humanAddressed = originalMeta?.humanAddressed === true;
+  const replyRecipient = readReplyRecipient(message);
   const lateMedia = originalMeta?.lateMedia === true;
   const originalMedia = originalMeta?.media;
   const media = Array.isArray(originalMedia) ? structuredClone(originalMedia) : undefined;
   const mediaImageLayout = structuredClone(originalMeta?.mediaImageLayout);
-  // Hooks receive the original message object and may mutate nested metadata in
-  // place. Snapshot transport correlation before handing them that reference.
   const originalTransportRecord = asOptionalRecord(originalTransport);
   const transport = originalTransportRecord ? structuredClone(originalTransportRecord) : undefined;
   const nextMessage = applyTranscriptSenderIdentityToWrite(message, () =>
@@ -323,6 +335,11 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
     ...(mediaImageLayout === undefined ? {} : { mediaImageLayout }),
     ...(intent === undefined ? {} : { intent }),
   };
+  if (externalReply) {
+    protectedMeta.externalReply = externalReply;
+  } else {
+    delete protectedMeta.externalReply;
+  }
   if (intent === undefined) {
     delete protectedMeta.intent;
   }
@@ -330,7 +347,6 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   if (requesterOrigin) {
     protectedMeta.requesterOrigin = requesterOrigin;
   }
-  // A redacting hook must not leave an alternate copy of the original text visible.
   const contentUnchanged = isDeepStrictEqual(nextUserMessage.content, originalContent);
   delete protectedMeta.appContext;
   if (appContext !== undefined && contentUnchanged) {
@@ -348,10 +364,13 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   if (steerTargetRunId) {
     protectedMeta.steerTargetRunId = steerTargetRunId;
   }
-  // Admission already skipped the agent turn; a rewrite cannot make the row disturb an active one.
   delete protectedMeta.humanAddressed;
   if (humanAddressed) {
     protectedMeta.humanAddressed = true;
+  }
+  delete protectedMeta.replyRecipient;
+  if (replyRecipient) {
+    protectedMeta.replyRecipient = replyRecipient;
   }
   const protectedMessage: PersistedUserTurnMessage = {
     ...nextUserMessage,
@@ -362,5 +381,5 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   if (Object.keys(protectedMeta).length > 0) {
     protectedMessage["__openclaw"] = protectedMeta;
   }
-  return protectedMessage;
+  return holdRecordingForReplay(protectedMessage);
 }

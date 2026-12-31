@@ -1,5 +1,3 @@
-// Sandbox tool policy tests cover effective allow/deny merging and blocked-tool
-// guidance for sandboxed agent sessions.
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -101,8 +99,6 @@ describe("sandbox/tool-policy", () => {
   );
 
   it("preserves allow-all semantics for allow: [] plus alsoAllow", () => {
-    // An empty allowlist means allow all except denies; alsoAllow should only
-    // remove matching default denies, not turn allow-all into allow-some.
     const cfg = policyConfig({ allow: [], alsoAllow: ["browser"] });
 
     const resolved = resolveSandboxToolPolicyForAgent(cfg, "main");
@@ -408,8 +404,6 @@ describe("sandbox/tool-policy", () => {
   });
 
   it("keeps blocked-tool guidance glob-aware and shell-safe", () => {
-    // The guidance embeds a copy-paste command; quote the real session key while
-    // keeping the displayed session line compact and terminal-safe.
     const sessionKey = "agent:main:weird session;rm -rf /";
     const cfg = policyConfig({ deny: ["WEB_*"] });
 
@@ -458,10 +452,6 @@ describe("sandbox/tool-policy", () => {
       const sessionLine = message?.split("\n").find((line) => line.startsWith("Session: "));
       const sessionLabel = sessionLine?.slice("Session: ".length);
       expect(sessionLabel).toBe(expectedLabel);
-      expect(sessionLabel?.length).toBeLessThanOrEqual(13);
-      expect(sessionLabel).not.toMatch(
-        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u,
-      );
       expect(message).toContain(`openclaw sandbox explain --session '${sessionKey}'`);
     },
   );

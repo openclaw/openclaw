@@ -8,6 +8,7 @@ import type {
   SkillStatusReport,
 } from "../api/types.ts";
 import {
+  DEFAULT_SETTINGS_ROUTE,
   SETTINGS_SEARCHABLE_SUBPAGE_ROUTES,
   subtitleForRoute,
   visibleSettingsNavigationGroups,
@@ -19,6 +20,7 @@ import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
+import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
@@ -61,7 +63,6 @@ export type CommandPaletteItem = {
   hasPluginIcon?: boolean;
   description?: string;
   searchText?: string;
-  /** Searchable only while the current model catalog permits unrestricted selection. */
   primaryModel?: string;
 };
 
@@ -118,7 +119,9 @@ function getCommandPaletteBaseItems(
     navigationItem("skills", t("palette.items.skills"), "zap"),
     navigationItem("plugins", t("palette.items.plugins"), "plug"),
     navigationItem("apps", t("palette.items.apps"), "layoutGrid"),
-    navigationItem("appearance", t("palette.items.settings"), "settings", { id: "settings" }),
+    navigationItem(DEFAULT_SETTINGS_ROUTE, t("palette.items.settings"), "settings", {
+      id: "settings",
+    }),
     navigationItem("agents", t("palette.items.agents"), "folder"),
     {
       id: "slash:verbose",
@@ -152,18 +155,17 @@ function getCommandPaletteBaseItems(
 export function filterCommandPaletteItems(params: {
   query: string;
   includeSlashCommands: boolean;
-  sessionItems: readonly CommandPaletteItem[];
   catalogItems: readonly CommandPaletteItem[];
   desktopAvailable: boolean;
   custodianAvailable: boolean;
   primaryModelSearch?: boolean;
-}): CommandPaletteItem[] {
+}) {
   const baseItems = getCommandPaletteBaseItems(
     params.desktopAvailable,
     params.custodianAvailable,
   ).filter((item) => params.includeSlashCommands || item.category !== "search");
   if (!params.query) {
-    return baseItems;
+    return { named: baseItems, more: [] };
   }
   const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
   const metadataRank = 1;
@@ -191,20 +193,27 @@ export function filterCommandPaletteItems(params: {
     ...ranked(baseItems),
     ...ranked(params.catalogItems).slice(0, CATALOG_SEARCH_LIMIT),
   ].toSorted((left, right) => right.rank - left.rank);
-  const sessions = (category: CommandPaletteItem["category"]) =>
-    params.sessionItems.filter((item) => item.category === category);
-  // Commands you named, your sessions, archived sessions, loose command matches by
-  // description or keyword, then message text.
-  return [
-    ...commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
-    ...sessions("chats"),
-    ...sessions("archived"),
-    // A separate group keeps loose matches from joining a named match's group up top.
-    ...commandMatches
+  return {
+    named: commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
+    more: commandMatches
       .filter(({ rank }) => rank === metadataRank)
       .map(({ item }): CommandPaletteItem =>
         Object.assign({}, item, { category: "more" as const }),
       ),
+  };
+}
+
+export function mergeCommandPaletteItems(
+  commands: ReturnType<typeof filterCommandPaletteItems>,
+  sessionItems: readonly CommandPaletteItem[],
+) {
+  const sessions = (category: CommandPaletteItem["category"]) =>
+    sessionItems.filter((item) => item.category === category);
+  return [
+    ...commands.named,
+    ...sessions("chats"),
+    ...sessions("archived"),
+    ...commands.more,
     ...sessions("messages"),
   ];
 }
@@ -310,7 +319,12 @@ export function commandPaletteCatalogReads(params: {
         offset: 0,
         sortBy: "name",
         sortDir: "asc",
-      }).catch(() => null);
+      }).catch((error: unknown) => {
+        if (isGatewayAccessDeniedError(error)) {
+          return null;
+        }
+        throw error;
+      });
       return (automations?.jobs ?? []).map((job) => ({
         id: `automation-${job.id}`,
         label: job.displayName ?? job.name,
@@ -361,7 +375,6 @@ export function getCommandPaletteModelItems(
   catalog: Pick<ModelCatalogResult, "models">,
 ): CommandPaletteItem[] {
   return catalog.models.map((model) => ({
-    // Both IDs can contain separators; selection needs a lossless pair.
     id: `model-${JSON.stringify([model.provider, model.id])}`,
     label: model.name || model.id,
     icon: "brain" as const,

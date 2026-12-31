@@ -51,7 +51,8 @@ or candidate backport, never a moving-main fallback.
 4. Require the tip still equals the frozen SHA and run
    `node scripts/check-release-notes-range.mts <tag> <frozen-sha> openclaw/openclaw`
    before creating signed `vYYYY.M.P`.
-   Never move or delete a final tag; later source changes need a new patch.
+   After tagging, source changes need a new patch unless the release owner authorizes
+   a tag change under the [release policy](../../../../contributing/reference/RELEASING.md#version-naming).
 5. Require the saved validation run to be complete and successful, bind its
    manifest target SHA and attempt to the tag, and require the canonical
    `release-ci/<sha12>-<epoch>` producer with trusted tooling identity. Reject
@@ -160,7 +161,7 @@ The source must still equal the canonical `extended-stable/YYYY.M.33` tip;
 the workflow rechecks that tip immediately before each OIDC npm publish after
 the environment approval. Branch movement requires reassessing the candidate
 and replacing its qualification, not substituting a new SHA into old evidence.
-Keep final tags immutable and use a new patch for source changes after tagging.
+Keep the original tag for recovery; after publication, source changes need a new patch.
 
 Save the successful plugin publication run ID after exact-version and selector
 readback. Dispatch `openclaw-npm-release.yml` with the same `--ref release-publish/...` and the existing

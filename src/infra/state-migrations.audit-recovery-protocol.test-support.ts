@@ -17,7 +17,6 @@ try {
     const relativePath = "config-audit.jsonl.migrated.raw";
     if (scenario.observedIno !== undefined) {
       assert.ok(typeof scenario.observedIno === "string");
-      // Model native full-width IDs while retaining real file reads, writes, and recovery.
       const observedIno = BigInt(scenario.observedIno);
       const read = migrationRoot.read.bind(migrationRoot);
       migrationRoot.read = async (...args) => {

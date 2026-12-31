@@ -32,7 +32,6 @@ function propertyName(property: Property): string {
 }
 
 function validateArtworkDuplicates(source: string): void {
-  // JSON/JSON5 parsing already admitted the bytes. Load the AST parser only for artwork manifests.
   // SAFETY: the fixed Acorn dependency supplies the exports described by its own declarations.
   const { parseExpressionAt } = createRequire(import.meta.url)("acorn") as typeof import("acorn");
   const root = parseExpressionAt(`(${source}\n)`, 0, { ecmaVersion: "latest" });

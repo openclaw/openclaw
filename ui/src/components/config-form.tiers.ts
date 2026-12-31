@@ -13,14 +13,9 @@ type TierParams = {
   hints: ConfigUiHints;
 };
 
-// Schema analysis normalizes maps to carry an empty properties object.
 const hasFixedFields = (schema: JsonSchema) =>
   Object.keys(schema.properties ?? {}).length > 0 || objectFormOfUnion(schema) !== undefined;
 
-/**
- * A map or list of objects is one setting. Splitting it by tier would list its entries, and
- * their Add button, once per tier, so it lives in the common tier if any of its fields do.
- */
 function isObjectCollection(schema: JsonSchema): boolean {
   const item = Array.isArray(schema.items) ? undefined : schema.items;
   const additional =
@@ -42,12 +37,10 @@ function isCollection(schema: JsonSchema): boolean {
   );
 }
 
-/** A choice between several object shapes; the form draws it as one setting. */
 const isUnion = (schema: JsonSchema) =>
   Boolean(schema.anyOf ?? schema.oneOf) && !hasFixedFields(schema);
 
 function projectSchemaTier(params: TierParams): JsonSchema | null {
-  // Splitting one setting by tier would draw it in both tiers.
   if (isObjectCollection(params.schema) || isUnion(params.schema)) {
     return hasCommonField(params) === !params.advanced ? params.schema : null;
   }
@@ -58,11 +51,6 @@ function hasCommonField(params: TierParams): boolean {
   return projectSchemaFields({ ...params, advanced: false }) !== null;
 }
 
-/**
- * A nested object already waits behind its own disclosure, so it stays whole rather than
- * appearing once per tier. The one exception is a level holding nothing common but that object:
- * the form renders it in place, so the split continues inside it.
- */
 function projectFormLevel(params: TierParams): JsonSchema | null {
   const { schema, path } = params;
   if (isObjectCollection(schema)) {
@@ -73,7 +61,6 @@ function projectFormLevel(params: TierParams): JsonSchema | null {
     ([key, child]) =>
       hasFixedFields(child) && hasCommonField({ ...params, schema: child, path: [...path, key] }),
   );
-  // A list beside the object does not change that the object is the level's content.
   const hasCommonSetting = children.some(
     ([key, child]) =>
       !hasFixedFields(child) &&

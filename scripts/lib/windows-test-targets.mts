@@ -1,4 +1,3 @@
-/** The two package scripts are the authoritative Windows test inventory. */
 export function readWindowsTargets(scripts: Readonly<Record<string, unknown>>): string[] {
   const targets = [1, 2].flatMap((part) => {
     const script = scripts[`test:windows:ci:${part}`];

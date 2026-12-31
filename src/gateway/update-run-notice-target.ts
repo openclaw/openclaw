@@ -96,7 +96,6 @@ async function prepareUpdateNoticeOwner(
   if (owner.source) {
     return owner;
   }
-  // Only a channel-proven direct recipient can be translated into a sender identity.
   if (targetKind !== "direct" || !plugin?.config.formatAllowFrom) {
     return undefined;
   }
@@ -160,6 +159,10 @@ export function authorizeUpdateRunNoticeTarget(
     : target;
 }
 
+export function hasUpdateChatOrigin(run: UpdateRunRecord): boolean {
+  return run.trigger === "chat" || Boolean(run.origin.requester?.channel);
+}
+
 export async function recordUpdateRunNoticeSkipped(
   runId: string | undefined,
   reason: string,
@@ -171,7 +174,6 @@ export async function recordUpdateRunNoticeSkipped(
   }
 }
 
-/** Resolve the origin once; internal sessions intentionally have no external delivery context. */
 export async function resolveUpdateRunNoticeTarget(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
@@ -216,7 +218,6 @@ export async function resolveUpdateRunNoticeTarget(params: {
       ? { kind: "internal", session: { ...session, entry: session.entry } }
       : { kind: "none", reason: "no delivery target" };
   }
-  // Keep the portable thread before a plugin maps it to transport-specific fields.
   const capturedThread = stringifyRouteThreadId(
     params.threadId ?? (params.sessionKey ? threadId : undefined) ?? origin?.threadId,
   );

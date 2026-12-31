@@ -45,13 +45,10 @@ function createLoggingState() {
 type LoggingState = ReturnType<typeof createLoggingState>;
 const globalStore = globalThis as Record<PropertyKey, unknown>;
 
-// Test runners can reload modules without creating a new process. Keep one
-// state object so overrides and caches remain coherent across those copies.
 export const loggingState =
   (globalStore[LOGGING_STATE_KEY] as LoggingState | undefined) ?? createLoggingState();
 globalStore[LOGGING_STATE_KEY] = loggingState;
 
-// RPC workers and JSON commands reserve stdout for results, even before console capture starts.
 export function routeLogsToStderr(): void {
   loggingState.forceConsoleToStderr = true;
 }

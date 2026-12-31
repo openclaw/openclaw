@@ -14,10 +14,6 @@ function bindToolToScope(tool: AnyAgentTool, scope: AgentRingZeroToolScope): Any
   return {
     ...tool,
     execute: async (toolCallId, params, signal, onUpdate) => {
-      // Plugins receive executable tool handles, so revoking discovery alone
-      // is insufficient. Possession remains valid while the harness promise is
-      // active because SDK callbacks can run on async resources created outside
-      // this ALS store; every retained handle fails after run settlement.
       if (!scope.active) {
         throw Object.assign(
           new Error(`host-scoped tool "${tool.name}" is no longer authorized for this run`),
@@ -29,10 +25,6 @@ function bindToolToScope(tool: AnyAgentTool, scope: AgentRingZeroToolScope): Any
   };
 }
 
-/**
- * Bind host-owned tools to one selected harness run. The SDK reads this scope
- * during tool construction, so plugins never receive private authority objects.
- */
 export function runWithAgentRingZeroTools<T>(tools: readonly AnyAgentTool[], run: () => T): T {
   const scope: AgentRingZeroToolScope = { active: true, tools: [] };
   scope.tools = tools.map((tool) => bindToolToScope(tool, scope));
@@ -51,7 +43,6 @@ export function runWithAgentRingZeroTools<T>(tools: readonly AnyAgentTool[], run
   }
 }
 
-/** Read the host-owned tools bound to the current harness run. */
 export function getActiveAgentRingZeroTools(): readonly AnyAgentTool[] {
   const scope = activeRingZeroTools.getStore();
   return scope?.active === true ? scope.tools : [];
@@ -68,10 +59,6 @@ export function mergeAgentRingZeroTools(
   return [...ringZeroTools, ...tools.filter((tool) => !reservedNames.has(tool.name))];
 }
 
-/**
- * Read a host-owned tool fact for the current run. This does not activate or
- * grant a tool; only the host can bind executable authority to the run scope.
- */
 export function isHostScopedAgentToolActive(toolName: string): boolean {
   const normalizedName = toolName.trim().toLowerCase();
   return (

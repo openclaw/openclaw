@@ -90,9 +90,10 @@ const taskOperations = new Set([
   "transcript-raw-delta",
   "transcript-visible-delta",
   "transcript-latest-assistant",
+  "projection-scan",
   "projection-status",
   "trajectory-events",
-  "trajectory-retention",
+  "trajectory-log-source",
   "board-snapshot",
   "board-widget-document",
   "branch-summaries",
@@ -115,7 +116,6 @@ export function gatewayBenchMessageLabel(value: unknown): string {
   return typeof value === "string" && labels.has(value) ? value : "other";
 }
 
-/** Reuse the task owner's diagnostic string slot, never retain its prepared input. */
 export function gatewayBenchTaskOperation(input: unknown, diagnosticLabel?: string): string {
   const kind = property(input, "kind");
   const fallback = diagnosticLabel?.split(".").at(-1);
@@ -177,8 +177,6 @@ type Group = {
   >;
 };
 
-// Shared backing memory is referenced, not copied. IDs and byte counts live only
-// until this one serialization finishes; nothing retains a message or its buffers.
 class MessageSizer extends Serializer {
   readonly shared = new Map<SharedArrayBuffer, number>();
   sharedBackingBytes = 0;
@@ -193,7 +191,6 @@ class MessageSizer extends Serializer {
   }
 }
 
-/** Diagnostic pass only: serialization itself adds work and must not gate allocation/GC. */
 export function startGatewayBenchWorkerMessages() {
   const groups = new Map<string, Group>();
   const taskReplies = new Map<string, TaskReply>();
@@ -251,7 +248,6 @@ export function startGatewayBenchWorkerMessages() {
     const receipt = property(facts, "receipt");
     const publication = property(facts, "publication");
     const filename = property(property(body, "filename"), "value");
-    // The worker owner has already normalized its script to a fixed vocabulary.
     const script = receivedScript ?? scriptLabel(filename);
     const operation = gatewayBenchMessageLabel(
       property(body, "kind") ??
@@ -360,8 +356,6 @@ export function startGatewayBenchWorkerMessages() {
         group.sharedBackingBytes += serializer.sharedBackingBytes;
       }
     } catch {
-      // MessagePorts and unsupported native objects cannot be sized by V8's
-      // public serializer. Keep the missing denominator instead of counting zero.
       group.failedSerializationMessages++;
     }
   };
@@ -382,7 +376,6 @@ export function startGatewayBenchWorkerMessages() {
   };
 }
 
-/** Fail closed if an owner changes: silent partial attribution is misleading. */
 export function instrumentGatewayBenchWorkerSource(file: string, source: string): string {
   let instrumented = source;
   const replace = (before: string, after: string) => {
@@ -433,8 +426,9 @@ ${instrumented}`;
     );
   } else if (file === "worker-task-pool-core.ts") {
     replace(
-      "task.diagnosticLabel = this.host.describeTask?.(this.options.workerUrl, input);",
-      "task.diagnosticLabel = benchmarkTaskOperation(input, this.host.describeTask?.(this.options.workerUrl, input));",
+      "            sendWorkerTaskInput({",
+      `            task.diagnosticLabel = benchmarkTaskOperation(input, task.diagnosticLabel);
+            sendWorkerTaskInput({`,
     );
     replace(
       "    const reply = message as WorkerReply<Output>;",

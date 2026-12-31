@@ -79,14 +79,12 @@ describe("AppSidebar catalog session visibility", () => {
       '[data-session-catalog-project="project:/workspace/openclaw"]',
     );
     const projectGroup = project?.closest<HTMLElement>(".sidebar-session-catalog-project");
-    expect(projectGroup).not.toBeNull();
     await verifyExpansion(projectGroup!, sidebar);
   });
 
   it("limits flat host groups until the user expands them", async () => {
     const sidebar = await mountCatalog("none");
     const host = sidebar.querySelector<HTMLElement>(".sidebar-session-catalog-host");
-    expect(host).not.toBeNull();
     await verifyExpansion(host!, sidebar);
   });
 
@@ -106,7 +104,7 @@ describe("AppSidebar catalog session visibility", () => {
         )!;
         heading.click();
         await settleLitElement(sidebar);
-        expect(remote()?.disabled).toBe(false); // A closed project must not block catalog discovery.
+        expect(remote()?.disabled).toBe(false);
         heading.click();
         await settleLitElement(sidebar);
         expect(remote()).toBeNull();

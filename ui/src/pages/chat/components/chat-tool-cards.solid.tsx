@@ -4,6 +4,7 @@ import { Errored, For, Loading, Show, createMemo, lazy, useContext } from "solid
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
@@ -23,6 +24,7 @@ import { projectSource } from "../../../lib/reactive/projection.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { addressedSession } from "../chat-spawned-subagent.ts";
+import { createToolRowOptions } from "../chat-tool-icon-demand.ts";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
@@ -151,12 +153,23 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
     activityCards().some(
       (item) => resolveToolCardOutcome(item, props.options.runActive) === "running",
     );
+  const label = () =>
+    operationCopy.label(
+      props.card,
+      outcome(),
+      addressedSession(
+        props.card,
+        props.options.subagents?.subagentSessions,
+        props.options.subagents?.recordedStopNames,
+      ),
+    );
   return (
     <LoadingToolRow
       iconLabel={display().name}
       running={running()}
       icon={
         <ToolIcon
+          placeholder
           name={display().icon}
           tool={{ toolName: display().name, pluginToolIcons: props.options.pluginToolIcons }}
         />
@@ -171,24 +184,20 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
         when={verb() && input().path}
         fallback={
           <span class={["chat-tool-msg-summary__label", { "text-shimmer": running() }]}>
-            {/* The row import owns recovery; only its optional busy label can be pending. */}
+            {}
             <Loading on={props.card}>
               <Errored fallback={() => null}>
-                {operationCopy.label(
-                  props.card,
-                  outcome(),
-                  addressedSession(
-                    props.card,
-                    props.options.subagents?.subagentSessions,
-                    props.options.subagents?.recordedStopNames,
-                  ),
-                )}
+                {label()}
+                <ShimmerLight active={running()} text={label()} />
               </Errored>
             </Loading>
           </span>
         }
       >
-        <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>{verb()}</span>
+        <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>
+          {verb()}
+          <ShimmerLight active={running()} text={verb()} />
+        </span>
         <span class="chat-tool-row__target">{pathDisplayName(input().path!)}</span>
         <Show when={stat()}>{(value) => <DiffStatChips stat={value()} />}</Show>
       </Show>
@@ -197,6 +206,7 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
 }
 
 function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
+  const options = createToolRowOptions(() => props.options);
   let host: HTMLDivElement | undefined;
   const card = createMemo(() => resolveToolCardDisplay(props.card), { equals: false });
   const permission = () =>
@@ -236,7 +246,7 @@ function ToolCardView(props: ToolCardProps & { output?: ToolCardOutput }) {
                   card={props.card}
                   displayCard={card()}
                   output={props.output}
-                  options={props.options}
+                  options={options}
                   hasChildren={props.hasChildren}
                 >
                   {props.children}

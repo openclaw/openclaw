@@ -329,8 +329,6 @@ it.each([
   });
 });
 
-// The restricted-command no-conversion path is covered through Doctor by
-// index.test.ts: "keeps restricted command prompts actionable without a --fix repair note".
 it.each([
   { field: "schedule", issue: "invalidSchedule", values: [{ kind: "cron", expr: [] }, undefined] },
   {
@@ -431,7 +429,6 @@ it("migrates legacy string schedules and command-only payloads (#18445)", () => 
 });
 
 it("recovers only currently valid schedule rows and preserves recovery state", () => {
-  // Ordinary schedule recovery is covered through Doctor in index.test.ts.
   const stream = { kind: "sandbox-stream", command: ["watch-source"] };
   const inputs: [string, Record<string, unknown>][] = [
     ["existing", cron("0 8 * * *")],

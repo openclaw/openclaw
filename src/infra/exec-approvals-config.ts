@@ -1,4 +1,3 @@
-// Parses and normalizes the persisted exec approval policy.
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
@@ -17,6 +16,7 @@ import type {
   ExecSecurity,
 } from "./exec-approvals-core.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
+import { requiresExecApprovalRenewal } from "./exec-command-resolution.js";
 import { resolveHomeRelativePath } from "./home-dir.js";
 
 const execSecuritySchema = z.enum(["allowlist", "full", "deny"]);
@@ -26,6 +26,7 @@ const persistedExecApprovalPolicySchema = z.looseObject({
   ask: execAskSchema.optional(),
   askFallback: execSecuritySchema.optional(),
   autoAllowSkills: z.boolean().optional(),
+  allowAlways: z.boolean().optional(),
 });
 function normalizePersistedAllowlistSource(value: string): "allow-always" | undefined {
   return value === "allow-always" ? value : undefined;
@@ -104,6 +105,7 @@ export const DEFAULT_SECURITY: ExecSecurity = "full";
 export const DEFAULT_ASK: ExecAsk = "off";
 export const DEFAULT_EXEC_APPROVAL_ASK_FALLBACK: ExecSecurity = "deny";
 export const DEFAULT_AUTO_ALLOW_SKILLS = false;
+export const DEFAULT_ALLOW_ALWAYS = true;
 const EXEC_APPROVALS_FILE = "exec-approvals.json";
 const EXEC_APPROVALS_SOCKET = "exec-approvals.sock";
 function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
@@ -152,7 +154,6 @@ export function createFailClosedExecApprovalsFallback(): ExecApprovalsFile {
   });
 }
 
-// Only schema field names may enter diagnostics; agent keys are always replaced by ordinals.
 const diagnosticFields = new Set([
   "version",
   "socket",
@@ -164,6 +165,7 @@ const diagnosticFields = new Set([
   "ask",
   "askFallback",
   "autoAllowSkills",
+  "allowAlways",
   "allowlist",
   "mcpTools",
   "server",
@@ -188,8 +190,6 @@ const diagnosticTypeReasons = new Map([
 ]);
 
 function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unknown): string {
-  // Only the object arm has field issues. The string arm's root error would
-  // misdiagnose object metadata; Zod's union child paths are relative.
   const fieldIssue =
     issue.code === "invalid_union"
       ? issue.errors[1]?.find((child) => child.path.length === 1)
@@ -197,8 +197,6 @@ function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unkn
   const detail = fieldIssue ?? issue;
   const issuePath = fieldIssue ? [...issue.path, ...fieldIssue.path] : issue.path;
   let location = "";
-  // The schema has at most five path segments. Fixed field names and numeric
-  // indices bound the output even when source keys or values are enormous.
   for (const [index, segment] of issuePath.slice(0, 5).entries()) {
     if (index === 1 && issuePath[0] === "agents") {
       const agents = isRecord(parsed) && isRecord(parsed.agents) ? parsed.agents : {};
@@ -241,13 +239,11 @@ function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unkn
       }
       break;
     default:
-      // Other Zod issue kinds retain a value-free reason, never raw error text.
       break;
   }
   return `${location || "document"}: ${reason}`;
 }
 
-/** Validate canonical policy and expose only a bounded, value-free failure diagnostic. */
 function parseExecApprovals(
   raw: string,
   schema: z.ZodType<ExecApprovalsFile>,
@@ -282,7 +278,6 @@ export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFi
   return parseExecApprovals(raw, persistedExecApprovalsSchema);
 }
 
-/** Doctor imports historical documents before ordinary readers accept their canonical shape. */
 export function parseLegacyExecApprovals(raw: string): Result<ExecApprovalsFile, string> {
   const parsed = parseExecApprovals(raw, legacyExecApprovalsSchema);
   if (!parsed.ok) {
@@ -298,7 +293,6 @@ export function parseLegacyExecApprovals(raw: string): Result<ExecApprovalsFile,
   return ok(normalizeExecApprovalsInternal(parsed.value));
 }
 
-/** Parse only structurally valid persisted approvals without inventing fallback policy. */
 export function tryParsePersistedExecApprovals(raw: string): ExecApprovalsFile | null {
   const result = parsePersistedExecApprovals(raw);
   return result.ok ? result.value : null;
@@ -315,7 +309,11 @@ function mergeLegacyAgent(
     if (!patternKey) {
       return;
     }
-    const key = `${patternKey}\x00${entry.argPattern?.trim() ?? ""}`;
+    const key = JSON.stringify([
+      patternKey,
+      entry.argPattern?.trim() ?? "",
+      requiresExecApprovalRenewal(entry),
+    ]);
     if (seen.has(key)) {
       return;
     }
@@ -336,6 +334,7 @@ function mergeLegacyAgent(
     ask: current.ask ?? legacy.ask,
     askFallback: current.askFallback ?? legacy.askFallback,
     autoAllowSkills: current.autoAllowSkills ?? legacy.autoAllowSkills,
+    allowAlways: current.allowAlways ?? legacy.allowAlways,
     allowlist: allowlist.length > 0 ? allowlist : undefined,
     mcpTools:
       current.mcpTools || legacy.mcpTools
@@ -419,7 +418,13 @@ function sanitizeExecApprovalPolicy(
   const security = sanitizePolicyEnum(policy?.security, execSecuritySchema.options);
   const ask = sanitizePolicyEnum(policy?.ask, execAskSchema.options);
   const askFallback = sanitizePolicyEnum(policy?.askFallback, execSecuritySchema.options);
-  return { security, ask, askFallback, autoAllowSkills: policy?.autoAllowSkills };
+  return {
+    security,
+    ask,
+    askFallback,
+    autoAllowSkills: policy?.autoAllowSkills,
+    allowAlways: policy?.allowAlways,
+  };
 }
 
 export function normalizeExecApprovalsInternal(file: ExecApprovalsFile): ExecApprovalsFile {

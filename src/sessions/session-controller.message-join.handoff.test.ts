@@ -1,26 +1,13 @@
-import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
-import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
-import { bindPreparedToolAuthority } from "../agents/harness/tool-authority-preparation.js";
-import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { runActiveReplySteer } from "../auto-reply/reply/agent-runner-steer-adoption.js";
 import { createSteerParams } from "../auto-reply/reply/agent-runner-steer-adoption.test-support.js";
 import { withMessageInjectionAdmission } from "../auto-reply/reply/message-injection-authority.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { prepareReplyRunToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
-import {
-  createQueueTestRun,
-  toolAuthorityOverlay,
-} from "../auto-reply/reply/reply-tool-authority.test-support.js";
 import { prepareSteeringDelivery } from "../auto-reply/reply/steering-delivery-preparation.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../config/sessions/types.js";
 import {
   registerSubagentCompletionToolHandoff,
   consumeSubagentCompletionToolHandoff,
@@ -28,17 +15,20 @@ import {
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { captureReplyExecutionSelection } from "./session-controller.execution-selection.js";
+import { captureReplyMessageInjectionTarget } from "./session-controller.message-injection.js";
 import {
-  beginReplyMessageInjectionTarget,
-  captureReplyMessageInjectionTarget,
-} from "./session-controller.message-injection.js";
+  createMessageJoinIncumbent,
+  injectPreparedCorrection,
+  messageJoinCaller,
+  prepareJoinSession,
+  route,
+} from "./session-controller.message-join.fixture.test-support.js";
 import { prepareReplyMessageContinuation } from "./session-controller.message-join.js";
 import { testing } from "./session-controller.test-support.js";
 
 const dirs = useSessionStoreTempDirs(afterAll, "openclaw-continuation-handoff-");
 const sessionId = "synthetic-handoff-parent";
 const sessionKey = "agent:main:synthetic-handoff-parent";
-const route = { provider: "openai", model: "synthetic-model" };
 const outcomes: Record<string, { status: string; reason?: string }> = {
   "optional-completion": { status: "rejected", reason: "reply_expectation_mismatch" },
   "late-cohort-revocation": { status: "failed" },
@@ -62,14 +52,11 @@ it.each([
 ] as const)(
   "joins a canonical completion execution without transferring its grant: %s",
   async (scenario) => {
-    const storePath = path.join(dirs.make(), "sessions.json");
-    const config = { session: { store: storePath }, tools: { allow: ["read", "exec"] } };
-    setRuntimeConfigSnapshot(config);
+    const { config, storePath } = await prepareJoinSession(dirs.make(), sessionKey, sessionId);
     const sourceSessionKeys = [
       "agent:main:subagent:synthetic-first",
       "agent:main:subagent:synthetic-second",
     ] as const;
-    await replaceSessionEntry({ storePath, sessionKey }, { sessionId, updatedAt: 1 });
     for (const key of sourceSessionKeys) {
       await replaceSessionEntry(
         { storePath, sessionKey: key },
@@ -104,38 +91,16 @@ it.each([
       sourceTool: "subagent_settle",
       sourceSessionKey: sourceSessionKeys[0],
     };
-    const isCompletion = scenario !== "plain-owner";
-    const scopes = ["operator.admin", "operator.read", "operator.write"];
-    const modelPolicy = prepareOperatorModelPolicy({ cfg: config, policy: {} });
-    const authority = (incoming = false) =>
-      createTestOperatorAuthority({
-        profileId: incoming && scenario === "other-profile" ? "synthetic-other" : "synthetic-owner",
-        scopes: incoming && scenario === "lower-scopes" ? ["operator.read"] : scopes,
-        gatewayAccessGrant: null,
-        modelPolicy,
-      });
-    const entry: SessionEntry = { sessionId, updatedAt: 1 };
-    const incumbent = createQueueTestRun({
-      prompt: "Synthetic completion work",
-      originatingChannel: "webchat",
-    });
-    incumbent.operatorAuthority = authority();
-    Object.assign(incumbent.run, {
-      agentId: "main",
+    const { incumbent, entry, authority } = createMessageJoinIncumbent({
       config,
       sessionId,
       sessionKey,
-      sessionFile: path.join(path.dirname(storePath), "synthetic.jsonl"),
-      workspaceDir: path.dirname(storePath),
-      ...route,
-      messageProvider: "webchat",
-      messageChannel: "webchat",
-      chatType: "direct",
-      senderIsOwner: true,
-      clientCaps: [],
-      traceAuthorized: false,
-      ...(isCompletion ? { inputProvenance, trustedInternalHandoff } : {}),
+      senderId: "alice",
+      prompt: "Synthetic completion work",
     });
+    if (scenario !== "plain-owner") {
+      Object.assign(incumbent.run, { inputProvenance, trustedInternalHandoff });
+    }
     const frozenSelection = captureReplyExecutionSelection({
       run: incumbent.run,
       sessionEntry: entry,
@@ -183,10 +148,12 @@ it.each([
         if (!target) {
           throw new Error("Expected exact captured handoff target");
         }
-        const incomingAuthority = authority(true);
         const incoming: typeof incumbent = {
           ...incumbent,
-          operatorAuthority: incomingAuthority,
+          operatorAuthority: authority(
+            scenario === "other-profile" ? "synthetic-other" : "synthetic-owner",
+            scenario === "lower-scopes" ? ["operator.read"] : undefined,
+          ),
           prompt: "Synthetic human correction",
           run: { ...incumbent.run, inputProvenance: undefined, trustedInternalHandoff: undefined },
         };
@@ -197,8 +164,6 @@ it.each([
             sourceSessionKey: sourceSessionKeys[0],
           };
           const runFollowup = vi.fn(async () => {});
-          // Actual adapter computes isInboundUserMessage=false from real peer host provenance.
-          // It must not create the human continuation merely because profile/sender match.
           await runActiveReplySteer(
             createSteerParams(sessionKey, incoming, operation, {
               runFollowup,
@@ -222,11 +187,7 @@ it.each([
         if (scenario === "revoked-cohort") {
           current = false;
         }
-        const {
-          traceAuthorized: _trace,
-          allowCollaborativeSteering: _collaboration,
-          ...caller
-        } = toolAuthorityOverlay(incoming);
+        const caller = messageJoinCaller(incoming);
         const delivery = prepareSteeringDelivery({
           agentId: "main",
           sessionKey,
@@ -244,8 +205,6 @@ it.each([
               caller,
               config,
               executionSelection: frozenSelection,
-              selectedRoute: route,
-              fallbackAvailability: { kind: "none_configured", source: "inherited" },
             },
           });
         try {
@@ -260,19 +219,7 @@ it.each([
             throw new Error("Expected owner-prepared completion join");
           }
           try {
-            const injection = await beginReplyMessageInjectionTarget(target, incoming.prompt, {
-              isInboundUserMessage: true,
-              terminalReplyExpectation: "required",
-              toolAuthorityFingerprint: prepared.fingerprint,
-              toolAuthorityPreparation: bindPreparedToolAuthority(
-                bindWorkerToolPreparation({
-                  authorityKind: "source-bound" as const,
-                  assertCurrent: () => prepared.read(),
-                  compatAssertCurrent: () => prepared.read(),
-                  prepareCurrent: prepared.prepareCurrent,
-                }),
-              ),
-            });
+            const injection = await injectPreparedCorrection(target, incoming.prompt, prepared);
             const result = await injection.outcome;
             const expected = outcomes[scenario] ?? { status: "accepted" };
             const accepted = ["accepted", "indeterminate"].includes(expected.status);
@@ -282,7 +229,6 @@ it.each([
             }
             expect(await injection.acceptance).toBe(accepted);
             expect(sink).toHaveBeenCalledTimes(accepted ? 1 : 0);
-            // Neither the message nor fallback data acquires the incumbent's canonical handoff.
             expect(incoming.run.inputProvenance).toBeUndefined();
             expect(incoming.run.trustedInternalHandoff).toBeUndefined();
             expect(operation.toolAuthorityFingerprint).toBe(fingerprint);

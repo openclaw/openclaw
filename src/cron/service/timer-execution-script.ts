@@ -1,6 +1,6 @@
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { resolveScheduledRequester } from "../execution-context.js";
-import { cronOperatorSourceRefusal } from "../operator-source-error.js";
+import { cronHostRefusal } from "../host-refusal.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import type { CronStoredJob } from "../types.js";
@@ -9,7 +9,6 @@ import type { CronServiceState } from "./state.js";
 import type { ExecuteJobCoreOptions } from "./timer-execution-timeout.js";
 import { wake } from "./wake.js";
 
-/** Runs a script payload for an admitted occurrence, then its notify and wake effects. */
 export async function executeScriptCronJob(
   state: CronServiceState,
   job: CronStoredJob,
@@ -44,9 +43,7 @@ export async function executeScriptCronJob(
       abortSignal,
       executionIdentity: options?.executionIdentity,
     })
-    .catch((error: unknown) => cronOperatorSourceRefusal(error, job));
-  // Script runners may settle after ignoring an abort. Recheck both operator
-  // cancellation and scheduler ownership before any notify/wake side effect.
+    .catch(cronHostRefusal);
   if (!isCronActiveJobMarkerCurrent(options?.activeJobMarker)) {
     return {
       status: "error" as const,
@@ -122,7 +119,7 @@ export async function executeScriptCronJob(
         return {
           status: "error" as const,
           error:
-            "This automation has no saved sign-in for a follow-up. Recreate it from an authenticated request.",
+            "This automation could not start its follow-up because it has no owner. Choose an owner on the Automations page.",
         };
       }
       const wakeResult = await wake(state, {
@@ -142,6 +139,7 @@ export async function executeScriptCronJob(
     status: "ok" as const,
     ...(notify ? { summary: notify } : {}),
     result: result.result,
+    checks: result.checks,
     delivered: result.delivered,
     deliveryAttempted: result.deliveryAttempted,
     deliveryError: result.deliveryError,

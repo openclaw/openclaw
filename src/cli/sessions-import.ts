@@ -56,7 +56,6 @@ function printResult(result: ImportResult, runtime: RuntimeEnv): void {
       .join("/"),
   );
   if (!result.ok) {
-    // Gateway failures carry remedy lines; sanitize each line and indent it under its source.
     const detail = result.error.split("\n").map(sanitizeTerminalText).join("\n  ");
     runtime.error(`Failed ${source || "catalog listing"}: ${detail}`);
   } else if (result.status === "would_import") {
@@ -134,7 +133,6 @@ export async function sessionsImportCommand(
       return;
     }
     try {
-      // Accepted imports retain their receipt; cancellation only stops the next request.
       const result = await callSessionTargetGateway<SessionsCatalogImportResult>({
         gateway,
         method: "sessions.catalog.import",

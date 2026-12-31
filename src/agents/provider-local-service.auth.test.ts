@@ -4,10 +4,12 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
+import * as runtimeFetch from "../infra/net/runtime-fetch.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import * as localServiceProcess from "./provider-local-service-process.js";
 import {
   attachModelProviderLocalService,
@@ -40,10 +42,6 @@ async function createFixture() {
     if (request.url === "/started") {
       state.started = true;
     } else if (request.url === "/v1/models" || request.url === "/healthy") {
-      state.probes.push(request.headers.authorization ?? "");
-      if (!state.current) {
-        state.revokedProbes += 1;
-      }
       if (state.started && state.revokeOn === "retry") {
         state.current = false;
       }
@@ -57,6 +55,17 @@ async function createFixture() {
     response.end("ok");
   });
   const origin = await listenLoopback(server);
+  const dispatch = runtimeFetch.fetchWithRuntimeDispatcher;
+  vi.spyOn(runtimeFetch, "fetchWithRuntimeDispatcher").mockImplementation((input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === `${origin}/v1/models` || url === `${origin}/healthy`) {
+      state.probes.push(new Headers(init?.headers).get("authorization") ?? "");
+      if (!state.current) {
+        state.revokedProbes += 1;
+      }
+    }
+    return dispatch(input, init);
+  });
   const serviceModel = attachModelProviderLocalService(
     makeProviderModelFixture({
       id: "fixture-model",
@@ -124,7 +133,6 @@ describe("local service credential authority", () => {
         const track = localServiceProcess.trackLocalServiceProcess;
         vi.spyOn(localServiceProcess, "trackLocalServiceProcess").mockImplementation((child) => {
           const owned = track(child);
-          // Revoke synchronously before readiness dispatch, not in the child notification.
           state.current = false;
           return owned;
         });
@@ -208,7 +216,9 @@ describe("local service credential authority", () => {
     "revalidates every health redirect while preserving a live credential (revoke=%s)",
     async (revoke) => {
       const { state, acquire } = fixture;
+      const received: (string | undefined)[] = [];
       state.onProbe = (request, response) => {
+        received.push(request.headers.authorization);
         if (request.url === "/v1/models") {
           state.current = !revoke;
           response.writeHead(302, { location: "/healthy" });
@@ -226,6 +236,7 @@ describe("local service credential authority", () => {
         expect(state.probes).toEqual(["Bearer redirect-key", "Bearer redirect-key"]);
         lease?.release();
       }
+      expect(received).toEqual(state.probes);
       expect(state.revokedProbes).toBe(0);
     },
   );
@@ -234,14 +245,10 @@ describe("local service credential authority", () => {
     const { state, model, acquire } = fixture;
     const firstLease = await acquire();
     const pid = currentPid();
-    const entered = createDeferredCore();
-    const reconciled = createDeferredCore();
+    const gate = createEnteredGate();
     const target = attachModelProviderRuntimePluginHandle(model, {
       plugin: {
-        reconcileLocalService: async () => {
-          entered.resolve();
-          await reconciled.promise;
-        },
+        reconcileLocalService: gate.wait,
       },
     } as never);
     const pending = buildGuardedModelFetch(target)(`${target.baseUrl}/chat/completions`, {
@@ -250,9 +257,9 @@ describe("local service credential authority", () => {
       body: "{}",
     });
     const rejected = expect(pending).rejects.toThrow(retired);
-    await entered.promise;
+    await gate.entered;
     state.current = false;
-    reconciled.resolve();
+    gate.release();
     await rejected;
     expect(state).toMatchObject({ modelRequests: 0, revokedProbes: 0 });
     expect(currentPid()).toBe(pid);

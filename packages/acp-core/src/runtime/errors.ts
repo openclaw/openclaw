@@ -17,15 +17,9 @@ export const ACP_ERROR_CODES = [
 export type AcpRuntimeErrorCode = (typeof ACP_ERROR_CODES)[number];
 const ACP_ERROR_CODE_SET = new Set<AcpRuntimeErrorCode>(ACP_ERROR_CODES);
 
-/** Error type used at ACP runtime boundaries so callers can preserve structured failure codes. */
 export class AcpRuntimeError extends Error {
   static readonly sessionChangedBeforeSend = "ACP_SESSION_CHANGED_BEFORE_SEND";
   readonly code: AcpRuntimeErrorCode;
-  /**
-   * Backend-specific structured failure code (e.g. acpx "SESSION_RESUME_REQUIRED"),
-   * preserved so recovery decisions key on the failure kind rather than parsing
-   * the human-readable message.
-   */
   readonly detailCode?: string;
   override readonly cause?: unknown;
 
@@ -73,12 +67,10 @@ function readAcpRequestErrorDetails(value: Error): string | undefined {
   return rendered.length > 0 ? rendered : undefined;
 }
 
-/** Recognizes local and cross-realm ACP runtime errors by their stable error code. */
 export function isAcpRuntimeError(value: unknown): value is AcpRuntimeError {
   return value instanceof AcpRuntimeError || getForeignAcpRuntimeError(value) !== null;
 }
 
-/** Converts arbitrary thrown values into ACP runtime errors with redacted request details. */
 export function toAcpRuntimeError(params: {
   error: unknown;
   fallbackCode: AcpRuntimeErrorCode;
@@ -106,15 +98,6 @@ export function toAcpRuntimeError(params: {
   return new AcpRuntimeError(params.fallbackCode, params.fallbackMessage, { cause: params.error });
 }
 
-/**
- * Render an error and its `.cause` chain as a single human-readable line for
- * logs, lifecycle events, and tool results. Format is
- * `Name [code]: message <- Name [code]: message <- ...`. Number codes also
- * appear, so JSON-RPC error codes like `-32603` survive into surfaces that
- * downstream consumers see (gateway logs, telegram replies, tool_result text).
- *
- * Depth is capped to defend against self-referential `.cause` cycles.
- */
 export function formatAcpErrorChain(error: unknown): string {
   if (!(error instanceof Error)) {
     return redactSensitiveText(String(error));
@@ -129,7 +112,6 @@ function renderSingleError(error: Error): string {
   return `${error.name}${codeSuffix}: ${error.message}`;
 }
 
-/** Wraps async runtime work and rethrows failures as ACP runtime errors. */
 export async function withAcpRuntimeErrorBoundary<T>(params: {
   run: () => Promise<T>;
   fallbackCode: AcpRuntimeErrorCode;

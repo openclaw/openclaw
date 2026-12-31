@@ -168,7 +168,6 @@ export function buildStatusCommandOverviewRows(params: {
   const heartbeatValue = heartbeatParts.length > 0 ? heartbeatParts.join(", ") : "disabled";
   let lastHeartbeatValue: string | null;
   if (!params.opts.deep) {
-    // Fast status omits the row entirely instead of implying heartbeat is missing.
     lastHeartbeatValue = null;
   } else if (startupDeferredValue) {
     lastHeartbeatValue = startupDeferredValue;
@@ -221,8 +220,7 @@ export function buildStatusCommandOverviewRows(params: {
     if (params.memory.vector) {
       const vector =
         params.memory.backend === "builtin" && params.memory.vector.storeAvailable !== undefined
-          ? // Built-in memory reports store availability under a backend-specific field.
-            { ...params.memory.vector, available: params.memory.vector.storeAvailable }
+          ? { ...params.memory.vector, available: params.memory.vector.storeAvailable }
           : params.memory.vector;
       const state = resolveMemoryVectorState(vector);
       const prefix = params.memory.backend === "builtin" ? "vector store" : "vector";

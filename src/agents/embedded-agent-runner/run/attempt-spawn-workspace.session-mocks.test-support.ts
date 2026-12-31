@@ -28,7 +28,6 @@ vi.mock("../../../config/sessions/session-entry-read-runtime.js", async (importO
     _scope,
     assertCurrent,
   ) => {
-    // These attempt fixtures have no quota-recovery entry; retain the async admission boundary.
     assertCurrent?.();
     await Promise.resolve();
     assertCurrent?.();

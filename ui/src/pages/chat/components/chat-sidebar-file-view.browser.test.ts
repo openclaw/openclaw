@@ -1,8 +1,10 @@
 import { EditorView } from "@codemirror/view";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { canReloadControlUiDocument } from "../../../app/document-reload-guard.ts";
+import { loadCodeLanguage } from "../../../components/code-language.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import type { FileReaderDraftState, FileSidebarContent } from "./chat-sidebar-content-types.ts";
 import { createChatSidebarContainer } from "./chat-sidebar.test-support.ts";
@@ -10,10 +12,6 @@ import "../../../styles.css";
 import "../../../styles/chat.ts";
 import "../../../styles/chat/side-panel.css";
 import "./chat-detail-panel.tsx";
-
-// CodeMirror needs Chromium; importing vitest/browser throws in the jsdom project.
-const browserMode = "__vitest_browser__" in globalThis;
-let userEvent: (typeof import("vitest/browser"))["userEvent"];
 
 function file(content: string, overrides: Partial<FileSidebarContent> = {}): FileSidebarContent {
   return { kind: "file", path: "notes.txt", name: "notes.txt", content, ...overrides };
@@ -29,12 +27,6 @@ function editableFile(
     ...overrides,
   });
 }
-
-beforeAll(async () => {
-  if (browserMode) {
-    ({ userEvent } = await import("vitest/browser"));
-  }
-});
 
 type DetailPanel = HTMLElement & {
   content: FileSidebarContent;
@@ -119,7 +111,6 @@ async function expectAccessibleEditor(editor: HTMLElement, readonly: boolean) {
 }
 
 async function desktopViewport() {
-  const { page } = await import("vitest/browser");
   const { innerWidth, innerHeight } = window;
   onTestFinished(() => page.viewport(innerWidth, innerHeight));
   await page.viewport(1200, 800);
@@ -130,6 +121,11 @@ const shortcut = (key: string) =>
     navigator.platform === "MacIntel" ? `{Meta>}${key}{/Meta}` : `{Control>}${key}{/Control}`,
   );
 
+beforeAll(async () => {
+  await import("./file-editor-view.ts");
+  await Promise.all([loadCodeLanguage("diagram.svg"), loadCodeLanguage("large.md")]);
+});
+
 afterEach(() => {
   for (const panel of mounted.splice(0)) {
     panel.remove();
@@ -139,7 +135,7 @@ afterEach(() => {
   }
 });
 
-describe.runIf(browserMode)("chat file editor", () => {
+describe("chat file editor", () => {
   it.each(["desktop", "mobile"] as const)(
     "preserves generic-text SVG reading and editing in %s",
     async (presentation) => {
@@ -435,7 +431,6 @@ describe.runIf(browserMode)("chat file editor", () => {
       expect(counter()).toBe("1/3");
       const focusTarget = control === "input" ? input : button(panel, control);
       if (control === "input") {
-        // WebKit can send the IME-confirming Enter after compositionend with its flags cleared.
         input.dispatchEvent(new CompositionEvent("compositionend"));
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         input.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
@@ -452,13 +447,11 @@ describe.runIf(browserMode)("chat file editor", () => {
         await userEvent.keyboard(" ");
         expect(counter()).toBe("1/3");
       }
-      // Close replaces Search under the pointer while the new input receives focus.
       const tooltipTrigger = control === "input" ? button(panel, "Close") : focusTarget;
       await userEvent.hover(editorOf(panel));
       await userEvent.hover(tooltipTrigger);
       const tooltip = tooltipTrigger.closest("openclaw-tooltip")!;
       await expect.poll(() => tooltip.hasAttribute("open")).toBe(true);
-      // Escape dismisses the active tooltip before the surrounding find controls.
       await userEvent.keyboard("{Escape}");
       await expect.poll(() => tooltip.hasAttribute("open")).toBe(false);
       await expect.element(input).toBeVisible();

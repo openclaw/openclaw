@@ -10,6 +10,7 @@ import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import {
   runSessionTurnCountTests,
   runSessionTurnPostimageTests,
+  runSessionTurnReplyRecipientTests,
 } from "./session-turn-commit.test-support.js";
 import { promptReport } from "./system-prompt-report.test-support.js";
 
@@ -72,4 +73,5 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL transcript turn commits", () 
     }));
   runSessionTurnCountTests(harness);
   runSessionTurnPostimageTests(harness);
+  runSessionTurnReplyRecipientTests(harness);
 });

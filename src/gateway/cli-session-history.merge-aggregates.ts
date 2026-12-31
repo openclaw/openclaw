@@ -1,4 +1,3 @@
-// Conservative display-only coverage for stored Claude CLI reply aggregates.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isToolResultBlock } from "../chat/tool-content.js";
@@ -16,19 +15,16 @@ type CliAssistantSegment = { text: string };
 type LocalTurn = {
   order: number;
   timestamp?: number;
-  // A stored external identity is ineligible for text fallback when the import has one.
+  recordTimestamp?: number;
   externalIdentity?: boolean;
 };
 
 type LocalTurnBucket = {
   turns: readonly LocalTurn[];
   cursor: number;
-  // Timestamp-sorted indexes into `turns`. Range lookup stays logarithmic when
-  // repeated prompts miss the dedupe window.
   timestampedByTime: Array<{ index: number; timestamp: number }>;
-  // Remaining turns at or after each index, including externally identified rows.
+  recordedByTime: Array<{ index: number; timestamp: number }>;
   allFrom: number[];
-  // Remaining turns that text fallback can still accept.
   openFrom: number[];
 };
 
@@ -44,27 +40,33 @@ function suffixCounts(
   return counts;
 }
 
-function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
-  const timestampedByTime = turns
-    .map((turn, index) =>
-      turn.timestamp === undefined ? undefined : { index, timestamp: turn.timestamp },
-    )
-    .filter((entry): entry is { index: number; timestamp: number } => entry !== undefined)
+function sortTurnsByTime(
+  turns: readonly LocalTurn[],
+  read: (turn: LocalTurn) => number | undefined,
+): Array<{ index: number; timestamp: number }> {
+  return turns
+    .flatMap((turn, index) => {
+      const timestamp = read(turn);
+      return timestamp === undefined ? [] : [{ index, timestamp }];
+    })
     .toSorted((left, right) =>
       left.timestamp === right.timestamp
         ? left.index - right.index
         : left.timestamp - right.timestamp,
     );
+}
+
+function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
   return {
     turns,
     cursor: 0,
-    timestampedByTime,
+    timestampedByTime: sortTurnsByTime(turns, (turn) => turn.timestamp),
+    recordedByTime: sortTurnsByTime(turns, (turn) => turn.recordTimestamp),
     allFrom: suffixCounts(turns, () => true),
     openFrom: suffixCounts(turns, (turn) => turn.externalIdentity !== true),
   };
 }
 
-// The durable reply keeps its key on the row; older transcript metadata nests it.
 export function isCliAssistantAggregateMessage(
   message: unknown,
   role: string | undefined,
@@ -76,9 +78,6 @@ export function isCliAssistantAggregateMessage(
   return role === "assistant" && key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX) === true;
 }
 
-// The runtime rewrites this same idempotency key with managed audio and other
-// display attachments. Native text never carries those bytes, so text coverage
-// must not hide the row that owns them.
 export function cliAssistantAggregateOwnsCanonicalAttachments(message: unknown): boolean {
   const record = asOptionalRecord(message);
   if (!record) {
@@ -101,8 +100,6 @@ export function cliAssistantAggregateOwnsCanonicalAttachments(message: unknown):
   );
 }
 
-// Comparable texts are already whitespace-collapsed, so joining with one space
-// matches how the producer's "\n"-joined aggregate normalizes.
 function findCoveringSegmentRun(
   aggregateText: string,
   segments: readonly CliAssistantSegment[],
@@ -191,29 +188,20 @@ function onlyRemainingTurn(
   return undefined;
 }
 
-// Coverage may name only the matcher-accepted row. Repeated prompts inside one
-// dedupe window remain ambiguous: choosing the first could hide an older answer.
-// Identity-excluded rows never count as candidates for text fallback.
 function takeAlignedLocalTurn(
   bucket: LocalTurnBucket,
   timestamp: number | undefined,
   acceptedOrder: number,
   excludeExternalIdentity: boolean,
+  byRecordTime: boolean,
 ): number | undefined {
-  if (timestamp !== undefined && bucket.timestampedByTime.length > 0) {
-    const start = firstTimestampIndex(
-      bucket.timestampedByTime,
-      timestamp - DEDUPE_TIMESTAMP_WINDOW_MS,
-      false,
-    );
-    const end = firstTimestampIndex(
-      bucket.timestampedByTime,
-      timestamp + DEDUPE_TIMESTAMP_WINDOW_MS,
-      true,
-    );
+  const byTime = byRecordTime ? bucket.recordedByTime : bucket.timestampedByTime;
+  if (timestamp !== undefined && byTime.length > 0) {
+    const start = firstTimestampIndex(byTime, timestamp - DEDUPE_TIMESTAMP_WINDOW_MS, false);
+    const end = firstTimestampIndex(byTime, timestamp + DEDUPE_TIMESTAMP_WINDOW_MS, true);
     let matched: number | undefined;
     for (let index = start; index < end; index += 1) {
-      const turnIndex = bucket.timestampedByTime[index]?.index;
+      const turnIndex = byTime[index]?.index;
       if (turnIndex === undefined) {
         continue;
       }
@@ -232,8 +220,6 @@ function takeAlignedLocalTurn(
   return onlyRemainingTurn(bucket, excludeExternalIdentity, acceptedOrder);
 }
 
-// A native tool result keeps role "user" when the previous assistant message
-// mixed text with tool calls, because coalescing requires a tool-only message.
 export function isNativeToolResultMessage(message: unknown): boolean {
   const record = asOptionalRecord(message);
   const content = record?.content;
@@ -250,6 +236,7 @@ export type LocalCoverageUser = {
   id: number;
   text: string;
   timestamp: number | null;
+  recordTimestamp: number | null;
   externalIdentity: boolean;
 };
 
@@ -258,20 +245,15 @@ type ImportedCoverageNote = {
   timestamp: number | null;
   duplicate: boolean;
   claudeAssistant: boolean;
-  // Local user row the history matcher already accepted, when it is a user turn.
   matchedLocalTurn?: number;
-  // Comparable text of that local row. Resume notes and image captions can differ
-  // from the imported text, so coverage must not look the import up again.
   matchedLocalText?: string | null;
-  // External identity and image correlation pin one local row. Text matches do not.
   matchedByIdentity?: boolean;
-  // Imported external identity makes stored external keys ineligible for text fallback.
+  matchedByRecordTime?: boolean;
   excludeExternalIdentity?: boolean;
   toolResult?: boolean;
   hasText?: boolean;
 };
 
-// Callers group by the matcher-accepted turn; each segment covers at most one aggregate.
 export function droppedCoveredAggregateIds(params: {
   aggregates: ReadonlyArray<{ id: number; text: string }>;
   segments: ReadonlyArray<CliAssistantSegment>;
@@ -293,8 +275,6 @@ export function droppedCoveredAggregateIds(params: {
   return dropped;
 }
 
-// Alignment state for the history index. Comparable assistant text stays in the
-// temporary SQLite index; this object keeps user-turn buckets only until release.
 export function createCliAssistantCoverage(): {
   setLocalUsers(users: readonly LocalCoverageUser[]): void;
   noteImported(entry: ImportedCoverageNote): { segmentTurn?: number };
@@ -310,6 +290,7 @@ export function createCliAssistantCoverage(): {
         const turn: LocalTurn = {
           order: user.id,
           ...(user.timestamp === null ? {} : { timestamp: user.timestamp }),
+          ...(user.recordTimestamp === null ? {} : { recordTimestamp: user.recordTimestamp }),
           ...(user.externalIdentity ? { externalIdentity: true } : {}),
         };
         const existing = grouped.get(user.text);
@@ -345,6 +326,7 @@ export function createCliAssistantCoverage(): {
               entry.timestamp ?? undefined,
               entry.matchedLocalTurn,
               entry.excludeExternalIdentity === true,
+              entry.matchedByRecordTime === true,
             )
           : undefined;
         return {};

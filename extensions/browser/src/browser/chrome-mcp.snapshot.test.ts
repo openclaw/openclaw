@@ -1,4 +1,3 @@
-// Browser tests cover chrome mcp.snapshot plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   buildAiSnapshotFromChromeMcpSnapshot,
@@ -6,6 +5,7 @@ import {
 } from "./chrome-mcp.snapshot.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
 import { finalizeRoleSnapshot } from "./pw-role-snapshot.js";
+import { SensitiveSnapshotValues } from "./sensitive-field-values.js";
 import { appendSnapshotUrls } from "./snapshot-urls.js";
 
 const snapshot = {
@@ -27,7 +27,30 @@ const snapshot = {
   ],
 };
 
+const chromiumTest = it.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1");
+chromiumTest("keeps clickable divs with non-ARIA Chromium roles", async () => {
+  const { snapshotRoleViaCdpSession } = await import("./cdp-role-snapshot.js");
+  const { withMcpBrowser } = await import("./chrome-mcp.chromium.test-support.js");
+  await withMcpBrowser(async ({ page, context }) => {
+    await page.setContent(
+      '<div role="colorwell" onclick="">Paint</div><div role="disclosuretriangle" onclick="">Expand</div>',
+    );
+    const session = await context.newCDPSession(page);
+    const send = session.send.bind(session);
+    const { refs } = await snapshotRoleViaCdpSession({ send, options: { interactive: true } });
+    expect(Object.values(refs).map((ref) => ref.name)).toEqual(["Paint", "Expand"]);
+  });
+});
+
 describe("chrome MCP snapshot conversion", () => {
+  it.each(["DisclosureTriangle", "ColorWell"])("keeps interactive %s refs", (role) => {
+    const root = { id: "control", role };
+    const options = { interactive: true };
+    const result = buildAiSnapshotFromChromeMcpSnapshot({ root, options });
+    expect(result.snapshot).toBe(`- ${role.toLowerCase()} [ref=control]`);
+    expect(result.refs.control?.role).toBe(role.toLowerCase());
+  });
+
   it.each(
     ["value", "description"].flatMap((field) =>
       ["text [ref=actual]", 'text "[ref=actual]"', "text [[ref=actual]]"].flatMap((text) =>
@@ -54,7 +77,6 @@ describe("chrome MCP snapshot conversion", () => {
       expect(built.snapshot).toBe(`${firstLine}\n${childLine}`);
       const result = finalizeRoleSnapshot({
         ...built,
-        // Leave room for a false annotation so the historical bug cannot hide behind the cap.
         maxChars: clipped ? firstLine.length + 8 + 2 + marker.length : undefined,
         delta: { mode: "aria", previousKeys: new Set(known ? ["actual"] : []) },
       });
@@ -111,9 +133,11 @@ describe("chrome MCP snapshot conversion", () => {
   it("applies the final cap after URL expansion", () => {
     const built = buildAiSnapshotFromChromeMcpSnapshot({ root: snapshot });
     const result = finalizeRoleSnapshot({
-      snapshot: appendSnapshotUrls(built.snapshot, [
-        { text: "Docs", url: "https://docs.openclaw.ai/" },
-      ]),
+      snapshot: appendSnapshotUrls(
+        built.snapshot,
+        [{ text: "Docs", url: "https://docs.openclaw.ai/" }],
+        new SensitiveSnapshotValues(),
+      ),
       refs: built.refs,
       maxChars: built.snapshot.length,
     });
@@ -163,8 +187,6 @@ describe("chrome MCP snapshot conversion", () => {
   });
 
   it("bounds traversal of pathologically deep snapshot trees", () => {
-    // A page can nest DOM tens of thousands of levels deep; traversal must hit
-    // the depth bound instead of overflowing the stack or exploding indents.
     let root: ChromeMcpSnapshotNode = { id: "leaf", role: "text", name: "leaf" };
     for (let index = 0; index < 50_000; index += 1) {
       root = { id: `n${index}`, role: "generic", name: `n${index}`, children: [root] };

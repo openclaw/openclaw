@@ -54,7 +54,6 @@ suite.define(() => {
         if (asset === "frame") {
           await page.clock.install();
         }
-        // frame.js is a classic-script ?url asset; it has no bundled module sourcemap.
         const blockedScript =
           asset === "frame"
             ? controlUiE2eBuiltAssetRequest("packages/mermaid-renderer/src/frame.js")

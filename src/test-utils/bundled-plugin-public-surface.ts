@@ -1,4 +1,3 @@
-// Test helper for asserting bundled plugin public surface files.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -76,7 +75,6 @@ export const loadBundledPluginFacade: AsyncBundledPluginPublicSurfaceLoader = as
       `Unable to resolve bundled plugin public surface ${params.pluginId}/${params.artifactBasename}`,
     );
   }
-  // Fixture imports must share the test runner's SDK state and mocks.
   return import(pathToFileURL(modulePath).href);
 };
 
@@ -91,7 +89,6 @@ export function resolveBundledPluginPublicModulePath(params: {
     dirName: metadata.dirName,
     artifactBasename: params.artifactBasename,
   });
-  // Optional contract callers need the validated path even when no artifact exists.
   return sourcePath ?? path.resolve(sourceRoot, metadata.dirName, params.artifactBasename);
 }
 

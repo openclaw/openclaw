@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 // mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
-// by cron-stream-source-authority.test.ts and the full Gateway restart proof.
+
 vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
   prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
@@ -119,7 +119,6 @@ it("retains failed sandbox extinction, reports the error, and blocks replacement
     await watchers.start(streamJob);
     failed.reject(new Error("sandbox transport failed"));
     await extinctionAttempted.promise;
-    // This start joins exit handling through the actual owner queue.
     await expect(watchers.start(streamJob)).rejects.toThrow(extinctionError.message);
     expect(watchers.inspect(streamJob.id)).toMatchObject({
       state: "stopping",

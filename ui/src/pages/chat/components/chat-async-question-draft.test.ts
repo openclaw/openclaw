@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { t } from "../../../i18n/index.ts";
 import type { DurableQuestionDraft } from "../../../lib/chat/composer-draft-store.runtime.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
 import {
   createAsyncQuestionPanelProps,
@@ -33,6 +34,14 @@ const props = {
   messages: [{ role: "assistant", openclawAsyncDelivery: question }],
   onAsyncQuestionSubmit: vi.fn(async () => true),
 };
+
+function answeredMessages(id: string) {
+  return [
+    ...props.messages,
+    untimedMessage("user", "> Which audience?\n\nEveryone", { id, seq: 2 }),
+  ];
+}
+
 function state(): Parameters<typeof createAsyncQuestionPresentation>[0] {
   return {
     asyncQuestionDrafts: new Map(),
@@ -243,20 +252,9 @@ it.each(["storage-failed", "conflict"])(
     storage.read.mockResolvedValue(foundDraft(saved));
     storage.write.mockResolvedValue({ status });
     const current = state();
-    const answeredProps = {
-      ...props,
-      messages: [
-        ...props.messages,
-        {
-          role: "user",
-          content: "> Which audience?\n\nEveryone",
-          __openclaw: { id: "answer", seq: 2 },
-        },
-      ],
-    };
+    const answeredProps = { ...props, messages: answeredMessages("answer") };
     createAsyncQuestionPresentation(current, answeredProps);
     await settled(current);
-    // Storage completion causes a render; follow-up renders must not repeat failed I/O.
     for (let index = 0; index < 3; index += 1) {
       createAsyncQuestionPresentation(current, answeredProps);
       await settled(current);
@@ -368,14 +366,7 @@ it.each(["reopened", "answered"])(
     } else {
       createAsyncQuestionPresentation(current, {
         ...props,
-        messages: [
-          ...props.messages,
-          {
-            role: "user",
-            content: "> Which audience?\n\nEveryone",
-            __openclaw: { id: "canonical-answer", seq: 2 },
-          },
-        ],
+        messages: answeredMessages("canonical-answer"),
       });
     }
     pendingWrite.resolve({ status: "persisted" });
@@ -405,8 +396,6 @@ it.each(["gatewayOwner", "recoveryScope"] as const)(
       asyncQuestionStorage: { ...owner, [ownerField]: "different-owner" },
     });
     await settled(current);
-    // The first identity is retired while another authenticated owner is active.
-    // Returning to it must read current storage, not revive a cached loaded map.
     present(current);
     await settled(current);
     const restored = present(current);
@@ -494,10 +483,7 @@ it.each(["Undo", "Answer"])(
     expect(summary.querySelector<HTMLButtonElement>("button")?.disabled).toBe(true);
     view.dispose();
 
-    // Establish that the reopening transaction has reached its held write before
-    // mounting a second reader; this is the delayed commit boundary under test.
     await vi.waitFor(() => expect(storage.write).toHaveBeenCalledTimes(writesBeforeReopen + 1));
-    // Reload before the transaction commits still reads dismissed, not a claimed restore.
     const duringSave = state();
     createAsyncQuestionPresentation(duringSave, activeProps);
     await settled(duringSave);
@@ -538,16 +524,7 @@ it.each(["answered", "owner replaced"])(
     const latestProps = {
       ...activeProps,
       ...(change === "answered"
-        ? {
-            messages: [
-              ...props.messages,
-              {
-                role: "user",
-                content: "> Which audience?\n\nEveryone",
-                __openclaw: { id: "canonical-answer", seq: 2 },
-              },
-            ],
-          }
+        ? { messages: answeredMessages("canonical-answer") }
         : { asyncQuestionStorage: { ...owner, recoveryScope: "person-b" } }),
     };
     createAsyncQuestionPresentation(current, latestProps);

@@ -20,7 +20,6 @@ type PreparedRuntimeSelfHold = Readonly<{
 }>;
 const selfHolds = new WeakMap<object, PreparedRuntimeSelfHold>();
 
-/** Only a guard-issued cause carries this fact; serialized or forged errors cannot. */
 export function readPreparedRuntimeSelfHold(error: unknown) {
   for (const cause of collectNestedErrorCandidates(error)) {
     if (cause && typeof cause === "object") {
@@ -33,7 +32,6 @@ export function readPreparedRuntimeSelfHold(error: unknown) {
   return undefined;
 }
 
-/** A reload cannot wait for plugin work that is itself waiting for that reload. */
 export function assertPreparedModelRuntimeAdmissionCanWait(
   owner?: Pick<PreparedModelRuntimeOwner, "needsRefresh" | "snapshot" | "refreshError">,
 ): void {
@@ -49,7 +47,6 @@ export function assertPreparedModelRuntimeAdmissionCanWait(
     const held: PreparedRuntimeSelfHold["held"][number][] = [];
     for (const instance of heldInstances) {
       const operation = readPluginReplacementOperation(instance);
-      // A reservation without an owned outcome refuses immediately and cannot authorize retention.
       if (!operation) {
         throw error;
       }

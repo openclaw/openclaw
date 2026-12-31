@@ -1,4 +1,3 @@
-// Msteams tests cover block streaming config plugin behavior.
 import { describe, expect, it } from "vitest";
 import { MSTeamsConfigSchema } from "../config-api.js";
 
@@ -42,8 +41,6 @@ describe("MSTeamsConfigSchema block streaming", () => {
     expect(result.success).toBe(false);
   });
 
-  // Legacy flat keys are doctor-migrated (`openclaw doctor --fix`), not
-  // schema-accepted; runtime consumes only the nested streaming shape.
   it.each(["blockStreaming", "chunkMode", "blockStreamingCoalesce"])(
     "rejects legacy flat %s",
     (key) => {

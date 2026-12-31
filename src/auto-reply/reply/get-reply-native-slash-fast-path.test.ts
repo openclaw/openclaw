@@ -15,6 +15,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markCompleteReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
@@ -30,7 +31,6 @@ const { handleCommandsMock, buildStatusReplyMock } = vi.hoisted(() => ({
   buildStatusReplyMock: vi.fn(),
 }));
 
-// Runtime eligibility belongs to the published-owner tests; these cases exercise its consumers.
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -93,7 +93,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
         throw new Error("native command attempted synchronous CLI setup discovery");
       },
     });
-    // Keep scoped thinking reads on the same catalog fixture as model selection.
     const catalogSnapshot: ModelCatalogSnapshot = {
       entries: createNativeModelCatalog(),
       routeVariants: [],
@@ -201,6 +200,36 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     expect(result).toEqual({
       handled: true,
       reply: expect.objectContaining({ text: expected }),
+    });
+  });
+
+  it("pins a named default when the channel would otherwise use another model", async () => {
+    const storePath = path.join(tempDirs.make("native-channel-model-"), "sessions.json");
+    const target = { sessionKey: "agent:main:main", storePath };
+    await replaceSessionEntry(target, {
+      sessionId: "shared",
+      updatedAt: Date.now(),
+      delivery: normalizeSessionDeliveryState({ context: { channel: "discord" } }),
+    });
+    handleCommandsMock.mockResolvedValue({ shouldContinue: true });
+    const result = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/model openai/gpt-5.5", {
+        Provider: "telegram",
+        Surface: "telegram",
+        CommandTargetSessionKey: target.sessionKey,
+      }),
+      cfg: markCompleteReplyConfig({
+        session: { store: storePath },
+        agents: { defaults: { model: "openai/gpt-5.5" } },
+        channels: { modelByChannel: { telegram: { "*": "anthropic/claude-fable-5" } } },
+      }),
+    });
+    expect(result).toMatchObject({
+      reply: { text: expect.stringContaining("Model set to openai/gpt-5.5") },
+    });
+    expect(loadSessionEntry(target)).toMatchObject({
+      modelOverride: "gpt-5.5",
+      modelOverrideSource: "user",
     });
   });
 
@@ -431,7 +460,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     const call = handleCommandsMock.mock.calls[0]?.[0] as
       | { provider?: string; model?: string; contextTokens?: number }
       | undefined;
-    // The selected model owns the context budget forwarded into command handling.
     expect(call?.provider).toBe("anthropic");
     expect(call?.model).toMatch(/claude-fable-5/);
     expect(call?.contextTokens).toBe(1_000_000);
@@ -565,12 +593,7 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     },
   );
 
-  it("handles authorized text slash commands before model dispatch", async () => {
-    handleCommandsMock.mockResolvedValueOnce({
-      shouldContinue: false,
-      reply: { text: "Trajectory exports can include prompts." },
-    });
-
+  function runTextSlash(route: Parameters<typeof buildTestCtx>[0], prefix: string) {
     const typing = createTypingController();
     const ctx = buildTestCtx({
       Body: "/export-trajectory bundle",
@@ -578,11 +601,7 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       CommandBody: "/export-trajectory bundle",
       CommandSource: "text",
       CommandAuthorized: true,
-      SessionKey: "agent:dev:webchat",
-      Provider: "webchat",
-      Surface: "webchat",
-      OriginatingChannel: "webchat",
-      ChatType: "direct",
+      ...route,
       CommandTurn: {
         kind: "text-slash",
         source: "text",
@@ -592,16 +611,36 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       },
     });
 
-    const result = await runTestNativeSlashFastReply({
+    const pending = runTestNativeSlashFastReply({
       ctx,
       cfg: markCompleteReplyConfig({
         session: {
-          store: path.join(tempDirs.make("openclaw-text-slash-"), "sessions.json"),
+          store: path.join(tempDirs.make(prefix), "sessions.json"),
         },
       } as OpenClawConfig),
       agentId: "dev",
       typing,
     });
+    return { typing, pending };
+  }
+
+  it("handles authorized text slash commands before model dispatch", async () => {
+    handleCommandsMock.mockResolvedValueOnce({
+      shouldContinue: false,
+      reply: { text: "Trajectory exports can include prompts." },
+    });
+
+    const { typing, pending } = runTextSlash(
+      {
+        SessionKey: "agent:dev:webchat",
+        Provider: "webchat",
+        Surface: "webchat",
+        OriginatingChannel: "webchat",
+        ChatType: "direct",
+      },
+      "openclaw-text-slash-",
+    );
+    const result = await pending;
 
     expect(handleCommandsMock).toHaveBeenCalledTimes(1);
     expect(result).toEqual({
@@ -618,36 +657,16 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
   });
 
   it("leaves external text slash commands on the canonical session path", async () => {
-    const typing = createTypingController();
-    const ctx = buildTestCtx({
-      Body: "/export-trajectory bundle",
-      BodyForCommands: "/export-trajectory bundle",
-      CommandBody: "/export-trajectory bundle",
-      CommandSource: "text",
-      CommandAuthorized: true,
-      SessionKey: "agent:dev:telegram:group:123",
-      Provider: "telegram",
-      Surface: "telegram",
-      ChatType: "group",
-      CommandTurn: {
-        kind: "text-slash",
-        source: "text",
-        authorized: true,
-        commandName: "export-trajectory",
-        body: "/export-trajectory bundle",
+    const { typing, pending } = runTextSlash(
+      {
+        SessionKey: "agent:dev:telegram:group:123",
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "group",
       },
-    });
-
-    const result = await runTestNativeSlashFastReply({
-      ctx,
-      cfg: markCompleteReplyConfig({
-        session: {
-          store: path.join(tempDirs.make("openclaw-external-text-slash-"), "sessions.json"),
-        },
-      } as OpenClawConfig),
-      agentId: "dev",
-      typing,
-    });
+      "openclaw-external-text-slash-",
+    );
+    const result = await pending;
 
     expect(result).toEqual({ handled: false });
     expect(handleCommandsMock).not.toHaveBeenCalled();
@@ -753,7 +772,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       };
       expect(params.sessionEntry).toMatchObject(initialized);
       expect(persisted).toMatchObject(initialized);
-      // The retired channel field stays out of new session state.
       expect(persisted).not.toHaveProperty("channel");
       return { shouldContinue: false, reply: { text: "ok" } };
     });

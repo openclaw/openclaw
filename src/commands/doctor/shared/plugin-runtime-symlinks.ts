@@ -21,7 +21,6 @@ interface StalePluginRuntimeSymlink {
   readonly assertCurrent: () => void;
 }
 
-/** Find global node_modules symlinks that still point at stale plugin-runtime deps. */
 async function collectStalePluginRuntimeSymlinks(
   packageRoot: string | null = resolveOpenClawPackageRootSync({
     argv1: process.argv[1],
@@ -132,7 +131,6 @@ async function inspectCandidate(
 ): Promise<Pick<StalePluginRuntimeSymlink, "target" | "assertCurrent"> | null> {
   let assertCurrent: () => void;
   try {
-    // Inspection yields; retain the original alias and parent before it can observe stale facts.
     const assertParent = capturePathRemovalGuard(path.dirname(fullPath));
     const assertLink = capturePathRemovalGuard(fullPath);
     if (!assertParent || !assertLink) {
@@ -162,9 +160,6 @@ async function inspectCandidate(
   if (!target || !target.includes(PLUGIN_RUNTIME_DEPS_MARKER)) {
     return null;
   }
-  // Paths and cache markers cannot authorize removal. Check the alias itself:
-  // lexical ".." normalization can erase an intermediate directory symlink
-  // and make a live shared-cache target appear missing.
   try {
     await fs.stat(fullPath);
     return null;

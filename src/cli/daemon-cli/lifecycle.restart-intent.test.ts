@@ -160,7 +160,6 @@ it.each([
       await lease.ready;
       const servicePlatform = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
       const readOwnerStatus = processOwners.readStateLeaseProcessOwnerStatus;
-      // Service selection is synthetic; the real lease still belongs to this host.
       vi.spyOn(processOwners, "readStateLeaseProcessOwnerStatus").mockImplementation((...args) => {
         servicePlatform.mockReturnValue(nativePlatform);
         try {
@@ -205,7 +204,6 @@ it("targets the replacement at write admission despite stopped native status", a
   service.readRuntime.mockResolvedValue({ status: "stopped" });
   const coordinator = acquireServingStateOwner();
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-  // Synthetic process identities isolate the race; lease storage and intent consumption are real.
   vi.spyOn(processOwners, "readStateLeaseProcessOwnerStatus").mockReturnValue("live");
   try {
     publishServingOwner(process.pid + 2);

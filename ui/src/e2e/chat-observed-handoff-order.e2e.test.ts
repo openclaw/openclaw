@@ -100,17 +100,16 @@ suite.define(() => {
         await thread.getByText(handoffText, { exact: true }).waitFor({ state: "visible" });
         await expect.poll(order).toEqual(initial);
 
-        // Another client can publish a saved turn without a local optimistic row.
         const next = {
           role: "user",
           content: nextText,
-          timestamp: now - 100_000,
+          timestamp: now - 2_000,
           __openclaw: { id: "next-request", seq: 3, idempotencyKey: "remote-turn:user" },
         };
         const reply = {
           role: "assistant",
           content: replyText,
-          timestamp: now - 99_000,
+          timestamp: now - 1_000,
           __openclaw: { id: "next-reply", seq: 4, runId: "remote-turn" },
         };
         const saved = [...messages, next, reply];
@@ -135,7 +134,6 @@ suite.define(() => {
             .getByText(message.content, { exact: true })
             .waitFor();
         }
-        // Capture the real before-state too, before the regression assertion fails.
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const handoff = thread.getByText(handoffText, { exact: true });
           const successor = thread.getByText(nextText, { exact: true });

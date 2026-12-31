@@ -18,7 +18,6 @@ export async function prepareWorkerPlacementRepositoryManifestRefs(
       ? memory.read(placement.sessionKey)
       : await readSessionEntryReadOnlyInWorker(scope);
     if (entry?.sessionId !== placement.sessionId) {
-      release();
       return Object.assign(() => null, { [Symbol.dispose]: release });
     }
     const prepared = entry.repositoryWorkspaceId
@@ -34,14 +33,12 @@ export async function prepareWorkerPlacementRepositoryManifestRefs(
         }
         try {
           const repository = prepared.current();
-          // Conservatively retain the original base if the session changes destinations.
           return repository?.agentId === placement.agentId &&
             repository.sessionKey === placement.sessionKey &&
             repository.baseManifestHash
             ? [repository.baseManifestHash]
             : null;
         } catch {
-          // Unsettled or retired repository ownership cannot authorize manifest deletion.
           return null;
         }
       },

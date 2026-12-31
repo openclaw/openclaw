@@ -24,7 +24,6 @@ type StopChildOptions = {
   teardownGraceMs?: number;
 };
 
-/** Acknowledgment and close prove Gateway cleanup; forced tree cleanup is a separate outcome. */
 export async function stopGatewayGracefully(child: ChildProcess, timeoutMs: number) {
   const startedAt = performance.now();
   if (!child.connected || child.exitCode !== null || child.signalCode !== null) {

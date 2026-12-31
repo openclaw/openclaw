@@ -32,10 +32,19 @@ vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
   ensureSqliteLibrarySelected: mock.selectSqlite,
   getSqliteRuntimeCapabilities: mock.capabilities,
 }));
-vi.mock("../infra/worker-task-pool.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/worker-task-pool.js")>()),
-  createOwnedWorkerTaskPool: mock.create,
-}));
+vi.mock("../infra/worker-task-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/worker-task-pool.js")>();
+  const { resolveRuntimeProcessEntrypointUrl } = await import("../infra/runtime-process-url.js");
+  const workerPath = resolveRuntimeProcessEntrypointUrl("stateRead").pathname;
+  const workerName = workerPath.slice(workerPath.lastIndexOf("/"));
+  return {
+    ...actual,
+    createOwnedWorkerTaskPool: (...args: Parameters<typeof actual.createOwnedWorkerTaskPool>) =>
+      args[0].workerUrl.pathname.endsWith(workerName)
+        ? mock.create(...args)
+        : actual.createOwnedWorkerTaskPool(...args),
+  };
+});
 
 import {
   closeOpenClawStateDatabaseAsync,
@@ -89,14 +98,12 @@ beforeEach(() => {
 export function source(name = "source.sqlite") {
   const root = tempDirs.make("openclaw-read-owned-task-");
   const pathname = path.join(root, name);
-  // Only filesystem identity is real; no mocked task opens SQLite.
   fs.writeFileSync(pathname, "mock worker source");
   return { root, pathname, options: { path: pathname, env: { OPENCLAW_STATE_DIR: root } } };
 }
 
 export function queueTask(dispatchReady: Promise<void> = Promise.resolve()) {
   const result = createDeferredCore<OpenClawStateReadReply>();
-  // Fixture cleanup may reject a queued task that the subject never submitted.
   void result.promise.catch(() => undefined);
   const submitted = createDeferredCore<OwnedWorkerTaskOptions<OpenClawStateReadRequest>>();
   const captured = createDeferredCore<OpenClawStateReadRequest>();

@@ -35,14 +35,14 @@ extension LocalFixtureChatStore {
         phase(2, "preparing_context")
         try? await Task.sleep(for: .milliseconds(200))
         phase(3, "starting_model")
-        try? await Task.sleep(for: .seconds(4))
+        try? await Task.sleep(for: .seconds(15))
         emit(4, "thinking", ["delta": "Reading the message"])
-        try? await Task.sleep(for: .seconds(4))
+        try? await Task.sleep(for: .seconds(12))
         let words = "Hi. I got both messages and I can look at the working line next. Send it over when ready."
             .split(separator: " ")
         for count in 1...words.count {
             emit(4 + count, "assistant", ["text": words.prefix(count).joined(separator: " ")])
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .seconds(1))
         }
         self.activeRunID = nil
         self.messages.append(.init(

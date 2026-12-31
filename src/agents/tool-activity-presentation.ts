@@ -10,7 +10,6 @@ type ActivityNode = {
   call?: CompletedCall;
 };
 
-/** One live run's recorded nesting; history continues to group its immutable snapshot. */
 export class ToolActivityPresentation {
   private readonly nodes = new Map<string, ActivityNode | null>();
   private readonly changed = new Set<ActivityNode>();
@@ -33,7 +32,6 @@ export class ToolActivityPresentation {
       return;
     }
     if (node.started) {
-      // Reused identities cannot supply either end of a recorded nesting edge.
       this.detach(node);
       for (const child of node.children) {
         this.detach(child);
@@ -50,8 +48,6 @@ export class ToolActivityPresentation {
     node.parent = parent;
     parent.children.add(node);
     parent.shownChildren += Number(node.shown);
-    // A late parent can close a malformed cycle. As in groupToolCalls, detach
-    // every cycle member, while preserving children outside that cycle.
     let ancestor: ActivityNode | undefined = node.children.size > 0 ? parent : undefined;
     while (ancestor && ancestor !== node) {
       ancestor = ancestor.parent;
@@ -117,7 +113,6 @@ export class ToolActivityPresentation {
         call?.activity?.status === "completed" &&
         !call.activity.hideFromChannelProgress
       ) {
-        // Published events stay immutable; the terminal metadata owns the replacement.
         call.activity = { ...call.activity, hideFromChannelProgress: true };
         yield call.activity;
       }

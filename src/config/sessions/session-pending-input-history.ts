@@ -4,6 +4,7 @@ import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
   listLiveSessionPendingInputs,
   preserveSessionQueuedInputOwnersForRestart,
+  projectLivePendingInputMedia,
   type SessionPendingInputPage,
   type SessionPendingInput,
 } from "./session-accessor.sqlite-pending-inputs.js";
@@ -23,7 +24,6 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 
 type Scope = SessionAccessScope & { agentId: string; sessionId: string };
 
-/** Capture live queue custody now; preserve it only after the session marker commits. */
 export async function captureSessionQueuedInputsForRestart(
   scope: SessionAccessScope & { agentId: string },
   sessions: readonly Pick<Scope, "sessionKey" | "sessionId">[],
@@ -54,10 +54,23 @@ async function readPendingInputRows(
   options: Omit<PendingInputHistoryQuery, "sessionKey" | "sessionId">,
   onRead?: (snapshot: PendingInputHistorySnapshot) => void,
 ): Promise<PendingInputHistorySnapshot> {
-  const currentWindow = (snapshot: PendingInputHistorySnapshot): PendingInputHistorySnapshot =>
-    snapshot.rows.length > 0 && snapshot.currentSessionId !== scope.sessionId
-      ? { rows: [], total: 0 }
-      : snapshot;
+  const currentWindow = (
+    snapshot: PendingInputHistorySnapshot,
+    databasePath: string,
+  ): PendingInputHistorySnapshot => {
+    if (!snapshot.rows.length) {
+      return snapshot;
+    }
+    if (snapshot.currentSessionId !== scope.sessionId) {
+      return { rows: [], total: 0 };
+    }
+    return options.queuedOnly
+      ? snapshot
+      : {
+          ...snapshot,
+          rows: snapshot.rows.map((row) => projectLivePendingInputMedia(databasePath, row)),
+        };
+  };
   const authority = { assertCurrent() {}, authorize() {} };
   const memory = captureSessionActorStorageOwner(scope, authority);
   if (memory) {
@@ -85,6 +98,7 @@ async function readPendingInputRows(
                 { type: "session.pendingInput.history", input: query },
                 binding.authority,
               ),
+              binding.path,
             );
             onRead(snapshot);
             return snapshot;
@@ -94,7 +108,7 @@ async function readPendingInputRows(
               { type: "session.pendingInput.history", input: query },
               binding.authority,
             )
-            .then(currentWindow);
+            .then((snapshot) => currentWindow(snapshot, binding.path));
         },
       )) ?? { rows: [], total: 0 }
     );
@@ -138,8 +152,6 @@ async function readPendingInputRows(
     if (onRead) {
       const { captureSessionEntryNativeMutationWitness } =
         await import("./session-entry-read-ordered.js");
-      // Final consumers retain writer order through publication; reconciliation
-      // belongs to ordinary history reads and must not reacquire a writer here.
       return runOpenClawAgentWriteAdmission(
         databaseOptions,
         async (_identity, assertOwner) => {
@@ -152,6 +164,7 @@ async function readPendingInputRows(
               env: captured.env,
               source: readSource,
             }),
+            identity.canonicalPath,
           );
           assertReadCurrent();
           owner.assertCurrent();
@@ -169,7 +182,7 @@ async function readPendingInputRows(
       source: readSource,
     });
     assertReadCurrent();
-    return currentWindow(snapshot);
+    return currentWindow(snapshot, identity.canonicalPath);
   });
 }
 
@@ -201,12 +214,14 @@ export async function listSessionPendingInputs(
   };
 }
 
-/** Read all unconsumed durable queued inputs without current process custody. */
-export async function readSessionQueuedInputPage(scope: Scope, options: { before?: number } = {}) {
+export async function readSessionQueuedInputPage(
+  scope: Scope,
+  options: { before?: number; id?: string } = {},
+) {
   return readPendingInputRows(scope, {
     ...options,
     queuedOnly: true,
-    limit: 20,
+    limit: options.id === undefined ? 20 : 1,
     includeTotal: false,
   });
 }
@@ -214,7 +229,6 @@ export async function readSessionQueuedInputPage(scope: Scope, options: { before
 export async function readSessionPendingInput(
   scope: Scope,
   id: string,
-  /** Consume current facts synchronously before their physical reader and writer order are released. */
   onRead?: (input: SessionPendingInput | undefined) => void,
 ): Promise<SessionPendingInput | undefined> {
   const row = (

@@ -4,7 +4,6 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 const PROVIDER_ID = "llmman";
 const LLMMAN_DEFAULT_BASE_URL = "http://127.0.0.1:17434/v1";
 
-// Display name only (ids are unchanged): drop docker.io/, its ai/ namespace and :latest.
 export function formatLlmmanModelName(id: string): string {
   return id.replace(/^docker\.io\/(?:ai\/(?=.))?(?=.)/s, "").replace(/(?<=.):latest$/s, "");
 }
@@ -30,12 +29,13 @@ export default defineSingleProviderPluginEntry({
     catalog: {
       order: "late",
       run: async (ctx) => {
-        // Lazy import keeps setup code out of the discovery deadline.
         const { discoverOpenAICompatibleLocalModels, discoverOpenAICompatibleSelfHostedProvider } =
           await import("openclaw/plugin-sdk/provider-setup");
         const {
           buildOpenAICompatibleLiveModels,
           LiveModelCatalogHttpError,
+          readLiveModelCatalogPositiveSafeIntegerField: readLimit,
+          readLiveModelContextWindow,
           runLiveProviderCatalog,
         } = await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
         const auth = ctx.resolveProviderApiKey(PROVIDER_ID);
@@ -61,6 +61,29 @@ export default defineSingleProviderPluginEntry({
                   discoverRuntimeContext: false,
                   rawResult: true,
                   captureServingLimits: true,
+                  onDiscoveryResult(listing) {
+                    if (listing.kind !== "success") {
+                      return;
+                    }
+                    for (const row of listing.catalogRows) {
+                      for (const model of row.peers ?? [row.model]) {
+                        const served =
+                          readLimit(model, "max_model_len") ??
+                          readLimit(model.meta, "n_ctx") ??
+                          readLimit(model, "context_length");
+                        if (served !== undefined) {
+                          row.servingTokens = Math.min(row.servingTokens ?? served, served);
+                        }
+                      }
+                      const trained = readLimit(row.model.meta, "n_ctx_train");
+                      if (
+                        trained !== undefined &&
+                        readLiveModelContextWindow(row.model) === undefined
+                      ) {
+                        row.model = { ...row.model, context_window: trained };
+                      }
+                    }
+                  },
                 });
                 if (result.kind === "http-error") {
                   throw new LiveModelCatalogHttpError(PROVIDER_ID, result.status);
@@ -69,7 +92,7 @@ export default defineSingleProviderPluginEntry({
                   throw result.error;
                 }
                 const models = buildOpenAICompatibleLiveModels(
-                  result.rows.map(({ model }) => model),
+                  result.catalogRows.map(({ model }) => model),
                   { baseUrl, api: "openai-completions", models: [] },
                 );
                 for (const model of models) {

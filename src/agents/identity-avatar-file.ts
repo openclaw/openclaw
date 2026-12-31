@@ -1,4 +1,3 @@
-// Internal local-avatar resolution and pinned file reads.
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -48,7 +47,6 @@ function resolveLocalAgentAvatarSource(workspaceRoot: string, raw: string): stri
     : path.resolve(workspaceRoot, raw);
 }
 
-/** Resolve one local avatar source while retaining its canonical workspace root. */
 export function resolveLocalAgentAvatarPath(params: {
   raw: string;
   workspaceDir: string;
@@ -118,11 +116,8 @@ export type PreparedLocalAgentAvatarFile = Omit<OpenedLocalAgentAvatarFile, "fd"
   body?: Buffer;
 };
 
-// Native realpath and ordinary admission disagree on symlink parent traversal.
-// Leave those aliases to admission; inspect ordinary aliases without blocking the Gateway.
 async function resolveLocalAgentAvatarFreshnessPath(value: string): Promise<string | undefined> {
   let remaining = path.resolve(value);
-  // An already-canonical spelling has no aliases whose resolution could disagree.
   if ((await fs.promises.realpath(remaining)) === remaining) {
     return remaining;
   }
@@ -152,7 +147,6 @@ async function resolveLocalAgentAvatarFreshnessPath(value: string): Promise<stri
   return undefined;
 }
 
-/** Re-resolve aliases as well as identity: a cached canonical path can outlive its source. */
 export async function isLocalAgentAvatarFileCurrent(
   input: LocalAgentAvatarRead,
   file: PreparedLocalAgentAvatarFile,
@@ -173,7 +167,6 @@ export async function isLocalAgentAvatarFileCurrent(
   } catch {
     return false;
   }
-  // Match fs-safe's fractional-millisecond view of its pinned bigint observation.
   const milliseconds = (ns: bigint) => {
     const remainder = ((ns % 1_000_000_000n) + 1_000_000_000n) % 1_000_000_000n;
     return Number((ns - remainder) / 1_000_000_000n) * 1_000 + Number(remainder) / 1_000_000;
@@ -192,7 +185,6 @@ export async function isLocalAgentAvatarFileCurrent(
 
 const inlineFiles = new WeakMap<PreparedLocalAgentAvatarFile, string>();
 
-/** An unchanged, revalidated file retains its prepared object and inline representation. */
 export function localAgentAvatarDataUrl(file: PreparedLocalAgentAvatarFile): string | undefined {
   if (!file.body) {
     return undefined;
@@ -231,7 +223,6 @@ export function localAgentAvatarRevision(
   return JSON.stringify([file.path, ctimeMs, dev, ino, mtimeMs, size]);
 }
 
-/** Worker-side admission keeps the descriptor pinned until the optional read completes. */
 export function readLocalAgentAvatarSnapshot(
   params: LocalAgentAvatarRead,
 ): LocalAgentAvatarSnapshot {
@@ -286,7 +277,6 @@ export async function prepareLocalAgentAvatarFile(params: {
   }
 }
 
-/** Resolve one configured avatar source for agent-list projections. */
 export async function resolveAgentAvatarUrlFromSource(
   cfg: OpenClawConfig,
   agentId: string,

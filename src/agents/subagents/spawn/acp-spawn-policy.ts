@@ -37,7 +37,6 @@ export function resolveAcpSenderSpawnError(
   const modeRestricted =
     params.sessionPermissionPolicy !== undefined && params.sessionPermissionPolicy.mode !== "full";
   if (params.inheritedToolPolicySource !== "sender") {
-    // A host-side ACP harness cannot carry this session's filesystem boundary.
     return modeRestricted
       ? `ACP agents use their own permissions and require Full access. Use runtime="subagent" for this restricted session.`
       : undefined;

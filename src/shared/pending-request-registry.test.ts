@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { createPendingRequestRegistry } from "./pending-request-registry.js";
 
 describe("createPendingRequestRegistry", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it("unrefs each request timeout", () => {
     const registry = createPendingRequestRegistry<string, void, undefined>();

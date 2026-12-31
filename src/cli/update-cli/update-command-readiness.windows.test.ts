@@ -39,7 +39,6 @@ vi.mock("../../infra/ports-inspect.js", async (importOriginal) => {
   return {
     ...actual,
     inspectPortUsage: (...args: Parameters<typeof actual.inspectPortUsage>) =>
-      // SQLite keeps host paths; only native listener collection replays Windows.
       withMockedWindowsPlatform(() => actual.inspectPortUsage(...args)),
   };
 });
@@ -81,7 +80,6 @@ const unreachable = {
 };
 
 beforeEach(() => {
-  // Exercise Windows budgets on every host without changing SQLite's host paths.
   vi.spyOn(startupTiming, "resolveGatewayStartupTiming").mockImplementation((_, update) =>
     resolveGatewayStartupTiming("win32", update),
   );

@@ -12,7 +12,6 @@ export type ChatSendPreAdmissionParams = {
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
   assertCurrent?: () => void;
-  /** The request's admitted session authority; a typed /stop authorizes against it like chat.abort. */
   sessionMutationAuthorization?: SessionMutationAuthorization;
 };
 

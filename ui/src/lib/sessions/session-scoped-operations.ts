@@ -138,8 +138,6 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       throw new Error(disconnectedError);
     }
     const result = await scope.client.request<T>(method, params);
-    // The gateway response commits destructive work; refresh is connection-scoped
-    // best effort and must never turn that commit into uncertainty or a retry.
     if (host.connection.isCurrent(scope)) {
       await host.reconcileMutation(agentId).catch(() => {});
     }
@@ -253,7 +251,6 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
           }));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
-        // Retire admission before hello can reuse it; the coordinator retains pending cleanup.
         void unsubscribeMessages(subscription).catch(() => undefined);
         throw new Error("Session message subscription completed on a replaced Gateway connection");
       }
@@ -263,8 +260,6 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     unsubscribeMessages,
     retireConnection: (previousClient: GatewayBrowserClient | null) => {
       if (previousClient) {
-        // No observer can be acquired before the runtime is installed and its
-        // captured connection revalidated, so a pending import needs no reset.
         subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(previousClient);
       }
       ownedSubscriptions.clear();

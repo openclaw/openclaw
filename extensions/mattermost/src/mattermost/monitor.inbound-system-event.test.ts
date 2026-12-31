@@ -11,19 +11,18 @@ import {
   createInboundDebouncer,
   resolveInboundDebounceMs,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import {
   createPluginRuntimeMock,
   createTestInboundDebounceFlush,
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createRuntimeEnv as testRuntime } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
+import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import type { MattermostPost } from "./client.js";
 import type { MattermostEventPayload } from "./monitor-websocket.js";
 import { FakeWebSocket, mattermostPostEvent } from "./monitor-websocket.test-support.js";
@@ -31,7 +30,7 @@ import { registerMattermostIngressDebounceTests } from "./monitor.ingress-deboun
 import { monitorMattermostProvider } from "./monitor.js";
 import { registerMattermostPreviewDeliveryTests } from "./monitor.preview-delivery.test-support.js";
 import { registerMattermostPreviewPolicyTests } from "./monitor.preview-policy.test-support.js";
-import type { OpenClawConfig, ReplyPayload } from "./runtime-api.js";
+import type { HistoryEntry, OpenClawConfig, ReplyPayload } from "./runtime-api.js";
 
 const mockState = vi.hoisted(() => ({
   abortController: undefined as AbortController | undefined,
@@ -418,6 +417,72 @@ function startTestMonitor(config: OpenClawConfig = testConfig) {
   };
 }
 
+type IngressFixturePayload = { version: 1; receivedAt: number; rawEvent: string };
+
+async function withIngressQueue(
+  run: (fixture: {
+    stateDir: string;
+    queue: ReturnType<typeof createChannelIngressQueueForTests<IngressFixturePayload>>;
+    startProvider: () => Promise<ReturnType<typeof startTestMonitor>>;
+  }) => Promise<void>,
+) {
+  const stateDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mattermost-abandon-")),
+  );
+  const activeProviders: Array<ReturnType<typeof startTestMonitor>> = [];
+  const errors: unknown[] = [];
+  vi.useFakeTimers();
+  try {
+    const queue = createChannelIngressQueueForTests<IngressFixturePayload>({
+      channelId: "mattermost",
+      accountId: "default",
+      stateDir,
+    });
+    mockState.ingressQueue = queue;
+    installRuntime(testConfig, undefined, {
+      inboundDebounceMs: 0,
+      createInboundDebouncer,
+    });
+    const startProvider = async () => {
+      const provider = startTestMonitor();
+      activeProviders.push(provider);
+      void provider.monitor.catch(() => {});
+      const { socket } = provider;
+      for (let tick = 0; tick < 20 && socket.listenerCount("open") === 0; tick += 1) {
+        await Promise.resolve();
+      }
+      expect(socket.listenerCount("open")).toBeGreaterThan(0);
+      socket.emit("open");
+      return provider;
+    };
+    await run({ stateDir, queue, startProvider });
+  } catch (error) {
+    errors.push(error);
+  }
+  const stopped = await Promise.allSettled(activeProviders.map((provider) => provider.stop()));
+  errors.push(
+    ...stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+  );
+  mockState.ingressQueue = undefined;
+  try {
+    // Provider shutdown does not join the database resources that own this directory.
+    await sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+      path.join(stateDir, "state", "openclaw.sqlite"),
+    );
+    await fs.rm(stateDir, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    vi.useRealTimers();
+  }
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Mattermost retry fixture cleanup failed.");
+  }
+}
+
 async function openMonitor(config: OpenClawConfig = testConfig) {
   const provider = startTestMonitor(config);
   await vi.waitFor(() => expect(provider.socket.listenerCount("open")).toBeGreaterThan(0));
@@ -430,7 +495,6 @@ async function emitMattermostChannelPost(
   post: Parameters<typeof mattermostPostEvent>[0],
 ) {
   await socket.emitMessage(mattermostPostEvent(post));
-  // EventEmitter listeners return void; join the ingress owner, not the socket callback.
   await mockState.receiveMattermostEvent.mock.results.at(-1)?.value;
 }
 
@@ -513,74 +577,47 @@ describe("mattermost inbound user posts", () => {
   });
 
   it("accounts for abandoned dispatches and honors retry backoff after restart", async () => {
-    vi.useFakeTimers();
-    const now = Date.UTC(2026, 0, 2);
-    vi.setSystemTime(now);
-    const created = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mattermost-abandon-"));
-    const stateDir = await fs.realpath(created);
-    type Payload = { version: 1; receivedAt: number; rawEvent: string };
-    const queue = createChannelIngressQueueForTests<Payload>({
-      channelId: "mattermost",
-      accountId: "default",
-      stateDir,
-    });
-    mockState.ingressQueue = queue;
-    installRuntime(testConfig, undefined, {
-      inboundDebounceMs: 0,
-      createInboundDebouncer,
-    });
-    mockState.dispatchInboundMessage.mockRejectedValue(
-      new Error("Mattermost dispatch failed before adoption"),
-    );
+    await withIngressQueue(async ({ queue, startProvider }) => {
+      const now = Date.UTC(2026, 0, 2);
+      vi.setSystemTime(now);
+      mockState.dispatchInboundMessage.mockRejectedValue(
+        new Error("Mattermost dispatch failed before adoption"),
+      );
+      const pendingAttempt = async (attempts: number) => {
+        let observed: Awaited<ReturnType<typeof queue.listPending>>[number] | undefined;
+        await vi.waitFor(async () => {
+          const pending = await queue.listPending({ limit: "all" });
+          expect(pending).toEqual([
+            expect.objectContaining({
+              id: "post-abandon-retry",
+              attempts,
+              lastAttemptAt: expect.any(Number),
+              lastError: "Mattermost dispatch failed before adoption",
+            }),
+          ]);
+          observed = pending[0];
+        });
+        const lastAttemptAt = observed?.lastAttemptAt;
+        if (lastAttemptAt === undefined) {
+          throw new Error(`Missing Mattermost retry timestamp for attempt ${attempts}`);
+        }
+        return { ...observed, lastAttemptAt };
+      };
 
-    const activeProviders: Array<{ stop: () => Promise<void> }> = [];
-    const startProvider = async () => {
-      const provider = startTestMonitor();
-      const { socket } = provider;
-      for (let tick = 0; tick < 20 && socket.listenerCount("open") === 0; tick += 1) {
-        await Promise.resolve();
-      }
-      expect(socket.listenerCount("open")).toBeGreaterThan(0);
-      socket.emit("open");
-      activeProviders.push(provider);
-      return provider;
-    };
-    const pendingAttempt = async (attempts: number) => {
-      let observed: Awaited<ReturnType<typeof queue.listPending>>[number] | undefined;
-      await vi.waitFor(async () => {
-        const pending = await queue.listPending({ limit: "all" });
-        expect(pending).toEqual([
-          expect.objectContaining({
-            id: "post-abandon-retry",
-            attempts,
-            lastAttemptAt: expect.any(Number),
-            lastError: "Mattermost dispatch failed before adoption",
-          }),
-        ]);
-        observed = pending[0];
-      });
-      const lastAttemptAt = observed?.lastAttemptAt;
-      if (lastAttemptAt === undefined) {
-        throw new Error(`Missing Mattermost retry timestamp for attempt ${attempts}`);
-      }
-      return { ...observed, lastAttemptAt };
-    };
-
-    const attemptAfterRestart = async (dispatches: number, attempts?: number) => {
-      const provider = await startProvider();
-      await emitMattermostChannelPost(provider.socket, {
-        id: "post-abandon-retry",
-        message: "retry me",
-      });
-      const pending = attempts === undefined ? undefined : await pendingAttempt(attempts);
-      if (attempts === undefined) {
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(dispatches);
-      await provider.stop();
-      return pending?.lastAttemptAt;
-    };
-    try {
+      const attemptAfterRestart = async (dispatches: number, attempts?: number) => {
+        const provider = await startProvider();
+        await emitMattermostChannelPost(provider.socket, {
+          id: "post-abandon-retry",
+          message: "retry me",
+        });
+        const pending = attempts === undefined ? undefined : await pendingAttempt(attempts);
+        if (attempts === undefined) {
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(dispatches);
+        await provider.stop();
+        return pending?.lastAttemptAt;
+      };
       const firstAttempt = await attemptAfterRestart(1, 1);
       if (firstAttempt === undefined) {
         throw new Error("Expected first attempt timestamp");
@@ -589,13 +626,7 @@ describe("mattermost inbound user posts", () => {
       await attemptAfterRestart(1);
       vi.setSystemTime(firstAttempt + 1_001);
       await attemptAfterRestart(2, 2);
-    } finally {
-      await Promise.allSettled(activeProviders.map(async (provider) => await provider.stop()));
-      mockState.ingressQueue = undefined;
-      closeOpenClawStateDatabaseForTest();
-      await fs.rm(stateDir, { recursive: true, force: true });
-      vi.useRealTimers();
-    }
+    });
   });
 
   it("publishes recovering while API authentication retries, including 401", async () => {
@@ -1026,6 +1057,116 @@ describe("mattermost inbound user posts", () => {
   );
 
   const harness = { testConfig, createRuntimeCore: installRuntime, receivePost, mockState };
+
+  it("keeps live corrections to history selected by a waiting question", async () => {
+    const config = mattermostConfig({
+      chatmode: "oncall",
+      groupAllowFrom: ["user-1", "user-2"],
+      historyLimit: 1,
+    });
+    installRuntime(config);
+    mockState.dispatchInboundMessage.mockResolvedValue(undefined);
+    const provider = await openMonitor(config);
+    const until = new AbortController();
+    try {
+      const note = { id: "note", message: "Tuesday" };
+      await emitMattermostChannelPost(provider.socket, note);
+      await emitMattermostChannelPost(provider.socket, {
+        id: "question",
+        senderId: "user-2",
+        message: "@openclaw Which day?",
+      });
+      const { ctx, replyOptions } = mockState.dispatchInboundMessage.mock.calls[0]![0];
+      const rows: HistoryEntry[] = ctx.InboundHistory ?? [];
+      const read = replyOptions.pendingGroupHistory?.retainQueuedRows?.(() => rows, until.signal);
+      await emitMattermostChannelPost(provider.socket, { id: "later", message: "Saturday" });
+      const edit = (message: string, senderId = "user-1") =>
+        provider.socket.emitMessage({
+          ...mattermostPostEvent({ ...note, message, senderId }),
+          event: "post_edited",
+        });
+      await edit("Wednesday");
+      await edit("Friday", "user-2");
+      expect(rows.map((row) => read?.(row) ?? row.body)).toEqual(["Wednesday"]);
+      expect(ctx.BodyForAgent).toBe("Which day?");
+      expect(mockState.dispatchInboundMessage).toHaveBeenCalledOnce();
+    } finally {
+      until.abort();
+      await provider.stop();
+    }
+  });
+
+  it("reads corrected pending DM text without accepting another source or attachment set", async () => {
+    const original = {
+      id: "waiting-dm",
+      channel_id: "chan-1",
+      user_id: "user-1",
+      message: "@openclaw\n  OLD",
+    };
+    const request = vi.fn(async (): Promise<MattermostPost> => ({
+      ...original,
+      message: "@openclaw\n  NEW  ",
+    }));
+    mockState.createMattermostClient.mockReturnValue({ request });
+    mockState.resolveChannelInfo.mockResolvedValue({ ...publicChannel, type: "D" });
+    mockState.dispatchInboundMessage.mockImplementation(async ({ replyOptions }) => {
+      const reader = replyOptions.turnAdoptionLifecycle.queuedMessage;
+      expect(reader?.original).toBe("OLD");
+      const signal = new AbortController().signal;
+      expect(await reader.read(signal)).toBe("NEW");
+      expect(request).toHaveBeenCalledWith("/posts/waiting-dm", {
+        signal: expect.any(AbortSignal),
+      });
+      request.mockResolvedValueOnce({ ...original, user_id: "another-author" });
+      expect(await reader.read(signal)).toBeUndefined();
+      request.mockResolvedValueOnce({ ...original, file_ids: ["new-file"] });
+      expect(await reader.read(signal)).toBeUndefined();
+      request.mockRejectedValueOnce(new Error("post unavailable"));
+      expect(await reader.read(signal)).toBeUndefined();
+    });
+    await receivePost(
+      { id: original.id, message: original.message },
+      mattermostConfig({ dmPolicy: "allowlist", allowFrom: [original.user_id] }),
+    );
+    expect(mockState.dispatchInboundMessage).toHaveBeenCalledOnce();
+  });
+
   registerMattermostPreviewPolicyTests(harness);
   registerMattermostPreviewDeliveryTests(harness);
+
+  describe("Mattermost retry fixture cleanup", () => {
+    const observeFixture = useIngressFixtureCleanup();
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function receiveBeforeCleanup(fail: boolean) {
+      mockState.dispatchInboundMessage.mockImplementation(async (params) => {
+        await params.replyOptions.turnAdoptionLifecycle.onAdopted();
+      });
+      await withIngressQueue(async ({ stateDir, startProvider }) => {
+        const observation = observeFixture(stateDir);
+        const provider = await startProvider();
+        const stop = provider.stop;
+        vi.spyOn(provider, "stop").mockImplementation(async () => {
+          await stop();
+          observation.stopped();
+        });
+        await emitMattermostChannelPost(provider.socket, {
+          id: "owned-cleanup",
+          message: "cleanup",
+        });
+        await vi.waitFor(() => expect(mockState.dispatchInboundMessage).toHaveBeenCalledOnce());
+        await observation.finish(
+          fail ? new Error("deliberate retry fixture test failure") : undefined,
+        );
+      });
+    }
+
+    it("closes its database before removing a successful fixture", () =>
+      receiveBeforeCleanup(false));
+    it.fails("closes its database before removing a failed fixture", () =>
+      receiveBeforeCleanup(true));
+  });
 });

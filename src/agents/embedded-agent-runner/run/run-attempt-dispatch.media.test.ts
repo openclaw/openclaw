@@ -149,8 +149,6 @@ describe("plugin harness prompt media", () => {
     expect(owned.images).toEqual([image]);
     expect(owned.failedMediaCount).toBe(0);
 
-    // The embedded path returns before the plugin-harness throw, so a refused
-    // sibling read shows up as a failure count rather than a rejection.
     const sibling = await hydrate(siblingImagePath, "session-embedded-sibling-media");
 
     expect(sibling.images).toEqual([]);
@@ -169,15 +167,28 @@ describe("plugin harness prompt media", () => {
       media: suppressedInlineImageFacts(),
       reason: "invalid image payload",
     },
-  ])("surfaces inline hydration failure: $name", async ({ name: _name, reason, ...input }) => {
-    await expect(
-      preparePluginHarnessPromptImages({ imageOrder: ["inline"], ...input }),
-    ).rejects.toThrow(
-      new Error(
-        `failed to hydrate 1 structured image attachment(s) for plugin harness input (${reason})`,
-      ),
-    );
-  });
+  ])(
+    "drops the unreadable image and reports the failure: $name",
+    async ({ name: _name, ...input }) => {
+      const result = await prepareEmbeddedAttemptPromptExecution({
+        attempt: {
+          workspaceDir: "/tmp",
+          config: { agents: { defaults: { sandbox: { mode: "off" } } } },
+          imageOrder: ["inline"],
+          ...input,
+          model: { input: ["text", "image"] },
+        },
+        mediaOwnerAgentId: "main",
+        effectiveWorkspace: "/tmp",
+        effectiveFsWorkspaceOnly: false,
+        prompt: "",
+        skipPromptSubmission: false,
+        pluginHarness: true,
+      });
+      expect(result.failedMediaCount).toBe(1);
+      expect(result.images).toEqual([]);
+    },
+  );
 
   it("retains an intentionally non-hydrating remote-only image as a type-only fact", async () => {
     const media = buildInboundMediaNoteProjection({
@@ -221,7 +232,6 @@ describe("plugin harness prompt media", () => {
 
   it("applies this run's unresolved-attachment suppression to hydratable recorded facts", async () => {
     const inlineImage = { type: "image" as const, data: TINY_PNG_BASE64, mimeType: "image/png" };
-    // Same path twice: only the run's second occurrence was unreadable this turn.
     const recorded = [
       { path: "/tmp/shared-unreadable.png", contentType: "image/png" },
       { path: "/tmp/shared-unreadable.png", contentType: "image/png" },

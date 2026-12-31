@@ -14,14 +14,11 @@ export function usesLocalEmbeddings(search?: MemorySearch, defaults?: MemorySear
 }
 
 export function preserveLlamaCppEmbeddingModel(cfg: OpenClawConfig): OpenClawConfig {
-  // New setup saves its selection. An existing preset service without one used
-  // the legacy default; direct-model services must identify their actual model.
   return resolveLlamaCppPresetPath(cfg.models?.providers?.["llama-cpp"]?.localService)
     ? pinImplicitLlamaCppEmbeddingModel(cfg, LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source)
     : cfg;
 }
 
-/** Publish the implicit selection once; runtime continues to read ordinary modelPath. */
 export function pinImplicitLlamaCppEmbeddingModel(
   cfg: OpenClawConfig,
   modelPath: string,
@@ -43,8 +40,6 @@ export function pinImplicitLlamaCppEmbeddingModel(
   }
   for (const [id, agent] of Object.entries(cfg.agents?.entries ?? {})) {
     const search = agent.memory?.search;
-    // Resolve against the original defaults. An authored blank suppresses an
-    // inherited explicit path and must not silently adopt that parent's model.
     const selected = search?.local?.modelPath ?? defaults?.local?.modelPath;
     if (!usesLocalEmbeddings(search, defaults) || selected?.trim()) {
       continue;

@@ -1,9 +1,7 @@
-/** Leaf catalog cost rule shared by the catalog writer and the persisted-catalog repair owner. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 const COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
-/** Completes numeric partial costs; absent or malformed pricing stays unchanged. */
 export function normalizeModelCostForCatalog<T extends object>(model: T): T {
   const cost = "cost" in model ? model.cost : undefined;
   if (

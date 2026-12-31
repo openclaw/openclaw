@@ -105,7 +105,6 @@ export function registerGenerationRecoveryTests(
           VERSION,
         );
         expect(await fs.readFile(path.join(root, "dist/index.js"))).toEqual(previousBytes);
-        // Exercise the previous binary's real lifecycle/version guard with the child env.
         const healthy = await withOwnedManagedUpdateEnv(
           typeof options === "object" ? options.env : undefined,
           () => runDaemonRestart({ json: true, preserveDefinition: true }),
@@ -197,7 +196,6 @@ export function registerGenerationRecoveryTests(
           after: { version: VERSION },
           verification: { serviceRunning: true, runningVersion: VERSION },
         });
-        // Cleanup is pre-terminal; rollback is recorded only after completion settles.
         expect(completedStatus).toBe("running");
         expect(record.downtimeMs).toBeGreaterThanOrEqual(0);
         expect(record.confirmedAtMs).toBeGreaterThanOrEqual(before.stoppedAtMs!);

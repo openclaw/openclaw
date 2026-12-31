@@ -50,13 +50,27 @@ export function registerControlUiPairingSuite(): void {
       const sockets: WebSocket[] = [];
       const first = await createOperatorIdentityFixture("declined-browser-");
       const second = await createOperatorIdentityFixture("unrelated-browser-");
-      const connectBrowser = async (identityPath: string, scopes = ["operator.admin"]) => {
+      const connectBrowser = async (
+        identityPath: string,
+        scopes = ["operator.admin"],
+        cursorAfterRefusal = false,
+      ) => {
         const socket = await openWs(port, { origin, "x-forwarded-for": "203.0.113.50" });
         sockets.push(socket);
+        const sendCursor = () =>
+          socket.send(
+            JSON.stringify({
+              type: "req",
+              id: randomUUID(),
+              method: "sessions.messages.subscribe",
+              params: { key: "main", initialHistory: { cursor: "saved" } },
+            }),
+          );
         const response = await connectReq(socket, {
           token,
           client: CONTROL_UI_CLIENT,
           scopes,
+          onConnectSent: cursorAfterRefusal ? undefined : sendCursor,
           device: (
             await createSignedDevice({
               identityPath,
@@ -68,6 +82,9 @@ export function registerControlUiPairingSuite(): void {
             })
           ).device,
         });
+        if (cursorAfterRefusal) {
+          sendCursor();
+        }
         return { socket, response };
       };
       try {
@@ -105,7 +122,7 @@ export function registerControlUiPairingSuite(): void {
         ]);
         expect(unrelated.socket.readyState).toBe(1);
 
-        const retried = await connectBrowser(first.identityPath);
+        const retried = await connectBrowser(first.identityPath, ["operator.admin"], true);
         const retryRequest = (await listDevicePairing()).pending.find(
           (entry) => entry.deviceId === first.identity.deviceId,
         )!;
@@ -351,8 +368,6 @@ export function registerControlUiPairingSuite(): void {
         nonce: nonce2,
       }),
     });
-    // A local shared-auth connect could pair a fresh identity at admin, so the
-    // widening self-approves silently instead of queueing an unanswerable prompt.
     expect(res.ok).toBe(true);
     pairing = await listDevicePairing();
     const pendingAfterAdmin = pairing.pending.filter(
@@ -390,8 +405,6 @@ export function registerControlUiPairingSuite(): void {
         nonce: nonce2,
       }),
     });
-    // A fresh Control UI browser identity holding the shared secret could pair
-    // at admin silently, so an existing row widens the same way.
     expect(upgraded.ok).toBe(true);
     const pending = await listDevicePairing();
     const pendingUpgrade = pending.pending.filter((entry) => entry.deviceId === identity.deviceId);
@@ -514,9 +527,6 @@ export function registerControlUiPairingSuite(): void {
         }),
       });
 
-      // Malformed persisted access lists never grant access by themselves: the
-      // connect is re-authorized by a fresh silent local approval, which also
-      // rewrites the row with a clean scope list.
       expect(result.ok).toBe(true);
       const repaired = await getPairedDevice(identity.deviceId);
       expect(repaired?.approvedScopes ?? []).toContain("operator.admin");
@@ -663,8 +673,6 @@ export function registerControlUiPairingSuite(): void {
           nonce: upgradeNonce,
         }),
       });
-      // Legacy-shaped rows must not break the upgrade flow: the silent local
-      // approval rewrites the row with the widened, normalized scope list.
       expect(upgraded.ok).toBe(true);
       wsUpgrade.close();
 

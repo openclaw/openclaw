@@ -13,7 +13,6 @@ export const settingsViews: readonly ControlUiChannelSettingsView[] = [
     placement: { section: "channels", panel: "detail", channelId: "nostr" },
     mount(container, context) {
       void loadMessages(context.props.locale);
-      // The controller is synchronous; this projection stops publishing while the modal is hidden.
       const controller = createProfileController(
         context,
         () => {

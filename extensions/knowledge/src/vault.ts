@@ -21,7 +21,6 @@ import { temporalPredicate, type TimeFilter } from "./temporal-query.js";
 import { VaultScanner } from "./vault-scan.js";
 export { digest, type ScanResult, type ScanCache } from "./vault-scan.js";
 
-// Scope is selected by the service from trusted authority, never from operation inputs.
 export class SampleVault extends VaultScanner {
   async list(
     input: TimeFilter & {
@@ -73,7 +72,6 @@ export class SampleVault extends VaultScanner {
       limit = input.limit ?? 50;
     type Row = ReturnType<typeof summary> & { card?: ReturnType<typeof claimCard> };
     const envelope = (records: Row[], compactEndpoints = false) => {
-      // Resolve only the returned page's endpoints within this authorized scan.
       const endpointIds = new Set(
         records.flatMap((r) => (r.kind === "relationship" ? [r.from, r.to] : [])),
       );
@@ -106,7 +104,6 @@ export class SampleVault extends VaultScanner {
         if (result.records.length) {
           break;
         }
-        // Keep oversized records reachable; full prose/provenance stays in detail.
         candidate = envelope([compactSummary(summary(record))], true);
         if (!withinBudget(candidate)) {
           throw new Error("Record summary exceeds the response budget; inspect the record by ID.");
@@ -177,7 +174,6 @@ export class SampleVault extends VaultScanner {
     if (matches.length !== 1) {
       return { record: null, issues: [], references: [], evidence: [] };
     }
-    // Authored references to merged pages are shown as their survivors.
     const redirects = mergeRedirects(data.records),
       resolved = (x: string) => redirects.get(x) ?? x;
     const r = matches[0]!,
@@ -217,8 +213,6 @@ export class SampleVault extends VaultScanner {
         return { excerpt: "", excerptTruncated: false, verified: false };
       }
     };
-    // Inspection may measure a file whose descriptor deliberately omits its size.
-    // Only preview fields supplement a writable citation.
     const inspectCitation = (citation: Evidence, limit: number) => {
       const { excerpt, excerptTruncated, verified } = inspect(citation, limit);
       return { ...citation, excerpt, excerptTruncated, verified };
@@ -300,7 +294,6 @@ export class SampleVault extends VaultScanner {
       evidenceSourceTotal: sourceCount(r.metadata.evidence),
     };
   }
-  /** Resolve the referenced source within this scope on every passage request. */
   async evidenceRead(input: EvidenceReadInput, withdrawn = new Set<string>()) {
     if (!Check(EvidenceReadInput, input)) {
       throw new Error("Invalid evidence passage input.");

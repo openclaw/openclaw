@@ -38,6 +38,9 @@ it("keeps card chrome through import recovery and retains the current resolved r
     vi.doUnmock("./chat-tool-card-row.solid.tsx");
   });
   const toggle = vi.fn();
+  const pluginToolIcons = { get: () => undefined, shown: vi.fn() };
+  const [messageIcons, setMessageIcons] = createSignal({ get: pluginToolIcons.get });
+  const stream = { isStreaming: true, showReasoning: false, isToolMessageExpanded: () => true };
   const initialCard: ToolCard = {
     id: "exec",
     name: "tool_call",
@@ -73,6 +76,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
               card={item()}
               options={{
                 messageKey: item().id,
+                pluginToolIcons,
                 expanded: false,
                 onToggleExpanded: toggle,
                 runActive: true,
@@ -84,7 +88,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
       <GroupedMessage
         preparation={prepareChatMessageRender({ role: "toolResult", content: "Example output" })}
         messageKey="tool-message"
-        options={{ isStreaming: true, showReasoning: false, isToolMessageExpanded: () => true }}
+        options={{ ...stream, pluginToolIcons: messageIcons() }}
       />
       <ChatToolCard
         card={{
@@ -113,7 +117,6 @@ it("keeps card chrome through import recovery and retains the current resolved r
       />
     </>
   ));
-  onTestFinished(root.unmount);
   flush();
   await vi.waitFor(() => expect(load).toHaveBeenCalled());
   await waitForSolid(() =>
@@ -123,6 +126,7 @@ it("keeps card chrome through import recovery and retains the current resolved r
   );
   const placeholder = root.container.querySelector<HTMLButtonElement>(".chat-tool-row[aria-busy]")!;
   expect(placeholder.disabled).toBe(true);
+  expect(pluginToolIcons.shown).not.toHaveBeenCalled();
   expect(placeholder.querySelector(".chat-tool-msg-summary__label")?.textContent).toBe(
     "Run echo before",
   );
@@ -210,14 +214,15 @@ it("keeps card chrome through import recovery and retains the current resolved r
     retry.click();
   }
   await vi.waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(failedCalls));
+  setMessageIcons(pluginToolIcons);
   readyLoad.resolve();
   await vi.dynamicImportSettled();
-  // The card and grouped message retry independently; either can render first.
   await waitForSolid(() => {
     expect(root.container.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo after");
     expect(root.container.querySelector(".chat-tool-msg-summary__names")?.textContent).toBe("tool");
     expect(root.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
   });
+  expect(pluginToolIcons.shown).not.toHaveBeenCalled();
   const row = root.container.querySelector<HTMLButtonElement>("button.chat-tool-row")!;
   expect(root.container.querySelector(".chat-tool-row[aria-busy]")).toBeNull();
   row.click();

@@ -9,7 +9,6 @@ import {
 import type { CreateGatewaySessionParams } from "./session-create-service.types.js";
 import { invalidSessionRequest, unavailableSessionRequest } from "./session-request-error.js";
 
-/** Reject reserved harness targets before preparation and again at commit. */
 export function validateSessionCreateTarget(
   key: string | undefined,
   entry: Pick<SessionEntry, "modelSelectionLocked"> | undefined,
@@ -44,7 +43,6 @@ type FreshSessionConstraints = {
   hasSpawnToolPolicy: boolean;
 };
 
-/** Validate creation-only state before an existing session can be adopted. */
 export function validateFreshSessionConstraints(input: FreshSessionConstraints) {
   const { params, existingEntry } = input;
   if (!params.initialEntry && existingEntry?.initializationPending === true) {
@@ -90,7 +88,6 @@ export function validateFreshSessionConstraints(input: FreshSessionConstraints) 
   return undefined;
 }
 
-/** Commit initial transcript content and its known context with the session row. */
 export function withInitialSessionTranscript<T extends object>(
   result: T,
   entry: SessionEntry,
@@ -101,7 +98,6 @@ export function withInitialSessionTranscript<T extends object>(
   options: { cwd: string | undefined; isNew: boolean },
 ) {
   const message = params.initialAssistantMessage;
-  // Seeded histories and pending initializers own their accounting; adopted rows keep theirs.
   if (
     options.isNew &&
     !entry.initializationPending &&
@@ -128,7 +124,6 @@ export function withInitialSessionTranscript<T extends object>(
   };
 }
 
-/** Trusted initial state must come from the owner of its reserved session namespace. */
 export function resolveSessionCreateTrustedOwners(
   params: CreateGatewaySessionParams,
   explicitTargetKey: string | undefined,

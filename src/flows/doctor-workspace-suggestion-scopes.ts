@@ -7,15 +7,15 @@ type DoctorWorkspaceSuggestionScope = {
   labelAgent: boolean;
 };
 
-/** An explicitly empty roster owns no workspaces to inspect. */
 export function resolveDoctorWorkspaceSuggestionScopes(
   cfg: OpenClawConfig,
+  env?: NodeJS.ProcessEnv,
 ): DoctorWorkspaceSuggestionScope[] {
   const agentIds = listAgentIds(cfg);
   const labelAgent = agentIds.length > 1;
   return agentIds.map((agentId) => ({
     agentId,
-    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    workspaceDir: resolveAgentWorkspaceDir(cfg, agentId, env),
     labelAgent,
   }));
 }

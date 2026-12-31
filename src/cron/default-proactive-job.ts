@@ -1,4 +1,3 @@
-/** Setup-owned default automation identity. Startup and config reload never provision jobs. */
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
@@ -55,7 +54,6 @@ export function createDefaultProactiveJob(
   return job;
 }
 
-/** Resolve setup's provider-owned cadence before publishing a staged first agent. */
 export function resolveDefaultProactiveCadenceMs(
   cfg: OpenClawConfig,
   agentId: string,
@@ -72,7 +70,6 @@ export function resolveDefaultProactiveCadenceMs(
   });
 }
 
-/** Explicit setup creates the ambient owner's job once; a deletion remains a deletion. */
 export async function provisionDefaultProactiveJob(
   cfg: OpenClawConfig,
   agentId: string,

@@ -56,7 +56,6 @@ it.each([
   expect(getContext(owners[0]!)).not.toBe(getContext(owners[1]!));
   const shared = sharedContext(owners);
   expect(shared?.()).toBe(context);
-  // Rebinding a row cannot retarget a composition already captured by delivery.
   bindContext(owners[retired]!, () => replacement);
   expect(shared?.()).toBe(context);
   throwing = closure === "throwing";

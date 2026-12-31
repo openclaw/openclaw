@@ -23,7 +23,6 @@ async function captureCompletedLease(options: LeaseOptions) {
           assert.ok(lease.assertOwnedAsync);
           await lease.assertOwnedAsync();
         }
-        // The child keeps the real lease-owner scope, but its caller generation has advanced.
         const timer = callerScope.run({ label: "next gateway generation" }, () =>
           setInterval(() => undefined, 60_000),
         );
@@ -50,7 +49,6 @@ await withOpenClawTestState({ label: "lease-retention" }, async (state) => {
   assert.ok(scenario === "completed" || scenario === "completed-worker", `Unknown: ${scenario}`);
   const workerHeartbeat = scenario === "completed-worker";
   if (workerHeartbeat) {
-    // Observe the heartbeat, not the shared acquisition worker. The completed case stays cold.
     await withOpenClawStateLease(options, async (lease) => lease.assertOwned());
   }
   const { reference, worker, lease, timer } = await captureCompletedLease({

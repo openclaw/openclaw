@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../infra/node-commands.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import type { NodeHostClient } from "./client.js";
 import { NodeWorkerContainerContextMismatchError } from "./node-worker-container-lifecycle.js";
@@ -73,10 +74,7 @@ beforeEach(() => {
   mocks.initializeWorkerSupervisor.mockReset().mockResolvedValue(undefined);
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 function prepareWorkerRuntime(
   isolation?: "container",
@@ -115,6 +113,24 @@ function configThatRejectsModelAccess(workerRuns: {
 }
 
 describe("node-host worker manifest", () => {
+  it.each([
+    ["linux", undefined, undefined, true],
+    ["darwin", undefined, undefined, true],
+    ["win32", undefined, undefined, false],
+    ["win32", true, undefined, true],
+    ["linux", false, undefined, false],
+    ["linux", undefined, ["system.which"], false],
+  ] as const)("hosts sessions on %s with enabled=%s and commands=%s: %s", async (...row) => {
+    const [platform, enabled, commands, hosts] = row;
+    mockProcessPlatform(platform);
+    const prepared = await prepareNodeHostRuntime({
+      config: { nodeHost: { skills: { enabled: false }, workerRuns: { enabled } } },
+      env: { PATH: "/usr/bin" },
+      ...(commands ? { commands: [...commands] } : {}),
+    });
+    expect(prepared.workerHostingEnabled).toBe(hosts);
+  });
+
   it("captures MCP permission when a launch arrives before queued command dispatch", async () => {
     const capture = createDiagnosticLogRecordCapture();
     setLoggerOverride({
@@ -182,7 +198,6 @@ describe("node-host worker manifest", () => {
     const prepared = await prepareNodeHostRuntime({
       config: { nodeHost: { skills: { enabled: false }, workerRuns } },
       ephemeral: true,
-      // Incomplete ambient transport must not be inspected outside dedicated native hosting.
       env: { PATH: "/usr/bin", IDENTITY_HEADER: "synthetic-unadmitted-header" },
     });
     const runtime = prepared.start({ client });

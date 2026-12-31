@@ -11,8 +11,9 @@ import {
   isConfigReadFailure,
 } from "../../config/io.invalid-config.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
-import { resolveIsConfigReadOnly } from "../../config/paths.js";
+import { resolveConfigPath, resolveIsConfigReadOnly } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { withoutFileLogging } from "../../logging/state.js";
 import {
   adoptProcessPluginCache,
@@ -24,6 +25,7 @@ import {
   isExistingOpenClawStateSchema,
 } from "../../state/openclaw-state-db-schema-policy.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { reportLauncherUsageError } from "../../update/launcher-usage-error.js";
 
 const ALLOWED_INVALID_COMMANDS = new Set(["audit", "doctor", "logs", "health", "help", "status"]);
 const ALLOWED_INVALID_GATEWAY_SUBCOMMANDS = new Set([
@@ -38,8 +40,6 @@ const ALLOWED_INVALID_GATEWAY_SUBCOMMANDS = new Set([
   "stop",
   "restart",
 ]);
-// Legacy-key notices end with doctor repair advice. Doctor cannot write a read-only config,
-// so keep the step it would take ("move it to ...") and drop the command.
 const TRAILING_DOCTOR_HINT =
   /(;\s*|(?<=[.!?])\s+)(?:re)?run\s+["`]openclaw doctor(?:\s+--fix)?["`](?:\s+to\s+((?:(?![.!?]\s).)+?))?[.!?]?$/iu;
 
@@ -134,8 +134,6 @@ export async function ensureConfigReady(params: {
     commandName !== "health" &&
     commandName !== "logs" &&
     commandName !== "sessions" &&
-    // A newer restart client may be controlling an older live Gateway. Validate
-    // config without advancing the persistent schema owned by that process.
     !isRestartController &&
     !(commandName === "update" && subcommandName === "status");
   if (!didRunStartupConfigPreflight && shouldRunStartupPreflight) {
@@ -189,7 +187,6 @@ export async function ensureConfigReady(params: {
         ).handleGatewayStartupMaintenance(error);
       }
       if (error instanceof ExitError) {
-        // Readiness has released any preparation lease before handing off the exit.
         params.runtime.exit(error.code);
       }
       throw error;
@@ -197,16 +194,48 @@ export async function ensureConfigReady(params: {
     preflightCache = preflightResult.pluginCache;
   }
 
-  // Read-only diagnostics must not record config health. Core-only validation
-  // also skips plugin metadata discovery, whose state reads create SQLite sidecars.
   const isPassiveConfigOnly = params.validateConfigOnly || commandName === "logs";
   const configSnapshotOptions = isPassiveConfigOnly
     ? ({ observe: false, pluginValidation: "core-only" } as const)
     : isManagedNodeRuntime || commandName === "status" || isRestartController
       ? ({ observe: false } as const)
       : undefined;
-  const snapshot =
+  let snapshot =
     preflightResult?.snapshot ?? (await getConfigSnapshot(configSnapshotOptions, params.measure));
+  if (params.validateConfigOnly) {
+    const seenPaths = new Set([snapshot.path]);
+    for (;;) {
+      const nextPath = resolveConfigPath(process.env);
+      if (snapshot.path === nextPath || seenPaths.has(nextPath)) {
+        break;
+      }
+      seenPaths.add(nextPath);
+      snapshot = await getConfigSnapshot(configSnapshotOptions, params.measure);
+    }
+  }
+  const isNodeStart =
+    commandName === "node" && (subcommandName === "run" || subcommandName === "worker");
+  if (isNodeStart && !isManagedNodeRuntime && !snapshot.valid) {
+    const { repairNodeStartupConfig } =
+      await import("../../commands/doctor/shared/automatic-config-repair.js");
+    let repair: Awaited<ReturnType<typeof repairNodeStartupConfig>> = null;
+    try {
+      repair = await withSuppressedNotes(() => repairNodeStartupConfig(snapshot));
+    } catch (err) {
+      params.runtime.error(`Automatic config repair failed: ${String(err)}`);
+    }
+    const knownWarnings = new Set(snapshot.warnings.map((warning) => warning.message));
+    for (const { message } of repair?.snapshot.warnings ?? []) {
+      if (!knownWarnings.has(message)) {
+        params.runtime.error(`Config migration warning: ${message}`);
+      }
+    }
+    if (repair?.changes.length) {
+      params.runtime.error(`Migrated config: ${repair.changes.join("; ")}`);
+      configSnapshotPromise = null;
+      snapshot = await getConfigSnapshot(configSnapshotOptions, params.measure);
+    }
+  }
   const isBareGatewayForegroundRun =
     commandName === "gateway" && (subcommandName === undefined || subcommandName.trim() === "");
   const allowInvalid = commandName
@@ -221,7 +250,6 @@ export async function ensureConfigReady(params: {
   if (!invalid) {
     setRuntimeConfigSnapshot(snapshot.runtimeConfig ?? snapshot.config, snapshot.sourceConfig);
     if (prepareGatewayState && preflightResult?.pluginMetadataSnapshot) {
-      // Carry verified package facts into the final config reread without publishing Gateway policy.
       adoptProcessPluginCache(
         getPluginMetadataSnapshotCache(preflightResult.pluginMetadataSnapshot),
       );
@@ -237,7 +265,8 @@ export async function ensureConfigReady(params: {
     { shortenHomePath },
     { formatCliCommand },
     { isPluginPackagingRuntimeOutputInvalidConfigSnapshot },
-    { formatPluginPackagingRuntimeOutputRecoveryHint },
+    { findJsonRootSuffix },
+    { formatConfigSourceRepairHint, formatPluginPackagingRuntimeOutputRecoveryHint },
   ] = await Promise.all([
     import("../../config/issue-format.js"),
     import("../../config/issue-location.js"),
@@ -245,10 +274,10 @@ export async function ensureConfigReady(params: {
     import("../../utils.js"),
     import("../command-format.js"),
     import("../../config/recovery-policy.js"),
+    import("../../config/io.recovery.js"),
     import("../config-recovery-hints.js"),
   ]);
   const issues = renderConfigValidationIssueLines(snapshot);
-  // Externally managed config: only its source can fix it, so omit local command hints.
   const isReadOnlyConfig = resolveIsConfigReadOnly();
   const legacyIssues = formatConfigIssueLines(
     isReadOnlyConfig
@@ -286,8 +315,16 @@ export async function ensureConfigReady(params: {
       subcommandName === "start" ||
       subcommandName === "restart");
   const mustBlockInvalid = !allowInvalid || (isGatewayStartup && params.allowInvalid !== true);
+  const includeFailed = snapshot.issues.some(
+    (issue) => issue.errorCode === "CONFIG_SOURCE_INVALID" && issue.source !== snapshot.path,
+  );
+  const manualRepairHint =
+    !includeFailed && snapshot.raw && findJsonRootSuffix(snapshot.raw)
+      ? undefined
+      : formatConfigSourceRepairHint(snapshot);
   const shouldOfferRecovery =
     mustBlockInvalid &&
+    !manualRepairHint &&
     !readFailure &&
     !params.suppressDoctorStdout &&
     !isReadOnlyConfig &&
@@ -301,7 +338,7 @@ export async function ensureConfigReady(params: {
         ? (await import("../../config/config-write-guard.js")).createConfigMutationError({
             configPath: snapshot.path,
           }).message
-        : commandText(formatCliCommand("openclaw doctor --fix"));
+        : (manualRepairHint ?? commandText(formatCliCommand("openclaw doctor --fix")));
     report(`${muted("Fix:")} ${fixHint}`);
   }
   if (!isReadOnlyConfig) {
@@ -323,7 +360,6 @@ export async function ensureConfigReady(params: {
     const recovery = await offerInvalidConfigRecovery({
       runtime: params.runtime,
       retry: async () => {
-        // Explicit Doctor owns the repair; retry only current snapshot validation.
         configSnapshotPromise = null;
         const retryPreflight = shouldRunStartupPreflight
           ? await (
@@ -354,12 +390,13 @@ export async function ensureConfigReady(params: {
     if (recovery) {
       return;
     }
-    params.runtime.exit(isGatewayStartup ? 78 : 1);
-    return;
   }
   if (mustBlockInvalid) {
-    // EX_CONFIG parks supervised Gateways; a failed read has not proven config invalid.
-    params.runtime.exit(isGatewayStartup && !readFailure ? 78 : 1);
+    const exitCode = isGatewayStartup && !readFailure ? 78 : 1;
+    if (exitCode === 78 && prepareGatewayState && !isGatewayServiceEnv(process.env)) {
+      reportLauncherUsageError(exitCode);
+    }
+    params.runtime.exit(exitCode);
   }
 }
 

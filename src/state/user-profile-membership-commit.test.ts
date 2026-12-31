@@ -44,7 +44,6 @@ it("commits member roles and their namespace together, including import and inde
     membership: (await openMembership().entries()).find(({ key }) => key === "members")?.value.role,
   });
 
-  // Reject a later namespace write after the profile UPDATE has executed in SQL.
   const { db } = openOpenClawStateDatabase();
   withEngineStoreAdmission(() =>
     db.exec(`CREATE TRIGGER refuse_membership_commit

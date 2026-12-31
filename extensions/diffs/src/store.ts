@@ -183,8 +183,6 @@ export class DiffArtifactStore {
 
   async stopCleanup(): Promise<void> {
     this.cleanupStopped = true;
-    // Stop background scheduling and join the current sweep. Foreground invocations
-    // remain host-owned and can still request cleanup after awaited work.
     await this.cleanupInFlight?.catch(() => undefined);
   }
 
@@ -199,7 +197,6 @@ export class DiffArtifactStore {
 
   private async runCleanupExpired(): Promise<void> {
     const expired = await this.blobStore.deleteExpired();
-    // Claimed metadata belongs to this sweep: drain every cleanup before reporting failure.
     const expiredCleanup = await runTasksWithConcurrency({
       tasks: expired.map((entry) => () => this.deleteExpiredFile(entry)),
       limit: CLEANUP_CONCURRENCY,
@@ -266,8 +263,6 @@ export class DiffArtifactStore {
       if (extractErrorCode(error) !== "PLUGIN_BLOB_LIMIT_EXCEEDED") {
         throw error;
       }
-      // Expired rows retain cleanup metadata and count toward physical fuses.
-      // Claim their cleanup before retrying a write that reached the quota.
       await this.cleanupExpired();
       return await this.blobStore.registerIfAbsentWithReceipt(id, bytes, metadata, { ttlMs });
     }

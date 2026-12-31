@@ -1,8 +1,3 @@
-/**
- * Ensures agent-local models.json and the SQLite-backed plugin model catalog
- * match runtime config, discovered providers, auth-profile state, and
- * generated catalog ownership.
- */
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -123,7 +118,6 @@ async function buildModelsJsonFingerprint(
 }
 
 function modelsJsonReadyCacheKey(targetPath: string, fingerprint: string): string {
-  // Keep the full identity without retaining serialized configurations and env values.
   return createHash("sha256")
     .update(targetPath)
     .update("\0")
@@ -144,7 +138,6 @@ async function readExistingModelsFile(pathname: string): Promise<{
       parsed: raw === null ? null : (JSON.parse(raw) as unknown),
     };
   } catch {
-    // Malformed JSON cannot supply usable providers; rebuild it from config.
     return {
       raw: "",
       parsed: null,
@@ -152,7 +145,6 @@ async function readExistingModelsFile(pathname: string): Promise<{
   }
 }
 
-/** Best-effort chmod for the user-visible generated models.json file. */
 async function ensureModelsFileModeForModelsJson(pathname: string): Promise<void> {
   await fs.chmod(pathname, 0o600).catch(() => {});
 }
@@ -184,8 +176,6 @@ function resolveModelsConfigInput(config: OpenClawConfig): {
   return {
     config: projected,
     discoveryAuthConfig: config,
-    // If projection is skipped (for example incompatible top-level shape),
-    // keep managed secret persistence anchored to the active source snapshot.
     sourceConfigForSecrets: projected === config ? (runtimeSource ?? config) : projected,
   };
 }
@@ -217,9 +207,7 @@ async function prepareModelsConfigContext(
     options.workspaceDir ??
     (agentDirOverride?.trim()
       ? undefined
-      : // Same ambient owner resolveDefaultAgentDir just used for agentDir; resolving it
-        // on the deprecated chain here rejected explicit fleets owned by a system agent.
-        resolveAgentWorkspaceDir(cfg, resolveAmbientOwnerAgentId(cfg), ambientEnv));
+      : resolveAgentWorkspaceDir(cfg, resolveAmbientOwnerAgentId(cfg), ambientEnv));
   const fingerprintEnv = createConfigRuntimeEnv(cfg, options.env ?? {});
   const env = options.env ? fingerprintEnv : createConfigRuntimeEnv(cfg, ambientEnv);
   const providerScopedDiscovery = Boolean(options.providerDiscoveryProviderIds?.length);
@@ -234,7 +222,6 @@ async function prepareModelsConfigContext(
   return {
     cfg,
     discoveryAuthConfig: resolved.discoveryAuthConfig,
-    // Native readiness belongs to the captured auth inputs, not the catalog's env clone.
     discoveryAuthEnv: options.env ?? ambientEnv,
     sourceConfigForSecrets: resolved.sourceConfigForSecrets,
     agentDir,
@@ -250,7 +237,6 @@ async function prepareModelsConfigContext(
   };
 }
 
-/** Ensures models.json and the agent SQLite catalog cache are current. */
 export async function ensureOpenClawModelsJsonWithInput(
   config: ModelsConfigInput,
   agentDirOverride?: string,
@@ -260,16 +246,12 @@ export async function ensureOpenClawModelsJsonWithInput(
   const { agentDir } = context;
   const targetPath = path.join(agentDir, "models.json");
   const readyCache = MODELS_JSON_STATE.readyCache;
-  // In-place updates retain the shared Map. Old full-string keys cannot match
-  // compact keys, so release them even when live refreshes bypass cache admission.
   for (const key of readyCache.keys()) {
     if (key.includes("\0")) {
       readyCache.delete(key);
     }
   }
   pruneMapToMaxSize(readyCache, MODELS_JSON_READY_CACHE_LIMIT);
-  // Live refreshes need their own outcomes, so they cannot consume readiness hits.
-  // Do not fingerprint or retain those configurations for a cache they bypass.
   const cacheKey = context.onProviderCatalogOutcome
     ? undefined
     : modelsJsonReadyCacheKey(targetPath, await buildModelsJsonFingerprint(context));
@@ -284,7 +266,6 @@ export async function ensureOpenClawModelsJsonWithInput(
     }
   }
 
-  // Keep publication payloads local; ready-cache promises retain only completion.
   let publishedSource: Omit<PlannedOpenClawModelsJsonSource, "agentDir"> | undefined;
   const pending = MODELS_JSON_STATE.writeQueue.enqueue(targetPath, async () => {
     const existingModelsFile = await readExistingModelsFile(targetPath);
@@ -327,7 +308,6 @@ export async function ensureOpenClawModelsJsonWithInput(
         pluginCatalogs: publication.catalogs,
       };
     }
-    // Logged once per catalog change, not per catalog load, so the skip stays visible without repeating.
     if (rootChanged || publication?.changed) {
       for (const reason of plan.skippedProviders ?? []) {
         log.warn(`Model catalog omits a provider the model registry cannot load: ${reason}`);
@@ -339,8 +319,6 @@ export async function ensureOpenClawModelsJsonWithInput(
   });
   if (cacheKey) {
     readyCache.set(cacheKey, pending);
-    // Keep alternating configurations warm without retaining every past generation.
-    // Evicted pending work still finishes through the directory's write queue.
     pruneMapToMaxSize(readyCache, MODELS_JSON_READY_CACHE_LIMIT);
   }
   try {
@@ -351,7 +329,6 @@ export async function ensureOpenClawModelsJsonWithInput(
         publishedSource?.pluginCatalogs,
       );
       const refreshedCacheKey = modelsJsonReadyCacheKey(targetPath, refreshedFingerprint);
-      // Fingerprinting yields: an evicted request must not replace a newer waiter.
       if (readyCache.get(cacheKey) === pending && refreshedCacheKey !== cacheKey) {
         readyCache.delete(cacheKey);
         if (!readyCache.has(refreshedCacheKey)) {
@@ -369,10 +346,6 @@ export async function ensureOpenClawModelsJsonWithInput(
   }
 }
 
-/**
- * Plans the complete root/plugin catalog generation without mutating agent-owned state.
- * Control-plane inventory reads use this when their lifecycle generation may be superseded.
- */
 export async function planOpenClawModelsJsonSourceWithInput(
   config: ModelsConfigInput,
   agentDirOverride?: string,
@@ -397,8 +370,6 @@ export async function planOpenClawModelsJsonSourceWithInput(
   return {
     agentDir,
     modelsJsonContents: plan.action === "write" ? plan.contents : existingModelsFile.raw || null,
-    // Planned writes share the writer's complete-replacement contract, including intentional
-    // stale-catalog deletion. Only a non-authoritative plan omits this field.
     pluginCatalogs:
       plan.pluginCatalogWrites === undefined
         ? existingPluginCatalogs

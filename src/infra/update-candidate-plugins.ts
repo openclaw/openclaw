@@ -50,7 +50,6 @@ import {
 } from "./update-candidate-plugin-tree.js";
 import { relocateRuntimePath } from "./update-runtime-relocation.js";
 
-/** Discovery captured in the serving updater, before entering the candidate worker. */
 export type UpdateCandidateBundledSource = {
   packageRoot: string;
   directory?: string;
@@ -65,8 +64,6 @@ function bundledPluginRedirects(
   if (areBundledPluginsDisabled(env)) {
     return redirects;
   }
-  // A candidate worker's argv/module discovery names the candidate itself.
-  // Retain the serving updater's actual selection, including overrides or no bundle.
   const sourceDir = sourceBundle ? sourceBundle.directory : resolveBundledPluginsDir(env);
   const sourcePackageRoot = sourceDir && resolveOpenClawPackageRootSync({ cwd: sourceDir });
   const candidateDir = resolveBundledDirFromPackageRoot(candidateRoot);
@@ -155,7 +152,6 @@ function bundledPluginRedirects(
         }
         candidateRoots.add(targetRoot);
       }
-      // A package alias moves only when all its entries move together to one candidate package.
       const [targetRoot] = candidateRoots;
       if (allEntriesMatched && candidateRoots.size === 1 && targetRoot) {
         redirects.set(sourceRoot, targetRoot);
@@ -248,7 +244,6 @@ async function readCopiedPluginIndex(shared: string) {
   }
 }
 
-/** Inventory private SQLite records and the plugin paths needed by this candidate. */
 export async function prepareUpdateCandidatePlugins(
   params: UpdateCandidatePluginProjectionParams & {
     sharedStateDatabasePath?: string;
@@ -292,7 +287,6 @@ export async function prepareUpdateCandidatePlugins(
   for (const source of params.config.plugins?.load?.paths ?? []) {
     sources.add(resolve(source));
   }
-  // Bundled payload selection remains with bundledPluginRedirects below.
   const globalRoot = path.join(canonicalStateRoot, "extensions");
   const discovered = discoverOpenClawPlugins({
     env: {
@@ -307,8 +301,6 @@ export async function prepareUpdateCandidatePlugins(
       ...discovered.candidates.map((candidate) =>
         candidate.origin === "global" ? candidate.packageDir : undefined,
       ),
-      // A package skipped with preserved config must stay present, so candidate
-      // Doctor keeps the runtime's compatibility warning instead of a missing plugin.
       ...discovered.diagnostics.map((diagnostic) =>
         diagnostic.configDisposition === "preserve" && diagnostic.source
           ? path.dirname(diagnostic.source)
@@ -329,7 +321,6 @@ export async function prepareUpdateCandidatePlugins(
   for (const source of sources) {
     const stat = await statPluginLocator(source);
     if (!stat) {
-      // Keep a missing locator private and missing; candidate validation owns the failure.
       pluginPaths[source] = project(source);
       continue;
     }
@@ -344,11 +335,8 @@ export async function prepareUpdateCandidatePlugins(
       source,
       real,
       file,
-      // Implicit global discovery needs its original extensions/<name> locator,
-      // including when that directory links to a package outside the state root.
       preserveBasename: globalSources.has(source) || path.basename(source) !== path.basename(real),
     });
-    // Copy the whole managed project so hoisted dependencies remain available.
     const owner = isPathInside(npmProjects, real)
       ? path.join(npmProjects, path.relative(npmProjects, real).split(path.sep)[0]!)
       : isPathInside(npmModules, real)
@@ -408,7 +396,6 @@ export async function prepareUpdateCandidatePlugins(
   };
 }
 
-/** Project every copied locator through the private inventory; source edits are best effort. */
 export async function copyUpdateCandidatePlugins(
   plan: UpdateCandidatePluginPlan,
   params: UpdateCandidatePluginProjectionParams & {
@@ -423,18 +410,15 @@ export async function copyUpdateCandidatePlugins(
       { sourceRoot: plan.trees.privateRoot, destinationRoot: targetStateDir },
     ]);
   await copyUpdateCandidatePluginTrees(plan.trees, params);
-  // Parents first: a nested alias would otherwise materialize its parent as a directory.
   for (const entry of plan.aliases.toSorted(
     (left, right) => left.alias.length - right.alias.length,
   )) {
     const alias = rebase(entry.alias);
     const target = rebase(entry.target);
-    // Preserve the entry basename/ID while imports use the canonical copied owner.
     const [existing, targetIdentity] = await Promise.all([
       statPluginLocator(alias),
       fs.stat(target, { bigint: true }),
     ]);
-    // A case-equivalent name can already be this file; unlinking it destroys the target.
     if (!existing || !sameFileIdentity(existing, targetIdentity)) {
       await fs.mkdir(path.dirname(alias), { recursive: true });
       await fs.rm(alias, { force: true });
@@ -467,7 +451,6 @@ export async function copyUpdateCandidatePlugins(
         record[key] = rebase(projected);
       }
     }
-    // Preserve the copied index wrapper; metadata naming source paths must be rebuilt.
     const next = { ...copied.value, index: { installRecords: copied.records } };
     const db = openNodeSqliteDatabase(shared);
     try {
