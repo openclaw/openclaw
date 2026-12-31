@@ -1,12 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
-import { decodeSseFrames } from "@openclaw/ai/transports";
+import { APIError } from "openai/core/error";
 import type {
   Response as ResponsesResponse,
   ResponseCreateParamsStreaming,
 } from "openai/resources/responses/responses.js";
 import { describe, expect, it } from "vitest";
+import {
+  decodeResponsesSseEvents,
+  ignoredResponsesFrame,
+} from "../../packages/ai/src/transports/openai-responses-replay-internal.js";
 import { adaptResponsesStreamEvent } from "../../packages/ai/src/transports/openai-responses-stream-observer-internal.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -91,24 +95,9 @@ function observeTerminalResponse(
     throw new Error("Live Responses request returned no stream body");
   }
   trace.stream = "open";
-  const decoder = decodeSseFrames((frame, terminated) => ({ frame, terminated }));
+  const decoder = decodeResponsesSseEvents(response, trace);
   decoder.next();
-  let firstLine = true;
-  function observeRecord(eventName: string, payload: string) {
-    if (payload === "[DONE]") {
-      trace.done = true;
-      return;
-    }
-    let raw: unknown = JSON.parse(payload);
-    if (eventName.startsWith("thread.")) {
-      raw = { event: eventName, data: raw };
-    } else if (
-      eventName === "error" ||
-      (raw && typeof raw === "object" && "error" in raw && raw.error)
-    ) {
-      trace.lastEvent = "error";
-      return;
-    }
+  function observeRecord(raw: unknown) {
     const event = adaptResponsesStreamEvent(raw);
     trace.lastEvent = observedEvents.find((type) => type === event.type) ?? "other";
     if (
@@ -171,41 +160,21 @@ function observeTerminalResponse(
     if (settled()) {
       return;
     }
-    for (
-      let next = decoder.next(input);
-      !next.done && next.value !== undefined;
-      next = decoder.next()
-    ) {
-      const { frame, terminated } = next.value;
-      let eventName = "";
-      const data: string[] = [];
-      const lines = frame.split(/\r\n?|\n/);
-      for (const [index, raw] of lines.entries()) {
-        const line = firstLine ? raw : raw.replace(/^\uFEFF/, "");
-        firstLine = false;
-        if (line === "event" || line.startsWith("event:")) {
-          eventName = line.slice(6).replace(/^ /, "");
-        } else if (line === "data" || line.startsWith("data:")) {
-          data.push(line.slice(5).replace(/^ /, ""));
-        }
-        if (line && index + 1 < lines.length) {
-          continue;
-        }
-        if (eventName || data.length) {
-          trace.unterminated = !terminated && index + 1 === lines.length;
-          try {
-            observeRecord(eventName, data.join("\n"));
-            if (settled()) {
-              return;
-            }
-          } catch {
-            trace.lastEvent = "invalid";
+    try {
+      for (
+        let next = decoder.next(input);
+        !next.done && next.value !== undefined;
+        next = decoder.next()
+      ) {
+        if (next.value !== ignoredResponsesFrame) {
+          observeRecord(next.value);
+          if (settled()) {
             return;
           }
         }
-        eventName = "";
-        data.length = 0;
       }
+    } catch (error) {
+      trace.lastEvent = error instanceof APIError ? "error" : "invalid";
     }
   }
   const transformer = {
