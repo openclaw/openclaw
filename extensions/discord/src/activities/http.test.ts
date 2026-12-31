@@ -212,6 +212,18 @@ describe("Discord Activity HTTP OAuth", () => {
     }
   });
 
+  it.each(["", "{", "{}"])(
+    "rejects an invalid token body %j before the OAuth exchange",
+    async (body) => {
+      const exchange = vi.fn(guardedJsonFetch());
+      const base = await tokenServer(exchange);
+      const response = await requestToken(base, { body });
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: "invalid authorization code" });
+      expect(exchange).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([false, true])(
     "cancels rejected OAuth bodies before release; cancel fails=%s",
     async (cancelFails) => {

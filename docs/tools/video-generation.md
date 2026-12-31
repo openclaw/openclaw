@@ -186,6 +186,10 @@ looping clip.
   (120000 ms), not a cap on a longer request. For Runway and
   Together, an explicit timeout covers submission, polling, and download together; by default,
   polling allows 120 seconds for Runway and 20 minutes for Together.
+  For `xai` and `pixverse`, `video_generate` uses one budget per job (10 and 5 minutes
+  respectively). Set `timeouts["plugin.xai.video-generation"]` or
+  `timeouts["plugin.pixverse.video-generation"]` in milliseconds to change that
+  default. A saved video timeout or an explicit request takes precedence.
 </ParamField>
 <ParamField path="providerOptions" type="object">
   Provider-specific options as a JSON object (e.g. `{"seed": 42, "draft": true}`).

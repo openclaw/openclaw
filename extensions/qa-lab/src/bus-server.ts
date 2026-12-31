@@ -6,7 +6,7 @@ import type {
   QaBusPollInput,
   QaBusSearchMessagesInput,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveTimeoutMs, resolveWebhookPreAuthTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isRequestBodyLimitError,
   readRequestBodyWithLimit,
@@ -18,7 +18,6 @@ import type { QaBusState } from "./bus-state.js";
 
 const QA_HTTP_JSON_MAX_BODY_BYTES = 1024 * 1024;
 const QA_HTTP_MEDIA_JSON_MAX_BODY_BYTES = 16 * 1024 * 1024;
-const QA_HTTP_JSON_BODY_TIMEOUT_MS = 5_000;
 const QA_BUS_POLL_TIMEOUT_MAX_MS = 30_000;
 const QA_BUS_POLL_LIMIT_MAX = 500;
 const QA_BUS_SEARCH_LIMIT_MAX = 100;
@@ -197,10 +196,7 @@ export async function readQaJsonBody(
   const text = (
     await readRequestBodyWithLimit(req, {
       maxBytes: options?.maxBytes ?? QA_HTTP_JSON_MAX_BODY_BYTES,
-      timeoutMs: Math.min(
-        QA_HTTP_JSON_BODY_TIMEOUT_MS,
-        resolveTimeoutMs("webhook.body.pre-auth", QA_HTTP_JSON_BODY_TIMEOUT_MS),
-      ),
+      timeoutMs: resolveWebhookPreAuthTimeoutMs(),
       destroyOnLimit: false,
     })
   ).trim();

@@ -8,7 +8,7 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PluginLogger, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveConfiguredCapabilityProviderAsync } from "openclaw/plugin-sdk/provider-selection-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveWebhookPreAuthTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createWebhookInFlightLimiter,
   normalizeWebhookPath,
@@ -50,7 +50,6 @@ import {
 import { startStaleCallReaper } from "./webhook/stale-call-reaper.js";
 import { StreamDisconnectGrace } from "./webhook/stream-disconnect-grace.js";
 
-const MAX_PRE_AUTH_BODY_TIMEOUT_MS = 5_000;
 const MAX_WEBHOOK_BODY_BYTES = WEBHOOK_BODY_READ_DEFAULTS.preAuth.maxBytes;
 const MISSING_REMOTE_ADDRESS_IN_FLIGHT_KEY = "__voice_call_no_remote__";
 
@@ -604,10 +603,7 @@ export class VoiceCallWebhookServer {
       try {
         body = await readRequestBodyWithLimit(req, {
           maxBytes: MAX_WEBHOOK_BODY_BYTES,
-          timeoutMs: Math.min(
-            MAX_PRE_AUTH_BODY_TIMEOUT_MS,
-            resolveTimeoutMs("webhook.body.pre-auth", MAX_PRE_AUTH_BODY_TIMEOUT_MS),
-          ),
+          timeoutMs: resolveWebhookPreAuthTimeoutMs(),
           destroyOnLimit: false,
         });
       } catch (err) {

@@ -55,7 +55,7 @@ type Add = (
   maximum?: number,
 ) => void;
 const KEYED_CALL =
-  /^(?:resolve(?:Package(?:Lifecycle)?|Ui(?:Request)?)?Timeout(?:Ms|Seconds)|configuredUiTimeoutMs|workerTimeout|OperationRetryWindow|PageRetryWindow)$/u;
+  /^(?:resolve(?:Package(?:Lifecycle)?|Ui(?:Request)?)?Timeout(?:Ms|Seconds)|resolveVideoOperationTimeoutMs|configuredUiTimeoutMs|workerTimeout|OperationRetryWindow|PageRetryWindow)$/u;
 const runtime = "runtime-dependent";
 const delegated = "set by caller or enclosing policy";
 
@@ -259,6 +259,7 @@ function imported(
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
   ["openclaw/plugin-sdk/time-runtime", "operation"],
+  ["openclaw/plugin-sdk/video-generation", "operation"],
   ["packages/normalization-core/src/timeout-defaults", "operation"],
   ...(
     [

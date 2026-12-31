@@ -27,6 +27,7 @@ import {
   resolveVideoGenerationSupportedDurations,
   selectSupportedVideoDuration,
 } from "./duration-support.js";
+import { VIDEO_RUNTIME_DEFAULT } from "./request-timeout.js";
 import type { GenerateVideoParams, GenerateVideoRuntimeResult } from "./runtime-types.js";
 import type {
   VideoGenerationIgnoredOverride,
@@ -368,6 +369,7 @@ async function runVideoGeneration(
         }
         const generationRequest: Parameters<typeof provider.generateVideo>[0] & {
           [SUPPORTED_DURATIONS_HINT]?: readonly number[];
+          [VIDEO_RUNTIME_DEFAULT]?: boolean;
         } = {
           provider: candidate.provider,
           model: candidate.model,
@@ -385,7 +387,7 @@ async function runVideoGeneration(
           inputVideos: params.inputVideos,
           inputAudios: params.inputAudios,
           providerOptions: params.providerOptions,
-          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : { [VIDEO_RUNTIME_DEFAULT]: true }),
         };
         if (supportedDurations) {
           generationRequest[SUPPORTED_DURATIONS_HINT] = supportedDurations;

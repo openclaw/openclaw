@@ -25,6 +25,7 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "./provider-http.js";
 
+export { resolveVideoOperationTimeoutMs } from "../video-generation/request-timeout.js";
 export { formatUnsupportedVideoReferenceInputError } from "../video-generation/capabilities.js";
 
 export {

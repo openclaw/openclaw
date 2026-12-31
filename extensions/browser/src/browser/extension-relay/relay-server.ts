@@ -4,7 +4,7 @@ import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveWebhookPreAuthTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   rawDataToString,
   readRequestBodyWithLimit,
@@ -50,7 +50,6 @@ export { authenticateExtensionWebSocket } from "./auth-v2-websocket.js";
 
 const log = createSubsystemLogger("browser").child("extension-relay");
 const INTERNAL_CDP_USERNAME = "openclaw-internal";
-const MAX_PRE_AUTH_BODY_TIMEOUT_MS = 5_000;
 const MAX_AUTH_BODY_BYTES = 8 * 1024;
 
 export { EXTENSION_RELAY_MAX_PAYLOAD_BYTES };
@@ -148,10 +147,7 @@ async function readAuthBody(req: IncomingMessage): Promise<string | null> {
   try {
     return await readRequestBodyWithLimit(req, {
       maxBytes: MAX_AUTH_BODY_BYTES,
-      timeoutMs: Math.min(
-        MAX_PRE_AUTH_BODY_TIMEOUT_MS,
-        resolveTimeoutMs("webhook.body.pre-auth", MAX_PRE_AUTH_BODY_TIMEOUT_MS),
-      ),
+      timeoutMs: resolveWebhookPreAuthTimeoutMs(),
       destroyOnLimit: false,
     });
   } catch {

@@ -18,6 +18,10 @@ import {
   waitForHttpRequestRejection,
 } from "../infra/http-request-lifecycle.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import {
+  MAX_PRE_AUTH_BODY_TIMEOUT_MS,
+  resolveWebhookPreAuthTimeoutMs,
+} from "../infra/webhook-body-timeout.js";
 import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import type { FixedWindowRateLimiter } from "./webhook-memory-guards.js";
 
@@ -37,7 +41,6 @@ export {
   requestBodyErrorToText,
 } from "../infra/http-body.js";
 
-const MAX_PRE_AUTH_BODY_TIMEOUT_MS = 5_000;
 const DEFAULT_POST_AUTH_BODY_TIMEOUT_MS = 30_000;
 
 export const WEBHOOK_BODY_READ_DEFAULTS = Object.freeze({
@@ -58,10 +61,7 @@ export const WEBHOOK_BODY_READ_DEFAULTS = Object.freeze({
 
 function resolveWebhookBodyReadTimeoutMs(profile: WebhookBodyReadProfile): number {
   if (profile === "pre-auth") {
-    return Math.min(
-      MAX_PRE_AUTH_BODY_TIMEOUT_MS,
-      resolveTimeoutMs("webhook.body.pre-auth", MAX_PRE_AUTH_BODY_TIMEOUT_MS),
-    );
+    return resolveWebhookPreAuthTimeoutMs();
   }
   return resolveTimeoutMs("webhook.body.post-auth", DEFAULT_POST_AUTH_BODY_TIMEOUT_MS);
 }

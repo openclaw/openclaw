@@ -5,6 +5,10 @@ import {
   streamedJsonResponse,
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type {
   VideoGenerationRequest,
   VideoGenerationSourceAsset,
@@ -113,10 +117,18 @@ it.each([
       expect(request()).toMatchObject({ timeoutMs: budget });
       const calls = fetchMock.mock.calls;
       expect(calls).toHaveLength(readyAt / 5_000 + 1);
+      const independent = configured === undefined && timeoutMs === undefined;
       expect(calls.slice(0, -1).map((call) => call[2])).toEqual(
-        Array.from({ length: readyAt / 5_000 }, (_, index) => budget - (index + 1) * 5_000),
+        Array.from(
+          { length: readyAt / 5_000 },
+          (_, index) => budget - (index + (independent ? 0 : 1)) * 5_000,
+        ),
       );
-      expect(calls.at(-1)?.slice(0, 3)).toEqual([video.url, { method: "GET" }, budget - readyAt]);
+      expect(calls.at(-1)?.slice(0, 3)).toEqual([
+        video.url,
+        { method: "GET" },
+        independent ? 600_000 : budget - readyAt,
+      ]);
     } finally {
       vi.useRealTimers();
     }
@@ -155,6 +167,103 @@ it.each([
       expect(request()).toMatchObject({ timeoutMs: expected });
       expect(fetchMock.mock.calls.map((call) => call[2])).toEqual([expected, expected]);
     } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+type VideoBudget = {
+  unrelated?: boolean;
+  scoped?: number;
+  host?: number;
+  env?: number;
+  saved?: number;
+  explicit?: number;
+};
+it.each<[string, boolean, VideoBudget, number, number]>([
+  ["direct default", false, {}, 600_000, 600_000],
+  ["direct unrelated map", false, { unrelated: true }, 600_000, 600_000],
+  ["direct configured default", false, { scoped: 600_000 }, 560_000, 10_000],
+  ["direct host default", false, { host: 600_000, unrelated: true }, 560_000, 10_000],
+  ["direct environment default", false, { env: 600_000 }, 560_000, 10_000],
+  ["registered default", true, {}, 560_000, 10_000],
+  ["saved default", true, { saved: 600_000, scoped: 800_000 }, 560_000, 10_000],
+  ["explicit default", true, { explicit: 600_000, saved: 800_000 }, 560_000, 10_000],
+  ["scoped before host", true, { scoped: 700_000, host: 600_000 }, 660_000, 110_000],
+  ["host before environment", true, { scoped: 0, host: 700_000, env: 600_000 }, 660_000, 110_000],
+  ["environment", true, { env: 700_000 }, 660_000, 110_000],
+])(
+  "keeps the %s allowance through download",
+  async (_name, registered, settings, first, download) => {
+    const { generateVideo } = await import("openclaw/plugin-sdk/video-generation-runtime");
+    const { createLazyXaiVideoGenerationProvider } =
+      await import("./lazy-capability-provider-factories.js");
+    const provider = createLazyXaiVideoGenerationProvider({
+      isProviderApiKeyConfiguredAsync: async () => true,
+    });
+    const key = "plugin.xai.video-generation";
+    const limits = (ms?: number): Record<string, number> => (ms === undefined ? {} : { [key]: ms });
+    const cfg = {
+      timeouts: settings.unrelated
+        ? { "plugin.xai.image-generation": 5000 }
+        : limits(settings.scoped),
+      agents: {
+        defaults: {
+          mediaModels: { video: { primary: "xai/grok-imagine-video", timeoutMs: settings.saved } },
+        },
+      },
+    };
+    vi.useFakeTimers({ now: 0 });
+    try {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(limits(settings.env)));
+      setRuntimeConfigSnapshot({ timeouts: limits(settings.host) });
+      post.mockResolvedValue({
+        response: Response.json({ request_id: "req" }),
+        release: async () => {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 40_000);
+          });
+        },
+      });
+      fetchMock.mockImplementation(async (url) => {
+        if (url === video.url) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 20_000);
+          });
+          return new Response("video-bytes", { headers: videoHeaders });
+        }
+        return Response.json(
+          Date.now() >= 590_000 ? { status: "done", video } : { status: "pending" },
+        );
+      });
+      const requestOptions = { cfg, timeoutMs: settings.explicit, prompt: "a lighthouse" };
+      const operation = registered
+        ? generateVideo(requestOptions, {
+            getProvider: () => provider,
+            listProviders: () => [provider],
+            getProviderEnvVars: () => [],
+          })
+        : generate(requestOptions);
+      const result = operation.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(610_000);
+      if (download < 20_000) {
+        expect(await result).toMatchObject({
+          message: expect.stringMatching(/timed out.*xai video task req completed/i),
+        });
+      } else {
+        expect(await result).toMatchObject({ videos: [{ buffer: Buffer.from("video-bytes") }] });
+      }
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(112);
+      expect(fetchMock.mock.calls[0]?.[2]).toBe(first);
+      expect(fetchMock.mock.calls.at(-1)?.slice(0, 3)).toEqual([
+        video.url,
+        { method: "GET" },
+        download,
+      ]);
+    } finally {
+      clearRuntimeConfigSnapshot();
+      vi.unstubAllEnvs();
       vi.useRealTimers();
     }
   },

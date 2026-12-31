@@ -47,6 +47,57 @@ describe("operation timeout catalog", () => {
     });
   });
 
+  it("publishes one capped pre-auth webhook deadline for custom and SDK readers", () => {
+    const files = [
+      "src/infra/http-body.ts",
+      "src/infra/webhook-body-timeout.ts",
+      "src/plugin-sdk/webhook-request-guards.ts",
+      "extensions/discord/src/activities/register.ts",
+      "extensions/browser/src/browser/extension-relay/relay-server.ts",
+      "extensions/qa-lab/src/bus-server.ts",
+      "extensions/voice-call/src/webhook.ts",
+    ];
+    const rows = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL("../../" + file, import.meta.url), "utf8"),
+      })),
+    );
+    expect(rows.filter(({ key }) => key === "webhook.body.pre-auth")).toEqual([
+      {
+        surface: "operation",
+        key: "webhook.body.pre-auth",
+        unit: "ms",
+        fallback: 5_000,
+        maximum: 5_000,
+        locations: [expect.any(String)],
+      },
+    ]);
+  });
+
+  it("retains registered video defaults when the direct adapter allows separate stages", () => {
+    const files = [
+      "extensions/xai/video-generation-provider.ts",
+      "extensions/xai/capability-provider-metadata-factory.ts",
+      "extensions/pixverse/video-generation-provider.ts",
+    ];
+    const rows = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL("../../" + file, import.meta.url), "utf8"),
+      })),
+    );
+    expect(rows.filter(({ key }) => key.endsWith(".video-generation"))).toMatchObject([
+      {
+        surface: "operation",
+        key: "plugin.pixverse.video-generation",
+        unit: "ms",
+        fallback: 300_000,
+      },
+      { surface: "operation", key: "plugin.xai.video-generation", unit: "ms", fallback: 600_000 },
+    ]);
+  });
+
   it("publishes operation defaults instead of injecting them into the config or CLI", () => {
     const files = [
       "extensions/acpx/src/config-schema.ts",
