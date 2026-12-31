@@ -38,6 +38,13 @@ function turns(count: number, toolCall: (index: number) => AgentToolCall) {
 }
 
 const answer = [{ type: "text" as const, text: "done" }];
+const customPrompt = {
+  role: "custom" as const,
+  customType: "fixture-context",
+  content: "Next task.",
+  display: true,
+  timestamp: 4,
+};
 const guidance = (text: string) => ({
   role: "user",
   operatorMessage: { turnScoped: true },
@@ -385,6 +392,14 @@ describe("agent loop repeat guard", () => {
     expect(ids).toEqual(["finished"]);
     expect(requests).toHaveLength(2);
     expect(agent.state.messages.at(-1)).toMatchObject({ toolCallId: "finished", isError: false });
+    const restored = captureAgent([], {}, [answer]);
+    restored.agent.state.messages = structuredClone(agent.state.messages);
+    await restored.agent.prompt(customPrompt);
+    expect(restored.requests).toHaveLength(1);
+    expect(restored.agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: answer,
+    });
   });
 
   it("retains a new block from a mixed batch without spending an attempt on that batch", async () => {
@@ -1112,21 +1127,15 @@ describe("agent loop repeat guard", () => {
     await first.agent.prompt("Check.");
     const saved = first.agent.state.messages;
     expect(saved.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop", content: answer });
-    const prompt = {
-      role: "custom" as const,
-      customType: "fixture-context",
-      content: "Next task.",
-      display: true,
-      timestamp: 4,
-    };
+
     const restored = captureAgent(tools, {}, [answer]);
     restored.agent.state.messages = structuredClone(saved.slice(0, -1));
-    await expect(restored.agent.prompt(prompt)).rejects.toMatchObject({ role: "custom" });
+    await expect(restored.agent.prompt(customPrompt)).rejects.toMatchObject({ role: "custom" });
     expect(restored.requests).toHaveLength(0);
     restored.agent.state.messages = structuredClone(saved);
-    await restored.agent.prompt(prompt);
+    await restored.agent.prompt(customPrompt);
     expect(restored.requests).toHaveLength(1);
-    expect(restored.agent.state.messages.at(-2)).toEqual(prompt);
+    expect(restored.agent.state.messages.at(-2)).toEqual(customPrompt);
     expect(restored.agent.state.messages.at(-1)).toMatchObject({
       role: "assistant",
       content: answer,

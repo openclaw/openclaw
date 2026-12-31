@@ -993,19 +993,26 @@ export class PersistentResponsesTurn {
     const original = activeRound(request);
     return (payload: ResponsesContinuationRequest) => {
       const current = activeRound(payload);
-      const boundary = current.prefix.findLastIndex(
-        (item) => !("role" in item && item.role === "assistant"),
-      );
-      const adjacent = current.prefix.length - boundary - 1;
-      if (adjacent) {
-        const anchor = current.prefix[boundary];
-        const retained = anchor ? original.prefix.lastIndexOf(anchor) : -1;
-        const available = original.prefix
-          .slice(retained + 1)
-          .filter((item) => "role" in item && item.role === "assistant");
-        if (adjacent > available.length) {
-          throw persistentChainLostError();
+      let additions = 0;
+      for (let index = current.prefix.length - 1; index >= -1; index--) {
+        const item = current.prefix[index];
+        const assistant = item && "role" in item && item.role === "assistant";
+        if (!assistant && !additions) {
+          break;
         }
+        const retained = item
+          ? original.prefix.findLastIndex((prior) => matchesResponsesInputOrigin(item, prior))
+          : -1;
+        if (retained >= 0 || !assistant) {
+          const replaced = original.prefix
+            .slice(retained + 1)
+            .filter((row) => "role" in row && row.role === "assistant");
+          if (additions > replaced.length) {
+            throw persistentChainLostError();
+          }
+          break;
+        }
+        additions++;
       }
       if (!projectedJsonEqual(original.items, current.items)) {
         throw persistentChainLostError();

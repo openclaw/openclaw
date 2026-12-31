@@ -1832,6 +1832,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       "hook",
       "hook with prefix removal",
       "hook with prior reply removal",
+      "hook with cloned prior reply removal",
+      "insert older reply and remove historical user",
       "remove historical user",
       "rewrite historical reply and remove user",
       "add developer and remove historical user",
@@ -1900,6 +1902,8 @@ describe("native OpenAI Responses SSE continuation", () => {
                   payload.input.unshift({ role: "developer", content: "Keep it short." });
                 } else if (change === "prepend older user and remove historical user") {
                   payload.input.unshift({ role: "user", content: "Earlier context." });
+                } else if (change === "insert older reply and remove historical user") {
+                  payload.input.splice(1, 0, wireMessage("msg_earlier", "Earlier reply."));
                 }
               }
               if (change === "normalize draft metadata" && Array.isArray(payload.input)) {
@@ -1924,9 +1928,12 @@ describe("native OpenAI Responses SSE continuation", () => {
                   payload.input.splice(callIndex, 0, wireMessage("msg_inserted", "Extra."));
                   if (change === "hook with prefix removal") {
                     payload.input.splice(0, 1);
-                  } else if (change === "hook with prior reply removal") {
+                  } else if (change.endsWith("prior reply removal")) {
                     expect(payload.input[1]).toMatchObject({ role: "assistant" });
                     payload.input.splice(1, 1);
+                    if (change === "hook with cloned prior reply removal") {
+                      payload.input = structuredClone(payload.input);
+                    }
                   }
                 }
               }
@@ -1996,7 +2003,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       const snapshot = structuredClone(round);
       state.persistentReasoning?.recordCompaction(round);
       const messages: Context["messages"] = [userMessage("checkpoint"), ...round];
-      if (change === "hook with prior reply removal" || editHistory) {
+      if (change.endsWith("prior reply removal") || editHistory) {
         messages.splice(
           1,
           0,

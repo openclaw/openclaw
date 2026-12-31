@@ -446,6 +446,19 @@ async function runLoop(
         state.context.messages.push(result);
         newMessages.push(result);
       }
+      if (
+        !hasMoreToolCalls &&
+        executedToolBatch?.terminate &&
+        !executedToolBatch.fatal &&
+        !providerFailed &&
+        toolRepeatState.recovery
+      ) {
+        for (const row of newMessages) {
+          if (row.role === "toolResult" && row.openclawRecoveryPending) {
+            delete row.openclawRecoveryPending;
+          }
+        }
+      }
 
       try {
         await emit({ type: "turn_end", message, toolResults });
