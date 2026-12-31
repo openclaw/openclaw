@@ -371,6 +371,7 @@ extension OpenClawChatView {
                 self.composerDock(column: column, bottom: ChatColumnLayout.keyboardPadding(
                     style: self.style, chrome: self.composerChrome, visible: self.isKeyboardVisible))
                     .disabled(self.interactionsDisabled)
+                    .chatPaneBar()
             }
         })
         .overlayPreferenceValue(ChatSlashPanelAnchor.self) { anchors in
@@ -383,11 +384,12 @@ extension OpenClawChatView {
                         .offset(x: editor.minX)
                         .disabled(self.interactionsDisabled)
                 }
+                .modifier(ChatFloatingPanel())
                 .transition(.opacity)
             }
         }
         .modifier(ChatSafeAreaBar(edge: .top) {
-            self.floatingHeader?.padding(.top, self.statusBarInset)
+            self.floatingHeader?.padding(.top, self.statusBarInset).chatPaneBar()
         })
         .padding(.top, self.floatingHeader == nil ? 0 : -self.statusBarInset)
         #endif
@@ -763,6 +765,9 @@ extension OpenClawChatView {
                 }
                 .chatBehaviorProbeScroll()
                 #if os(iOS)
+                .background(alignment: .top) {
+                    ChatPaneAnchor(part: .column).frame(height: 0).chatColumn(self.columnLayout)
+                }
                 .modifier(ChatTranscriptTimeReveal(margin: self.columnLayout.margin))
                 // Off while typing: the keyboard owns that edge, and a pull there should not leave the draft.
                 .modifier(ChatEndPullTracking(isPaused: self.isKeyboardVisible || self.viewModel.isLoading))
@@ -780,6 +785,9 @@ extension OpenClawChatView {
             }
 
             self.messageListOverlay(hasVisibleContent: hasVisibleContent)
+                #if os(iOS)
+                    .chatPaneCentered()
+                #endif
 
             ChatJumpToLatestSlot(
                 scroll: self.scroll,
@@ -787,6 +795,9 @@ extension OpenClawChatView {
                 isLoading: self.viewModel.isLoading)
             {
                 self.jumpToLatestButton
+                    #if os(iOS)
+                        .chatPaneCentered()
+                    #endif
             }
         }
         .onChange(of: self.viewModel.errorText, initial: self.viewModel.hasChatLoadFailure) { _, text in
@@ -808,6 +819,7 @@ extension OpenClawChatView {
         .modifier(ChatTranscriptRoom.Reader())
         #if os(iOS)
         .gesture(ChatTranscriptDismissTap())
+        .background { if !isWaitingForTranscript { Color.clear.modifier(ChatSlidingPage()) } }
         #endif
         .onChange(of: self.viewModel.isLoading, initial: !self.loadsOnAppear) { _, isLoading in
             guard !isLoading, !self.hasPerformedInitialScroll else { return }
@@ -1029,6 +1041,7 @@ extension OpenClawChatView {
                             .padding(.vertical, Layout.messageSpacing / 2)
                     }
                 }
+                .background { if inputs.isOwnMessage(cell) { ChatPaneAnchor(part: .ownMessage) } }
             }
         }
         ForEach(shown[..<split]) { row($0) }
@@ -1153,9 +1166,15 @@ extension OpenClawChatView {
         case let .systemNotice(notice):
             ChatSystemNoticeRow(notice: notice)
                 .frame(maxWidth: .infinity)
+                #if os(iOS)
+                .background { ChatPaneAnchor(part: .centeredRow) }
+                #endif
         case let .historyDivider(divider):
             ChatHistoryDividerRow(divider: divider)
                 .frame(maxWidth: .infinity)
+                #if os(iOS)
+                .background { ChatPaneAnchor(part: .centeredRow) }
+                #endif
         #if os(iOS)
         case let .pluginViews(views):
             ForEach(views.items) { item in
@@ -1508,7 +1527,7 @@ extension OpenClawChatView {
     {
         let actionMessage = inputs.actionMessage(for: msg)
         let isUser = msg.role.lowercased() == "user"
-        let isOwn = isUser && inputs.peers[msg.presentationID] == nil
+        let isOwn = inputs.isOwn(msg)
         #if os(iOS)
         let isAssistant = msg.role.lowercased() == "assistant"
         let session = self.viewModel.currentSessionSnapshot()

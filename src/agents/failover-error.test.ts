@@ -25,6 +25,7 @@ import type { FailoverReason } from "./failover/signal.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
+import { createCausedAbortError, readAgentRunAbortCause } from "./run-termination.js";
 
 vi.mock("../plugins/provider-hook-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/provider-hook-runtime.js")>();
@@ -266,6 +267,25 @@ describe("failover-error", () => {
       expectReason({ status: 402, message }, reason);
     },
   );
+
+  it("distinguishes an interrupted request from a deadline or a user stop", () => {
+    const abort = AbortSignal.abort().reason;
+    expect(isTimeoutError(abort)).toBe(false);
+    expect(coerceToFailoverError(abort)?.status).toBeUndefined();
+    const nested = (cause: unknown) => Object.assign(createCausedAbortError("timeout"), { cause });
+    expectReason(nested({ status: 429 }), "rate_limit");
+    const watchdog = coerceToFailoverError(createCausedAbortError("watchdog"));
+    expect(readAgentRunAbortCause(watchdog)).toBe("watchdog");
+    expectReason(createCausedAbortError("user-stop"), null);
+    for (const deadline of [
+      createCausedAbortError("timeout"),
+      nested(abort),
+      { status: 408, message: abort.message },
+      "The operation was aborted due to timeout",
+    ]) {
+      expect(coerceToFailoverError(deadline)).toMatchObject({ reason: "timeout", status: 408 });
+    }
+  });
 
   it("treats AbortError reason=abort as timeout", () => {
     const err = Object.assign(new Error("aborted"), {
