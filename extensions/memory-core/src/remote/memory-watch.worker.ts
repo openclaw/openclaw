@@ -89,6 +89,7 @@ export function serveLocalMemoryWatches(port: MessagePort): Promise<void> {
           watches.set(id, entry);
           void watcher.start().then(
             () => {
+              send({ type: "startup-settled", id });
               if (!entry.closing) {
                 send({
                   type: "started",

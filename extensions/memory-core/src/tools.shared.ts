@@ -90,32 +90,37 @@ export function buildMemorySearchUnavailableResult(
   const [defaultWarning, defaultAction]: [string, string] =
     overrides?.code === SESSION_CANONICAL_KEY_MIGRATION_REQUIRED
       ? [SESSION_CANONICAL_KEY_MIGRATION_WARNING, SESSION_CANONICAL_KEY_MIGRATION_ACTION]
-      : overrides?.code === "SQLITE_READONLY_WORKER_SCOPE_CLOSED"
+      : overrides?.code === "MEMORY_WATCHER_NOT_READY"
         ? [
-            "Memory search is unavailable because its storage scope closed.",
-            "Run openclaw plugins reload memory-core, or restart the Gateway, then retry memory_search.",
+            "Memory search is not ready yet because the memory workspace watcher is still starting.",
+            "Check that the Gateway account can open the configured memory folders (including memory.search.extraPaths), then retry memory_search.",
           ]
-        : isBillingInactive || isQuotaError
-          ? isBillingInactive
-            ? [
-                "The embedding provider account has inactive billing.",
-                "Restore billing on the current provider or use keyword-only memory search.",
-              ]
-            : [
-                "Memory search is unavailable because the embedding provider quota is exhausted.",
-                "Top up or switch embedding provider, then retry memory_search.",
-              ]
-          : isMissingNodeSqlite
-            ? [
-                "Memory search is unavailable because this OpenClaw Node runtime does not provide SQLite support.",
-                "Run OpenClaw with a Node runtime that includes node:sqlite, then retry memory_search.",
-              ]
-            : isSearchDeadline
-              ? ["Memory search did not finish within its time limit.", deadlineAction]
+        : overrides?.code === "SQLITE_READONLY_WORKER_SCOPE_CLOSED"
+          ? [
+              "Memory search is unavailable because its storage scope closed.",
+              "Run openclaw plugins reload memory-core, or restart the Gateway, then retry memory_search.",
+            ]
+          : isBillingInactive || isQuotaError
+            ? isBillingInactive
+              ? [
+                  "The embedding provider account has inactive billing.",
+                  "Restore billing on the current provider or use keyword-only memory search.",
+                ]
               : [
-                  "Memory search is unavailable due to an embedding/provider error.",
-                  "Check embedding provider configuration and retry memory_search.",
-                ];
+                  "Memory search is unavailable because the embedding provider quota is exhausted.",
+                  "Top up or switch embedding provider, then retry memory_search.",
+                ]
+            : isMissingNodeSqlite
+              ? [
+                  "Memory search is unavailable because this OpenClaw Node runtime does not provide SQLite support.",
+                  "Run OpenClaw with a Node runtime that includes node:sqlite, then retry memory_search.",
+                ]
+              : isSearchDeadline
+                ? ["Memory search did not finish within its time limit.", deadlineAction]
+                : [
+                    "Memory search is unavailable due to an embedding/provider error.",
+                    "Check embedding provider configuration and retry memory_search.",
+                  ];
   const warning = overrides?.warning ?? defaultWarning;
   const action = overrides?.action ?? defaultAction;
   return {

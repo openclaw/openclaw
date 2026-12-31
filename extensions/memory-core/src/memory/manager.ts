@@ -19,6 +19,7 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./lifecycle.js";
 import { runMemoryStatus } from "./manager-cpu-worker-runtime.js";
 import { captureMemoryDatabaseWriteOptions } from "./manager-database-admission.js";
@@ -49,6 +50,7 @@ import {
   hasTargetedSessionSyncParams,
 } from "./manager-sync-control.js";
 import type { MemorySyncOutcome } from "./manager-sync-outcome.js";
+import { MEMORY_WATCHER_NOT_READY_CODE } from "./manager-watch-ops.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
 import { shouldIndexSessions } from "./session-index-readers.js";
 
@@ -65,6 +67,12 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return this.managerRegistry.embeddingProbeCache;
   }
   protected readonly cacheKey: string;
+  get watcherStartupPending(): boolean {
+    return this.watcherStartupLifecyclePending;
+  }
+  get watcherStartupSettled(): Promise<void> {
+    return this.memoryWatcherStartupSettled;
+  }
   protected readonly purpose: MemoryIndexManagerPurpose;
   protected override readonly acquireLocalService?: AcquireConfiguredProviderLocalService;
   private readonly backgroundRunner?: MemoryCoreRuntimeHost["runInBackgroundContext"];
@@ -118,6 +126,23 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return await managerRegistry.acquire(
       { agentId, purpose },
       {
+        acquireTimeoutMs: resolveTimeoutMs("memory.watcher-ready", 5_000, cfg),
+        acquireSignal: params.signal,
+        acquireTimeoutError: (watcherStartupPending) =>
+          watcherStartupPending
+            ? Object.assign(
+                new Error(
+                  "memory search is not ready yet: the previous memory manager is still " +
+                    "closing while its workspace watcher starts. Check that the Gateway " +
+                    "account can open the configured memory folders (including " +
+                    "memory.search.extraPaths), then retry memory search.",
+                ),
+                { code: MEMORY_WATCHER_NOT_READY_CODE },
+              )
+            : new Error(
+                "memory search is not ready yet: the previous memory manager is still " +
+                  "retiring. Retry memory search.",
+              ),
         prepare: async () => {
           const settings = source?.settings ?? resolveMemorySearchConfig(cfg, agentId);
           if (!settings) {
@@ -190,13 +215,19 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                 });
                 managerRegistry.track(manager, key);
                 if (!publishedDatabase.facts.hasIndexedChunks) {
-                  await manager.memoryWatcherReady;
+                  await manager.waitForMemoryWatcherReady(
+                    purpose !== "default" ? params.signal : undefined,
+                  );
                 }
-                params.signal?.throwIfAborted();
+                if (purpose !== "default") {
+                  params.signal?.throwIfAborted();
+                }
                 if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
                 }
-                params.signal?.throwIfAborted();
+                if (purpose !== "default") {
+                  params.signal?.throwIfAborted();
+                }
                 memoryFiles?.assertCurrent();
                 return manager;
               } catch (error) {
@@ -252,7 +283,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }) {
     super(
       params.maintenanceSource?.automaticRebuildNotice,
-      params.purpose === "cli" ? params.signal : undefined,
+      params.purpose !== "default" ? params.signal : undefined,
     );
     this.managerRegistry = params.managerRegistry;
     const effectiveSettings = resolveEffectiveMemorySearchSettings(params.settings);
@@ -337,6 +368,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     if (this.closing || this.closed) {
       return;
     }
+    if (!this.publishedDatabase.facts.hasIndexedChunks) {
+      this.assertMemoryWatcherReadyForFirstBuild();
+    }
     return await this.withManagerOperation(async () => {
       if (params?.reason === "voice-fast-context") {
         if (
@@ -406,6 +440,13 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     },
   ): Promise<void> {
     this.cliSignal?.throwIfAborted();
+    if (this.firstBuildWatcherPending) {
+      if (options?.background && params?.reason === "watch") {
+        this.deferWatchSyncUntilReady(() => this.syncInBackground(params));
+        return;
+      }
+      this.assertMemoryWatcherReadyForFirstBuild();
+    }
     if (this.syncing) {
       if (hasTargetedSessionSyncParams(params)) {
         if (options?.queuedSessionOwner) {

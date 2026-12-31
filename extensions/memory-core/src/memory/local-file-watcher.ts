@@ -183,6 +183,7 @@ class MemoryWatchTransport {
 export class LocalMemoryFileWatcher {
   private facts: MemoryWatchFacts = { health: [], capacityDegraded: false };
   private readonly ready = createDeferred<void>();
+  private readonly startupSettledDeferred = createDeferred<void>();
   private readonly retired = createDeferred<void>();
   private attachment?: Promise<void>;
   private starting?: Promise<void>;
@@ -200,6 +201,10 @@ export class LocalMemoryFileWatcher {
 
   get capacityDegraded(): boolean {
     return this.facts.capacityDegraded;
+  }
+
+  get startupSettled(): Promise<void> {
+    return this.startupSettledDeferred.promise;
   }
 
   health(): MemoryWatchFacts["health"] {
@@ -244,6 +249,9 @@ export class LocalMemoryFileWatcher {
   }
 
   receive(event: Exclude<LocalWatchEvent, { type: "shutdown" }>): void {
+    if (event.type === "started" || event.type === "closed" || event.type === "startup-settled") {
+      this.startupSettledDeferred.resolve();
+    }
     if (event.type === "closed") {
       if (event.error) {
         const error = new Error(event.error);

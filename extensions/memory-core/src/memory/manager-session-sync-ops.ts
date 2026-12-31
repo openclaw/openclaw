@@ -55,6 +55,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   private sessionRetryAttempt = 0;
   private sessionRetryAt = 0;
   private sessionIndexRetryRequested = false;
+  private sessionCatchupDeferredForWatcher = false;
   protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
   protected async inspectDiagnosticSourceState(): Promise<void> {
     this.cliSignal?.throwIfAborted();
@@ -484,6 +485,16 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   private async processSessionUpdateBatch(): Promise<void> {
+    if (this.firstBuildWatcherPending) {
+      if (!this.sessionCatchupDeferredForWatcher) {
+        this.sessionCatchupDeferredForWatcher = true;
+        this.deferUntilMemoryWatcherReady(() => {
+          this.sessionCatchupDeferredForWatcher = false;
+          this.runInBackgroundContext(() => this.scheduleSessionIndexPass());
+        });
+      }
+      return;
+    }
     const recovery = performance.now() >= this.sessionRecoveryAt;
     if (recovery) {
       this.sessionRecoveryAt = performance.now() + SESSION_MAX_DEFERRAL_MS;

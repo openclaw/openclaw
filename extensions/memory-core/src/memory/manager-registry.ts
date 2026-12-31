@@ -1,6 +1,5 @@
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type {
   MemoryEmbeddingProviderAdapter,
   MemoryEmbeddingProviderCreateResult,
@@ -32,6 +31,8 @@ export function normalizeMemoryIndexManagerPurpose(
 
 type ClosableMemoryManager = {
   close(): Promise<void>;
+  watcherStartupPending?: boolean;
+  watcherStartupSettled?: Promise<void>;
 };
 
 type PreparedMemoryManager<T extends ClosableMemoryManager> = {
@@ -42,6 +43,9 @@ type PreparedMemoryManager<T extends ClosableMemoryManager> = {
 
 type MemoryManagerRegistryCallbacks<T extends ClosableMemoryManager> = {
   prepare: () => Promise<PreparedMemoryManager<T> | null> | PreparedMemoryManager<T> | null;
+  acquireTimeoutMs?: number;
+  acquireSignal?: AbortSignal;
+  acquireTimeoutError?: (watcherStartupPending: boolean) => Error;
 };
 
 export function resolveMemoryIndexManagerCacheKey(params: {
@@ -81,12 +85,36 @@ type ManagerOwnership = {
   retiring: boolean;
 };
 
+type ScopeQueueEntry = {
+  task: () => Promise<unknown>;
+  resolve: (value: never) => void;
+  reject: (error: unknown) => void;
+  started: boolean;
+  removed: boolean;
+};
+
+type ScopeQueue = {
+  entries: ScopeQueueEntry[];
+  running: boolean;
+  drain: Promise<void>;
+  resolveDrain: () => void;
+};
+
 export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
   readonly embeddingProbeCache = new Map<string, MemoryEmbeddingProbeCacheEntry>();
   private readonly cache = new Map<string, T>();
   private readonly scopeOperations = new Map<string, Promise<void>>();
+  private readonly scopeQueues = new Map<string, ScopeQueue>();
+  private readonly scopeOperationCounts = new Map<string, number>();
   private closePromise: Promise<void> | null = null;
   private readonly managers = new Map<T, ManagerOwnership>();
+  private readonly acquisitionWaiters = new Set<() => void>();
+  private readonly settlementSubscribed = new WeakSet<T>();
+  private readonly pendingAdmissions = new Map<
+    Promise<void>,
+    Set<{ entry: ScopeQueueEntry; admit: () => void }>
+  >();
+  private readonly closeSubscribed = new WeakSet<Promise<void>>();
   constructor(private readonly lifecycle: MemoryManagerLifecycle = {}) {
     lifecycle.prepare = (reload) => this.prepareManagersForReload(reload);
   }
@@ -108,6 +136,24 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
         retiring: false,
       };
       this.managers.set(manager, owner);
+    }
+    if (!this.settlementSubscribed.has(manager)) {
+      this.settlementSubscribed.add(manager);
+      void manager.watcherStartupSettled?.then(
+        () => {
+          for (const waiter of [...this.acquisitionWaiters]) {
+            waiter();
+          }
+        },
+        () => {
+          for (const waiter of [...this.acquisitionWaiters]) {
+            waiter();
+          }
+        },
+      );
+    }
+    for (const waiter of [...this.acquisitionWaiters]) {
+      waiter();
     }
     return owner;
   }
@@ -174,9 +220,38 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
     if (this.reload?.retireRuntime) {
       throw new MemoryManagerReloadError();
     }
-    return await this.runScopeOperation(params, async () => {
+    let expired = false;
+    let operationStarted = false;
+    let prepareSettled = false;
+    let clearPendingSince: (() => void) | undefined;
+    const outgoingPendingManagers = new Set<T>();
+    const scopeKey = JSON.stringify([params.agentId, params.purpose]);
+    const queuedBehindEarlierOperation = (this.scopeOperationCounts.get(scopeKey) ?? 0) > 0;
+    this.scopeOperationCounts.set(scopeKey, (this.scopeOperationCounts.get(scopeKey) ?? 0) + 1);
+    const queuedOperation = this.enqueueScopeOperation(params, async () => {
+      operationStarted = true;
+      for (const [manager, owner] of this.managers.entries()) {
+        if (
+          owner.key.startsWith(`${params.agentId}:`) &&
+          owner.key.endsWith(`:${params.purpose}`) &&
+          manager.watcherStartupPending
+        ) {
+          outgoingPendingManagers.add(manager);
+        }
+      }
+      clearPendingSince?.();
+      for (const waiter of [...this.acquisitionWaiters]) {
+        waiter();
+      }
+      if (expired) {
+        return null;
+      }
       const prepared = await callbacks.prepare();
-      if (!prepared) {
+      prepareSettled = true;
+      for (const waiter of [...this.acquisitionWaiters]) {
+        waiter();
+      }
+      if (!prepared || expired) {
         return null;
       }
       const create = async () => {
@@ -193,6 +268,9 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
         purpose: params.purpose,
         ...(cachedManager && prepared.reuse(cachedManager) ? { exceptKey: prepared.key } : {}),
       });
+      if (expired) {
+        return null;
+      }
       const existing = this.cache.get(prepared.key);
       if (existing) {
         return existing;
@@ -201,6 +279,152 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
       this.cache.set(prepared.key, manager);
       return manager;
     });
+    const operation = queuedOperation.promise;
+    void operation.then(
+      () => {
+        const count = (this.scopeOperationCounts.get(scopeKey) ?? 1) - 1;
+        if (count <= 0) {
+          this.scopeOperationCounts.delete(scopeKey);
+        } else {
+          this.scopeOperationCounts.set(scopeKey, count);
+        }
+      },
+      () => {
+        const count = (this.scopeOperationCounts.get(scopeKey) ?? 1) - 1;
+        if (count <= 0) {
+          this.scopeOperationCounts.delete(scopeKey);
+        } else {
+          this.scopeOperationCounts.set(scopeKey, count);
+        }
+      },
+    );
+    for (const [manager, owner] of this.managers.entries()) {
+      if (
+        owner.key.startsWith(`${params.agentId}:`) &&
+        owner.key.endsWith(`:${params.purpose}`) &&
+        manager.watcherStartupPending
+      ) {
+        outgoingPendingManagers.add(manager);
+      }
+    }
+    const blockedByEarlierOperation =
+      queuedBehindEarlierOperation ||
+      this.scopeOperations.has(scopeKey) ||
+      outgoingPendingManagers.size > 0;
+    if (
+      params.purpose !== "default" ||
+      (!blockedByEarlierOperation && !callbacks.acquireSignal) ||
+      callbacks.acquireTimeoutMs === undefined ||
+      !callbacks.acquireTimeoutError
+    ) {
+      return await operation;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let evaluateWait: (() => void) | undefined;
+    let onAcquireAbort: (() => void) | undefined;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<T | null>((_resolve, reject) => {
+          const budgetMs = callbacks.acquireTimeoutMs!;
+          const pendingSince = new Map<T, number>();
+          clearPendingSince = () => pendingSince.clear();
+          let watcherSettled = false;
+          let callerSettled = false;
+          const evaluate = () => {
+            if (watcherSettled) {
+              return;
+            }
+            const now = performance.now();
+            const trackedPending: T[] = [];
+            for (const [manager, owner] of this.managers.entries()) {
+              if (
+                owner.key.startsWith(`${params.agentId}:`) &&
+                owner.key.endsWith(`:${params.purpose}`) &&
+                manager.watcherStartupPending
+              ) {
+                trackedPending.push(manager);
+              }
+            }
+            for (const manager of pendingSince.keys()) {
+              if (!manager.watcherStartupPending) {
+                pendingSince.delete(manager);
+              }
+            }
+            const outgoingStillPending = [...outgoingPendingManagers].some(
+              (manager) => manager.watcherStartupPending,
+            );
+            if (operationStarted && !outgoingStillPending) {
+              watcherSettled = true;
+              clearTimeout(timer);
+              timer = undefined;
+              return;
+            }
+            const blocking = operationStarted
+              ? prepareSettled
+                ? trackedPending.filter((manager) => outgoingPendingManagers.has(manager))
+                : []
+              : trackedPending;
+            for (const manager of blocking) {
+              if (!pendingSince.has(manager)) {
+                pendingSince.set(manager, now);
+              }
+            }
+            clearTimeout(timer);
+            timer = undefined;
+            if (blocking.length === 0) {
+              return;
+            }
+            if (blocking.some((manager) => now - (pendingSince.get(manager) ?? now) >= budgetMs)) {
+              watcherSettled = true;
+              callerSettled = true;
+              expired = true;
+              reject(callbacks.acquireTimeoutError!(true));
+              queuedOperation.remove();
+              return;
+            }
+            const nextExpiry = Math.min(
+              ...blocking.map((manager) => (pendingSince.get(manager) ?? now) + budgetMs),
+            );
+            timer = setTimeout(evaluate, Math.max(0, nextExpiry - now));
+            timer.unref?.();
+          };
+          evaluateWait = evaluate;
+          this.acquisitionWaiters.add(evaluate);
+          if (callbacks.acquireSignal) {
+            onAcquireAbort = () => {
+              if (callerSettled) {
+                return;
+              }
+              callerSettled = true;
+              watcherSettled = true;
+              expired = true;
+              reject(callbacks.acquireSignal!.reason);
+              queuedOperation.remove();
+            };
+            if (callbacks.acquireSignal.aborted) {
+              onAcquireAbort();
+              return;
+            }
+            callbacks.acquireSignal.addEventListener("abort", onAcquireAbort, { once: true });
+          }
+          evaluate();
+        }),
+      ]);
+    } catch (error) {
+      void operation.catch((operationError: unknown) => {
+        log.warn(`memory manager acquisition failed after bounded wait: ${String(operationError)}`);
+      });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (evaluateWait) {
+        this.acquisitionWaiters.delete(evaluateWait);
+      }
+      if (onAcquireAbort && callbacks.acquireSignal) {
+        callbacks.acquireSignal.removeEventListener("abort", onAcquireAbort);
+      }
+    }
   }
 
   async closeAll(): Promise<void> {
@@ -219,7 +443,7 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
     purpose: MemoryIndexManagerPurpose;
   }): Promise<void> {
     const scope = { agentId: normalizeAgentId(params.agentId), purpose: params.purpose };
-    await this.runScopeOperation(scope, () => this.closeScopeUnlocked(scope));
+    await this.enqueueScopeOperation(scope, () => this.closeScopeUnlocked(scope)).promise;
   }
 
   deleteIfCurrent(key: string, manager: T): void {
@@ -229,16 +453,140 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
     }
   }
 
-  private async runScopeOperation<R>(
+  private enqueueScopeOperation<R>(
     params: { agentId: string; purpose: MemoryIndexManagerPurpose },
     operation: () => Promise<R>,
-  ): Promise<R> {
-    await this.closePromise;
-    return await enqueueKeyedTask({
-      tails: this.scopeOperations,
-      key: JSON.stringify([params.agentId, params.purpose]),
-      task: operation,
+  ): { promise: Promise<R>; remove: () => boolean } {
+    const key = JSON.stringify([params.agentId, params.purpose]);
+    let resolveEntry!: (value: R) => void;
+    let rejectEntry!: (error: unknown) => void;
+    const promise = new Promise<R>((resolve, reject) => {
+      resolveEntry = resolve;
+      rejectEntry = reject;
     });
+    const entry: ScopeQueueEntry = {
+      task: operation as () => Promise<unknown>,
+      resolve: resolveEntry as (value: never) => void,
+      reject: rejectEntry,
+      started: false,
+      removed: false,
+    };
+    const admit = () => {
+      if (entry.removed) {
+        return;
+      }
+      let queue = this.scopeQueues.get(key);
+      if (!queue) {
+        let resolveDrain!: () => void;
+        const drain = new Promise<void>((resolve) => {
+          resolveDrain = resolve;
+        });
+        queue = { entries: [], running: false, drain, resolveDrain };
+        this.scopeQueues.set(key, queue);
+        this.scopeOperations.set(key, drain);
+      }
+      queue.entries.push(entry);
+      this.pumpScopeQueue(key, queue);
+    };
+    let pendingAdmission: { entry: ScopeQueueEntry; admit: () => void } | undefined;
+    let pendingClose: Promise<void> | undefined;
+    if (this.closePromise) {
+      pendingAdmission = { entry, admit };
+      pendingClose = this.closePromise;
+      const closePromise = pendingClose;
+      let pending = this.pendingAdmissions.get(closePromise);
+      if (!pending) {
+        pending = new Set();
+        this.pendingAdmissions.set(closePromise, pending);
+      }
+      pending.add(pendingAdmission);
+      if (!this.closeSubscribed.has(closePromise)) {
+        this.closeSubscribed.add(closePromise);
+        void closePromise.then(
+          () => {
+            const admissions = [...(this.pendingAdmissions.get(closePromise) ?? [])];
+            this.pendingAdmissions.delete(closePromise);
+            for (const admission of admissions) {
+              admission.admit();
+            }
+          },
+          (error: unknown) => {
+            const admissions = [...(this.pendingAdmissions.get(closePromise) ?? [])];
+            this.pendingAdmissions.delete(closePromise);
+            for (const admission of admissions) {
+              if (!admission.entry.removed) {
+                admission.entry.reject(error);
+              }
+            }
+          },
+        );
+      }
+    } else {
+      admit();
+    }
+    return {
+      promise,
+      remove: () => {
+        if (entry.started || entry.removed) {
+          return false;
+        }
+        entry.removed = true;
+        if (pendingAdmission && pendingClose) {
+          this.pendingAdmissions.get(pendingClose)?.delete(pendingAdmission);
+        }
+        const queue = this.scopeQueues.get(key);
+        if (queue) {
+          const index = queue.entries.indexOf(entry);
+          if (index >= 0) {
+            queue.entries.splice(index, 1);
+          }
+          if (!queue.running && queue.entries.length === 0) {
+            this.scopeQueues.delete(key);
+            this.scopeOperations.delete(key);
+            queue.resolveDrain();
+          }
+        }
+        entry.resolve(null as never);
+        return true;
+      },
+    };
+  }
+
+  private pumpScopeQueue(key: string, queue: ScopeQueue): void {
+    if (queue.running) {
+      return;
+    }
+    const entry = queue.entries[0];
+    if (!entry) {
+      if (this.scopeQueues.get(key) === queue) {
+        this.scopeQueues.delete(key);
+        this.scopeOperations.delete(key);
+      }
+      queue.resolveDrain();
+      return;
+    }
+    queue.running = true;
+    void Promise.resolve()
+      .then(() => Promise.resolve())
+      .then(() => {
+        if (entry.removed || queue.entries[0] !== entry) {
+          queue.running = false;
+          this.pumpScopeQueue(key, queue);
+          return;
+        }
+        queue.entries.shift();
+        entry.started = true;
+        void entry
+          .task()
+          .then(
+            (value) => entry.resolve(value as never),
+            (error: unknown) => entry.reject(error),
+          )
+          .finally(() => {
+            queue.running = false;
+            this.pumpScopeQueue(key, queue);
+          });
+      });
   }
 
   private async closeAllUnlocked(): Promise<void> {

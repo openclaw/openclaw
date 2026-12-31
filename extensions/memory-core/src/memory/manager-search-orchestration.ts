@@ -49,6 +49,7 @@ type MemoryIndexSearchOptions = NonNullable<Parameters<MemorySearchManager["sear
 function shouldPropagateSearchSyncError(error: unknown): boolean {
   return (
     (error instanceof WorkerTaskError && error.code === "overloaded") ||
+    (error instanceof Error && (error as { code?: unknown }).code === "MEMORY_WATCHER_NOT_READY") ||
     readErrorName(error) === "DatabaseSearchCapabilityUnavailableError"
   );
 }
@@ -257,18 +258,32 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           log.warn(`memory sync failed (cli-search): ${formatErrorMessage(error)}`);
         });
       }
-      if (this.providerRequirement.mode === "required") {
-        await this.ensureProviderInitialized();
-        this.assertRequiredProviderAvailable("search");
-      }
+      const requiredProviderStateOnly =
+        this.providerRequirement.mode === "required" && !triggerRecall;
       let indexState: MemoryRetrievalIndexState & { hasTriggers?: boolean } =
-        await readIndexState();
+        requiredProviderStateOnly
+          ? await this.readRetrievalIndexState(opts?.signal)
+          : await readIndexState();
       let hasIndexedContent = this.hasIndexedContent(indexState);
       if (!hasIndexedContent) {
         await releaseReadGeneration();
         if (triggerRecall && (await this.canSkipTriggerBootstrap())) {
           return [];
         }
+        this.assertMemoryWatcherReadyForFirstBuild();
+      }
+      if (this.providerRequirement.mode === "required") {
+        await releaseReadGeneration();
+        await this.ensureProviderInitialized();
+        this.assertRequiredProviderAvailable("search");
+        indexState = await readIndexState();
+        hasIndexedContent = this.hasIndexedContent(indexState);
+        if (!hasIndexedContent) {
+          await releaseReadGeneration();
+          this.assertMemoryWatcherReadyForFirstBuild();
+        }
+      }
+      if (!hasIndexedContent) {
         try {
           await this.syncAdmitted(
             { reason: "search-bootstrap" },
