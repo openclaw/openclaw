@@ -69,6 +69,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let assistantText = "";
   let customThinkingText = "";
   let pendingClaudeText = "";
+  const commentaryMedia: string[] = [];
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
@@ -149,6 +150,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     } else {
       nativeReplies.flushCommentary(assistantText.length);
       if (text) {
+        const media = omitCliPreToolText(text, "", {});
+        if (media) {
+          commentaryMedia.push(media);
+        }
         params.onCommentaryText?.(text);
       }
     }
@@ -338,6 +343,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     } else {
       nativeReplies.start(undefined);
     }
+    commentaryMedia.length = 0;
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
     preserveFrom = segmentStart;
@@ -510,22 +516,20 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           : "";
       const taskEcho = replay || (taskText && params.isDeliveredTaskEcho?.(taskText));
       const suppress = replay || (interim && taskEcho);
-      const terminalEchoMedia =
-        !interim && taskNotification && taskEcho && keepStreamed && params.omitPreToolText
-          ? omitCliPreToolText(candidate, result.text.trim(), {
-              isDeliveredMedia: params.isDeliveredTaskMedia,
-            })
-          : undefined;
-      const nextText =
-        keepStreamed && params.omitPreToolText
+      const echoMedia =
+        taskEcho && (keepStreamed || commentaryMedia.length)
           ? omitCliPreToolText(
-              candidate,
+              [...commentaryMedia, keepStreamed ? candidate : result.text.trim()].join("\n"),
               result.text.trim(),
-              suppress ? { isDeliveredMedia: params.isDeliveredTaskMedia } : undefined,
+              { isDeliveredMedia: params.isDeliveredTaskMedia },
             )
-          : suppress
-            ? ""
-            : candidate;
+          : undefined;
+      const terminalEchoMedia = !interim && taskNotification ? echoMedia : undefined;
+      const nextText = suppress
+        ? (echoMedia ?? "")
+        : keepStreamed && params.omitPreToolText
+          ? omitCliPreToolText(candidate, result.text.trim())
+          : candidate;
       const narration =
         interim && taskEcho && keepStreamed
           ? preToolText?.map((note) =>

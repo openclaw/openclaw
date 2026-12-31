@@ -182,14 +182,22 @@ function mergeInterimAnswers(
       const visible = ir.text.trim();
       let start = search.indexOf(fragment, offset);
       let length = fragment.length;
-      if (projection && visible && visible !== fragment) {
+      if (visible && visible !== fragment) {
         let label = search.indexOf(visible, offset);
         while (label >= 0 && (start < 0 || label < start)) {
+          const end = label + visible.length;
+          const formattedParagraph =
+            !ir.links.length &&
+            ir.styles.length > 0 &&
+            (label === 0 || search.endsWith("\n\n", label)) &&
+            (end === search.length || search.startsWith("\n\n", end));
           if (
-            projection.links.some(
-              (link) => label < link.end && label + visible.length > link.start,
-            ) &&
-            linksMatch(projection.links, ir.links, label - ir.text.indexOf(visible))
+            formattedParagraph ||
+            (projection &&
+              projection.links.some(
+                (link) => label < link.end && label + visible.length > link.start,
+              ) &&
+              linksMatch(projection.links, ir.links, label - ir.text.indexOf(visible)))
           ) {
             start = label;
             length = visible.length;

@@ -469,6 +469,31 @@ describe("CLI message send evidence", () => {
     ]);
   });
 
+  it.each([
+    ["Status:", ["**Status:**", "Finished."]],
+    ["Status:\n\nMore.", ["**Status:**", "More.", "Finished."]],
+    ["Other.", ["**Status:**", "Other.", "Finished."]],
+  ] as const)(
+    "matches formatted native interim text once and preserves gaps: %s",
+    (part, expected) => {
+      const replies = ["**Status:**", "Finished."].map((text, i) => ({
+        text,
+        cliSessionId: "session",
+        messageId: String(i),
+        externalId: String(i),
+        timestamp: i,
+      }));
+      const rows = resolveCliAssistantRows({
+        output: { text: "Finished.", answerNativeIds: { 0: ["0"] } },
+        nativeFallbackParts: [part, ""],
+        nativeReplies: replies,
+        sourceReplyWasDelivered: false,
+      });
+      expect(rows.nativeReplies.map((row) => row.text)).toEqual(expected);
+      expect(rows.nativeReplies[0]).toMatchObject({ externalId: "0" });
+    },
+  );
+
   it("keeps intervening native text in order without claiming coverage across it", () => {
     const replies = ["Status:", "Checking.", "Ready.", "NO_REPLY"].map((text, i) => ({
       text,
@@ -1492,13 +1517,19 @@ describe("CLI message send evidence", () => {
   });
 
   it.each(
-    [false, true].flatMap((attributed) =>
+    [
+      { attributed: false, preview: false },
+      { attributed: false, preview: true },
+      { attributed: true, preview: false },
+      { attributed: true, preview: true },
+    ].flatMap(({ attributed, preview }) =>
       ["MEDIA:/tmp/chart.png", "[[audio_as_voice]]\nMEDIA:/tmp/clip.ogg", ""].map((attachment) => ({
         attributed,
         attachment,
+        preview,
       })),
     ),
-  )("keeps only unsent media on a terminal task echo: %j", ({ attributed, attachment }) => {
+  )("keeps unsent terminal media: %j", ({ attributed, attachment, preview }) => {
     const { context, tracking, send } = startSteeredTurn();
     tracking.onInputSubmitted(true, createSteerRecorder());
     const sent = attributed ? "B is answered." : "Done.";
@@ -1506,7 +1537,8 @@ describe("CLI message send evidence", () => {
     send(sent, true, "/tmp/sent.png");
     context.params.messageChannel = "telegram";
     const parser = createClaudeParser({
-      omitPreToolText: true,
+      omitPreToolText: !preview,
+      onCommentaryText: preview ? () => undefined : undefined,
       isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
       isDeliveredTaskMedia: tracking.isDeliveredTaskMedia,
     });
