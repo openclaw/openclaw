@@ -102,7 +102,15 @@ function desktopContract(schema: JsonValue) {
   if (!Array.isArray(actions) || !actions.every((name) => typeof name === "string")) {
     return undefined;
   }
-  const properties: JsonObject = { ...schema.properties, action: selector };
+  const { enum: targets, description: _targetHelp, ...targetShape } = target;
+  if (
+    !Array.isArray(targets) ||
+    !targets.includes("node") ||
+    !targets.every((name) => name === "node" || name === "gateway")
+  ) {
+    return undefined;
+  }
+  const properties: JsonObject = { ...schema.properties, action: selector, target: targetShape };
   for (const name of ["query", "depth", "maxElements"]) {
     const property = properties[name];
     if (isJsonObject(property)) {
@@ -113,7 +121,7 @@ function desktopContract(schema: JsonValue) {
   if (actions.includes("run_steps")) {
     delete properties.steps;
   }
-  return { actions, shape: { ...schema, properties } };
+  return { actions, targets, steps: schema.properties.steps, shape: { ...schema, properties } };
 }
 
 export function retainedComputerSchema(
@@ -126,10 +134,18 @@ export function retainedComputerSchema(
   }
   const live = desktopContract(schema);
   const prior = desktopContract(saved.inputSchema);
-  if (!live || !prior || !isDeepStrictEqual(live.shape, prior.shape)) {
+  if (
+    !live ||
+    !prior ||
+    !live.targets.every((target) => prior.targets.includes(target)) ||
+    !isDeepStrictEqual(live.shape, prior.shape)
+  ) {
     return undefined;
   }
   const actions = live.actions.filter((action) => prior.actions.includes(action));
+  if (actions.includes("run_steps") && !isDeepStrictEqual(live.steps, prior.steps)) {
+    return undefined;
+  }
   const properties = schema.properties;
   if (!actions.length || !isJsonObject(properties) || !isJsonObject(properties.action)) {
     return undefined;

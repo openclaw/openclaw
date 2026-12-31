@@ -243,14 +243,33 @@ async function buildDesktop(runId: string) {
   return tools.filter((tool) => tool.name === "computer");
 }
 
-it.each(["protected", "ordinary"])(
-  "keeps screenshots on a %s managed thread after a desktop disconnects",
-  async (kind) => {
+it.each([
+  { kind: "protected", gatewayRemoved: false, policy: false },
+  { kind: "ordinary", gatewayRemoved: false, policy: false },
+  { kind: "protected", gatewayRemoved: true, policy: false },
+  { kind: "ordinary", gatewayRemoved: false, policy: true },
+])(
+  "keeps $kind thread screenshots after disconnect (Gateway removed: $gatewayRemoved, policy: $policy)",
+  async ({ kind, gatewayRemoved, policy }) => {
     params.model = createCodexTestModel("codex", ["text", "image"]);
     params.config = {
       gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
-      tools: { codeMode: false, toolSearch: false },
+      tools: {
+        codeMode: false,
+        toolSearch: false,
+        ...(policy
+          ? {
+              gatewayPolicy: {
+                allow: ["computer", "lookup"],
+                actions: { computer: ["screenshot", "list_windows"] },
+              },
+            }
+          : {}),
+      },
     };
+    if (gatewayRemoved) {
+      gateway = { configured: true, available: false, computerUse };
+    }
     const desktop = { connected: true, commands: ["computer.act", "screen.snapshot"] };
     const survivor = { ...desktop, nodeId: "survivor" };
     nodes = [{ ...desktop, nodeId: "window-host", computerUse }, survivor];
@@ -272,6 +291,10 @@ it.each(["protected", "ordinary"])(
     );
     if (!declaration) {
       throw new Error("Missing initial computer definition");
+    }
+    if (gatewayRemoved) {
+      expect(declaration.inputSchema).toHaveProperty("properties.target.enum", ["gateway", "node"]);
+      gateway = { configured: false, available: false };
     }
     nodes = [survivor];
     const desktopTools = await buildDesktop("next");
@@ -306,6 +329,18 @@ it.each(["protected", "ordinary"])(
       expect(codexDynamicToolsFingerprint(changed.specs)).not.toBe(fingerprint);
     } else {
       expect(changed.availableTools.some((tool) => tool.name === "lookup")).toBe(false);
+    }
+    if (gatewayRemoved) {
+      expect(current?.inputSchema).toHaveProperty("properties.target.enum", ["node"]);
+      await expect(
+        resumed.handleToolCall({
+          threadId: "fixture",
+          turnId: "next",
+          callId: "removed-target",
+          tool: "computer",
+          arguments: { action: "screenshot", target: "gateway" },
+        }),
+      ).resolves.toMatchObject({ success: false, executionStarted: false });
     }
     const call = (action: string) =>
       resumed.handleToolCall({

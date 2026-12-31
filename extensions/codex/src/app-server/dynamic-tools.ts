@@ -286,7 +286,7 @@ export function createCodexDynamicToolBridge(params: {
     return entry ? [showLiveSchema ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
   };
   const specs =
-    !inheritedSpecs && !hasGatewayToolPolicy && params.managedComputer
+    !inheritedSpecs && params.managedComputer
       ? retainManagedComputerDeclaration(
           proposedSpecs,
           toolMap.get("computer"),
