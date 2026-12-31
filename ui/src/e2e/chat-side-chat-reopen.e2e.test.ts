@@ -384,6 +384,59 @@ suite.define(() => {
     });
   });
 
+  it.each([390, 1440])("keeps you typing when no side chat is found at %ipx", async (width) => {
+    await suite.withPage({ viewport: { width, height: 800 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: sessions.slice(0, 1),
+        deferredRequests: [
+          { method: "sessions.list", match: { spawnedBy: parentKey, limit: 200 } },
+        ],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const input = chatInputs(page).first();
+      await input.click();
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => lookups(gateway)).toBe(1);
+      await page.keyboard.type("Still writing");
+      await gateway.resolveDeferred("sessions.list", list([]));
+      await expect.poll(() => sideDraftPane(page).count()).toBe(width === 390 ? 0 : 1);
+      await page.waitForTimeout(300);
+      await page.keyboard.type(" here");
+      expect(await input.inputValue()).toBe("Still writing here");
+      expect(await input.isVisible()).toBe(true);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
+
+  it("does not report a failed lookup that a newer one replaced", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const match = { spawnedBy: parentKey, limit: 200 };
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: sessions.slice(0, 1),
+        deferredRequests: [
+          { method: "sessions.list", match },
+          { method: "sessions.list", match },
+        ],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await chatInputs(page).first().click();
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => lookups(gateway)).toBe(1);
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => lookups(gateway)).toBe(2);
+      await gateway.rejectDeferred("sessions.list", {
+        code: "INVALID_REQUEST",
+        message: "No list",
+      });
+      await gateway.resolveDeferred("sessions.list", list(sessions.slice(1)));
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await page.waitForTimeout(300);
+      expect(await page.getByText("No list").count()).toBe(0);
+    });
+  });
+
   it("opens the latest side chat when the older one is hidden by a narrow window", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 800 } }, async ({ page }) => {
       await seedChatSettings(page, suite.server.baseUrl, {

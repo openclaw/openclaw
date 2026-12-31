@@ -19,6 +19,7 @@ import {
 import type {
   PaneSessionChangeOptions,
   PendingSplitPane,
+  SplitPanePage,
   SplitPaneRestore,
 } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -58,6 +59,7 @@ export type SideChatHost = {
 };
 
 type DraftOptions = {
+  foreground: boolean;
   key: string;
   busy: () => boolean;
   create: (pane: PendingSideChat, question: string, turn: SideChatTurn | undefined) => void;
@@ -338,7 +340,9 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     });
     options.create(pending, input.text, turn);
   }
-  const openPane = openPendingSplitPane((next) => (pane = next));
+  const openPendingPane = openPendingSplitPane((next) => (pane = next));
+  const openPane = (page: SplitPanePage) =>
+    (options.foreground || !page.narrow()) && openPendingPane(page);
   if (
     !host.split(key, host.takeOver ? { takeOver: openPane } : { splitRight: openPane }) ||
     !pane
@@ -536,6 +540,7 @@ export async function openSideChat(
     }
     return false;
   }
+  const { chatMessage } = host.state;
   const request = Symbol("open side chat");
   latestOpen.set(host.owner, request);
   if (
@@ -549,9 +554,17 @@ export async function openSideChat(
       return host.focusComposer?.() ?? true;
     }
     const ownsFocus = focusUnchanged(host.focused);
-    const { chatMessage } = host.state;
-    const existing = await findSideChats(host);
-    if (!host.current() || latestOpen.get(host.owner) !== request) {
+    const replaced = () => !host.current() || latestOpen.get(host.owner) !== request;
+    let existing: GatewaySessionRow[];
+    try {
+      existing = await findSideChats(host);
+    } catch (error) {
+      if (replaced()) {
+        return false;
+      }
+      throw error;
+    }
+    if (replaced()) {
       return false;
     }
     if (host.state.client) {
@@ -574,6 +587,7 @@ export async function openSideChat(
   if (key && !question && !draft && !attachments.length) {
     return openDraft(host, {
       key,
+      foreground: host.state.chatMessage === chatMessage,
       busy: () => forking.has(host.owner),
       create: (pane, text, turn) => void create(host, key, pane, text, turn, ""),
     });
