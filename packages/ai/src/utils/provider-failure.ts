@@ -1,3 +1,4 @@
+import { isNativeError } from "node:util/types";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -302,8 +303,10 @@ export function providerFailureUsesSelectedCredential(rejection: unknown): boole
   return readFailureData(rejection, selectedRequestCredential) === true;
 }
 
-function responseUsesSelectedCredential(error: unknown): boolean {
-  return providerFailureUsesSelectedCredential(readFailureData(error, "headers"));
+function responseUsesSelectedCredential(error: unknown): error is Error {
+  return (
+    isNativeError(error) && providerFailureUsesSelectedCredential(readFailureData(error, "headers"))
+  );
 }
 
 function readProviderFailure(value: unknown, message: string): SelectedProviderFailure | undefined {
@@ -382,10 +385,7 @@ export function rememberProviderFailure(
   error: unknown,
 ): ProviderErrorProjection {
   const detail = failure.rejection;
-  const credentialSource =
-    typeof error === "object" && error !== null && responseUsesSelectedCredential(error)
-      ? error
-      : undefined;
+  const credentialSource = responseUsesSelectedCredential(error) ? error : undefined;
   // Plain connection errors have no response facts to carry across copies.
   if (
     !credentialSource &&
