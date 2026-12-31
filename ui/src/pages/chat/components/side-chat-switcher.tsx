@@ -19,7 +19,7 @@ export function SideChatSwitcher(props: {
   const currentKey = () => props.model?.currentKey;
   return (
     <Show when={props.model}>
-      <div class={["side-chat-switcher", { "side-chat-switcher--mobile": Boolean(props.mobile) }]}>
+      <div class="row side-chat-switcher" style={{ gap: "2px", flex: "none" }}>
         <Show when={items().some((item) => item.key !== currentKey())}>
           <Menu
             lazy

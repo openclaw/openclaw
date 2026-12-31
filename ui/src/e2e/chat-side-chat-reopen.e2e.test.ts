@@ -59,6 +59,13 @@ suite.define(() => {
       await shown(page, "Latest question");
       await page.getByText("The main chat has moved on.").waitFor();
       expect(await page.locator(".chat-pane__parent-session:visible").count()).toBe(0);
+      const history = await page
+        .locator(".side-chat-switcher__trigger:visible")
+        .last()
+        .boundingBox();
+      const add = await newButton(page).boundingBox();
+      expect(add!.x).toBeGreaterThanOrEqual(history!.x + history!.width);
+      expect(Math.abs(add!.y + add!.height / 2 - history!.y - history!.height / 2)).toBeLessThan(2);
       await pick(page, "Older question");
       await shown(page, "Older question");
       expect(await visibleChats(page).count()).toBe(2);
