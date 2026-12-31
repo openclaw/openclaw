@@ -77,7 +77,7 @@ fn write_source(source: &Path, bytes: &[u8]) {
 }
 
 #[test]
-fn publishes_nested_package_bytes_and_rejects_modified_or_traversing_resources() {
+fn publishes_private_nested_package_and_rejects_modified_or_traversing_resources() {
     let mut fixture = Fixture::new();
     let mut manifest: serde_json::Value = serde_json::from_str(&fixture.manifest).unwrap();
     manifest["tag"] = serde_json::json!("signed-runtime-".repeat(4));
@@ -111,21 +111,28 @@ fn publishes_nested_package_bytes_and_rejects_modified_or_traversing_resources()
         "package/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
     );
     assert!(codex.to_string_lossy().encode_utf16().count() < 260);
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o775)).unwrap();
     let runtime = fixture.seed().unwrap();
-    let entry = runtime
-        .executable
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(PACKAGE_ENTRY);
+    let version = runtime.executable.parent().unwrap().parent().unwrap();
+    let entry = version.join(PACKAGE_ENTRY);
+    #[cfg(target_os = "linux")]
+    {
+        use crate::runtime_action::{install_launcher, Purpose};
+        install_launcher(&fixture.prefix, &runtime, &entry, Purpose::Gateway).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&fixture.root), 0o775);
+        assert_eq!(mode(version), 0o700);
+        for path in ["", "tools", "tools/desktop-runtime", "bin"] {
+            assert_eq!(mode(&fixture.prefix.join(path)), 0o700, "{path}");
+        }
+    }
     assert_eq!(fs::read(&entry).unwrap(), b"synthetic package bytes");
     assert_eq!(fixture.seed().unwrap().executable, runtime.executable);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(&entry, "modified").unwrap();
     assert!(fixture.seed().unwrap_err().contains("checksum changed"));
     manifest["files"]["package/../../escape"] = serde_json::json!("a".repeat(64));
@@ -156,26 +163,6 @@ fn publishes_a_durable_verified_copy_and_reuses_it() {
         runtime.executable.is_file(),
         "the service must survive an AppImage unmount"
     );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn fresh_runtime_and_launcher_directories_are_private_without_changing_existing_folders() {
-    use crate::runtime_action::{install_launcher, Purpose};
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new();
-    fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o775)).unwrap();
-    let runtime = fixture.seed().unwrap();
-    let entry = fixture.prefix.join("openclaw.mjs");
-    fs::write(&entry, "synthetic entry").unwrap();
-    install_launcher(&fixture.prefix, &runtime, &entry, Purpose::Gateway).unwrap();
-    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&fixture.root), 0o775);
-    let version = runtime.executable.parent().unwrap().parent().unwrap();
-    for path in ["", "tools", "tools/desktop-runtime", "bin"] {
-        assert_eq!(mode(&fixture.prefix.join(path)), 0o700, "{path}");
-    }
-    assert_eq!(mode(version), 0o700);
 }
 
 #[cfg(target_os = "macos")]
