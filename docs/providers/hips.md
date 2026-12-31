@@ -30,6 +30,12 @@ openclaw plugins install hips
 openclaw gateway restart
 ```
 
+The short name `hips`, and onboarding installing the plugin for you, need a release whose plugin catalog lists HIPS. `2026.12.24` and older do not. On those, install the package by name, then restart the gateway:
+
+```bash
+openclaw plugins install npm:@hips-ai/openclaw-provider-hips
+```
+
 ## Getting started
 
 <Steps>
@@ -55,7 +61,7 @@ export HIPS_API_KEY=...
 
     </CodeGroup>
 
-    For non-interactive setup, read the [security guidance](/security) first; `--accept-risk` acknowledges that setup can write credentials without prompting.
+    Non-interactive setup needs `--accept-risk`. It acknowledges that OpenClaw agents have real access to your machine; read the [security guide](/gateway/security) first.
 
   </Step>
   <Step title="Check the model list">
