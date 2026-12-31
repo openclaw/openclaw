@@ -3,6 +3,7 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Usage } from "../../llm/types.js";
+import { markHandoffPrefix } from "../harness/handoff-prefix.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { normalizeUsage } from "../usage.js";
 import { log } from "./logger.js";
@@ -525,6 +526,48 @@ it("ignores usage and timestamp changes that never reach the provider", () => {
     usage: { ...message.usage, cacheRead: message.usage.cacheRead + 1 },
   };
   expect(beginOpenAIObservation({ sessionId, messages: [restored] }).changes).toBeNull();
+});
+
+it("accounts for a moving byte window but still detects edits inside the same window", async () => {
+  vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+  const observer = createPromptCacheRequestObserver(
+    { sessionId: scopedKey("byte-window"), streamStrategy: "test" },
+    () => {},
+  );
+  const begin = (content: string, transcriptStart?: number) =>
+    observer.onModelRequest(
+      { provider: "openai", id: "gpt-5.4", api: "openai-responses" },
+      { messages: [{ role: "user", content, timestamp: 1 }] },
+      undefined,
+      { transcriptStart },
+    );
+  await begin("first", 0);
+  const advanced = await begin("second", 3);
+  expect(advanced.prefixUnchanged).toBe(false);
+  expect(advanced.changes?.map(({ code }) => code)).toEqual(["pruning"]);
+  expect((await begin("second")).prefixUnchanged).toBe(true);
+  await expect(begin("edited", 3)).rejects.toThrow("historyRewrite");
+});
+
+it("allows a changed goal to repack only the handoff prefix", () => {
+  vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+  const sessionId = scopedKey("goal-edit");
+  const begin = (goal: string, tail = "continue", modelSwitchView = false) => {
+    const header = { role: "user" as const, timestamp: 1, content: goal };
+    const prefix = goal === "old" ? [header, header] : [header];
+    markHandoffPrefix(header, goal, prefix.length);
+    return beginOpenAIObservation({
+      sessionId,
+      modelSwitchView,
+      messages: [...prefix, { ...header, content: tail }],
+    });
+  };
+  begin("old");
+  expect(begin("old").changes).toBeNull();
+  expect(begin("new").changes).toMatchObject([{ code: "pruning" }]);
+  expect(begin("switched", "new request", true).changes).toMatchObject([{ code: "pruning" }]);
+  expect(begin("switched", "new request").changes).toBeNull();
+  expect(() => begin("next", "rewritten")).toThrow("historyRewrite");
 });
 
 it("charges a compacted request to compaction, not to an earlier unmeasured rewrite", () => {

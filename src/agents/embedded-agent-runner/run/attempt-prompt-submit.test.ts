@@ -106,25 +106,26 @@ function toolResult(
 }
 
 describe("submitEmbeddedAttemptPrompt", () => {
-  it.each(["switch", "idle", "none"])(
-    "only marks the first foreground request of a new model view (%s)",
+  it.each(["switch", "idle", "byte cap", "none"])(
+    "only marks the opening foreground request when history is shortened (%s)",
     async (kind) => {
       const { activeSession } = createSession();
       activeSession.agent.streamFn = () =>
         createAssistantResultStream(createAssistant(testModel, "ok"));
-      const views: boolean[] = [];
+      const views: Array<[boolean, number | undefined]> = [];
       await submitEmbeddedAttemptPrompt({
         ...createBaseInput(),
         activeSession,
+        transcriptStart: kind === "byte cap" ? 4 : undefined,
         contextHandoff:
-          kind === "none"
+          kind === "none" || kind === "byte cap"
             ? undefined
             : {
                 runId: "handoff-test",
                 record: { omitted: 8, ...(kind === "idle" && { idle: true as const }) },
               },
         onModelRequest: (_model, _context, _signal, _pressure, request) => {
-          views.push(Boolean(request?.modelSwitchView));
+          views.push([Boolean(request?.modelSwitchView), request?.transcriptStart]);
           return undefined;
         },
         promptActiveSession: async (_prompt, options) => {
@@ -136,7 +137,10 @@ describe("submitEmbeddedAttemptPrompt", () => {
           await dispatchSession(activeSession);
         },
       });
-      expect(views).toEqual([kind === "switch", false]);
+      expect(views).toEqual([
+        [kind === "switch", kind === "byte cap" ? 4 : 0],
+        [false, undefined],
+      ]);
     },
   );
 

@@ -1,3 +1,7 @@
+import {
+  asPositiveInteger,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createInvalidConfigError } from "../../config/io.invalid-config.js";
 import { mergeDeep } from "../../infra/deep-merge.js";
@@ -161,11 +165,20 @@ export class SettingsManager {
     };
   }
 
-  getProviderRetrySettings(): { timeoutMs?: number; maxRetries?: number; maxRetryDelayMs: number } {
+  getProviderRetrySettings(): {
+    timeoutMs?: number;
+    maxRetries?: number;
+    maxRetryDelayMs: number;
+    maxRetryWindowMs?: number;
+  } {
+    const provider = this.settings.retry?.provider;
+    const windowMs = asPositiveInteger(provider?.maxRetryWindowMs);
     return {
-      timeoutMs: this.settings.retry?.provider?.timeoutMs,
-      maxRetries: this.settings.retry?.provider?.maxRetries,
-      maxRetryDelayMs: this.settings.retry?.provider?.maxRetryDelayMs ?? 60000,
+      timeoutMs: provider?.timeoutMs,
+      maxRetries: provider?.maxRetries,
+      maxRetryDelayMs: provider?.maxRetryDelayMs ?? 60000,
+      maxRetryWindowMs:
+        windowMs !== undefined && windowMs <= MAX_TIMER_TIMEOUT_MS ? windowMs : undefined,
     };
   }
 

@@ -27,6 +27,7 @@ import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
+import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -186,7 +187,28 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     );
   });
 
-  it.each(["whole", "limited", "forked", "engine"])(
+  it("remembers the speed of the last request when automatic fast mode ends before its answer", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+    input.attempt.trigger = "user";
+    input.attempt.sessionKey = "agent:main:auto-speed";
+    let fast = true;
+    input.attempt.fastMode = () => fast;
+    mocks.submitPrompt.mockImplementation(async ({ onForegroundRequest }: PromptSubmissionCall) => {
+      onForegroundRequest?.();
+      fast = false;
+    });
+    promptCacheKeepWarmState.served.clear();
+    onTestFinished(() => promptCacheKeepWarmState.served.clear());
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    expect([...promptCacheKeepWarmState.served.values()]).toMatchObject([
+      { route: { fastMode: true } },
+    ]);
+  });
+
+  it.each(["whole", "limited", "forked", "engine", "byte cap"])(
     "tells request-boundary compaction whether the live chat is complete (%s)",
     async (kind) => {
       const { input, promptState } = createFixture({ pendingImageCount: 0 });
@@ -202,7 +224,10 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       if (kind === "limited") {
         input.preparedStreamRuntime.history.windowedHistory = true;
       }
-      if (kind === "engine") {
+      if (kind === "byte cap") {
+        input.preparedStreamRuntime.history.transcriptStart = 4;
+      }
+      if (kind === "engine" || kind === "byte cap") {
         input.preparedStreamRuntime.history.historyShortened = true;
       }
       using bounded = vi.spyOn(forkContext, "boundForkWorkingContext");
@@ -219,6 +244,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
       await runEmbeddedAttemptPromptPhase(input, promptState);
 
+      expect(mocks.submitPrompt.mock.calls[0]?.[0].transcriptStart).toBe(
+        kind === "byte cap" ? 4 : undefined,
+      );
       expect(boundary).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ shortenedHistory: kind !== "whole" }),
       );

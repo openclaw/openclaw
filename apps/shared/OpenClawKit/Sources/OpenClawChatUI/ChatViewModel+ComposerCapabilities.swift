@@ -495,6 +495,12 @@ extension OpenClawChatViewModel {
         String(localized: "Tool overrides will be cleared for the next reply.")
     }
 
+    var composerPermissionAppliesNextReply: Bool {
+        guard let session = self.activeSessionEntry(), session.hasActiveRun == true,
+              let runtime = session.agentRuntime?.id else { return false }
+        return runtime != "openclaw"
+    }
+
     static var permissionsNextRunNotice: String {
         String(localized: "New permissions apply to the next reply.")
     }

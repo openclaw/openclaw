@@ -59,7 +59,7 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { resolvePreparedGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
 import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
@@ -389,6 +389,96 @@ it.for(["completed", "failed", "cancelled"] as const)(
       now.mockRestore();
       observing.mockRestore();
       fixture.activeRun!.complete();
+      await fixture.cleanup();
+    }
+  },
+);
+
+it.for([
+  { sender: "the same owner", delivery: "steered" },
+  { sender: "another person", delivery: "queued" },
+  { sender: "a connection without admin", delivery: "queued" },
+] as const)(
+  "a no-login owner's turn: a message from $sender is $delivery",
+  async (test, { signal }) => {
+    const fixture = await createFixture({
+      active: false,
+      sessionKey: `agent:main:dashboard:no-login-${test.sender.replaceAll(" ", "-")}`,
+      preserveContent: true,
+    });
+    setClientProfile(fixture.client, ensureGatewayOwnerProfile("Gateway Owner"));
+    fixture.client.connect.scopes = ["operator.admin"];
+    fixture.params.idempotencyKey = `no-login-turn-${test.sender.replaceAll(" ", "-")}`;
+    fixture.params.message = "Start the original work.";
+    const steerParams = {
+      ...fixture.params,
+      idempotencyKey: `no-login-followup-${test.sender.replaceAll(" ", "-")}`,
+      message: "Use the revised request.",
+      queueMode: "steer" as const,
+    };
+    const dispatchActual = await loadRealChatDispatch();
+    const config = steeringConfig(fixture);
+    const running = createDeferred();
+    const release = createDeferred();
+    const steered: string[] = [];
+    dispatchInboundMessageMock.mockImplementation((raw: unknown) =>
+      dispatchActual({ ...(raw as DispatchParams), cfg: config }),
+    );
+    runtime.execute.mockReset().mockImplementation(async (params) => {
+      const runId = await recordInput(params);
+      const operation = expectDefined(params.replyOperation, "owner turn");
+      operation.attachBackend({
+        kind: "embedded",
+        runId,
+        supportsTranscriptCommitWait: true,
+        terminalReplyExpectation: params.followupRun.run.terminalReplyExpectation,
+        toolAuthorityFingerprint: operation.bindToolAuthorityRoute(params.followupRun.run),
+        cancel: () => {},
+        messageInjectionV2: {
+          version: 2,
+          isAvailable: () => true,
+          queueMessage: async (text, options, assertCurrent) => {
+            assertCurrent();
+            options?.onQueueAccepted?.(true);
+            await options?.userTurnTranscriptRecorder?.persistApproved();
+            steered.push(text);
+          },
+        },
+      });
+      running.resolve();
+      await release.promise;
+      return successfulChatTurn(runId, "Original work finished.");
+    });
+    let steerSend: Promise<unknown> | undefined;
+    try {
+      await fixture.send();
+      await withinTest(running.promise, signal);
+      if (test.sender === "another person") {
+        fixture.client.authenticatedUserProfile = undefined;
+        fixture.client.authenticatedUserId = "another-person";
+      } else if (test.sender === "a connection without admin") {
+        fixture.client.connect.scopes = ["operator.read", "operator.write"];
+      }
+      steerSend = fixture.send(undefined, undefined, steerParams);
+      void steerSend.catch(() => {});
+      const outcome = () =>
+        steered.length > 0
+          ? "steered"
+          : isRpcSourceQueued(rpcSourceTesting.get(steerParams.idempotencyKey))
+            ? "queued"
+            : "pending";
+      await expect.poll(outcome, { timeout: 20_000 }).toBe(test.delivery);
+      release.resolve();
+      await expect
+        .poll(() => runtime.execute.mock.calls.length, { timeout: 20_000 })
+        .toBe(test.delivery === "steered" ? 1 : 2);
+      expect(steered).toEqual(
+        test.delivery === "steered" ? [expect.stringContaining(steerParams.message)] : [],
+      );
+    } finally {
+      release.resolve();
+      await steerSend?.catch(() => {});
+      clearFixtureQueues(fixture);
       await fixture.cleanup();
     }
   },

@@ -223,12 +223,12 @@ Before a fallback, OpenClaw retries the same model:
 | -------------------------------------------------- | ------------------------------------------- | ------------------- |
 | Rate limit                                         | 15 (**16 total attempts**)                  | 60 seconds          |
 | Tokens-per-minute (TPM) limit with a safe fallback | 2, within 15 seconds                        |                     |
-| Other temporary failure                            | 8, within 90 seconds                        | 30 seconds          |
+| Other temporary failure                            | 8, within 90 seconds by default             | 30 seconds          |
 | Temporary auth failure                             | One refresh, then the next account or model |                     |
 
 **Waiting for a limit.** The status reads **Waiting for rate limit**. When the provider's wait is longer than `retry.provider.maxRetryDelayMs`, the turn fails at once and shows the model and reset time. Choose another model, or set `agents.defaults.model.fallbacks`.
 
-**Change the retry count.** The session setting `retry.provider.maxRetries` applies to the embedded runtime and local Codex, Copilot, and Muse runs. `0` turns retries off, and rate limits stay capped at 16 attempts. It is not an `openclaw.json` key. `retry.provider.maxRetryDelayMs` and `timeoutMs` apply to the embedded runtime only. See [Retry policy](/concepts/retry).
+**Retry settings.** `retry.provider.maxRetries` in `settings.json` applies to embedded and local Codex, Copilot, and Muse runs. `0` disables retries. Rate limits allow at most 16 attempts. Only the embedded runtime uses `retry.provider.maxRetryWindowMs`, `retry.provider.maxRetryDelayMs`, and `retry.provider.timeoutMs`. See [Retry policy](/concepts/retry#configuration).
 
 **Timeouts.** `agents.defaults.timeoutSeconds` applies to each model separately, so a turn with fallbacks can take longer. Cancelling stops the whole chain. See [Agent timeouts](/concepts/agent-loop#timeouts).
 
@@ -296,22 +296,29 @@ You can change the model during a run with `/model`, `session_status(model=...)`
 
 ### History after a switch
 
-When another model takes over a conversation, OpenClaw sends a shortened view of long history. Short history is sent whole. The full transcript stays in the session.
+When another model takes over, it gets the whole history. If that is over its [compaction](/concepts/compaction#when-compaction-runs) limit:
 
-| Key                                                   | Default                                                                                      | Meaning                                                                                                  |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window: up to 64,000 bytes at 200k tokens, 320,000 bytes at 1M | Share of the window to use (`0 < share <= 1`).                                                           |
-| `agents.defaults.contextHandoff.maxBytes`             | Unset                                                                                        | Fixed limit such as `"256kb"`. `0` removes the limit, and with `windowShare` unset turns shortening off. |
-| `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                                              | A lower value shortens the view further.                                                                 |
+- **You switched models:** the previous model summarizes it at your next message, if its cache is warm and OpenClaw still knows the account it used. A restart clears that.
+- **Otherwise:** the new model uses a ready summary, else writes its own.
 
-- The view starts with the current request, the latest compaction summary, the first and latest user messages, the latest reply, and the latest tool call.
-- Up to a quarter holds your other messages. A compaction summary is extra, except in ACP agents or when you set a limit.
-- After fallback, it includes finished tool calls. CLI, Codex and ACP fallbacks cannot continue them: OpenClaw skips these, or fails without another.
+### Shortened history
+
+Claude CLI, Codex, and ACP agents get a shortened view when starting a native session. Others get it after a switch only with a limit set or automatic compaction off:
+
+| Key                                                   | Default                                                            | Meaning                                            |
+| ----------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
+| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window (64,000 bytes at 200k tokens) | Share of the window (`0 < share <= 1`).            |
+| `agents.defaults.contextHandoff.maxBytes`             | Unset                                                              | Fixed limit such as `"256kb"`. `0` means no limit. |
+| `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                    | A lower value shortens the view further.           |
+
+- The view prioritizes your request, summary, latest exchange and tool call. Embedded chats prefer the active `/goal` over the first message when it fits.
+- Up to a quarter holds your other messages.
+- After fallback, it includes finished tool calls. CLI, Codex and ACP fallbacks cannot continue them and are skipped.
 - Tool results over 4,000 characters are cut to a short note. The model can read the rest with `sessions_history` or `sessions_search`.
 
-The Control UI shows a **Context handoff** divider and, when known, both prompt sizes (for example `182.4k → 24.1k tokens`).
+The Control UI shows a **Context handoff** divider with both prompt sizes, if known.
 
-Claude CLI, Codex, and ACP agents get this view when starting a native session. Other CLI backends and custom context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
+Other CLI backends and context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
 
 ## User-visible fallback notices
 

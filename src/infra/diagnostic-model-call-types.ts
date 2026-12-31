@@ -25,6 +25,10 @@ export type DiagnosticModelCallUsage = Readonly<{
   total?: number;
 }>;
 
+export type DiagnosticModelRetryEvent =
+  | { kind: "backoff"; timestamp: number; delayMs: number }
+  | { kind: "retry"; timestamp: number; status: number };
+
 type DiagnosticModelCallTerminalFields = {
   durationMs: number;
   providerProcessingMs?: number;
@@ -32,6 +36,10 @@ type DiagnosticModelCallTerminalFields = {
   requestPayloadBytes?: number;
   responseStreamBytes?: number;
   timeToFirstByteMs?: number;
+  timeToFirstTokenMs?: number;
+  timeToFirstTokenUpperBoundMs?: number;
+  generationDurationMs?: number;
+  retryEvents?: readonly DiagnosticModelRetryEvent[];
   usage?: DiagnosticModelCallUsage;
   responseModel?: string;
 };

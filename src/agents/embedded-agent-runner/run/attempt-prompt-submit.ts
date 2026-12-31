@@ -96,6 +96,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "abortSignal"
   >;
   beforePrompt?: () => Promise<void>;
+  onForegroundRequest?: () => void;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
@@ -104,6 +105,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   measureRequestBoundaryCompaction?: (compact: () => Promise<void>) => Promise<void>;
   /** The switch view this attempt opens its model's run with; its replies record it. */
   contextHandoff?: { record: ContextHandoffRecord; runId: string };
+  transcriptStart?: number;
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -223,6 +225,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
           }
           const observation = foregroundRequest
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure, {
+                transcriptStart: attemptDispatched ? undefined : (input.transcriptStart ?? 0),
                 modelSwitchView:
                   !attemptDispatched &&
                   input.contextHandoff !== undefined &&
@@ -341,6 +344,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
           }
           input.startProviderRequestPreparation?.();
+          if (foregroundRequest) {
+            input.onForegroundRequest?.();
+          }
           const stream = await baseStreamFn(model, requestContext, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {

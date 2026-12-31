@@ -32,6 +32,7 @@ export type MeasuredRequestContext = {
 export type PromptCacheRequestOptions = {
   extendsRequest?: MeasuredRequestContext;
   modelSwitchView?: boolean;
+  transcriptStart?: number;
 };
 
 export type PromptCacheRequestObservation = {
@@ -69,7 +70,14 @@ export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObserva
 export function createPromptCacheRequestObserver(
   params: Omit<
     Parameters<typeof beginPromptCacheObservation>[0],
-    "provider" | "modelId" | "modelApi" | "systemPrompt" | "tools" | "messages" | "modelSwitchView"
+    | "provider"
+    | "modelId"
+    | "modelApi"
+    | "systemPrompt"
+    | "tools"
+    | "messages"
+    | "modelSwitchView"
+    | "transcriptStart"
   > & {
     getSystemPromptSeries?: () => SystemPromptSeriesStatus | undefined;
     prepareHistoryPressure?: boolean;
@@ -112,6 +120,7 @@ export function createPromptCacheRequestObserver(
           tools: collectPromptCacheTools(context.tools ?? []),
           messages: history,
           modelSwitchView: options?.modelSwitchView,
+          transcriptStart: options?.transcriptStart,
         }),
         requestIndex,
         messageCount: context.messages.length,

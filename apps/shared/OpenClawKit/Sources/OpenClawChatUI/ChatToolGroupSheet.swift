@@ -460,7 +460,7 @@ struct ToolSheetStep {
     var status: String {
         if let launch = self.item.sessionLaunch {
             let kind = launch.kind == .subagent ? String(localized: "Subagent") : String(localized: "Child chat")
-            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0.state) } ?? launch.verb)"
+            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0) } ?? launch.verb)"
         }
         if let review = self.unapprovedReview {
             let title = String(localized: review.title)

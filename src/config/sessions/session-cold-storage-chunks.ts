@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -16,6 +15,7 @@ import {
   SessionColdArchiveError,
   type SessionColdRecord,
 } from "./session-cold-storage-codec.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 const chunkMetadataColumns = [
   "session_id",
   "chunk_index",
@@ -53,7 +53,7 @@ export function readSessionColdChunks(
 ): SessionColdChunkMetadata[] {
   const chunks = executeSqliteQuerySync(
     database,
-    getNodeSqliteKysely<DB>(database)
+    getTranscriptKysely<DB>(database)
       .selectFrom("session_transcript_cold_archive_chunks")
       .select(chunkMetadataColumns)
       .where("session_id", "=", archive.session_id)
@@ -90,7 +90,7 @@ export function readVerifiedSessionColdChunk(
   archive: Omit<SessionColdArchive, "archive_blob">,
   chunk?: SessionColdChunkMetadata,
 ) {
-  const db = getNodeSqliteKysely<DB>(database);
+  const db = getTranscriptKysely<DB>(database);
   const embedded =
     archive.storage !== "sqlite"
       ? null
