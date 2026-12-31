@@ -414,6 +414,7 @@ public final class OpenClawChatViewModel {
     /// live history response has replaced it yet (possibly stale).
     public internal(set) var isShowingCachedTranscript = false
     @ObservationIgnored var displayedRecentPage: OpenClawChatRecentPage?
+    @ObservationIgnored var recentPageDenied = false
     @ObservationIgnored public var recentPageForSelection: (@MainActor (String) -> OpenClawChatRecentPage?)?
     @ObservationIgnored public var confirmedRecentPage: (@MainActor (String) async -> OpenClawChatRecentPage?)?
     var showsLatestRowsOnly = false
@@ -1698,6 +1699,7 @@ extension OpenClawChatViewModel {
         if !preservingTranscriptPresentation {
             self.transcriptPresentationTarget = nil
             self.displayedRecentPage = nil
+            self.recentPageDenied = false
         }
         self.historyDeltaMessageIDs = []
         self.historyRouteLocalUserEchoIDs = []

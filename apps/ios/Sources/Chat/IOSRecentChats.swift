@@ -120,7 +120,8 @@ extension RootSidebarModel {
               let store = app.makeChatOfflineStore(),
               let commands = await store.loadCommandStatusesIfAvailable(),
               commands.allSatisfy({ $0.status == .failed }),
-              let route = await app.operatorSession.currentRoute(ifGatewayID: store.gatewayID) else { return }
+              let route = await app.operatorSession.currentRoute(ifGatewayID: store.gatewayID),
+              route != self.unsupportedRecentChatRoute else { return }
         let monitor = NWPathMonitor()
         defer { monitor.cancel() }
         var paths = monitor.makeAsyncIterator()
@@ -161,6 +162,9 @@ extension RootSidebarModel {
                         timeoutMs: timeout,
                         ifCurrentRoute: route,
                         as: OpenClawChatHistoryPayload.self)
+                } catch where IOSGatewayChatTransport.isUnsupportedHistoryMaxBytesError(error) {
+                    self.unsupportedRecentChatRoute = route
+                    return
                 } catch let error as GatewayResponseError
                     where error.deniesChatHistory
                 {

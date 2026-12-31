@@ -66,13 +66,15 @@ extension OpenClawChatTranscriptCache {
 
 extension OpenClawChatViewModel {
     public func showRecentTranscript(_ messages: [OpenClawChatMessage], from page: OpenClawChatRecentPage) {
-        guard page.key == self.sessionKey, !messages.isEmpty, !self.isShowingCachedTranscript else { return }
+        guard !self.recentPageDenied, page.key == self.sessionKey, !messages.isEmpty,
+              !self.isShowingCachedTranscript else { return }
         self.showRestoredTranscript(messages)
         if self.isShowingCachedTranscript { self.displayedRecentPage = page }
     }
 
     func discardDeniedRecentPage() async {
-        guard let store = self.transcriptCache as? OpenClawChatSQLiteTranscriptCache else { return }
+        self.recentPageDenied = true
+        let store = self.transcriptCache as? OpenClawChatSQLiteTranscriptCache
         let key = self.sessionKey
         if let page = self.displayedRecentPage, page.key == key,
            self.isShowingCachedTranscript, !self.hasAppliedLiveHistory
@@ -80,9 +82,9 @@ extension OpenClawChatViewModel {
             self.displayedRecentPage = nil
             self.isShowingCachedTranscript = false
             self.replaceMessages(self.messages.filter { self.outboxCommandIDsByMessageID[$0.id] != nil })
-            try? await store.discardRecentPage(page)
+            try? await store?.discardRecentPage(page)
         } else if let page = await self.confirmedRecentPage?(key), page.key == key {
-            try? await store.discardRecentPage(page)
+            try? await store?.discardRecentPage(page)
         }
     }
 }

@@ -207,9 +207,18 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertFalse(model.messages.contains { $0.id == savedMessages.first?.id })
         let denied = await store.recentSelection(page)
         XCTAssertTrue(denied.isEmpty)
-        model.confirmedRecentPage = { key in key == page.key ? page : nil }
+        let restored = OpenClawChatViewModel(
+            sessionKey: row.key,
+            transport: LocalFixtureChatTransport(fixture: .appleReviewDemo),
+            transcriptCache: store)
+        defer { restored.detachTransport() }
+        restored.confirmedRecentPage = { [weak restored] key in
+            restored?.showRecentTranscript(matching, from: page)
+            return key == page.key ? page : nil
+        }
         await store.saveRecentPage(page, history: history)
-        await model.discardDeniedRecentPage()
+        await restored.discardDeniedRecentPage()
+        XCTAssertTrue(restored.messages.isEmpty)
         let deniedBeforeDisplay = await store.loadRecentPage(page)
         XCTAssertNil(deniedBeforeDisplay)
         await store.saveRecentPage(page, history: history)
@@ -240,6 +249,14 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
         XCTAssertTrue(unchanged.isEmpty)
         let retained = await store.recentSelection(first)
         XCTAssertEqual(retained.first?.content.first?.text, "Latest")
+        await store.storeCanonicalTranscript(
+            sessionKey: higher.key,
+            agentID: nil,
+            messages: savedMessages,
+            canonicalMessageIdempotencyKeys: [])
+        let superseded = await store.loadRecentPage(first)
+        XCTAssertNil(superseded)
+        await store.saveRecentPage(first, history: latest)
         await store.storeCanonicalTranscript(
             sessionKey: higher.key,
             agentID: nil,
