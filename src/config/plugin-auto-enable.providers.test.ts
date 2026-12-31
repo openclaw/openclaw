@@ -160,10 +160,16 @@ it("auto-enables selected web search provider plugins under restrictive allowlis
   expectEnabled(result, "brave");
 });
 
-it("auto-enables a bundled web fetch provider as the only selection", () => {
+it("respects the plugin allowlist when web fetch is the only selection", () => {
   const config = { tools: { web: { fetch: { provider: "firecrawl" } } } };
-  expectEnabled(restricted(config), "firecrawl");
+  expect(restricted(config).config.plugins).toEqual({ allow: ["telegram"] });
   expect(autoEnable(config).config.plugins?.entries?.firecrawl?.enabled).toBe(true);
+  const plugins = [provider("fetch-owner", { webFetchProviders: ["firecrawl"] }, "bundled")];
+  const listed = autoEnable(
+    { ...config, plugins: { allow: ["telegram", "fetch-owner"] } },
+    plugins,
+  );
+  expectEnabled(listed, "fetch-owner");
 });
 
 it("preserves a disabled web fetch provider in the allowlist when another model triggers auto-enable", () => {
