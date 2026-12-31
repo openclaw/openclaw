@@ -34,14 +34,18 @@ import {
   readSessionTranscriptVisibleMessageDeltaCore as readVisible,
   SessionTranscriptProjectionUnavailableError as ProjectionUnavailableError,
 } from "./session-accessor.sqlite-active-events.js";
+import type { VisibleMessageDeltaReadOptions } from "./session-accessor.sqlite-contract.js";
 import {
   clearHistoryNavigation,
   readActiveTranscriptStats as activeStats,
   readSessionTranscriptHistoryAnchorPage as anchorPage,
   readSessionTranscriptHistoryEventById as messageById,
 } from "./session-accessor.sqlite-history.test-support.js";
+import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
 import { readPreviousIndexedTranscriptEventSync as readPrevious } from "./session-accessor.sqlite-suffix-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { readSessionActorMemoryHistoryQuery } from "./session-actor-memory-history-read.js";
+import { createSessionActorMemoryState } from "./session-actor-memory-state.js";
 import { runWithSessionTranscriptReadFence as withReadFence } from "./session-transcript-read-fence.js";
 import {
   startSessionTranscriptIndexReconcile,
@@ -221,6 +225,66 @@ describe("SQLite active transcript event projection", () => {
       }
     },
   );
+
+  it("matches actor Files pages across a reset, oversized retry and admission fence", async () => {
+    const edit = (id: string, parent: string | null, padding = "") =>
+      transcriptMessage(id, parent, {
+        role: "assistant",
+        content: [{ type: "toolCall", name: "Edit", arguments: { path: `${id}.ts`, padding } }],
+      });
+    await persistMessages([edit("old", null), userMessage("kept", "old"), edit("first", "kept")]);
+    await admissionReset("boundary", "first", "kept");
+    await persistMessages([
+      makeMessage("large", "boundary", "toolResult", "x".repeat(32_768)),
+      edit("second", "large", "y".repeat(4_096)),
+      userMessage("admitted", "second"),
+      edit("later", "admitted"),
+    ]);
+    const receipt = admission();
+    const state = createSessionActorMemoryState({
+      sessionKey: scope.sessionKey,
+      database: { kind: "memory", handle: "memory", incarnation: "files" },
+    });
+    state.hot.entry = { sessionId: scope.sessionId, updatedAt: 1 };
+    state.hot.transcript.version.generation = receipt.generation;
+    state.hot.transcript.anchors = [receipt];
+    state.events = readTranscriptEventRows(openDatabase(), scope.sessionId).map(
+      ({ seq, eventJson }) => ({ rawSeq: seq, eventJson, event: JSON.parse(eventJson) }),
+    );
+    const memoryScope = { agentId: scope.agentId, path: receipt.storePath, readIdentity: {} };
+    const readMemory = (limits: VisibleMessageDeltaReadOptions, fenced = true) =>
+      readSessionActorMemoryHistoryQuery(
+        state,
+        {
+          type: "session.history.visible-delta",
+          input: { admission: fenced ? receipt : undefined, limits },
+        },
+        memoryScope,
+      );
+    const compare = (options: VisibleMessageDeltaReadOptions, fenced = true) => {
+      const limits = { projection: "touched-files", start: "reset-window", ...options } as const;
+      const fence = fenced ? receipt : undefined;
+      const sqlite = withReadFence(fence, () => readVisible(scope, limits));
+      expect(readMemory(limits, fenced)).toEqual(sqlite);
+      assert(sqlite.kind === "page");
+      return sqlite;
+    };
+    const first = compare({ maxBytes: 1_024 });
+    expect(eventIds(first.events)).toEqual(["first"]);
+    const blocked = compare({ cursor: first.cursor, maxBytes: 1_024 });
+    assert(blocked.requiredBytes !== undefined);
+    expect(blocked.cursor).toBe(first.cursor);
+    const second = compare({ cursor: blocked.cursor, maxBytes: blocked.requiredBytes });
+    expect(eventIds(second.events)).toEqual(["second"]);
+    expect(second.hasMore).toBe(false);
+    const later = compare({ cursor: second.cursor }, false);
+    expect(eventIds(later.events)).toEqual(["later"]);
+    const crossed = { cursor: later.cursor, projection: "touched-files" } as const;
+    expect(() => readMemory(crossed)).toThrow("admission fence");
+    expect(() => withReadFence(receipt, () => readVisible(scope, crossed))).toThrow(
+      "admission fence",
+    );
+  });
 
   it("retains display history and the context reset boundary before admission", async () => {
     await persistMessages([userMessage("source", null, "completed child")]);

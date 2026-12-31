@@ -3,7 +3,11 @@ import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
-import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  canonicalizeMainSessionAlias,
+  getSessionEntryAsync,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { ResolvedMattermostAccount } from "../mattermost/accounts.js";
 import { getMattermostRuntime } from "../runtime.js";
@@ -500,7 +504,11 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
         const sessionEntry = await getSessionEntryAsync({
           agentId: route.agentId,
           storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
-          sessionKey: route.sessionKey,
+          sessionKey: canonicalizeMainSessionAlias({
+            cfg,
+            agentId: route.agentId,
+            sessionKey: route.sessionKey,
+          }),
           readConsistency: "latest",
         });
         const recordModelPickerExchange = (replyText: string) =>
