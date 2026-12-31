@@ -270,14 +270,14 @@ it.each([
   {
     name: "a mistyped name",
     command: "/allowlist remove dm 2001",
-    reply: "⚠️ 2001 wasn't on the DM allowlist. Nothing changed.",
+    reply: "⚠️ 2001 isn't on the allowlist, so nothing changed.",
     configured: ["100"],
     paired: ["200"],
   },
   {
     name: "a mistyped name in the pairing store",
     command: "/allowlist remove dm --store 2001",
-    reply: "⚠️ 2001 wasn't on the DM allowlist. Nothing changed.",
+    reply: "⚠️ 2001 isn't in the pairing store, so nothing changed.",
     configured: ["100"],
     paired: ["200"],
   },
@@ -291,16 +291,14 @@ it.each([
   {
     name: "a configured person from the pairing store",
     command: "/allowlist remove dm --store 100",
-    reply:
-      "⚠️ 100 wasn't on the DM allowlist. Nothing changed. 100 still has access through the config. To remove it everywhere, send /allowlist remove dm 100.",
+    reply: "⚠️ 100 isn't in the pairing store, so nothing changed.",
     configured: ["100"],
     paired: ["200"],
   },
   {
     name: "a paired person from the config",
     command: "/allowlist remove dm --config 200",
-    reply:
-      "⚠️ 200 wasn't on the DM allowlist. Nothing changed. 200 still has access through the pairing store. To remove it everywhere, send /allowlist remove dm 200.",
+    reply: "⚠️ 200 isn't on the allowlist in the config, so nothing changed.",
     configured: ["100"],
     paired: ["200"],
   },
