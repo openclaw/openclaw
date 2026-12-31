@@ -19,6 +19,7 @@ import {
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import {
   assertCodexBindingMayBeReplaced,
+  bindingStoreKey,
   type CodexAppServerPendingSupervisionBranch,
   type CodexAppServerThreadBinding,
   sessionBindingIdentity,
@@ -122,7 +123,7 @@ export async function startOrResumeThread(
     ) {
       params.mcpOAuthProjection ??= await prepareNativeCodexMcpOAuthProjection(
         params.client,
-        params.params.sessionId,
+        bindingStoreKey(bindingIdentity),
         binding?.threadId,
       );
     }

@@ -168,6 +168,7 @@ export function createFakeCodexAppServerClient(
     options?: NonNullable<Parameters<CodexAppServerClient["request"]>[2]>,
   ) => unknown = async () => undefined,
 ) {
+  const disconnect = new AbortController();
   const notificationHandlers = new Set<NotificationHandler>();
   const requestHandlers = new Set<ServerRequestHandler>();
   const closeHandlers = new Set<(client: CodexAppServerClient) => void>();
@@ -180,6 +181,7 @@ export function createFakeCodexAppServerClient(
   const request = vi.fn(requestImpl);
   const client = {
     ...mockClientRuntimeMethods(),
+    disconnectSignal: disconnect.signal,
     request,
     addNotificationHandler(handler: NotificationHandler) {
       notificationHandlers.add(handler);
@@ -237,6 +239,7 @@ export function createFakeCodexAppServerClient(
     },
     close(this: void, error?: Error) {
       closeError = error;
+      disconnect.abort();
       for (const handler of closeHandlers) {
         handler(client);
       }

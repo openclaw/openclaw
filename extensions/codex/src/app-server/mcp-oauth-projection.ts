@@ -8,7 +8,7 @@ const observed = new WeakSet<CodexAppServerClient>();
 
 export async function prepareNativeCodexMcpOAuthProjection(
   client: CodexAppServerClient,
-  sessionId: string,
+  bindingKey: string,
   threadId?: string,
 ) {
   const version = client.getServerVersion?.();
@@ -17,12 +17,12 @@ export async function prepareNativeCodexMcpOAuthProjection(
   }
   const projection = await prepareCodexMcpOAuthProjection({
     signal: client.disconnectSignal,
-    sessionId,
+    bindingKey,
     threadId,
   });
   if (!observed.has(client)) {
     observed.add(client);
-    const close = projection.threadClosed;
+    const close = projection.threadClosed.bind(projection);
     client.addNotificationHandler((notification) => {
       if (notification.method === "thread/closed" && isJsonObject(notification.params)) {
         const id = readCodexNotificationThreadId(notification.params);

@@ -178,7 +178,10 @@ export async function prepareCodexMcpAppSession(params: {
       let mcpOAuthProjection: Awaited<ReturnType<typeof prepareNativeCodexMcpOAuthProjection>>;
       try {
         assertCurrent();
-        mcpOAuthProjection = await prepareNativeCodexMcpOAuthProjection(client, input.sessionId);
+        mcpOAuthProjection = await prepareNativeCodexMcpOAuthProjection(
+          client,
+          bindingStoreKey(sessionBindingIdentity(input)),
+        );
         ensureCodexAppServerClientRuntime(client, {
           agentDir: input.agentDir,
           authProfileId,

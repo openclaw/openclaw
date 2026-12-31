@@ -273,7 +273,7 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
           cfg: {},
           oauthProjection: {
             allowLiteralOAuthProjection: true,
-            localCodex: { signal: client.signal, sessionId: "bundle-fixture" },
+            localCodex: { signal: client.signal, bindingKey: "bundle-fixture" },
           },
         });
         expect(local.configPatch?.mcp_servers.atlassian?.url).toEqual(

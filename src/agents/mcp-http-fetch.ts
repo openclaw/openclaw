@@ -115,7 +115,9 @@ function buildMcpHttpFetchWithRedirectPolicy(
               ...options,
               headers: Array.isArray(options.headers)
                 ? [...options.headers, "host", host]
-                : { ...options.headers, host },
+                : options.headers && Symbol.iterator in options.headers
+                  ? { ...Object.fromEntries(options.headers), host }
+                  : { ...options.headers, host },
             },
             handler,
           ),

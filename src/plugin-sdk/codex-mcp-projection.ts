@@ -20,16 +20,8 @@ export async function prepareCodexMcpOAuthProjection(
     threadId?: string;
   },
 ) {
-  const { prepareCodexMcpOAuthProjection: prepare } = await import("../agents/codex-mcp-oauth.js");
-  return prepare(params);
-}
-export async function reconcileCodexMcpOAuthProjection(
-  connection: import("../agents/codex-mcp-config.types.js").LocalCodexMcpConnection,
-  config: unknown,
-) {
-  const { reconcileCodexMcpOAuthProjection: reconcile } =
-    await import("../agents/codex-mcp-oauth.js");
-  return reconcile(connection, config);
+  const { createCodexMcpOAuthProjection } = await import("../agents/codex-mcp-oauth.js");
+  return createCodexMcpOAuthProjection(params);
 }
 export { pinExecToolTarget, retargetProcessFollowUp };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";

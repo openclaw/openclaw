@@ -7,7 +7,7 @@ export type CodexMcpServersConfig = Record<string, Record<string, unknown>>;
 
 export type LocalCodexMcpConnection = {
   signal: AbortSignal;
-  sessionId: string;
+  bindingKey: string;
   projection?: object;
 };
 

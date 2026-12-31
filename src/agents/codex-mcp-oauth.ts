@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
-import { isIP } from "node:net";
 import { pipeline } from "node:stream/promises";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/client";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isRequestBodyLimitError, readRequestBodyWithLimit } from "../infra/http-body.js";
+import { isLocalhostOrIpLiteral } from "../infra/net/hostname.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { decodeHeaderEnvPlaceholder } from "./bundle-mcp-adapter.js";
@@ -29,7 +29,7 @@ type Binding = {
   threadId?: string;
   preparing: Set<Projection>;
   dispose: () => void;
-  sessionId: string;
+  bindingKey: string;
   identity: McpOAuthIdentity;
   config: ResolvedHttpMcpTransportConfig;
   grant: Awaited<ReturnType<typeof captureMcpOAuthAuthorization>>;
@@ -81,7 +81,7 @@ function selectProjectionBindings(scope: Projection, config: unknown) {
   );
 }
 
-export function prepareCodexMcpOAuthProjection(
+export function createCodexMcpOAuthProjection(
   params: LocalCodexMcpConnection & { threadId?: string },
 ) {
   const scope: Projection = {
@@ -96,7 +96,7 @@ export function prepareCodexMcpOAuthProjection(
   let environmentId: string | undefined;
   const connection: LocalCodexMcpConnection = {
     signal: params.signal,
-    sessionId: params.sessionId,
+    bindingKey: params.bindingKey,
     projection: key,
   };
   projections.set(key, scope);
@@ -176,7 +176,7 @@ export function prepareCodexMcpOAuthProjection(
             ? [...scope.client.routes.values()].find(
                 (route) =>
                   route.threadId === resumeThreadId &&
-                  route.sessionId === staged.sessionId &&
+                  route.bindingKey === staged.bindingKey &&
                   route.identity.serverName === name &&
                   route.fingerprint === staged.fingerprint &&
                   !route.grant.retirementSignal.aborted,
@@ -271,12 +271,8 @@ function allowsStartupRedirects(resource: string, headers: Headers) {
   ) {
     return false;
   }
-  const { protocol, hostname } = new URL(resource);
-  return (
-    protocol === "https:" ||
-    hostname === "localhost" ||
-    isIP(hostname.replace(/^\[|\]$/gu, "")) !== 0
-  );
+  const url = new URL(resource);
+  return url.protocol === "https:" || isLocalhostOrIpLiteral(url);
 }
 
 async function forward(
@@ -493,7 +489,7 @@ export async function bindCodexMcpOAuth(
       .digest("hex");
     const previous = [...routes.values()].find(
       (binding) =>
-        binding.sessionId === connection.sessionId &&
+        binding.bindingKey === connection.bindingKey &&
         binding.identity.serverName === identity.serverName &&
         binding.fingerprint === fingerprint &&
         !binding.grant.retirementSignal.aborted &&
@@ -517,7 +513,7 @@ export async function bindCodexMcpOAuth(
         routes.delete(path);
         grant.dispose();
       },
-      sessionId: connection.sessionId,
+      bindingKey: connection.bindingKey,
       identity,
       config,
       grant,
@@ -535,37 +531,5 @@ export async function bindCodexMcpOAuth(
     if (!retained) {
       grant.dispose();
     }
-  }
-}
-
-export async function reconcileCodexMcpOAuthProjection(
-  connection: LocalCodexMcpConnection,
-  config: unknown,
-) {
-  const scope = connection.projection ? projections.get(connection.projection) : undefined;
-  if (scope) {
-    scope.selected = selectProjectionBindings(scope, config);
-    return;
-  }
-  const pending = clients.get(connection.signal)?.started;
-  if (!pending) {
-    return;
-  }
-  const { routes, origin } = await pending;
-  const servers = isRecord(config) && isRecord(config.mcp_servers) ? config.mcp_servers : {};
-  for (const [path, binding] of routes) {
-    if (binding.sessionId !== connection.sessionId || binding.threadId !== undefined) {
-      continue;
-    }
-    const server = servers[binding.identity.serverName];
-    if (
-      isRecord(server) &&
-      server.url === origin + path &&
-      isRecord(server.http_headers) &&
-      server.http_headers.Authorization === "Bearer " + binding.token
-    ) {
-      continue;
-    }
-    binding.dispose();
   }
 }
