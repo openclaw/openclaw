@@ -106,6 +106,8 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -114,6 +116,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -160,7 +163,6 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
@@ -191,6 +193,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -228,6 +231,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -235,13 +240,18 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
@@ -271,6 +281,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -1967,18 +1978,20 @@ private fun JumpToLatestButton(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  IconButton(onClick = onClick, modifier = modifier.size(ClawTheme.spacing.touchTarget)) {
-    Surface(
-      modifier = Modifier.size(44.dp),
-      shape = CircleShape,
-      color = ClawTheme.colors.surfaceRaised,
-      contentColor = ClawTheme.colors.text,
-      border = BorderStroke(1.dp, ClawTheme.colors.border),
-      shadowElevation = 3.dp,
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(Icons.Default.ArrowDownward, contentDescription = nativeString("Jump to latest"), modifier = Modifier.size(20.dp))
-      }
+  Surface(
+    onClick = onClick,
+    modifier =
+      modifier
+        .size(ClawTheme.spacing.touchTarget)
+        .dropShadow(CircleShape, Shadow(radius = 6.dp, color = Color.Black.copy(alpha = 0.133f), offset = DpOffset(0.dp, 1.dp)))
+        .semantics { role = Role.Button },
+    shape = CircleShape,
+    color = ClawTheme.colors.surfaceRaised,
+    contentColor = ClawTheme.colors.text,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
+  ) {
+    Box(contentAlignment = Alignment.Center) {
+      Icon(Icons.Rounded.ArrowDownward, contentDescription = nativeString("Jump to latest"), modifier = Modifier.size(21.dp))
     }
   }
 }
@@ -2114,8 +2127,9 @@ private fun ChatMessageList(
   val touchTarget = ClawTheme.spacing.touchTarget
   val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
-  val jumpGap = 10.dp
-  val jumpHeight = with(density) { touchTarget.roundToPx() + jumpGap.roundToPx() }
+  val jumpFadeStart = 80.dp
+  val jumpFadeEnd = 47.dp
+  val jumpHeight = with(density) { jumpFadeStart.roundToPx() }
   val canFloatJump by
     remember(listState, jumpHeight, readerLineHeight, timeline, historyPaging.hasNewer, historyPaging.hasOlder) {
       derivedStateOf {
@@ -2126,7 +2140,7 @@ private fun ChatMessageList(
         layout.viewportSize.height >= jumpHeight + readerLineHeight && !overlapsPaging && timeline.items.getOrNull(first) !is ChatTimelineItem.QuestionPrompt
       }
     }
-  val floatJump = onJumpToLatest != null && !detailsExpanded && !historyLoading && canFloatJump
+  val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
   val minimumHeaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), headerTextHeight).toDp()
@@ -2146,7 +2160,7 @@ private fun ChatMessageList(
     header = { compact, tabletop -> header(onJumpToLatest.takeUnless { floatJump }, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
-    transcript = {
+    transcript = { dockGap ->
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
         ChatMessageDisclosure(
           messages = messages,
@@ -2161,7 +2175,21 @@ private fun ChatMessageList(
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+              modifier =
+                Modifier
+                  .fillMaxSize()
+                  .graphicsLayer { compositingStrategy = if (floatJump) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
+                  .drawWithContent {
+                    drawContent()
+                    if (floatJump) {
+                      val dockTop = size.height + dockGap.toPx()
+                      drawRect(
+                        Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = dockTop - jumpFadeStart.toPx(), endY = dockTop - jumpFadeEnd.toPx()),
+                        blendMode = BlendMode.DstIn,
+                      )
+                    }
+                  }.nestedScroll(readerScroll.nestedScrollConnection)
+                  .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2353,10 +2381,15 @@ private fun ChatMessageList(
               }
             }
 
-            if (floatJump) {
+            AnimatedVisibility(
+              visible = floatJump,
+              modifier = Modifier.align(Alignment.BottomCenter),
+              enter = fadeIn(tween(180, easing = EaseOut)) + slideInVertically(tween(180, easing = EaseOut)) { with(density) { 12.dp.roundToPx() } },
+              exit = ExitTransition.None,
+            ) {
               JumpToLatestButton(
-                onClick = onJumpToLatest,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = jumpGap),
+                onClick = readerScroll.jumpToLatest,
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 12.dp - dockGap),
               )
             }
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {

@@ -13,20 +13,37 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.window.layout.DisplayFeature
+
+private data class TranscriptClip(
+  val dockGap: Dp,
+) : Shape {
+  override fun createOutline(
+    size: Size,
+    layoutDirection: LayoutDirection,
+    density: Density,
+  ): Outline = Outline.Rectangle(Rect(0f, 0f, size.width, size.height + with(density) { dockGap.toPx() }))
+}
 
 @Composable
 internal fun ChatPaneLayout(
@@ -38,13 +55,13 @@ internal fun ChatPaneLayout(
   touchTarget: Dp,
   modifier: Modifier = Modifier,
   header: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
-  transcript: @Composable () -> Unit,
+  transcript: @Composable (dockGap: Dp) -> Unit,
   status: @Composable () -> Unit,
   composer: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
 ) {
   val keyboard = LocalSoftwareKeyboardController.current
   val transcriptModifier =
-    Modifier.recalculateWindowInsets().clipToBounds().pointerInput(keyboard) {
+    Modifier.pointerInput(keyboard) {
       awaitEachGesture {
         val down = awaitFirstDown()
         val up = waitForUpOrCancellation() ?: return@awaitEachGesture
@@ -79,11 +96,12 @@ internal fun ChatPaneLayout(
       val compact = lowerHeight < inputFloor + statusFloor * 2 + padding * 2 + gap * 2
       val inset = if (tabletop || !compact) padding else 0
       val spacing = if (tabletop || !compact) gap else 0
+      val dockGap = if (tabletop) 0.dp else spacing.toDp()
       subcompose(Unit) {
         Layout(
           content = {
             Box { header(compact, tabletop) }
-            Box(transcriptModifier) { transcript() }
+            Box(Modifier.recalculateWindowInsets().clip(TranscriptClip(dockGap)).then(transcriptModifier)) { transcript(dockGap) }
             Box(Modifier.clipToBounds().verticalScroll(rememberScrollState())) {
               if (tabletop) Column { status() }
             }
