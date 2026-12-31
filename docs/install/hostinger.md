@@ -30,11 +30,18 @@ existing OpenClaw project before you install another copy.
 - **Existing hPanel deployment:** Open the project in **Docker Manager** to read
   logs, restart the container, and find the port mapped on the VPS.
 
-Keep the Gateway port off the public internet. From your computer, use an
-[SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools) to forward local port
-`18789` to the port mapped on the VPS. Open `http://127.0.0.1:18789/` and
-[sign in](/web/control-ui#open-it). Never enter your Gateway token or password
-on a plain HTTP page at the server's public address.
+## Open the dashboard privately
+
+1. Keep SSH allowed in the VPS firewall, but block public access to the mapped
+   Gateway port. Alternatively, publish that port only on `127.0.0.1`. Docker can
+   [bypass ordinary UFW rules](/gateway/security/network-exposure#docker-port-publishing-with-ufw).
+   Verify that the dashboard is unreachable at the public IP and mapped port.
+2. From your computer, use an [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools)
+   to forward local port `18789` to the mapped port on the VPS.
+3. Open `http://127.0.0.1:18789/` and [sign in](/web/control-ui#open-it).
+   For a Docker Catalog deployment, find `OPENCLAW_GATEWAY_TOKEN` under
+   **Docker Manager → Projects → Manage → Environment**. Never enter it on
+   a plain HTTP page at the server's public address.
 
 <a id="complete-installation" />
 <a id="select-a-messaging-channel" />

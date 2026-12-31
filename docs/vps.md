@@ -10,6 +10,9 @@ sidebarTitle: "Linux Server"
 
 <a id="how-to-get-started" /><a id="what-you-need" /><a id="prerequisites" />
 <a id="install-openclaw" /><a id="manual-installation" /><a id="run-onboarding" />
+<a id="beginner-quick-path" /><a id="one-click-deploy" /><a id="deploy-the-template" />
+<a id="automated-install-with-shelley" /><a id="install-prerequisites-on-the-vm" />
+<a id="install-the-daytona-cli" /><a id="macos-%2F-linux" /><a id="windows" />
 
 Run the Gateway on a Linux server that stays online when your laptop sleeps.
 If you already have a server, [secure admin access](#harden-admin-access-first),
@@ -21,11 +24,14 @@ then choose how to install OpenClaw:
 
 <a id="start-the-gateway" /><a id="auto-restart" /><a id="troubleshooting" />
 <a id="gateway-not-running-after-sandbox-restart" /><a id="gateway-port-not-reachable" />
+<a id="sandbox-auto-stopped" /><a id="stop-and-resume-the-sandbox" />
 
 After a restart, run `openclaw gateway health` for a CLI install or follow the
 [Docker health checks](/install/docker-vm-runtime#verify-and-administer-the-gateway).
 For a read-only report, run [`openclaw doctor --json`](/cli/doctor/running#postures)
 where OpenClaw is installed. Check `ok` and `findings`, not just the exit code.
+
+<a id="create-a-box" /><a id="create-a-sandbox" /><a id="create-the-vm" />
 
 ## Pick a provider
 
@@ -45,6 +51,8 @@ where OpenClaw is installed. Check `ok` and `findings`, not just the exit code.
 **AWS (EC2 / Lightsail / free tier)** also works well; see this
 [community video walkthrough](https://x.com/techfrenAJ/status/2014934471095812547).
 
+<a id="what-you-get" /><a id="add-a-volume" /><a id="set-variables" />
+
 ## How cloud setups work
 
 - The **Gateway runs on the VPS** and owns state + workspace.
@@ -56,22 +64,33 @@ where OpenClaw is installed. Check `ok` and `findings`, not just the exit code.
   trusted proxy.
 
 <a id="allow-the-preview-url-origin" /><a id="preview-url-expired" />
+<a id="enable-public-networking" /><a id="configure-nginx-to-proxy-to-port-8000" />
+<a id="trust-nginx-and-allow-the-public-browser-origin" />
 
 If you use an HTTPS proxy, [configure trusted proxies](/gateway/security/network-exposure#reverse-proxy-configuration)
 and allow the exact [browser origin](/gateway/security/network-exposure#hsts-and-origin-notes).
 If a preview URL changes, update the allowed origin before reconnecting.
 
-<a id="backups-and-migration" />
+<a id="backups-and-migration" /><a id="updating" />
 
 Before you replace a server or redeploy a container, [create a full backup](/install/backups#full-archives)
 and store it off the host. To [restore the archive](/install/backups#restore-a-full-archive),
 extract it into a fresh directory and follow the offline activation steps.
+For updates, follow the instructions for [CLI installs](/install/updating) or
+[Docker deployments](/install/docker-vm-runtime#update-openclaw).
 
 <a id="remote-access" /><a id="connect-via-ssh" /><a id="connect-with-an-ssh-tunnel" />
-<a id="connect-a-channel" /><a id="channel-setup" /><a id="remote-channel-setup" />
+<a id="open-the-dashboard" /><a id="authenticate" /><a id="connect" />
+<a id="access-openclaw-and-approve-devices" /><a id="approve-your-device" />
 
-See [Remote access](/gateway/remote) to connect privately, [Channels](/channels) to set up messaging,
-and [Config patch](/cli/config#config-patch) to apply configuration changes over SSH.
+[Connect privately](/gateway/remote), then [sign in and pair your browser](/web/control-ui#open-it).
+
+<a id="connect-a-channel" /><a id="channel-setup" /><a id="remote-channel-setup" />
+<a id="telegram" /><a id="whatsapp" />
+
+[Connect a channel](/channels) or [apply configuration changes over SSH](/cli/config#config-patch).
+
+<a id="security" />
 
 ## Harden admin access first
 
@@ -142,6 +161,8 @@ the Gateway after a failure; see the [Gateway runbook](/gateway).
 
 For Linux OOM behavior, child process victim selection, and `exit 137`
 diagnostics, see [Linux memory pressure and OOM kills](/platforms/linux#memory-pressure-and-oom-kills).
+
+<a id="next-steps" /><a id="notes" />
 
 ## Related
 
