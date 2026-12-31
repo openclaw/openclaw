@@ -261,7 +261,7 @@ sh -ec '
 '
 ```
 
-Only edit or restart after you see the version and both paths. If Node is private to root, put a compatible system Node first on `PATH` and recheck with the same npm prefix.
+Only edit or restart after you see the version and both paths. If Node is private to root, put a compatible system Node first on `PATH` and recheck with the same npm prefix. If the package is also private, reinstall the same version under a shared, root-owned prefix and repeat the check there.
 
 For a new unit, copy the user example to `/etc/systemd/system/openclaw-gateway[-<profile>].service`. In `[Service]`, set `User=` and **replace** `ExecStart=` using the two verified paths:
 
