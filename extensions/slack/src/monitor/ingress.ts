@@ -466,6 +466,28 @@ export function createSlackDurableIngress(
     retention: "standard",
     appendRetryDelaysMs: [0],
     drain: {
+      shouldSupersedePending: (candidate, pending) => {
+        if (candidate.payload.kind !== "events-api" || pending.payload.kind !== "events-api") {
+          return false;
+        }
+        const deletionBody = asOptionalRecord(candidate.payload.body);
+        const originalBody = asOptionalRecord(pending.payload.body);
+        const deletion = asOptionalRecord(deletionBody?.event);
+        const original = asOptionalRecord(originalBody?.event);
+        const deletedTs = normalizeOptionalString(deletion?.deleted_ts);
+        return Boolean(
+          deletion?.type === "message" &&
+          deletion.subtype === "message_deleted" &&
+          deletedTs &&
+          deletedTs === original?.ts &&
+          deletion.channel === original?.channel &&
+          (original?.type === "message" || original?.type === "app_mention") &&
+          normalizeOptionalString(deletionBody?.team_id) &&
+          deletionBody?.team_id === originalBody?.team_id &&
+          normalizeOptionalString(deletionBody?.api_app_id) &&
+          deletionBody?.api_app_id === originalBody?.api_app_id,
+        );
+      },
       resolveNonRetryableFailure: resolveSlackIngressNonRetryableFailure,
       deferredLaneOccupancy: "release",
       deriveLaneKey: (record) =>
