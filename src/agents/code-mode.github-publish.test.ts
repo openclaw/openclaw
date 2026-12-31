@@ -68,9 +68,9 @@ it("records the accepted nested publication without treating it as a cancelled s
       siblingStarted.resolve();
       const cancelled = expectDefined(signal, "nested tool signal");
       if (!cancelled.aborted) {
-        await new Promise<void>((resolve) =>
-          cancelled.addEventListener("abort", () => resolve(), { once: true }),
-        );
+        await new Promise<void>((resolve) => {
+          cancelled.addEventListener("abort", () => resolve(), { once: true });
+        });
       }
       return jsonResult({ status: "completed" });
     },
