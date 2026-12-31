@@ -62,6 +62,20 @@ it.each([
   ).toBe(false);
 });
 
+it.each([true, false])(
+  "joins adjacent silence fragments only within one item (same=%s)",
+  (same) => {
+    const message = {
+      ...assistant([
+        phasedText("NO_", "final_answer", "first"),
+        phasedText("REPLY", "final_answer", same ? "first" : "second"),
+      ]),
+      openclawSplitAnswer: true,
+    };
+    expect(isSilentAssistantTranscriptMessage(message)).toBe(same);
+  },
+);
+
 it.each([commentary, { type: "thinking", thinking: "Checking." }])(
   "keeps untagged text separate across $type",
   (middle) => {

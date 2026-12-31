@@ -382,6 +382,12 @@ describe("agent loop repeat guard", () => {
       Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
       [makeCall("read", "blocked"), makeCall("finish", "finished")],
     ]);
+    const saved: AgentMessage[] = [];
+    agent.subscribe((event) => {
+      if (event.type === "message_end") {
+        saved.push(structuredClone(event.message));
+      }
+    });
     const ids: string[] = [];
     setInternalToolTurnCompletion(agent, ({ terminalToolCallIds }) => {
       ids.push(...terminalToolCallIds);
@@ -392,8 +398,9 @@ describe("agent loop repeat guard", () => {
     expect(ids).toEqual(["finished"]);
     expect(requests).toHaveLength(2);
     expect(agent.state.messages.at(-1)).toMatchObject({ toolCallId: "finished", isError: false });
+    expect(saved).toEqual(agent.state.messages);
     const restored = captureAgent([], {}, [answer]);
-    restored.agent.state.messages = structuredClone(agent.state.messages);
+    restored.agent.state.messages = saved;
     await restored.agent.prompt(customPrompt);
     expect(restored.requests).toHaveLength(1);
     expect(restored.agent.state.messages.at(-1)).toMatchObject({

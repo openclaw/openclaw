@@ -2021,6 +2021,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         if (change === "lost with queued context") {
           messages.push({
             ...userMessage("Earlier update."),
+            content: [{ type: "text", text: "Earlier update." }],
             runtimeContext: {},
             operatorMessage: { turnScoped: true },
           });
@@ -2039,9 +2040,11 @@ describe("native OpenAI Responses SSE continuation", () => {
       const standardFields = (row: Context["messages"][number]): Context["messages"][number] => {
         if (pathway.startsWith("agent") && row.role === "user") {
           const content =
-            pathway === "agent-blocks" && typeof row.content === "string"
-              ? [{ type: "text" as const, text: row.content }]
-              : row.content;
+            pathway !== "agent-blocks"
+              ? row.content
+              : typeof row.content === "string"
+                ? [{ type: "text" as const, text: row.content }]
+                : structuredClone(row.content);
           return { role: row.role, content, timestamp: row.timestamp };
         }
         if (row.role !== "assistant") {

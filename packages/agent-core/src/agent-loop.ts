@@ -108,18 +108,19 @@ export async function runAgentLoop(
       inputPrompts[index] = { ...retry, synthetic: true };
     }
   }
-  const missingRecovery =
-    !repeatState.recovery &&
-    context.messages.findLast(
-      (message) =>
-        isUserInput(message) ||
-        (message.role === "assistant" &&
-          (message.openclawToolTurnEnded ||
-            (message.stopReason === "stop" &&
-              message.endTurn !== false &&
-              !message.content.some((item) => item.type === "toolCall")))) ||
-        (message.role === "toolResult" && message.openclawRecoveryPending),
-    )?.role === "toolResult";
+  const boundary = repeatState.recovery
+    ? undefined
+    : context.messages.findLast(
+        (message) =>
+          isUserInput(message) ||
+          (message.role === "assistant" &&
+            (message.openclawToolTurnEnded ||
+              (message.stopReason === "stop" &&
+                message.endTurn !== false &&
+                !message.content.some((item) => item.type === "toolCall")))) ||
+          (message.role === "toolResult" && message.openclawRecoveryPending !== undefined),
+      );
+  const missingRecovery = boundary?.role === "toolResult" && boundary.openclawRecoveryPending;
   if (missingRecovery && !inputPrompts.some(isUserInput)) {
     throw new TranscriptNotContinuableError(context.messages.at(-1)?.role ?? "toolResult");
   }
@@ -446,19 +447,6 @@ async function runLoop(
         state.context.messages.push(result);
         newMessages.push(result);
       }
-      if (
-        !hasMoreToolCalls &&
-        executedToolBatch?.terminate &&
-        !executedToolBatch.fatal &&
-        !providerFailed &&
-        toolRepeatState.recovery
-      ) {
-        for (const row of newMessages) {
-          if (row.role === "toolResult" && row.openclawRecoveryPending) {
-            delete row.openclawRecoveryPending;
-          }
-        }
-      }
 
       try {
         await emit({ type: "turn_end", message, toolResults });
@@ -668,12 +656,25 @@ async function executeToolCallGroups(
 ): Promise<ExecutedToolCallBatch> {
   const finalizedCalls: FinalizedToolCallOutcome[] = [];
   const messages: ToolResultMessage[] = [];
+  let termination: ReturnType<typeof resolveToolBatchTermination> | undefined;
   const publish = async (finalized: FinalizedToolCallOutcome) => {
-    const denied =
-      batch.repeatBlocks?.has(finalized.toolCall) &&
-      Boolean(batch.config.toolRepeatState?.recovery);
-    messages.push(await emitToolResultMessage(finalized, batch.emit, denied));
-    finalizedCalls.push(finalized);
+    const recovery = batch.config.toolRepeatState?.recovery;
+    const denied = recovery && batch.repeatBlocks?.has(finalized.toolCall);
+    if (!denied) {
+      finalizedCalls.push(finalized);
+    }
+    if (messages.length + 1 === toolCalls.length) {
+      termination = resolveToolBatchTermination(finalizedCalls);
+    }
+    const settled =
+      recovery &&
+      termination?.terminate &&
+      !batch.hasUnobservedAsyncToolResults &&
+      !fatal &&
+      !batch.signal?.aborted;
+    messages.push(
+      await emitToolResultMessage(finalized, batch.emit, settled ? false : denied || undefined),
+    );
   };
   let steeringMessages: AgentMessage[] = [];
   let cursor = 0;
@@ -831,11 +832,7 @@ async function executeToolCallGroups(
   return {
     messages,
     steeringMessages,
-    ...resolveToolBatchTermination(
-      batch.repeatBlocks && batch.config.toolRepeatState?.recovery
-        ? finalizedCalls.filter(({ toolCall }) => !batch.repeatBlocks?.has(toolCall))
-        : finalizedCalls,
-    ),
+    ...(termination ?? resolveToolBatchTermination(finalizedCalls)),
     ...(fatal ? { fatal } : {}),
   };
 }

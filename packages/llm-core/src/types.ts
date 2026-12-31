@@ -437,7 +437,7 @@ export function isPendingSplitAnswer(message: {
 
 export interface ToolResultMessage<TDetails = unknown> {
   role: "toolResult";
-  openclawRecoveryPending?: true;
+  openclawRecoveryPending?: boolean;
   toolCallId: string;
   toolName: string;
   content: (TextContent | ImageContent)[];

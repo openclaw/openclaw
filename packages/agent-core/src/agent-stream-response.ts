@@ -144,7 +144,7 @@ export async function emitToolResultMessage(
     resultContentSource?: ObservedToolResultContentSource;
   },
   emit: AgentEventSink,
-  recoveryPending = false,
+  recoveryPending?: boolean,
 ): Promise<ToolResultMessage> {
   const message = copyInternalToolResultState(
     finalized.result,
@@ -153,7 +153,7 @@ export async function emitToolResultMessage(
         role: "toolResult",
         toolCallId: finalized.toolCall.id,
         toolName: finalized.toolCall.name,
-        ...(recoveryPending ? { openclawRecoveryPending: true as const } : {}),
+        ...(recoveryPending === undefined ? {} : { openclawRecoveryPending: recoveryPending }),
         content: finalized.result.content ?? [],
         details: finalized.result.details,
         isError: finalized.isError,
@@ -276,6 +276,10 @@ export async function streamAgentResponse(
     if (!updates.size) {
       return converted;
     }
+    const updateContent = (content: Extract<AgentMessage, { role: "user" }>["content"]) =>
+      Array.isArray(content) && content.every((block) => block.type === "text")
+        ? content.map((block) => block.text).join("")
+        : content;
     let restored: Context["messages"] | undefined;
     for (const [index, row] of converted.entries()) {
       if (row.role !== "user" || (row.operatorMessage && row.runtimeContext)) {
@@ -285,13 +289,8 @@ export async function streamAgentResponse(
       if (!candidates) {
         continue;
       }
-      const content =
-        Array.isArray(row.content) && row.content.every((block) => block.type === "text")
-          ? row.content.map((block) => block.text).join("")
-          : row.content;
-      const original = candidates.find(
-        (candidate) => candidate.content === row.content || candidate.content === content,
-      );
+      const content = updateContent(row.content);
+      const original = candidates.find((candidate) => updateContent(candidate.content) === content);
       if (original) {
         restored ??= converted.slice();
         restored[index] = {
