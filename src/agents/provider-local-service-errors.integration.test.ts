@@ -12,6 +12,7 @@ import { createRetryController } from "./embedded-agent-runner/run/failover-retr
 import { classifyFailoverSignal } from "./failover/classify.js";
 import { attachModelProviderLocalService } from "./provider-local-service.js";
 import { createProviderLocalServiceTestFixture } from "./provider-local-service.test-support.js";
+import { attachModelProviderRequestTransport } from "./provider-request-config.js";
 import { completionContext, startCompletionServer } from "./simple-completion.test-support.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -122,6 +123,22 @@ it.each(["127.0.0.1", "localhost"] as const)(
     expect(isRetryableAssistantError(refused)).toBe(true);
   },
 );
+
+it("keeps generic guidance when a redirect leads to a refused loopback port", async () => {
+  const closedPort = await fixture.claimPort();
+  await using redirector = await startCompletionServer((_req, res) => {
+    res.writeHead(303, { location: `http://127.0.0.1:${closedPort}/v1/chat/completions` });
+    res.end();
+  });
+  const target = attachModelProviderRequestTransport(model(redirector.baseUrl), {
+    allowPrivateNetwork: true,
+  });
+  const refused = await stream(target).result();
+  const text = formatUserFacingAssistantErrorText(refused);
+  expect(text).not.toContain("local model server refused");
+  expect(text).toContain("Couldn't connect");
+  expect(isRetryableAssistantError(refused)).toBe(true);
+});
 
 it("keeps HTTP failures retryable without trusting upstream diagnostics", async () => {
   const message = "The proofsrv server stopped (SIGKILL).\nServer output: opaque upstream text";

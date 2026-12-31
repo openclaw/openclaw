@@ -3,6 +3,7 @@ import {
   isLinkLocalIpAddress,
   isLoopbackIpAddress,
   isRfc8215LocalUseNat64Ipv6Address,
+  normalizeIpAddress,
   parseCanonicalIpAddress,
 } from "@openclaw/net-policy/ip";
 import {
@@ -84,6 +85,34 @@ export function resolveProviderTransportSsrFPolicy(params: {
   );
 }
 
+function refusalTargetsConfiguredEndpoint(
+  refusal: Record<string, unknown>,
+  baseUrl: string,
+): boolean {
+  const parsed = URL.parse(baseUrl);
+  if (!parsed) {
+    return false;
+  }
+  const port = refusal.port;
+  const address = refusal.address;
+  if (typeof port !== "number" || !Number.isFinite(port) || typeof address !== "string") {
+    return false;
+  }
+  const expectedPort = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+  if (port !== expectedPort) {
+    return false;
+  }
+  const hostname = parsed.hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "")
+    .toLowerCase();
+  if (hostname === "localhost") {
+    return isLoopbackIpAddress(address);
+  }
+  const expectedAddress = normalizeIpAddress(hostname);
+  return expectedAddress !== undefined && expectedAddress === normalizeIpAddress(address);
+}
+
 export function withModelProviderNetworkRemediation(
   error: unknown,
   params: {
@@ -118,12 +147,18 @@ export function withModelProviderNetworkRemediation(
     baseOrigin &&
     requestOrigin === baseOrigin &&
     hostname &&
-    (hostname === "localhost" || isLoopbackIpAddress(hostname))
+    (hostname === "localhost" || isLoopbackIpAddress(hostname)) &&
+    params.baseUrl
   ) {
-    const refusal = collectNestedErrorCandidates(error).find(
-      (candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED",
-    );
-    const refusalRecord = asOptionalRecord(refusal);
+    const baseUrl = params.baseUrl;
+    const refusalRecord = collectNestedErrorCandidates(error)
+      .map(asOptionalRecord)
+      .find(
+        (candidate) =>
+          candidate !== undefined &&
+          extractErrorCodeOrErrno(candidate) === "ECONNREFUSED" &&
+          refusalTargetsConfiguredEndpoint(candidate, baseUrl),
+      );
     if (refusalRecord) {
       const message =
         typeof refusalRecord.message === "string" && refusalRecord.message.trim()

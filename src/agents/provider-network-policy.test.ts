@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import { SsrFBlockedError } from "../infra/net/ssrf.js";
 import { withModelProviderNetworkRemediation } from "./provider-network-policy.js";
 
-function refusedConnectionError(address: string) {
+function refusedConnectionError(address: string, port: number) {
   return Object.assign(new TypeError("fetch failed"), {
-    cause: Object.assign(new Error(`connect ECONNREFUSED ${address}`), {
+    cause: Object.assign(new Error(`connect ECONNREFUSED ${address}:${port}`), {
       code: "ECONNREFUSED",
+      syscall: "connect",
+      address,
+      port,
     }),
   });
 }
@@ -14,24 +17,106 @@ const REFUSED_CODE = Symbol.for("openclaw.local_model_connection_refused");
 
 describe("withModelProviderNetworkRemediation local refusal", () => {
   it.each([
-    ["http://127.0.0.1:45000/v1", "127.0.0.1:45000"],
-    ["http://localhost:45000/v1", "localhost:45000"],
-    ["http://[::1]:45000/v1", "[::1]:45000"],
-  ])("marks a refusal at the configured loopback endpoint %s", (baseUrl, address) => {
-    const error = refusedConnectionError(address);
+    ["http://127.0.0.1:45000/v1", "127.0.0.1", 45000],
+    ["http://localhost:45000/v1", "127.0.0.1", 45000],
+    ["http://localhost:45000/v1", "::1", 45000],
+    ["http://[::1]:45000/v1", "::1", 45000],
+    ["https://localhost/v1", "127.0.0.1", 443],
+  ])("marks a refusal at the configured loopback endpoint %s (%s)", (baseUrl, address, port) => {
+    const error = refusedConnectionError(address, port);
     const remediated = withModelProviderNetworkRemediation(error, {
       baseUrl,
       providerId: "proofsrv",
       url: `${baseUrl}/chat/completions`,
     });
     expect(remediated).not.toBe(error);
-    expect((remediated as { code?: symbol }).code).toBe(REFUSED_CODE);
-    expect((remediated as Error).message).toBe(`connect ECONNREFUSED ${address}`);
-    expect((remediated as { cause?: unknown }).cause).toBe(error);
+    expect(remediated).toMatchObject({
+      code: REFUSED_CODE,
+      message: `connect ECONNREFUSED ${address}:${port}`,
+    });
+    expect(remediated).toBeInstanceOf(Error);
+    if (remediated instanceof Error) {
+      expect(remediated.cause).toBe(error);
+    }
+  });
+
+  it("marks a localhost refusal carried by an aggregate of refused addresses", () => {
+    const inner = Object.assign(new Error("connect ECONNREFUSED ::1:45000"), {
+      code: "ECONNREFUSED",
+      syscall: "connect",
+      address: "::1",
+      port: 45000,
+    });
+    const error = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new AggregateError([inner], ""), { code: "ECONNREFUSED" }),
+    });
+    const remediated = withModelProviderNetworkRemediation(error, {
+      baseUrl: "http://localhost:45000/v1",
+      providerId: "proofsrv",
+      url: "http://localhost:45000/v1/chat/completions",
+    });
+    expect(remediated).toMatchObject({
+      code: REFUSED_CODE,
+      message: "connect ECONNREFUSED ::1:45000",
+    });
+  });
+
+  it("leaves an aggregate refusal from a redirected loopback hop untouched", () => {
+    const inner = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:45999"), {
+      code: "ECONNREFUSED",
+      syscall: "connect",
+      address: "127.0.0.1",
+      port: 45999,
+    });
+    const error = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new AggregateError([inner], ""), { code: "ECONNREFUSED" }),
+    });
+    expect(
+      withModelProviderNetworkRemediation(error, {
+        baseUrl: "http://localhost:45000/v1",
+        providerId: "proofsrv",
+        url: "http://localhost:45000/v1/chat/completions",
+      }),
+    ).toBe(error);
+  });
+
+  it("leaves a refusal from a redirected loopback hop untouched", () => {
+    const error = refusedConnectionError("127.0.0.1", 45999);
+    expect(
+      withModelProviderNetworkRemediation(error, {
+        baseUrl: "http://127.0.0.1:45000/v1",
+        providerId: "proofsrv",
+        url: "http://127.0.0.1:45000/v1/chat/completions",
+      }),
+    ).toBe(error);
+  });
+
+  it("leaves a refusal at another loopback address untouched", () => {
+    const error = refusedConnectionError("127.0.0.2", 45000);
+    expect(
+      withModelProviderNetworkRemediation(error, {
+        baseUrl: "http://127.0.0.1:45000/v1",
+        providerId: "proofsrv",
+        url: "http://127.0.0.1:45000/v1/chat/completions",
+      }),
+    ).toBe(error);
+  });
+
+  it("leaves a refusal without socket endpoint fields untouched", () => {
+    const error = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+    });
+    expect(
+      withModelProviderNetworkRemediation(error, {
+        baseUrl: "http://127.0.0.1:45000/v1",
+        providerId: "proofsrv",
+        url: "http://127.0.0.1:45000/v1/chat/completions",
+      }),
+    ).toBe(error);
   });
 
   it("leaves a refusal at a redirected origin untouched", () => {
-    const error = refusedConnectionError("127.0.0.1:45000");
+    const error = refusedConnectionError("127.0.0.1", 45000);
     expect(
       withModelProviderNetworkRemediation(error, {
         baseUrl: "https://models.example.com/v1",
@@ -42,7 +127,7 @@ describe("withModelProviderNetworkRemediation local refusal", () => {
   });
 
   it("leaves a refusal at a non-loopback endpoint untouched", () => {
-    const error = refusedConnectionError("192.168.1.50:45000");
+    const error = refusedConnectionError("192.168.1.50", 45000);
     expect(
       withModelProviderNetworkRemediation(error, {
         baseUrl: "http://192.168.1.50:45000/v1",
@@ -56,7 +141,7 @@ describe("withModelProviderNetworkRemediation local refusal", () => {
     ["managedLocalService", { managedLocalService: true }],
     ["proxied", { proxied: true }],
   ])("leaves a loopback untouched when %s is active", (_name, flags) => {
-    const error = refusedConnectionError("127.0.0.1:45000");
+    const error = refusedConnectionError("127.0.0.1", 45000);
     expect(
       withModelProviderNetworkRemediation(error, {
         baseUrl: "http://127.0.0.1:45000/v1",
@@ -88,6 +173,8 @@ describe("withModelProviderNetworkRemediation local refusal", () => {
       url: "http://[64:ff9b:1::7f00:1]:45000/v1/chat/completions",
     });
     expect(remediated).toBeInstanceOf(SsrFBlockedError);
-    expect((remediated as Error).message).toContain("local-use NAT64 origin");
+    expect(remediated).toMatchObject({
+      message: expect.stringContaining("local-use NAT64 origin"),
+    });
   });
 });

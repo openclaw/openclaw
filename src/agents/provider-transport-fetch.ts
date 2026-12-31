@@ -425,25 +425,24 @@ export function buildGuardedModelFetch(
           : guardedFetchOptions,
       );
     } catch (error) {
-      const remediatedError = withModelProviderNetworkRemediation(
-        await attachLocalServiceDiagnostics(
-          error,
-          localServiceLease,
-          headersController.signal.aborted ? headersController.signal : localServiceSignal,
-        ),
-        {
-          baseUrl: model.baseUrl,
-          providerId: model.provider,
-          url,
-          managedLocalService: localServiceLease !== undefined,
-          proxied: Boolean(dispatcherPolicy || proxyEnv) || useEnvProxy,
-        },
+      const transportError = await attachLocalServiceDiagnostics(
+        error,
+        localServiceLease,
+        headersController.signal.aborted ? headersController.signal : localServiceSignal,
       );
+      const remediatedError = withModelProviderNetworkRemediation(transportError, {
+        baseUrl: model.baseUrl,
+        providerId: model.provider,
+        url,
+        managedLocalService: localServiceLease !== undefined,
+        proxied:
+          (dispatcherPolicy !== undefined && dispatcherPolicy.mode !== "direct") || useEnvProxy,
+      });
       emitModelTransportError(
         log,
         "model-fetch",
         `provider=${model.provider} api=${model.api} model=${model.id} ` +
-          `elapsedMs=${Date.now() - fetchStartedAt} ${summarizeProviderTransportError(remediatedError)}${diagnosticContext}`,
+          `elapsedMs=${Date.now() - fetchStartedAt} ${summarizeProviderTransportError(transportError)}${diagnosticContext}`,
         baseSignal,
       );
       localServiceLease?.release();
