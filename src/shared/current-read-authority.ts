@@ -3,13 +3,17 @@ export type CurrentReadAuthority = {
   withCurrent?: <T>(consume: () => T) => Promise<Awaited<T>>;
 };
 
+export function canPauseRead(authority: CurrentReadAuthority | undefined): boolean {
+  return !authority?.withCurrent || authority.assertCurrent !== undefined;
+}
+
 export async function withCurrentReadAuthority<T>(
   authority: CurrentReadAuthority | undefined,
-  consume: (canYield: boolean) => T,
+  consume: () => T,
 ): Promise<Awaited<T>> {
   const read = () => {
     authority?.assertCurrent?.();
-    return consume(!authority?.withCurrent || Boolean(authority.assertCurrent));
+    return consume();
   };
   return await (authority?.withCurrent ? authority.withCurrent(read) : read());
 }

@@ -486,7 +486,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     accountObservations.every((current) => current());
   const isCurrent = () =>
     (params.isCurrent?.() ?? params.observationConfig === undefined) && isAuthCurrent();
-  let epoch = 0;
   const prepareSelectedAccountCatalog = async (
     assertCurrent: () => void,
     options: {
@@ -573,7 +572,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
           }
         }
         projectedCatalog = undefined;
-        epoch += 1;
       });
     }
   };
@@ -583,7 +581,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     agentDir: params.agentDir ?? agentDir,
     preparedPersonalCatalog: personalCatalog,
     projectCatalog: (authority?: CurrentReadAuthority) =>
-      withCurrentReadAuthority(authority, (canYield) => {
+      withCurrentReadAuthority(authority, () => {
         if (projectedCatalog) {
           return projectedCatalog;
         }
@@ -605,14 +603,14 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
           return view.project(selected.entry, evaluation, selected.variants).runtimeEntry;
         };
         const scan = async (): Promise<ModelCatalogEntry[]> => {
-          const scanEpoch = epoch;
-          const pauseIfDue = createCatalogScanPause(canYield, isCurrent);
+          const accountUpdates = accountObservations.length;
+          const pauseIfDue = createCatalogScanPause(isCurrent, authority);
           const projection: ModelCatalogEntry[] = [];
           for (const entry of view.logicalEntries) {
             const pause = pauseIfDue();
             if (pause) {
               await pause;
-              if (epoch !== scanEpoch) {
+              if (accountObservations.length !== accountUpdates) {
                 return scan();
               }
             }

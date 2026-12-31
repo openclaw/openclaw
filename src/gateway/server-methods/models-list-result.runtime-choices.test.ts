@@ -882,8 +882,10 @@ describe("cooperative models list preparation regressions", () => {
         const input = slicedPicker(workspaceDir, (count) => {
           if (count === 20) {
             at.push(turns);
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8);
           }
         });
+        await import("../../plugins/manifest-model-suppression.js");
         turns = 0;
         await buildModelsListResult(input);
         at.push(turns);
@@ -896,7 +898,7 @@ describe("cooperative models list preparation regressions", () => {
     ));
 });
 describe("cooperative models list preparation compatibility invariants", () => {
-  it.each([false, true])("preserves admission (assertCurrent: %s)", async (explicit) =>
+  it.each(["withCurrent", "assertCurrent", "draft"])("preserves admission (%s)", async (kind) =>
     withModelsListState(
       async ({ workspaceDir }) => {
         const assertCurrent = vi.fn();
@@ -907,10 +909,21 @@ describe("cooperative models list preparation compatibility invariants", () => {
           expect(observe.mock.calls.length === 0 || observe.mock.calls.length >= 20).toBe(true);
           return await result;
         };
-        const preparationAuthority = explicit ? { assertCurrent } : { withCurrent };
-        await buildModelsListResult({ ...input, preparationAuthority });
+        const draftAccountSelection = {
+          owner: "fixture",
+          authProfileId: "openai:draft",
+          assertCurrent,
+        };
+        const authority = {
+          withCurrent: { preparationAuthority: { withCurrent } },
+          assertCurrent: { preparationAuthority: { assertCurrent } },
+          draft: { readScope: { agentId: "main", withCurrent, draftAccountSelection } },
+        }[kind];
+        await buildModelsListResult({ ...input, ...authority });
         expect(new Set(observe.mock.results.map(({ value }) => value)).size).toBe(1);
-        expect(observe.mock.results[0]?.value).toBeGreaterThanOrEqual(explicit ? 1 : 0);
+        expect(observe.mock.results[0]?.value).toBeGreaterThanOrEqual(
+          kind === "withCurrent" ? 0 : 1,
+        );
       },
       { agentEnv: "main" },
     ),

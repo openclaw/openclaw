@@ -26,12 +26,7 @@ import {
 import { forceFullGc } from "../test-utils/retention.js";
 import { writeAuthProfileJsonCell } from "./auth-profiles/sqlite-json-write.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import {
-  createCatalogScanPause,
-  prepareLogicalVisibleModelCatalog,
-  resolveLogicalModelCatalogEntryState,
-} from "./model-catalog-visibility.js";
-import * as catalogSave from "./plugin-model-catalog-save.js";
+import { createCatalogScanPause } from "./model-catalog-visibility.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import { catalogAgentFacts } from "./prepared-model-catalog-worker.shared.test-support.js";
 import type {
@@ -215,52 +210,27 @@ function fixture(
   };
 }
 
-it("does not pause a catalog scan while provider discovery is being prepared", async () => {
-  const { worker } = fixture();
-  const inputs = createDeferredCore<never>();
-  using save = vi
-    .spyOn(catalogSave, "preparePluginModelCatalogSave")
-    .mockResolvedValue(async () => {});
+it("keeps catalog scans from pausing only until discovery inputs are ready", async () => {
+  const { worker, outcome } = fixture();
+  const ready = createDeferredCore();
+  const captureInputs = providerRuntime.captureProviderSyntheticAuthFacts;
   using capture = vi
     .spyOn(providerRuntime, "captureProviderSyntheticAuthFacts")
-    .mockReturnValue(inputs.promise);
-  const catalog = Array.from({ length: 20 }, (_, i) => ({
-    provider: "fixture",
-    id: `row-${i}`,
-    name: `Row ${i}`,
-  }));
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  let rows = 0;
-  const scan = () =>
-    prepareLogicalVisibleModelCatalog({
-      cfg: {},
-      catalog,
-      defaultProvider: "fixture",
-      view: "all",
-      pauseIfDue: createCatalogScanPause(true, () => true),
-      prepareEntry: () => {
-        rows++;
-        Atomics.wait(pause, 0, 0, 2);
-        return () =>
-          resolveLogicalModelCatalogEntryState({
-            evaluation: { availability: true, routeResolution: null },
-          });
-      },
+    .mockImplementation(async (params) => {
+      await ready.promise;
+      return captureInputs(params);
     });
+  const pauseIfDue = createCatalogScanPause(() => true);
+  const pauses: boolean[] = [];
+  const observe = () => void pauses.push(pauseIfDue() !== undefined);
+  transport.enqueued.mockImplementation(observe);
   const discovery = worker.loadCatalog();
   await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
-  expect(save).toHaveBeenCalledOnce();
-  const held = scan();
-  const heldRows = rows;
-  inputs.reject(new Error("discovery stopped"));
+  observe();
+  ready.resolve();
+  outcome.reject(new Error("discovery stopped"));
   await expect(discovery).rejects.toThrow("discovery stopped");
-  await held;
-  expect(heldRows).toBe(20);
-  rows = 0;
-  const paused = scan();
-  expect(rows).toBeLessThan(20);
-  await paused;
-  expect(rows).toBe(20);
+  expect(pauses).toEqual([false, true]);
 });
 
 it("publishes a failed task's committed credential before releasing denial", async () => {

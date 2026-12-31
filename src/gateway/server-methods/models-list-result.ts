@@ -303,8 +303,9 @@ export async function prepareModelsListResult({
         },
       );
     }
-    const pauseIfDue = await withCurrentReadAuthority(authority, (canYield) =>
-      createCatalogScanPause(canYield, () => isCurrent() && projector.isCurrent()),
+    const pauseIfDue = createCatalogScanPause(
+      () => isCurrent() && projector.isCurrent(),
+      preparationAuthority ?? publicationScope,
     );
     await pauseIfDue();
     await withCurrentReadAuthority(authority, () => {});

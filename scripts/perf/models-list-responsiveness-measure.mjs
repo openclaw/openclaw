@@ -238,7 +238,9 @@ function replaceModels(checkout) {
       switches.length = 0;
       const deadline = now() + 20_000;
       const settled = (kind, count) => {
-        const last = replies.filter((r) => r.kind === kind && r.sent > written).slice(-count);
+        const last = replies
+          .filter((r) => r.kind === kind && r.sent > written && r.received < deadline)
+          .slice(-count);
         return last.length === count && last.every(({ outcome }) => outcome === "new");
       };
       const recovered = () => settled("read", 5) && settled("refresh", 1);

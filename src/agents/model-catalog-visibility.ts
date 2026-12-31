@@ -1,7 +1,7 @@
-import { performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { canPauseRead, type CurrentReadAuthority } from "../shared/current-read-authority.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import type {
   ModelAuthAvailabilityEvaluation,
@@ -30,18 +30,16 @@ import {
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 
 const CATALOG_SCAN_SLICE_MS = 8;
-const scanHolds = new Set<symbol>();
+const unpaused = new Set<Promise<unknown>>();
 
-export function holdCatalogScanPauses() {
-  const hold = Symbol("catalog scan hold");
-  scanHolds.add(hold);
-  return () => scanHolds.delete(hold);
+/** Scans do not pause during this work, because it would then run ahead of their replies. */
+export function withCatalogScansUnpaused<T>(work: Promise<T>): Promise<T> {
+  unpaused.add(work);
+  return work.finally(() => unpaused.delete(work));
 }
 
-export function createCatalogScanPause(canYield: boolean, isCurrent: () => boolean) {
-  if (!canYield || !isCurrent()) {
-    return () => undefined;
-  }
+export function createCatalogScanPause(isCurrent: () => boolean, authority?: CurrentReadAuthority) {
+  const canPause = canPauseRead(authority) && isCurrent();
   let deadline = 0;
   const pause = async () => {
     await setImmediate();
@@ -53,7 +51,7 @@ export function createCatalogScanPause(canYield: boolean, isCurrent: () => boole
     deadline = performance.now() + CATALOG_SCAN_SLICE_MS;
   };
   return (force = false) =>
-    scanHolds.size || (!force && performance.now() < deadline) ? undefined : pause();
+    canPause && !unpaused.size && (force || performance.now() >= deadline) ? pause() : undefined;
 }
 
 type ModelCatalogVisibilityView = "default" | "configured" | "all";
