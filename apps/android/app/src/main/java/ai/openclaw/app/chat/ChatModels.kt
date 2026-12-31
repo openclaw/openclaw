@@ -544,6 +544,8 @@ data class ChatSessionEntry(
   val ownerName: String? = null,
   val hasSharingRoleMetadata: Boolean = sharingRole != null,
   val hasVisibilityMetadata: Boolean = visibility != null,
+  /** Set only while you take part by invitation, which leaves the chat's settings to its owner. */
+  val invitedAccess: String? = null,
   val unread: Boolean? = null,
   val lastReadAt: Long? = null,
   val markedUnreadAt: Long? = null,
