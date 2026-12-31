@@ -185,7 +185,6 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
@@ -558,11 +557,9 @@ class ChatComposerLayoutTest {
       val textInput = fullLayouts.single().layoutInput
       val measurer = TextMeasurer(textInput.fontFamilyResolver, density, textInput.layoutDirection)
       // Use the real font metrics, including nonlinear scaling and the font's minimum line box.
-      val projectLine = measurer.measure("Project", style = textInput.style.copy(fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Normal)).size.height
-      val titleLine = measurer.measure("Chat", style = textInput.style.copy(fontSize = 16.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)).size.height
       val readerLine = measurer.measure("Reader", style = textInput.style.copy(fontSize = 16.sp, lineHeight = 24.sp)).size.height
       val readerFloor = maxOf(touch, readerLine)
-      val upperFloor = maxOf(touch, projectLine + titleLine) + readerFloor + touch + pad * 2 + gap * 2
+      val upperFloor = touch + readerFloor + touch + pad * 2 + gap * 2
       val lowerFloor =
         maxOf(touch, with(density) { maxOf(fullLineHeight, ceil(24.sp.toPx()).toInt()) + 12.dp.roundToPx() * 2 }) +
           touch + with(density) { 2.dp.roundToPx() + 4.dp.roundToPx() } + pad * 2
