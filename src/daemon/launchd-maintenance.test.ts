@@ -23,7 +23,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function loadedJob(pid: number, entry: string) {
+function loadedJob(
+  pid: number,
+  entry: string,
+  options: { workingDirectory?: string; stateDir?: string; config?: string } = {},
+) {
   const node = path.resolve("node");
   const stdout = [
     `${service} = {`,
@@ -31,6 +35,15 @@ function loadedJob(pid: number, entry: string) {
     "\tstate = running",
     `\tpid = ${pid}`,
     `\tprogram = ${node}`,
+    ...(options.workingDirectory ? [`\tworking directory = ${options.workingDirectory}`] : []),
+    ...(options.stateDir && options.config
+      ? [
+          "\tenvironment = {",
+          `\t\tOPENCLAW_STATE_DIR => ${options.stateDir}`,
+          `\t\tOPENCLAW_CONFIG_PATH => ${options.config}`,
+          "\t}",
+        ]
+      : []),
     "\targuments = {",
     `\t\t${node}`,
     `\t\t${entry}`,
@@ -158,3 +171,86 @@ it.each(["entry.js", "entry.mjs", "index.js", "index.mjs"])(
     await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(true);
   },
 );
+
+it("recognizes the original installation only while the managed launcher selects it after rollback", async () => {
+  const { state, prefix, target, launcher, env } = await release();
+  const original = path.join(state, "original");
+  await fs.mkdir(path.join(original, "dist"), { recursive: true });
+  await fs.writeFile(path.join(original, "dist", "index.js"), "");
+  vi.mocked(packageRoot.resolveOpenClawPackageRootSync).mockReturnValue(original);
+  loadedJob(parent, launcher);
+  await writeTrial(
+    {
+      v: 2,
+      phase: "rolled-back",
+      runId: "initial",
+      target,
+      previous: original,
+      version: "1.0.0",
+      config: env.OPENCLAW_CONFIG_PATH,
+      createdAt: Date.now(),
+      attempts: 1,
+    },
+    prefix,
+  );
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(false);
+  await fs.unlink(path.join(prefix, "openclaw"));
+  await fs.symlink(original, path.join(prefix, "openclaw"), "junction");
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(true);
+  vi.mocked(packageRoot.resolveOpenClawPackageRootSync).mockReturnValue(
+    path.join(state, "unrelated"),
+  );
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(false);
+});
+
+it("verifies relative forwarding entries using the loaded working directory", async () => {
+  const { state, launcher } = await release();
+  const tree = path.join(state, "checkout");
+  await fs.mkdir(path.join(tree, "dist"), { recursive: true });
+  await fs.writeFile(path.join(tree, "dist", "index.js"), "");
+  await fs.writeFile(path.join(tree, "release-launcher-forward.mjs"), "");
+  await fs.writeFile(path.join(tree, ".openclaw-launcher"), launcher);
+  loadedJob(parent, "./dist/index.js", { workingDirectory: state });
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(false);
+  loadedJob(parent, "./dist/index.js", { workingDirectory: tree });
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(true);
+});
+
+it("parks a separate Gateway sharing a slot while the other Gateway owns a trial", async () => {
+  const { state, prefix, target, launcher, env } = await release();
+  const config = env.OPENCLAW_CONFIG_PATH;
+  const stateDir = path.join(state, "separate");
+  env.OPENCLAW_STATE_DIR = stateDir;
+  env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
+  loadedJob(parent, launcher, { stateDir, config: env.OPENCLAW_CONFIG_PATH });
+  await writeTrial(
+    {
+      v: 2,
+      phase: "trial",
+      runId: "other",
+      target,
+      previous: "releases/old/openclaw",
+      version: "1.0.0",
+      config,
+      createdAt: Date.now(),
+      attempts: 1,
+    },
+    prefix,
+  );
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(true);
+  await writeTrial(
+    {
+      v: 2,
+      phase: "trial",
+      runId: "own",
+      target,
+      previous: "releases/old/openclaw",
+      version: "1.0.0",
+      config: env.OPENCLAW_CONFIG_PATH,
+      createdAt: Date.now(),
+      attempts: 1,
+    },
+    prefix,
+  );
+  await expect(canParkCurrentLaunchAgent(service)).resolves.toBe(false);
+});
