@@ -199,6 +199,8 @@ describe("openrouter image generation provider", () => {
     { edit: true, payload: { detail: missing, proxy } },
     { edit: false, payload: missing },
     { edit: true, payload: missing },
+    { edit: false, payload: { error: { code: "model_not_found", message: missing } } },
+    { edit: true, payload: { error: { code: "model_not_found", message: "Model not found" } } },
   ])("recovers a preview-only custom default (case %#, edit=$edit)", async ({ edit, payload }) => {
     postJsonRequestMock.mockResolvedValueOnce({
       response:
@@ -219,6 +221,27 @@ describe("openrouter image generation provider", () => {
       [{ body: { model: `${stable}-preview` } }],
     ]);
   });
+
+  it.each([false, true])(
+    "keeps a structured rejection naming another model terminal (edit=%s)",
+    async (edit) => {
+      postJsonRequestMock.mockResolvedValueOnce({
+        response: Response.json(
+          { error: { code: "model_not_found", message: "The model 'other' does not exist." } },
+          { status: 404 },
+        ),
+        release: vi.fn(async () => {}),
+      });
+      respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
+      await expect(
+        imageRuntime()({
+          cfg: customConfig(),
+          inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
+        }),
+      ).rejects.toThrow("other");
+      expect(postJsonRequestMock).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     { error: { message: missing, code: "permission_denied" } },

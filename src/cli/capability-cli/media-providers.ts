@@ -63,6 +63,11 @@ export async function listGenerationProviders(
         "capabilitiesByModel" in provider ? provider.capabilitiesByModel : undefined;
       const catalogByModel = "catalogByModel" in provider ? provider.catalogByModel : undefined;
       const available = order.includes(provider.id);
+      const models = provider.models ?? [];
+      const resolveAlias =
+        kind === "image" && "resolveModelAlias" in provider
+          ? provider.resolveModelAlias
+          : undefined;
       const entry: Record<string, unknown> = {
         available,
         configured: available,
@@ -70,7 +75,9 @@ export async function listGenerationProviders(
         id: provider.id,
         label: provider.label,
         defaultModel: provider.defaultModel,
-        models: provider.models ?? [],
+        models: resolveAlias
+          ? [...new Set(models.map((model) => resolveAlias(model, cfg)))]
+          : models,
         capabilities: provider.capabilities,
       };
       if (capabilitiesByModel) {

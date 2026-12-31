@@ -149,13 +149,13 @@ function rejectedDefaultModel(error: unknown, model: string): boolean {
   ) {
     return false;
   }
-  if (error.code === "model_not_found") {
-    return true;
-  }
+  const missingModel = error.code === "model_not_found";
   const rejection = readProviderHttpRejection(error);
+  if (!rejection) {
+    return missingModel;
+  }
   if (
-    !rejection ||
-    (error.code && error.code !== String(error.status)) ||
+    (!missingModel && error.code && error.code !== String(error.status)) ||
     (rejection.numericCode !== undefined && rejection.numericCode !== error.status)
   ) {
     return false;
@@ -164,7 +164,12 @@ function rejectedDefaultModel(error: unknown, model: string): boolean {
     /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (?:does not exist|(?:was )?not found)[.!]?$/i.exec(
       rejection.message,
     );
-  return match?.[1] === model;
+  return match
+    ? match[1] === model
+    : missingModel &&
+        /^(?:the )?(?:requested )?model (?:does not exist|(?:was )?not found|unavailable)[.!]?$/i.test(
+          rejection.message,
+        );
 }
 
 type PreparedMediaGenerationCandidate<TResult> =

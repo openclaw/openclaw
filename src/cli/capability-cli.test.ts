@@ -113,7 +113,7 @@ const mocks = await vi.hoisted(async () => ({
     model: "gpt-4.1-mini",
   })),
   generateImage: vi.fn(),
-  listRuntimeImageGenerationProviders: vi.fn(() => []),
+  listRuntimeImageGenerationProviders: vi.fn((): unknown[] => []),
   generateVideo: vi.fn(),
   describeVideoFile: vi.fn<typeof import("../media-understanding/runtime.js").describeVideoFile>(
     async () => ({ text: "friendly lobster" }),
@@ -2182,6 +2182,45 @@ describe("capability cli", () => {
           { signal: undefined },
         );
       }
+    },
+  );
+
+  it.each([false, true])(
+    "lists effective image model IDs once without changing saved aliases (custom=%s)",
+    async (custom) => {
+      const flash = "google/gemini-3.1-flash-image";
+      const pro = "google/gemini-3-pro-image";
+      const models = [flash, pro, `${flash}-preview`, `${pro}-preview`, "openai/gpt-5.4-image-2"];
+      mocks.loadConfig.mockReturnValue(
+        custom
+          ? {
+              models: {
+                providers: {
+                  openrouter: { baseUrl: "https://custom.example.test/v1", models: [] },
+                },
+              },
+            }
+          : {},
+      );
+      mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+        {
+          id: "openrouter",
+          defaultModel: flash,
+          models,
+          capabilities: {},
+          isConfiguredAsync: async () => true,
+          resolveModelAlias: (model: string, cfg: { models?: unknown }) =>
+            cfg.models ? model : model.replace(/-preview$/, ""),
+        },
+      ]);
+      await runCap("infer", "image", "providers", "--json");
+      expect(firstJsonOutput()).toEqual([
+        expect.objectContaining({
+          id: "openrouter",
+          models: custom ? models : [flash, pro, "openai/gpt-5.4-image-2"],
+        }),
+      ]);
+      expect(models).toHaveLength(5);
     },
   );
 
