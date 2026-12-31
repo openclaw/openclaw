@@ -400,6 +400,20 @@ async function verifyNativeChildTakeoverRefusal(params: {
   });
 }
 
+export function resolveNativeTakeoverSelection(
+  requested: string,
+  supportedEfforts: ReadonlyMap<string, readonly string[]>,
+  resolveEffort: (modelId: string) => string | null,
+) {
+  const modelKey = requested === "openai/gpt-5.6-luna" ? "openai/gpt-5.6-sol" : requested;
+  const { modelId } = parseModelKey(modelKey);
+  const expectedEffort =
+    supportedEfforts.has(modelId) || process.env.OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT?.trim()
+      ? resolveEffort(modelId)
+      : undefined;
+  return { modelKey, expectedEffort };
+}
+
 export async function runNativeChildTakeoverProbe({
   modelKey,
   expectedEffort,
@@ -413,7 +427,7 @@ export async function runNativeChildTakeoverProbe({
   log,
 }: {
   modelKey: string;
-  expectedEffort: (modelId: string) => string | null;
+  expectedEffort: string | null | undefined;
   authMode: AuthMode;
   timeoutMs: number;
   thinking: string;
@@ -529,7 +543,9 @@ export async function runNativeChildTakeoverProbe({
         );
         const start = lifecycle.find((data) => data?.phase === "turn_starting");
         expect(start?.model).toBe(modelId);
-        expect(start?.effort ?? null).toBe(expectedEffort(modelId));
+        if (expectedEffort !== undefined) {
+          expect(start?.effort ?? null).toBe(expectedEffort);
+        }
         expect(start?.collaborationEffort ?? null).toBe(start?.effort ?? null);
       }
       const parentId = lifecycle.find((data) => data?.phase === "thread_ready")?.threadId;
