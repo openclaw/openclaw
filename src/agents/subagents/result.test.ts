@@ -12,6 +12,8 @@ import type { OwedWake } from "../../sessions/wake.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import * as execNotify from "../bash-tools.exec-notify.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
@@ -23,6 +25,7 @@ import {
 } from "./registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "./registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./registry/subagent-registry.test-helpers.js";
+import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
 import {
   deliverSubagentPauseNotice,
   deliverSubagentResult,
@@ -276,38 +279,76 @@ describe("where the answer goes", () => {
   );
 });
 
+function holdPermission(helper: SubagentRunRecord, model?: ModelRef) {
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "owner",
+    scopes: ["operator.write"],
+  });
+  const work = <T>(task: () => T): T => task();
+  subagentRuns.bindCompletionAuthority(
+    helper,
+    {
+      operatorAuthority,
+      scopes: ["operator.write"],
+      requesterOrigin: undefined,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+      release() {},
+      run: work,
+      runWithRequester: work,
+    },
+    undefined,
+    undefined,
+    model,
+  );
+  onTestFinished(() => subagentRuns.releaseCompletionAuthority(helper));
+  return operatorAuthority;
+}
+
 it("runs the parent's turn on the model of the run that started the helper", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const helper = finishedRun();
     const model = { provider: "openai", model: "gpt-6.2-sol" };
-    const work = <T>(task: () => T): T => task();
-    subagentRuns.bindCompletionAuthority(
-      helper,
-      {
-        operatorAuthority: createTestOperatorAuthority({
-          profileId: "owner",
-          scopes: ["operator.write"],
-        }),
-        scopes: ["operator.write"],
-        requesterOrigin: undefined,
-        signal: new AbortController().signal,
-        assertCurrent() {},
-        release() {},
-        run: work,
-        runWithRequester: work,
-      },
-      undefined,
-      undefined,
-      model,
-    );
-    onTestFinished(() => subagentRuns.releaseCompletionAuthority(helper));
+    holdPermission(helper, model);
 
     await deliverSubagentResult(helper);
     const wake = expectDefined(sessions.wakes[0], "wake for the result");
     const { target } = await wake.admit((_requester, check) => check());
     expect(readSessionEventTargetProducingRunModel(target)).toEqual(model);
   }));
+
+describe("whose permission a result is checked with", () => {
+  const unsaved = { kind: "unavailable", reason: "device-no-token" } as const;
+  const saved = {
+    kind: "channel-owner",
+    sender: { channelId: "telegram", accountId: "default", senderId: "42" },
+  } as const;
+
+  it.each([
+    ["the held one if it couldn't be saved", unsaved, false, true],
+    ["none once an unsaved one has ended", unsaved, true, false],
+    ["the saved one while it is also held", saved, false, false],
+  ])("%s", async (_name, requesterOperatorSource, ended, usesHeld) => {
+    const checked = vi
+      .spyOn(execNotify, "captureOwedRequesterTarget")
+      .mockRejectedValue(new Error("not part of this test"));
+    onTestFinished(() => checked.mockRestore());
+    const helper = finishedRun({ requesterOperatorSource });
+    const held = holdPermission(helper);
+
+    await deliverSubagentResult(helper);
+    if (ended) {
+      subagentRuns.releaseCompletionAuthority(helper);
+    }
+    const wake = expectDefined(sessions.wakes[0], "wake for the result");
+    await expect(wake.admit((_requester, check) => check())).rejects.toThrow();
+
+    const [, source, , , requester] = expectDefined(checked.mock.calls[0], "permission check");
+    expect(source?.operatorSource).toEqual(requesterOperatorSource);
+    expect(requester).toBe(usesHeld ? held : undefined);
+  });
+});
 
 it.each([
   ["its own limit", { runTimeoutSeconds: 90 }, 90],
