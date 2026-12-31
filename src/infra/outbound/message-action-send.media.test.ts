@@ -150,6 +150,50 @@ describe("runMessageAction media behavior", () => {
     ]);
   });
 
+  it("collapses an explicit filename and matching attachment row to one send", async () => {
+    await runDrySend({
+      message: "probe",
+      media: "/tmp/report.bin",
+      filename: "report.doc",
+      attachments: [{ path: "/tmp/report.bin", name: "archive.xls" }],
+    });
+    expect(requireRecord(sendArgs().payload).mediaUrls).toEqual(["/tmp/report.bin"]);
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+    ]);
+    mocks.executeSendAction.mockClear();
+    await runDrySend({
+      message: "probe",
+      media: "/tmp/report.bin",
+      filename: "report.doc",
+      attachments: [
+        { path: "/tmp/report.bin", name: "archive.xls" },
+        { path: "/tmp/report.bin", name: "second.xls" },
+      ],
+    });
+    expect(requireRecord(sendArgs().payload).mediaUrls).toEqual([
+      "/tmp/report.bin",
+      "/tmp/report.bin",
+    ]);
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+      { path: "/tmp/report.bin", name: "second.xls" },
+    ]);
+  });
+
+  it("collapses file URL and path representations of the same send", async () => {
+    await runDrySend({
+      message: "probe",
+      media: "/tmp/report.bin",
+      filename: "report.doc",
+      attachments: [{ path: "file:///tmp/report.bin", name: "archive.xls" }],
+    });
+    expect(requireRecord(sendArgs().payload).mediaUrls).toEqual(["/tmp/report.bin"]);
+    expect(requireRecord(sendArgs().payload).attachments).toEqual([
+      { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+    ]);
+  });
+
   it("keeps same-path attachments sent under different names", async () => {
     await runDrySend({
       message: "probe",

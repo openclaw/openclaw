@@ -27,6 +27,7 @@ import {
   renderMessagePresentationChartFallbackText,
   renderMessagePresentationTableFallbackText,
 } from "../../interactive/presentation-data-fallback.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import type { ReplyMediaAttachment } from "../../shared/reply-payload.types.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
@@ -143,11 +144,20 @@ function normalizeRawOutboundPayload(
   });
   const explicitMediaUrls = payload.mediaUrls ?? parsed.mediaUrls;
   const explicitMediaUrl = payload.mediaUrl ?? parsed.mediaUrls?.[0];
-  const mediaUrls = [
-    ...(explicitMediaUrls ?? []),
-    ...(explicitMediaUrl ? [explicitMediaUrl] : []),
-    ...(parsed.mediaUrls ?? []),
-  ];
+  const mediaUrls = [...(explicitMediaUrls ?? [])];
+  const countUrl = (urls: readonly string[], target: string) =>
+    urls.filter(
+      (url) =>
+        normalizeMediaReferenceForComparison(url) === normalizeMediaReferenceForComparison(target),
+    ).length;
+  if (explicitMediaUrl && countUrl(mediaUrls, explicitMediaUrl) === 0) {
+    mediaUrls.push(explicitMediaUrl);
+  }
+  for (const url of parsed.mediaUrls ?? []) {
+    if (countUrl(mediaUrls, url) < countUrl(parsed.mediaUrls ?? [], url)) {
+      mediaUrls.push(url);
+    }
+  }
   const strippedText = stripUnsupportedCitationControlMarkers(parsed.text ?? "");
   const strippedParsed =
     strippedText === (parsed.text ?? "") ? parsed : parseReplyDirectives(strippedText);
@@ -195,15 +205,16 @@ function buildOutboundPayloadPlan(
     const namesByUrl = new Map<string, Set<string>>();
     for (const { url, attachment } of collectedEntries) {
       if (attachment?.name) {
-        const names = namesByUrl.get(url.trim()) ?? new Set<string>();
+        const key = normalizeMediaReferenceForComparison(url);
+        const names = namesByUrl.get(key) ?? new Set<string>();
         names.add(attachment.name);
-        namesByUrl.set(url.trim(), names);
+        namesByUrl.set(key, names);
       }
     }
     const seenUrls = new Set<string>();
     const seenUrlNames = new Set<string>();
     const mediaEntryList = collectedEntries.filter(({ url, attachment }) => {
-      const key = url.trim();
+      const key = normalizeMediaReferenceForComparison(url);
       const distinctNames = namesByUrl.get(key)?.size ?? 0;
       if (distinctNames > 1) {
         if (!attachment?.name || seenUrlNames.has(`${key}\0${attachment.name}`)) {
@@ -221,7 +232,9 @@ function buildOutboundPayloadPlan(
     for (const entry of mediaEntryList) {
       if (!entry.attachment?.name) {
         const named = collectedEntries.find(
-          (candidate) => candidate.url.trim() === entry.url.trim() && candidate.attachment?.name,
+          (candidate) =>
+            normalizeMediaReferenceForComparison(candidate.url) ===
+              normalizeMediaReferenceForComparison(entry.url) && candidate.attachment?.name,
         );
         if (named?.attachment) {
           entry.attachment = named.attachment;
@@ -339,9 +352,6 @@ export function projectOutboundPayloadPlanForJson(
       isError: payload.isError,
       mediaUrl: payload.mediaUrl ?? null,
       mediaUrls: entry.parts.mediaUrls.length ? entry.parts.mediaUrls : undefined,
-      ...(payload.attachments
-        ? { attachments: alignedAttachments(payload, entry.parts.mediaUrls) }
-        : {}),
       audioAsVoice: payload.audioAsVoice === true ? true : undefined,
       presentation: payload.presentation,
       ...(payload.presentationTextMode

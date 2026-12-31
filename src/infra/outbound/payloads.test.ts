@@ -18,6 +18,7 @@ import {
   projectOutboundPayloadPlanForOutbound as toOutbound,
   summarizeOutboundPayloadForTransport as summarize,
 } from "./payloads.js";
+import { collectReplyMediaEntries } from "./reply-media-entries.js";
 
 const mirror = (payload: ReplyPayload) => toMirror(createPlan([payload]));
 const presentation = (block: NonNullable<ReplyPayload["presentation"]>["blocks"][number]) =>
@@ -78,7 +79,7 @@ describe("outbound payloads", () => {
     expect(source).toEqual(originalSource);
   });
 
-  it("preserves attachment names on outbound and JSON projections", () => {
+  it("preserves attachment names on outbound projections", () => {
     const attachments = [
       { path: "/tmp/report.bin", name: "report.doc" },
       { path: "/tmp/other.bin", name: "archive.xls" },
@@ -87,7 +88,7 @@ describe("outbound payloads", () => {
       { text: "files", mediaUrls: ["/tmp/report.bin", "/tmp/other.bin"], attachments },
     ]);
     expect(toOutbound(plan)).toMatchObject([{ attachments }]);
-    expect(toJson(plan)).toMatchObject([{ attachments }]);
+    expect(toJson(plan)[0]).not.toHaveProperty("attachments");
     expect(
       summarize({ text: "files", mediaUrls: ["/tmp/report.bin"], attachments: [attachments[0]!] }),
     ).toMatchObject({ attachments: [attachments[0]] });
@@ -109,16 +110,44 @@ describe("outbound payloads", () => {
     ]);
   });
 
-  it("pairs an attachment with a non-matching reference by position", () => {
+  it("does not pair a referenced attachment with a replaced media file", () => {
     const plan = createPlan([
       {
         text: "file",
-        mediaUrls: ["/tmp/staged.bin"],
-        attachments: [{ path: "/tmp/original.bin", name: "report.doc" }],
+        mediaUrls: ["/tmp/new.xls"],
+        attachments: [{ path: "/tmp/old.doc", name: "old.doc", nameFromExplicitFilename: true }],
       },
     ]);
-    expect(toOutbound(plan)).toMatchObject([
-      { attachments: [{ path: "/tmp/original.bin", name: "report.doc" }] },
+    expect(toOutbound(plan)[0]?.attachments).toEqual([{}]);
+    expect(toDelivery(plan)[0]?.attachments).toEqual([{}]);
+  });
+
+  it("does not reuse one attachment row for repeated media entries", () => {
+    const entries = collectReplyMediaEntries({
+      mediaUrls: ["/tmp/a.bin", "/tmp/a.bin"],
+      attachments: [{ path: "/tmp/a.bin", name: "report.doc", nameFromExplicitFilename: true }],
+    });
+    expect(entries.map((entry) => entry.attachment?.name)).toEqual(["report.doc", undefined]);
+  });
+
+  it("collapses singular and list representations of the same media", () => {
+    const plan = createPlan([
+      {
+        text: "file",
+        mediaUrl: "/tmp/report.bin",
+        mediaUrls: ["/tmp/report.bin"],
+        attachments: [
+          { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+        ],
+      },
+    ]);
+    expect(toDelivery(plan)).toMatchObject([
+      {
+        mediaUrls: ["/tmp/report.bin"],
+        attachments: [
+          { path: "/tmp/report.bin", name: "report.doc", nameFromExplicitFilename: true },
+        ],
+      },
     ]);
   });
 

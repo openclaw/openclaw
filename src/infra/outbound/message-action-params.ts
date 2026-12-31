@@ -61,9 +61,6 @@ const STRUCTURED_ATTACHMENT_MEDIA_SOURCE_PARAM_KEYS = [
 const STRUCTURED_ATTACHMENT_FILE_SOURCE_PARAM_KEYS = new Set(["path", "filePath", "fileUrl"]);
 const SEND_BUFFER_DRY_RUN_MEDIA_URL = "buffer://message-send/attachment";
 
-// Non-enumerable origin flag: hydration-filled filename (inferred or promoted
-// from an attachment row) must not be treated as an explicit top-level
-// filename override downstream. Symbol key keeps it out of serialization.
 export const HYDRATED_FILENAME = Symbol("openclaw.hydratedFilename");
 
 function setHydratedFilename(args: Record<string, unknown>, filename: string): void {

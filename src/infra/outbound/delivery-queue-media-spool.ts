@@ -10,6 +10,7 @@ import {
   buildOutboundMediaLoadOptions,
   type OutboundMediaAccess,
 } from "../../media/load-options.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { loadWebMedia } from "../../media/web-media.js";
 import { oldestDeliveryQueueMediaStageAdmission } from "../delivery-queue-cache.js";
 import {
@@ -180,6 +181,29 @@ export async function stageQueuePayloadMedia(
           );
         }
         staged.mediaUrls = stagedMediaUrls;
+      }
+      if (payload.attachments) {
+        staged.attachments = await Promise.all(
+          payload.attachments.map(async (attachment) => {
+            const next = Object.assign({}, attachment);
+            for (const field of ["path", "url", "mediaUrl", "filePath"] as const) {
+              const value = next[field];
+              if (typeof value === "string" && isNonEmptyMediaSource(value)) {
+                const plannedSource = artifactsBySource.has(value)
+                  ? value
+                  : [...artifactsBySource.keys()].find(
+                      (source) =>
+                        normalizeMediaReferenceForComparison(source) ===
+                        normalizeMediaReferenceForComparison(value),
+                    );
+                if (plannedSource && isSpoolableSource(plannedSource)) {
+                  next[field] = await stageSource(plannedSource);
+                }
+              }
+            }
+            return next;
+          }),
+        );
       }
       stagedPayloads.push(staged);
     }

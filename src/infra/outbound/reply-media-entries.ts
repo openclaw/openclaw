@@ -88,16 +88,22 @@ export function collectReplyMediaEntries(
     }
   }
   const consumed = new Set<ReplyMediaAttachment>();
+  const listUrls = payload.mediaUrls ?? [];
+  const singularUrl = typeof payload.mediaUrl === "string" ? payload.mediaUrl : undefined;
   const urls = [
-    ...(payload.mediaUrls ?? []),
-    ...(typeof payload.mediaUrl === "string" ? [payload.mediaUrl] : []),
+    ...listUrls,
+    ...(singularUrl &&
+    !listUrls.some(
+      (url) =>
+        normalizeMediaReferenceForComparison(url) ===
+        normalizeMediaReferenceForComparison(singularUrl),
+    )
+      ? [singularUrl]
+      : []),
   ];
   const entries = urls.map((url) => {
     const queue = queuesByReference.get(normalizeMediaReferenceForComparison(url));
-    const attachment =
-      queue?.length === 1
-        ? queue[0]
-        : (queue?.find((candidate) => !consumed.has(candidate)) ?? queue?.at(-1));
+    const attachment = queue?.find((candidate) => !consumed.has(candidate));
     if (attachment) {
       consumed.add(attachment);
     }
@@ -113,10 +119,6 @@ export function collectReplyMediaEntries(
       consumed.add(attachment);
     }
   });
-  if (entries.length === 1 && attachments.length === 1 && !entries[0]?.attachment) {
-    entries[0]!.attachment = attachments[0];
-    consumed.add(attachments[0]!);
-  }
   if (!projectedMediaUrls) {
     return entries.map(withSourceUrls);
   }
@@ -132,21 +134,11 @@ export function collectReplyMediaEntries(
   const projectedConsumed = new Set<ReplyMediaAttachment>();
   const projectedEntries = projectedMediaUrls.map((url) => {
     const queue = projectedQueues.get(normalizeMediaReferenceForComparison(url));
-    const attachment =
-      queue?.length === 1
-        ? queue[0]
-        : (queue?.find((candidate) => !projectedConsumed.has(candidate)) ?? queue?.at(-1));
+    const attachment = queue?.find((candidate) => !projectedConsumed.has(candidate));
     if (attachment) {
       projectedConsumed.add(attachment);
     }
     return { url, attachment };
   });
-  if (
-    projectedEntries.length === 1 &&
-    attachments.length === 1 &&
-    !projectedEntries[0]?.attachment
-  ) {
-    projectedEntries[0]!.attachment = attachments[0];
-  }
   return projectedEntries.map(withSourceUrls);
 }

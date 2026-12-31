@@ -1230,7 +1230,7 @@ describe("Feishu media filename override (#205246)", () => {
       "duplicate referenced urls",
       [aUrl, aUrl],
       [{ path: aUrl, name: "A.pdf" }],
-      ["A.pdf", "A.pdf"],
+      ["A.pdf", "a.pdf"],
     ],
     ["blank positional name", [aUrl, bUrl], [{ name: " " }, { name: "B.pdf" }], ["a.pdf", "B.pdf"]],
     [
@@ -1358,6 +1358,18 @@ describe("Feishu media filename override (#205246)", () => {
       fileName: "archive.xls",
     });
     expect(mediaCall()).not.toHaveProperty("routingFileName");
+  });
+
+  it("does not apply a referenced row name after the media file is replaced", async () => {
+    await sendPayload({
+      text: "probe",
+      mediaUrls: ["/tmp/new.xls"],
+      attachments: [{ path: "/tmp/old.doc", name: "old.doc", nameFromExplicitFilename: true }],
+    });
+    expect(sendMediaFeishuMock).toHaveBeenCalledOnce();
+    expect(mediaCall()).toMatchObject({ mediaUrl: "/tmp/new.xls" });
+    expect(mediaCall()).not.toHaveProperty("routingFileName");
+    expect(uploadName()).toBe("new.xls");
   });
 
   it("preserves positional attachment names when fallback media and text are separated", async () => {

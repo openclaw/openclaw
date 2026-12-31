@@ -30,6 +30,7 @@ import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
@@ -120,13 +121,14 @@ export async function buildMessagePayload(params: {
       }
     }
   }
-  const mediaHint =
+  const rawMediaHint =
     readToolStringParam(actionParams, "media", { trim: false }) ??
     readToolStringParam(actionParams, "mediaUrl", { trim: false }) ??
     readToolStringParam(actionParams, "path", { trim: false }) ??
     readToolStringParam(actionParams, "filePath", { trim: false }) ??
     readToolStringParam(actionParams, "fileUrl", { trim: false }) ??
     readToolStringParam(actionParams, "image", { trim: false });
+  const mediaHint = rawMediaHint?.trim() ? rawMediaHint : undefined;
   const mediaUrlHints = readStringArrayParam(actionParams, "mediaUrls") ?? [];
   const attachmentSources = collectAttachmentSources(actionParams);
   const hasBuffer = Boolean(readToolStringParam(actionParams, "buffer", { trim: false }));
@@ -176,100 +178,82 @@ export async function buildMessagePayload(params: {
     mimeType: source.contentType,
     type: resolveReplyMediaAttachmentType(source.attachment.type),
   }));
-  const attachmentByUrl = new Map(
-    attachmentEntries.map(({ url, ...metadata }) => [normalizeOptionalString(url), metadata]),
-  );
-  const primaryAttachment = attachmentByUrl.get(normalizeOptionalString(mediaHint));
-  const mediaEntries = [
-    {
-      url: mediaHint,
-      ...primaryAttachment,
-      filename: topLevelFilename ?? primaryAttachment?.filename,
-      nameFromExplicitFilename: filenameIsExplicit,
-      mimeType: topLevelMimeType ?? primaryAttachment?.mimeType,
-    },
-    ...mediaUrlHints.map((url) =>
-      Object.assign({ url }, attachmentByUrl.get(normalizeOptionalString(url))),
-    ),
-    ...attachmentEntries,
+  const rawMediaEntries = [
+    ...(mediaHint ? [{ url: mediaHint, source: "primary" as const }] : []),
+    ...mediaUrlHints.map((url) => ({ url, source: "mediaUrls" as const })),
+    ...attachmentEntries.map((entry) => ({ url: entry.url, source: "attachments" as const })),
   ].flatMap((entry) => {
     const url = normalizeOptionalString(entry.url);
     return url ? [{ ...entry, url }] : [];
   });
-  // Explicit filename with no primary media hint (mediaUrls-only or
-  // attachments-only shapes): attach it to the first surviving entry so
-  // core-delivery paths do not drop the override.
-  if (
-    filenameIsExplicit &&
-    mediaEntries.length > 0 &&
-    !mediaEntries.some(
-      (entry) => "nameFromExplicitFilename" in entry && entry.nameFromExplicitFilename,
-    )
-  ) {
-    Object.assign(mediaEntries[0]!, {
-      filename: topLevelFilename,
-      nameFromExplicitFilename: true,
-      mimeType: topLevelMimeType ?? mediaEntries[0]!.mimeType,
+  const normalizeEntryUrl = async <T extends { url: string }>(entry: T): Promise<T> => {
+    entry.url = await normalizeSandboxMediaSource({
+      value: entry.url,
+      sandboxRoot: input.sandboxRoot,
+      sandboxContainerWorkdir: input.sandboxContainerWorkdir,
     });
-  }
-
-  const normalizedMedia = await Promise.all(
-    mediaEntries.map(async (entry) => {
-      entry.url = await normalizeSandboxMediaSource({
-        value: entry.url,
-        sandboxRoot: input.sandboxRoot,
-        sandboxContainerWorkdir: input.sandboxContainerWorkdir,
-      });
-      return entry;
-    }),
+    return entry;
+  };
+  const normalizedRawMedia = await Promise.all(rawMediaEntries.map(normalizeEntryUrl));
+  const normalizedAttachmentEntries = await Promise.all(
+    attachmentEntries
+      .flatMap((entry) => {
+        const url = normalizeOptionalString(entry.url);
+        return url ? [Object.assign({}, entry, { url })] : [];
+      })
+      .map(normalizeEntryUrl),
   );
-  const namesByUrl = new Map<string, Set<string>>();
-  for (const entry of normalizedMedia) {
-    if (entry.filename) {
-      const names = namesByUrl.get(entry.url) ?? new Set<string>();
-      names.add(entry.filename);
-      namesByUrl.set(entry.url, names);
+  const occurrenceLimitByUrl = new Map<string, number>();
+  for (const source of ["primary", "mediaUrls", "attachments"] as const) {
+    const counts = new Map<string, number>();
+    for (const entry of normalizedRawMedia) {
+      if (entry.source === source) {
+        const key = normalizeMediaReferenceForComparison(entry.url);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    for (const [url, count] of counts) {
+      occurrenceLimitByUrl.set(url, Math.max(occurrenceLimitByUrl.get(url) ?? 0, count));
     }
   }
-  const seenUrls = new Set<string>();
-  const seenUrlNames = new Set<string>();
-  const preparedMedia = normalizedMedia.filter((entry) => {
-    const distinctNames = namesByUrl.get(entry.url)?.size ?? 0;
-    if (distinctNames > 1) {
-      if (!entry.filename || seenUrlNames.has(`${entry.url}\0${entry.filename}`)) {
-        return false;
-      }
-      seenUrlNames.add(`${entry.url}\0${entry.filename}`);
-      return true;
-    }
-    if (seenUrls.has(entry.url)) {
+  const keptCountByUrl = new Map<string, number>();
+  const preparedMedia = normalizedRawMedia.filter((entry) => {
+    const key = normalizeMediaReferenceForComparison(entry.url);
+    const kept = keptCountByUrl.get(key) ?? 0;
+    if (kept >= (occurrenceLimitByUrl.get(key) ?? 0)) {
       return false;
     }
-    seenUrls.add(entry.url);
+    keptCountByUrl.set(key, kept + 1);
     return true;
   });
-  for (const entry of preparedMedia) {
-    if (!entry.filename) {
-      const named = normalizedMedia.find(
-        (candidate) => candidate.url === entry.url && candidate.filename,
-      );
-      if (named) {
-        Object.assign(entry, named);
-      }
-    }
+  const attachmentQueuesByUrl = new Map<string, typeof normalizedAttachmentEntries>();
+  for (const entry of normalizedAttachmentEntries) {
+    const key = normalizeMediaReferenceForComparison(entry.url);
+    const queue = attachmentQueuesByUrl.get(key) ?? [];
+    queue.push(entry);
+    attachmentQueuesByUrl.set(key, queue);
   }
-  const mergedMediaUrls = preparedMedia.map((entry) => entry.url);
-  const mediaAttachments = preparedMedia.map((entry) =>
-    Object.assign(
+  const occurrenceByUrl = new Map<string, number>();
+  const mediaAttachments = preparedMedia.map((entry, index) => {
+    const key = normalizeMediaReferenceForComparison(entry.url);
+    const occurrence = occurrenceByUrl.get(key) ?? 0;
+    occurrenceByUrl.set(key, occurrence + 1);
+    const row = attachmentQueuesByUrl.get(key)?.[occurrence];
+    const isPrimaryTarget = mediaHint ? entry.source === "primary" : index === 0;
+    const isExplicitTarget = filenameIsExplicit && isPrimaryTarget;
+    const filename = isExplicitTarget
+      ? topLevelFilename
+      : (row?.filename ?? (isPrimaryTarget ? topLevelFilename : undefined));
+    const mimeType = (isPrimaryTarget ? topLevelMimeType : undefined) ?? row?.mimeType;
+    return Object.assign(
       { path: entry.url },
-      entry.type ? { type: entry.type } : {},
-      entry.filename ? { name: entry.filename } : {},
-      entry.filename && "nameFromExplicitFilename" in entry && entry.nameFromExplicitFilename
-        ? { nameFromExplicitFilename: true }
-        : {},
-      entry.mimeType ? { mimeType: entry.mimeType } : {},
-    ),
-  );
+      row?.type ? { type: row.type } : {},
+      filename ? { name: filename } : {},
+      filename && isExplicitTarget ? { nameFromExplicitFilename: true } : {},
+      mimeType ? { mimeType } : {},
+    );
+  });
+  const mergedMediaUrls = preparedMedia.map((entry) => entry.url);
 
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
@@ -651,9 +635,20 @@ export async function executeMessageSend(
         }),
       );
       if (!stagedMediaUrls.every((mediaUrl, index) => mediaUrl === mediaUrls[index])) {
+        const stagedBySource = new Map<string, string[]>();
+        mediaUrls.forEach((source, index) => {
+          const key = normalizeMediaReferenceForComparison(source);
+          const queue = stagedBySource.get(key) ?? [];
+          queue.push(stagedMediaUrls[index]!);
+          stagedBySource.set(key, queue);
+        });
         const stagedAttachments = stagedPayload.attachments?.map((attachment, index) => {
-          const { url: _url, mediaUrl: _mediaUrl, filePath: _filePath, ...metadata } = attachment;
-          return { ...metadata, path: stagedMediaUrls[index] };
+          const { url, mediaUrl, filePath, path: attachmentPath, ...metadata } = attachment;
+          const reference = attachmentPath ?? url ?? mediaUrl ?? filePath;
+          const stagedReference = reference
+            ? stagedBySource.get(normalizeMediaReferenceForComparison(reference))?.shift()
+            : stagedMediaUrls[index];
+          return stagedReference ? { ...metadata, path: stagedReference } : attachment;
         });
         stagedPayload = {
           ...stagedPayload,
