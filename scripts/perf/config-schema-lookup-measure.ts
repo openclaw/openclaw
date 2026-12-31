@@ -7,7 +7,8 @@ import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sam
 const schema = buildConfigSchemaCore();
 function lookup() {
   const root = lookupConfigSchema(schema, ".");
-  assert(root?.children.some((child) => child.path === "gateway"));
+  assert(root, "Expected a root schema for the lookup benchmark");
+  assert(root.children.some((child) => child.path === "gateway"));
   return root;
 }
 
