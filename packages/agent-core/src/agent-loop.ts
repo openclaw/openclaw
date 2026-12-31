@@ -116,6 +116,9 @@ export async function runAgentLoop(
           isUserInput(message) ||
           (message.role === "assistant" &&
             (message.openclawToolTurnEnded ||
+              (message.stopReason === "error" &&
+                message.errorCode === TOOL_REPEAT_LIMIT_CODE &&
+                inputPrompts.some((prompt) => prompt.role === "custom")) ||
               (message.stopReason === "stop" &&
                 message.endTurn !== false &&
                 (!Array.isArray(message.content) ||

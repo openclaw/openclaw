@@ -1,6 +1,7 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import {
   resolvePostToolReply,
+  unfinishedReplyDisplayContent,
   hasFinalAnswerAfterToolCalls,
   hasUnphasedAnswerBesideCommentary,
   isUnphasedText,
@@ -965,6 +966,17 @@ export async function streamAgentResponse(
             };
           }
           const settleReply = (message: AssistantMessage & { display?: boolean }) => {
+            if (
+              message.openclawSplitAnswer &&
+              message.endTurn === false &&
+              message.display === undefined &&
+              !("openclawDisplayContent" in message)
+            ) {
+              return {
+                ...message,
+                openclawDisplayContent: unfinishedReplyDisplayContent(message.content),
+              };
+            }
             if (
               !projection ||
               message.endTurn === false ||

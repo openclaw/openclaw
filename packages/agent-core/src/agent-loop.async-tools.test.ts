@@ -501,6 +501,20 @@ it.each(["stop", "toolUse", "commentary", "signed", "stop-commentary"] as const)
         .map((event) => event.type === "message_end" && event.message),
     ).toEqual([saved[0]]);
     expect(saved[1]).toMatchObject({ content: tail, openclawSplitAnswer: true, endTurn: false });
+    if (kind === "signed") {
+      expect(saved[1]).toMatchObject({
+        openclawDisplayContent: [
+          note,
+          {
+            type: "text",
+            text: draft.text,
+            textSignature: JSON.stringify({ v: 1, id: "draft", phase: "commentary" }),
+          },
+        ],
+      });
+      expect(saved[2]).not.toHaveProperty("openclawDisplayContent");
+      expect(saved[2]).not.toHaveProperty("display", false);
+    }
     expect(saved[2]?.content).toEqual([{ type: "text", text: "done" }]);
     const continuation = streamFn.mock.calls[1]?.[1].messages;
     if (!continuation) {

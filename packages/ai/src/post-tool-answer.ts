@@ -34,6 +34,20 @@ export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): bo
   return commentary && answer;
 }
 
+export function unfinishedReplyDisplayContent(content: AssistantMessage["content"]) {
+  return content.map((block) => {
+    if (block.type !== "text") {
+      return block;
+    }
+    const id = parseOpenAIResponsesTextSignature(block.textSignature)?.id;
+    return {
+      type: "text" as const,
+      text: block.text,
+      textSignature: JSON.stringify({ v: 1, id, phase: "commentary" }),
+    };
+  });
+}
+
 export function resolvePostToolReply(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
   enforceFinalTag = false,

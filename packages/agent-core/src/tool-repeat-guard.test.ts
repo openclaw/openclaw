@@ -538,6 +538,16 @@ describe("agent loop repeat guard", () => {
         errorCode: TOOL_REPEAT_LIMIT_CODE,
       });
 
+      const restored = captureAgent([], {}, [answer]);
+      restored.agent.state.messages = structuredClone(agent.state.messages);
+      await restored.agent.prompt(customPrompt);
+      expect(restored.requests).toHaveLength(1);
+      expect(restored.agent.state.messages.at(-2)).toEqual(customPrompt);
+      expect(restored.agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: answer,
+      });
+
       await agent.continue();
       expect(executed).toHaveLength(19);
       expect(requests).toHaveLength(21 + attempts);
