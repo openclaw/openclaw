@@ -27,16 +27,16 @@ class ChatAttachmentExportTest {
 
     val descriptors = listOf(video, audio, file, managedImage, inboundImage, inlineImage).map { checkNotNull(it.toAttachmentDescriptor()) }
 
-    assertEquals(ChatAttachmentSource.Artifact("artifact_managed_media_1", GatewayMediaKind.Video), descriptors[0].source)
+    assertEquals(ChatExportSource.Artifact("artifact_managed_media_1", GatewayMediaKind.Video), descriptors[0].source)
     assertEquals("clip.mp4", descriptors[0].fileName)
     assertEquals("video/mp4", descriptors[0].mimeType)
-    assertEquals(ChatAttachmentSource.Artifact("audio-1", GatewayMediaKind.Audio), descriptors[1].source)
+    assertEquals(ChatExportSource.Artifact("audio-1", GatewayMediaKind.Audio), descriptors[1].source)
     assertEquals("audio.m4a", descriptors[1].fileName)
-    assertEquals(ChatAttachmentSource.Artifact("file-1", GatewayMediaKind.File), descriptors[2].source)
-    assertEquals(ChatAttachmentSource.Image("artifact_managed_image_2"), descriptors[3].source)
+    assertEquals(ChatExportSource.Artifact("file-1", GatewayMediaKind.File), descriptors[2].source)
+    assertEquals(ChatExportSource.Image("artifact_managed_image_2"), descriptors[3].source)
     assertEquals("image.png", descriptors[3].fileName)
-    assertEquals(ChatAttachmentSource.Image("media://inbound/6c0f7b27-8f3d-4a75-9a62-0f4b6cdd8f10"), descriptors[4].source)
-    assertEquals(ChatAttachmentSource.Inline("AAAA"), descriptors[5].source)
+    assertEquals(ChatExportSource.Image("media://inbound/6c0f7b27-8f3d-4a75-9a62-0f4b6cdd8f10"), descriptors[4].source)
+    assertEquals(ChatExportSource.Inline("AAAA"), descriptors[5].source)
     assertEquals("image.jpg", descriptors[5].fileName)
     assertEquals(6, descriptors.map { it.key }.toSet().size)
   }

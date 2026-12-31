@@ -89,6 +89,7 @@ import ai.openclaw.app.ui.chat.ChatComposerAttachmentNotice
 import ai.openclaw.app.ui.chat.ChatComposerSendRequest
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
+import ai.openclaw.app.ui.chat.ChatExportSource
 import ai.openclaw.app.ui.chat.ChatReplyDrafts
 import ai.openclaw.app.ui.chat.ChatTaskProgressVisibility
 import ai.openclaw.app.ui.chat.PendingAttachment
@@ -1870,22 +1871,22 @@ class MainViewModel internal constructor(
 
     fun unavailable() = ChatAttachmentUnavailable(connected = runtime.gatewayConnectionDisplay.value.isConnected)
     return when (val source = descriptor.source) {
-      is ChatAttachmentSource.Artifact -> {
+      is ChatExportSource.Artifact -> {
         val loaded = runtime.chat.loadMediaArtifact(source.artifactId, source.kind, playbackRendition = false, download = true) ?: throw unavailable()
         loaded.copyTo(openSink, GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES, onProgress)
       }
 
-      is ChatAttachmentSource.Image -> {
+      is ChatExportSource.Image -> {
         val image = runtime.chat.loadImageArtifact(source.loadKey) ?: throw unavailable()
         copyBytesTo(image.bytes, image.mimeType, openSink, GatewayMediaKind.Image.maximumBufferedBytes, onProgress)
       }
 
-      is ChatAttachmentSource.Inline -> {
+      is ChatExportSource.Inline -> {
         val bytes = Base64.decode(source.base64, Base64.DEFAULT)
         copyBytesTo(bytes, descriptor.mimeType, openSink, GatewayMediaKind.Image.maximumBufferedBytes, onProgress)
       }
 
-      is ChatAttachmentSource.SessionFile -> {
+      is ChatExportSource.SessionFile -> {
         val file = runtime.chat.loadSessionFile(source.path) ?: throw unavailable()
         copyBytesTo(file.bytes, file.mimeType, openSink, GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES, onProgress)
       }

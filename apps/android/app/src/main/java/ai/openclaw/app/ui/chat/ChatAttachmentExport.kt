@@ -16,23 +16,23 @@ import kotlinx.coroutines.flow.update
 import java.io.IOException
 import java.util.Locale
 
-internal sealed interface ChatAttachmentSource {
+internal sealed interface ChatExportSource {
   data class Artifact(
     val artifactId: String,
     val kind: GatewayMediaKind,
-  ) : ChatAttachmentSource
+  ) : ChatExportSource
 
   data class Image(
     val loadKey: String,
-  ) : ChatAttachmentSource
+  ) : ChatExportSource
 
   data class Inline(
     val base64: String,
-  ) : ChatAttachmentSource
+  ) : ChatExportSource
 
   data class SessionFile(
     val path: String,
-  ) : ChatAttachmentSource
+  ) : ChatExportSource
 }
 
 /** One chat attachment the app can fetch, with the name and type its file will carry. */
@@ -40,7 +40,7 @@ internal data class ChatAttachmentDescriptor(
   val key: String,
   val fileName: String,
   val mimeType: String,
-  val source: ChatAttachmentSource,
+  val source: ChatExportSource,
 )
 
 internal const val CHAT_ATTACHMENT_FILE_NAME_MAX_BYTES = 180
@@ -48,19 +48,19 @@ internal const val CHAT_ATTACHMENT_FALLBACK_MIME_TYPE = "application/octet-strea
 
 /** Parts without a Gateway artifact or inline bytes cannot be fetched and offer no actions. */
 internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescriptor? {
-  val source: ChatAttachmentSource
+  val source: ChatExportSource
   val key: String
   val stem: String
   when {
     type == "image" && !base64.isNullOrBlank() -> {
-      source = ChatAttachmentSource.Inline(base64)
+      source = ChatExportSource.Inline(base64)
       key = "inline:${base64.length}:${base64.hashCode()}"
       stem = "image"
     }
 
     type == "image" -> {
       val loadKey = imageLoadKey() ?: return null
-      source = ChatAttachmentSource.Image(loadKey)
+      source = ChatExportSource.Image(loadKey)
       key = "image:$loadKey"
       stem = "image"
     }
@@ -73,7 +73,7 @@ internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescript
           isVideoAttachment() -> GatewayMediaKind.Video
           else -> GatewayMediaKind.File
         }
-      source = ChatAttachmentSource.Artifact(artifact, kind)
+      source = ChatExportSource.Artifact(artifact, kind)
       key = "artifact:$artifact"
       stem =
         when (kind) {

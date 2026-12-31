@@ -127,6 +127,6 @@ internal fun ChatReaders.openSessionFile(
 ) {
   val name = path.substringAfterLast('/')
   val mimeType = chatAttachmentMimeType(null, name)
-  val attachment = ChatAttachmentDescriptor("session-file:$path", chatAttachmentFileName(name, mimeType, "attachment"), mimeType, ChatAttachmentSource.SessionFile(path))
+  val attachment = ChatAttachmentDescriptor("session-file:$path", chatAttachmentFileName(name, mimeType, "attachment"), mimeType, ChatExportSource.SessionFile(path))
   openChatFile(export, attachment, chatFileDetail(context, attachment, null), sizeBytes = null)
 }

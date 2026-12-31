@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawFooter
 import ai.openclaw.app.ui.design.ClawReaderSheet
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme

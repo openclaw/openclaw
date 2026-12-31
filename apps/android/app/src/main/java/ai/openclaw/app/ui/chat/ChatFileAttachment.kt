@@ -112,7 +112,7 @@ internal fun ChatReaders.openChatFile(
   sizeBytes: Long?,
 ) {
   // The Gateway names the type of a source file the phone does not know.
-  val text = attachment.mimeType.isReadableText() || (attachment.source is ChatAttachmentSource.SessionFile && attachment.mimeType == CHAT_ATTACHMENT_FALLBACK_MIME_TYPE)
+  val text = attachment.mimeType.isReadableText() || (attachment.source is ChatExportSource.SessionFile && attachment.mimeType == CHAT_ATTACHMENT_FALLBACK_MIME_TYPE)
   val readable = text && (sizeBytes ?: 0L) <= READABLE_TEXT_MAX_BYTES
   open { onDismiss ->
     CompositionLocalProvider(LocalChatAttachmentExport provides export) { ChatDocumentReader(export, attachment, detail, readable, this, onDismiss) }
