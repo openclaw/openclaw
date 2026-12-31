@@ -472,6 +472,21 @@ class MainViewModelTest {
     assertEquals("quoted", viewModel.chatDraft.value?.text)
   }
 
+  @Test
+  fun rejectedNotificationReplyJoinsOnlyItsOwnChatDraft() {
+    val (viewModel, _) = createViewModel()
+    val target = ConversationNotificationTarget("gateway", "main", "agent:main:launch", "run")
+    val otherChat = target.toComposerOwner().copy(sessionKey = "agent:main:other")
+    val drafts = viewModel.chatComposerState.textDrafts
+    drafts[target.toComposerOwner()] = "Already typed"
+    drafts[otherChat] = "Other chat"
+
+    viewModel.openConversationNotification(target, "Put the checklist first.")
+
+    assertEquals("Already typed\n\nPut the checklist first.", drafts[target.toComposerOwner()])
+    assertEquals("Other chat", drafts[otherChat])
+  }
+
   private fun assertNodeServiceStopRequested() {
     val app = RuntimeEnvironment.getApplication()
     val intent: Intent? = shadowOf(app).nextStoppedService

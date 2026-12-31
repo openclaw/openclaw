@@ -29,6 +29,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
+import androidx.core.os.BundleCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
@@ -46,11 +47,14 @@ private const val extraAgentId = "ai.openclaw.app.extra.CONVERSATION_AGENT_ID"
 private const val extraSessionKey = "ai.openclaw.app.extra.CONVERSATION_SESSION_KEY"
 private const val extraRunId = "ai.openclaw.app.extra.CONVERSATION_RUN_ID"
 private const val extraLaunchToken = "ai.openclaw.app.extra.CONVERSATION_LAUNCH_TOKEN"
+private const val extraRejectedReply = "ai.openclaw.app.extra.CONVERSATION_REJECTED_REPLY"
+private const val extraGatewayDigest = "ai.openclaw.app.extra.CONVERSATION_GATEWAY_DIGEST"
 private const val extraPublicationGeneration = "ai.openclaw.app.extra.CONVERSATION_PUBLICATION_GENERATION"
 private const val remoteInputReply = "ai.openclaw.app.remote_input.CONVERSATION_REPLY"
 private const val notificationIntentScheme = "openclaw"
 private const val notificationIntentAuthority = "conversation-notification"
 private const val notificationIntentOpenPath = "open"
+private const val notificationIntentEditPath = "edit"
 private const val notificationIntentReplyPath = "reply-v2"
 private const val legacyNotificationIntentReplyPath = "reply"
 private const val conversationChannelId = "openclaw.chat.replies"
@@ -66,6 +70,7 @@ private const val maxPendingConversationLaunches = 32
 private const val conversationLaunchRequestCode = 0
 private const val conversationReplyRequestCode = 1
 private const val conversationGenerationRequestCode = 2
+private const val conversationEditRequestCode = 3
 
 internal data class ConversationNotificationTarget(
   val gatewayStableId: String,
@@ -118,10 +123,19 @@ internal fun conversationNotificationLaunchIntent(
     .setData(conversationNotificationIntentData(notificationIntentOpenPath, target))
     .putConversationTarget(target)
 
-internal fun parseConversationNotificationTrampolineIntent(intent: Intent?): ConversationNotificationTarget? {
+internal data class ConversationNotificationLaunch(
+  val target: ConversationNotificationTarget,
+  val rejectedReply: String? = null,
+)
+
+internal fun parseConversationNotificationTrampolineIntent(intent: Intent?): ConversationNotificationLaunch? {
   if (intent?.action != actionOpenConversationNotification) return null
   val target = intent.readConversationTarget() ?: return null
-  return target.takeIf { intent.data == conversationNotificationIntentData(notificationIntentOpenPath, target) }
+  return when (intent.data) {
+    conversationNotificationIntentData(notificationIntentOpenPath, target) -> ConversationNotificationLaunch(target)
+    conversationNotificationIntentData(notificationIntentEditPath, target) -> ConversationNotificationLaunch(target, intent.getStringExtra(extraRejectedReply))
+    else -> null
+  }
 }
 
 internal fun conversationNotificationMainIntent(
@@ -135,11 +149,11 @@ internal fun conversationNotificationMainIntent(
 
 internal fun parseConversationNotificationLaunchIntent(
   intent: Intent?,
-  takeTarget: (String) -> ConversationNotificationTarget?,
-): ConversationNotificationTarget? {
+  takeLaunch: (String) -> ConversationNotificationLaunch?,
+): ConversationNotificationLaunch? {
   if (intent?.action != actionConsumeConversationNotification) return null
   val launchToken = intent.getStringExtra(extraLaunchToken).validLaunchToken() ?: return null
-  return takeTarget(launchToken)
+  return takeLaunch(launchToken)
 }
 
 internal fun conversationNotificationReplyIntent(
@@ -240,27 +254,27 @@ private fun stableDigest(vararg parts: String): String = fullStableDigest(*parts
 internal class ConversationNotificationLaunchStore(
   private val capacity: Int = maxPendingConversationLaunches,
 ) {
-  private val targets = LinkedHashMap<String, ConversationNotificationTarget>()
+  private val launches = LinkedHashMap<String, ConversationNotificationLaunch>()
 
   init {
     require(capacity > 0)
   }
 
   @Synchronized
-  fun put(target: ConversationNotificationTarget): String {
+  fun put(launch: ConversationNotificationLaunch): String {
     var token: String
     do {
       token = UUID.randomUUID().toString()
-    } while (targets.containsKey(token))
-    while (targets.size >= capacity) {
-      targets.remove(targets.keys.first())
+    } while (launches.containsKey(token))
+    while (launches.size >= capacity) {
+      launches.remove(launches.keys.first())
     }
-    targets[token] = target
+    launches[token] = launch
     return token
   }
 
   @Synchronized
-  fun take(token: String): ConversationNotificationTarget? = targets.remove(token)
+  fun take(token: String): ConversationNotificationLaunch? = launches.remove(token)
 }
 
 // This non-exported activity is a notification security boundary, not a launch screen.
@@ -270,11 +284,15 @@ class ConversationNotificationLaunchActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     if (savedInstanceState == null) {
-      val target = parseConversationNotificationTrampolineIntent(intent)
+      val launch = parseConversationNotificationTrampolineIntent(intent)
       val app = application as? NodeApp
-      if (target != null && app != null) {
-        val launchToken = app.conversationNotificationLaunchStore.put(target)
+      if (launch != null && app != null) {
+        val launchToken = app.conversationNotificationLaunchStore.put(launch)
         startActivity(conversationNotificationMainIntent(this, launchToken))
+        if (launch.rejectedReply != null) {
+          val generation = IntentCompat.getParcelableExtra(intent, extraPublicationGeneration, PendingIntent::class.java)
+          ConversationReplyNotifier(applicationContext).dismissRejectedReply(launch.target, generation)
+        }
       }
     }
     finish()
@@ -369,17 +387,17 @@ internal class ConversationReplyNotifier(
       val generation = checkNotNull(publicationGeneration(target, PendingIntent.FLAG_CANCEL_CURRENT))
       try {
         val contentIntent = contentPendingIntent(target)
-        val assistant = assistantPerson()
+        val title = conversationTitle(target, session)
+        val assistant = assistantPerson(title)
         val style =
           NotificationCompat
             .MessagingStyle(Person.Builder().setName(nativeString("You")).build())
-            .setConversationTitle(nativeString("OpenClaw"))
             .setGroupConversation(false)
             .addMessage(text, System.currentTimeMillis(), assistant)
-        runCatching { ensureConversationShortcut(target, session) }
+        runCatching { ensureConversationShortcut(target, title) }
         post(
           target,
-          baseBuilder(target, contentIntent, generation)
+          baseBuilder(target, title, contentIntent, generation)
             .setStyle(style)
             .setContentText(text)
             .addPerson(assistant)
@@ -407,31 +425,51 @@ internal class ConversationReplyNotifier(
         return@synchronized false
       }
       if (!canPostNotifications()) return@synchronized false
-      val contentIntent = contentPendingIntent(target)
+      val submitted = reply.take(maxReplyLength)
+      val rejected = outcome == ConversationNotificationReplyOutcome.NotAdmitted
+      val contentIntent = if (rejected) editPendingIntent(target, generation, submitted) else contentPendingIntent(target)
       val text =
         when (outcome) {
-          ConversationNotificationReplyOutcome.Admitted -> nativeString("Reply queued")
-          ConversationNotificationReplyOutcome.NotAdmitted -> nativeString("Could not queue message for later delivery.")
-          ConversationNotificationReplyOutcome.Unknown -> nativeString("Reply status is unknown. Open the conversation before sending again.")
+          ConversationNotificationReplyOutcome.Admitted -> nativeString("Reply queued. You: \$reply", submitted)
+          ConversationNotificationReplyOutcome.NotAdmitted -> nativeString("Reply not sent. You: \$reply", submitted)
+          ConversationNotificationReplyOutcome.Unknown -> nativeString("Reply status unknown. Check the chat before sending again.")
         }
-      val action =
-        if (outcome == ConversationNotificationReplyOutcome.NotAdmitted) {
-          replyAction(target, generation)
-        } else {
-          NotificationCompat.Action.Builder(0, nativeString("Open conversation"), contentIntent).build()
-        }
+      val details = if (outcome == ConversationNotificationReplyOutcome.Unknown) listOf(text, submitted).joinToString("\n\n") else text
+      val actionLabel = if (rejected) nativeString("Edit reply") else nativeString("Open chat")
       // Reply outcomes update the notice; Android may retain and re-enqueue a canceled direct reply.
       post(
         target,
-        baseBuilder(target, contentIntent, generation)
+        baseBuilder(target, conversationTitle(target, session = null), contentIntent, generation)
           .setSilent(outcome == ConversationNotificationReplyOutcome.Admitted)
           .setContentText(text)
-          .setStyle(NotificationCompat.BigTextStyle().bigText("$text\n\n${reply.take(maxReplyLength)}"))
-          .addAction(action)
+          .setStyle(NotificationCompat.BigTextStyle().bigText(details))
+          .addAction(0, actionLabel, contentIntent)
           .build(),
       )
       true
     }
+
+  fun dismissRejectedReply(
+    target: ConversationNotificationTarget,
+    generation: PendingIntent?,
+  ) {
+    synchronized(publicationLock) {
+      if (generation == null || generation != publicationGeneration(target, PendingIntent.FLAG_NO_CREATE)) return
+      notificationManager().cancel(target.notificationTag, conversationNotificationId)
+    }
+  }
+
+  fun retireGateway(stableId: String) {
+    val gateway = stableDigest(stableId)
+    synchronized(publicationLock) {
+      for (active in notificationManager().activeNotifications) {
+        val extras = active.notification.extras
+        if (extras.getString(extraGatewayDigest) != gateway) continue
+        BundleCompat.getParcelable(extras, extraPublicationGeneration, PendingIntent::class.java)?.cancel()
+        notificationManager().cancel(active.tag, active.id)
+      }
+    }
+  }
 
   private fun post(
     target: ConversationNotificationTarget,
@@ -458,6 +496,7 @@ internal class ConversationReplyNotifier(
 
   private fun baseBuilder(
     target: ConversationNotificationTarget,
+    title: CharSequence,
     contentIntent: PendingIntent,
     generation: PendingIntent,
   ): NotificationCompat.Builder =
@@ -467,10 +506,11 @@ internal class ConversationReplyNotifier(
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-      .setContentTitle(nativeString("OpenClaw"))
+      .setContentTitle(title)
       .setContentIntent(contentIntent)
       .setPublicVersion(publicVersion(contentIntent))
       .addExtras(Bundle().apply { putParcelable(extraPublicationGeneration, generation) })
+      .addExtras(Bundle().apply { putString(extraGatewayDigest, stableDigest(target.gatewayStableId)) })
       .setAutoCancel(true)
       .setOnlyAlertOnce(false)
       .setGroup(conversationGroup)
@@ -507,7 +547,7 @@ internal class ConversationReplyNotifier(
     val remoteInput =
       RemoteInput
         .Builder(remoteInputReply)
-        .setLabel(nativeString("Reply to OpenClaw…"))
+        .setLabel(nativeString("Reply"))
         .build()
     return NotificationCompat.Action
       .Builder(0, nativeString("Reply"), pendingIntent)
@@ -525,26 +565,50 @@ internal class ConversationReplyNotifier(
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-  private fun ensureConversationShortcut(
+  private fun editPendingIntent(
+    target: ConversationNotificationTarget,
+    generation: PendingIntent,
+    rejectedReply: String,
+  ): PendingIntent =
+    PendingIntent.getActivity(
+      context,
+      conversationEditRequestCode,
+      conversationNotificationLaunchIntent(context, target)
+        .setData(conversationNotificationIntentData(notificationIntentEditPath, target))
+        .setIdentifier(UUID.randomUUID().toString())
+        .putExtra(extraRejectedReply, rejectedReply)
+        .putExtra(extraPublicationGeneration, generation),
+      PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+  private fun conversationTitle(
     target: ConversationNotificationTarget,
     session: ChatSessionEntry?,
-  ) {
-    val id = target.shortcutId
+  ): CharSequence {
     val home = isHomeSession(target.sessionKey, session)
-    val shortLabel =
-      session?.let { sessionPresentationTitle(it) { if (home) nativeString("Main thread") else nativeString("New chat") } }
-        ?: context
+    if (session != null) return sessionPresentationTitle(session) { if (home) nativeString("Main thread") else nativeString("New chat") }
+    val published =
+      runCatching {
+        context
           .getSystemService(ShortcutManager::class.java)
           .dynamicShortcuts
-          .firstOrNull { it.id == id }
+          .firstOrNull { it.id == target.shortcutId }
           ?.shortLabel
-        ?: if (home) nativeString("Main thread") else nativeString("OpenClaw")
+      }.getOrNull()
+    return published ?: if (home) nativeString("Main thread") else nativeString("OpenClaw")
+  }
+
+  private fun ensureConversationShortcut(
+    target: ConversationNotificationTarget,
+    shortLabel: CharSequence,
+  ) {
+    val id = target.shortcutId
     val shortcut =
       ShortcutInfoCompat
         .Builder(context, id)
         .setShortLabel(shortLabel)
         .setLongLived(true)
-        .setPerson(assistantPerson())
+        .setPerson(assistantPerson(shortLabel))
         .setLocusId(LocusIdCompat(id))
         .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
         .setIntent(conversationNotificationLaunchIntent(context, target))
@@ -552,10 +616,10 @@ internal class ConversationReplyNotifier(
     ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
   }
 
-  private fun assistantPerson(): Person =
+  private fun assistantPerson(name: CharSequence): Person =
     Person
       .Builder()
-      .setName(nativeString("OpenClaw"))
+      .setName(name)
       .setBot(true)
       .build()
 
