@@ -136,6 +136,7 @@ const unselectedCheckpoint = {
 
 type CompactionReason = "manual" | "threshold" | "history_guard";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
+  transport?: CompactionTransportBudget;
   onSummaryReady?: () => void;
   precomputed?: PromptCacheIdleCompaction;
   itemId?: string;
@@ -604,7 +605,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         tools,
       }).fixedTokens;
       const knownWindow = requestBudget?.replacementOnly
-        ? (checkpointContextWindow(model) ?? requestBudget.contextWindow)
+        ? minPositiveContextTokens(
+            checkpointContextWindow(model) ?? requestBudget.contextWindow,
+            options.transport?.contextWindow,
+          )
         : checkpointContextWindow(model, requestBudget?.contextWindow);
       const servingWindow = knownWindow ?? Number.POSITIVE_INFINITY;
       const { messages: sessionMessages } = this.agent.state;

@@ -118,11 +118,11 @@ describe("direct compactor through the context-engine delegate", () => {
     runtime: () => ({ sessions, accessor, workspaceDir, accounting, delegate, requestBudgets }),
   });
 
-  it("summarizes history beyond a native seed budget and retains the admitted user", async () => {
+  it.each([undefined, 32_000])("bounds native seed and keeps the user (cap %s)", async (cap) => {
     const { bindBoundedSeed } = await import("../harness/host-seed.js");
     const { createUserTurnTranscriptRecorder } =
       await import("../../sessions/user-turn-transcript.js");
-    const { target, stream } = await createFixture({ liveOutputChars: 12_000 });
+    const { target, stream } = await createFixture({ liveOutputChars: cap ? 60_000 : 12_000 });
     const recorder = createUserTurnTranscriptRecorder({
       message: { role: "user", content: "Continue.", timestamp: 2, idempotencyKey: "seed:pending" },
       target: { ...target, sessionEntry: accessor.loadSessionEntry(target), cwd: workspaceDir },
@@ -134,6 +134,7 @@ describe("direct compactor through the context-engine delegate", () => {
         workspaceDir,
         provider: model.provider,
         modelId: model.id,
+        contextTokenBudget: cap,
         userTurnTranscriptRecorder: recorder,
         config: {
           agents: {
@@ -151,9 +152,25 @@ describe("direct compactor through the context-engine delegate", () => {
       async (run) => run(),
     );
     const seed = await host?.prepareBoundedSeed?.({ tokenBudget: 2_002, assertCurrent: () => {} });
-    expect(JSON.stringify(stream.mock.calls[0]?.[1].messages)).toContain(
-      "Review the deployment checklist.",
-    );
+    if (cap === undefined) {
+      expect(JSON.stringify(stream.mock.calls[0]?.[1].messages)).toContain(
+        "Review the deployment checklist.",
+      );
+    } else {
+      const { createFreshLlmBoundaryTokenEstimator } =
+        await import("../sessions/context-token-pressure.js");
+      expect(stream).toHaveBeenCalled();
+      for (const [, context, options] of stream.mock.calls) {
+        const estimate = createFreshLlmBoundaryTokenEstimator({
+          systemPrompt: context.systemPrompt,
+          tools: context.tools,
+        });
+        expect(
+          estimate({ messages: context.messages, prompt: "" }) +
+            (options?.maxTokens ?? model.maxTokens),
+        ).toBeLessThanOrEqual(cap);
+      }
+    }
     expect(Buffer.byteLength(JSON.stringify(seed))).toBeLessThanOrEqual(2_002 * 4);
     expect(seed).toContainEqual(expect.objectContaining({ role: "compactionSummary" }));
     const restored = await sessions.SessionManager.openAsync(target, workspaceDir);
