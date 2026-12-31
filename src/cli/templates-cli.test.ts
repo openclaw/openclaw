@@ -208,6 +208,30 @@ describe("templates cli", () => {
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
   });
 
+  it("keeps a partial Add result when deferred workspace setup fails", async () => {
+    const workspace = await import("../agents/workspace-preparation.js");
+    const seed = vi.spyOn(workspace, "seedDeferredWorkspaceDefaults");
+    onTestFinished(() => seed.mockRestore());
+    seed.mockRejectedValueOnce(new Error("disk full"));
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => ({
+      status: "partial",
+      agentRetained: true,
+      agent: plan.agent,
+      error: { code: "bootstrap_failed", message: "Bootstrap failed." },
+    }));
+
+    expect(await add(["--json"])).toMatchObject({
+      status: "partial",
+      agentRetained: true,
+      agent: { finalId: expect.any(String) },
+      error: {
+        code: "bootstrap_failed",
+        message: expect.stringMatching(/Bootstrap failed.*disk full/),
+      },
+    });
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+  });
+
   it.each([true, false])("reports MCP config read failures (json=%s)", async (json) => {
     const error = "Config file is invalid; fix it before using MCP config commands.";
     mocks.listConfiguredMcpServers.mockResolvedValueOnce({ ok: false, path: "cfg", error });
