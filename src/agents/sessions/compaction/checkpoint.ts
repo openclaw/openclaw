@@ -122,7 +122,8 @@ const QUOTE_MAX_TOKENS = 2_000;
 const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
 const SHORT_REPLY_CHARS = 200;
-const ANSWERED_TAIL_CHARS = 600;
+const ANSWERED_MAX_CHARS = 600;
+const ANSWERED_HEAD_CHARS = 200;
 const ANSWERED_LINE = /^(?: {2}> )?\(in reply to: (.+)\)$/;
 
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
@@ -168,12 +169,18 @@ function readShownReply(message: AssistantHistoryMessage): string {
     .trim();
 }
 
+const shortenAnswered = (text: string) =>
+  text.length <= ANSWERED_MAX_CHARS
+    ? text
+    : `${truncateUtf16Safe(text, ANSWERED_HEAD_CHARS)} … ${sliceUtf16Safe(text, ANSWERED_HEAD_CHARS - ANSWERED_MAX_CHARS)}`;
+
 const sendsByTool = ({ content }: AssistantHistoryMessage) =>
   Array.isArray(content) &&
   content.some(
     (block) =>
       block.type === "toolCall" &&
       block.name === "message" &&
+      block.arguments.action !== "react" &&
       isMutatingToolCall(block.name, block.arguments),
   );
 
@@ -211,7 +218,7 @@ export function collectCheckpointMessages(
         text,
         entryId: entry!.id,
         ...(origin === "User" && answered && answersLatest && text.length <= SHORT_REPLY_CHARS
-          ? { answered: sliceUtf16Safe(answered, -ANSWERED_TAIL_CHARS) }
+          ? { answered: shortenAnswered(answered) }
           : {}),
       });
     }

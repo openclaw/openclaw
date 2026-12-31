@@ -226,7 +226,9 @@ struct ChatModelSignInTests {
         #expect(!asked.contains("2 wizard.next"))
         #expect(model.sessionID == nil)
         if kind != .close {
-            #expect(model.outcome == .ended(status: kind == .cancelForgotten ? nil : "cancelled", error: nil))
+            #expect(model.outcome == (kind == .cancelForgotten ? .unconfirmed : .ended(
+                status: "cancelled",
+                error: nil)))
         }
     }
 

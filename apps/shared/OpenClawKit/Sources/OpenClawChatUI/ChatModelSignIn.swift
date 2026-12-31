@@ -324,7 +324,7 @@ final class ChatModelSignInModel {
             try await self.closeSession(id)
         } catch where Self.isUnknownSession(error) && (!self.busy || self.step != nil) {
             if await self.retireIfContextLost(id) { return }
-            await self.finish(id, status: nil, error: nil)
+            await self.finish(id, .unconfirmed)
         } catch {
             if await !self.canCancelLater(), await self.retireIfContextLost(id) { return }
             if self.sessionID == id, !self.closed {

@@ -12,6 +12,7 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
+import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
@@ -19,9 +20,7 @@ import {
   isEngineCompactionDeclined,
   claimSwitchSummary,
   endHeldSummaryWait,
-  keepCompactionCancel,
   skipsHeldSummary,
-  takeCompactionCancel,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
@@ -304,6 +303,18 @@ export function createRequestBoundaryCompaction(params: {
     const { agentId, sessionKey } = params.postCompaction ?? {};
     const idleKey =
       agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
+    if (
+      idleKey &&
+      sessionKey &&
+      isPromptCacheKeepWarmSessionKey(sessionKey) &&
+      !isIdleSummaryDisabled(params.postCompaction?.config) &&
+      params.session.sessionManager.isNearHistoryGuard(historyLimits)
+    ) {
+      promptCacheKeepWarmState.nearHistoryGuard.add(idleKey);
+    } else if (idleKey) {
+      promptCacheKeepWarmState.nearHistoryGuard.delete(idleKey);
+    }
+    const guardDroppedHistory = historyGuard.shouldCompact && historyGuard.historyDropped;
     const finishCompaction = async (
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
       idle: PromptCacheIdleCompaction | undefined,
@@ -349,6 +360,7 @@ export function createRequestBoundaryCompaction(params: {
       throw new RequestBoundaryCompactedSignal();
     };
     let startAnnounced = false;
+    const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       source: {
@@ -381,9 +393,9 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        reason: compactionReason,
         ...(historyGuard.shouldCompact && !idle
           ? {
-              reason: "history_guard" as const,
               historyGuardLimits:
                 params.session.sessionManager.getHistoryGuardLimits(historyLimits),
             }
@@ -425,13 +437,16 @@ export function createRequestBoundaryCompaction(params: {
       ) {
         if (
           running.sent &&
-          coversCompactionTrigger(running.sent.tokensBefore, softTriggerTokens) &&
+          (historyGuard.shouldCompact
+            ? manager.fitsHistoryGuardFrom(running.sent.firstKeptEntryId, historyLimits)
+            : coversCompactionTrigger(running.sent.tokensBefore, softTriggerTokens)) &&
           manager[sessionManagerReadTranscriptEntry](running.sent.throughEntryId) &&
           !isIdleSummaryDisabled(params.postCompaction?.config)
         ) {
           const waitedFrom = Date.now();
           const announced = params.session[agentSessionAnnounceCompaction](
             Boolean(params.hookContext),
+            compactionReason,
           );
           let settled = false;
           running.awaited = true;
@@ -462,7 +477,7 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let heldSummaryTried = false;
-    let vetoed = takeCompactionCancel(params.runId);
+    let vetoed = false;
     const applyHeldSummary = async (
       active: boolean,
       transport?: CompactionTransportBudget,
@@ -549,11 +564,16 @@ export function createRequestBoundaryCompaction(params: {
             previousRoute.model !== idle.route.model
           : model.provider !== idle.route.provider || model.id !== idle.route.model;
         const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
+        const guardNeedsNewSummary =
+          guardDroppedHistory ||
+          (historyGuard.shouldCompact &&
+            !manager.fitsHistoryGuardFrom(idle.result.firstKeptEntryId, historyLimits));
         // The summary is plain text: any auth profile on the same model can apply it.
-        const ineligible = otherModel || disabled || historyGuard.shouldCompact;
+        const ineligible = otherModel || disabled || guardNeedsNewSummary;
         const boundarySafe = params.isToolBoundarySafe?.() === true;
         const covers =
           previousRoute !== undefined ||
+          historyGuard.shouldCompact ||
           coversCompactionTrigger(idle.result.tokensBefore, softTriggerTokens);
         const mayApply =
           !ineligible &&
@@ -578,7 +598,7 @@ export function createRequestBoundaryCompaction(params: {
           assertActive();
           if (!readable && stale) {
             discard();
-            const reason = historyGuard.shouldCompact
+            const reason = guardNeedsNewSummary
               ? "history guard requires compaction"
               : "the history or route changed";
             log.debug(`Discarded the idle summary for ${redactIdentifier(sessionKey)}: ${reason}`);
@@ -696,9 +716,6 @@ export function createRequestBoundaryCompaction(params: {
     // history would pay for all of it again, so the request is rebuilt as a bounded view. A summary
     // that is still valid stays held for a later compaction.
     if (endHeldSummaryWait(params.runId)) {
-      if (vetoed) {
-        keepCompactionCancel(params.runId);
-      }
       log.info(
         `Rebuilding a cold return without its idle summary for ${redactIdentifier(sessionKey)}`,
       );
@@ -866,7 +883,7 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    const mayUseHeldSummary = boundarySafe && !historyGuard.shouldCompact && !heldSummaryTried;
+    const mayUseHeldSummary = boundarySafe && !guardDroppedHistory && !heldSummaryTried;
     using announced = mayUseHeldSummary ? await settleRunningSummary() : undefined;
     if (mayUseHeldSummary) {
       await applyHeldSummary(true, transportBudget, announced);

@@ -56,6 +56,17 @@ class NetworkMonitorTest {
   }
 
   @Test
+  fun defaultSwitchToAnAttachedNetworkWakesOnce() {
+    var wakes = 0
+    val monitor = registerMonitor { wakes += 1 }
+    val cellular = ShadowNetwork.newInstance(2)
+    monitor.defaultCallback.onAvailable(ShadowNetwork.newInstance(1))
+    assertEquals(0, wakes)
+    repeat(2) { monitor.defaultCallback.onAvailable(cellular) }
+    assertEquals(1, wakes)
+  }
+
+  @Test
   fun requestIncludesPrivateLanAndVpnButRetainsAppVisibleConstraints() {
     val request = registerMonitor {}.request
     assertTrue(request.canBeSatisfiedBy(capabilities(NetworkCapabilities.TRANSPORT_WIFI)))
@@ -97,6 +108,7 @@ class NetworkMonitorTest {
 class RecordingGatewayConnectivityManager : ShadowConnectivityManager() {
   lateinit var request: NetworkRequest
   lateinit var callback: ConnectivityManager.NetworkCallback
+  lateinit var defaultCallback: ConnectivityManager.NetworkCallback
 
   @Implementation
   override fun registerNetworkCallback(
@@ -106,5 +118,10 @@ class RecordingGatewayConnectivityManager : ShadowConnectivityManager() {
     this.request = request
     callback = networkCallback
     super.registerNetworkCallback(request, networkCallback)
+  }
+
+  @Implementation
+  override fun registerDefaultNetworkCallback(networkCallback: ConnectivityManager.NetworkCallback) {
+    defaultCallback = networkCallback
   }
 }
