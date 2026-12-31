@@ -70,6 +70,12 @@ export function buildBaseOptions(
   return copyProviderAcceptanceObserver(options, baseOptions);
 }
 
+export function resolvePositiveModelMaxTokens(maxTokens: number | undefined): number | undefined {
+  return typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
+    ? maxTokens
+    : undefined;
+}
+
 export function clampMaxTokensToModel(model: Model, requestedMaxTokens: number): number;
 export function clampMaxTokensToModel(
   model: Model,
@@ -82,11 +88,8 @@ export function clampMaxTokensToModel(
   if (requestedMaxTokens === undefined) {
     return undefined;
   }
-  const modelMaxTokens = model.maxTokens;
   const effectiveModelMaxTokens =
-    typeof modelMaxTokens === "number" && Number.isFinite(modelMaxTokens) && modelMaxTokens > 0
-      ? modelMaxTokens
-      : requestedMaxTokens;
+    resolvePositiveModelMaxTokens(model.maxTokens) ?? requestedMaxTokens;
   return Math.max(1, Math.min(requestedMaxTokens, effectiveModelMaxTokens));
 }
 
