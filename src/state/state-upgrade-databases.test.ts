@@ -1,6 +1,7 @@
 import childProcess, { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -359,6 +360,11 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
     const refused = /writable by group or others.*set TMPDIR/s;
     await expect(withArtifactPreservingStateReads(discover, options)).rejects.toThrow(refused);
     await expect(withArtifactPreservingStateReads(prepare, options)).rejects.toThrow(refused);
+    const missing = `${relative}/../missing`;
+    vi.stubEnv("TMPDIR", missing);
+    await expect(withArtifactPreservingStateReads(discover, options)).rejects.toThrow(
+      `snapshot staging root ${missing}:`,
+    );
     expect(fs.readdirSync(parent)).toEqual([]);
 
     fs.chmodSync(parent, 0o1770);
@@ -502,14 +508,19 @@ it("refuses preview when a custom store cannot stabilize", async () => {
   expectUnchanged();
 });
 
-it.each(["open", "read"])(
-  "stops preview on private image %s errors without losing the custom store",
-  async (phase) => {
+it.each([
+  ["open", 14],
+  ["read", 10],
+  ["open", 13],
+  ["read", 13],
+] as const)(
+  "stops preview on private image %s error %i without losing the custom store",
+  async (phase, errcode) => {
     const { discover, expectUnchanged } = createCustomPreviewStore();
     const open = nodeSqlite.openNodeSqliteDatabase;
     const error = Object.assign(new Error("private storage unavailable"), {
       code: "ERR_SQLITE_ERROR",
-      errcode: phase === "open" ? 14 : 10,
+      errcode,
     });
     const locations: string[] = [];
     vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation(
@@ -528,9 +539,23 @@ it.each(["open", "read"])(
         return db;
       },
     );
-    await expect(
-      withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
-    ).rejects.toBe(error);
+    const result = withArtifactPreservingStateReads(discover, {
+      agentDatabases: true,
+      temporary: true,
+    });
+    if (errcode === 13) {
+      await expect(result).rejects.toMatchObject({
+        cause: error,
+        message: expect.stringContaining("free disk space/quota"),
+      });
+      const selector = process.platform === "win32" ? "TEMP" : "TMPDIR";
+      await expect(result).rejects.toThrow(`set ${selector} to a writable filesystem`);
+      const parent =
+        process.platform === "win32" ? path.resolve(tmpdir()) : fs.realpathSync.native(tmpdir());
+      await expect(result).rejects.toThrow(`snapshot staging root ${parent}:`);
+    } else {
+      await expect(result).rejects.toBe(error);
+    }
     expect(locations).toHaveLength(1);
     expect(fs.existsSync(locations[0]!)).toBe(false);
     expectUnchanged();

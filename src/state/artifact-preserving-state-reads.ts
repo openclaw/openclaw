@@ -25,7 +25,7 @@ export const artifactPreservingReads = resolveGlobalSingleton(
           agentDatabases: boolean;
           temporary?: boolean;
           readers: Set<() => void>;
-          snapshotReaders?: WeakSet<DatabaseSync>;
+          snapshotReaders?: WeakMap<DatabaseSync, string>;
           privateRoots: Set<string>;
           snapshots: Map<
             string,

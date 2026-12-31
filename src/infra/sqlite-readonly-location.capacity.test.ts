@@ -113,7 +113,7 @@ it("matches an absolute worker path to the relative temporary root used by the p
   });
 });
 
-it.skipIf(process.platform === "win32" || process.platform === "android")(
+it.skipIf(process.platform === "win32")(
   "reports TMPDIR when the preview uses the physical path of its temporary parent",
   () => {
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);

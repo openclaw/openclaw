@@ -109,7 +109,7 @@ export function sqliteSnapshotStagingError(
   const configuredTemp = tmpdir();
   const temporary = normalizeRoot(configuredTemp);
   const physical =
-    process.platform === "win32" || process.platform === "android" || root === temporary
+    process.platform === "win32" || root === temporary
       ? temporary
       : realpathOrUndefined(configuredTemp);
   const isTemporary = () => root === temporary || root === physical;
@@ -120,7 +120,8 @@ export function sqliteSnapshotStagingError(
   const privateRootVariable =
     process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? "TMPDIR" : "XDG_CACHE_HOME";
   const selector = isTemporary() ? temporaryVariable : privateRootVariable;
-  const message = `${cause instanceof Error ? cause.message : String(cause)}${sqliteErrcode !== undefined ? ` (SQLite errcode=${sqliteErrcode})` : ""}; snapshot staging root ${root}${capacityDetail}: ${guidance} or set ${selector} to a writable filesystem`;
+  const displayRoot = allocation && tempDir === configuredTemp ? tempDir : root;
+  const message = `${cause instanceof Error ? cause.message : String(cause)}${sqliteErrcode !== undefined ? ` (SQLite errcode=${sqliteErrcode})` : ""}; snapshot staging root ${displayRoot}${capacityDetail}: ${guidance} or set ${selector} to a writable filesystem`;
   const error =
     capacity && !cleanupFailure && readSqliteInspectionOperation(cause) !== "source"
       ? new SqliteSnapshotCapacityError(message, { cause })

@@ -16,7 +16,6 @@ import {
 import { readCustodiedDrainedSqliteSource } from "../state/openclaw-state-maintenance-context.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "./node-sqlite.js";
-import { withSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
 import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import { prepareSqliteSnapshotFromLiveOwner } from "./sqlite-live-snapshot.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
@@ -84,10 +83,7 @@ function snapshotParent(temporary = isTemporaryStateRead()): string {
   }
   let parent = tmpdir();
   try {
-    parent =
-      process.platform === "win32" || process.platform === "android"
-        ? path.resolve(parent)
-        : fs.realpathSync.native(parent);
+    parent = process.platform === "win32" ? path.resolve(parent) : fs.realpathSync.native(parent);
     assertSafeTempAncestors(
       path.join(parent, SQLITE_SNAPSHOT_PREFIX),
       { purpose: "worker", requireTrustedOwner: true },
@@ -225,10 +221,15 @@ export function openSqliteReadOnlyDatabase(
   const location =
     snapshot?.location ??
     (drained ? resolveImmutableSqliteFileUri(sourceIdentity.canonicalPath) : pathname);
-  const open = () => openNodeSqliteDatabase(location, { ...options, readOnly: true });
-  const db = snapshot && scope.temporary ? withSqliteInspectionOperation("snapshot", open) : open();
-  if (snapshot && scope.temporary) {
-    (scope.snapshotReaders ??= new WeakSet()).add(db);
+  const directory = snapshot && scope.temporary ? path.dirname(snapshot.location) : undefined;
+  let db;
+  try {
+    db = openNodeSqliteDatabase(location, { ...options, readOnly: true });
+  } catch (error) {
+    throw directory ? sqliteSnapshotStagingError(directory, error) : error;
+  }
+  if (directory) {
+    (scope.snapshotReaders ??= new WeakMap()).set(db, directory);
   }
   const dispose = db.close.bind(db);
   native.close = () => {

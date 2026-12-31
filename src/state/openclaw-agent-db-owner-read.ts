@@ -16,8 +16,12 @@ import {
   invalidateSqliteSchemaFacts,
   runSqliteReadOperationSync,
 } from "../infra/sqlite-schema-facts.js";
-import { isSqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-error.js";
+import {
+  hasSqliteSnapshotCapacityCode,
+  isSqliteSnapshotCapacityError,
+} from "../infra/sqlite-snapshot-capacity-error.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { sqliteSnapshotStagingError } from "../infra/sqlite-snapshot-staging.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { artifactPreservingReads } from "./artifact-preserving-state-reads.js";
 import { agentDatabaseBorrowers as cache } from "./openclaw-agent-db-borrower.js";
@@ -124,12 +128,18 @@ export function inspectOpenClawAgentDatabaseOwner(
   } catch (error) {
     const scope = artifactPreservingReads.getStore();
     if (scope && scope.temporary) {
-      const failure =
-        db && scope.snapshotReaders?.has(db) ? classifyGatewayStorageFailure(error) : undefined;
+      const directory = db && scope.snapshotReaders?.get(db);
+      const failure = directory ? classifyGatewayStorageFailure(error) : undefined;
       if (
-        failure === "SQLITE_IOERR" ||
-        failure === "SQLITE_FULL" ||
-        failure === "SQLITE_READONLY" ||
+        directory &&
+        (failure === "SQLITE_IOERR" ||
+          failure === "SQLITE_FULL" ||
+          failure === "SQLITE_READONLY" ||
+          (error instanceof Error && hasSqliteSnapshotCapacityCode(error)))
+      ) {
+        throw sqliteSnapshotStagingError(directory, error);
+      }
+      if (
         readSqliteInspectionOperation(error) === "snapshot" ||
         isSqliteSnapshotCapacityError(error) ||
         error instanceof SqliteReadOnlyInspectionContentionError ||
