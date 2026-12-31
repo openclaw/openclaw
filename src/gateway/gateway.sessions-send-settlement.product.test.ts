@@ -95,20 +95,15 @@ it.for<Scenario>([
             if (!message) {
               return "SENDER_DONE";
             }
-            respond(
-              response,
-              {
-                name: "sessions_send",
-                args: {
-                  sessionKey: receiver,
-                  message,
-                  mode: steer ? "steer" : "followup",
-                  timeoutSeconds: scenario === "run-fails" ? 30 : 0,
-                },
+            respond(response, {
+              name: "sessions_send",
+              args: {
+                sessionKey: receiver,
+                message,
+                mode: steer ? "steer" : "followup",
+                timeoutSeconds: scenario === "run-fails" ? 30 : 0,
               },
-              undefined,
-              reused ? "call_0" : undefined,
-            );
+            });
             return undefined;
           }
           if (yields && users.includes(busyTask) && !waiting) {
@@ -183,7 +178,8 @@ it.for<Scenario>([
       const createTool = sendTool.createSessionsSendTool;
       using tools = vi.spyOn(sendTool, "createSessionsSendTool").mockImplementation((options) => ({
         ...createTool(options),
-        execute: (...args) => createTool(options).execute(...args),
+        execute: (toolCallId, ...args) =>
+          createTool(options).execute(reused ? "call_0" : toolCallId, ...args),
       }));
 
       const captureSource = recoverySource.captureOrdinaryOperatorRecoverySource;
