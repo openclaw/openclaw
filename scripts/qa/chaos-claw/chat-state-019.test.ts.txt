@@ -30,6 +30,40 @@ function content(m:Dict){
   need(Array.isArray(m.content) && m.content.length===1 && m.content[0]?.type==="text" && typeof m.content[0].text==="string");
   return m.content[0].text as string;
 }
+// Observe only the CLI socket that forwards this import. The receiver never changes
+// a frame, supplies a result, or consults the server's outbound implementation.
+function incoming(data:WebSocket.RawData):Dict|undefined{
+  try{
+    const bytes=Array.isArray(data)?Buffer.concat(data):data instanceof ArrayBuffer?Buffer.from(data):data;
+    const f:unknown=JSON.parse(bytes.toString("utf8"));
+    return f && typeof f==="object" && !Array.isArray(f)?f as Dict:undefined;
+  }catch{return undefined;}
+}
+function wireObserver(locator:Dict){
+  let outbound=0,inbound=0,requestId="",responseId="",wireLocator="unobserved",status="unobserved",payload:unknown;
+  let detach=()=>{};
+  function beforeSend(socket:WebSocket,data:unknown){
+    // The stock client sends its encoded protocol request as a string. Do not retain unrelated frames.
+    if(typeof data!=="string" || !data.includes('"sessions.catalog.import"'))return;
+    let req:Dict;try{req=record(JSON.parse(data));}catch{return;}
+    if(req.type!=="req" || req.method!=="sessions.catalog.import")return;
+    outbound=Math.min(2,outbound+1);if(outbound!==1)return;
+    wireLocator=same(req.params,locator)?"match":"mismatch";
+    if(wireLocator!=="match" || !nonempty(req.id))return;
+    requestId=req.id;
+    const received=(data:WebSocket.RawData)=>{
+      const f=incoming(data);if(!f || f.type!=="res" || f.id!==requestId)return;
+      inbound=Math.min(2,inbound+1);if(inbound!==1)return;
+      responseId=f.id;status=f.ok===true?"ok":f.ok===false?"error":"invalid";
+      if(status==="ok")payload=f.payload;
+    };
+    socket.on("message",received);
+    detach=()=>{socket.off("message",received);payload=undefined;};
+  }
+  return {beforeSend,close:()=>detach(),snapshot:()=>({outbound,inbound,wireLocator,status,requestId,responseId,payload})};
+}
+function diagnostics(){return {cli:"unobserved",requests:0,locator:"unobserved",promise:"unobserved",outbound:0,
+  wireLocator:"unobserved",inbound:0,status:"unobserved",payload:"unobserved",fields:"unobserved"};}
 async function seed(project:string,count:number){
   const thread=randomUUID(),file=path.join(project,thread+".jsonl");
   const ids=[randomUUID(),randomUUID(),randomUUID()],texts=["Oldest","Latest question","Latest answer"].map(x=>x+" "+randomUUID()+".");
@@ -64,7 +98,10 @@ async function inspectSource(src:Awaited<ReturnType<typeof seed>>){
 it(title,{timeout:480000,retry:0},async()=>{
   const binding={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
   let stage="state",which="none",done=0,agents=0;
-  const cases:Dict[]=[];
+  const cases:Dict[]=[];let firstStop="none",diag=diagnostics();
+  function checked(site:string,ok:unknown):asserts ok{if(!ok){if(firstStop==="none")firstStop=site;need(false);}}
+  let observer:ReturnType<typeof wireObserver>|undefined;
+  const observations:{wire:ReturnType<typeof wireObserver>;which:string;diag:ReturnType<typeof diagnostics>}[]=[];
   let state:Awaited<ReturnType<typeof createOpenClawTestState>>|undefined,gw:Awaited<ReturnType<typeof startGatewayWithClient>>|undefined;
   let restore=()=>{};
   try{
@@ -81,13 +118,19 @@ it(title,{timeout:480000,retry:0},async()=>{
       plugins:{enabled:true,allow:["anthropic"],entries:{anthropic:{enabled:true}}}},configPath:state.configPath,token});
     await gw.server.startupSettled;
     vi.stubEnv("OPENCLAW_GATEWAY_PORT",String(gw.port));vi.stubEnv("OPENCLAW_GATEWAY_TOKEN",token);
-    const rpc=vi.spyOn(GatewayClient.prototype,"request"),wire=vi.spyOn(WebSocket.prototype,"send");
+    const rpc=vi.spyOn(GatewayClient.prototype,"request"),originalSend=WebSocket.prototype.send;
     const off=onAgentEvent(()=>{agents++;});
-    restore=()=>{off();wire.mockRestore();rpc.mockRestore();};
+    restore=()=>{for(const item of observations)item.wire.close();off();WebSocket.prototype.send=originalSend;rpc.mockRestore();};
+    WebSocket.prototype.send=function(this:WebSocket,data:unknown,...rest:unknown[]){
+      observer?.beforeSend(this,data);
+      return Reflect.apply(originalSend,this,[data,...rest]);
+    };
     const sessionKeys=new Set<string>();
     for(const [i,src] of sources.entries()){
       const small=i===1;which=small?"control":"bounded";stage="cli";
-      const from=rpc.mock.calls.length,begin=wire.mock.calls.length,previous=globalThis.console;
+      const from=rpc.mock.calls.length,previous=globalThis.console;
+      const locator={catalogId:"claude",threadId:src.thread,hostId:"gateway:local"};
+      const wire=wireObserver(locator);diag=diagnostics();observations.push({wire,which,diag});observer=wire;
       const chunks:Buffer[]=[];let size=0;
       const stdout=new Writable({write(chunk,_enc,cb){const buf=Buffer.from(chunk);size+=buf.length;
         if(size>65536){cb(Error("Output limit"));return;}chunks.push(buf);process.stdout.write(buf);cb();}});
@@ -95,23 +138,38 @@ it(title,{timeout:480000,retry:0},async()=>{
         globalThis.console=new Console({stdout,stderr:process.stderr,colorMode:false});
         const program=new Command("openclaw");registerStatusHealthSessionsCommands(program);
         await program.parseAsync(["node","openclaw","sessions","import","claude",src.thread,"--host","gateway:local"]);
-      }finally{globalThis.console=previous;stdout.end();}
+        diag.cli="returned";
+      }catch{diag.cli="threw";}finally{observer=undefined;globalThis.console=previous;stdout.end();}
       stage="rpc";
-      // Both spies call through. Match the real CLI promise and the actual socket response by request ID.
-      const importCalls=rpc.mock.calls.slice(from).flatMap(([method,param],j)=>method==="sessions.catalog.import"?[{param,j:from+j}]:[]);
-      const locator={catalogId:"claude",threadId:src.thread,hostId:"gateway:local"};
-      need(importCalls.length===1 && same(importCalls[0]!.param,locator));const returned=rpc.mock.results[importCalls[0]!.j];
-      need(returned?.type==="return");const res=record(await returned.value);
-      const frames:Dict[]=[];for(const [raw] of wire.mock.calls.slice(begin)){
-        const s=typeof raw==="string"?raw:Buffer.isBuffer(raw)?raw.toString("utf8"):"";if(!s.startsWith("{"))continue;
-        const frame=record(JSON.parse(s));if(frame.type==="req" || frame.type==="res")frames.push(frame);
+      // Inspect the same original promise even if Commander threw after a denied RPC.
+      const importsHere=rpc.mock.calls.slice(from).flatMap(([method,param],j)=>method==="sessions.catalog.import"?[{param,j:from+j}]:[]);
+      diag.requests=Math.min(2,importsHere.length);
+      if(importsHere.length===1)diag.locator=same(importsHere[0]!.param,locator)?"match":"mismatch";
+      let resolved:unknown;
+      if(importsHere.length===1){
+        const returned=rpc.mock.results[importsHere[0]!.j];
+        if(returned?.type==="throw")diag.promise="threw";
+        else if(returned?.type==="return" && returned.value && typeof returned.value.then==="function"){
+          try{resolved=await returned.value;diag.promise="resolved";}catch{diag.promise="rejected";}
+        }else diag.promise="not-returned";
       }
-      const requests=frames.filter(f=>f.type==="req" && f.method==="sessions.catalog.import");need(requests.length===1);
-      const req=requests[0]!;need(nonempty(req.id) && same(req.params,locator));
-      const responses=frames.filter(f=>f.type==="res" && f.id===req.id);need(responses.length===1 && responses[0]!.ok===true && same(responses[0]!.payload,res));
-      const key=res.sessionKey;need(nonempty(key) && !sessionKeys.has(key));sessionKeys.add(key);
-      const n=small?3:2,total=small?4:50000;
-      need(same(res,{sessionKey:key,created:true,importedItems:n,totalItems:total,complete:small}));
+      const seen=wire.snapshot();
+      Object.assign(diag,{outbound:seen.outbound,inbound:seen.inbound,wireLocator:seen.wireLocator,status:seen.status});
+      if(diag.promise==="resolved" && seen.inbound===1 && seen.status==="ok")
+        diag.payload=same(seen.payload,resolved)?"match":"mismatch";
+      checked("cli-request-count",importsHere.length===1);
+      checked("locator",diag.locator==="match");
+      checked("promise",diag.promise==="resolved");
+      checked("outbound-count",seen.outbound===1);
+      checked("locator",seen.wireLocator==="match" && nonempty(seen.requestId));
+      checked("inbound-count",seen.inbound===1 && seen.responseId===seen.requestId);
+      checked("response-status",seen.status==="ok");
+      checked("payload-match",diag.payload==="match");
+      const res=resolved && typeof resolved==="object" && !Array.isArray(resolved)?resolved as Dict:{};
+      const key=res.sessionKey,n=small?3:2,total=small?4:50000;
+      const correct=nonempty(key) && !sessionKeys.has(key) && same(res,{sessionKey:key,created:true,importedItems:n,totalItems:total,complete:small});
+      diag.fields=correct?"match":"mismatch";checked("result-fields",correct);need(nonempty(key));sessionKeys.add(key);
+      checked("cli-return",diag.cli==="returned");
       stage="stdout";const output=Buffer.concat(chunks).toString("utf8"),lines=output.split(/\r?\n/u);
       const line="Imported claude/gateway:local/"+src.thread+" -> "+key+": "+n+" new / "+total+" source items"+(small?"":" ("+warning+")");
       need(lines.filter(x=>x.startsWith("Imported ")).length===1 && lines.filter(x=>x===line).length===1 && lines.filter(x=>x===summary).length===1 &&
@@ -135,10 +193,13 @@ it(title,{timeout:480000,retry:0},async()=>{
       });
       const oldestCopies=messages.filter(x=>content(x.m)===src.texts[0]).length;
       need(oldestCopies===(small?1:0));
-      cases.push({thread:hash(src.thread),source,wire:{request:hash(req.id),reply:hash(String(responses[0]!.id)),key:hash(key),created:res.created,imported:res.importedItems,total:res.totalItems,complete:res.complete},
+      cases.push({thread:hash(src.thread),source,wire:{request:hash(seen.requestId),reply:hash(seen.responseId),key:hash(key),created:res.created,imported:res.importedItems,total:res.totalItems,complete:res.complete},
         stdout:{key:hash(key),line:true,warning:small?0:1,imported:1,failed:0},store:{key:hash(scope.sessionKey),sid:hash(entry.sessionId),count:messages.length,notice:hash(first.row),kept,oldestCopies,noBindings:true,noUpstream:true}});
       done++;
     }
+    // Keep listeners on their original sockets through both invocations; reject any late duplicate.
+    for(const item of observations){const s=item.wire.snapshot();
+      if(s.inbound!==1){which=item.which;stage="rpc";diag=item.diag;diag.inbound=s.inbound;checked("inbound-count",false);}}
     stage="effects";
     const forbidden=rpc.mock.calls.filter(([m])=>["sessions.catalog.continue","chat.send","agent","agent.run"].includes(m)).length;
     const imports=rpc.mock.calls.filter(([m])=>m==="sessions.catalog.import").length;
@@ -146,7 +207,7 @@ it(title,{timeout:480000,retry:0},async()=>{
     const encoded=JSON.stringify({...binding,cases,imports,forbidden,agents});need(Buffer.byteLength(encoded)<=6000);
     await fs.writeFile("/evidence/case.tmp",encoded,{flag:"wx"});await fs.rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
   }finally{
-    try{await fs.writeFile("/evidence/diagnostic.json",JSON.stringify({...binding,stage,which,done}),{flag:"wx"});}
+    try{await fs.writeFile("/evidence/diagnostic.json",JSON.stringify({...binding,stage,which,done,firstStop:firstStop==="none" && stage!=="complete"?stage:firstStop,rpc:diag}),{flag:"wx"});}
     finally{restore();try{if(gw)await disconnectGatewayClient(gw.client);}finally{try{if(gw)await gw.server.close({reason:"Fixture finished"});}finally{vi.unstubAllEnvs();if(state)await state.cleanup();}}}
   }
 });

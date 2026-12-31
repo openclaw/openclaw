@@ -167,7 +167,7 @@ original
 git --git-dir="$stock/.git" --work-tree="$root/app" diff --quiet HEAD --
 install -m 0444 "$assets/chat-state-019.test.ts.txt" "$suite"
 patched() {
-  printf '%s  %s\n' 6da3ca6ad9e27bc09732e06fa10e85e4cfec4349f41c5758a79499ffde7b5b6a "$suite" \
+  printf '%s  %s\n' 71ba3f700dfaeb245919ee7ebf348874bb03cb0149b718f1176f8403be9ed1f2 "$suite" \
     1cdc0eb1434bee87b9ff8ffd9c1859e63a00aea15b03f96d51bd6afb982c4c99 pnpm-lock.yaml \
     8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 "$root/tool/pnpm" | sha256sum -c --status
 }
