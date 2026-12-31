@@ -4080,16 +4080,23 @@ describe("prepareCliRunContext", () => {
         "Batch number: 784",
       );
       singleUse = false;
-      const isolated = fixture.createSession();
+      const isolated = {
+        ...sessionTarget,
+        sessionId: "isolated-native-history",
+        sessionKey: "agent:main:subagent:isolated-native-history",
+      };
+      await upsertSessionEntryCore(isolated, { sessionId: isolated.sessionId, updatedAt: 1 });
+      const isolatedManager = await SessionManager.openAsync(isolated, dir);
+      await isolatedManager.appendMessageAsync(makeUserMessage(child.prompt, 2));
       expect(
         (
           await fixture.prepare({
             ...child,
-            sessionId: isolated.sessionTarget.sessionId,
-            sessionTarget: isolated.sessionTarget,
-            sessionKey: isolated.sessionTarget.sessionKey,
-            sessionFile: isolated.sessionFile,
-            sessionEntry: { sessionId: isolated.sessionTarget.sessionId, updatedAt: 1 },
+            sessionId: isolated.sessionId,
+            sessionTarget: isolated,
+            sessionKey: isolated.sessionKey,
+            sessionFile: isolated.sessionKey,
+            sessionEntry: { sessionId: isolated.sessionId, updatedAt: 1 },
           })
         ).openClawHistoryPrompt,
       ).toBeUndefined();
