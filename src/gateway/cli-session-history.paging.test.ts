@@ -7,6 +7,7 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
+import { buildCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -1263,3 +1264,66 @@ it.each([{}, { incognito: true as const }])(
     });
   },
 );
+
+it.each([
+  {
+    name: "a legacy note on the repeated prompt",
+    nativeSecond: `${buildCliSessionDriftNote(["prompt-tools"])}\n\ncontinue`,
+    nativeFirst: true,
+    pages: 2,
+  },
+  { name: "an earlier local repeat missing from Claude", nativeSecond: "continue", pages: 1 },
+  {
+    name: "a later local repeat missing from Claude",
+    nativeSecond: "continue",
+    later: true,
+    pages: 1,
+  },
+])("expands an incognito stop like the full reader with $name", async (item) => {
+  await withPagingHistory("cli-stopped-canonical", async (fixture) => {
+    const { scope, entry, readers, filePath, homeDir } = fixture;
+    const partial = "A one. A still";
+    await fixture.setEvents([
+      ...(item.later
+        ? [promptLocal("second", null, "continue", 3_000, "run-1")]
+        : [
+            promptLocal("first", null, "continue", 1_000, "run-0"),
+            promptLocal("second", "first", "continue", 3_000, "run-1"),
+          ]),
+      stoppedLocal("stopped", "second", partial, 5_000, "run-1"),
+      ...(item.later ? [promptLocal("later", "stopped", "continue", 7_000, "run-2")] : []),
+    ]);
+    await fs.writeFile(
+      filePath,
+      [
+        ...(item.nativeFirst ? [native("native-first", "continue", 1_001, "user")] : []),
+        ...(item.nativeFirst ? [native("native-first-reply", "A one.", 2_000)] : []),
+        native("native-second", item.nativeSecond, 3_001, "user"),
+        ...(item.nativeFirst ? [] : [native("native-second-reply", "A one.", 4_000)]),
+      ].join("\n"),
+    );
+    await fixture.owner.run(fixture.target.database, async () => {
+      const params = {
+        ...historyParams({ scope, entry }, homeDir),
+        entry: { ...entry, incognito: true as const },
+      };
+      const full = await withCliReader(params, readers, (cli) =>
+        cli.readers.readSessionMessageByIdAsync(scope, "stopped"),
+      );
+      const readPage = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+      const direct = await readChatHistoryMessageFromReaders(
+        { ...params, sessionId: scope.sessionId, messageId: "stopped" },
+        {
+          ...readers,
+          readHistoryRevision: undefined,
+          readSessionMessagesPageWithStatsAsync: readPage,
+        },
+      );
+      const texts = (result: typeof direct) =>
+        readAssistantDisplayContent(asOptionalRecord(result.message)).map((block) => block.text);
+      expect(texts(full)).toEqual([partial]);
+      expect(texts(direct)).toEqual(texts(full));
+      expect(readPage).toHaveBeenCalledTimes(item.pages);
+    });
+  });
+});

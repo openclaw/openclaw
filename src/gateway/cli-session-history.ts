@@ -25,9 +25,13 @@ import {
 } from "./chat-display-projection.history.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import {
+  createCliHistoryRow,
+  DEDUPE_TIMESTAMP_WINDOW_MS,
   resolveImportedExternalIdentityKey,
   type CliHistoryIndex,
+  type HistoryRow,
 } from "./cli-session-history-index-policy.js";
+import { toCliCoverageUserTurn } from "./cli-session-history-index.coverage.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
   resolveClaudeCliHistorySource,
@@ -615,35 +619,8 @@ function withUncoveredText(
   };
 }
 
-const BOUNDED_STOPPED_LOCAL_PAGES = 8;
+const BOUNDED_STOPPED_LOCAL_ROWS = 200;
 const BOUNDED_STOPPED_NATIVE_TAIL_BYTES = 8 * 1024 * 1024;
-
-function messageText(message: unknown): string {
-  const record = asOptionalRecord(message);
-  const content = record?.content;
-  const parts =
-    typeof content === "string"
-      ? [content]
-      : Array.isArray(content)
-        ? content.flatMap((block) => {
-            const text = asOptionalRecord(block)?.text;
-            return typeof text === "string" ? [text] : [];
-          })
-        : [];
-  return parts.join("\n").replace(/\s+/g, " ").trim();
-}
-
-function readMessageTimestamp(message: unknown): number | undefined {
-  const timestamp = asOptionalRecord(message)?.timestamp;
-  if (typeof timestamp === "number" && Number.isFinite(timestamp)) {
-    return timestamp;
-  }
-  if (typeof timestamp === "string") {
-    const parsed = Date.parse(timestamp);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  return undefined;
-}
 
 async function readBoundedIncognitoStoppedMessage(
   params: ChatHistoryMessageParams,
@@ -674,117 +651,68 @@ async function readBoundedIncognitoStoppedMessage(
   if (!source) {
     return undefined;
   }
-  const localBySeq = new Map<number, unknown>();
-  let originalSeq: number | undefined;
-  let beforeSeq: number | undefined = missing.seq + 1;
-  for (let pageIndex = 0; pageIndex < BOUNDED_STOPPED_LOCAL_PAGES; pageIndex += 1) {
-    const page = await readers.readSessionMessagesPageWithStatsAsync(scope, {
-      offset: 0,
-      beforeSeq,
-      maxMessages: 65,
-      maxBytes: 1024 * 1024,
-      allowOversizedFirst: true,
-      allowResetArchiveFallback: true,
-      readOnly: true,
-    });
-    if (!page.messages.length) {
-      break;
-    }
-    for (const message of page.messages) {
-      const seq = readChatHistoryMessageSeq(message);
-      if (seq !== undefined && seq <= missing.seq) {
-        localBySeq.set(seq, message);
-        const meta = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
-        if (meta?.idempotencyKey === `${runId}:user`) {
-          originalSeq = seq;
-        }
-      }
-    }
-    const oldest = readChatHistoryMessageSeq(page.messages[0]);
-    if (originalSeq !== undefined || oldest === undefined || oldest <= 1) {
-      break;
-    }
-    beforeSeq = oldest;
-  }
-  if (originalSeq === undefined) {
+  const { messages, totalMessages } = await readers.readSessionMessagesPageWithStatsAsync(scope, {
+    offset: 0,
+    beforeSeq: missing.seq + 1 + BOUNDED_STOPPED_LOCAL_ROWS / 2,
+    maxMessages: BOUNDED_STOPPED_LOCAL_ROWS,
+    maxBytes: 1024 * 1024,
+    allowOversizedFirst: true,
+    allowResetArchiveFallback: true,
+    readOnly: true,
+  });
+  const locals = messages.map((message) => ({
+    message,
+    seq: readChatHistoryMessageSeq(message) ?? 0,
+  }));
+  const rows = locals.map(({ message, seq }) => createCliHistoryRow(message, seq, seq));
+  const prompts = rows.filter((row) => row.role === "user" && row.id <= missing.seq!);
+  const prompt = prompts.find((row) => toCliCoverageUserTurn(row).runId === runId);
+  const isPast = (row: HistoryRow, direction: 1 | -1) =>
+    typeof prompt?.timestamp === "number" &&
+    row.timestamp !== null &&
+    (row.timestamp - prompt.timestamp) * direction > 2 * DEDUPE_TIMESTAMP_WINDOW_MS;
+  const [oldest, newest] = [rows[0], rows.at(-1)];
+  if (
+    !prompt?.text ||
+    !oldest ||
+    !newest ||
+    (oldest.id > 1 && !isPast(oldest, -1)) ||
+    (newest.id < totalMessages && !isPast(newest, 1))
+  ) {
     return undefined;
   }
-  const promptText = messageText(localBySeq.get(originalSeq));
-  const turnPromptTexts = new Set(
-    [...localBySeq.entries()]
-      .filter(([seq, message]) => seq >= originalSeq! && asOptionalRecord(message)?.role === "user")
-      .map(([, message]) => messageText(message))
-      .filter(Boolean),
-  );
-  const promptTimestamp = readMessageTimestamp(localBySeq.get(originalSeq));
+  const turnTexts = new Set(prompts.filter(({ id }) => id >= prompt.id).map(({ text }) => text));
+  const nativeTexts: string[] = [];
   const nativeStartOffset = Math.max(0, source[2] - BOUNDED_STOPPED_NATIVE_TAIL_BYTES);
+  let readWholeWindow = nativeStartOffset === 0;
+  const coverage = nativeAnswerCoverage();
   const index = new MemoryCliSessionHistoryIndex();
   try {
-    let sawPrompt = false;
-    let repeatedTurnPrompt = false;
-    let earliestNativeTimestamp: number | undefined;
-    const nativePromptCounts = new Map<string, number>();
     const complete = await visitClaudeCliSessionMessages(
       source[0],
       native,
-      (message) => {
-        const timestamp = readMessageTimestamp(message);
-        if (
-          timestamp !== undefined &&
-          (earliestNativeTimestamp === undefined || timestamp < earliestNativeTimestamp)
-        ) {
-          earliestNativeTimestamp = timestamp;
+      (message, responseId) => {
+        const row = createCliHistoryRow(message, index.importedCount);
+        const text = [row.text, row.drift_text].find((value) => turnTexts.has(value));
+        if (row.role === "user" && text) {
+          nativeTexts.push(text);
         }
-        if (message.role === "user") {
-          const text = messageText(message);
-          if (promptText && text === promptText) {
-            sawPrompt = true;
-          }
-          if (turnPromptTexts.has(text)) {
-            const count = (nativePromptCounts.get(text) ?? 0) + 1;
-            nativePromptCounts.set(text, count);
-            if (count > 1) {
-              repeatedTurnPrompt = true;
-            }
-          }
-        }
+        readWholeWindow ||= isPast(row, -1);
+        coverage.observe(message, responseId, index.importedCount);
         index.appendImported(message);
       },
       source[2],
       nativeStartOffset,
     );
-    const readWholeTurn =
-      nativeStartOffset === 0 ||
-      (promptTimestamp !== undefined &&
-        earliestNativeTimestamp !== undefined &&
-        earliestNativeTimestamp <= promptTimestamp);
-    if (!complete || !sawPrompt || !index.importedCount || repeatedTurnPrompt || !readWholeTurn) {
+    const repeated = new Set(nativeTexts).size < nativeTexts.length;
+    if (!complete || !readWholeWindow || repeated || !nativeTexts.includes(prompt.text)) {
       return undefined;
     }
-    index.appendLocal(
-      [...localBySeq.entries()]
-        .filter(([seq]) => seq >= originalSeq!)
-        .toSorted(([left], [right]) => left - right)
-        .map(([seq, message]) => ({ message, seq })),
-    );
-    index.finish();
-    const ordinal = index.ordinal(params.messageId);
-    const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
-    const uncovered = row ? index.uncoveredText(row.id) : undefined;
-    const record = asOptionalRecord(missing.message);
-    if (!row || !record) {
-      return undefined;
-    }
-    if (uncovered === undefined) {
-      return missing;
-    }
-    return {
-      ...missing,
-      message: {
-        ...record,
-        [ASSISTANT_DISPLAY_CONTENT_FIELD]: uncovered ? [{ type: "text", text: uncovered }] : [],
-      },
-    };
+    coverage.flush(index.importedCount - 1);
+    locals.forEach(({ message, seq }) => coverage.match(message, seq - 1));
+    index.appendLocal(locals);
+    index.finish(coverage.covered);
+    return withUncoveredText(missing, index, params.messageId);
   } finally {
     index.close();
   }
