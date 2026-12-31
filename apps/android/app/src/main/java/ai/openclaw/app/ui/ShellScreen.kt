@@ -22,7 +22,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -70,7 +69,6 @@ fun ShellScreen(
       val permanentSidebar = sidebarPanes != null
       // Mode changes discard modal operations and their drag state, not the two content slots.
       val sidebarDrawerState = key(permanentSidebar) { rememberDrawerState(initialValue = DrawerValue.Closed) }
-      var sidebarRowDragging by remember(sidebarDrawerState) { mutableStateOf(false) }
       val drawerScope = key(sidebarDrawerState) { rememberCoroutineScope() }
       val openSidebar: () -> Unit = {
         if (!permanentSidebar) drawerScope.launch { sidebarDrawerState.open() }
@@ -158,6 +156,7 @@ fun ShellScreen(
         if (commandOpen || pendingTrust != null) closeSidebar()
       }
 
+      val sessionActions = rememberSessionActions(viewModel)
       val selectedAgentId = chatSessionOwnerAgentId ?: gatewayDefaultAgentId
       val homeSessionKey = viewModel.homeSessionKey()
       val activeSidebarDestination =
@@ -186,7 +185,6 @@ fun ShellScreen(
           drawerState = sidebarDrawerState,
           sidebarPanes = sidebarPanes,
           sidebarBand = foldBounds.sidebarBand,
-          gesturesEnabled = !sidebarRowDragging,
           drawerContent = {
             OpenClawSidebar(
               viewModel = viewModel,
@@ -199,9 +197,8 @@ fun ShellScreen(
               visible =
                 !commandOpen && pendingTrust == null &&
                   (permanentSidebar || sidebarDrawerState.isOpen || sidebarDrawerState.targetValue == DrawerValue.Open),
-              modal = !permanentSidebar,
               onClose = closeSidebar,
-              onDragActiveChange = { sidebarRowDragging = it },
+              onOpenSessionActions = sessionActions::openMenu,
               onNewSession = {
                 viewModel.startNewChat(worktree = false)
                 openChat()
@@ -231,6 +228,7 @@ fun ShellScreen(
           ShellDestination(
             viewModel = viewModel,
             nav = nav,
+            sessionActions = sessionActions,
             offlineNotice = offlineNotice,
             tabletopPanes = foldBounds.tabletop,
             features = features,
@@ -243,6 +241,8 @@ fun ShellScreen(
             onOpenCommand = { commandOpen = true },
           )
         }
+
+        SessionActionsHost(sessionActions, viewModel, onOpenChat = openChat)
 
         if (commandOpen) {
           CommandPalette(

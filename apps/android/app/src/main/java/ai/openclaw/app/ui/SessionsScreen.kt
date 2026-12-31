@@ -5,7 +5,6 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SIDEBAR_SESSION_ROSTER_LIMIT
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.i18n.nativeString
@@ -89,6 +88,7 @@ internal fun SessionsScreen(
   onFilterChange: (SessionFilter) -> Unit,
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
+  sessionActions: SessionActions,
   onOpenChat: () -> Unit,
   onNewChat: () -> Unit,
   onOpenSearch: () -> Unit,
@@ -111,12 +111,6 @@ internal fun SessionsScreen(
       mutableStateOf<Set<String>>(emptySet())
     }
   var filterMenuExpanded by remember { mutableStateOf(false) }
-  var renameSessionTarget by
-    rememberSaveable(stateSaver = SessionActionTargetSaver) { mutableStateOf<SessionActionTarget?>(null) }
-  var groupSessionTarget by
-    rememberSaveable(stateSaver = SessionActionTargetSaver) { mutableStateOf<SessionActionTarget?>(null) }
-  var deleteSessionTarget by
-    rememberSaveable(stateSaver = SessionActionTargetSaver) { mutableStateOf<SessionActionTarget?>(null) }
   var renameGroupTarget by key("rename-group-owner") {
     rememberSaveable(stateSaver = SessionGroupActionTargetSaver) { mutableStateOf<SessionGroupActionTarget?>(null) }
   }
@@ -172,18 +166,10 @@ internal fun SessionsScreen(
     } else {
       listOf(SessionTreeSection(title = null, entries = visibleSessions.map { SessionTreeEntry(it, depth = 0, hasChildren = false) }))
     }
-  // Stored group names stay offered as move targets even while they have no members.
-  val categories =
-    ((sessions + browser.entries).mapNotNull { it.category?.trim()?.takeIf(String::isNotEmpty) } + storedGroups)
-      .distinctBy { it.lowercase() }
-      .sortedWith(String.CASE_INSENSITIVE_ORDER)
   val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
   val listState = rememberSaveable(filter, activeGatewayStableId, saver = LazyListState.Saver) { LazyListState() }
 
   LaunchedEffect(activeGatewayStableId) {
-    renameSessionTarget = renameSessionTarget?.takeIf { it.matchesGateway(activeGatewayStableId) }
-    groupSessionTarget = groupSessionTarget?.takeIf { it.matchesGateway(activeGatewayStableId) }
-    deleteSessionTarget = deleteSessionTarget?.takeIf { it.matchesGateway(activeGatewayStableId) }
     renameGroupTarget = renameGroupTarget?.takeIf { it.gatewayStableId == activeGatewayStableId }
     deleteGroupTarget = deleteGroupTarget?.takeIf { it.gatewayStableId == activeGatewayStableId }
   }
@@ -270,8 +256,6 @@ internal fun SessionsScreen(
             snoozed = filter == SessionFilter.Snoozed,
             nowMs = nowMs,
             use24Hour = use24Hour,
-            pinAccess = if (isConnected) pinAccess else PersonalSessionPinAccess.ReadOnly,
-            categories = categories,
             expanded = session.key in expandedKeys,
             onToggleExpanded = {
               if (session.key in expandedKeys) {
@@ -282,12 +266,11 @@ internal fun SessionsScreen(
                 collapsedDecisionKeys = collapsedDecisionKeys - session.key
               }
             },
-            viewModel = viewModel,
-            coroutineScope = coroutineScope,
-            onOpenChat = onOpenChat,
-            onRename = { renameSessionTarget = session.toActionTarget(activeGatewayStableId) },
-            onNewGroup = { groupSessionTarget = session.toActionTarget(activeGatewayStableId) },
-            onDelete = { deleteSessionTarget = session.toActionTarget(activeGatewayStableId) },
+            onClick = {
+              viewModel.switchChatSession(session.key, session.ownerAgentId)
+              onOpenChat()
+            },
+            onOpenActions = { sessionActions.openMenu(session) },
           )
         }
       }
@@ -316,59 +299,12 @@ internal fun SessionsScreen(
     )
   }
 
-  renameSessionTarget?.let { session ->
-    SessionTextDialog(
-      title = nativeString("Rename chat"),
-      stateKey = session.stateKey,
-      initialValue = session.label ?: session.displayName.orEmpty(),
-      confirmLabel = nativeString("Rename"),
-      allowEmpty = true,
-      onDismiss = { renameSessionTarget = null },
-      onConfirm = { value ->
-        renameSessionTarget = null
-        if (!session.matchesGateway(activeGatewayStableId)) return@SessionTextDialog
-        val label = value.trim()
-        coroutineScope.launch {
-          viewModel.patchChatSession(
-            ChatSessionPatch(
-              key = session.key,
-              ownerAgentId = session.ownerAgentId,
-              label = label.takeIf(String::isNotEmpty),
-              clearLabel = label.isEmpty(),
-            ),
-          )
-        }
-      },
-    )
-  }
-
-  groupSessionTarget?.let { session ->
-    SessionTextDialog(
-      title = nativeString("New group"),
-      stateKey = session.stateKey,
-      initialValue = "",
-      confirmLabel = nativeString("Create"),
-      allowEmpty = false,
-      onDismiss = { groupSessionTarget = null },
-      onConfirm = { value ->
-        groupSessionTarget = null
-        if (!session.matchesGateway(activeGatewayStableId)) return@SessionTextDialog
-        // Remember the name so the group survives locally even if the patch later empties it.
-        viewModel.addChatSessionGroup(value)
-        coroutineScope.launch {
-          viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, category = value.trim()))
-        }
-      },
-    )
-  }
-
   renameGroupTarget?.let { target ->
     SessionTextDialog(
       title = nativeString("Rename group"),
       stateKey = "group-rename:${target.gatewayStableId}:${target.name}",
       initialValue = target.name,
       confirmLabel = nativeString("Rename"),
-      allowEmpty = false,
       onDismiss = { renameGroupTarget = null },
       onConfirm = { value ->
         renameGroupTarget = null
@@ -389,7 +325,6 @@ internal fun SessionsScreen(
       stateKey = "group-new",
       initialValue = "",
       confirmLabel = nativeString("Create"),
-      allowEmpty = false,
       onDismiss = { newGroupDialogVisible = false },
       onConfirm = { value ->
         newGroupDialogVisible = false
@@ -409,20 +344,6 @@ internal fun SessionsScreen(
         if (target.gatewayStableId != viewModel.activeGatewayStableId.value) return@SessionDeleteDialog
         coroutineScope.launch {
           viewModel.deleteChatSessionGroup(group, expectedGatewayStableId = target.gatewayStableId)
-        }
-      },
-    )
-  }
-
-  deleteSessionTarget?.let { session ->
-    SessionDeleteDialog(
-      title = nativeString("Delete chat?"),
-      text = nativeString("A copy of this chat is kept."),
-      onDismiss = { deleteSessionTarget = null },
-      onConfirm = {
-        deleteSessionTarget = null
-        if (session.matchesGateway(activeGatewayStableId)) {
-          coroutineScope.launch { viewModel.deleteChatSession(session.key, session.ownerAgentId) }
         }
       },
     )
@@ -621,12 +542,10 @@ private fun SessionTextDialog(
   stateKey: String,
   initialValue: String,
   confirmLabel: String,
-  allowEmpty: Boolean,
   onDismiss: () -> Unit,
   onConfirm: (String) -> Unit,
 ) {
   var value by rememberSaveable(stateKey) { mutableStateOf(initialValue) }
-  val canConfirm = allowEmpty || value.isNotBlank()
   AppAlertDialog(
     onDismissRequest = onDismiss,
     containerColor = ClawTheme.colors.surfaceRaised,
@@ -636,11 +555,11 @@ private fun SessionTextDialog(
         value = value,
         onValueChange = { value = it },
         singleLine = true,
-        label = { Text(if (allowEmpty) nativeString("Name") else nativeString("Group name")) },
+        label = { Text(nativeString("Group name")) },
       )
     },
     confirmButton = {
-      TextButton(onClick = { onConfirm(value) }, enabled = canConfirm) {
+      TextButton(onClick = { onConfirm(value) }, enabled = value.isNotBlank()) {
         Text(confirmLabel)
       }
     },
@@ -714,19 +633,6 @@ private val SessionKeysSaver =
     restore = { keys -> keys.toSet() },
   )
 
-/** Immutable row identity retained while a destructive or mutating dialog is open. */
-internal data class SessionActionTarget(
-  val gatewayStableId: String?,
-  val key: String,
-  val ownerAgentId: String?,
-  val label: String?,
-  val displayName: String?,
-) {
-  val stateKey: String = "${gatewayStableId.orEmpty()}:${ownerAgentId.orEmpty()}:$key"
-
-  fun matchesGateway(activeGatewayStableId: String?): Boolean = gatewayStableId == activeGatewayStableId
-}
-
 private data class SessionGroupActionTarget(
   val gatewayStableId: String?,
   val name: String,
@@ -738,47 +644,6 @@ private val SessionGroupActionTargetSaver =
     restore = { values ->
       if (values.size == 2) SessionGroupActionTarget(values[0].ifEmpty { null }, values[1]) else null
     },
-  )
-
-private const val SESSION_ACTION_TARGET_STATE_FIELDS = 9
-
-private val SessionActionTargetSaver =
-  Saver<SessionActionTarget?, ArrayList<String>>(
-    save = { target -> target?.toSavedState() ?: arrayListOf() },
-    restore = ::sessionActionTargetFromSavedState,
-  )
-
-internal fun SessionActionTarget.toSavedState(): ArrayList<String> =
-  arrayListOf(
-    if (gatewayStableId == null) "0" else "1",
-    gatewayStableId.orEmpty(),
-    key,
-    if (ownerAgentId == null) "0" else "1",
-    ownerAgentId.orEmpty(),
-    if (label == null) "0" else "1",
-    label.orEmpty(),
-    if (displayName == null) "0" else "1",
-    displayName.orEmpty(),
-  )
-
-internal fun sessionActionTargetFromSavedState(values: List<String>): SessionActionTarget? {
-  if (values.size != SESSION_ACTION_TARGET_STATE_FIELDS || values[2].isEmpty()) return null
-  return SessionActionTarget(
-    gatewayStableId = values[1].takeIf { values[0] == "1" },
-    key = values[2],
-    ownerAgentId = values[4].takeIf { values[3] == "1" },
-    label = values[6].takeIf { values[5] == "1" },
-    displayName = values[8].takeIf { values[7] == "1" },
-  )
-}
-
-internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionActionTarget =
-  SessionActionTarget(
-    gatewayStableId = gatewayStableId,
-    key = key,
-    ownerAgentId = ownerAgentId,
-    label = label,
-    displayName = displayName,
   )
 
 private fun emptySessionTitle(filter: SessionFilter): String =

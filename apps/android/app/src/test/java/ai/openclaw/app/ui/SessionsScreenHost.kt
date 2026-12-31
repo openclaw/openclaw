@@ -10,15 +10,18 @@ import androidx.compose.runtime.setValue
 @Composable
 internal fun SessionsScreenHost(viewModel: MainViewModel) {
   var filter by rememberSaveable { mutableStateOf(SessionFilter.Recent) }
+  val actions = rememberSessionActions(viewModel)
   SessionsScreen(
     viewModel = viewModel,
     filter = filter,
     onFilterChange = { filter = it },
     showSidebarButton = false,
     onOpenSidebar = {},
+    sessionActions = actions,
     onOpenChat = {},
     onNewChat = {},
     onOpenSearch = {},
     onOpenAutomations = {},
   )
+  SessionActionsHost(actions, viewModel, onOpenChat = {})
 }

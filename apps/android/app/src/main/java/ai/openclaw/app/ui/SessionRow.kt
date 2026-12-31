@@ -1,20 +1,21 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
-import ai.openclaw.app.ui.design.sessionColorNames
 import ai.openclaw.app.ui.design.sessionColorStripe
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,10 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -35,13 +33,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -49,14 +52,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
 @Composable
 internal fun SessionRow(
@@ -66,16 +65,10 @@ internal fun SessionRow(
   snoozed: Boolean,
   nowMs: Long,
   use24Hour: Boolean,
-  pinAccess: PersonalSessionPinAccess,
-  categories: List<String>,
   expanded: Boolean,
   onToggleExpanded: () -> Unit,
-  viewModel: MainViewModel,
-  coroutineScope: CoroutineScope,
-  onOpenChat: () -> Unit,
-  onRename: () -> Unit,
-  onNewGroup: () -> Unit,
-  onDelete: () -> Unit,
+  onClick: () -> Unit,
+  onOpenActions: () -> Unit,
 ) {
   val session = entry.session
   val signal = session.signal(needsDecision) ?: entry.descendantState.signal.takeUnless { expanded && entry.hasChildren }
@@ -96,9 +89,8 @@ internal fun SessionRow(
       )
     }
   }
-  var menuExpanded by remember { mutableStateOf(false) }
 
-  Box(Modifier.fillMaxWidth()) {
+  Box(Modifier.fillMaxWidth().swipeToOpen(onOpenActions)) {
     Column(
       modifier =
         Modifier
@@ -108,11 +100,9 @@ internal fun SessionRow(
           .semantics { if (state != null) stateDescription = state }
           .combinedClickable(
             role = Role.Button,
-            onClick = {
-              viewModel.switchChatSession(session.key, session.ownerAgentId)
-              onOpenChat()
-            },
-            onLongClick = { menuExpanded = true },
+            onLongClickLabel = nativeString("Session actions"),
+            onLongClick = onOpenActions,
+            onClick = onClick,
           ).heightIn(min = 74.dp)
           .padding(start = 20.dp + 18.dp * entry.depth.coerceAtMost(3), top = 13.dp, end = 20.dp, bottom = 13.dp),
       verticalArrangement = Arrangement.spacedBy(if (largeText) 4.dp else 3.dp, Alignment.CenterVertically),
@@ -184,237 +174,41 @@ internal fun SessionRow(
         tint = ClawTheme.colors.textMuted,
       )
     }
-    SessionMenu(
-      session = session,
-      expanded = menuExpanded,
-      nowMs = nowMs,
-      pinAccess = pinAccess,
-      categories = categories,
-      viewModel = viewModel,
-      coroutineScope = coroutineScope,
-      onDismiss = { menuExpanded = false },
-      onOpenChat = onOpenChat,
-      onRename = onRename,
-      onNewGroup = onNewGroup,
-      onDelete = onDelete,
-    )
   }
 }
 
 @Composable
-private fun SessionMenu(
-  session: ChatSessionEntry,
-  expanded: Boolean,
-  nowMs: Long,
-  pinAccess: PersonalSessionPinAccess,
-  categories: List<String>,
-  viewModel: MainViewModel,
-  coroutineScope: CoroutineScope,
-  onDismiss: () -> Unit,
-  onOpenChat: () -> Unit,
-  onRename: () -> Unit,
-  onNewGroup: () -> Unit,
-  onDelete: () -> Unit,
-) {
-  var submenu by remember { mutableStateOf<SessionRowSubmenu?>(null) }
-  val selectedColor = session.color.takeIf { it in sessionColorNames }
-  val canChangeArchived = !session.sessionId.isNullOrBlank()
-  val snoozePresets = remember(expanded, submenu) { SessionSnooze.presets(System.currentTimeMillis()) }
-
-  fun dismissMenu() {
-    submenu = null
-    onDismiss()
-  }
-
-  fun setSnooze(wakeAtMs: Long?) {
-    coroutineScope.launch {
-      viewModel.patchChatSession(
-        ChatSessionPatch(
-          key = session.key,
-          ownerAgentId = session.ownerAgentId,
-          snoozedUntil = wakeAtMs,
-          clearSnooze = wakeAtMs == null,
-          expectedSessionId = session.sessionId,
-        ),
-      )
-    }
-  }
-
-  fun setArchived(archived: Boolean) {
-    coroutineScope.launch {
-      viewModel.patchChatSession(
-        ChatSessionPatch(
-          key = session.key,
-          ownerAgentId = session.ownerAgentId,
-          expectedSessionId = session.sessionId,
-          archived = archived,
-        ),
-      )
-    }
-  }
-
-  AppDropdownMenu(
-    expanded = expanded,
-    onDismissRequest = ::dismissMenu,
-  ) {
-    if (submenu == null) {
-      SessionMenuItem(nativeString("Color")) { submenu = SessionRowSubmenu.Color }
-    }
-    if (submenu == SessionRowSubmenu.Color) {
-      SessionMenuItem(nativeString("← Back")) { submenu = null }
-      (listOf(null) + sessionColorNames).forEach { name ->
-        DropdownMenuItem(
-          text = { Text(sessionColorLabel(name), style = ClawTheme.type.body) },
-          leadingIcon = {
-            ClawTheme.colors.sessionColor(name)?.let { color ->
-              Box(modifier = Modifier.size(16.dp).background(color, CircleShape))
-            }
-          },
-          trailingIcon = {
-            if (selectedColor == name) Icon(Icons.Default.Check, contentDescription = nativeString("Selected"))
-          },
-          onClick = {
-            dismissMenu()
-            coroutineScope.launch {
-              viewModel.patchChatSession(
-                ChatSessionPatch(
-                  key = session.key,
-                  ownerAgentId = session.ownerAgentId,
-                  color = name,
-                  clearColor = name == null,
-                ),
-              )
-            }
-          },
-        )
-      }
-    } else if (submenu == SessionRowSubmenu.Snooze) {
-      SessionMenuItem(nativeString("← Back")) { submenu = null }
-      snoozePresets.forEach { preset ->
-        val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(Instant.ofEpochMilli(preset.wakeAtMs).atZone(ZoneId.systemDefault()))
-        SessionMenuItem(nativeString("\$title · \$time", preset.title, time)) {
-          dismissMenu()
-          setSnooze(preset.wakeAtMs)
-        }
-      }
-    } else if (session.archived == true) {
-      if (canChangeArchived) {
-        SessionMenuItem(nativeString("Unarchive")) {
-          dismissMenu()
-          setArchived(false)
-        }
-      }
-      SessionMenuItem(nativeString("Delete…")) {
-        dismissMenu()
-        onDelete()
-      }
-    } else if (submenu == SessionRowSubmenu.Group) {
-      SessionMenuItem(nativeString("← Back")) { submenu = null }
-      categories.forEach { category ->
-        SessionMenuItem(category) {
-          dismissMenu()
-          coroutineScope.launch {
-            viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, category = category))
+private fun Modifier.swipeToOpen(onOpen: () -> Unit): Modifier {
+  val currentOnOpen by rememberUpdatedState(onOpen)
+  val scope = rememberCoroutineScope()
+  val offset = remember { Animatable(0f) }
+  val towardStart = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -1f else 1f
+  return pointerInput(towardStart) {
+    awaitEachGesture {
+      val down = awaitFirstDown(requireUnconsumed = false)
+      var distance = 0f
+      val start =
+        awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+          if (over * towardStart > 0f) {
+            change.consume()
+            distance = over * towardStart
           }
+        } ?: return@awaitEachGesture
+      var releasedAt = start.uptimeMillis
+      val released =
+        horizontalDrag(start.id) { change ->
+          distance += change.positionChange().x * towardStart
+          releasedAt = change.uptimeMillis
+          change.consume()
+          scope.launch { offset.snapTo(distance.coerceIn(0f, 92.dp.toPx()) * towardStart) }
         }
-      }
-      SessionMenuItem(nativeString("New group…")) {
-        dismissMenu()
-        onNewGroup()
-      }
-      if (!session.category.isNullOrBlank()) {
-        SessionMenuItem(nativeString("Remove from group")) {
-          dismissMenu()
-          coroutineScope.launch {
-            viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, clearCategory = true))
-          }
-        }
-      }
-    } else {
-      val nextPinned = pinAccess.nextSessionPin(session, nowMs)
-      val pinLabel =
-        when {
-          pinAccess == PersonalSessionPinAccess.Unsupported -> nativeString("Update the Gateway to change personal session pins.")
-          !pinAccess.canEdit(session.sharingRole) -> nativeString("Personal pins are read-only here.")
-          nextPinned == false -> nativeString("Unpin")
-          else -> nativeString("Pin")
-        }
-      SessionMenuItem(pinLabel, enabled = nextPinned != null) {
-        if (nextPinned == null) return@SessionMenuItem
-        dismissMenu()
-        coroutineScope.launch {
-          viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, pinned = nextPinned))
-        }
-      }
-      if (canSnoozeSession(session)) {
-        if (session.isSnoozed(nowMs)) {
-          SessionMenuItem(nativeString("Wake session · \$wakeLabel", SessionSnooze.wakeLabel(requireNotNull(session.localSnoozeWakeMs), nowMs))) {
-            dismissMenu()
-            setSnooze(null)
-          }
-        } else {
-          SessionMenuItem(nativeString("Snooze")) { submenu = SessionRowSubmenu.Snooze }
-        }
-      }
-      SessionMenuItem(if (session.unread == true) nativeString("Mark as read") else nativeString("Mark as unread")) {
-        dismissMenu()
-        coroutineScope.launch {
-          viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, unread = session.unread != true))
-        }
-      }
-      SessionMenuItem(nativeString("Rename…")) {
-        dismissMenu()
-        onRename()
-      }
-      if (session.modelSelectionLocked != true) {
-        SessionMenuItem(
-          nativeString(
-            if (session.hasActiveRun == true) "Fork from last completed message" else "Fork",
-          ),
-        ) {
-          dismissMenu()
-          coroutineScope.launch {
-            val newKey =
-              viewModel.forkChatSession(
-                session.key,
-                session.ownerAgentId,
-                fromLastCompleted = session.hasActiveRun == true,
-              )
-            if (newKey != null) {
-              viewModel.switchChatSession(newKey, session.ownerAgentId)
-              onOpenChat()
-            }
-          }
-        }
-      }
-      SessionMenuItem(nativeString("Move to group")) { submenu = SessionRowSubmenu.Group }
-      if (canChangeArchived) {
-        SessionMenuItem(nativeString("Archive")) {
-          dismissMenu()
-          setArchived(true)
-        }
-      }
-      // Delete is archive-gated: the bounded operator session lacks
-      // operator.admin, and the gateway only grants write-scope deletes
-      // for archived sessions. Archived rows keep the Delete item.
+      val travelled = distance.toDp().value
+      val elapsedMs = (releasedAt - down.uptimeMillis).coerceAtLeast(1L)
+      if (released && (travelled > 84f || (travelled > 26f && travelled / elapsedMs > 0.52f))) currentOnOpen()
+      scope.launch { offset.animateTo(0f) }
     }
-  }
+  }.graphicsLayer { translationX = offset.value }
 }
-
-private enum class SessionRowSubmenu { Color, Group, Snooze }
-
-private fun sessionColorLabel(name: String?): String =
-  when (name) {
-    "red" -> nativeString("Red")
-    "blue" -> nativeString("Blue")
-    "green" -> nativeString("Green")
-    "yellow" -> nativeString("Yellow")
-    "purple" -> nativeString("Purple")
-    "orange" -> nativeString("Orange")
-    "pink" -> nativeString("Pink")
-    "cyan" -> nativeString("Cyan")
-    else -> nativeString("Default")
-  }
 
 @Composable
 internal fun SessionGroupHeader(

@@ -10,6 +10,7 @@ import androidx.window.layout.DisplayFeature
 internal fun ShellDestination(
   viewModel: MainViewModel,
   nav: ShellNavigation,
+  sessionActions: SessionActions,
   offlineNotice: ChatOfflineNoticeKind,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
@@ -61,6 +62,7 @@ internal fun ShellDestination(
           onFilterChange = { nav.sessionFilter = it },
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
+          sessionActions = sessionActions,
           onOpenChat = { nav.openDetailTab(Tab.Chat) },
           onNewChat = {
             viewModel.startNewChat(worktree = false)
