@@ -2720,3 +2720,48 @@ it.for([
     }
   },
 );
+
+test("keeps a repair requested after selection missed a restored transcript", async ({
+  signal,
+  usage,
+}) => {
+  const { agentId, storePath, dirty, event, newScope, read, refresh, scope } = usage;
+  const file = path.resolve(storePath, "..", "..", "external.jsonl");
+  const actual = await useRealRefresh();
+  const selected = event();
+  const settle = event();
+  refresh.mockImplementationOnce(async (params) => {
+    const result = await actual(params);
+    selected.resolve();
+    await settle.promise;
+    return result;
+  });
+  dirty(file);
+  try {
+    await tick(30_000, 1);
+    await withinTest(selected.promise, signal);
+    await fs.writeFile(file, usageLine("restored"));
+    const report = await newScope().track(() =>
+      readSession(agentId, file, { maxPublicationWaitMs: 0 }),
+    );
+    expect(report.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
+  } finally {
+    // Only the initial quiet window uses fake time. Each subsequent scan
+    // schedules a new timer after its asynchronous file reads.
+    vi.useRealTimers();
+    settle.resolve();
+  }
+  await withinTest(
+    scope.runWhenIdle(() => {}),
+    signal,
+  );
+  expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toStrictEqual([
+    [file],
+    undefined,
+    [file],
+  ]);
+  expect(await read(file, { maxPublicationWaitMs: 0 })).toMatchObject({
+    cacheStatus: { status: "fresh" },
+    summaries: [{ totalTokens: 10 }],
+  });
+});

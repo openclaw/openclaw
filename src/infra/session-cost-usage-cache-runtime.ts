@@ -1308,7 +1308,7 @@ async function runQueuedUsageCostRefresh(
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   const { deferredArchives } = state;
-  const reselectedArchives = new Set<string>();
+  const reselectedArchives = new Map<string, string>();
   let recoveredPartialFailure = false;
   let failure: { error: unknown } | undefined;
   const hasReader = () => state.readingSessionFiles.size > 0;
@@ -1371,7 +1371,7 @@ async function runQueuedUsageCostRefresh(
           let priorityFiles = [...state.readingSessionFiles.keys()];
           if (state.fullRefreshRequested && !priorityFiles.length && reselectedArchives.size) {
             const now = monotonicNow();
-            priorityFiles = [...reselectedArchives].filter(
+            priorityFiles = [...reselectedArchives.keys()].filter(
               (file) =>
                 state.pendingSessionFiles.has(file) &&
                 usageCostRefreshDelay(state, now, file) === 0,
@@ -1533,7 +1533,9 @@ async function runQueuedUsageCostRefresh(
           }
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
-              if (!missing.includes(file) && requeueUsageRepair(state, file, "settlement")) {
+              // A report can see a restored file after the batch selected it as
+              // missing. Preserve that newer request unless the worker couldn't read it.
+              if (!sources.unreadable?.has(file) && requeueUsageRepair(state, file, "settlement")) {
                 continue;
               }
               state.requestedSessionFiles.delete(file);

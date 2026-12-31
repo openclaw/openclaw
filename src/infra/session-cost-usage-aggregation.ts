@@ -42,7 +42,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   storePath?: string;
   sessionFiles?: string[];
   deferredArchives?: Map<string, string>;
-  reselectedArchives?: Set<string>;
+  reselectedArchives?: Map<string, string>;
   startMs?: number;
   rebuildRows?: SessionCostUsageRollupRow[];
   sessionActor?: SessionActorStorageBinding;
@@ -53,7 +53,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   const agentId = normalizeAgentId(params.agentId);
   try {
     const missing = new Set<string>();
-    const reselected = params.reselectedArchives ?? new Set<string>();
+    const reselected = params.reselectedArchives ?? new Map<string, string>();
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
     const deferred = params.deferredArchives ?? new Map<string, string>();
@@ -135,20 +135,32 @@ export async function refreshCostUsageCacheForAgent(params: {
           missing.add(file.sessionFile);
           return false;
         }
-        reselected.add(file.sessionFile);
+        // The next scan may choose a different source. Keep the lost winner
+        // so a successful fallback can resolve the original selector.
+        reselected.set(
+          file.sessionFile,
+          result.archiveSources?.get(file.sessionFile) ?? file.sessionFile,
+        );
         return true;
       });
       if (reselected.size) {
         const pending = new Set(remaining.map((file) => file.sessionFile));
         for (const file of batch ?? []) {
-          if (pending.has(file) || !reselected.delete(file)) {
+          const previous = reselected.get(file);
+          if (!previous || pending.has(file)) {
             continue;
           }
+          reselected.delete(file);
+          const current = result.archiveSources?.get(file) ?? file;
+          // A surviving archive covers the selector. An explicit request
+          // for the lost file itself still needs that exact file.
           if (
             !result.missingTranscripts?.includes(file) &&
-            !result.unreadableSelectors?.includes(file)
+            !result.unreadableSelectors?.includes(file) &&
+            !result.disappearedDuringScan?.includes(current) &&
+            (current === previous || !params.sessionFiles?.includes(previous))
           ) {
-            missing.delete(result.archiveSources?.get(file) ?? file);
+            missing.delete(previous);
           }
         }
       }

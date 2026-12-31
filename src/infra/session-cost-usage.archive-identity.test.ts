@@ -1371,7 +1371,16 @@ describe("usage archive identity", () => {
     },
   );
 
-  it.for(["cold", "queued", "restored", "before-reselect", "winner-only", "direct"] as const)(
+  it.for([
+    "cold",
+    "queued",
+    "restored",
+    "before-reselect",
+    "winner-only",
+    "direct",
+    "fallback",
+    "exact",
+  ] as const)(
     "repairs a %s archive selector when retention removes its winner during refresh",
     async (mode) => {
       const { manager, sessionFile, sessionId } = await archiveFixture();
@@ -1429,7 +1438,18 @@ describe("usage archive identity", () => {
       const restored = early || mode === "restored";
       const totalTokens = restored ? 46 : 17;
       const lookup = { ...usageLookup(sessionFile), sessionId };
-      if (mode === "cold") {
+      if (mode === "fallback" || mode === "exact") {
+        const exact = mode === "exact";
+        const refresh = refreshCostUsageCacheForAgent({
+          ...main,
+          sessionFiles: exact ? [sessionFile, winner] : [sessionFile],
+        });
+        if (exact) {
+          await expect(refresh).rejects.toMatchObject({ sessionFiles: [winner] });
+        } else {
+          await expect(refresh).resolves.toBe("refreshed");
+        }
+      } else if (mode === "cold") {
         await expect(sessionSummary(lookup)).resolves.toMatchObject({
           sessionFile,
           totalTokens: 17,
