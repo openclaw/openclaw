@@ -176,6 +176,7 @@ suite.define(() => {
           totalCost,
           missingCostEntries: 0,
           input: 40_000,
+          output: 55_000,
           cacheRead: 8_800_000,
           cacheWrite: 160_000,
         },
@@ -225,6 +226,9 @@ suite.define(() => {
         "In (excluding reported cache) 4 · Out 9",
       );
       await expect.poll(() => total.textContent()).toMatch(/Session total\s*97\.77%\s*\$99\.14/);
+      expect(await total.locator('[role="rowheader"]').getAttribute("title")).toBe(
+        "In 40k · Out 55k",
+      );
       const request = await gateway.waitForRequest("sessions.usage");
       expect(request.params).toMatchObject({ key: sessionKey, range: "all", groupBy: "instance" });
       expect(request.params).not.toHaveProperty("startDate");
