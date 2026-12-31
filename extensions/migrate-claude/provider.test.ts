@@ -336,26 +336,32 @@ it.each([true, false])(
   },
 );
 
-it("imports Claude MCP tool timeouts as OpenClaw request timeouts", async () => {
+it("imports only Claude MCP tool timeouts longer than the OpenClaw default", async () => {
   const url = "https://mcp.example.com/mcp";
-  await writeJson(path.join(projectDir, ".mcp.json"), {
-    mcpServers: {
-      remote: { type: "http", url, timeout: 600_000 },
-      local: { ...filesystemServer, timeout: 1_000 },
-      tooShort: { type: "http", url, timeout: 999 },
-      invalid: { type: "http", url, timeout: "600000" },
-    },
-  });
+  await writeFile(
+    path.join(projectDir, ".mcp.json"),
+    `{"mcpServers":{
+      "remote": {"url":"${url}","timeout":600000},
+      "local": {"command":"node","timeout":60001},
+      "sameAsDefault": {"url":"${url}","timeout":60000},
+      "short": {"command":"node","timeout":1000},
+      "notFinite": {"url":"${url}","timeout":1e400},
+      "invalid": {"url":"${url}","timeout":"600000"},
+      "timeoutOnly": {"timeout":600000}
+    }}`,
+  );
   const context = configContext(projectDir);
 
   const result = await provider.apply(context);
 
   expect(result.summary.errors).toBe(0);
   expect(context.config.mcp?.servers).toEqual({
-    remote: { type: "http", url, requestTimeoutMs: 600_000 },
-    local: { ...filesystemServer, requestTimeoutMs: 1_000 },
-    tooShort: { type: "http", url },
-    invalid: { type: "http", url },
+    remote: { url, requestTimeoutMs: 600_000 },
+    local: { command: "node", requestTimeoutMs: 60_001 },
+    sameAsDefault: { url },
+    short: { command: "node" },
+    notFinite: { url },
+    invalid: { url },
   });
 });
 

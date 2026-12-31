@@ -25,6 +25,8 @@ type MappedMcpSource = {
   servers: Record<string, unknown>;
 };
 
+const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 60_000;
+
 function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
   if (!isRecord(raw)) {
     return undefined;
@@ -51,10 +53,14 @@ function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
         next[key] = value[key];
       }
     }
-    if (typeof value.timeout === "number" && value.timeout >= 1_000) {
-      next.requestTimeoutMs = value.timeout;
-    }
     if (Object.keys(next).length > 0) {
+      if (
+        typeof value.timeout === "number" &&
+        Number.isFinite(value.timeout) &&
+        value.timeout > DEFAULT_MCP_REQUEST_TIMEOUT_MS
+      ) {
+        next.requestTimeoutMs = value.timeout;
+      }
       mapped[name] = next;
     }
   }
