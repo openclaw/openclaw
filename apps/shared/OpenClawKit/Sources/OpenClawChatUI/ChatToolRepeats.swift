@@ -332,6 +332,7 @@ struct ChatTranscriptPresentation {
             let tail = source.messages.dropFirst(self.messageCount)
             guard let input = tail.first, input.id == self.boundary, input.role == "user",
                   input.provenance == nil, !input.isNestedToolActivity, input.steerTargetRunID == nil,
+                  input.sourceMetadata?.lateMedia != true,
                   !input.content.isEmpty, input.content.allSatisfy({ $0.type == "text" }),
                   !tail.dropFirst().contains(where: { ChatTranscriptRow($0)?.startsTurn == true }),
                   source.calls.allSatisfy({ call in
@@ -403,6 +404,7 @@ extension ChatTranscriptPresentation.HistorySource {
         guard added.allSatisfy({ message in
             (message.role == "assistant" || message.role == "user") && message.activity == nil &&
                 message.toolCallId == nil && !message.content.isEmpty &&
+                message.sourceMetadata?.contextHandoff?.idle != true &&
                 message.content.allSatisfy { $0.type == "text" }
         }), self.messages.starts(with: previous.messages) else { return nil }
         return added

@@ -26,6 +26,7 @@ import {
 } from "../../infra/session-cost-usage.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { includesUsageDay } from "../../shared/usage-calendar.js";
+import type { RespondFn } from "./types.js";
 import { resolveDateRange } from "./usage-date-range.js";
 import { invokeUsage, usageReply, usageTotals } from "./usage.test-support.js";
 
@@ -244,23 +245,57 @@ it("isolates per-agent cost caches and aggregates only for explicit all-agent sc
   });
 });
 
-it.each(["main", "all"])("does not cache refreshing usage.cost as fresh for %s", async (scope) => {
-  const config = agents("main");
-  const params = { ...dates, ...(scope === "all" ? { agentScope: "all" } : { agentId: "main" }) };
-  const summary = costSummary(10, 1);
-  const status = { cachedFiles: 1, pendingFiles: 0, staleFiles: 0 };
-  loadCost
-    .mockResolvedValueOnce({ ...summary, cacheStatus: { ...status, status: "refreshing" } })
-    .mockResolvedValue({ ...summary, cacheStatus: { ...status, status: "fresh" } });
+it.each(["main", "all"])(
+  "hands unfinished usage.cost work to the Gateway for %s",
+  async (scope) => {
+    const config = agents("main", "opus");
+    const params = { ...dates, ...(scope === "all" ? { agentScope: "all" } : { agentId: "main" }) };
+    const context = { getRuntimeConfig: () => config, requestUsageBackfill: vi.fn() };
+    const read = async () =>
+      usageReply(await invokeUsage("usage.cost", params, config, { context }));
+    const target = {
+      agentId: "main",
+      storePath: "/main",
+      sessionFiles: ["stale"],
+      rebuildRows: [],
+    };
+    const status = { cachedFiles: 1, pendingFiles: 0, staleFiles: 0 };
+    let pending = true;
+    loadCost.mockImplementation(async ({ agentId, onPendingRefresh }) => {
+      if (agentId === "main" && pending) {
+        pending = false;
+        onPendingRefresh?.(target);
+        return {
+          ...costSummary(4, 0.4),
+          cacheStatus: { ...status, status: "refreshing", pendingFiles: 1 },
+        };
+      }
+      return {
+        ...(agentId === "main" ? costSummary(10, 1) : costSummary(0, 0)),
+        cacheStatus: { ...status, status: "fresh" },
+      };
+    });
 
-  expectUsage(await request(params, config), { cacheStatus: { status: "refreshing" } });
-  expectUsage(await request(params, config), {
-    cacheStatus: { status: "fresh" },
-    totals: { totalTokens: 10, totalCost: 1 },
-  });
-  expectUsage(await request(params, config), { cacheStatus: { status: "fresh" } });
-  expect(loadCost).toHaveBeenCalledTimes(2);
-});
+    const reply = await read();
+    expect(reply.slice(0, 3)).toMatchObject([
+      true,
+      { cacheStatus: { status: "refreshing" } },
+      undefined,
+    ]);
+    expect(context.requestUsageBackfill).not.toHaveBeenCalled();
+    const observe: Parameters<RespondFn>[4] = reply[4];
+    expect(observe).toBeDefined();
+    observe?.(128)();
+    expect(context.requestUsageBackfill).toHaveBeenCalledExactlyOnceWith(target);
+    expectUsage(await read(), {
+      cacheStatus: { status: "fresh" },
+      totals: { totalTokens: 10, totalCost: 1 },
+    });
+    expectUsage(await read(), { cacheStatus: { status: "fresh" } });
+    expect(loadCost).toHaveBeenCalledTimes(scope === "all" ? 4 : 2);
+    expect(context.requestUsageBackfill).toHaveBeenCalledTimes(1);
+  },
+);
 
 it.each(["reply", "disconnect", "deadline"] as const)(
   "stops request-owned cost work at %s",
@@ -603,3 +638,65 @@ it("rejects the aggregate when one agent task fails", async () => {
   );
   expect(respond).not.toHaveBeenCalled();
 });
+
+it.each(["topology retry", "cached fallback"])(
+  "discards unfinished usage from a rejected aggregate on %s",
+  async (scenario) => {
+    const config = agents("main", "opus");
+    const context = { getRuntimeConfig: () => config, requestUsageBackfill: vi.fn() };
+    const read = async () =>
+      usageReply(await invokeUsage("usage.cost", allAgents, config, { context }));
+    const partial = {
+      ...costSummary(2, 1),
+      cacheStatus: {
+        status: "refreshing" as const,
+        cachedFiles: 1,
+        pendingFiles: 1,
+        staleFiles: 1,
+      },
+    };
+    if (scenario === "cached fallback") {
+      loadCost.mockResolvedValue(partial);
+      expectUsage(await read(), { totals: { totalTokens: 4 } });
+    }
+    let discarded = false;
+    loadCost.mockImplementation(async ({ agentId, onPendingRefresh }) => {
+      if (agentId === "main" && !discarded) {
+        discarded = true;
+        onPendingRefresh?.({ agentId, storePath: "/discarded", sessionFiles: ["discarded"] });
+        if (scenario === "topology retry") {
+          sessionChanges.emit({ all: true, scope: "stores" });
+        }
+        return partial;
+      }
+      if (scenario === "cached fallback") {
+        throw new Error("second agent failed");
+      }
+      return costSummary(5, 1);
+    });
+    expectUsage(await read(), { totals: { totalTokens: scenario === "cached fallback" ? 4 : 10 } });
+    expect(discarded).toBe(true);
+    expect(context.requestUsageBackfill).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["closed", "failed"])(
+  "does not retain usage work when the reply is %s",
+  async (outcome) => {
+    const config = agents("main");
+    const context = { getRuntimeConfig: () => config, requestUsageBackfill: vi.fn() };
+    loadCost.mockImplementationOnce(async ({ onPendingRefresh }) => {
+      onPendingRefresh?.({ agentId: "main", storePath: "/main", sessionFiles: ["stale"] });
+      return {
+        ...costSummary(0, 0),
+        cacheStatus: { status: "refreshing", pendingFiles: 1, staleFiles: 1, cachedFiles: 0 },
+      };
+    });
+    const reply = usageReply(await invokeUsage("usage.cost", dates, config, { context }));
+    const observe: Parameters<RespondFn>[4] = reply[4];
+    if (outcome === "failed") {
+      observe?.(128)(new Error("write failed"));
+    }
+    expect(context.requestUsageBackfill).not.toHaveBeenCalled();
+  },
+);
