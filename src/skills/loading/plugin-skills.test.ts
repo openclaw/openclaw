@@ -22,6 +22,7 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { findMissingSkillFiles } from "../discovery/missing-files.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
@@ -356,11 +357,31 @@ describe("resolvePluginSkillRoots", () => {
     expect(inspectSkills(plugin).skillDetails).toEqual([
       { name: "reviewer", description: "Review code" },
     ]);
+    const control = await write(
+      path.join(f.w, "skills", "directory-control"),
+      "---\ndescription: Directory control\n---\n[Missing file](missing.txt)\n",
+    );
+    const entries = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m }).filter(
+      ({ skill }) => skill.filePath.startsWith(f.w),
+    );
     expect(
-      loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m })
+      entries
         .filter(({ skill }) => skill.filePath.startsWith(agents))
         .map(({ skill }) => skill.name),
     ).toEqual(["reviewer"]);
+    expect(
+      findMissingSkillFiles(
+        entries.map(({ skill }) => skill),
+        [f.w],
+      ),
+    ).toEqual([
+      {
+        skill: "directory-control",
+        file: path.join(control, "SKILL.md"),
+        line: 4,
+        target: "missing.txt",
+      },
+    ]);
     const preview = await readPluginSkill(plugin, "reviewer");
     expect(preview.entryPath).toBe("reviewer.md");
     expect(preview.files).toEqual([
@@ -405,7 +426,7 @@ describe("resolvePluginSkillRoots", () => {
       resetLogger();
     }
   });
-  it.each(["agents", "custom"])(
+  it.each(["agents", "custom", "configured-root"])(
     "keeps directory-equivalent name precedence in %s",
     async (directoryRoot) => {
       const agents = path.join(f.p, "agents");
@@ -413,15 +434,19 @@ describe("resolvePluginSkillRoots", () => {
       const body = "---\nname: reviewer\ndescription: Primary\n---\nPrimary instructions.\n";
       await write(path.join(agents, "aaa"), "---\ndescription: Auxiliary\n---\n");
       await write(primary, body);
-      await write(
-        path.join(f.p, directoryRoot, "a-reviewer"),
-        "---\nname: reviewer\ndescription: Secondary\n---\nSecondary instructions.\n",
-      );
+      const root = directoryRoot === "configured-root";
+      const secondary =
+        "---\nname: reviewer\ndescription: Secondary\n---\nSecondary instructions.\n";
+      await write(root ? agents : path.join(f.p, directoryRoot, "a-reviewer"), secondary);
+      if (root) {
+        await fs.writeFile(path.join(agents, "root-only.txt"), "Root companion.\n");
+      }
+      const expected = root ? "Secondary" : "Primary";
       const plugin = makePlugin(f.p, {
         format: "bundle",
         bundleFormat: "claude",
         bundleCapabilities: ["skills"],
-        skills: [...new Set(["agents", directoryRoot])],
+        skills: root ? ["agents"] : [...new Set(["agents", directoryRoot])],
       });
       register(plugin);
       for (const flat of [false, true]) {
@@ -435,22 +460,46 @@ describe("resolvePluginSkillRoots", () => {
             config: { ...f.config, skills: { limits: { maxSkillsLoadedPerSource } } },
           });
           expect(entries.find(({ skill }) => skill.name === "reviewer")?.skill.description).toBe(
-            "Primary",
+            expected,
           );
         }
         if (flat) {
           expect(inspectSkills(plugin).skillDetails).toContainEqual({
             name: "reviewer",
-            description: "Primary",
+            description: expected,
           });
-          expect((await readPluginSkill(plugin, "reviewer")).files).toEqual([
+          const preview = await readPluginSkill(plugin, "reviewer");
+          expect(preview.entryPath).toBe(root ? "SKILL.md" : "z-reviewer.md");
+          const expectedFiles = [
             {
-              path: "z-reviewer.md",
-              sizeBytes: Buffer.byteLength(body),
+              path: root ? "SKILL.md" : "z-reviewer.md",
+              sizeBytes: Buffer.byteLength(root ? secondary : body),
               status: "ready",
-              content: body,
+              content: root ? secondary : body,
             },
-          ]);
+            ...(root
+              ? [
+                  {
+                    path: "root-only.txt",
+                    sizeBytes: 16,
+                    status: "deferred",
+                  },
+                ]
+              : []),
+          ];
+          expect(preview.files).toEqual(
+            root ? expect.arrayContaining(expectedFiles) : expectedFiles,
+          );
+          if (root) {
+            expect(
+              (await readPluginSkill(plugin, "reviewer", { path: "root-only.txt" })).files,
+            ).toContainEqual({
+              path: "root-only.txt",
+              sizeBytes: 16,
+              status: "ready",
+              content: "Root companion.\n",
+            });
+          }
         }
       }
     },

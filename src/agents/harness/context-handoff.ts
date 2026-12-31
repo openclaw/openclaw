@@ -867,6 +867,8 @@ export function selectSwitchView(params: {
       switched: boolean;
       /** The view opened a cold return of the same route rather than a switch. */
       idle?: true;
+      /** This request opens the cold return; a later attempt or turn only continues it. */
+      opensIdle?: true;
       /**
        * The view opens or continues this route's own idle run, not another model's history.
        * `startedAt` is the send time of the run's first row: from it on, the view holds every turn
@@ -1433,6 +1435,7 @@ export function selectSwitchView(params: {
     omitted: selection.omitted,
     switched,
     ...(idle ? { idle: true as const } : {}),
+    ...(idle && coldPromptTokens !== undefined ? { opensIdle: true as const } : {}),
     ...(idleRunStart !== undefined
       ? {
           idleRun: {

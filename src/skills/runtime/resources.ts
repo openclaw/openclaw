@@ -316,6 +316,14 @@ export async function prepareSkillResourceDelivery(
       break;
     }
     if (!skill.baseDir && !Value.Check(metadata.name, skill.name)) {
+      if (index < required.length) {
+        throw contextualizeSkillResourceError(
+          skill,
+          new Error(
+            "Required skill name is unsupported by the worker. Rename the skill or select another skill.",
+          ),
+        );
+      }
       log.warn("Skipping instruction-only skill with an unsupported worker name.", {
         file: skill.filePath,
       });

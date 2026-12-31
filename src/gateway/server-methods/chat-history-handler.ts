@@ -14,7 +14,11 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
-import { resolveAgentConfig, resolveAgentVerboseDefault } from "../../agents/agent-scope.js";
+import {
+  resolveAgentConfig,
+  resolveAgentVerboseDefault,
+  resolveConfiguredAgentIdSelector,
+} from "../../agents/agent-scope.js";
 import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
@@ -175,9 +179,6 @@ export async function handleChatHistoryRequest({
         },
         { config: cfg, phase: method, attributes: { agentId: sessionAgentId } },
       );
-    const startupProjectionPromise = entry?.authProfileOverride?.trim()
-      ? readStartupProjection()
-      : undefined;
     const sessionId = requestedSessionId ?? entry?.sessionId;
     const runtimeScope = {
       storePath,
@@ -259,11 +260,13 @@ export async function handleChatHistoryRequest({
       agentId: sessionAgentId,
       defaultAgentId: compatibilityOwnerAgentId,
     });
-    const initialPage = await readPage(maxResponseBytes);
+    const [initialPage, startupProjection] = await Promise.all([
+      readPage(maxResponseBytes),
+      readStartupProjection(),
+    ]);
     if (!initialPage) {
       return;
     }
-    const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
     const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
       await readChatHistoryPendingInputs(
@@ -760,6 +763,22 @@ export const chatHistoryHandlers: GatewayRequestHandlers = {
       await handleChatHistoryRequest({ ...opts, params: opts.params, method: "chat.startup" });
       return;
     }
+    let startupAgentId = opts.params.agentId;
+    if (opts.params.agentId.trim()) {
+      const resolvedAgentId = resolveConfiguredAgentIdSelector(
+        opts.context.getRuntimeConfig(),
+        opts.params.agentId,
+      );
+      if (resolvedAgentId === undefined) {
+        opts.respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, `Unknown agent id "${opts.params.agentId}"`),
+        );
+        return;
+      }
+      startupAgentId = resolvedAgentId;
+    }
     const connId = opts.client?.connId?.trim();
     if (connId) {
       opts.context.subscribeSessionEvents(connId);
@@ -772,7 +791,8 @@ export const chatHistoryHandlers: GatewayRequestHandlers = {
         return;
       }
     }
-    const { shortId, slugHint, agentId, limit, maxBytes, toolResultMaxChars } = opts.params;
+    const { shortId, slugHint, limit, maxBytes, toolResultMaxChars } = opts.params;
+    const agentId = startupAgentId;
     const projection = getSessionRowProjection(opts.context);
     if (!projection) {
       respondChatHistoryUnavailable(

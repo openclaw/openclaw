@@ -471,6 +471,7 @@ export function buildOpenAICompletionsRequest(
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
     replayMistralThinking: route.replayMistralThinking,
+    includeToolReasoningDetails: compat.thinkingFormat === "openrouter",
     googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
