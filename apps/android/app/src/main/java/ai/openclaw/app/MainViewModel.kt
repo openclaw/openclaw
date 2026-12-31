@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
+import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -1926,6 +1927,11 @@ class MainViewModel internal constructor(
     permissionMode: ChatPermissionMode?,
   ): Unit = ensureRuntime().chat.setSessionPermissionMode(sessionKey = sessionKey, permissionMode = permissionMode)
 
+  internal suspend fun chatMentionCandidates(
+    sessionKey: String,
+    query: String,
+  ): List<ChatMentionCandidate> = ensureRuntime().chat.loadMentionCandidates(sessionKey, query)
+
   internal fun setChatToolOverrides(
     sessionKey: String,
     update: (JsonObject?) -> JsonObject?,
@@ -2269,6 +2275,7 @@ class MainViewModel internal constructor(
               message = request.message,
               thinking = thinking,
               attachments = outgoing,
+              mentions = request.mentions,
               idempotencyKey = request.commandId,
             )
           }.getOrDefault(false)
