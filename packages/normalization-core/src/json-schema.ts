@@ -193,7 +193,7 @@ function repairJsonSchemaPatternForUnicodeRegExp(pattern: string): string {
   if (compilesUnicodePattern(pattern)) {
     return pattern;
   }
-  const repaired = pattern.replace(/\\([^\\])/g, (match, ch: string) => {
+  const repaired = pattern.replace(/\\([\s\S])/g, (match, ch: string) => {
     if (ch === ":" || ch === "/") {
       return ch;
     }
