@@ -452,6 +452,7 @@ export abstract class ChatPaneStateOwner {
   ) => void = undefined;
   viewport?: {
     readonly narrow?: boolean;
+    readonly shownSessionKeys?: readonly string[];
     readonly mergedChrome?: boolean;
     readonly onOpenSplitView?: () => void;
     readonly navDrawerOpen?: boolean;

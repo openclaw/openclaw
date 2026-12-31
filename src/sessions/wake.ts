@@ -355,6 +355,7 @@ async function gather(
   const others: Waiting[] = [];
   let text = head.owed.text;
   const images = head.owed.originFacts?.mcpTaskImages ? [head.owed.originFacts.mcpTaskImages] : [];
+  let restartTraceparent = head.owed.restartTraceparent;
   for (const item of waiting.filter((candidate) => candidate !== head)) {
     if (!sharesTurn(head, item)) {
       break;
@@ -381,6 +382,7 @@ async function gather(
     }
     unchecked.forEach((admit) => admits.add(admit));
     item.taken = true;
+    restartTraceparent ??= item.owed.restartTraceparent;
     text = `${text}\n${item.owed.text}`;
     if (item.owed.originFacts?.mcpTaskImages) {
       images.push(item.owed.originFacts.mcpTaskImages);
@@ -391,6 +393,7 @@ async function gather(
     const merged = {
       ...head.owed,
       text,
+      restartTraceparent,
       ...(images.length > 0
         ? { originFacts: { ...head.owed.originFacts, mcpTaskImages: images.join("\n") } }
         : {}),
@@ -450,6 +453,7 @@ export function enqueueOwedTurn(
             sessionKey: owed.to.sessionKey,
             source: owed.kind,
             sourceRunId: owed.originFacts?.sourceRunId,
+            restartTraceparent: owed.restartTraceparent,
             mcpTask: owed.originFacts?.mcpTask,
             mcpTaskImages: owed.originFacts?.mcpTaskImages,
             execResultStored: stored,

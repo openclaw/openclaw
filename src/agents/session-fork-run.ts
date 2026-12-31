@@ -988,9 +988,10 @@ async function runSessionForkInner(
       sessionEntry: entry,
       sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
     });
-    const live = recentHistory
-      ? undefined
-      : readLiveSessionForkRequest({ sessionKey, model: params.model });
+    const live =
+      recentHistory || params.cachedReply
+        ? undefined
+        : readLiveSessionForkRequest({ sessionKey, model: params.model });
     const cacheRead = params.cachePrewarm ?? params.cachedReply;
     if (cacheRead && (live || !pin || params.tools.length > 0)) {
       throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
