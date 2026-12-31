@@ -118,6 +118,11 @@ const preparedTurn = new AsyncContext<{
   resume: () => void;
 }>(Symbol.for("openclaw.preparedChannelTurnTrace"));
 
+export function hasActiveChannelTurnTrace(): boolean {
+  const turn = preparedTurn.getStore();
+  return turn !== undefined && turn.trace === getActiveDiagnosticTraceContext();
+}
+
 export function runRetryableChannelAttempt<T>(
   attempt: () => Promise<T>,
   canRetry: (message: string) => boolean,

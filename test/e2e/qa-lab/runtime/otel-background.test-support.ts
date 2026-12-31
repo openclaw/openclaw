@@ -479,10 +479,12 @@ export async function sendOtelBufferedReply(
     onSettled,
     ctxPayload = bufferedContext(channel, group),
     beforeResolver,
+    onAdopted,
   }: {
     onSettled?: () => void | Promise<void>;
     ctxPayload?: Parameters<typeof runPreparedChannelTurnCore>[0]["ctxPayload"];
     beforeResolver?: (agentId: string | undefined) => Promise<void>;
+    onAdopted?: () => Promise<void>;
   } = {},
 ) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
@@ -495,6 +497,7 @@ export async function sendOtelBufferedReply(
         : undefined,
     },
     ctx: ctxPayload,
+    replyOptions: onAdopted ? { turnAdoptionLifecycle: { onAdopted } } : undefined,
     dispatcherOptions: {
       deliver: async () => {
         if (!onSettled) {

@@ -1111,6 +1111,46 @@ test.each(["resolver", "late"] as const)(
   },
 );
 
+test("keeps event-only group deliveries on exported processing spans", async () => {
+  await startOtelService({
+    traces: true,
+    configure(fixture) {
+      delete fixture.internalDiagnostics!.registerTracePropagationBridge;
+    },
+  });
+  await sendOtelChannelReply("discord", "group");
+  const spans = sdk.exporter.getFinishedSpans();
+  const messages = spans.filter((s) => s.name === "openclaw.message.processed");
+  const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
+  expect(deliveries).toHaveLength(2);
+  for (const d of deliveries) {
+    expect(
+      messages.some(
+        (s) =>
+          s.spanContext().spanId === d.parentSpanContext?.spanId &&
+          s.spanContext().traceId === d.spanContext().traceId,
+      ),
+    ).toBe(true);
+  }
+});
+
+test("records the shared group adoption rejection on the owning turn", async () => {
+  await startOtelService({ traces: true });
+  const failure = new Error("synthetic shared adoption failure");
+  const onAdopted = vi.fn(async () => {
+    throw failure;
+  });
+  await expect(sendOtelBufferedReply("discord", true, { onAdopted })).rejects.toBe(failure);
+  await waitForDiagnosticEventsDrained();
+  expect(onAdopted).toHaveBeenCalledTimes(1);
+  const turns = sdk.exporter
+    .getFinishedSpans()
+    .filter((s) => s.name === "openclaw.message.processed");
+  expect(turns.map((s) => [s.attributes["openclaw.agent"], s.status])).toEqual([
+    [undefined, { code: SpanStatusCode.ERROR }],
+  ]);
+});
+
 test("resumes direct dispatch before exporting its first delivery", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
   await sendOtelBufferedReply("discord", false, {
