@@ -41,7 +41,10 @@ import { resolveSlackAccount, type ResolvedSlackAccount } from "../accounts.js";
 import { buildSlackCompleteBlocksFallbackText } from "../blocks-fallback.js";
 import { SLACK_MAX_BLOCKS } from "../blocks-input.js";
 import { requireSlackPostMessageTimestamp } from "../client-delivery.js";
-import { normalizeSlackRouteBindingConfig } from "../conversation-binding-route.js";
+import {
+  normalizeSlackRouteBindingConfig,
+  resolveSlackConversationBindingRouteAsync,
+} from "../conversation-binding-route.js";
 import { formatSlackError } from "../errors.js";
 import { truncateSlackText } from "../truncate.js";
 import { normalizeSlackAllowOwnerEntry, resolveSlackUserAllowListForTeam } from "./allow-list.js";
@@ -501,16 +504,28 @@ export function createSlackCommandHandler(params: {
           return routing.route;
         }
         const { resolveAgentRoute } = await loadSlashDispatchRuntime();
-        return resolveAgentRoute({
-          cfg: normalizeSlackRouteBindingConfig(cfg),
-          channel: "slack",
+        const { route: boundRoute } = await resolveSlackConversationBindingRouteAsync({
+          cfg,
+          resolveRoute: ({ boundAgentId, bindingOwnerAvailable }) =>
+            resolveAgentRoute({
+              cfg:
+                boundAgentId || !bindingOwnerAvailable
+                  ? { session: cfg.session }
+                  : normalizeSlackRouteBindingConfig(cfg),
+              defaultAgentId: boundAgentId,
+              channel: "slack",
+              accountId: account.accountId,
+              teamId: routingTeamId,
+              peer: {
+                kind: isDirectMessage ? "direct" : isRoom ? "channel" : "group",
+                id: routeTarget.peerId,
+              },
+            }),
           accountId: account.accountId,
-          teamId: routingTeamId,
-          peer: {
-            kind: isDirectMessage ? "direct" : isRoom ? "channel" : "group",
-            id: routeTarget.peerId,
-          },
+          baseConversationId: `user:${command.user_id}`,
+          bindingsEnabled: isDirectMessage && !eventScope,
         });
+        return boundRoute;
       };
 
       const route = await resolveSlashRoute();

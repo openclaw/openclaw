@@ -17,7 +17,12 @@ import {
   upsertSessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import {
+  registerSessionBindingAdapter,
+  unregisterSessionBindingAdapter,
+  type SessionBindingAdapter,
+} from "openclaw/plugin-sdk/thread-bindings-session-runtime";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { getSlackRuntime } from "../runtime.js";
 import {
   createArgMenusHarness,
@@ -317,6 +322,42 @@ describe("slack slash command session metadata", () => {
       expect(firstDispatchArg().ctx?.CommandTargetSessionKey).toBe(commandTargetSessionKey);
     },
   );
+
+  it("runs a DM slash command in the session the DM is bound to", async () => {
+    const scope = { channel: "slack", accountId: "acct" };
+    const adapter: SessionBindingAdapter = {
+      ...scope,
+      listBySession: () => [],
+      resolveByConversation: ({ conversationId }) =>
+        conversationId === "user:U1"
+          ? {
+              bindingId: "private-dm",
+              targetSessionKey: "agent:main:private:sealed",
+              targetKind: "session",
+              status: "active",
+              boundAt: 1,
+              conversation: { ...scope, conversationId },
+            }
+          : null,
+    };
+    registerSessionBindingAdapter(adapter);
+    onTestFinished(() => unregisterSessionBindingAdapter({ ...scope, adapter }));
+    resolveAgentRouteMock.mockImplementation(resolveAgentRoute);
+
+    for (const [channelId, type, target] of [
+      ["D123", "im", "agent:main:private:sealed"],
+      ["C0HELP0001", "channel", "agent:main:slack:channel:c0help0001"],
+    ] as const) {
+      dispatchMock.mockClear();
+      const harness = createPolicyHarness({
+        channelId,
+        channelName: type === "im" ? "directmessage" : "helpdesk",
+        resolveChannelName: async () => ({ name: "helpdesk", type }),
+      });
+      await registerAndRunPolicySlash(harness);
+      expect(firstDispatchArg().ctx?.CommandTargetSessionKey).toBe(target);
+    }
+  });
 
   it("routes threaded native Stop to the ordinary DM parent after a policy reload", async () => {
     const { createInboundSlackTestContext, createSlackTestAccount } =
