@@ -62,61 +62,49 @@ export function createSessionActorTranscriptReader(
       return hidden;
     },
   };
-  const prepareVisibility = async (
-    messages: unknown[],
-    preparedInputs?: SessionActorMemoryHistoryReads["session.history.visibility-inputs"]["output"],
-  ) => {
-    const requested = prepareSessionHistorySubagentFacts(
-      { isSubagentSession: () => false, isSubagentRunMessage: () => false },
-      (recording) => {
-        for (const message of messages) {
-          createChatHistoryRecoveryProjection({ subagentCoordination: recording }).append([
-            message,
-          ]);
-        }
-      },
+  const resolveSourceSessions = async (keys: Iterable<string>) => {
+    const unresolved = new Set<string>();
+    for (const sessionKey of keys) {
+      if (sources.has(sessionKey)) {
+        continue;
+      }
+      if (isSubagentSessionFromEntry(sessionKey, undefined)) {
+        sources.set(sessionKey, true);
+      } else {
+        unresolved.add(sessionKey);
+      }
+    }
+    if (!unresolved.size) {
+      return;
+    }
+    const [{ readAcpSessionEntryAsync }, { getRuntimeConfig }] = await Promise.all([
+      import("../acp/runtime/session-meta-read.js"),
+      import("../config/io.runtime.js"),
+    ]);
+    const cfg = getRuntimeConfig();
+    await Promise.all(
+      Array.from(unresolved, async (sessionKey) => {
+        const source = await readAcpSessionEntryAsync({
+          sessionKey,
+          cfg,
+          env: memory.target.env,
+          assertCurrent: memory.assertCurrent,
+        });
+        sources.set(sessionKey, isSubagentSessionFromEntry(sessionKey, source?.entry, source?.acp));
+      }),
     );
-    const inputs =
-      preparedInputs ??
-      (requested.runMessages.length && !memory.missing
-        ? await memory.read("session.history.visibility-inputs", {
-            runIds: [...new Set(requested.runMessages.map(([runId]) => runId))],
-          })
-        : []);
-    const sourceKeys = new Set(requested.sessions.map(([key]) => key));
+  };
+  const prepareHiddenThrough = async (
+    inputs: SessionActorMemoryHistoryReads["session.history.visibility-inputs"]["output"],
+  ) => {
+    const inputSourceKeys = new Set<string>();
     for (const { message } of inputs) {
       isSubagentCoordinationHistoryInput(message, (key) => {
-        sourceKeys.add(key);
+        inputSourceKeys.add(key);
         return false;
       });
     }
-    for (const sessionKey of sourceKeys) {
-      if (isSubagentSessionFromEntry(sessionKey, undefined)) {
-        sources.set(sessionKey, true);
-        sourceKeys.delete(sessionKey);
-      }
-    }
-    if (sourceKeys.size) {
-      const [{ readAcpSessionEntryAsync }, { getRuntimeConfig }] = await Promise.all([
-        import("../acp/runtime/session-meta-read.js"),
-        import("../config/io.runtime.js"),
-      ]);
-      const cfg = getRuntimeConfig();
-      await Promise.all(
-        Array.from(sourceKeys, async (sessionKey) => {
-          const source = await readAcpSessionEntryAsync({
-            sessionKey,
-            cfg,
-            env: memory.target.env,
-            assertCurrent: memory.assertCurrent,
-          });
-          sources.set(
-            sessionKey,
-            isSubagentSessionFromEntry(sessionKey, source?.entry, source?.acp),
-          );
-        }),
-      );
-    }
+    await resolveSourceSessions(inputSourceKeys);
     const hiddenThrough = new Map<string, number>();
     for (const { seq, message } of inputs) {
       const metadata = message["__openclaw"];
@@ -139,6 +127,32 @@ export function createSessionActorTranscriptReader(
         hiddenThrough.set(key, coordination ? Infinity : -1);
       }
     }
+    return hiddenThrough;
+  };
+  const prepareVisibility = async (
+    messages: unknown[],
+    preparedHiddenThrough?: Map<string, number>,
+  ) => {
+    const requested = prepareSessionHistorySubagentFacts(
+      { isSubagentSession: () => false, isSubagentRunMessage: () => false },
+      (recording) => {
+        for (const message of messages) {
+          createChatHistoryRecoveryProjection({ subagentCoordination: recording }).append([
+            message,
+          ]);
+        }
+      },
+    );
+    await resolveSourceSessions(requested.sessions.map(([key]) => key));
+    const hiddenThrough =
+      preparedHiddenThrough ??
+      (await prepareHiddenThrough(
+        requested.runMessages.length && !memory.missing
+          ? await memory.read("session.history.visibility-inputs", {
+              runIds: [...new Set(requested.runMessages.map(([runId]) => runId))],
+            })
+          : [],
+      ));
     for (const [runId, messageSeq] of requested.runMessages) {
       const through = hiddenThrough.get(buildRunUserTurnIdempotencyKey(runId));
       const hidden = messageSeq !== undefined && through !== undefined && messageSeq <= through;
@@ -210,6 +224,7 @@ export function createSessionActorTranscriptReader(
       const captured = structuredClone(batch);
       const selected = await memory.read("session.history.by-ids", { batch: captured });
       const project = createExactMessageProjector(scope, captured, reader);
+      const preparedHiddenThrough = await prepareHiddenThrough(selected.inputs);
       const results: ReadSessionMessageByIdResult[] = [];
       for (const group of selected.groups()) {
         signal?.throwIfAborted();
@@ -223,7 +238,7 @@ export function createSessionActorTranscriptReader(
             messages.push(result.historyContext.precedingMessage);
           }
         }
-        await prepareVisibility(messages, selected.inputs);
+        await prepareVisibility(messages, preparedHiddenThrough);
         for (const result of group) {
           results.push(await project(result, captured.messageIds[results.length]!));
         }

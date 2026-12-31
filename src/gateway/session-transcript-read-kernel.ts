@@ -409,7 +409,7 @@ function readExactGroup(
       results.push({ found: false, oversized: false });
       continue;
     }
-    const result: Extract<ReadSessionMessageByIdResult, { found: true }> = {
+    const result: ReadSessionMessageByIdResult = {
       found: true,
       message: sqliteMessageEventWithSeq(event),
       oversized: false,
