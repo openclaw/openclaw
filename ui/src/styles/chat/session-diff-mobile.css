@@ -1,21 +1,24 @@
-.sidebar-content:has(> openclaw-session-diff .session-diff--mobile) {
+.sidebar-content:has(> openclaw-session-diff :is(.session-diff--desktop, .session-diff--mobile)) {
   display: flex;
   overflow: hidden;
   padding: 0;
 }
 
-openclaw-session-diff:has(> .session-diff--mobile) {
+openclaw-session-diff:has(> :is(.session-diff--desktop, .session-diff--mobile)) {
   display: flex;
   flex: 1;
   min-height: 0;
   min-width: 0;
 }
 
-.session-diff--mobile {
+.session-diff:is(.session-diff--desktop, .session-diff--mobile) {
   flex: 1;
   min-width: 0;
   min-height: 0;
   margin: 0;
+}
+
+.session-diff--mobile {
   font-variant-numeric: tabular-nums;
 }
 
@@ -277,9 +280,19 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   }
 }
 
-.session-diff--desktop > .callout,
-.session-diff--mobile > .callout {
-  margin: 12px;
+.session-diff--desktop,
+.session-diff--mobile {
+  & > .callout {
+    margin: 12px;
+  }
+
+  & .chat-diffstat__add {
+    color: var(--ok);
+  }
+
+  & .chat-diffstat__del {
+    color: var(--destructive);
+  }
 }
 
 .session-diff-menu--mobile .session-menu__item {
@@ -290,16 +303,6 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   gap: 5px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-}
-
-.session-diff--mobile .chat-diffstat__add,
-.session-diff--desktop .chat-diffstat__add {
-  color: var(--ok);
-}
-
-.session-diff--mobile .chat-diffstat__del,
-.session-diff--desktop .chat-diffstat__del {
-  color: var(--destructive);
 }
 
 .session-diff-mobile__rail .btn {

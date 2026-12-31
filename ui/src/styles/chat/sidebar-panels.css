@@ -976,7 +976,6 @@ button.sidebar-image-view__image {
 }
 
 .session-diff-menu__surface {
-  width: min(var(--session-diff-menu-width), calc(100vw - 16px));
   min-width: min(var(--session-diff-menu-width), calc(100vw - 16px));
   max-width: min(var(--session-diff-menu-width), calc(100vw - 16px));
   --oc-overlay-distance: 4px;
@@ -1284,24 +1283,7 @@ openclaw-session-diff [role="alert"] {
   overflow: auto;
 }
 
-.sidebar-content:has(> openclaw-session-diff .session-diff--desktop) {
-  display: flex;
-  overflow: hidden;
-  padding: 0;
-}
-
-openclaw-session-diff:has(> .session-diff--desktop) {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-
 .session-diff--desktop {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  margin: 0;
   overflow: hidden;
   container-type: inline-size;
 
