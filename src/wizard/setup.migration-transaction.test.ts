@@ -110,6 +110,7 @@ async function mutateConfig(
 function provider(params: {
   id?: string;
   source: string;
+  additionalSources?: string[];
   mutateDuringApply?: (ctx: MigrationProviderContext) => Promise<void>;
   deferred?: boolean;
   retrySafeDeferred?: boolean;
@@ -156,6 +157,7 @@ function provider(params: {
         providerId: id,
         source,
         target: workspace,
+        additionalSources: params.additionalSources,
         items,
         summary: summarizeMigrationItems(items),
       };
@@ -408,6 +410,24 @@ it.each([true, false])(
     await fixture.cleaned();
   },
 );
+
+it("rechecks a compared source without its own item after confirmation", async () => {
+  const compared = path.join(fixture.root, "compared.json");
+  await fs.writeFile(compared, "{}", "utf8");
+  const installed = fixture.install({ additionalSources: [compared] });
+  const apply = vi.spyOn(installed, "apply");
+  const prompt = createWizardPrompter({
+    confirm: async () => {
+      await fs.writeFile(compared, '{"changed":true}', "utf8");
+      return true;
+    },
+  });
+  await expect(fixture.run(prompt, { importFrom: "claude" })).rejects.toThrow(
+    "Migration source changed while preparing the import",
+  );
+  expect(apply).not.toHaveBeenCalled();
+  await fixture.unpromoted();
+});
 
 it.each(["source", "target"] as const)(
   "aborts promotion when the %s changes during apply",

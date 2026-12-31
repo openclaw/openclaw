@@ -492,36 +492,136 @@ it("plans and applies project imports with manual review", async () => {
   await fs.access(path.join(reportDir, "summary.md"));
 });
 
+async function sharedMcp(codeServer: object, desktopServer: object) {
+  const source = path.join(root, ".claude");
+  const desktop = path.join(root, "Library/Application Support/Claude/claude_desktop_config.json");
+  vi.spyOn(os, "homedir").mockReturnValue(root);
+  await writeFile(path.join(source, "CLAUDE.md"), "# Instructions\n");
+  await writeJson(path.join(root, ".claude.json"), {
+    mcpServers: { filesystem: codeServer, time: { command: "uvx", args: ["mcp-server-time"] } },
+  });
+  await writeJson(desktop, { mcpServers: { filesystem: desktopServer } });
+  return { context: configContext(source), desktop };
+}
+
+const stdio = { type: "stdio", command: "npx", args: [], env: {} };
+const ordered = { command: "npx", args: ["a", "b"], env: { A: "1", B: "2" } };
+const remote = { url: "https://example.com/mcp", type: "HTTP" };
 it.each([
-  { settings: "matching", desktopServer: { command: "npx" }, imported: true },
-  { settings: "different", desktopServer: { command: "bunx" }, imported: false },
+  {
+    settings: "default",
+    codeServer: stdio,
+    desktopServer: { command: "npx" },
+    expected: { command: "npx", args: [], env: {} },
+  },
+  {
+    settings: "working directory",
+    codeServer: { command: "npx", workingDirectory: "project" },
+    desktopServer: { command: "npx", workingDirectory: "project" },
+    expected: { command: "npx", cwd: "project" },
+  },
+  {
+    settings: "reordered environment",
+    codeServer: ordered,
+    desktopServer: { ...ordered, env: { B: "2", A: "1" } },
+    expected: ordered,
+  },
+  {
+    settings: "HTTP",
+    codeServer: remote,
+    desktopServer: { ...remote, headers: {} },
+    expected: { url: remote.url, transport: "streamable-http" },
+  },
+  { settings: "different command", codeServer: stdio, desktopServer: { command: "bunx" } },
+  {
+    settings: "different arguments",
+    codeServer: ordered,
+    desktopServer: { ...ordered, args: ["b", "a"] },
+  },
+  {
+    settings: "different timeout",
+    codeServer: { ...stdio, timeout: 1000 },
+    desktopServer: { ...stdio, timeout: 2000 },
+  },
+  {
+    settings: "different load policy",
+    codeServer: stdio,
+    desktopServer: { ...stdio, alwaysLoad: true },
+  },
+  {
+    settings: "different transport",
+    codeServer: remote,
+    desktopServer: { ...remote, type: "sse" },
+  },
 ])(
   "imports the rest when Claude Code and Claude Desktop share a server name with $settings settings",
-  async ({ desktopServer, imported }) => {
-    const source = path.join(root, ".claude");
-    const codeServer = { type: "stdio", command: "npx", args: [], env: {} };
-    const timeServer = { command: "uvx", args: ["mcp-server-time"] };
-    vi.spyOn(os, "homedir").mockReturnValue(root);
-    await writeFile(path.join(source, "CLAUDE.md"), "# Instructions\n");
-    await writeJson(path.join(root, ".claude.json"), { mcpServers: { filesystem: codeServer } });
-    await writeJson(
-      path.join(root, "Library/Application Support/Claude/claude_desktop_config.json"),
-      { mcpServers: { filesystem: desktopServer, time: timeServer } },
-    );
-    const context = configContext(source);
-
+  async ({ codeServer, desktopServer, expected }) => {
+    const { context, desktop } = await sharedMcp(codeServer, desktopServer);
     const plan = await provider.plan(context);
     expect(plan.summary.conflicts).toBe(0);
+    expect(plan.additionalSources).toEqual([desktop]);
     const result = await provider.apply(context, plan);
 
     expect(result.summary.errors).toBe(0);
     expect(context.config.mcp?.servers).toEqual({
-      ...(imported ? { filesystem: codeServer } : {}),
-      time: timeServer,
+      ...(expected ? { filesystem: expected } : {}),
+      time: { command: "uvx", args: ["mcp-server-time"] },
     });
     expect(
-      result.items.filter((item) => item.kind === "manual").map((item) => item.message),
-    ).toEqual(imported ? [] : [expect.stringContaining("openclaw mcp set")]);
+      result.items.filter((item) => item.kind === "manual").map((item) => item.reason),
+    ).toEqual(expected ? [] : [expect.stringContaining("openclaw mcp set")]);
+  },
+);
+
+it.each([
+  { existing: { url: remote.url }, overwrite: false, match: true },
+  { existing: { url: remote.url }, overwrite: true, match: true },
+  { existing: { command: "old", env: { STALE: "old" } }, overwrite: true, match: true },
+  { existing: { command: "old" }, overwrite: true, match: false },
+])(
+  "respects the destination for $existing with overwrite=$overwrite and match=$match",
+  async ({ existing, overwrite, match }) => {
+    const desired = { command: "npx" };
+    const { context } = await sharedMcp(desired, match ? desired : { command: "bunx" });
+    const peer = { command: "peer" };
+    context.config.mcp = { sessionIdleTtlMs: 60000, servers: { filesystem: existing, peer } };
+    const ctx = { ...context, overwrite };
+    const plan = await provider.plan(ctx);
+    expect(plan.summary.conflicts).toBe(overwrite ? 0 : 1);
+    const result = await provider.apply(ctx, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp).toEqual({
+      sessionIdleTtlMs: 60000,
+      servers: {
+        filesystem: overwrite && match ? desired : existing,
+        peer,
+        time: { command: "uvx", args: ["mcp-server-time"] },
+      },
+    });
+  },
+);
+
+it.each(["current", "draft"])(
+  "preserves a server added to the %s config after planning",
+  async (stage) => {
+    const desired = { command: "npx" };
+    const { context } = await sharedMcp(desired, desired);
+    const plan = await provider.plan(context);
+    const items = plan.items.filter((item) => item.target === "mcp.servers.filesystem");
+    expect(items.map((item) => item.status)).toEqual(["planned"]);
+    const written = vi.fn();
+    const existing = { url: remote.url };
+    const config = { mcp: { servers: { filesystem: existing } } };
+    const runtime = makeConfigRuntime(config, written).config;
+    const configRuntime = {
+      ...runtime,
+      current:
+        stage === "current" ? runtime.current : makeConfigRuntime(context.config).config.current,
+    };
+    const result = await provider.apply({ ...context, configRuntime }, { ...plan, items });
+    expect(result.items.map((item) => item.status)).toEqual(["conflict"]);
+    expect(written).not.toHaveBeenCalled();
+    expect(config.mcp.servers.filesystem).toEqual({ url: remote.url });
   },
 );
 

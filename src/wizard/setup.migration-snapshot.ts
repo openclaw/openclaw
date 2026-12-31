@@ -193,10 +193,11 @@ export async function buildSetupMigrationTargetSnapshot(params: {
 
 export async function buildSetupMigrationPlanSourceSnapshot(plan: MigrationPlan): Promise<string> {
   const hash = crypto.createHash("sha256");
+  const paths = [...plan.items.map((item) => item.source), ...(plan.additionalSources ?? [])];
   const sources = [
     ...new Set(
-      plan.items.flatMap((item) => {
-        const input = item.source?.trim();
+      paths.flatMap((candidate) => {
+        const input = candidate?.trim();
         if (!input) {
           return [];
         }

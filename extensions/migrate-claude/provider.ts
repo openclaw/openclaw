@@ -61,7 +61,9 @@ export function buildClaudeMigrationProvider(
           continue;
         }
         if (item.kind === "config") {
-          items.push(await applyMigrationConfigPatchItem(applyCtx, item));
+          items.push(
+            await applyMigrationConfigPatchItem(applyCtx, item, { onOverwrite: "replace-entries" }),
+          );
         } else if (item.kind === "manual") {
           items.push(applyMigrationManualItem(item));
         } else if (item.action === "archive") {

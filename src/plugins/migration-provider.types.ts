@@ -69,6 +69,7 @@ export type MigrationPlan = {
   target?: string;
   summary: MigrationSummary;
   items: MigrationItem[];
+  additionalSources?: string[];
   warnings?: string[];
   nextSteps?: string[];
   metadata?: Record<string, unknown>;

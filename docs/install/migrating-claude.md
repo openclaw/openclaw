@@ -53,8 +53,9 @@ Onboarding can import only into a fresh OpenClaw setup. If you already use OpenC
   <Accordion title="MCP servers">
     MCP server definitions are imported from project `.mcp.json`, Claude Code `~/.claude.json`, and Claude Desktop `claude_desktop_config.json` when present.
 
-    A server that Claude Code and Claude Desktop both have is imported once. If its settings differ, OpenClaw imports the rest and lists that server for manual review. Add the one you want with [`openclaw mcp set`](/cli/mcp/registry#commands).
+    If Claude Code and Claude Desktop define the same server with matching settings, OpenClaw imports it once. If their settings differ, OpenClaw skips that server and imports the rest. Choose the definition you want with [`openclaw mcp set`](/cli/mcp/registry#commands).
 
+    `--overwrite` replaces an existing OpenClaw server in full. It never chooses between conflicting Claude definitions.
   </Accordion>
   <Accordion title="Skills and commands">
     - Claude skills with a `SKILL.md` file are copied into the OpenClaw workspace skills directory.
