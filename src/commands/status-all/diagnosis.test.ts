@@ -382,7 +382,7 @@ describe("statusAllCommand diagnosis", () => {
     mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
     mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
 
-    const output = await reportText();
+    const output = await withEnvAsync({ OPENCLAW_CONTAINER_HINT: undefined }, reportText);
     expectReport(
       output,
       [

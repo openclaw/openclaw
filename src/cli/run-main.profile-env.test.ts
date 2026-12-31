@@ -95,6 +95,7 @@ describe("runCli environment and passive startup", () => {
     "OPENCLAW_STATE_DIR",
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_CONTAINER",
+    "OPENCLAW_CONTAINER_HINT",
     "OPENCLAW_CLI_CONTAINER_BYPASS",
     "OPENCLAW_GATEWAY_PORT",
     "OPENCLAW_GATEWAY_URL",
@@ -110,6 +111,7 @@ describe("runCli environment and passive startup", () => {
     deleteTestEnvValue("OPENCLAW_STATE_DIR");
     deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
     deleteTestEnvValue("OPENCLAW_CONTAINER");
+    deleteTestEnvValue("OPENCLAW_CONTAINER_HINT");
     deleteTestEnvValue("OPENCLAW_GATEWAY_PORT");
     deleteTestEnvValue("OPENCLAW_GATEWAY_URL");
     deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
