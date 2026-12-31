@@ -79,7 +79,13 @@ function buildApprovalAction(
 }
 
 type PendingInput = (
-  | { approvalKind: "exec"; approvalId: string; commandText: string }
+  | {
+      approvalKind: "exec";
+      approvalId: string;
+      commandText: string;
+      warningText?: string;
+      login?: boolean;
+    }
   | {
       approvalKind: "plugin";
       approvalId: string;
@@ -118,9 +124,18 @@ async function buildPendingPayload(
       title: input.approvalKind === "exec" ? "Exec approval" : input.title,
       phase: "pending",
       metadata,
-      actions: decisions.map((decision) =>
-        buildApprovalAction(input.approvalKind, input.approvalId, decision),
-      ),
+      actions: decisions.map((decision) => {
+        const item = buildApprovalAction(input.approvalKind, input.approvalId, decision);
+        if (
+          input.approvalKind === "exec" &&
+          input.login &&
+          decision !== "deny" &&
+          item.action?.type === "approval"
+        ) {
+          item.action.reviewedOperation = "dynamic-login";
+        }
+        return item;
+      }),
       expiresAtMs: APPROVAL_TIMING.expiresAtMs,
     },
   })) as SlackPayload;
@@ -245,6 +260,29 @@ function findApprovalMrkdwn(payload: SlackPayload, prefix: string): string {
 }
 
 describe("slackApprovalNativeRuntime", () => {
+  it.each([false, true])(
+    "bounds long exec warnings and keeps only usable actions (login %s)",
+    async (login) => {
+      const payload = await buildPendingPayload({
+        approvalKind: "exec",
+        approvalId: "req-warning",
+        commandText: "echo ok",
+        warningText: "x".repeat(8000),
+        login,
+        decisions: ["allow-once", "deny"],
+      });
+      expect(JSON.stringify(payload.blocks)).toContain(
+        login ? "Review the full request" : "A command needs your approval.",
+      );
+      expect(payload.text.length).toBeLessThan(3000);
+      expectPendingActions(
+        payload,
+        "exec",
+        login ? ["Deny"] : ["Allow Once", "Deny"],
+        login ? ["deny"] : ["allow-once", "deny"],
+      );
+    },
+  );
   it("keeps the command suffix and reports hidden characters without changing fallback text", async () => {
     const commandText = `git status${" ".repeat(3000)}; touch /tmp/openclaw-repro-marker`;
     const payload = await buildPendingPayload({

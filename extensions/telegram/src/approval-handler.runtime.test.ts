@@ -66,7 +66,7 @@ it("offers reviewed forwarding commands only with the complete login request", (
           agentId: "reports-west",
           loginOperation: "a".repeat(64),
           warningText:
-            "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.",
+            "Your shell configuration can change what runs.\n\nThis approval includes commands your shell runs automatically. For example, changing PATH can cause the same command to launch a different executable.\n\nAlways allow saves this exact command and its starting conditions for this agent on this host, even if the underlying code changes.\n\nStartup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments.",
         },
       },
       nowMs: 100,

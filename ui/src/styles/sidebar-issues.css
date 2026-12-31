@@ -746,6 +746,11 @@ footer.sidebar-issues-panel__mentions-note {
   line-height: var(--sidebar-issues-line-meta);
 }
 
+.sidebar-approval-row__message--warning {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .sidebar-approval-row__message--error {
   color: var(--danger);
 }

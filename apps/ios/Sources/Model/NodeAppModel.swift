@@ -241,7 +241,7 @@ final class NodeAppModel {
         }
 
         var requiresLoginReview: Bool {
-            self.kind == ApprovalKind.exec.rawValue && self.warningText?.hasPrefix(ExecLoginReview.warning) == true
+            self.kind == ApprovalKind.exec.rawValue && ExecLoginReview.matches(self.warningText)
         }
 
         var loginDestination: String? {

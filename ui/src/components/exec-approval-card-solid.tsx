@@ -311,7 +311,10 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <Show when={approval().request.warningText}>
             {(warning) => (
-              <div class="sidebar-approval-row__message" role="note">
+              <div
+                class="sidebar-approval-row__message sidebar-approval-row__message--warning"
+                role="note"
+              >
                 {warning()}
               </div>
             )}
@@ -618,7 +621,7 @@ function ExecApprovalCardContent(
       <div class="exec-approval-notes">
         <LoginTarget approval={active()} />
         {active().kind === "exec" && active().request.warningText ? (
-          <div class="exec-approval-warning" role="note">
+          <div class="exec-approval-warning exec-approval-warning--request" role="note">
             {active().request.warningText}
           </div>
         ) : null}

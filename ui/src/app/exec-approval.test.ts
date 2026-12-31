@@ -89,8 +89,15 @@ it("acknowledges only a complete login disclosure on the affirmative exec action
   request.mockClear();
   await resolveApprovalRequest({ request }, missing, "deny");
   await resolveApprovalRequest({ request }, { ...entry, kind: "plugin" }, "allow-once");
-  entry.request.warningText = "Review the whole login operation.";
-  await resolveApprovalRequest({ request }, entry, "allow-always");
+  for (const warning of [
+    "Review the whole login operation.",
+    LOGIN_APPROVAL_WARNING.split("\n\n").slice(0, 3).join("\n\n"),
+    LOGIN_APPROVAL_WARNING + "... ",
+    LOGIN_APPROVAL_WARNING + "\nOther…[truncated]",
+  ]) {
+    entry.request.warningText = warning;
+    await resolveApprovalRequest({ request }, entry, "allow-always", entry);
+  }
   for (const [, params] of request.mock.calls) {
     expect(params).not.toHaveProperty("reviewedOperation");
   }

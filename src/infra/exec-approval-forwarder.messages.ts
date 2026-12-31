@@ -18,6 +18,7 @@ import {
 } from "../plugin-sdk/approval-terminal.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
+import { summarizeApprovalScope } from "./approval-scope.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
@@ -80,6 +81,9 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   appendField("agentId", "Agent");
   appendField("security", "Security");
   appendField("ask", "Ask");
+  if (request.request.scope) {
+    lines.push(`Scope: ${summarizeApprovalScope(request.request.scope)}`);
+  }
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
   lines.push("Approval: awaiting your decision in this chat.");
   const loginOperation =

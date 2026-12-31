@@ -105,6 +105,10 @@
   margin-top: 8px;
 }
 
+.exec-approval-warning--request {
+  white-space: pre-wrap;
+}
+
 .exec-approval-warning {
   margin-top: 10px;
   font-size: 13px;

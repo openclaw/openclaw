@@ -82,12 +82,13 @@ function resolveHandlerAccount(
   return account;
 }
 
-function buildPendingSections(view: PendingApprovalView) {
+function buildPendingSections(
+  view: PendingApprovalView,
+  warning?: ReturnType<typeof buildTextWidget>,
+) {
   if (view.approvalKind === "exec") {
     return [
-      ...(view.warningText
-        ? [{ header: "Review", widgets: [buildTextWidget(view.warningText)] }]
-        : []),
+      ...(warning ? [{ header: "Review", widgets: [warning] }] : []),
       { header: "Command", widgets: [buildCodeWidget(view.commandText)] },
       ...(view.commandPreview && view.commandPreview !== view.commandText
         ? [{ header: "Preview", widgets: [buildCodeWidget(view.commandPreview)] }]
@@ -112,22 +113,16 @@ function buildPendingSections(view: PendingApprovalView) {
   return [{ header: "Change", widgets: [buildTextWidget(view.operationSummary)] }];
 }
 
-function buildMetadataSection(
-  view: PendingApprovalView | ResolvedApprovalView | ExpiredApprovalView,
-) {
+function buildMetadata(view: PendingApprovalView | ResolvedApprovalView | ExpiredApprovalView) {
+  const text = [{ label: "Approval ID", value: view.approvalId }, ...view.metadata]
+    .map(
+      (item) => `<b>${escapeGoogleChatText(item.label)}:</b> ${escapeGoogleChatText(item.value)}`,
+    )
+    .join("<br>");
+  const widget = buildTextWidget(text, "html");
   return {
-    header: "Details",
-    widgets: [
-      buildTextWidget(
-        [{ label: "Approval ID", value: view.approvalId }, ...view.metadata]
-          .map(
-            (item) =>
-              `<b>${escapeGoogleChatText(item.label)}:</b> ${escapeGoogleChatText(item.value)}`,
-          )
-          .join("<br>"),
-        "html",
-      ),
-    ],
+    section: { header: "Details", widgets: [widget] },
+    shortened: widget.textParagraph.text !== text,
   };
 }
 
@@ -135,15 +130,23 @@ function buildPendingPayload(params: {
   actionFunction: string;
   nowMs: number;
   view: PendingApprovalView;
-  reviewUrl?: string;
+  cfg: ChannelApprovalCapabilityHandlerContext["cfg"];
 }) {
-  const { actionFunction, nowMs, view, reviewUrl } = params;
+  const { actionFunction, nowMs, view, cfg } = params;
   const actionTokens: GoogleChatApprovalActionToken[] = [];
+  const metadata = buildMetadata(view);
+  const warningHtml =
+    view.approvalKind === "exec" && view.warningText
+      ? escapeGoogleChatText(view.warningText).replaceAll("\n", "<br>")
+      : undefined;
+  const warning = warningHtml ? buildTextWidget(warningHtml, "html") : undefined;
   const shortened =
     view.approvalKind === "exec" &&
-    (view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
-      (view.warningText?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
+    (metadata.shortened ||
+      warning?.textParagraph.text !== warningHtml ||
+      view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
       (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT);
+  const reviewUrl = shortened ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined;
   const actions = view.actions.filter(
     ({ action }) => !shortened || action?.type !== "approval" || !action.reviewedOperation,
   );
@@ -179,11 +182,11 @@ function buildPendingPayload(params: {
     card: {
       header: { title, subtitle },
       sections: [
-        ...buildPendingSections(view),
+        ...buildPendingSections(view, warning),
         ...(actions.length < view.actions.length && !reviewUrl
           ? [{ widgets: [buildTextWidget("Review the full request in OpenClaw to approve.")] }]
           : []),
-        buildMetadataSection(view),
+        metadata.section,
         ...(reviewUrl
           ? [
               {
@@ -237,7 +240,7 @@ function buildFinalPayload(
         cardId: GOOGLECHAT_APPROVAL_CARD_ID,
         card: {
           header: { title: `${kindLabel} Approval${outcome}`, subtitle },
-          sections: [buildMetadataSection(view)],
+          sections: [buildMetadata(view).section],
         },
       },
     ],
@@ -262,13 +265,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         actionFunction: resolveApprovalActionFunction({ cfg, accountId, context }),
         nowMs,
         view,
-        reviewUrl:
-          view.approvalKind === "exec" &&
-          (view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
-            (view.warningText?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
-            (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT)
-            ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
-            : undefined,
+        cfg,
       }),
     buildResolvedResult: ({ view }) => {
       const resolvedBy = normalizeOptionalString(view.resolvedBy);

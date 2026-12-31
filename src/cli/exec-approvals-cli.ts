@@ -34,7 +34,7 @@ import { buildPendingApprovalView } from "../infra/approval-view-model.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
-import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
+import { hasLoginApprovalWarning, LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import {
   collectExecPolicyScopeSnapshots,
   SESSION_EXEC_OVERRIDES_NOTE,
@@ -346,8 +346,7 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
   const prose = title && description ? `${title}: ${description}` : (title ?? description);
   const warningText = typeof request.warningText === "string" ? request.warningText : undefined;
   const loginOperation = normalizeOptionalString(request.loginOperation);
-  const isLogin =
-    kind === "exec" && (loginOperation || warningText?.startsWith(LOGIN_APPROVAL_WARNING));
+  const isLogin = kind === "exec" && (loginOperation || hasLoginApprovalWarning(warningText));
   const scope =
     isLogin && Value.Check(ApprovalScopeSchema, request.scope) ? request.scope : undefined;
   const login = isLogin
@@ -814,7 +813,16 @@ export function registerExecApprovalsCli(program: Command) {
               defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(value)}`);
             }
             if (entry.warningText) {
-              defaultRuntime.log(escapeApprovalTextForTerminal(entry.warningText));
+              const warning = entry.warningText;
+              if (hasLoginApprovalWarning(warning)) {
+                defaultRuntime.log(LOGIN_APPROVAL_WARNING);
+                const extra = warning.slice(LOGIN_APPROVAL_WARNING.length + 1);
+                if (extra) {
+                  defaultRuntime.log(escapeApprovalTextForTerminal(extra));
+                }
+              } else {
+                defaultRuntime.log(escapeApprovalTextForTerminal(warning));
+              }
             }
             if (entry.reviewedLogin) {
               defaultRuntime.log(

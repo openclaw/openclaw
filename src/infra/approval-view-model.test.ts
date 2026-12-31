@@ -58,7 +58,12 @@ describe("buildPendingApprovalView", () => {
     expect(view(LOGIN_APPROVAL_WARNING + "\nExtra").actions[0]?.action).toHaveProperty(
       "reviewedOperation",
     );
-    for (const limited of [view(), view("changed"), view(LOGIN_APPROVAL_WARNING, Date.now() - 1)]) {
+    for (const limited of [
+      view(),
+      view("changed"),
+      view(LOGIN_APPROVAL_WARNING + "\nOther…[truncated]"),
+      view(LOGIN_APPROVAL_WARNING, Date.now() - 1),
+    ]) {
       expect(limited.actions.map((a) => a.decision)).toEqual(["deny"]);
     }
     expect(view("different").actions[0]?.action).not.toHaveProperty("reviewedOperation");

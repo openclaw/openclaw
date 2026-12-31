@@ -211,13 +211,19 @@ internal fun selectGatewayApprovalRpcFamily(methods: Set<String>): GatewayApprov
 internal fun buildGatewayExecApprovalGetParams(id: String): JsonObject = buildJsonObject { put("id", id) }
 
 internal const val LOGIN_REVIEW_WARNING =
-  "Review the whole login operation. Startup files and helpers, including files the agent can edit, " +
-    "can change the directory, environment, code, script contents and arguments. Always allow saves this " +
-    "exact command and initial context for this agent on this host. Future runs can execute changed code " +
-    "without asking."
+  "Your shell configuration can change what runs.\n\n" +
+    "This approval includes commands your shell runs automatically. For example, changing PATH can " +
+    "cause the same command to launch a different executable.\n\n" +
+    "Always allow saves this exact command and its starting conditions for this agent on this host, " +
+    "even if the underlying code changes.\n\n" +
+    "Startup files and helpers, including files the agent can edit, can change the directory, " +
+    "environment, code, script contents and arguments."
 
 internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
-  kind == GatewayApprovalKind.Exec && warningText?.startsWith(LOGIN_REVIEW_WARNING) == true
+  kind == GatewayApprovalKind.Exec &&
+    warningText != null &&
+    !warningText.endsWith("…[truncated]") &&
+    (warningText == LOGIN_REVIEW_WARNING || warningText.startsWith("$LOGIN_REVIEW_WARNING\n"))
 
 internal val GatewayExecApprovalSummary.missingLoginTarget: Boolean
   get() = reviewsLogin() && host != "gateway" && !(host == "node" && !nodeId.isNullOrBlank())

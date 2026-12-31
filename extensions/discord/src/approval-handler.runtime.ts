@@ -162,7 +162,9 @@ function createApprovalContainer(
       ? "A plugin action needs your approval."
       : systemAgent
         ? "An OpenClaw change needs your approval."
-        : view.warningText?.trim() || "A command needs your approval."
+        : loginNonce && view.warningText
+          ? view.warningText
+          : view.description || "A command needs your approval."
     : view.phase === "expired"
       ? "This approval request has expired."
       : view.resolvedBy
@@ -293,7 +295,7 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
         incomplete
           ? {
               ...view,
-              warningText: "Review the full request in OpenClaw to approve.",
+              description: "Review the full request in OpenClaw to approve.",
               actions: view.actions.filter((a) => a.decision === "deny"),
             }
           : view,

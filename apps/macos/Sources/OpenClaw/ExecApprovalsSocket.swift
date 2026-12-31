@@ -11,7 +11,7 @@ struct ExecLoginDetails {
     let summary: String
 
     init?(warning: String?, host: String?, nodeId: String?, agentId: String?, scope: ApprovalScope?) {
-        guard warning?.hasPrefix(ExecLoginReview.warning) == true else { return nil }
+        guard ExecLoginReview.matches(warning) else { return nil }
         switch host {
         case "node":
             self.target = ExecApprovalsPromptPresenter.sanitizedContextValue(nodeId).map {
@@ -98,7 +98,7 @@ extension ExecApprovalPromptRequest {
         self.sessionKey = try container.decodeIfPresent(String.self, forKey: .sessionKey)
         self.warningText = try container.decodeIfPresent(String.self, forKey: .warningText)
         self.nodeId = try container.decodeIfPresent(String.self, forKey: .nodeId)
-        if self.warningText?.hasPrefix(ExecLoginReview.warning) == true {
+        if ExecLoginReview.matches(self.warningText) {
             self.scope = try container.decodeIfPresent(ApprovalScope.self, forKey: .scope)
         }
         let decodedDecisions = (try? container.decodeIfPresent(

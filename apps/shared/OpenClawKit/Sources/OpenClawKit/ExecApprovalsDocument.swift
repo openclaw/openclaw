@@ -22,10 +22,18 @@ public enum ExecApprovalsAsk: String, CaseIterable, Codable, Identifiable, Senda
 
 public enum ExecLoginReview {
     public static let warning =
-        "Review the whole login operation. Startup files and helpers, including files the agent can edit, " +
-        "can change the directory, environment, code, script contents and arguments. Always allow saves this " +
-        "exact command and initial context for this agent on this host. Future runs can execute changed code " +
-        "without asking."
+        "Your shell configuration can change what runs.\n\n" +
+        "This approval includes commands your shell runs automatically. For example, changing PATH " +
+        "can cause the same command to launch a different executable.\n\n" +
+        "Always allow saves this exact command and its starting conditions for this agent on this " +
+        "host, even if the underlying code changes.\n\n" +
+        "Startup files and helpers, including files the agent can edit, can change the directory, " +
+        "environment, code, script contents and arguments."
+
+    public static func matches(_ text: String?) -> Bool {
+        guard let text, !text.hasSuffix("…[truncated]") else { return false }
+        return text == self.warning || text.hasPrefix(self.warning + "\n")
+    }
 }
 
 public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Sendable {

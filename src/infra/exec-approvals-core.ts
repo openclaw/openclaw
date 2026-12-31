@@ -11,7 +11,7 @@ import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
 
 export const LOGIN_APPROVAL_WARNING =
-  "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.";
+  "Your shell configuration can change what runs.\n\nThis approval includes commands your shell runs automatically. For example, changing PATH can cause the same command to launch a different executable.\n\nAlways allow saves this exact command and its starting conditions for this agent on this host, even if the underlying code changes.\n\nStartup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments.";
 export const LOGIN_REVIEW_REQUIRED =
   "This request is still pending. Review the full warning about live login startup. Then use a supported approval view or add --reviewed-login to approvals resolve.";
 
@@ -213,6 +213,13 @@ function completeApprovalText(value: string | null | undefined) {
   );
 }
 
+export function hasLoginApprovalWarning(value: string | null | undefined): boolean {
+  return (
+    value === LOGIN_APPROVAL_WARNING ||
+    (value?.startsWith(LOGIN_APPROVAL_WARNING + "\n") === true && !value.endsWith("…[truncated]"))
+  );
+}
+
 export function resolveLoginReview(params: {
   command: string;
   host?: string | null;
@@ -226,8 +233,7 @@ export function resolveLoginReview(params: {
     (params.host === "gateway" ||
       (params.host === "node" && completeApprovalText(params.nodeId))) &&
     completeApprovalText(params.command) &&
-    (params.warningText === LOGIN_APPROVAL_WARNING ||
-      params.warningText?.startsWith(LOGIN_APPROVAL_WARNING + "\n")) &&
+    hasLoginApprovalWarning(params.warningText) &&
     params.expiresAtMs !== undefined &&
     params.expiresAtMs > (params.nowMs ?? Date.now())
     ? ("dynamic-login" as const)

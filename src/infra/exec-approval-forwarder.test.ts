@@ -650,6 +650,7 @@ describe("exec approval forwarder", () => {
           ask: "always",
           host: "node",
           nodeId: "device-west",
+          scope: { kind: "message-send", target: "email", recipientCount: 3, audience: "external" },
           loginOperation: "a".repeat(64),
           warningText,
         },
@@ -661,6 +662,8 @@ describe("exec approval forwarder", () => {
       });
       expect(text).toContain(warningText);
       if (warningText === LOGIN_APPROVAL_WARNING) {
+        expect(text).toContain("Scope: Send to 3 recipients via email (external)");
+        expect(text.indexOf("Scope:")).toBeLessThan(text.indexOf("/approve --reviewed-login"));
         expect(text).toContain("/approve --reviewed-login req-1 allow-once|deny");
       } else {
         expect(text).not.toContain("allow-once");

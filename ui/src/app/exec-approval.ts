@@ -9,7 +9,7 @@ import type {
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import {
-  LOGIN_APPROVAL_WARNING,
+  hasLoginApprovalWarning,
   type ExecApprovalCommandSpan,
 } from "../../../src/infra/exec-approvals-core.ts";
 import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./interaction-timing.ts";
@@ -298,7 +298,7 @@ export function parseApprovalRequestedEvent(
 }
 
 export function requiresLoginReview(kind: string, warningText: string | null | undefined) {
-  return kind === "exec" && warningText?.startsWith(LOGIN_APPROVAL_WARNING) === true;
+  return kind === "exec" && hasLoginApprovalWarning(warningText);
 }
 
 export function missingLoginTarget(

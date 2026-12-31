@@ -322,16 +322,30 @@ it("uses the named Chat action when app-url add-on principal binding is absent",
 
 it("carries review only for the complete Google Chat command", async () => {
   const view = createPendingView();
-  view.warningText = "Review startup files the agent can edit.";
+  view.warningText = "Review startup.\n\nFiles the agent can edit.";
   const action = view.actions[0]?.action;
   if (action?.type !== "approval") {
     throw new Error("Expected an approval");
   }
   action.reviewedOperation = "dynamic-login";
   const { pendingPayload } = await preparePendingDelivery(view);
-  expect(getTextParagraphText(pendingPayload, "Review")).toContain(view.warningText);
+  expect(getTextParagraphText(pendingPayload, "Review")).toBe(
+    "Review startup.<br><br>Files the agent can edit.",
+  );
   expect(pendingPayload.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
   expect(pendingPayload.actionTokens[1]).not.toHaveProperty("reviewedOperation");
+  for (const cwd of ["x".repeat(1800), "&".repeat(360)]) {
+    view.metadata = [
+      { label: "CWD", value: cwd },
+      { label: "Node", value: "node-lab-east" },
+    ];
+    const { pendingPayload: limited } = await preparePendingDelivery(view);
+    expect(getTextParagraphText(limited, "Details")).not.toContain("node-lab-east");
+    expect(limited.actionTokens.map(({ decision }) => decision)).toEqual(["deny"]);
+    expect(JSON.stringify(limited.cardsV2)).toContain("Review the full request");
+    expect(JSON.stringify(limited.cardsV2)).not.toContain("Allow Once");
+  }
+  view.metadata = [];
   view.commandText = "x".repeat(2000);
   const cut = await preparePendingDelivery(view);
   expect(cut.pendingPayload.allowedDecisions).toEqual(["deny"]);

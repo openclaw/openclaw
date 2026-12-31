@@ -63,7 +63,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         self.sessionKey = try request.decodeIfPresent(String.self, forKey: .sessionKey)
         self.agentID = try request.decodeIfPresent(String.self, forKey: .agentId)
         self.warningText = try request.decodeIfPresent(String.self, forKey: .warningText)
-        if self.warningText?.hasPrefix(ExecLoginReview.warning) == true {
+        if ExecLoginReview.matches(self.warningText) {
             self.loginDetails = try ExecLoginDetails(
                 warning: self.warningText,
                 host: request.decodeIfPresent(String.self, forKey: .host),

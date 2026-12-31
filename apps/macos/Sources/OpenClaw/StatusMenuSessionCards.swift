@@ -105,7 +105,7 @@ struct StatusApprovalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let warning = self.request.warningText, !warning.isEmpty {
-                Text(ExecApprovalCommandDisplaySanitizer.sanitize(warning))
+                Text(ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning))
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }

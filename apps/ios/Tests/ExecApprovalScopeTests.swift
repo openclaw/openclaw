@@ -4,12 +4,18 @@ import Testing
 @testable import OpenClaw
 
 struct ExecApprovalScopeTests {
+    private static var warningJSON: String {
+        get throws {
+            try #require(String(data: JSONEncoder().encode(ExecLoginReview.warning), encoding: .utf8))
+        }
+    }
+
     @Test @MainActor func `full login warning survives the pending approval round trip`() throws {
-        let payload = #"""
+        let payload = try #"""
         {"approval":{
           "id":"scope-approval","status":"pending","urlPath":"/approve/scope-approval",
           "createdAtMs":100,"expiresAtMs":200,
-          "presentation":{"kind":"exec","commandText":"echo ok","warningText":"\#(ExecLoginReview.warning)",
+          "presentation":{"kind":"exec","commandText":"echo ok","warningText":\#(Self.warningJSON),
           "host":"node","nodeId":"node-lab-east","agentId":"main",
           "allowedDecisions":["allow-once","allow-always","deny"]}
         }}
@@ -25,7 +31,7 @@ struct ExecApprovalScopeTests {
         #expect(restored.reviewDecisions == [.deny, .allowAlways, .allowOnce])
         #expect(LiveActivityCoordinator.approvalInput(restored).allowedDecisions == ["deny"])
         let decodedOrdinary = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
-            payload.replacingOccurrences(of: ExecLoginReview.warning, with: "Other warning"),
+            payload.replacingOccurrences(of: Self.warningJSON, with: #""Other warning""#),
             approvalID: "scope-approval")
         let ordinary = try #require(decodedOrdinary)
         #expect(ordinary.cardDecisions == [.deny, .allowOnce])
@@ -39,11 +45,11 @@ struct ExecApprovalScopeTests {
             (#""host":"node","nodeId":"   ","#, false),
             (#""host":"gateway","#, true),
         ] {
-            let payload = #"""
+            let payload = try #"""
             {"approval":{
               "id":"scope-approval","status":"pending","urlPath":"/approve/scope-approval",
               "createdAtMs":100,"expiresAtMs":200,
-              "presentation":{"kind":"exec","commandText":"echo ok","warningText":"\#(ExecLoginReview.warning)",
+              "presentation":{"kind":"exec","commandText":"echo ok","warningText":\#(Self.warningJSON),
               \#(origin)"allowedDecisions":["allow-once","allow-always","deny"]}
             }}
             """#

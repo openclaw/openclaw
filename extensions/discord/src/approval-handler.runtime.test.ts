@@ -38,6 +38,8 @@ async function buildExecApprovalPayloadText(
   cfg: Parameters<
     typeof discordApprovalNativeRuntime.presentation.buildPendingPayload
   >[0]["cfg"] = {},
+  warningText?: string,
+  login = false,
 ): Promise<string> {
   const pending = await discordApprovalNativeRuntime.presentation.buildPendingPayload({
     ...handlerContext,
@@ -53,7 +55,22 @@ async function buildExecApprovalPayloadText(
       commandText,
       expiresAtMs: 1_000,
       metadata: [],
-      actions: [approvalAction("allow-once")],
+      warningText,
+      actions: login
+        ? [
+            {
+              ...approvalAction("allow-once"),
+              action: {
+                type: "approval",
+                approvalId: "approval-1",
+                approvalKind: "exec",
+                decision: "allow-once",
+                reviewedOperation: "dynamic-login",
+              },
+            },
+            approvalAction("deny"),
+          ]
+        : [approvalAction("allow-once")],
     },
   });
   expect(pending.body).not.toHaveProperty("nonce");
@@ -149,6 +166,22 @@ describe("discordApprovalNativeRuntime", () => {
     },
   );
 
+  it.each([false, true])(
+    "bounds long exec warnings and keeps only usable actions (login %s)",
+    async (login) => {
+      const payload = await buildExecApprovalPayloadText("echo ok", {}, "x".repeat(8000), login);
+      expect(payload).toContain(
+        login ? "Review the full request" : "A command needs your approval.",
+      );
+      expect(payload.length).toBeLessThan(4000);
+      if (login) {
+        expect(payload).toContain("action=deny");
+        expect(payload).not.toContain("action=allow-once");
+      } else {
+        expect(payload).toContain("action=allow-once");
+      }
+    },
+  );
   it("encodes the explicit owner kind in exec and plugin approval buttons", async () => {
     const execPayload = await buildExecApprovalPayloadText("hostname");
     expect(execPayload).toContain("execapproval:kind=exec;id=approval-1;action=allow-once");

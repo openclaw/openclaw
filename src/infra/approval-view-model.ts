@@ -148,6 +148,7 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
     ...base,
     ...(loginOperation && !reviewedOperation && base.approvalKind === "exec"
       ? {
+          description: "Review the full request in OpenClaw to approve.",
           warningText: [base.warningText, "Review the full request in OpenClaw to approve."]
             .filter(Boolean)
             .join("\n"),

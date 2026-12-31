@@ -75,11 +75,27 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation(command) != operation(["/bin/sh", "-lc", "/bin/echo", "ok"]))
     }
 
+    @Test func `only complete login warnings preserve trusted line breaks`() {
+        let warning = ExecLoginReview.warning
+        let sanitize = ExecApprovalCommandDisplaySanitizer.sanitizeWarning
+        #expect(sanitize(warning) == warning)
+        #expect(sanitize(warning + "\nMore\ntext") == warning + "\nMore\\u{A}text")
+        #expect(!sanitize(warning + "...").contains("\n"))
+        #expect(!sanitize("Ordinary\ntext").contains("\n"))
+        #expect(!ExecApprovalCommandDisplaySanitizer.sanitize(warning).contains("\n"))
+    }
+
     @Test func `login queue and prompt use the same destination and standing scope`() throws {
         let decoder = JSONDecoder()
+        let warning = try #require(String(data: JSONEncoder().encode(ExecLoginReview.warning), encoding: .utf8))
+        let notice = ExecLoginReview.warning.components(separatedBy: "\n\n").prefix(3).joined(separator: "\n\n")
+        #expect(!ExecLoginReview.matches(notice))
+        #expect(!ExecLoginReview.matches(ExecLoginReview.warning + "..."))
+        #expect(!ExecLoginReview.matches(ExecLoginReview.warning + "\nMore…[truncated]"))
+        #expect(ExecLoginReview.matches(ExecLoginReview.warning + "\nMore"))
         for node in ["node-lab-east", "node-lab-west", ""] {
             let request = """
-            {"command":"echo shown","host":"node","nodeId":"\(node)","warningText":"\(ExecLoginReview.warning)",
+            {"command":"echo shown","host":"node","nodeId":"\(node)","warningText":\(warning),
              "scope":{"kind":"standing-grant","command":"hidden","automation":"Nightly report","expiresInDays":7},
              "allowedDecisions":["allow-once","allow-always","deny"]}
             """

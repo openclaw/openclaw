@@ -28,6 +28,7 @@ import {
   sanitizeExecApprovalWarningText,
 } from "../../infra/exec-approval-text-sanitize.js";
 import {
+  hasLoginApprovalWarning,
   LOGIN_APPROVAL_WARNING,
   LOGIN_REVIEW_REQUIRED,
   normalizeExecAsk,
@@ -223,9 +224,7 @@ export function createExecApprovalHandlers(
         const warning = normalizeOptionalString(p.warningText);
         const sanitizedWarning = warning ? sanitizeExecApprovalWarningText(warning) : null;
         const warningText =
-          loginOperation &&
-          sanitizedWarning !== LOGIN_APPROVAL_WARNING &&
-          !sanitizedWarning?.startsWith(LOGIN_APPROVAL_WARNING + "\n")
+          loginOperation && !hasLoginApprovalWarning(sanitizedWarning)
             ? sanitizeExecApprovalWarningText(
                 [LOGIN_APPROVAL_WARNING, sanitizedWarning].filter(Boolean).join("\n"),
               )

@@ -24,7 +24,7 @@ struct ExecApprovalPanelView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(ExecApprovalCommandDisplaySanitizer.sanitize(warning))
+                        Text(ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning))
                             .font(.callout)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)

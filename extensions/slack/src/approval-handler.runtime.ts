@@ -165,6 +165,10 @@ function buildSlackApprovalPayload(
   const isPlugin = view.approvalKind === "plugin";
   const isSystemAgent = view.approvalKind === "system-agent";
   const approvalName = isPlugin ? "Plugin" : isSystemAgent ? "OpenClaw change" : "Exec";
+  const login =
+    view.approvalKind === "exec" &&
+    view.phase === "pending" &&
+    view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
   let heading: string;
   let description: string;
   if (phase === "pending") {
@@ -176,7 +180,9 @@ function buildSlackApprovalPayload(
           )
         : isSystemAgent
           ? "An OpenClaw change needs your approval."
-          : escapeSlackMrkdwn(view.warningText?.trim() || "A command needs your approval.");
+          : login && view.warningText
+            ? escapeSlackMrkdwn(view.warningText)
+            : view.description || "A command needs your approval.";
   } else if (phase === "resolved") {
     const decisionLabel = formatChannelApprovalResolvedLabel(view);
     heading = `*${approvalName} approval: ${decisionLabel}*`;
@@ -212,12 +218,13 @@ function buildSlackApprovalPayload(
     }
     return { cut, escaped };
   };
-  const login =
-    view.approvalKind === "exec" &&
-    view.phase === "pending" &&
-    view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
   const { cut: bodyCut, escaped: bodyPreview } = escapeBodyWithin(APPROVAL_TEXT_LIMIT);
-  const incomplete = login && (bodyCut !== bodyText || description.length > APPROVAL_TEXT_LIMIT);
+  const incomplete =
+    login &&
+    (bodyCut !== bodyText ||
+      description.length > APPROVAL_TEXT_LIMIT ||
+      metadataLines.length > SLACK_CONTEXT_ELEMENTS_MAX ||
+      metadataLines.some((line) => line.length > SLACK_TEXT_OBJECT_MAX));
   if (incomplete) {
     description = "Review the full request in OpenClaw to approve.";
   }
