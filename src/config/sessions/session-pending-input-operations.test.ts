@@ -25,7 +25,11 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { ensureSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
+import {
+  runOpenClawAgentWorkerWrite,
+  runOpenClawAgentWriteAdmission,
+} from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "./paths.js";
@@ -795,6 +799,49 @@ it("reads pending-input stage evidence in one consistent snapshot across concurr
     } finally {
       readOnlyScope.close();
       statements.unsubscribe(onStatement);
+      receipt.finish("interrupted", "failed");
+      await receipt.settled?.();
+    }
+  }));
+
+it("orders retireUnusedInput behind an already-admitted promotion write", () =>
+  withFixture(async ({ database, stage }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const runId = "wake-promoted-in-flight";
+    const receipt = await stage(runId, undefined, false);
+    const writerEntered = createDeferred();
+    const releaseWriter = createDeferred();
+    const inFlightPromotion = runOpenClawAgentWriteAdmission(
+      { agentId: scope.agentId, path: database.path },
+      async () => {
+        writerEntered.resolve();
+        await releaseWriter.promise;
+        const appended = receipt.run(() =>
+          appendTranscriptMessageSync(
+            { ...scope, storePath: database.path },
+            { message: message(runId) },
+          ),
+        );
+        expect(appended.ok).toBe(true);
+      },
+    );
+    await writerEntered.promise;
+    const retire = retireUnusedInput({
+      id: `${runId}:user`,
+      to: chatRef({ ...scope, storePath }),
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(
+          [...SQLITE_SESSION_WRITER_QUEUES.values()].reduce((sum, q) => sum + q.pending.length, 0),
+        ).toBeGreaterThanOrEqual(1),
+      );
+      releaseWriter.resolve();
+      await inFlightPromotion;
+      await expect(retire).resolves.toBe(false);
+    } finally {
+      releaseWriter.resolve();
+      await Promise.allSettled([inFlightPromotion, retire]);
       receipt.finish("interrupted", "failed");
       await receipt.settled?.();
     }

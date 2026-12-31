@@ -223,24 +223,41 @@ async function withUnusedInput(
   item: OwedTarget,
   run?: (opened: OpenOwed) => Promise<void>,
 ): Promise<boolean> {
-  const opened = await openOwed(item, true);
-  if (!opened) {
+  const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
+  if (!entry) {
     return false;
   }
-  const { existing, previous, committed } = opened.snapshot;
+  const store = await preparePendingInputStore(
+    { ...item.to, sessionId: entry.sessionId },
+    () => {},
+  );
   try {
-    if (
-      committed ||
-      existing?.consumed_event_id != null ||
-      existing?.end_cause === "user-stop" ||
-      (previous && isFinalInputCompletion(previous.outcome))
-    ) {
-      return false;
-    }
-    await run?.(opened);
-    return true;
+    return await store.withAdmission(async () => {
+      const identity = {
+        sessionKey: store.sessionKey,
+        sessionId: entry.sessionId,
+        idempotencyKey: item.id,
+      };
+      const snapshot = await store.read({ ...identity, kind: "stage", trackCompletion: true });
+      if (snapshot.kind !== "stage" || !snapshot.current) {
+        throw new Error("Owed result lost its chat");
+      }
+      const { existing, previous, committed } = snapshot;
+      if (
+        committed ||
+        existing?.consumed_event_id != null ||
+        existing?.end_cause === "user-stop" ||
+        (previous && isFinalInputCompletion(previous.outcome))
+      ) {
+        return false;
+      }
+      const pending =
+        existing?.state === "queued" && existing.consumed_event_id == null ? existing : undefined;
+      await run?.({ store, identity, snapshot, pending });
+      return true;
+    }, true);
   } finally {
-    await opened.store.release();
+    await store.release();
   }
 }
 
