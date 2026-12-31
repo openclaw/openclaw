@@ -17,13 +17,11 @@ import {
   type Accessor,
 } from "solid-js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
-import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   agentRunFrameActiveStatusParts,
   chatItemGroups,
-  peerReplyGroup,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
 import { agentRunFrameResumes, type PartResume } from "../chat-agent-run-resumes.ts";
@@ -290,7 +288,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     : [];
   return {
     shell,
-    actionOwner: readSentTo(actionOwner?.message) ? null : actionOwner,
+    actionOwner,
     frameReplyLine,
     bodyParts,
     firstBubbleKey,
@@ -360,7 +358,10 @@ function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
 
 export function AgentRunFrame(props: FrameProps) {
   const statusParts = createMemo(() => agentRunFrameActiveStatusParts(props.frame));
-  const peerReply = createMemo(() => peerReplyGroup(props.frame.parts.at(-1)));
+  const peerReply = createMemo(() => {
+    const part = props.frame.parts.at(-1);
+    return part?.kind === "group" && part.recipientSession ? part : undefined;
+  });
   return (
     <Show
       when={statusParts()}
@@ -498,11 +499,6 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
                   );
                 }}
               </Match>
-              <Match when={messageGroup()?.recipientSession && messageGroup()}>
-                {(group) => (
-                  <MessageGroup group={group()} options={options().renderGroupOptions(group())} />
-                )}
-              </Match>
               <Match when={messageGroup()}>
                 {(group) => (
                   <MessageGroupContent
@@ -530,7 +526,7 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
         frameContent,
         frameReplyLine: state().frameReplyLine,
         frameActionOwner: state().actionOwner,
-        frameHeader: props.frame.fragment?.first,
+        frameHeader: props.frame.continuesAfterSend ? false : props.frame.fragment?.first,
         frameFooter: props.frame.fragment?.last,
         frameGap: props.frame.fragment?.gap,
       }}

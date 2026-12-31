@@ -42,6 +42,7 @@ export type AgentRunFrameRenderItem = {
     | { kind: "completed"; actionOwner: MessageGroup["messages"][number] | null }
     | { kind: "interrupted" }
     | { kind: "failed" };
+  continuesAfterSend?: boolean;
   parts: AgentRunFramePart[];
   wakes?: ReadonlyMap<AgentRunFramePart, FrameWake>;
   fragment?: {
@@ -58,12 +59,6 @@ export type AgentRunFrameRenderItem = {
 };
 
 type AgentRunFrameInput = CompletedTurnRenderItem | ActivityRunRenderItem;
-
-export function peerReplyGroup(part: AgentRunFramePart | undefined): MessageGroup | undefined {
-  return part?.kind === "group" && part.recipientSession && !readSentTo(part.messages[0]?.message)
-    ? part
-    : undefined;
-}
 
 export function chatItemGroups(
   item: AgentRunFrameInput | AgentRunFrameRenderItem | SystemEventGroup | ChatItem,
@@ -252,11 +247,19 @@ export function coalesceAgentRunFrames(
       : semanticKey;
     emittedFrameKeys.add(semanticKey);
     const detachedGroups = detached.filter((group) => group.runId === runId);
+    const previous = result.at(-1);
+    const tail =
+      previous?.kind === "agent-run-frame" && previous.runId === runId
+        ? previous.parts.at(-1)
+        : undefined;
     result.push({
       kind: "agent-run-frame",
       key,
       runId,
       boundaryId: frameBoundaryId,
+      continuesAfterSend: Boolean(
+        tail?.kind === "group" && tail.recipientSession && readSentTo(tail.messages[0]?.message),
+      ),
       outcome: failed
         ? { kind: "failed" }
         : active
@@ -369,7 +372,7 @@ export function coalesceAgentRunFrames(
       flush(true);
       boundaryId = undefined;
       segmentId = item.key;
-    } else if (peerReplyGroup(item)) {
+    } else if (item.kind === "group" && item.recipientSession) {
       flush();
     }
   }

@@ -559,7 +559,6 @@ describe("messages sent to another chat", () => {
     const card = root.querySelector(".chat-group--inter-session");
     expect(card?.textContent).toContain(label);
     expect(card?.querySelector("strong")?.textContent).toBe("build");
-    expect(card?.closest(".chat-agent-run-body")).not.toBeNull();
     expect(root.textContent).not.toContain("timeoutSeconds");
     expect(card?.querySelector(".chat-avatar, .chat-avatar-slot")).toBeNull();
     expect(root.querySelector(".chat-tool-row, .chat-activity-group")).toBeNull();
@@ -678,6 +677,12 @@ describe("messages sent to another chat", () => {
 
   it("keeps the messages before and after it apart", () => {
     const root = show([
+      {
+        role: "assistant",
+        content: "I’ll notify the team.",
+        timestamp: 999,
+        __openclaw: { id: "before", runId: "run-send" },
+      },
       call("four", "sessions_send", args),
       result("four", "sessions_send", { status: "accepted", sessionKey: sourceKey }),
       {
@@ -691,6 +696,8 @@ describe("messages sent to another chat", () => {
     const cards = root.querySelectorAll(".chat-group--inter-session");
     expect(cards).toHaveLength(1);
     expect(cards[0]!.textContent).not.toContain("All done.");
-    expect(cards[0]!.closest(".chat-agent-run-body")?.textContent).toContain("All done.");
+    expect(root.textContent).toContain("I’ll notify the team.");
+    expect(root.textContent).toContain("All done.");
+    expect(root.querySelectorAll(".chat-group.assistant > .chat-avatar")).toHaveLength(1);
   });
 });

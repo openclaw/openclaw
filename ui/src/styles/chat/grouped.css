@@ -1434,7 +1434,7 @@ button.chat-reply-attribution__target:disabled {
 :root[data-theme-mode="light"] .chat-bubble--tool-shell,
 :root[data-theme-mode="light"]
   .chat-group.assistant:not(:where(.chat-group--forwarded))
-  .chat-bubble:not(:where(.chat-group--sent-message *)) {
+  .chat-bubble {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
@@ -2020,7 +2020,7 @@ button.chat-reply-attribution__target:disabled {
 
 .chat.chat--bubbles
   .chat-group.assistant:not(.chat-group--forwarded)
-  .chat-bubble:not(.chat-bubble--tool-shell, :where(.chat-group--sent-message *)) {
+  .chat-bubble:not(.chat-bubble--tool-shell) {
   padding: 14px 18px;
   border: 1px solid transparent;
   border-radius: var(--chat-bubble-top-left, 18px) var(--chat-bubble-top-right, 18px) 18px 18px;
@@ -2035,7 +2035,7 @@ button.chat-reply-attribution__target:disabled {
 
   .chat.chat--bubbles
     .chat-group.assistant:not(.chat-group--forwarded)
-    .chat-bubble:not(.chat-bubble--tool-shell, :where(.chat-group--sent-message *)) {
+    .chat-bubble:not(.chat-bubble--tool-shell) {
     padding: 12px 14px;
   }
 }
