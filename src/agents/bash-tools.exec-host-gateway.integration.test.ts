@@ -92,32 +92,48 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
-  it("binds a bare shell to the launch path before applying command prefixes", async () => {
-    vi.stubEnv("SHELL", "bash");
-    fs.symlinkSync("/bin/sh", path.join(binDir, "bash"));
-    const reviewed = fs.existsSync("/usr/bin/bash") ? "/usr/bin/bash" : "/bin/bash";
-    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
-      method === "exec.approval.request"
-        ? { status: "accepted", id: "login-path" }
-        : { decision: "allow-once" },
-    );
-    const tool = createExecTool({
-      host: "gateway",
-      agentId: "main",
-      mode: "ask",
-      cwd: root,
-      messageProvider: "webchat",
-      pathPrepend: [binDir],
-    });
-    await tool.execute("login-path", { command: "/bin/bash -lc true" });
-    expect(spawn).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        argv: [reviewed, "--noprofile", "--norc", "-c", expect.any(String)],
-        argv0: "bash",
-        env: expect.objectContaining({ OPENCLAW_PREPEND_PATH: binDir }),
-      }),
-    );
-  });
+  it.each(["child", "pty", "wrapped"])(
+    "binds a bare shell before applying command prefixes for %s",
+    async (mode) => {
+      vi.stubEnv("SHELL", "bash");
+      fs.symlinkSync("/bin/sh", path.join(binDir, "bash"));
+      const reviewed = fs.existsSync("/usr/bin/bash") ? "/usr/bin/bash" : "/bin/bash";
+      vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+        method === "exec.approval.request"
+          ? { status: "accepted", id: "login-path" }
+          : { decision: "allow-once" },
+      );
+      const tool = createExecTool({
+        host: "gateway",
+        agentId: "main",
+        mode: "ask",
+        cwd: root,
+        messageProvider: "webchat",
+        pathPrepend: [binDir],
+        preparedRunEnvironment:
+          mode === "wrapped"
+            ? {
+                credentialScrubEnv: {},
+                localIdentityEnv: { GH_CONFIG_DIR: root },
+                managedLocalIdentity: true,
+                excludedStoreNames: [],
+              }
+            : undefined,
+      });
+      await tool.execute("login-path", { command: "/bin/bash -lc true", pty: mode === "pty" });
+      expect(spawn).toHaveBeenCalledTimes(1);
+      const input = spawn.mock.calls[0]?.[0];
+      expect(input?.env?.OPENCLAW_PREPEND_PATH).toBe(binDir);
+      const shell = [reviewed, "--noprofile", "--norc", "-c", expect.any(String)];
+      if (mode === "child") {
+        expect(input).toMatchObject({ mode, argv: shell, argv0: "bash" });
+      } else {
+        const named = [...shell, "bash"];
+        const argv = input && "argv" in input ? input.argv : [];
+        expect(argv.slice(-named.length)).toEqual(named);
+      }
+    },
+  );
 
   it("launches the reviewed outer shell when a preferred shell appears during approval", async () => {
     vi.stubEnv("SHELL", undefined);

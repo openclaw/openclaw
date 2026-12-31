@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isPosixScriptShell } from "../infra/exec-command-resolution.js";
 import { omitGatewayCredentialEnv } from "../infra/host-env-security.js";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
@@ -66,6 +67,16 @@ export async function prepareHostExecSpawn(
       shellPathBaseline,
     });
     const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
+    const argv0 = params.reviewedShell?.argv0;
+    if (
+      argv0 &&
+      (params.usePty || params.githubProfileDir) &&
+      shellArgs.at(-1) === "-c" &&
+      argv0 !== "fish" &&
+      isPosixScriptShell(argv0)
+    ) {
+      shellArgv.push(argv0);
+    }
     const tokenProfileDir =
       params.acceptsInput && !params.usePty && process.platform !== "win32"
         ? params.githubProfileDir
