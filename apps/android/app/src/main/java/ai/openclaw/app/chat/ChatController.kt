@@ -7434,7 +7434,9 @@ class ChatController internal constructor(
     val terminalWasLocal = terminalRunId?.let(::isLocallyOwnedRun) == true
     val terminalWasAdvertised = terminalRunId?.let { it in advertisedRunIds() } == true
     val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalWasAdvertised)
-    val completeRow = isFullSessionSnapshot(eventObject)
+    // The Gateway omits an unset permissionMode from nested rows but always sends permissionModePending.
+    val completeRow =
+      if (payload["session"] is JsonObject) "permissionModePending" in eventObject else isFullSessionSnapshot(eventObject)
     val applied =
       synchronized(gatewayScopeApplyLock) {
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)

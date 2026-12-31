@@ -117,9 +117,9 @@ class SessionProjectGroupingTest {
     val idle = session("child", parent = "parent")
     val cases =
       listOf(
+        Triple("read failure", failed.copy(lastReadAt = 20L), NONE),
         Triple("attention", idle, ATTENTION),
         Triple("unread failure", failed, FAILURE),
-        Triple("read failure", failed.copy(lastReadAt = 20L), NONE),
         Triple("read failure with attention", failed.copy(lastReadAt = 20L), ATTENTION),
         Triple("running", idle.copy(hasActiveRun = true), RUNNING),
         Triple("stored running status", idle.copy(status = "running"), NONE),
@@ -135,6 +135,8 @@ class SessionProjectGroupingTest {
               hasPendingRequest = { it.key == "child" && name.endsWith("attention") },
             ).single().entries.first()
           assertEquals("$name expanded=$expanded compact=$compact", expected, parent.rowSignals(expanded, compact) ?: NONE)
+          val subtitleState = expected.takeUnless { expanded } ?: NONE
+          assertEquals("$name subtitle expanded=$expanded", subtitleState, parent.collapsedSummary(expanded) ?: NONE)
         }
       }
     }
@@ -210,13 +212,15 @@ class SessionProjectGroupingTest {
   @Test
   fun rowsWithoutProjectDataKeepTheirExistingSections() {
     val entries = listOf(session("manual", category = "Research"), session("plain"), session("pin", pinned = true))
-    assertEquals(buildSessionTreeSections(entries), buildSessionTreeSections(entries, groupByProject = true))
+    assertEquals(layout(buildSessionTreeSections(entries)), layout(buildSessionTreeSections(entries, groupByProject = true)))
   }
 
   @Test
   fun cachedRunStatusNeedsALiveSignalToCountAsWorking() {
     val cached = listOf(session("running").copy(status = "running"), session("queued").copy(status = "queued"))
-    assertEquals(buildSessionTreeSections(cached), buildSessionTreeSections(cached, groupByProject = true))
+    val cachedByProject = buildSessionTreeSections(cached, groupByProject = true)
+    assertEquals(layout(buildSessionTreeSections(cached)), layout(cachedByProject))
+    assertEquals(emptyMap<String, SessionDescendantState>(), statuses(cachedByProject))
 
     val live =
       listOf(
@@ -251,8 +255,8 @@ class SessionProjectGroupingTest {
   private fun statuses(sections: List<SessionTreeSection>): Map<String, SessionDescendantState> =
     sections
       .flatMap { it.entries }
-      .filter { it.projectViewStatus.hasActionableState }
-      .associate { it.session.key to it.projectViewStatus }
+      .associate { it.session.key to requireNotNull(it.projectViewStatus) }
+      .filterValues { it.hasActionableState }
 
   private fun source(json: String): SessionProjectSource = SessionProjectSource.parse(Json.parseToJsonElement(json).jsonObject)
 

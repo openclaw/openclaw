@@ -1307,23 +1307,23 @@ internal data class SessionTreeEntry(
   val depth: Int,
   val hasChildren: Boolean,
   val descendantState: SessionDescendantState = SessionDescendantState(),
-  val projectViewStatus: SessionDescendantState = SessionDescendantState(),
+  val projectViewStatus: SessionDescendantState? = null,
 ) {
-  fun collapsedSummary(expanded: Boolean): SessionDescendantState? = descendantState.takeIf { !expanded && (hasChildren || it.hasActionableState) }
+  fun collapsedSummary(expanded: Boolean): SessionDescendantState? {
+    val descendants = descendantState.takeIf { !expanded && (hasChildren || it.hasActionableState) } ?: return null
+    return projectViewStatus?.merge(descendants.collapsedMarkers()) ?: descendants
+  }
 
   fun rowSignals(
     expanded: Boolean,
     compact: Boolean,
   ): SessionDescendantState? {
     val collapsed = collapsedSummary(expanded)
-    return projectViewStatus
-      .takeIf { it.hasActionableState }
-      ?.merge(collapsed?.collapsedMarkers() ?: SessionDescendantState())
-      ?: collapsed.takeIf { compact }
+    val project = projectViewStatus ?: return collapsed.takeIf { compact }
+    return (collapsed ?: project).takeIf { project.hasActionableState || (compact && collapsed != null) }
   }
 
-  private fun SessionDescendantState.collapsedMarkers(): SessionDescendantState =
-    SessionDescendantState(containsCurrent = containsCurrent, hasUnread = hasUnread)
+  private fun SessionDescendantState.collapsedMarkers(): SessionDescendantState = SessionDescendantState(containsCurrent = containsCurrent, hasUnread = hasUnread)
 }
 
 internal data class SessionDescendantState(
@@ -1517,8 +1517,8 @@ internal fun buildSessionTreeSections(
 
   fun family(session: ChatSessionEntry): List<ChatSessionEntry> = listOf(session) + childrenByParent[session.key].orEmpty().flatMap(::family)
 
-  fun projectViewStatus(session: ChatSessionEntry): SessionDescendantState {
-    if (!groupByProject) return SessionDescendantState()
+  fun projectViewStatus(session: ChatSessionEntry): SessionDescendantState? {
+    if (!groupByProject) return null
     val members = family(session)
     return SessionDescendantState(
       hasRunning = members.any { it.hasActiveSubagentRun == true || (it.hasActiveRun == true && isSessionRunActive(it.hasActiveRun, it.status)) },

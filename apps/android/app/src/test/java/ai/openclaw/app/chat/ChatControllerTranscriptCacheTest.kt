@@ -1220,11 +1220,16 @@ class ChatControllerTranscriptCacheTest {
             controller.refreshSessions()
             advanceUntilIdle()
 
-            val snapshotFields = if (full) ""","permissionMode":null,"permissionModePending":false""" else ""
-            val row = """"key":"main","agentId":"main","label":"Updated"$snapshotFields"""
+            val envelopeFields = if (full) ""","permissionMode":null,"permissionModePending":false""" else ""
+            val rowFields = if (full) ""","permissionModePending":false""" else ""
+            val row = """"key":"main","agentId":"main","label":"Updated""""
             controller.handleGatewayEvent(
               event,
-              if (nested) """{"sessionKey":"main","agentId":"main","session":{$row}}""" else """{"sessionKey":"main",$row}""",
+              if (nested) {
+                """{"sessionKey":"main","agentId":"main"$envelopeFields,"session":{$row$rowFields}}"""
+              } else {
+                """{"sessionKey":"main",$row$envelopeFields}"""
+              },
             )
             advanceUntilIdle()
 
@@ -1240,7 +1245,7 @@ class ChatControllerTranscriptCacheTest {
     }
 
   @Test
-  fun partialNestedRowsUnderFullEnvelopesKeepProjectFields() =
+  fun partialNestedRowsUnderFullEnvelopesKeepProjectAndSubagentFields() =
     runTest {
       for (event in listOf("sessions.changed", "session.message")) {
         val controller =
@@ -1252,13 +1257,13 @@ class ChatControllerTranscriptCacheTest {
 
         controller.handleGatewayEvent(
           event,
-          """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"session":{"key":"main","agentId":"main","permissionModePending":false}}""",
+          """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"session":{"key":"main","agentId":"main"}}""",
         )
         advanceUntilIdle()
 
         val session = controller.sessions.value.single()
         assertEquals(event, "/remote/atlas", session.projectSource.identity?.path)
-        assertEquals(event, null, session.hasActiveSubagentRun)
+        assertEquals(event, true, session.hasActiveSubagentRun)
       }
     }
 
