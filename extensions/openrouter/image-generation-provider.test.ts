@@ -160,15 +160,24 @@ describe("openrouter image generation provider", () => {
   it.each([false, true])(
     "recovers a preview-only custom default on model rejection (edit=%s)",
     async (edit) => {
-      postJsonRequestMock.mockRejectedValueOnce(
-        new ProviderHttpError("model unavailable", { status: 404, code: "model_not_found" }),
-      );
+      const stable = "google/gemini-3.1-flash-image";
+      postJsonRequestMock.mockResolvedValueOnce({
+        response: Response.json(
+          {
+            error: {
+              message: `The model '${stable}' does not exist.`,
+              ...(edit ? { code: 404 } : {}),
+            },
+          },
+          { status: 404 },
+        ),
+        release: vi.fn(async () => {}),
+      });
       respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
       const result = await imageRuntime()({
         cfg: customConfig(),
         inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
       });
-      const stable = "google/gemini-3.1-flash-image";
       expect(result.model).toBe(`${stable}-preview`);
       expect(postJsonRequestMock.mock.calls).toMatchObject([
         [{ body: { model: stable } }],
@@ -176,6 +185,19 @@ describe("openrouter image generation provider", () => {
       ]);
     },
   );
+
+  it.each([
+    "Route not found",
+    "The model 'other' does not exist.",
+    "The model 'google/gemini-3.1-flash-image-preview' does not exist.",
+  ])("does not retry an unrelated HTTP 404: %s", async (message) => {
+    postJsonRequestMock.mockResolvedValueOnce({
+      response: Response.json({ error: { message } }, { status: 404 }),
+      release: vi.fn(async () => {}),
+    });
+    await expect(imageRuntime()({ cfg: customConfig() })).rejects.toThrow("404");
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  });
 
   it.each([
     { name: "generic 404", code: undefined, cfg: customConfig() },

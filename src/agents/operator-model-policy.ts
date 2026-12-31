@@ -37,6 +37,18 @@ export function captureOperatorModelPolicySnapshot(
   return policy ? modelPolicySnapshots.get(policy)?.snapshot : undefined;
 }
 
+/** An alias need not be allowlisted when its target is allowed, but an explicit denial follows it. */
+export function isOperatorModelAliasDenied(
+  policy: PreparedOperatorModelPolicy,
+  ref: ModelRef,
+): boolean {
+  const denied = captureOperatorModelPolicySnapshot(policy)?.denied;
+  // Opaque or intersected policies cannot prove the absence of a denial.
+  return denied
+    ? matches({ exact: new Set(denied.exact), wildcards: denied.wildcards }, ref)
+    : !policy.allows(ref);
+}
+
 export function restoreOperatorModelPolicySnapshot(
   snapshot: OperatorModelPolicySnapshot,
 ): PreparedOperatorModelPolicy {

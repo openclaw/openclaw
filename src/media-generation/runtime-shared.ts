@@ -22,6 +22,7 @@ import {
 } from "../agents/model-auth-failure-provenance.js";
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
+import { isOperatorModelAliasDenied } from "../agents/operator-model-policy.js";
 import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import {
   resolveAgentModelFallbackValues,
@@ -133,6 +134,32 @@ function buildCapabilityCandidateFailure(
   };
 }
 
+function rejectedDefaultModel(error: unknown, model: string): boolean {
+  if (!(error instanceof ProviderHttpError) || (error.status !== 400 && error.status !== 404)) {
+    return false;
+  }
+  if (error.code === "model_not_found") {
+    return true;
+  }
+  if (!error.errorBody || (error.code && error.code !== String(error.status))) {
+    return false;
+  }
+  try {
+    const body = JSON.parse(error.errorBody) as { error?: { message?: unknown } };
+    const message = body?.error?.message;
+    if (typeof message !== "string") {
+      return false;
+    }
+    const match =
+      /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (?:does not exist|(?:was )?not found)[.!]?$/i.exec(
+        message.trim(),
+      );
+    return match?.[1] === model;
+  } catch {
+    return false;
+  }
+}
+
 type PreparedMediaGenerationCandidate<TResult> =
   | string
   | ((attempts: FallbackAttempt[]) => Promise<TResult>);
@@ -207,7 +234,23 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   };
   if (policy) {
     const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
+    const resolveAlias = params.resolveModelAlias;
+    const providers = resolveAlias ? params.listProviders(params.request.cfg) : [];
     candidates = candidates.flatMap((candidate) => {
+      const aliases = providers.find(({ id }) => id === candidate.provider)?.models;
+      if (
+        resolveAlias &&
+        aliases?.some((model) => {
+          const ref = { provider: candidate.provider, model };
+          return (
+            model !== candidate.model &&
+            resolveAlias(ref) === candidate.model &&
+            isOperatorModelAliasDenied(policy, ref)
+          );
+        })
+      ) {
+        return [];
+      }
       if (policy.allows({ ...candidate, configuredDefault })) {
         return [candidate];
       }
@@ -260,13 +303,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
       const attempt = buildCapabilityCandidateFailure(candidate, error);
       attempts.push(attempt);
       params.onFailure?.(attempt);
-      if (
-        implicitModel &&
-        provider &&
-        error instanceof ProviderHttpError &&
-        (error.status === 400 || error.status === 404) &&
-        error.code === "model_not_found"
-      ) {
+      if (implicitModel && provider && rejectedDefaultModel(error, candidate.model)) {
         const legacy = allowedLegacyDefault(candidate, provider);
         if (legacy) {
           candidates.splice(index + 1, 0, legacy);

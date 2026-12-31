@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
+import {
+  captureOperatorModelPolicySnapshot,
+  prepareOperatorModelPolicy,
+  restoreOperatorModelPolicySnapshot,
+} from "../agents/operator-model-policy.js";
 import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
@@ -87,6 +91,35 @@ describe("image-generation runtime", () => {
       expect(requests.map((request) => request.model)).toEqual(["stable"]);
     },
   );
+
+  it.each(["preview", "stable"])("honors a saved preview denial for %s", async (model) => {
+    const { run, requests } = imageRuntime({
+      id: "sample",
+      models: ["preview", "stable"],
+      resolveModelAlias: (id) => (id === "preview" ? "stable" : id),
+    });
+    const snapshot = captureOperatorModelPolicySnapshot(
+      prepareOperatorModelPolicy({
+        cfg: {},
+        policy: { sourceAgent: "main", allow: ["sample/*"], deny: ["sample/preview"] },
+        manifestPlugins: [],
+      }),
+    );
+    if (!snapshot) {
+      throw new Error("expected a saved operator policy");
+    }
+    const authority = createTestOperatorAuthority({
+      profileId: "guest",
+      scopes: ["operator.write"],
+      modelPolicy: restoreOperatorModelPolicySnapshot(snapshot),
+    });
+    await expect(run({ cfg: imageConfig(`sample/${model}`) }, authority)).rejects.toThrow(
+      "Your operator role cannot use this model.",
+    );
+    expect(requests).toHaveLength(0);
+    await run({ cfg: imageConfig(`sample/${model}`, ["sample/other"]) }, authority);
+    expect(requests.map((request) => request.model)).toEqual(["other"]);
+  });
 
   it.each([true, false])(
     "only substitutes an allowed legacy default for an implicit selection (implicit=%s)",
