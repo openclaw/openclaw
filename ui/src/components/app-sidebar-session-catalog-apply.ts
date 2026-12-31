@@ -1,17 +1,45 @@
 import type {
   SessionCatalog,
+  SessionCatalogHost,
+  SessionCatalogSession,
   SessionsCatalogListResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { t } from "../i18n/index.ts";
 import {
   CatalogReplayWaiters,
-  createCatalogPageAppender,
-  missingCatalogPageError,
+  type refetchExpandedSessionCatalogPages,
+  sessionCatalogRequestError,
   preserveExpandedCatalogHost,
-  repeatedCatalogCursorError,
   sessionCatalogPageFailed,
 } from "./app-sidebar-session-catalog-state.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 import type { SessionCatalogDataOwner } from "./session-data-catalog.ts";
+
+function repeatedCatalogCursorError(): NonNullable<SessionCatalog["error"]> {
+  return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPaginationFailed") };
+}
+
+function missingCatalogPageError(): NonNullable<SessionCatalog["error"]> {
+  return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPageMissingHost") };
+}
+
+function createCatalogPageAppender(first: readonly SessionCatalogSession[]) {
+  const sessions = first.slice();
+  const earlierIds = new Set<string>();
+  let indexedRows = 0;
+  return (page: readonly SessionCatalogSession[]) => {
+    for (; indexedRows < sessions.length; indexedRows += 1) {
+      earlierIds.add(sessions[indexedRows]!.threadId);
+    }
+    for (const session of page) {
+      if (!earlierIds.has(session.threadId)) {
+        sessions.push(session);
+      }
+    }
+    return sessions;
+  };
+}
 
 function mergeSessionCatalogPage(params: {
   current: SessionCatalog;
@@ -73,7 +101,7 @@ function mergeSessionCatalogPage(params: {
       ...currentHost,
       ...pageHostDetails,
       sessions: createCatalogPageAppender(host.sessions)(sessions),
-      ...(nextCursor ? { nextCursor } : {}),
+      ...(nextCursor && !repeatedCursor ? { nextCursor } : {}),
       ...(repeatedCursor ? { error: repeatedCatalogCursorError() } : {}),
     };
     if (replayed && nextCursor && !repeatedCursor) {
@@ -107,6 +135,7 @@ export function applySessionCatalogPage(
   cursors: Record<string, string>,
   result: SessionsCatalogListResult,
   discovering: boolean,
+  intent?: Set<string>,
 ) {
   const page = result.catalogs.find((candidate) => candidate.id === catalogId);
   const current = owner.sessionCatalogs.find((candidate) => candidate.id === catalogId);
@@ -164,6 +193,13 @@ export function applySessionCatalogPage(
     } else {
       discoveryPages.delete(key);
       owner.sessionCatalogPageDepths.set(key, depth);
+      if (
+        intent?.delete(key) &&
+        !intent.size &&
+        owner.sessionCatalogLive.queuedPages.get(catalogId) === intent
+      ) {
+        owner.sessionCatalogLive.queuedPages.delete(catalogId);
+      }
     }
   }
   owner.sessionCatalogs = owner.sessionCatalogs.map((candidate) =>
@@ -176,5 +212,168 @@ export function applySessionCatalogPage(
     merged.catalog.hosts.some((host) => host.nextCursor && merged.advancedHostIds.has(host.hostId))
   ) {
     CatalogReplayWaiters.prepare();
+  }
+}
+
+export async function readSessionCatalogWindow(
+  params: Parameters<typeof refetchExpandedSessionCatalogPages>[0],
+  catalog: SessionCatalog,
+  host: SessionCatalogHost,
+  previous: SessionCatalogHost | undefined,
+  pageDepth: number,
+): Promise<SessionCatalogHost> {
+  const requestedCursors = new Set<string>();
+  let sessions = host.sessions;
+  let appendPage: ReturnType<typeof createCatalogPageAppender> | undefined;
+  let nextCursor = host.nextCursor;
+  let pageError = host.error;
+  const preserveOnError = (error: NonNullable<SessionCatalog["error"]>) =>
+    preserveExpandedCatalogHost(
+      { ...host, error },
+      previous ?? { ...host, sessions, nextCursor },
+      catalog.requiresFreshList,
+    );
+  for (let loadedPages = 0; loadedPages < pageDepth && nextCursor; loadedPages += 1) {
+    if (!params.canRequestPage()) {
+      return preserveExpandedCatalogHost(
+        catalog.requiresFreshList ? { ...host, pending: true } : host,
+        previous,
+        catalog.requiresFreshList,
+      );
+    }
+    requestedCursors.add(nextCursor);
+    let result: SessionsCatalogListResult;
+    try {
+      result = await params.client.request<SessionsCatalogListResult>("sessions.catalog.list", {
+        agentId: params.agentId,
+        ...(params.profileRelation && catalog.capabilities.profileRelation
+          ? { profileRelation: params.profileRelation }
+          : {}),
+        catalogId: catalog.id,
+        hostIds: [host.hostId],
+        cursors: { [host.hostId]: nextCursor },
+      });
+    } catch (error) {
+      return preserveOnError(sessionCatalogRequestError(error));
+    }
+    if (!params.isCurrent()) {
+      return previous ?? host;
+    }
+    const page = result.catalogs.find((candidate) => candidate.id === catalog.id);
+    const pageHost = page?.hosts.find((candidate) => candidate.hostId === host.hostId);
+    if (page && sessionCatalogPageFailed(page)) {
+      return preserveOnError(page.error!);
+    }
+    if (pageHost?.pending || (page?.pending && !pageHost)) {
+      return preserveExpandedCatalogHost(
+        pageHost ?? { ...host, pending: true },
+        previous ?? { ...host, sessions, nextCursor },
+        catalog.requiresFreshList,
+      );
+    }
+    if (!pageHost) {
+      return preserveOnError(missingCatalogPageError());
+    }
+    if (sessionCatalogPageFailed(pageHost)) {
+      return preserveExpandedCatalogHost(
+        { ...host, ...pageHost },
+        previous ?? host,
+        catalog.requiresFreshList,
+      );
+    }
+    appendPage ??= createCatalogPageAppender(host.sessions);
+    sessions = appendPage(pageHost.sessions);
+    nextCursor = pageHost.nextCursor;
+    pageError = pageHost.error ?? page?.error;
+    if (nextCursor && requestedCursors.has(nextCursor)) {
+      return preserveOnError(repeatedCatalogCursorError());
+    }
+  }
+  const { nextCursor: _cursor, sessions: _sessions, error: _error, ...freshHost } = host;
+  const replayed = Object.assign(
+    freshHost,
+    { sessions },
+    nextCursor ? { nextCursor } : {},
+    pageError ? { error: pageError } : {},
+  );
+  if (replayed.nextCursor && !replayed.pending && !replayed.error) {
+    CatalogReplayWaiters.cursors.set(replayed, requestedCursors);
+  }
+  return replayed;
+}
+
+export async function loadCatalogPage(
+  owner: SessionCatalogDataOwner,
+  catalog: SessionCatalog,
+  cursors: Record<string, string>,
+  client: GatewayBrowserClient,
+  agentId: string,
+  intent: Set<string> | undefined,
+  isCurrent: () => boolean,
+) {
+  const catalogId = catalog.id;
+  const current = () => owner.sessionCatalogs.find((entry) => entry.id === catalogId);
+  const displayed = current();
+  if (!displayed || displayed.requiresFreshList) {
+    return;
+  }
+  const requested = new Set(catalog.hosts.filter((host) => Object.hasOwn(cursors, host.hostId)));
+  const claimed = new Set<SessionCatalogHost>();
+  const hosts = displayed.hosts.map((host) => {
+    if (!requested.has(host)) {
+      return host;
+    }
+    if (!host.pending) {
+      claimed.add(host);
+      return host;
+    }
+    const { pending: _pending, ...foreground } = host;
+    const history = CatalogReplayWaiters.cursors.get(host);
+    if (history) {
+      CatalogReplayWaiters.cursors.set(foreground, history);
+    }
+    claimed.add(foreground);
+    return foreground;
+  });
+  if (claimed.size !== requested.size) {
+    return;
+  }
+  if (hosts.some((host, i) => host !== displayed.hosts[i])) {
+    owner.sessionCatalogs = owner.sessionCatalogs.map((entry) =>
+      entry === displayed ? { ...entry, hosts } : entry,
+    );
+  }
+  let result: SessionsCatalogListResult;
+  try {
+    result = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {
+      agentId,
+      catalogId,
+      ...(owner.sessionCatalogProfileRelation && catalog.capabilities.profileRelation
+        ? { profileRelation: owner.sessionCatalogProfileRelation }
+        : {}),
+      hostIds: Object.keys(cursors),
+      cursors,
+    });
+  } catch (error) {
+    const latest = current();
+    if (latest && !latest.requiresFreshList && latest.hosts.some((host) => claimed.has(host))) {
+      throw error;
+    }
+    return;
+  }
+  if (!isCurrent()) {
+    return;
+  }
+  const latest = current();
+  if (!latest || latest.requiresFreshList) {
+    return;
+  }
+  const active = Object.fromEntries(
+    latest.hosts
+      .filter((host) => claimed.has(host))
+      .map((host) => [host.hostId, cursors[host.hostId]!]),
+  );
+  if (Object.keys(active).length) {
+    applySessionCatalogPage(owner, catalogId, active, result, intent === undefined, intent);
   }
 }

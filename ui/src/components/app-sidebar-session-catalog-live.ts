@@ -19,6 +19,7 @@ import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { createSessionEventRefreshCoordinator } from "../lib/sessions/event-refresh-coordinator.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
+import type { SessionCatalogPaging } from "./app-sidebar-session-catalog-runtime.ts";
 import {
   CatalogReplayWaiters,
   preserveExpandedCatalogHost,
@@ -72,6 +73,9 @@ export class SessionCatalogLiveState {
   timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   requestGeneration: number | null = null;
   refreshPending = false;
+  readonly queuedPages = new Map<string, Set<string>>();
+  paging?: SessionCatalogPaging;
+  readonly claimed = new Set<string>();
   supportsProfileRelation = false;
   readonly pendingReplays = new CatalogReplayWaiters();
   readonly discoveryPages = new Map<
@@ -148,38 +152,15 @@ export class SessionCatalogLiveState {
     this.#latestProgressId = null;
     this.#requestChangedHostKeys.clear();
     this.refreshPending = false;
+    this.queuedPages.clear();
+    this.paging?.foreground.clear();
+    this.claimed.clear();
     this.discoveryPages.clear();
     this.pendingReplays.retireExcept();
   }
 
   resumeDiscovery(catalogs: SessionCatalog[]): SessionCatalog[] {
-    const currentKeys = new Set<string>();
-    const result = catalogs.map((catalog) => ({
-      ...catalog,
-      hosts: catalog.hosts.map((host) => {
-        const key = sessionCatalogHostKey(catalog.id, host.hostId);
-        currentKeys.add(key);
-        if (catalog.requiresFreshList) {
-          this.discoveryPages.delete(key);
-          return host;
-        }
-        const discovery = this.discoveryPages.get(key);
-        if (!discovery || host.pending || host.error || catalog.error) {
-          return host;
-        }
-        if (host.sessions.length > 0 || host.nextCursor !== discovery.headCursor) {
-          this.discoveryPages.delete(key);
-          return host;
-        }
-        return { ...host, nextCursor: discovery.nextCursor };
-      }),
-    }));
-    for (const key of this.discoveryPages.keys()) {
-      if (!currentKeys.has(key)) {
-        this.discoveryPages.delete(key);
-      }
-    }
-    return result;
+    return this.paging?.resumeDiscovery(catalogs, this.discoveryPages) ?? catalogs;
   }
 
   mergeFinal(catalogs: SessionCatalog[], currentCatalogs: readonly SessionCatalog[]) {
@@ -282,6 +263,14 @@ export class SessionCatalogLiveState {
       );
     } else {
       const currentHost = currentCatalog.hosts.find((host) => host.hostId === freshHost.hostId);
+      if (
+        this.requestGeneration !== null &&
+        !event.catalog.requiresFreshList &&
+        this.claimed.has(hostKey) &&
+        currentHost
+      ) {
+        return null;
+      }
       const discovery = this.discoveryPages.get(hostKey);
       if (
         discovery &&
@@ -403,12 +392,11 @@ export async function refreshSessionCatalogsLive(params: {
   currentGeneration: () => number;
   currentClient: () => GatewayBrowserClient | null;
   catalogs: () => SessionCatalog[];
-  pageDepths: ReadonlyMap<string, number>;
+  pageDepths: Map<string, number>;
   connected: () => boolean;
   withdrawPrevious: () => void;
   applyFinal: (catalogs: SessionCatalog[]) => void;
   continueRefresh: () => Promise<void>;
-  onReplay?: (completion: Promise<unknown>) => void;
   applyError: (error: unknown) => void;
   refresh: () => Promise<void>;
 }) {
@@ -421,6 +409,8 @@ export async function refreshSessionCatalogsLive(params: {
     return;
   }
   const { progressId } = live.beginRequest(generation);
+  live.claimed.clear();
+  live.paging?.beginRefresh(params.pageDepths);
   const scope = live.refreshScope;
   params.withdrawPrevious();
   let retryDelayMs: number | null = null;
@@ -453,6 +443,8 @@ export async function refreshSessionCatalogsLive(params: {
         profileRelation: params.profileRelation,
         pageDepths,
         isCurrent: requestIsCurrent,
+        foreground: live.paging?.foreground,
+        claimed: live.claimed,
         waitForPages: (host) => live.pendingReplays.wait(host),
         defer: (pending, replay) => {
           deferred.push(async () => {
@@ -488,7 +480,10 @@ export async function refreshSessionCatalogsLive(params: {
       const changedDepths = new Map<string, number>();
       catalogs = catalogs.map((catalog) => {
         const latest = params.catalogs().find((entry) => entry.id === catalog.id);
-        if (!catalog.requiresFreshList || !latest) {
+        if (
+          !latest ||
+          (!catalog.requiresFreshList && (!live.claimed.size || latest.requiresFreshList))
+        ) {
           return catalog;
         }
         const previous = observed.find((entry) => entry.id === catalog.id);
@@ -503,6 +498,14 @@ export async function refreshSessionCatalogsLive(params: {
         const hosts = new Map(catalog.hosts.map((host) => [host.hostId, host]));
         let changed = false;
         for (const host of latest.hosts) {
+          const key = sessionCatalogHostKey(catalog.id, host.hostId);
+          if (!catalog.requiresFreshList) {
+            if (hosts.has(host.hostId) && live.claimed.has(key)) {
+              hosts.set(host.hostId, host);
+              changed = true;
+            }
+            continue;
+          }
           if (
             host === previousHosts.get(host.hostId) ||
             (!hosts.has(host.hostId) && !catalog.pending)
@@ -511,13 +514,19 @@ export async function refreshSessionCatalogsLive(params: {
           }
           hosts.set(host.hostId, host);
           changed = true;
-          const key = sessionCatalogHostKey(catalog.id, host.hostId);
           const depth = params.pageDepths.get(key);
           if (depth && host.nextCursor && !host.pending && !sessionCatalogPageFailed(host)) {
             changedDepths.set(key, depth);
           }
         }
-        return changed ? { ...latest, hosts: [...hosts.values()] } : catalog;
+        return changed
+          ? {
+              ...(catalog.requiresFreshList
+                ? latest
+                : { ...catalog, error: latest.error ?? catalog.error }),
+              hosts: [...hosts.values()],
+            }
+          : catalog;
       });
       pageDepths = changedDepths;
     } while (pageDepths.size > 0);
@@ -537,17 +546,19 @@ export async function refreshSessionCatalogsLive(params: {
     params.applyFinal(catalogs);
     live.requestGeneration = null;
     if (deferred.length) {
-      const completion = Promise.all(deferred.map((resume) => resume())).catch((error: unknown) => {
+      void Promise.all(deferred.map((resume) => resume())).catch((error: unknown) => {
         if (requestIsCurrent()) {
           live.warnRequestError(error);
         }
       });
-      params.onReplay?.(completion);
     }
     await params.continueRefresh();
   } catch (error) {
     if (requestIsCurrent()) {
       retryDelayMs = live.retryRequest(error);
+      if (retryDelayMs !== null) {
+        live.paging?.retry();
+      }
       if (live.startupPending) {
         params.applyError(error);
       } else if (retryDelayMs === null) {
@@ -566,7 +577,11 @@ export async function refreshSessionCatalogsLive(params: {
         void params.refresh();
       });
       if (pending && retryDelayMs === null) {
-        live.scheduleActivation(params.refresh);
+        if (live.queuedPages.size) {
+          void params.refresh();
+        } else {
+          live.scheduleActivation(params.refresh);
+        }
       }
     }
   }
