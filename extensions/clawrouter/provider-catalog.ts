@@ -2,6 +2,7 @@ import { ModelInferenceCapabilitiesSchema } from "openclaw/plugin-sdk/decisions"
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   getCachedLiveProviderModelRows,
+  LiveModelCatalogHttpError,
   loadBundledModelIdentityFactsResolver,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
@@ -46,6 +47,14 @@ export class ClawRouterCatalogRefusal extends Error {
     super(message);
   }
 }
+
+export function isClawRouterCatalogRefusal(error: unknown): boolean {
+  return (
+    error instanceof ClawRouterCatalogRefusal ||
+    (error instanceof LiveModelCatalogHttpError && (error.status === 401 || error.status === 403))
+  );
+}
+
 const CATALOG_CACHE_TTL_MS = 60 * 60_000;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 const DEFAULT_MAX_TOKENS = 32_768;
@@ -659,10 +668,11 @@ export async function buildClawRouterProviderConfig(params: {
       }))
   ) {
     const poolUnavailable = providers.some(
-      ({ declaration, uniqueProvider, models: declaredModels }) =>
+      ({ id, declaration, uniqueProvider, models: declaredModels }) =>
         uniqueProvider &&
         declaration.allowed === true &&
-        declaredModels.some((row) => asOptionalRecord(row)?.id === requestedModelId) &&
+        (requestedModelId.startsWith(`${id}/`) ||
+          declaredModels.some((row) => asOptionalRecord(row)?.id === requestedModelId)) &&
         Array.isArray(declaration.offers) &&
         declaration.offers.some((value) => {
           const offer = asOptionalRecord(value);

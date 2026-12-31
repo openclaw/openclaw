@@ -40,6 +40,7 @@ import {
   CLAWROUTER_POOL_UNAVAILABLE_CODE,
   decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
+  isClawRouterCatalogRefusal,
   normalizeClawRouterReasoningEfforts,
   normalizeClawRouterResolvedModel,
 } from "./provider-catalog.js";
@@ -491,7 +492,7 @@ export default defineSingleProviderPluginEntry({
               loadCatalog().then(
                 () => unreachableCatalogs.delete(scope),
                 (error: unknown) =>
-                  error instanceof ClawRouterCatalogRefusal
+                  isClawRouterCatalogRefusal(error)
                     ? unreachableCatalogs.delete(scope)
                     : unreachableCatalogs.set(scope, undefined),
               ),
@@ -500,7 +501,7 @@ export default defineSingleProviderPluginEntry({
           return usePublishedRoute();
         }
         const providerConfig = await loadCatalog().catch(async (error: unknown) => {
-          if (error instanceof ClawRouterCatalogRefusal) {
+          if (isClawRouterCatalogRefusal(error)) {
             throw error;
           }
           unreachableCatalogs.set(scope, undefined);

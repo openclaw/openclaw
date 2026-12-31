@@ -756,6 +756,11 @@ describe("ClawRouter plugin", () => {
     await vi.waitFor(expectPrepared);
     await expect(prepare(claude)).rejects.toThrow(/does not offer/);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    clearLiveCatalogCacheForTests();
+    for (const status of [401, 403]) {
+      fetchMock.mockResolvedValueOnce(Response.json({}, { status }));
+      await expect(prepare(claude)).rejects.toMatchObject({ status });
+    }
   });
 
   it.each([
