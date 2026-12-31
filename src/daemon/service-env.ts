@@ -4,6 +4,7 @@ import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
+import { resolveIncludeRoots } from "../config/paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { omitSecretEgressProxyEnvironment } from "../secrets/egress-proxy/environment.js";
 import {
@@ -268,6 +269,7 @@ export function buildNodeServiceEnvironment(
   const commonEnvironment = buildCommonServiceEnvironment(params, platform);
   return {
     ...commonEnvironment,
+    OPENCLAW_INCLUDE_ROOTS: resolveIncludeRoots(env).join(path.delimiter) || undefined,
     OPENCLAW_HOME: normalizeHomeDirValue(env.OPENCLAW_HOME)
       ? resolveRequiredHomeDir(env)
       : undefined,
