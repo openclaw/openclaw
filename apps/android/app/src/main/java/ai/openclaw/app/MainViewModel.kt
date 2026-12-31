@@ -2130,6 +2130,21 @@ class MainViewModel internal constructor(
 
   fun startNewChat(worktree: Boolean = false): Unit = ensureRuntime().startNewChat(worktree = worktree)
 
+  internal fun startNewChatWithDraft(
+    text: String,
+    onFailed: () -> Unit,
+  ) {
+    viewModelScope.launch {
+      var selected = false
+      ensureRuntime().startNewChatAwait {
+        selected = true
+        setChatDraft(ChatDraft(text = text, placement = ChatDraftPlacement.Replace, owner = currentOrProvisionalChatComposerOwner()))
+        _requestedHomeDestination.value = HomeDestination.Chat
+      }
+      if (!selected) onFailed()
+    }
+  }
+
   fun refreshChatCommands(): Unit = ensureRuntime().chat.refreshCommands()
 
   fun retryChatOutboxCommand(id: String): Unit = ensureRuntime().chat.retryOutboxCommand(id)

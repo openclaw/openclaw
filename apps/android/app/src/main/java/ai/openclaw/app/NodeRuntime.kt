@@ -6101,6 +6101,11 @@ class NodeRuntime internal constructor(
     chat.startNewChat(worktree = worktree)
   }
 
+  suspend fun startNewChatAwait(onSelected: () -> Unit): Boolean {
+    retirePendingChatSelection()
+    return chat.startNewChatAwait(onSelected = onSelected)
+  }
+
   fun toggleMessageSpeech(
     messageId: String,
     text: String,

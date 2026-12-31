@@ -137,7 +137,7 @@ internal fun AgentPicker(
 }
 
 @Composable
-private fun AgentPickerAvatar(
+internal fun AgentPickerAvatar(
   agent: GatewayAgentSummary,
   size: Int,
 ) {
