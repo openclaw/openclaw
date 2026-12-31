@@ -248,6 +248,76 @@ describe("runMessageAction context isolation", () => {
     }
   });
 
+  it.each(["send", "poll", "sticker", "dice"] as const)(
+    "confines a Telegram %s to the topic it is delivered to",
+    async (action) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+      );
+      const chat = "-1001111111111";
+      const content = {
+        send: { message: "hello" },
+        poll: { pollQuestion: "Choose one", pollOption: ["yes", "no"] },
+        sticker: { stickerId: ["sticker-1"] },
+        dice: { diceEmoji: "\u{1F3B2}" },
+      }[action];
+      const run = (
+        actionParams: Record<string, unknown>,
+        { currentChannelId = `telegram:${chat}:topic:5`, currentThreadTs = "5" } = {},
+      ) =>
+        runDryAction({
+          cfg: {
+            channels: { telegram: { botToken: "123:abc", actions: { sticker: true } } },
+            tools: { message: { crossContext: { allowWithinProvider: false } } },
+          } as OpenClawConfig,
+          action,
+          actionParams: { channel: "telegram", ...content, ...actionParams },
+          toolContext: { currentChannelId, currentThreadTs, currentChannelProvider: "telegram" },
+        });
+      const bareSource = { currentChannelId: `telegram:${chat}`, currentThreadTs: "5" };
+      const general = { currentChannelId: `telegram:${chat}`, currentThreadTs: "1" };
+
+      for (const source of [undefined, bareSource]) {
+        for (const params of [
+          { target: `${chat}:topic:5`, threadId: "7" },
+          { target: `${chat}:topic:5`, threadId: 7 },
+          { target: `${chat}:topic:5`, messageThreadId: 7 },
+          { target: `${chat}:topic:5`, threadId: "5", messageThreadId: 7 },
+          { target: chat, threadId: "7" },
+          { target: `${chat}:topic:7` },
+          { target: chat, topLevel: true },
+          { target: chat, threadId: null },
+          { target: "-1002222222222:topic:5" },
+        ]) {
+          await expect(run(params, source), JSON.stringify(params)).rejects.toThrow(
+            /Cross-context messaging denied/,
+          );
+        }
+        for (const params of [
+          {},
+          { target: chat },
+          { target: `${chat}:topic:5` },
+          { target: chat, threadId: "5" },
+          { target: `${chat}:topic:7`, threadId: "5" },
+        ]) {
+          await expect(run(params, source), JSON.stringify(params)).resolves.toMatchObject({
+            channel: "telegram",
+          });
+        }
+      }
+      await expect(run({ target: chat, topLevel: true }, general)).resolves.toMatchObject({
+        channel: "telegram",
+      });
+      await expect(run({ target: `${chat}:topic:5` }, general)).rejects.toThrow(
+        /Cross-context messaging denied/,
+      );
+    },
+  );
+
   it("retains direct-operator cross-provider reads", async () => {
     await expect(
       runWorkspaceAction({

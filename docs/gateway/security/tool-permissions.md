@@ -74,7 +74,7 @@ To keep an agent in its current conversation, turn both off:
 
 For one agent, put the same `message` block under `agents.entries.<agentId>.tools`.
 
-These settings cover sends, replies, edits, deletes, and new threads. They do not cover reads, admin actions, CLI commands, or shell access. See [Tool policy](/gateway/config-tools/tool-policy).
+These settings cover sends, replies, edits, deletes, and new threads. On Telegram, a forum topic is its own conversation, and a send is checked against the topic it lands in. The settings do not cover reads, admin actions, CLI commands, or shell access. See [Tool policy](/gateway/config-tools/tool-policy).
 
 ## Node execution (`system.run`)
 

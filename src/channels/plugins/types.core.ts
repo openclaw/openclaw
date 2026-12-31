@@ -415,6 +415,10 @@ export type ChannelMessagingAdapter = {
     agentId: string;
     hasActivePluginClaimOwner: (pluginId: string) => boolean;
   }) => Promise<Record<string, boolean>>;
+  /**
+   * Permission keys for an outbound destination, most specific first. The first key names the
+   * conversation the channel delivers to; no keys means the target cannot be named.
+   */
   prepareOutboundConversationPermissionKeys?: (params: {
     to: string;
     params: Record<string, unknown>;
