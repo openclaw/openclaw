@@ -707,18 +707,19 @@ async function loadWebMediaInternal(
   }
 
   let data: Buffer;
-  if (readFileOverride) {
-    data = await readOutboundMediaFile(readFileOverride, mediaUrl, { maxBytes: sourceReadCap });
-  } else {
-    try {
-      data = await readLocalMediaFile(mediaUrl, localRoots, {
-        ...(inboundRoots ? { inboundRoots } : {}),
-        ...(sourceRoot ? { sourceRoot } : {}),
-        maxBytes: sourceReadCap,
-      });
-    } catch (err) {
+  try {
+    data = readFileOverride
+      ? await readOutboundMediaFile(readFileOverride, mediaUrl, { maxBytes: sourceReadCap })
+      : await readLocalMediaFile(mediaUrl, localRoots, {
+          ...(inboundRoots ? { inboundRoots } : {}),
+          ...(sourceRoot ? { sourceRoot } : {}),
+          maxBytes: sourceReadCap,
+        });
+  } catch (err) {
+    if (!readFileOverride || (err instanceof FsSafeError && err.code === "too-large")) {
       rethrowLocalMediaReadError(err, mediaUrl, sourceReadCap);
     }
+    throw err;
   }
   recordSentMediaDigest(mediaUrl, data);
   const validateHostReadMedia = hostReadCapability || explicitHtmlPublication;

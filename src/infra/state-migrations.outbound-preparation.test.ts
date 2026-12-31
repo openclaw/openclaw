@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { writeExternalSetupChannelPlugin } from "../channels/plugins/read-only.test-support.js";
+import { migrateDoctorDeliveryQueues } from "../commands/doctor-outbound-delivery.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -180,7 +181,11 @@ it("finishes a prepared checkpoint without loading unrelated channel setup", asy
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
   const entry = seed("outbound-prepared-migration-v1", true);
-  const result = await repair();
+  const result = await migrateDoctorDeliveryQueues({
+    cfg,
+    stateDir: state.stateDir,
+    env: process.env,
+  });
   expect(result.warnings).toEqual([]);
   expect(load("outbound-prepared-v1", entry.id)).toMatchObject({
     preparedBatch: { entries: [{ payload: { text: "already prepared" } }] },
