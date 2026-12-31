@@ -3296,11 +3296,12 @@ private fun approvalSubtitle(
 
 private fun execApprovalSource(approval: GatewayExecApprovalSummary): String {
   if (approval.missingLoginTarget) return nativeString("Destination unavailable. Review this request in the Control UI.")
+  fun displayId(id: String) = if (approval.reviewsLogin()) id else id.take(8)
   val target =
     when (approval.host) {
       "node" -> {
         approval.nodeId?.let {
-          val nodeId = if (approval.reviewsLogin()) it else it.take(8)
+          val nodeId = displayId(it)
           nativeString("Node \${nodeId}", nodeId)
         } ?: nativeString("Node")
       }
@@ -3315,7 +3316,7 @@ private fun execApprovalSource(approval: GatewayExecApprovalSummary): String {
     }
   val agent =
     approval.agentId?.let {
-      val agentId = it.take(8)
+      val agentId = displayId(it)
       nativeString("Agent \${agentId}", agentId)
     }
   return listOfNotNull(target, agent).joinToString(" · ")

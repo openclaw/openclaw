@@ -402,6 +402,7 @@ export async function sendExecApprovalFollowupResult(
 }
 
 export function buildExecApprovalPendingToolResult(params: {
+  agentId?: string;
   loginOperation?: string;
   host: "gateway" | "node";
   command: string;
@@ -444,7 +445,9 @@ export function buildExecApprovalPendingToolResult(params: {
     approvalSlug: params.approvalSlug,
     expiresAtMs: params.expiresAtMs,
     allowedDecisions: params.allowedDecisions ?? resolveExecApprovalAllowedDecisions(),
-    ...(params.loginOperation ? { loginOperation: params.loginOperation } : {}),
+    ...(params.loginOperation
+      ? { loginOperation: params.loginOperation, agentId: params.agentId }
+      : {}),
   };
   const text = params.loginOperation
     ? (buildExecApprovalPendingReplyPayload(details).text ?? "")

@@ -46,8 +46,16 @@ enum ExecHostExecutor {
                 command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self))
         let approvalSource = validatedRequest.approvalSource
         let security = ExecHostRequestEvaluator.effectiveSecurity(context: context, approvalSource: approvalSource)
-        let independent = security == .full && context.ask == .off &&
-            approvalSource == nil && request.approvalDecision == nil && request.loginOperation == nil
+        let policy = ExecHostRequestEvaluator.evaluate(
+            context: context,
+            approvalDecision: request.approvalDecision,
+            approvalSource: approvalSource)
+        let independent = if case .allow = policy {
+            security == .full && approvalSource == nil &&
+                request.approvalDecision == nil && request.loginOperation == nil
+        } else {
+            false
+        }
         let login = context.requiresLoginReview
         let forwarded = request.approvalDecision == .allowOnce || request.approvalDecision == .allowAlways
         if (request.loginOperation != nil && request.loginOperation != context.loginOperation) ||
@@ -64,11 +72,7 @@ enum ExecHostExecutor {
             request.approvalDecision == .allowAlways
         var persistAllowlist = request.approvalDecision == .allowAlways
 
-        switch ExecHostRequestEvaluator.evaluate(
-            context: context,
-            approvalDecision: request.approvalDecision,
-            approvalSource: approvalSource)
-        {
+        switch policy {
         case let .deny(error):
             return self.errorResponse(error)
         case .allow:

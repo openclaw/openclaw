@@ -690,6 +690,7 @@ async function reviewNodeHostCommand(
 
         return execHostShared.buildExecApprovalPendingToolResult({
           host: "node",
+          agentId: prepared.agentId,
           loginOperation: prepared.plan.loginOperation,
           command: login
             ? resolveExecApprovalCommandDisplay({

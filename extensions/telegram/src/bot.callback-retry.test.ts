@@ -146,7 +146,12 @@ it("requires a current matching Telegram receipt and authorized sender for discl
     id,
     createdAtMs: nowMs,
     expiresAtMs,
-    request: { command: "/bin/sh -lc 'echo ok'", warningText, loginOperation: "a".repeat(64) },
+    request: {
+      command: "/bin/sh -lc 'echo ok'",
+      agentId: "reports-east",
+      warningText,
+      loginOperation: "a".repeat(64),
+    },
   };
   const view = {
     approvalId: id,
@@ -155,6 +160,7 @@ it("requires a current matching Telegram receipt and authorized sender for discl
     title: "Exec approval",
     metadata: [],
     commandText: request.request.command,
+    agentId: request.request.agentId,
     warningText,
     expiresAtMs,
     actions: (["allow-once", "deny"] as const).map((decision) => ({
@@ -183,6 +189,7 @@ it("requires a current matching Telegram receipt and authorized sender for discl
   const pendingPayload =
     await telegramApprovalNativeRuntime.presentation.buildPendingPayload(params);
   expect(JSON.stringify(pendingPayload)).toContain("files the agent can edit");
+  expect(pendingPayload.text).toContain("Agent: reports-east");
 
   const data = JSON.stringify(pendingPayload.buttons).match(/tga1:l:o:[a-zA-Z0-9_-]+/)?.[0];
   expect(data).toBeDefined();

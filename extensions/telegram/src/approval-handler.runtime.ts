@@ -163,6 +163,7 @@ function buildPendingPayload(params: {
           approvalSlug: params.request.id.slice(0, 8),
           approvalCommandId: params.request.id,
           loginOperation,
+          agentId: execView?.agentId ?? request?.agentId,
           warningText: execView?.warningText ?? undefined,
           command: execView?.commandText ?? "",
           cwd: execView?.cwd ?? undefined,

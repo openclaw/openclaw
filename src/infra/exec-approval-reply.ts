@@ -324,11 +324,15 @@ export function buildExecApprovalPendingReplyPayload(
   const primaryAction = descriptors[0] ?? null;
   const secondaryActions = descriptors.slice(1);
   const lines: string[] = [];
+  const agentId = normalizeOptionalString(params.agentId);
   const warningText = params.warningText?.trim();
   if (warningText) {
     lines.push(warningText);
   }
   lines.push("Approval required.");
+  if (params.loginOperation && agentId) {
+    lines.push(`Agent: ${agentId}`);
+  }
   if (params.loginOperation && !review) {
     lines.push("Review the full request in OpenClaw to approve.");
   }
@@ -380,7 +384,7 @@ export function buildExecApprovalPendingReplyPayload(
         approvalId: params.approvalId,
         approvalSlug: params.approvalSlug,
         approvalKind: "exec",
-        agentId: normalizeOptionalString(params.agentId),
+        agentId,
         allowedDecisions,
         sessionKey: normalizeOptionalString(params.sessionKey),
       },

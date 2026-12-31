@@ -1334,6 +1334,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
         const command = "/bin/echo  hello";
         const result = buildExecApprovalPendingToolResult({
           host,
+          agentId: "reports-east",
           command,
           cwd: "/work",
           warningText,
@@ -1363,6 +1364,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
           expect(text).toContain(warningText);
           expect(text).not.toContain("/approve 12345678 allow-");
           if (warningText === LOGIN_APPROVAL_WARNING) {
+            expect(text).toContain("Agent: reports-east");
             expect(text).toContain("/approve --reviewed-login 12345678 allow-once");
             expect(text).toContain("/approve --reviewed-login 12345678 allow-always");
           } else {

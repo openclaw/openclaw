@@ -63,6 +63,7 @@ it("offers reviewed forwarding commands only with the complete login request", (
         ...execRequest("req-1"),
         request: {
           command,
+          agentId: "reports-west",
           loginOperation: "a".repeat(64),
           warningText:
             "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.",
@@ -71,6 +72,7 @@ it("offers reviewed forwarding commands only with the complete login request", (
       nowMs: 100,
     });
   const offer = forward("sh -lc 'echo hi'");
+  expect(offer.text).toContain("Agent: reports-west");
   expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
   expect(JSON.stringify(offer.presentation)).not.toContain("allow-once");
   expect(forward("x".repeat(4096)).text).toBe(

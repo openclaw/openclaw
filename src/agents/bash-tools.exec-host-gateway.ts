@@ -149,7 +149,7 @@ export async function processGatewayAllowlist(
   const login =
     shell &&
     startup.length &&
-    (cwdAuthorizationBound || requiresInlineEvalApproval) &&
+    (hostSecurity === "allowlist" || hostAsk === "always" || requiresInlineEvalApproval) &&
     hostSecurity !== "deny"
       ? await prepareLoginOperation({
           host: "gateway",
@@ -1224,6 +1224,7 @@ export async function processGatewayAllowlist(
     return {
       pendingResult: buildExecApprovalPendingToolResult({
         host: "gateway",
+        agentId: params.agentId,
         loginOperation: login?.operation,
         command: params.command,
         cwd: params.workdir,

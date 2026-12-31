@@ -62,6 +62,7 @@ export type ExecToolDetails = {
     }
   | {
       status: "approval-pending";
+      agentId?: string;
       loginOperation?: string;
       approvalId: string;
       approvalSlug: string;

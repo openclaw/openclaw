@@ -147,6 +147,27 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
+  it("preserves independent full access on-miss through a directory change before login", async () => {
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "full", ask: "on-miss", askFallback: "deny" },
+      agents: {},
+    });
+    const tool = createExecTool({
+      host: "gateway",
+      security: "full",
+      ask: "on-miss",
+      cwd: root,
+      strictInlineEval: false,
+    });
+    const result = await tool.execute("full-login", {
+      command: "cd /tmp && /bin/bash -lc 'echo ok'",
+    });
+    expect(result.details.status).toBe("completed");
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it.each([
     "/bin/bash -l",
     "/bin/bash --login",
