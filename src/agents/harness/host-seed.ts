@@ -75,6 +75,7 @@ export function bindBoundedSeed(
   const hostTokenBudget =
     floorPositiveFiniteNumber(input.contextTokenBudget) ||
     Math.min(DEFAULT_CONTEXT_TOKENS, modelTokenBudget || DEFAULT_CONTEXT_TOKENS);
+  const enforceTokenBudget = modelTokenBudget === hostTokenBudget;
   const sessionTarget = { ...target, agentId, sessionId, sessionKey, storePath };
   const attempt = {
     ...input,
@@ -151,6 +152,7 @@ export function bindBoundedSeed(
           seed: {
             maxBytes: maxSeedBytes,
             tokenBudget,
+            enforceTokenBudget,
             admittedKey,
             beforeAdmittedUser: Boolean(handoff),
           },
@@ -218,7 +220,9 @@ export function bindBoundedSeed(
       let remainingTokens = tokenBudget - activeTokens;
       let bytes = Math.min(maxBytes, remainingTokens * 4);
       const boundHistory = () =>
-        boundContextEngineAssembly(bounded, bytes, remainingTokens, additionalBytes).messages;
+        boundContextEngineAssembly(bounded, bytes, remainingTokens, additionalBytes, {
+          enforceTokenBudget,
+        }).messages;
       let retained = boundHistory();
       cut = seedFacts.omittedCount + history.length - retained.length;
       if (cut) {

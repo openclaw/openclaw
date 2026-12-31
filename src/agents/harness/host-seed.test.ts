@@ -94,6 +94,7 @@ type SeedCase = Partial<typeof allowance> & {
   name: string;
   modelContextWindow?: number;
   summaryWitness?: string;
+  oldText?: string;
   summary?: string;
   expected?: number;
   revoke?: boolean;
@@ -125,6 +126,15 @@ it.each<SeedCase>([
     expectedBytes: 131_072,
   },
   {
+    name: "small model token limit reached before byte limit",
+    oldText: "界",
+    summaryWitness: "界界界",
+    modelContextWindow: 32_768,
+    maxBytes: 1_048_576,
+    oldBytes: 38_000,
+    expectedBytes: 131_072,
+  },
+  {
     name: "known large model cannot widen default",
     summaryWitness: "oldoldold",
     modelContextWindow: 1_050_000,
@@ -137,7 +147,7 @@ it.each<SeedCase>([
     modelContextWindow: 32_768,
     contextTokens: 250_000,
     maxBytes: 1_048_576,
-    oldBytes: 50_000,
+    oldBytes: 300_000,
     expected: 0,
   },
   {
@@ -164,6 +174,7 @@ it.each<SeedCase>([
   ({
     name,
     oldBytes = 4096,
+    oldText = "old",
     summary,
     expected = 1,
     revoke,
@@ -191,7 +202,7 @@ it.each<SeedCase>([
       });
       const { target } = fixture;
       let manager = await fixture.open();
-      const old = await appendUser(manager, "old".repeat(oldBytes), 1);
+      const old = await appendUser(manager, oldText.repeat(oldBytes), 1);
       const recent = await appendUser(manager, "recent request", 2);
       if (oversizedTail) {
         await manager.appendMessageAsync(assistant(`TAIL_EVIDENCE ${"tail".repeat(50_000)}`));
