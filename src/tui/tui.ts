@@ -1374,6 +1374,7 @@ async function runConfiguredTui(
   };
 
   let historyStatus: string | undefined;
+  let sessionEventsSubscribed = false;
   const setConnectionStatus = (text: string, ttlMs?: number) => {
     state.connectionStatus = sanitizeRenderableLine(text);
     renderStatus();
@@ -1581,7 +1582,7 @@ async function runConfiguredTui(
           unavailable: "session history unavailable",
         }[phase];
       }
-      if (historyStatus) {
+      if (historyStatus && sessionEventsSubscribed) {
         setConnectionStatus(historyStatus);
       } else if (state.isConnected && wasBlocked) {
         setConnectionStatus(readyStatus);
@@ -2595,6 +2596,7 @@ async function runConfiguredTui(
     const connectedGeneration = ++connectionGeneration;
     cancelHistoryLoad();
     historyStatus = undefined;
+    sessionEventsSubscribed = false;
     const isCurrent = () => isCurrentConnection(connectedGeneration);
     const clearStartupActivity = () => {
       if (state.activityStatus === "starting up") {
@@ -2642,6 +2644,7 @@ async function runConfiguredTui(
       if (!subscribed || !isCurrent()) {
         return;
       }
+      sessionEventsSubscribed = true;
 
       const reconnected = connectionLineage.connect();
       if (reconnected) {
@@ -2758,6 +2761,7 @@ async function runConfiguredTui(
     state.historyLoaded = false;
     cancelHistoryLoad();
     historyStatus = undefined;
+    sessionEventsSubscribed = false;
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
     dynamicSlashCommandsInFlightKey = null;

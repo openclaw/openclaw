@@ -327,6 +327,51 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
+  it("keeps the disconnect footer when a chat is reopened offline, then recovers on reconnect", async () => {
+    const loadHistory = vi
+      .fn<TuiBackend["loadHistory"]>()
+      .mockResolvedValueOnce({
+        sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
+        messages: [],
+      })
+      .mockRejectedValueOnce(new Error("gateway not connected"))
+      .mockImplementation(async ({ sessionKey }) => ({
+        sessionInfo: { key: sessionKey, sessionId: "sess-2" },
+        messages: [{ role: "assistant", content: `history for ${sessionKey}` }],
+      }));
+    const ctrl = createControlledBackend({ loadHistory });
+    connectGateway.mockResolvedValueOnce(ctrl.backend);
+    const run = runTui({ config: {}, session: "agent:main:main" });
+    await vi.waitFor(() => expect(ctrl.backend.start).toHaveBeenCalledOnce());
+    const term = terminalRef.current!;
+    try {
+      ctrl.resolveAgents();
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => expect(term.renderedText()).toContain("gateway connected"));
+      ctrl.backend.onDisconnected?.("transport lost");
+      await vi.waitFor(() => expect(term.renderedText()).toContain("gateway disconnected"));
+      term.writes.length = 0;
+      term.emitInput("/session agent:main:recover");
+      term.emitInput("\r");
+      await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() =>
+        expect(term.renderedText()).toContain("history failed: gateway not connected"),
+      );
+      expect(term.renderedText()).toContain("gateway disconnected");
+      expect(term.renderedText()).not.toContain("loading session history");
+      expect(term.renderedText()).not.toContain("session history unavailable");
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() =>
+        expect(term.renderedText()).toContain("history for agent:main:recover"),
+      );
+      expect(loadHistory).toHaveBeenCalledTimes(3);
+    } finally {
+      term.emitInput("\u0003");
+      term.emitInput("\u0003");
+      await run;
+    }
+  });
+
   it("keeps the launch retry notice until the withheld message is sent, then retires it", async () => {
     const snapshot = createDeferredCore<unknown>();
     const loadHistory = vi
