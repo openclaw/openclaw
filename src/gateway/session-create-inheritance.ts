@@ -128,10 +128,30 @@ export async function prepareSessionCreateParent(input: {
     });
     input.assertCurrent?.();
   }
+  const refuseParent = (candidate: typeof entry) => {
+    if (!candidate?.sessionId) {
+      return invalidSessionRequest(`unknown parent session: ${input.key}`);
+    }
+    const ownershipError = resolvePluginSessionOwnershipError({
+      action: input.params.fork === true ? "fork" : "link",
+      entry: candidate,
+      key: target.canonicalKey,
+      pluginOwnerId: input.params.authorizedPluginId,
+    });
+    if (ownershipError) {
+      return { ok: false as const, error: ownershipError };
+    }
+    return isModelSelectionLocked(candidate)
+      ? invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE)
+      : undefined;
+  };
+  const refused = refuseParent(entry);
+  if (refused || !entry?.sessionId) {
+    return refused ?? invalidSessionRequest(`unknown parent session: ${input.key}`);
+  }
   if (
     input.params.fork === true &&
     input.params.creation?.surface === "side-chat" &&
-    entry?.sessionId &&
     (await waitForSessionTranscriptRebuild(
       {
         agentId: target.agentId,
@@ -149,21 +169,10 @@ export async function prepareSessionCreateParent(input: {
       sessionKey: target.canonicalKey,
     });
     input.assertCurrent?.();
-  }
-  if (!entry?.sessionId) {
-    return invalidSessionRequest(`unknown parent session: ${input.key}`);
-  }
-  const ownershipError = resolvePluginSessionOwnershipError({
-    action: input.params.fork === true ? "fork" : "link",
-    entry,
-    key: target.canonicalKey,
-    pluginOwnerId: input.params.authorizedPluginId,
-  });
-  if (ownershipError) {
-    return { ok: false as const, error: ownershipError };
-  }
-  if (isModelSelectionLocked(entry)) {
-    return invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
+    const refusedAfterWait = refuseParent(entry);
+    if (refusedAfterWait || !entry?.sessionId) {
+      return refusedAfterWait ?? invalidSessionRequest(`unknown parent session: ${input.key}`);
+    }
   }
   return { ok: true as const, entry, canonicalKey: target.canonicalKey, target };
 }

@@ -109,11 +109,13 @@ test("only an explicit side chat fork carries its origin and skips compacted his
   expect(await readHistory(await forkNormally(parentSessionKey))).toContain("Plan a launch");
 });
 
-async function openSideChatWhileParentRebuilds() {
+async function holdParentRebuild(parentOverrides: Parameters<typeof sessionStoreEntry>[1] = {}) {
   const { storePath } = await createSessionStoreDir();
   const sessionId = "rebuilding-parent";
   const parentSessionKey = "agent:main:dashboard:rebuilding-parent";
-  await writeSessionStore({ entries: { [parentSessionKey]: sessionStoreEntry(sessionId) } });
+  await writeSessionStore({
+    entries: { [parentSessionKey]: sessionStoreEntry(sessionId, parentOverrides) },
+  });
   await seedSessionTranscript({
     storePath,
     sessionId,
@@ -166,6 +168,11 @@ async function openSideChatWhileParentRebuilds() {
   });
   const { ws } = await openClient();
   onTestFinished(() => closeGatewayTestWebSocket(ws));
+  return { storePath, parentSessionKey, ws, waiting, finishRebuild: () => rebuilt.resolve() };
+}
+
+async function openSideChatWhileParentRebuilds() {
+  const { storePath, parentSessionKey, ws, waiting, finishRebuild } = await holdParentRebuild();
   const side = rpcReq<{ key: string }>(ws, "sessions.create", {
     agentId: "main",
     parentSessionKey,
@@ -173,7 +180,7 @@ async function openSideChatWhileParentRebuilds() {
     fork: true,
   });
   await waiting.promise;
-  return { storePath, parentSessionKey, ws, side, finishRebuild: () => rebuilt.resolve() };
+  return { storePath, parentSessionKey, ws, side, finishRebuild };
 }
 
 test("a side chat waits for its parent's index rebuild without holding the parent", async () => {
@@ -203,6 +210,17 @@ test("a side chat waits for its parent's index rebuild without holding the paren
   expect(history).toContain("Launch planned");
   expect(history).toContain("Pick a venue");
   expect(history).not.toContain("Plan a launch");
+});
+
+test("a side chat of a locked parent is refused without waiting for its rebuild", async () => {
+  const { parentSessionKey, ws } = await holdParentRebuild({ modelSelectionLocked: true });
+  const refused = await rpcReq(
+    ws,
+    "sessions.create",
+    { agentId: "main", parentSessionKey, surface: "side-chat", fork: true },
+    10_000,
+  );
+  expect(refused).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
 });
 
 test("interrupting the agent's work stops a side chat waiting for its parent's rebuild", async () => {
