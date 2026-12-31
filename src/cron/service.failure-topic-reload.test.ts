@@ -276,6 +276,13 @@ const cases: TopicCase[] = [
     destination: { mode: "announce" },
   },
   {
+    name: "keep the job-level webhook's configured URL after switching the nested destination to chat",
+    initial: { delivery: nestedWebhook, failureAlert: { mode: "webhook" } },
+    config: { failureAlert: { mode: "webhook", to: "https://example.test/global" } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: "https://example.test/global" },
+  },
+  {
     name: "keep a job-level failure webhook ahead of an announcement using the report default",
     initial: {
       delivery: { mode: "announce", failureDestination: nestedWebhook.failureDestination },

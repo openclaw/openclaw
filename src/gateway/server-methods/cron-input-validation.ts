@@ -209,6 +209,10 @@ export async function assertValidCronUpdatePatch(params: {
       failureAlert: nextJob.failureAlert,
       owner: nextJob,
       defaultAgentId: params.defaultAgentId,
+      failureDestinationUnchanged: !Object.hasOwn(
+        params.patch.delivery ?? {},
+        "failureDestination",
+      ),
     });
   }
   const failureAlertPatch = params.patch.failureAlert;

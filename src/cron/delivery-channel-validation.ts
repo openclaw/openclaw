@@ -154,7 +154,11 @@ function inheritedFailureChannel(params: CronDeliveryValidation) {
     : undefined;
 }
 
-export async function assertValidCronAnnounceDelivery(params: CronDeliveryValidation) {
+export async function assertValidCronAnnounceDelivery(
+  params: CronDeliveryValidation & {
+    failureDestinationUnchanged?: boolean;
+  },
+) {
   assertCanonicalCronDeliveryMode(params.delivery);
   if (params.delivery?.mode === "announce") {
     assertCompatibleAnnounceTarget({
@@ -175,6 +179,9 @@ export async function assertValidCronAnnounceDelivery(params: CronDeliveryValida
     });
   }
 
+  if (params.failureAlert === false && params.failureDestinationUnchanged) {
+    return;
+  }
   const failureDestination = params.delivery?.failureDestination;
   if (failureDestination && (failureDestination.mode ?? "announce") === "announce") {
     if (

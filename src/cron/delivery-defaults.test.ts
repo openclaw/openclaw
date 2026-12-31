@@ -199,6 +199,38 @@ describe("cron default failure-alert route", () => {
     },
   );
 
+  it.each([
+    [
+      { mode: "announce" },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: "webhook-account" },
+    ],
+    [
+      { mode: "announce", to: undefined },
+      { ...globalDelivery, mode: "announce", accountId: undefined },
+    ],
+    [
+      { mode: "announce", accountId: undefined },
+      { mode: "webhook", to: "https://example.test/alerts", accountId: undefined },
+    ],
+  ] as const)(
+    "keeps webhook inheritance without overriding a recipient clear: %j",
+    (failureDestination, expected) => {
+      expect(
+        resolve(
+          {
+            delivery: globalDelivery,
+            failureAlert: {
+              mode: "webhook",
+              to: "https://example.test/alerts",
+              accountId: "webhook-account",
+            },
+          },
+          { delivery: { mode: "announce", failureDestination }, failureAlert: { mode: "webhook" } },
+        ),
+      ).toMatchObject(expected);
+    },
+  );
+
   it("uses the primary default for implicit announce failures", () => {
     expect(
       resolve(

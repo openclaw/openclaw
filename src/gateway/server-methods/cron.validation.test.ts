@@ -2206,6 +2206,35 @@ describe("cron method validation", () => {
     });
   });
 
+  it.each([
+    [{ bestEffort: true }, true],
+    [{ failureDestination: { channel: "unconfigured-channel" } }, false],
+  ] as const)("validates only edited disabled failure routes: %j", async (delivery, accepted) => {
+    setRuntimeConfig(telegramSlackConfig());
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { delivery } },
+      createCronJob({
+        failureAlert: false,
+        delivery: {
+          mode: "none",
+          channel: "telegram",
+          to: "123",
+          failureDestination: { mode: "announce", threadId: 41 },
+        },
+      }),
+    );
+    if (accepted) {
+      expect(context.cron.update).toHaveBeenCalled();
+      expectCronSuccess(respond);
+    } else {
+      expect(context.cron.update).not.toHaveBeenCalled();
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes: "delivery.failureDestination.channel",
+      });
+    }
+  });
+
   const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
   failureAlertUpdateAccepted(
     "allows an editor to resend an unchanged legacy webhook when editing the description",

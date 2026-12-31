@@ -14,6 +14,7 @@ import {
 import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
 import { hasCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronDeliveryPlan, CronJob, CronMessageChannel } from "./types.js";
+import { normalizeHttpWebhookUrl } from "./webhook-url.js";
 
 export type { CronDeliveryPlan } from "./types.js";
 
@@ -99,6 +100,7 @@ export function resolveFailureDestination(
     mode = normalizeFailureMode(globalConfig.mode);
   }
 
+  let inheritedWebhook = normalizeHttpWebhookUrl(to) ? { to, accountId } : undefined;
   for (const routeOverride of [jobFailureDest, jobAlertRoute]) {
     if (!routeOverride || typeof routeOverride !== "object") {
       continue;
@@ -115,6 +117,11 @@ export function resolveFailureDestination(
     const hasAccountIdField = Object.hasOwn(routeOverride, "accountId");
     const hasModeField = Object.hasOwn(routeOverride, "mode");
     const hasThreadField = Object.hasOwn(routeOverride, "threadId");
+    if (hasToField) {
+      inheritedWebhook = undefined;
+    } else if (hasAccountIdField && overrideAccountId === undefined && inheritedWebhook) {
+      inheritedWebhook = { ...inheritedWebhook, accountId: undefined };
+    }
     const recipientChanged =
       (hasAccountIdField && overrideAccountId !== accountId) ||
       (hasToField && overrideTo !== to) ||
@@ -159,13 +166,16 @@ export function resolveFailureDestination(
           channel = undefined;
         }
         if (!hasExplicitTo) {
-          to = undefined;
+          to = resolvedOverrideMode === "webhook" ? inheritedWebhook?.to : undefined;
         }
         if (!hasAccountIdField) {
-          accountId = undefined;
+          accountId = resolvedOverrideMode === "webhook" ? inheritedWebhook?.accountId : undefined;
         }
       }
       mode = effectiveOverrideMode;
+    }
+    if (mode === "webhook" && normalizeHttpWebhookUrl(to)) {
+      inheritedWebhook = { to, accountId };
     }
   }
 
