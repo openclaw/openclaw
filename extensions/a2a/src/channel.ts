@@ -164,7 +164,11 @@ async function sendA2aMessage(params: Parameters<typeof sendA2aChannelText>[0]) 
 
 const a2aChannelMessageAdapter = defineChannelMessageAdapter({
   id: A2A_CHANNEL_ID,
-  durableFinal: { capabilities: { text: true }, isTextOnlyChannelData: isSendIdOnly },
+  durableFinal: {
+    capabilities: { text: true },
+    isTextOnlyChannelData: isSendIdOnly,
+    auditTextOnlyChannelDataAsText: true,
+  },
   send: {
     text: ({ cfg, accountId, to, text, assertDirectAdapterHandoff }) =>
       sendA2aMessage({ cfg, accountId, to, text, assertDirectAdapterHandoff }),

@@ -378,7 +378,9 @@ function createPluginHandler(
         }
       : undefined,
     sendTextOnlyErrorPayloads: outbound?.sendTextOnlyErrorPayloads === true,
-    isTextOnlyChannelData: durableFinal?.isTextOnlyChannelData,
+    isTextOnlyChannelData: durableFinal?.auditTextOnlyChannelDataAsText
+      ? durableFinal.isTextOnlyChannelData
+      : undefined,
     presentationCapabilities: outbound?.resolvePresentationCapabilities
       ? outbound.resolvePresentationCapabilities({
           cfg: params.cfg,
