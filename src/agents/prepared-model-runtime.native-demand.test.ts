@@ -133,7 +133,9 @@ it("admits a recap when native discovery makes the retained utility catalog auth
       },
     ],
   });
-  installHarnesses({ id: "native-test", loadModelCatalog: async () => [] });
+  const listing = createDeferredCore<never[]>();
+  const loadModelCatalog = vi.fn(() => listing.promise);
+  installHarnesses({ id: "native-test", loadModelCatalog });
   mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([utility]));
   setRuntimeConfigSnapshot(config);
   setGatewayPluginMetadataSnapshot(metadata, { config });
@@ -159,8 +161,12 @@ it("admits a recap when native discovery makes the retained utility catalog auth
 
     await upsertSessionEntryCore({ agentId, sessionKey: target.key }, entry);
     const recap = await service.ensure(target, entry);
-    expect(recap.state).not.toBe("unavailable");
-    expect(catalog.authoritative).not.toBe(false);
+    expect(recap.state).toBe("updating");
+    expect((await service.ensure(target, entry)).state).toBe("updating");
+    expect(catalog.authoritative).toBe(false);
+    listing.resolve([]);
+    await vi.waitFor(() => expect(catalog.authoritative).not.toBe(false));
+    expect(loadModelCatalog).toHaveBeenCalledOnce();
     expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
     expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");
     const completion = service.beginCompletion(target, entry);
@@ -170,6 +176,7 @@ it("admits a recap when native discovery makes the retained utility catalog auth
     setGatewayPluginMetadataSnapshot(createPluginMetadataSnapshotFixture(), { config });
     expect(service.beginCompletion(target, entry)).toBeUndefined();
   } finally {
+    listing.resolve([]);
     await service.dispose();
     await scheduler.stop();
     clearCurrentPluginMetadataSnapshot();

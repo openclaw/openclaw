@@ -657,17 +657,24 @@ export function createSessionActivitySummaries(deps: {
     }
   });
   const unsubscribeFacts = subscribeActivitySummaryEntryReceipts(states, drop);
+  const trackAdmission = <T>(work: Promise<T>): Promise<T> => {
+    admissions.add(work);
+    void work.finally(() => admissions.delete(work)).catch(() => {});
+    return work;
+  };
+  const logAdmissionFailure = (error: unknown) =>
+    log.debug("Activity recap admission failed", { error: formatErrorMessage(error) });
+  const pendingRoutes = new Map<string, { runEnded: boolean }>();
   const ensure = async (
     requested: ActivitySummaryTarget,
-    initialEntry: SessionEntry | undefined,
+    entry: SessionEntry | undefined,
     runEnded = false,
   ) => {
-    let entry = initialEntry;
     const target = eventTarget(requested.key, requested.agentId)!;
     if (isCronSessionKey(target.key)) {
       return { state: "unavailable" as const };
     }
-    let state = admit(target, entry);
+    const state = admit(target, entry);
     if (!state && eligible(target, entry)) {
       const runtime = inPublishedSessionUtilityScope(() =>
         getPublishedPreparedModelCatalogOwnerSnapshot({
@@ -676,23 +683,57 @@ export function createSessionActivitySummaries(deps: {
         }),
       );
       const catalog = runtime?.readFullModelCatalog?.();
-      if (catalog?.authoritative === false && !catalog.refreshFailed) {
-        await inPublishedSessionUtilityScope(async () =>
-          runtime?.loadNativeModelCatalog?.(undefined, { wait: true }),
-        ).catch(logAdmissionFailure);
-        const currentEntry = await readSessionEntryReadOnlyInWorker({
-          ...scope(target),
-          projection: "list",
-        });
-        if (
-          !currentEntry ||
-          currentEntry.sessionId !== entry.sessionId ||
-          currentEntry.lifecycleRevision !== entry.lifecycleRevision
-        ) {
-          return { state: "unavailable" as const };
+      if (
+        catalog?.authoritative === false &&
+        !catalog.refreshFailed &&
+        runtime?.loadNativeModelCatalog
+      ) {
+        const storePath = scope(target).storePath;
+        const key = JSON.stringify([
+          activitySummaryScope(target),
+          storePath,
+          entry.sessionId,
+          entry.lifecycleRevision,
+        ]);
+        const pending = pendingRoutes.get(key);
+        if (pending) {
+          pending.runEnded ||= runEnded;
+          return { state: "updating" as const };
         }
-        entry = currentEntry;
-        state = admit(target, currentEntry);
+        const request = { runEnded };
+        pendingRoutes.set(key, request);
+        const resume = async () => {
+          try {
+            await runtime.loadNativeModelCatalog?.(undefined, { wait: true });
+            if (disposed || storePathFor(target.agentId) !== storePath) {
+              return;
+            }
+            const currentEntry = await readSessionEntryReadOnlyInWorker({
+              ...scope(target),
+              storePath,
+              projection: "list",
+            });
+            if (
+              !currentEntry ||
+              currentEntry.sessionId !== entry.sessionId ||
+              currentEntry.lifecycleRevision !== entry.lifecycleRevision ||
+              storePathFor(target.agentId) !== storePath
+            ) {
+              return;
+            }
+            const resumed = admit(target, currentEntry, storePath);
+            if (resumed && (request.runEnded || !isActive(resumed))) {
+              schedule(resumed);
+            }
+          } finally {
+            pendingRoutes.delete(key);
+            if (!disposed && storePathFor(target.agentId) === storePath) {
+              deps.onChanged({ ...target, storePath });
+            }
+          }
+        };
+        void trackAdmission(runInDetachedAsyncContext(resume)).catch(logAdmissionFailure);
+        return { state: "updating" as const };
       }
     }
     if (runEnded) {
@@ -708,20 +749,13 @@ export function createSessionActivitySummaries(deps: {
       storePath: scope(target).storePath,
       admitted: state !== undefined,
     });
-    const schedulable = state && !isActive(state) ? state : undefined;
-    if (schedulable && readView().state !== "current") {
-      schedule(schedulable);
+    const canSchedule = state && !isActive(state);
+    if (canSchedule && readView().state !== "current") {
+      schedule(state);
     }
     const view = readView();
-    return schedulable && view.state === "stale" ? { ...view, state: "updating" as const } : view;
+    return canSchedule && view.state === "stale" ? { ...view, state: "updating" as const } : view;
   };
-  const trackAdmission = <T>(work: Promise<T>): Promise<T> => {
-    admissions.add(work);
-    void work.finally(() => admissions.delete(work)).catch(() => {});
-    return work;
-  };
-  const logAdmissionFailure = (error: unknown) =>
-    log.debug("Activity recap admission failed", { error: formatErrorMessage(error) });
   const requestInBackground = (target: ActivitySummaryTarget | undefined, runEnded = false) => {
     if (!target || !canTrack(target)) {
       return;
