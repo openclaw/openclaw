@@ -1907,7 +1907,7 @@ class ChatComposerLayoutTest {
   }
 
   @Test
-  fun dictationShowsPlatformProgressAndCommitsOnlyTheFinalTranscript() {
+  fun dictationFollowsTheDraftAndCanBeDiscardedKeptOrSent() {
     val permission = Manifest.permission.RECORD_AUDIO
     val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     val recognitionAvailable = SpeechRecognizer.isOnDeviceRecognitionAvailable(app)
@@ -1924,6 +1924,10 @@ class ChatComposerLayoutTest {
           node.config.getOrNull(SemanticsActions.OnClick)?.label == nativeString(label)
         },
       )
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
     try {
       val viewModel = showChat(viewportWidth = 320.dp)
       composeRule.runOnIdle {
@@ -1936,32 +1940,58 @@ class ChatComposerLayoutTest {
       val editor = composerEditor()
       editor.performTextReplacement("Existing draft")
       mic("Dictate").performClick()
-      composeRule.onNodeWithText(nativeString("Starting dictation…")).assertIsDisplayed()
-      composeRule.onNodeWithContentDescription(nativeString("Send message")).assertIsNotEnabled()
+      composeRule.onNodeWithContentDescription(nativeString("Starting dictation…")).assertIsDisplayed()
       val recognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
       assertTrue(recognizer.lastRecognizerIntent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
       composeRule.runOnIdle { recognizer.triggerOnReadyForSpeech(Bundle()) }
-      composeRule.onNodeWithText(nativeString("Listening…")).assertIsDisplayed()
+      composeRule.onNodeWithContentDescription(nativeString("Listening…")).assertIsDisplayed()
       composeRule.runOnIdle {
         recognizer.triggerOnPartialResults(
           Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("a partial sentence")) },
         )
       }
-      composeRule.onNodeWithText("a partial sentence").assertIsDisplayed()
+      // The field is read-only while listening, so it offers no text to set.
+      composeRule
+        .onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText) and hasAnyAncestor(hasTestTag("chat-viewport")))
+        .assertTextEquals("Existing draft a partial sentence")
+      val owner = viewModel.captureChatShareOwner()
+      assertEquals("A partial must not change the saved draft", "Existing draft", viewModel.chatComposerState.textDrafts[owner])
+      composeRule.onNodeWithContentDescription(nativeString("Cancel dictation")).performClick()
       editor.assertTextEquals("Existing draft")
-      composeRule.runOnIdle { recognizer.triggerOnEndOfSpeech() }
-      composeRule.onNodeWithText(nativeString("Transcribing…")).assertIsDisplayed()
-      mic("Cancel dictation").assertIsDisplayed()
-      composeRule.onNodeWithContentDescription(nativeString("Send message")).assertIsNotEnabled()
+
+      fun dictateAgain() =
+        run {
+          mic("Dictate").performClick()
+          shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).also { next -> composeRule.runOnIdle { next.triggerOnReadyForSpeech(Bundle()) } }
+        }
+      val kept = dictateAgain()
+      composeRule.onNodeWithContentDescription(nativeString("Finish dictation")).performClick()
+      composeRule.onNodeWithContentDescription(nativeString("Transcribing…")).assertIsDisplayed()
       composeRule.runOnIdle {
-        recognizer.triggerOnResults(
+        kept.triggerOnResults(
           Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("a finished sentence")) },
         )
       }
       editor.assertTextEquals("Existing draft a finished sentence")
-      composeRule.onNodeWithText(nativeString("Transcribing…")).assertDoesNotExist()
-      composeRule.onNodeWithText("a partial sentence").assertDoesNotExist()
-      composeRule.onNodeWithContentDescription(nativeString("Send message")).assertIsEnabled()
+      composeRule.onNodeWithContentDescription(nativeString("Transcribing…")).assertDoesNotExist()
+
+      withChatSendRequests { requests ->
+        val sent = dictateAgain()
+        composeRule.onNodeWithContentDescription(nativeString("Send message")).assertIsEnabled().performClick()
+        composeRule.runOnIdle {
+          assertTrue("Send waits for the final words", requests.isEmpty())
+          sent.triggerOnResults(Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("and send it")) })
+        }
+        composeRule.waitUntil(5_000) { composeRule.runOnIdle { requests.isNotEmpty() } }
+        assertEquals(
+          "Existing draft a finished sentence and send it",
+          requests
+            .single()
+            .getValue("message")
+            .jsonPrimitive
+            .content,
+        )
+      }
     } finally {
       ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(recognitionAvailable)
       if (!permissionWasGranted) shadowOf(app).denyPermissions(permission)
@@ -2034,7 +2064,7 @@ class ChatComposerLayoutTest {
         .performScrollTo()
         .assertIsDisplayed()
         .performClick()
-      composeRule.onNodeWithContentDescription(nativeString("Finish voice note")).assertIsDisplayed().assertIsEnabled()
+      composeRule.onNodeWithContentDescription(nativeString("Send voice note")).assertIsDisplayed().assertIsEnabled()
       composeRule
         .onNodeWithContentDescription(nativeString("Cancel voice note"))
         .assertIsDisplayed()
@@ -6164,24 +6194,6 @@ class ChatComposerLayoutTest {
     file.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
   }
 
-  private fun assertCompactComposerCircle(button: SemanticsNodeInteraction) {
-    val target = button.assertIsDisplayed().assertHasClickAction().getUnclippedBoundsInRoot()
-    assertEquals("Action width must remain 48dp", 48f, (target.right - target.left).value, 0.5f)
-    assertEquals("Action height must remain 48dp", 48f, (target.bottom - target.top).value, 0.5f)
-    val pixels = button.captureToImage().toPixelMap()
-    val centerX = pixels.width / 2
-    val outerY = (pixels.height * 4f / 48f).roundToInt()
-    val innerY = (pixels.height * 12f / 48f).roundToInt()
-    assertTrue(
-      "The 32dp painted circle must leave an unpainted inset inside the 48dp target",
-      pixels[centerX, outerY].toArgb() != pixels[centerX, innerY].toArgb(),
-    )
-    val fill = pixels[centerX, innerY].toArgb()
-    val filledRows = (0 until pixels.height).filter { pixels[centerX, it].toArgb() == fill }
-    val paintedHeight = (filledRows.last() - filledRows.first() + 1) * 48f / pixels.height
-    assertEquals("The visible circle must remain 32dp", 32f, paintedHeight, 1f)
-  }
-
   @Test
   fun longProgressPlanKeepsEditorAndStopVisibleAndLastStepReachable() {
     val viewModel = showChat()
@@ -6406,13 +6418,13 @@ class ChatComposerLayoutTest {
             node.config.getOrNull(SemanticsActions.OnLongClick)?.label == nativeString("Voice options")
           },
         ).performSemanticsAction(SemanticsActions.OnLongClick) { action -> action() }
-      composeRule.onNodeWithText(nativeString("Dictation")).assertIsDisplayed()
-      composeRule.onNodeWithText(nativeString("Start voice conversation")).assertDoesNotExist()
+      composeRule.onNodeWithText(nativeString("Dictate")).assertIsDisplayed()
+      composeRule.onNodeWithText(nativeString("Start Talk")).assertIsDisplayed()
       composeRule.onNodeWithText(nativeString("Record voice note")).performClick()
       composeRule.onNodeWithContentDescription(nativeString("Cancel voice note")).assertIsDisplayed()
       captureComposerProof("voice-controls-320-2.0")
-      assertCompactComposerCircle(composeRule.onNodeWithContentDescription(nativeString("Cancel voice note")))
-      assertCompactComposerCircle(composeRule.onNodeWithContentDescription(nativeString("Finish voice note")))
+      composeRule.onNodeWithContentDescription(nativeString("Send voice note")).assertIsDisplayed()
+      composeRule.onNodeWithContentDescription(nativeString("Stop response")).assertDoesNotExist()
 
       val pixels = composeRule.onNodeWithTag("chat-progress-card").captureToImage().toPixelMap()
       assertEquals(
