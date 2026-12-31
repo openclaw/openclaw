@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as execHandoff from "../../agents/bash-tools.exec-approval-followup-state.js";
+import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -385,4 +386,24 @@ it.each([
   expect(mocks.stageSessionPendingInput.mock.calls[0]?.[1].recoverySource).toEqual(
     deliver ? undefined : source,
   );
+});
+
+it.each([
+  ["id:bob-profile", ["exec"]],
+  ["name:Bob", ["exec"]],
+  ["name:Alice", undefined],
+])("applies the %s tool rule to the signed-in sender", async (selector, denied) => {
+  loadEntry(sessionEntry);
+  const { requesterOrigin } = await prepareTurn(sessionEntry, {
+    client: {
+      connect: { client: { displayName: "Alice" } },
+      authenticatedUserProfile: { profileId: "bob-profile", displayName: "Bob" },
+    } as TurnParams["client"],
+  });
+  expect(
+    resolveRequesterConversationToolPolicy({
+      config: { tools: { toolsBySender: { [selector]: { deny: ["exec"] } } } },
+      requesterOrigin,
+    })?.deny,
+  ).toEqual(denied);
 });
