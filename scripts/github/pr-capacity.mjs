@@ -8,7 +8,7 @@ import {
   trustedBarnacle,
 } from "./barnacle-state.mjs";
 import { addLabelsWithinCap } from "./labeler-labels.mjs";
-import { quotaReadiness } from "./maintainer-handoff.mjs";
+import { quotaCiRun, quotaReadiness } from "./maintainer-handoff.mjs";
 
 const ACTIVE_PR_LIMIT = 20;
 const PROTECTED_PR_LIMIT = 10;
@@ -253,6 +253,39 @@ async function authorInventory(io, context, author) {
   throw new Error("Author inventory pagination limit reached");
 }
 
+async function completeCapacityGates(snapshot, io, checksGithub) {
+  if (quotaReadiness(snapshot).reason !== "missing-ci-gate-evidence") {
+    return;
+  }
+  const check_suite_id = quotaCiRun(snapshot).check_suite_id;
+  const { data } = await io.call(
+    checksGithub.rest.checks.listForSuite,
+    {
+      check_suite_id,
+      check_name: "openclaw/ci-gate",
+      filter: "latest",
+      per_page: 100,
+    },
+    "checks",
+  );
+  if (
+    !Array.isArray(data.check_runs) ||
+    data.total_count !== data.check_runs.length ||
+    new Set(data.check_runs.map((check) => check.id)).size !== data.total_count ||
+    data.check_runs.some(
+      (check) =>
+        !Number.isSafeInteger(check.id) ||
+        check.id <= 0 ||
+        check.name !== "openclaw/ci-gate" ||
+        check.check_suite?.id !== check_suite_id ||
+        check.head_sha !== snapshot.pr.head.sha,
+    )
+  ) {
+    throw new Error("Incomplete or unrelated CI gate evidence");
+  }
+  snapshot.runs.push(...data.check_runs);
+}
+
 export async function readContributorCapacity({
   github,
   checksGithub = github,
@@ -307,6 +340,7 @@ export async function readContributorCapacity({
       ) {
         throw new Error("Author inventory changed while reading handoffs");
       }
+      await completeCapacityGates(snapshot, io, checksGithub);
       snapshots.push(snapshot);
     }
     const current = snapshots.find((snapshot) => snapshot.pr.number === candidate.number);

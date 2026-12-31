@@ -274,7 +274,48 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (!pr.base?.ref || !Number.isSafeInteger(pr.base.repo?.id)) {
     return { state: "unknown", reason: "unverified-pr-base" };
   }
-  const ciRun = snapshot.workflowRuns
+  const ciRun = quotaCiRun(snapshot);
+  if (!ciRun) {
+    return { state: "unknown", reason: "unverified-ci-context" };
+  }
+  if (ciRun.status !== "completed" || ciRun.conclusion !== "success") {
+    return no("ci-not-passing");
+  }
+  const gate = snapshot.runs
+    .filter(
+      (check) =>
+        check.name === "openclaw/ci-gate" &&
+        check.head_sha === pr.head.sha &&
+        check.app?.slug === "github-actions" &&
+        check.check_suite?.id === ciRun.check_suite_id,
+    )
+    .toSorted((a, b) => b.id - a.id)[0];
+  if (!gate) {
+    return { state: "unknown", reason: "missing-ci-gate-evidence" };
+  }
+  if (gate.status !== "completed" || gate.conclusion !== "success") {
+    return no("ci-gate-not-passing");
+  }
+  let since = marker.at;
+  for (const review of marker.reviews) {
+    if (!review.ready) {
+      break;
+    }
+    since = review.at;
+  }
+  since = Math.max(since, time(assignment.created_at));
+  return { state: "ready", since };
+}
+
+export function quotaCiRun(snapshot) {
+  const { pr } = snapshot;
+  const baseChangedAt = Math.max(
+    0,
+    ...snapshot.timeline
+      .filter((event) => event.event === "base_ref_changed")
+      .map((event) => time(event.created_at)),
+  );
+  return snapshot.workflowRuns
     .filter(
       (run) =>
         run.path === ".github/workflows/ci.yml" &&
@@ -298,31 +339,4 @@ export function quotaReadiness(snapshot, now = Date.now()) {
             time(run.created_at) >= time(pr.created_at))),
     )
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
-  if (!ciRun) {
-    return { state: "unknown", reason: "unverified-ci-context" };
-  }
-  if (ciRun.status !== "completed" || ciRun.conclusion !== "success") {
-    return no("ci-not-passing");
-  }
-  const gate = snapshot.runs
-    .filter(
-      (check) =>
-        check.name === "openclaw/ci-gate" &&
-        check.head_sha === pr.head.sha &&
-        check.app?.slug === "github-actions" &&
-        check.check_suite?.id === ciRun.check_suite_id,
-    )
-    .toSorted((a, b) => b.id - a.id)[0];
-  if (!gate || gate.status !== "completed" || gate.conclusion !== "success") {
-    return no("ci-gate-not-passing");
-  }
-  let since = marker.at;
-  for (const review of marker.reviews) {
-    if (!review.ready) {
-      break;
-    }
-    since = review.at;
-  }
-  since = Math.max(since, time(assignment.created_at));
-  return { state: "ready", since };
 }

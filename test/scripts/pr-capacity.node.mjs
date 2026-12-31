@@ -189,6 +189,14 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         listFiles: async () => data([]),
       },
       checks: {
+        listForSuite: async ({ check_suite_id, check_name }) => {
+          const check_runs = [...state.values()]
+            .flatMap((item) => item.runs)
+            .filter(
+              (check) => check.name === check_name && check.check_suite?.id === check_suite_id,
+            );
+          return data({ check_runs, total_count: check_runs.length });
+        },
         listForRef: async ({ ref }) =>
           data({
             check_runs: [...state.values()]
@@ -349,8 +357,20 @@ describe("protected contributor capacity", () => {
       [15, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     );
   });
-  /** @type {Array<[string, (snapshot: ReturnType<typeof entry>) => void]>} */
+  /** @type {Array<[string, (snapshot: ReturnType<typeof entry>) => void, ("not-ready" | "unknown")?]>} */
   const ineligibleCases = [
+    [
+      "failed gate",
+      (s) => {
+        s.runs[0].conclusion = "failure";
+      },
+    ],
+    [
+      "pending gate",
+      (s) => {
+        s.runs[0].status = "in_progress";
+      },
+    ],
     [
       "draft",
       (s) => {
@@ -401,12 +421,14 @@ describe("protected contributor capacity", () => {
       (s) => {
         s.runs[0].head_sha = "c".repeat(40);
       },
+      "unknown",
     ],
     [
       "spoofed CI gate",
       (s) => {
         s.runs[0].app.slug = "other";
       },
+      "unknown",
     ],
     [
       "changes requested",
@@ -433,11 +455,11 @@ describe("protected contributor capacity", () => {
       },
     ],
   ];
-  for (const [name, change] of ineligibleCases) {
+  for (const [name, change, expected = "not-ready"] of ineligibleCases) {
     it(`does not protect ${name}`, () => {
       const s = entry(1, true);
       change(s);
-      assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+      assert.equal(quotaReadiness(s, NOW).state, expected);
     });
   }
   it("withholds the entire allowance when evidence is incomplete", async () => {
@@ -810,7 +832,7 @@ describe("protected contributor capacity", () => {
   it("does not credit a gate from a different check suite", () => {
     const s = entry(1, true);
     s.runs[0].check_suite.id = 999;
-    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
   });
   it("requires applicable review and CI after base retargeting, not every main advance", () => {
     const s = entry(1, true);
@@ -877,4 +899,28 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), removedAfterReopen ? [] : [21]);
     });
   }
+
+  it("recovers a gate omitted by commit-level latest checks from its selected check suite", async () => {
+    const h = harness(inventory(21, 1));
+    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [] } });
+    const result = await h.read();
+    assert.equal(result.status, "admit");
+    assert.equal(result.protected, 1);
+  });
+  it("does not close when a successful CI run's gate remains missing", async () => {
+    const h = harness(inventory(21, 1));
+    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [] } });
+    h.github.rest.checks.listForSuite = async () => ({ data: { check_runs: [], total_count: 0 } });
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.messages.some((message) => message.includes("missing-ci-gate-evidence")));
+  });
+  it("reconciles an incomplete check-suite gate response", async () => {
+    const h = harness(inventory(21, 1));
+    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: [] } });
+    h.github.rest.checks.listForSuite = async () => ({ data: { check_runs: [], total_count: 1 } });
+    const result = await h.read();
+    assert.equal(result.status, "reconcile");
+    assert.ok(result.reason.includes("Incomplete or unrelated CI gate evidence"));
+  });
 });
