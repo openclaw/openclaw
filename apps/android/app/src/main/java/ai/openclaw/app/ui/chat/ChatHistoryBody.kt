@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
+import ai.openclaw.app.GatewayExecApprovalRecord
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryAccess
@@ -163,6 +164,8 @@ internal fun ChatMessageList(
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
   onReviewConflict: (ChatWorkspaceConflict) -> Unit,
+  approvals: List<GatewayExecApprovalRecord>,
+  onReviewCommand: (ChatCommandReceipt) -> Unit,
   streamingAssistant: ChatController.StreamingAssistant?,
   refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
@@ -216,7 +219,7 @@ internal fun ChatMessageList(
   var openActivity by rememberSaveable(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
   val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }
   val timeline =
-    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, approvals, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -226,6 +229,7 @@ internal fun ChatMessageList(
           recoveryOutboxItems = recoveryOutboxItems,
           questions = questions,
           connectorSignIns = connectorSignIns,
+          approvals = approvals,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
         )
@@ -476,6 +480,10 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.WorkspaceConflict -> {
                       ChatWorkspaceConflictRow(item.conflict) { onReviewConflict(item.conflict) }
+                    }
+
+                    is ChatTimelineItem.CommandReceipt -> {
+                      ChatCommandReceiptRow(item.receipt) { onReviewCommand(item.receipt) }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
