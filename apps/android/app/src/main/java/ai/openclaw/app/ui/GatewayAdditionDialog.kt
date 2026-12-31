@@ -235,6 +235,7 @@ internal fun GatewayAdditionDialog(
 
           is GatewayAdditionStep.Code -> {
             ClawTextField(
+              outlined = true,
               value = setupCode,
               onValueChange = {
                 setupCode = it
@@ -251,6 +252,7 @@ internal fun GatewayAdditionDialog(
 
           is GatewayAdditionStep.Manual -> {
             ClawTextField(
+              outlined = true,
               value = address,
               onValueChange = {
                 address = it
@@ -261,6 +263,7 @@ internal fun GatewayAdditionDialog(
               modifier = Modifier.testTag("gateway-add-address"),
             )
             ClawTextField(
+              outlined = true,
               value = token,
               onValueChange = {
                 token = it
@@ -271,6 +274,7 @@ internal fun GatewayAdditionDialog(
               secret = true,
             )
             ClawTextField(
+              outlined = true,
               value = password,
               onValueChange = {
                 password = it
