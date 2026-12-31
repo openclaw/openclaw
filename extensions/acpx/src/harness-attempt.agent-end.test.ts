@@ -989,6 +989,16 @@ it("opens a fresh Antigravity session with the skills list and workspace files o
 
 it("opens a refreshed Antigravity session with skills and holds tool calls until it is published", async () => {
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const priorReply = {
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "earlier reply" }],
+    acpRequestId: "prior-req",
+    timestamp: 1,
+  };
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () => [{ type: "message", id: "prior-reply", message: priorReply }],
+    buildSessionContext: () => ({ messages: [priorReply] }),
+  });
   const runtime = Object.assign(toolsRuntime(), {
     advertisesSystemPromptAppend: vi.fn(async () => true),
     findSession: vi.fn(async () => undefined),
@@ -1058,6 +1068,7 @@ it("gives other ACP agents the shared rules, skills and workspace files in the f
   ].map((text) => first.indexOf(text));
   expect(positions).not.toContain(-1);
   expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+  expect(first).toContain("Attach requested files with `MEDIA:<path>`");
 });
 
 it.each([
@@ -1076,6 +1087,22 @@ it.each([
     bias: first.includes("## Execution Bias"),
     skills: first.includes("## OpenClaw Skills"),
   }).toEqual(expected);
+});
+
+it.each([
+  ["agent:agent-1:main", true],
+  ["agent:agent-1:cron:job-1", false],
+])("tells %s that helper results arrive by themselves: %s", async (sessionKey, pushed) => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  toolsMock.open.mockResolvedValueOnce({
+    ...loopback(),
+    toolNames: ["message", "sessions_spawn", "agents_wait"],
+  });
+  const config = { agents: { defaults: { subagents: { delegationMode: "prefer" } } } };
+  expect((await runToolsTurn(makeInput({ sessionKey, config }))).terminal.kind).toBe("ok");
+  const first = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+  expect(first.includes("Announced completion is push-based")).toBe(pushed);
+  expect(first).toContain("with `media` on a `message` send or with `MEDIA:<path>`");
 });
 
 it.each([

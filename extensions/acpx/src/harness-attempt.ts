@@ -71,6 +71,7 @@ import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
+import { isCronSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -114,8 +115,6 @@ type ActiveRunInjection = NonNullable<
   Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
 >;
 
-const ACP_FILE_DELIVERY =
-  "Viewing an image doesn't share it. Attach requested files with `media` on a `message` send or with `MEDIA:<path>` on its own line in an automatically delivered reply.";
 const ACP_TOOL_NARRATION =
   'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
 
@@ -1031,12 +1030,15 @@ export async function runAcpHarnessAttempt(params: {
     const toolIfAvailable = (name: string) => (callable.has(name) ? name : undefined);
     return [
       buildAgentHarnessBasePrompt({ config: input.config, toolNames: callable, promptMode }),
-      promptMode !== "none" && ACP_FILE_DELIVERY,
+      promptMode !== "none" &&
+        `Viewing an image doesn't share it. Attach requested files with ${callable.has("message") ? "`media` on a `message` send or with " : ""}\`MEDIA:<path>\` on its own line in an automatically delivered reply.`,
       buildToolDispatchGuidance(),
       skills,
       input.delegationCapability !== "report_only" &&
         buildDelegationGuidanceSection({
-          mode: resolveMainSessionDelegationMode({ config: input.config, agentId, sessionKey }),
+          mode: isCronSessionKey(sessionKey)
+            ? "suggest"
+            : resolveMainSessionDelegationMode({ config: input.config, agentId, sessionKey }),
           isMinimal: !full,
           hiddenDelegationTool: canSpawn ? "`sessions_spawn`" : "",
           hasVisibleSessionSpawn: canSpawn,
@@ -1334,7 +1336,7 @@ export async function runAcpHarnessAttempt(params: {
             : undefined,
       });
     const sessionBootstrap =
-      params.agent === "antigravity" && !(await findRequest())
+      params.agent === "antigravity" && (refresh || !(await findRequest()))
         ? await resolveBootstrap()
         : undefined;
     assertActive();
