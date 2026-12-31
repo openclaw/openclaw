@@ -576,9 +576,10 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
   },
 );
 
-it.each([false, true])(
-  "keeps provider totals across complementary sessions in SQL and detail (reverse: %s)",
-  async (reverse) => {
+it.each([false, true, "native"] as const)(
+  "keeps provider totals across complementary sessions in SQL and detail (reverse or native: %s)",
+  async (scenario) => {
+    const reverse = scenario === true;
     await withOpenClawTestState({ label: "usage-two-sessions" }, async (state) => {
       await state.writeConfig({ plugins: { enabled: false } });
       const config = await captureRuntimeConfigAsyncReader()();
@@ -618,6 +619,25 @@ it.each([false, true])(
         models: detail.aggregates.byModel,
         daily: detail.aggregates.modelDaily,
       });
+      if (scenario === "native") {
+        const native = dashboardScope("native", store);
+        const now = start + 2000;
+        await upsertSessionEntryCore(native, { sessionId: native.sessionId, updatedAt: now });
+        await writeUsage(native, state.workspaceDir, 30, now);
+        const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+        expect(
+          db
+            .prepare(
+              "SELECT rollup_facts, applied_seq > 0 AS applied FROM session_usage_sources WHERE session_id = 'native'",
+            )
+            .get(),
+        ).toMatchObject({ rollup_facts: null, applied: 1 });
+        const updated = await readUsage({ ...request, projection: "overview" }, undefined, config);
+        expect(updated.totals.totalTokens).toBe(130);
+        expect(updated.partial).toBeUndefined();
+        expect(updated.totals.totalCost).toBeCloseTo(0.03);
+        return;
+      }
       const removed = dashboardScope("provider-only", store);
       await deleteSessionEntryLifecycle({
         agentId: "main",

@@ -109,7 +109,7 @@ export async function loadUsageOverviewSqlAgents({
       }
       agents.push({ ...result, agentId });
     }
-    if (!params.page.creatorsOnly && !agents.some(({ report }) => report.hasRetainedRows)) {
+    if (!params.page.creatorsOnly && !agents.some(({ report }) => report.requiresSqlTotals)) {
       let modelOnly = false;
       let providerOnly = false;
       for (const { aggregate } of agents) {
