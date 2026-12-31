@@ -1,7 +1,7 @@
 ---
 name: goplaces
 description: "Query Google Places for text search, place details, resolve, reviews, or scriptable JSON via goplaces."
-homepage: https://github.com/steipete/goplaces
+homepage: https://github.com/openclaw/goplaces
 metadata:
   {
     "openclaw":
@@ -14,7 +14,7 @@ metadata:
             {
               "id": "brew",
               "kind": "brew",
-              "formula": "steipete/tap/goplaces",
+              "formula": "openclaw/tap/goplaces",
               "bins": ["goplaces"],
               "label": "Install goplaces (brew)",
             },
@@ -29,7 +29,7 @@ Modern Google Places API (New) CLI. Human output by default, `--json` for script
 
 Install
 
-- Homebrew: `brew install steipete/tap/goplaces`
+- Homebrew: `brew install openclaw/tap/goplaces`
 
 Config
 

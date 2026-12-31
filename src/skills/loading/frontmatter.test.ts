@@ -41,15 +41,19 @@ describe("resolveSkillManifestMetadata install validation", () => {
     expect(resolveInstall(...specs)).toEqual(specs);
   });
 
-  it("gives Spotify users the tapped Homebrew formula for spogo", () => {
+  it.each([
+    ["spogo", "skills/spotify-player/SKILL.md", "steipete/tap/spogo"],
+    ["goplaces", "skills/goplaces/SKILL.md", "openclaw/tap/goplaces"],
+    ["wacli", "extensions/whatsapp/skills/wacli/SKILL.md", "openclaw/tap/wacli"],
+  ])("resolves the tapped Homebrew formula for %s", (bin, skillPath, formula) => {
     const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
     const frontmatter = parseSkillFrontmatter(
-      fs.readFileSync(path.join(repoRoot, "skills", "spotify-player", "SKILL.md"), "utf8"),
+      fs.readFileSync(path.join(repoRoot, skillPath), "utf8"),
     );
-    const spogo = resolveSkillManifestMetadata(frontmatter)?.install?.find((spec) =>
-      spec.bins?.includes("spogo"),
+    const installer = resolveSkillManifestMetadata(frontmatter)?.install?.find(
+      (spec) => spec.kind === "brew" && spec.bins?.includes(bin),
     );
-    expect(spogo?.formula).toBe("steipete/tap/spogo");
+    expect(installer?.formula).toBe(formula);
   });
 
   it.each(targets.filter((target) => target[3]))(
