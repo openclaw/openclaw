@@ -116,6 +116,10 @@ export async function prepareSessionsSendFollowup(params: {
     assertCurrent();
     return {
       assertCurrent,
+      assertStillAllowed() {
+        assertCurrent();
+        admitTargets();
+      },
       release,
       runWithRequester<T>(work: () => Promise<T>): Promise<T> {
         assertCurrent();

@@ -344,7 +344,9 @@ describe("whose permission a result is checked with", () => {
     const wake = expectDefined(sessions.wakes[0], "wake for the result");
     await expect(wake.admit((_requester, check) => check())).rejects.toThrow();
 
-    const [, source, , , requester] = expectDefined(checked.mock.calls[0], "permission check");
+    const check = expectDefined(checked.mock.calls[0], "permission check");
+    const source = check[1];
+    const requester = check[4];
     expect(source?.operatorSource).toEqual(requesterOperatorSource);
     expect(requester).toBe(usesHeld ? held : undefined);
   });

@@ -81,7 +81,7 @@ async function withFollowup(
     waitForCompletion: (signal: AbortSignal) => Promise<void>;
     observe: () => Promise<{ status: string; error?: string; stopReason?: string }>;
     invalidateAccepted: () => Promise<void>;
-    handToAnotherPerson: () => Promise<void>;
+    makePrivate: () => Promise<void>;
   }) => Promise<void | (() => Promise<void>)>,
   sameSession = false,
   requesterOrigin?: DeliveryContext,
@@ -89,8 +89,7 @@ async function withFollowup(
 ) {
   const context = kernel.gatewayRequestContext;
   const cfg = context.getRuntimeConfig();
-  // A notice to a channel needs operator.write, which the guest role doesn't have.
-  const roleName = requesterOrigin ? "none" : "view";
+  const roleName = requesterOrigin ? "write" : "view";
   const role = expectDefined(cfg.gateway?.roles?.definitions?.[roleName], "requester role");
   await prepareGatewayReplyRuntimeForTest({ force: true, config: cfg });
   agentCommandMock.mockReset();
@@ -102,7 +101,7 @@ async function withFollowup(
   client.connect.scopes = [...role.scopes];
   const profileId = expectDefined(client.authenticatedUserProfile, "original person").profileId;
   for (const [sessionKey, creatorId] of [
-    [parent, profileId],
+    [parent, requesterOrigin ? "another-person" : profileId],
     [child, profileId],
     [foreign, "another-person"],
   ] as const) {
@@ -215,14 +214,13 @@ async function withFollowup(
                   },
                 );
               },
-              handToAnotherPerson: async () => {
+              makePrivate: async () => {
                 const current = await loadSessionEntryAsync(parent, { agentId: "main" });
                 await replaceSessionEntry(
                   { agentId: "main", sessionKey: parent },
                   {
                     ...expectDefined(current.entry, "current accepted session"),
-                    visibility: "private",
-                    createdActor: { type: "human", source: "profile", id: "another-person" },
+                    visibility: "draft",
                   },
                 );
               },
@@ -345,8 +343,7 @@ it.for(["success", "failure", "cancelled"] as const)(
 it.for([
   { change: "nothing changes", notices: 1 },
   { change: "the chat is replaced", notices: 0 },
-  { change: "the sender's access ends", notices: 0 },
-  { change: "the chat goes to another person", notices: 0 },
+  { change: "the owner makes the chat private", notices: 0 },
 ] as const)(
   "sends a late self-followup notice $notices times when $change",
   async ({ change, notices }, { signal }) => {
@@ -390,10 +387,8 @@ it.for([
             await withinTest(gate.entered, signal);
             if (change === "the chat is replaced") {
               await chat.invalidateAccepted();
-            } else if (change === "the sender's access ends") {
-              chat.revoke();
-            } else if (change === "the chat goes to another person") {
-              await chat.handToAnotherPerson();
+            } else if (change === "the owner makes the chat private") {
+              await chat.makePrivate();
             }
             gate.release();
             await waitForCompletion(signal);

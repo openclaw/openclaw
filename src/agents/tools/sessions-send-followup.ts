@@ -160,7 +160,7 @@ export async function dispatchSessionsSendFollowup(
       registryCompletion: false,
       heldReply: {
         observeRun,
-        assertCurrent,
+        assertCurrent: custody.assertStillAllowed,
         register: selfReply
           ? undefined
           : () => custody.runWithRequester(() => register(runId, undefined, true)),

@@ -27,12 +27,10 @@ const log = createSubsystemLogger("agents/sessions-send");
 type HeldReply = {
   observeRun: Parameters<typeof waitForAgentRunReply>[0]["callGateway"];
   assertCurrent: () => void;
-  /** Registers an own helper's run whose reply the caller did not wait for. */
   register?: () => Promise<void>;
   release: () => void;
 };
 
-/** Reports the answer to a message that a chat sent to itself, once its turn has finished. */
 function startSessionsSendReplyFlow(
   params: Parameters<typeof runSessionsSendA2AFlow>[0],
   held: DisposableStack,
