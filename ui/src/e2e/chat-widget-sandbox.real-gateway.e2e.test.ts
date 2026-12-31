@@ -1,6 +1,9 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import type { GatewayFrame } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import type { SessionsCreateResult } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
 import { createCanvasDocument } from "../../../src/canvas/documents.js";
@@ -14,8 +17,10 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiBundledGatewayUrl, controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { expectNoSavedSidebarRows } from "./chat-initial-history.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -118,6 +123,29 @@ function appendAssistant(sessionKey: string, sessionId: string, content: unknown
   );
 }
 
+async function holdReloadHistory(page: Page) {
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.routeWebSocket(`${controlUiBundledGatewayUrl(suite.server.baseUrl)}/**`, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage(async (message) => {
+      const frame: GatewayFrame = JSON.parse(message.toString());
+      if (
+        frame.type === "req" &&
+        (frame.method === "chat.startup" ||
+          frame.method === "chat.history" ||
+          (frame.method === "sessions.messages.subscribe" &&
+            asOptionalRecord(frame.params)?.initialHistory))
+      ) {
+        requested.resolve();
+        await release.promise;
+      }
+      server.send(message);
+    });
+  });
+  return { requested: requested.promise, release: release.resolve };
+}
+
 async function cliJson(args: string[]): Promise<Record<string, unknown>> {
   const result = await gatewayOwner().cli(["--no-color", ...args]);
   expect(result, args.slice(0, 3).join(" ")).toMatchObject({ code: 0, signal: null });
@@ -130,7 +158,8 @@ suite.define(() => {
     { timeout: 120_000 },
     async (face) => {
       const key = `agent:main:dashboard:warm-connect-${face}`;
-      const sessionId = await createSession(key, `Warm ${face} connection`);
+      const label = `Warm ${face} connection`;
+      const sessionId = await createSession(key, label);
       await rpc("sessions.patch", { key, boardFace: "dashboard" });
       await rpc("board.widget.put", {
         sessionKey: key,
@@ -156,8 +185,6 @@ suite.define(() => {
       const url = await sessionUrl(key, face);
       const observations: unknown[] = [];
       await suite.withPage(browserOptions, async ({ page }) => {
-        await page.addInitScript(installWarmConnectSocketTrace);
-        await page.addInitScript(installWarmConnectIdentityGate);
         await page.goto(url);
         const login = page.getByRole("link", { name: "Log in", exact: true });
         await login.or(page.locator("openclaw-app")).first().waitFor();
@@ -165,9 +192,8 @@ suite.define(() => {
           await enterControlUiSession(page);
         }
         await waitForControlUiGatewayReady(page);
-        const transcript = page
-          .getByText("Cached warm connection transcript.", { exact: false })
-          .first();
+        const thread = page.locator(".chat-thread");
+        const transcript = thread.getByText("Cached warm connection transcript.").first();
         await transcript.waitFor();
         if (face === "dashboard") {
           await page
@@ -182,6 +208,12 @@ suite.define(() => {
             storageKey.startsWith("openclaw.control.bootRecord.v1:"),
           ),
         );
+        const link = thread.getByRole("link", { name: "Linked mission", exact: true });
+        const freshText = "Fresh warm connection transcript.";
+        const fresh = thread.getByText(freshText);
+        const history = await holdReloadHistory(page);
+        await page.addInitScript(installWarmConnectSocketTrace);
+        await page.addInitScript(installWarmConnectIdentityGate);
         for (let reload = 0; reload < 2; reload++) {
           await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
           await page.evaluate(persistColdLoadWarmState, {
@@ -195,15 +227,38 @@ suite.define(() => {
           if (reload === 0) {
             try {
               await page.waitForFunction(() => window.warmConnectIdentityPending === true);
-              await transcript.waitFor();
-              await page.getByRole("link", { name: "Linked mission", exact: true }).waitFor();
+              await page.locator(".sidebar-footer-bar__home").waitFor();
+              await twoFrames(page);
+              expect(await page.title()).not.toContain(label);
+              expect(await page.getByText(label).count()).toBe(0);
+              await expectNoSavedSidebarRows(page, key);
+              expect(await thread.locator(".chat-virtual-row").count()).toBe(0);
+              expect(await page.locator(".board-widget__frame").count()).toBe(0);
+              expect(await transcript.count()).toBe(0);
+              expect(await link.count()).toBe(0);
               const trace = await page.evaluate(() => window.warmConnectSocketTrace);
-              observations.push({ face, reload, stage: "cached-before-connect", trace });
+              observations.push({ face, reload, stage: "before-connect", trace });
+              expect(trace?.connects).toBe(0);
+              await appendAssistant(key, sessionId, [{ type: "text", text: freshText }]);
             } finally {
               await page.evaluate(() => window.releaseWarmConnectIdentity?.());
             }
           }
           await waitForControlUiGatewayReady(page);
+          if (reload === 0) {
+            try {
+              await history.requested;
+              await transcript.waitFor();
+              await link.waitFor();
+              expect(await fresh.count()).toBe(0);
+              const trace = await page.evaluate(() => window.warmConnectSocketTrace);
+              observations.push({ face, reload, stage: "cached-after-connect", trace });
+              expect(trace).toMatchObject({ sockets: 1, connects: 1 });
+            } finally {
+              history.release();
+            }
+          }
+          await fresh.waitFor();
           await transcript.waitFor();
           const trace = await page.evaluate(() => window.warmConnectSocketTrace);
           observations.push({ face, reload, trace });

@@ -70,6 +70,8 @@ function fixture(initialAgentId = "main", mode: "chip" | "roster" = "roster") {
   const foreground = { foregroundReady: true };
   const host: Parameters<typeof createSidebarSnapshot>[0] = {
     hostElement: document.createElement("aside"),
+    activeRouteId: "chat",
+    sessionKey: "agent:main:cedar",
     isConnected: true,
     get sidebarAgentsMode() {
       return sidebarMode;
@@ -173,6 +175,42 @@ describe("sidebar snapshot lifecycle", () => {
     await test.restored;
     return { ...test, store };
   }
+
+  it("restores saved rows only after matching sign-in while the live roster is pending", async () => {
+    const store = new SessionSnapshotStore();
+    store.connect();
+    const test = fixture();
+    disposers.push(
+      () => store.disconnect(),
+      () => test.snapshotOwner.disconnect(),
+    );
+    await store.writeSidebar(sidebarSnapshotScopeKey(scope), model, parseSidebarSnapshot);
+    const read = vi.spyOn(SessionSnapshotStore.prototype, "readSidebar");
+    const hello = {
+      ...gatewayHelloForMethods(["sessions.list"]),
+      auth: { role: "operator", scopes: ["operator.read"], recoveryScope: scope.recoveryScope },
+    };
+    test.snapshotOwner.connect();
+    test.publish({ hello, selfUser: undefined });
+    expect(read).not.toHaveBeenCalled();
+    expect(test.host.sidebarSnapshot).toBeNull();
+    Object.assign(test.host, { sessionKey: "" });
+    test.publish({ hello });
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      sidebarSnapshotScopeKey(scope),
+      parseSidebarSnapshot,
+    );
+    await read.mock.results[0]?.value;
+    expect(test.host.sidebarSnapshot).toBeNull();
+    Object.assign(test.host, { sessionKey: "agent:main:cedar" });
+    test.snapshotOwner.synchronize();
+    await test.restored;
+    expect(test.host.sidebarSnapshot).toEqual(model);
+    void test.settle();
+    test.snapshotOwner.synchronize();
+    expect(test.host.sidebarSnapshot).toBeNull();
+    expect(read).toHaveBeenCalledOnce();
+  });
 
   it("saves when live readiness settles without another render capture", async () => {
     const test = fixture();

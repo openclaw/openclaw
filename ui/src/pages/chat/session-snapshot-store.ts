@@ -87,10 +87,13 @@ function readSharedPrewarm(
 export function waitForPrewarmedChatSnapshot(
   cacheKey: string,
   joinDetails = true,
-): Promise<void> | undefined {
+  resolvedDashboard?: SessionSnapshotStore,
+): Promise<unknown> | undefined {
   const entry = peekPrewarmedChatSnapshot();
   if (entry?.cacheKey !== cacheKey || entry.cancelled) {
-    return undefined;
+    return resolvedDashboard && isPersistableChatSnapshotKey(cacheKey)
+      ? raceWithTimeout(resolvedDashboard.warm(cacheKey), 100, () => undefined)
+      : undefined;
   }
   if (entry.prepared?.snapshot !== undefined) {
     return joinDetails && entry.prepared.snapshot ? entry.detailsReady : undefined;

@@ -11,7 +11,9 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiTeamScaleFixture } from "../test-helpers/control-ui-team-scale-fixture.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
+import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
 import { dashboardLayout } from "./chat-layout-fixtures.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -220,6 +222,11 @@ suite.define(() => {
             });
           }
           const loaded = archived ? null : await progress.textContent();
+          const heading = page.locator(".chat-pane__session-title-text");
+          const savedTitle = (await heading.textContent())?.trim();
+          if (!savedTitle) {
+            throw new Error("Expected a saved session title");
+          }
           await details.getByText("feature/verification", { exact: true }).waitFor();
           if (!archived) {
             await details.locator('[data-details-group="processes"]').waitFor();
@@ -235,11 +242,12 @@ suite.define(() => {
               "sessionSnapshotStore",
             ).flush();
           });
-          await page.addInitScript(() => {
+          await page.addInitScript((title) => {
             const dockFlips: string[] = [];
             new MutationObserver((records) => {
               for (const record of records) {
                 if (
+                  frames.length > 0 &&
                   record.target instanceof Element &&
                   record.target.matches(".chat-details--docked") &&
                   record.attributeName === "class" &&
@@ -267,7 +275,18 @@ suite.define(() => {
               const pane = document.querySelector(".chat-pane-cache__pane--active");
               const panel = pane?.querySelector(".chat-details");
               const session = panel?.querySelector("section.chat-details-session");
-              if (pane?.querySelector(".chat-pane__header")?.checkVisibility(visibility)) {
+              if (window.openclawControlUi?.snapshot().gatewayPhase !== "connected") {
+                if (
+                  document.title.includes(title) ||
+                  document.body?.textContent?.includes(title) ||
+                  pane?.querySelector(".chat-thread .chat-virtual-row") ||
+                  panel?.textContent?.includes("feature/verification") ||
+                  panel?.textContent?.includes("Synthetic verifier") ||
+                  panel?.querySelector('[data-progress-card-placement="details"]')
+                ) {
+                  Reflect.set(window, "earlyDetailsPaint", true);
+                }
+              } else if (pane?.querySelector(".chat-pane__header")?.checkVisibility(visibility)) {
                 const top = panel?.getBoundingClientRect().top ?? 0;
                 frames.push({
                   details: Boolean(session?.checkVisibility(visibility)),
@@ -297,17 +316,18 @@ suite.define(() => {
             };
             Reflect.set(window, "progressReloadFrames", frames);
             requestAnimationFrame(sample);
-          });
+          }, savedTitle);
           if (delayedEnvironment) {
             await page.addInitScript(() => {
               Object.defineProperty(window, "navigation", { value: undefined });
             });
           }
-          const [environmentModule, compositionModule] = delayedEnvironment
+          const [environmentModule, compositionModule, paneModule] = delayedEnvironment
             ? await Promise.all(
                 [
                   "ui/src/pages/chat/components/chat-details-environment-body.tsx",
                   "ui/src/pages/chat/components/chat-details-session.tsx",
+                  "ui/src/pages/chat/route-entry.ts",
                 ].map((source) => holdModuleResponse(page, controlUiE2eBuiltModuleRequest(source))),
               )
             : [];
@@ -323,15 +343,60 @@ suite.define(() => {
             });
           }
           await page.reload({ waitUntil: "domcontentloaded" });
+          await gateway.waitForRequest("connect");
+          await page.locator("openclaw-app-sidebar .sidebar-footer-bar__home").waitFor();
+          await twoFrames(page);
+          expect(await page.evaluate(() => Reflect.has(window, "earlyDetailsPaint"))).toBe(false);
+          expect(await page.title()).not.toContain(savedTitle);
+          expect(await page.getByText(savedTitle, { exact: true }).count()).toBe(0);
+          expect(await page.locator(".chat-thread .chat-virtual-row").count()).toBe(0);
+          expect(await page.getByText("feature/verification", { exact: true }).count()).toBe(0);
+          expect(await page.getByText("Synthetic verifier").count()).toBe(0);
+          expect(await page.getByText("Synthetic child review 1").count()).toBe(0);
+          expect(await progress.count()).toBe(0);
+          expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
+          expect(await gateway.getRequests("chat.history")).toHaveLength(0);
+          const liveMethods = [
+            "chat.history",
+            "sessions.list",
+            "sessions.describe",
+            "sessions.processes.list",
+            "progressCard.get",
+            "cron.list",
+            "board.get",
+          ];
+          for (const method of liveMethods) {
+            await gateway.setMethodDelay(method, "forever");
+          }
+          const releaseLiveFacts = async () => {
+            for (const method of liveMethods) {
+              await gateway.setMethodDelay(method, null);
+            }
+            await gateway.resolveDeferred("chat.startup");
+          };
+          await gateway.deferNext("chat.startup");
+          await gateway.resolveDeferred("connect");
+          if (environmentModule && compositionModule && paneModule) {
+            await paneModule.request;
+            await page.waitForFunction(
+              () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+            );
+            paneModule.release();
+            await compositionModule.request;
+            compositionModule.release();
+            await environmentModule.request;
+            await twoFrames(page);
+            expect(
+              await page.locator(".chat-pane-cache__pane--active .chat-pane__header").count(),
+            ).toBe(0);
+            environmentModule.release();
+          }
+          await heading.filter({ hasText: savedTitle }).waitFor();
+          expect((await heading.textContent())?.trim()).toBe(savedTitle);
+          await page.locator(".chat-thread").getByText("Project checkpoint 15").first().waitFor();
           if (closedDetails) {
-            await gateway.waitForRequest("connect");
-            await gateway.resolveDeferred("connect");
             await page.locator(".chat-pane-cache__pane--active .chat-pane__header").waitFor();
-            await page.evaluate(async () => {
-              await new Promise((resolve) => {
-                requestAnimationFrame(() => requestAnimationFrame(resolve));
-              });
-            });
+            await twoFrames(page);
             await page
               .locator(".chat-pane-cache__pane--active .chat-details:not([data-open])")
               .waitFor({ state: "attached" });
@@ -339,24 +404,9 @@ suite.define(() => {
             await openChatDetails(page);
             await details.getByText("feature/verification", { exact: true }).waitFor();
             expect(requestedComposition).toHaveLength(1);
+            await releaseLiveFacts();
             return;
           }
-          if (environmentModule && compositionModule) {
-            await compositionModule.request;
-            compositionModule.release();
-            await environmentModule.request;
-            await page.evaluate(
-              () =>
-                new Promise((resolve) => {
-                  requestAnimationFrame(() => requestAnimationFrame(resolve));
-                }),
-            );
-            expect(
-              await page.locator(".chat-pane-cache__pane--active .chat-pane__header").count(),
-            ).toBe(0);
-            environmentModule.release();
-          }
-          await gateway.waitForRequest("connect");
           await details.locator("section.chat-details-session").waitFor();
           if (archived) {
             expect(await progress.count()).toBe(0);
@@ -374,12 +424,16 @@ suite.define(() => {
               );
             }
           }
-          if (!delayedEnvironment) {
-            await gateway.resolveDeferred("connect");
-          }
           await details.getByText("feature/verification", { exact: true }).waitFor();
           if (!archived) {
             await details.locator('[data-details-group="processes"]').waitFor();
+          }
+          await twoFrames(page);
+          expect(
+            await page.evaluate(() => Reflect.get(window, "progressReloadFrames").length),
+          ).toBeGreaterThan(0);
+          if (!delayedEnvironment) {
+            await releaseLiveFacts();
           }
           await page.waitForFunction(() => {
             const panel = document.querySelector(".chat-pane-cache__pane--active .chat-details");
@@ -432,7 +486,7 @@ suite.define(() => {
           }
           expect(new Set(frames.map((frame) => frame.progress))).toEqual(new Set([loaded]));
           if (delayedEnvironment) {
-            await gateway.resolveDeferred("connect");
+            await releaseLiveFacts();
             return;
           }
           if (!archived && face === "chat") {

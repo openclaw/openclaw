@@ -151,6 +151,9 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         { sessionKey: runtime.sessionKey },
       ),
       joinDetails,
+      runtime.routeFace === "dashboard" && gateway.snapshot.phase === "connected"
+        ? runtime.sessionSnapshotStore
+        : undefined,
     );
     if (!pendingSnapshot && !runtime.context.theme.settings.chatInlineCommands) {
       setReady(true);
@@ -195,7 +198,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     runtime.afterRender(focus);
     adoptBootComposer(runtime);
     runtime.chatState.commitRender();
-    if (runtime.ownsRouteComposer && runtime.transcript.isPositionSettled) {
+    if (runtime.ownsRouteComposer && runtime.transcript.isFramePlaced) {
       finishBootFrame("transcript");
     }
     if (runtime.presented && runtime.presentation.documentVisible) {
@@ -253,7 +256,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       const parentSession = projectOwner(runtime.parentSession, (owner) => owner.read(), Object.is);
       const transcriptPosition = projectOwner(
         runtime.transcript,
-        (owner) => owner.isPositionSettled,
+        (owner) => owner.isFramePlaced,
         Object.is,
       );
       const repository = createMemo(() => {

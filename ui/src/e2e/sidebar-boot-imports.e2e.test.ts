@@ -15,6 +15,7 @@ import {
   installTeamScaleSidebarPresentation,
 } from "../test-helpers/control-ui-sidebar-presentation.test-support.ts";
 import { createControlUiTeamScaleFixture } from "../test-helpers/control-ui-team-scale-fixture.ts";
+import { expectNoSavedSidebarRows } from "./chat-initial-history.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -200,21 +201,33 @@ suite.define(() => {
             expect(await saveScroll(inputOffset)).toBe(inputOffset);
             await page.reload();
             await gateway.waitForRequest("connect");
+            const sidebar = page.locator("aside.sidebar");
+            await sidebar.locator(".sidebar-footer-bar__home").waitFor();
+            await page.evaluate(() => Reflect.get(window, "__sidebarPresentation").nextFrame());
+            expect(
+              await evaluateControlUiContext(page, (app) => app.gateway.snapshot.hello),
+            ).toBeNull();
+            expect(await sidebar.getAttribute("data-snapshot-state")).toBe("live");
+            await expectNoSavedSidebarRows(page, fixture.selectedSessionKey);
+            expect(await gateway.getRequests("sessions.list")).toEqual([]);
+            await gateway.setMethodDelay("sessions.list", "forever");
+            await gateway.resolveDeferred("connect");
+            await gateway.waitForRequest("sessions.list");
             await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
             await page.evaluate(() => Reflect.get(window, "__sidebarPresentation").nextFrame());
             expect(
               await page.locator(".sidebar-shell__body").evaluate((element) => element.scrollTop),
             ).toBe(0);
             expect(
-              await evaluateControlUiContext(page, (app) => app.gateway.snapshot.hello),
-            ).toBeNull();
+              await evaluateControlUiContext(page, (app) => app.gateway.snapshot.selfUser?.id),
+            ).toBe("team-person-001");
             const artifact = `${hasTouch ? "coarse" : "fine"}-${face}-${inputOffset}`;
             if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await page
                 .locator("aside.sidebar")
                 .screenshot({ path: path.join(suite.artifactDir, `${artifact}-cached.png`) });
             }
-            await gateway.resolveDeferred("connect");
+            await gateway.setMethodDelay("sessions.list", null);
             await page
               .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
               .waitFor();

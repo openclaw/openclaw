@@ -843,8 +843,8 @@ suite.define(() => {
           await gateway.resolveDeferred("connect");
         }
         const startup = await gateway.waitForRequest("chat.startup");
-        expect(await cachedRow.count()).toBe(0);
         if (profile === "different") {
+          expect(await cachedRow.count()).toBe(0);
           expect(startup.params).toMatchObject({ sessionKey });
           expect(startup.params).not.toHaveProperty("cursor");
           await expect
@@ -861,6 +861,7 @@ suite.define(() => {
         } else {
           expect(startup.params).toMatchObject({ sessionKey, cursor: "warm-reload-cursor" });
           await cachedReply.waitFor();
+          await cachedRow.waitFor();
           if (profile === "matching") {
             await expectOwnMessageAlignment(page);
             await expect.poll(() => composer.inputValue()).toBe("A draft before reconnect");

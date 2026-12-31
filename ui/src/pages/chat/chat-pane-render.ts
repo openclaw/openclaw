@@ -703,6 +703,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissRealtimeTalkInputNotice: () =>
         state.realtimeTalk.update({ realtimeTalkInputNotice: null }),
       ...sessionActionCallbacks,
+      onAbort:
+        cachedSession?.runActive && !state.chatRunId ? undefined : sessionActionCallbacks.onAbort,
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       pausedQueueIds: new Set(parkedChatQueueRows(state)),

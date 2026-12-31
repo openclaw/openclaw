@@ -3,6 +3,7 @@ import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
+import { expectChatAwaitingSignIn } from "./chat-initial-history.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Cached composer display reconciliation" });
@@ -164,6 +165,10 @@ suite.define(() => {
           Reflect.set(window, "composerControlFrames", frames);
           let previous = "";
           const sample = () => {
+            if (!frames.length && !document.querySelector(".chat-virtual-row")) {
+              requestAnimationFrame(sample);
+              return;
+            }
             const selectors = [
               ".agent-chat__composer-trail",
               ".agent-chat__composer-controls",
@@ -207,14 +212,32 @@ suite.define(() => {
           };
           requestAnimationFrame(sample);
         });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
-        expect(
-          await pane.evaluate(
-            (element) => Reflect.get(element, "state").sessions.state.resultCached,
-          ),
-        ).toBe(true);
+        const reloadCachedComposer = async () => {
+          await page.reload();
+          await gateway.waitForRequest("connect");
+          await expectChatAwaitingSignIn(page, gateway);
+          expect(await page.getByText(cached.label).count()).toBe(0);
+          expect(await page.title()).not.toContain(cached.label);
+          expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+          expect(await page.getByText(/Reasoning example|Alternate example/u).count()).toBe(0);
+          expect(await stop.count()).toBe(0);
+          expect(await page.evaluate(() => Reflect.has(window, "firstComposerContext"))).toBe(
+            false,
+          );
+          await gateway.deferNext("chat.startup");
+          await gateway.setMethodDelay("models.list", "forever");
+          await gateway.resolveDeferred("connect");
+          await page.getByText(text, { exact: true }).waitFor();
+        };
+        const releaseHistory = async () => {
+          await gateway.resolveDeferred("chat.startup");
+          await gateway.setMethodDelay("models.list", null);
+        };
+        await reloadCachedComposer();
+        await page
+          .locator('aside.sidebar[data-snapshot-state="cached"]')
+          .getByText(cached.label, { exact: true })
+          .waitFor();
         await pane
           .locator(".agent-chat__input")
           .screenshot({ path: `${suite.artifactDir}/cached-composer.png` });
@@ -252,7 +275,7 @@ suite.define(() => {
             { role: "assistant", content: freshHistory },
           ],
         });
-        await gateway.resolveDeferred("connect");
+        await releaseHistory();
         await pane.locator("p").getByText(freshHistory, { exact: true }).waitFor();
         expect(await permission.getAttribute("data-chat-select-value")).toBe("");
         expect(await permission.isDisabled()).toBe(true);
@@ -274,6 +297,7 @@ suite.define(() => {
           Reflect.set(window, "composerControlFramesStopped", true);
           return Reflect.get(window, "composerControlFrames");
         });
+        expect(frames.length).toBeGreaterThan(0);
         for (const frame of frames) {
           expect(frame.controls).toHaveLength(frames[0].controls.length);
           for (const [index, control] of frame.controls.entries()) {
@@ -307,9 +331,7 @@ suite.define(() => {
           sessionInfo: live,
           messages: [{ role: "assistant", content: text }],
         });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        await reloadCachedComposer();
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
         expect(await model.textContent()).toContain("Reasoning example");
         expect(await model.getAttribute("aria-busy")).toBe("false");
@@ -322,7 +344,7 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-        await gateway.resolveDeferred("connect");
+        await releaseHistory();
         await releaseSessionRow();
         await expect
           .poll(() => model.getAttribute("data-chat-select-value"))
@@ -356,13 +378,11 @@ suite.define(() => {
           sessionInfo: cleared,
           messages: [{ role: "assistant", content: text }],
         });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        await reloadCachedComposer();
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("low");
         expect(await permission.getAttribute("data-chat-select-value")).toBe("workspace");
         expect(await permission.isDisabled()).toBe(true);
-        await gateway.resolveDeferred("connect");
+        await releaseHistory();
         await releaseSessionRow();
         await expect.poll(() => model.textContent()).toContain("Reasoning example");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("");
@@ -377,13 +397,11 @@ suite.define(() => {
           [undefined, "Full access", "Default"],
         ] as const) {
           await setAgentDefault(next);
-          await page.reload();
-          await gateway.waitForRequest("connect");
-          await page.getByText(text, { exact: true }).waitFor();
+          await reloadCachedComposer();
           await expect.poll(() => permission.textContent()).toContain(previousLabel);
           const retainedPermission = await permission.elementHandle();
           const before = await permission.boundingBox();
-          await gateway.resolveDeferred("connect");
+          await releaseHistory();
           await releaseSessionRow();
           await expect.poll(() => permission.isEnabled()).toBe(true);
           expect(await permission.textContent()).toContain(previousLabel);
@@ -397,9 +415,14 @@ suite.define(() => {
           ).toBe(true);
           await flushSnapshot();
         }
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        await reloadCachedComposer();
+        expect(await permission.textContent()).toBe("Default");
+        await releaseHistory();
+        await releaseSessionRow();
+        await releaseAgents();
+        await gateway.waitForRequest("sessions.list");
+        await gateway.resolveDeferred("sessions.list");
+        await expect.poll(() => permission.isEnabled()).toBe(true);
         expect(await permission.textContent()).toBe("Default");
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);

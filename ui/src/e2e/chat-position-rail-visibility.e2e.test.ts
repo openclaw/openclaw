@@ -12,6 +12,7 @@ import {
   installMockGateway,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
+import { expectChatAwaitingSignIn } from "./chat-initial-history.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 suite.define(() => {
@@ -103,8 +104,22 @@ suite.define(() => {
       };
       requestAnimationFrame(sample);
     });
+    await gateway.setOnline(false);
     await page.reload();
+    await expectChatAwaitingSignIn(page, gateway);
+    expect(await gateway.getRequests("connect")).toHaveLength(0);
+    expect(await page.getByText(session.label).count()).toBe(0);
+    expect(await page.title()).not.toContain(session.label);
+    await gateway.setOnline(true);
     await gateway.waitForRequest("connect");
+    await expectChatAwaitingSignIn(page, gateway);
+    expect(await page.getByText(session.label).count()).toBe(0);
+    expect(await page.locator('[data-position-marker-id="final-answer"]').count()).toBe(0);
+    expect(await page.evaluate(() => Reflect.get(window, "railRestoreFrames"))).toEqual([]);
+    await gateway.deferNext("chat.startup");
+    await gateway.setMethodDelay("sessions.list", "forever");
+    await gateway.setMethodDelay("sessions.describe", "forever");
+    await gateway.resolveDeferred("connect");
     await page.waitForFunction(() => Reflect.get(window, "railRestoreFrames").length >= 2);
     await page.locator('.chat-bubble[data-entry-id="final-answer"]').evaluate(async (bubble) => {
       await new Promise<void>((resolve) => {
@@ -130,6 +145,13 @@ suite.define(() => {
         transitioning: false,
       })),
     );
+    const refreshed = "The live answer replaces the saved transcript.";
+    await gateway.setHistoryMessages([chatMessage("assistant", refreshed)]);
+    await gateway.setMethodDelay("sessions.list", null);
+    await gateway.setMethodDelay("sessions.describe", null);
+    await gateway.resolveDeferred("chat.startup");
+    await page.getByText(refreshed, { exact: true }).waitFor();
+    expect(await page.locator('[data-position-marker-id="final-answer"]').count()).toBe(0);
   });
 
   it("shows the position rail only when the conversation overflows", async () => {

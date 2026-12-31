@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
@@ -7,7 +8,9 @@ import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetailsPeople } from "./chat-details.test-support.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
+import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
 import { board } from "./chat-layout-fixtures.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -32,6 +35,7 @@ const watcher = (name: string, self = false) => ({
   ...(self ? { self } : { watchedSessions: [sessionKey] }),
 });
 const ada = actor("Ada");
+const transcript = "Synthetic cached conversation.";
 
 const session = createControlUiSessionRow(sessionKey, "Owner presence", 1, {
   createdActor: ada,
@@ -61,7 +65,7 @@ async function checkHeader(face: "chat" | "dashboard") {
         emitPresenceOnConnect: false,
         sessionKey,
         deferredMethods: ["connect"],
-        historyMessages: [{ role: "assistant", content: "Synthetic cached conversation." }],
+        historyMessages: [{ role: "assistant", content: transcript }],
         featureMethods: [
           "board.get",
           "session.members.listEvidence",
@@ -99,7 +103,8 @@ async function checkHeader(face: "chat" | "dashboard") {
         await count(`[data-viewer-id="${id}"]`, 1);
       }
       await sharing.waitFor({ state: "visible" });
-      await page.getByText("Synthetic cached conversation.", { exact: true }).waitFor();
+      const reply = page.getByText(transcript, { exact: true });
+      await reply.waitFor();
       await page.evaluate(async () => {
         const pane = document.querySelector(".chat-pane-cache__pane--active");
         await Reflect.get(pane!, "sessionSnapshotStore").flush();
@@ -109,7 +114,10 @@ async function checkHeader(face: "chat" | "dashboard") {
         Reflect.set(window, "headerFrames", observed);
         const inspect = () => {
           const initialHeader = document.querySelector(".chat-pane__header");
-          if (initialHeader?.getBoundingClientRect().height) {
+          if (
+            initialHeader?.getBoundingClientRect().height &&
+            (observed.length || document.querySelector(".chat-virtual-row, .chat-pane__presence"))
+          ) {
             const initialFaces = initialHeader.querySelector(
               ".chat-pane__presence .viewer-facepile",
             );
@@ -123,8 +131,37 @@ async function checkHeader(face: "chat" | "dashboard") {
         requestAnimationFrame(inspect);
       });
       await page.reload();
-      await gateway.waitForRequest("connect");
-      await page.getByText("Synthetic cached conversation.", { exact: true }).waitFor();
+      const { params } = await gateway.waitForRequest("connect");
+      await page.locator(".sidebar-footer-bar__home").waitFor();
+      await twoFrames(page);
+      expect(await page.getByText(session.label).count()).toBe(0);
+      expect(await page.title()).not.toContain(session.label);
+      expect(await reply.count()).toBe(0);
+      expect(await faces.count()).toBe(0);
+      expect(await sharing.count()).toBe(0);
+      expect(await page.evaluate(() => Reflect.get(window, "headerFrames"))).toEqual([]);
+      expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
+      const client = isRecord(params) ? params.client : null;
+      if (!isRecord(client) || typeof client.instanceId !== "string") {
+        throw new Error("Expected a client instance ID in the connect request");
+      }
+      const { instanceId } = client;
+      const reconnectedPresence = hello?.snapshot?.presence?.map((row) =>
+        row.user?.id === "profile-operator" ? { ...row, instanceId } : row,
+      );
+      await gateway.deferNext("chat.startup");
+      await gateway.setMethodDelay("sessions.list", "forever");
+      await gateway.setMethodDelay("sessions.describe", "forever");
+      await gateway.setMethodDelay("board.get", "forever");
+      await gateway.resolveDeferred("connect", {
+        ...hello,
+        snapshot: {
+          ...hello?.snapshot,
+          presence: reconnectedPresence?.filter((row) => row.user?.id === "profile-operator"),
+        },
+      });
+      await waitForControlUiGatewayReady(page);
+      await reply.waitFor();
       expect(await header.locator(".viewer-avatar--overflow").textContent()).toBe("+2");
       const placeholder = header.locator("[inert] .chat-pane__sharing-trigger");
       await placeholder.waitFor({ state: "visible" });
@@ -137,17 +174,13 @@ async function checkHeader(face: "chat" | "dashboard") {
         membershipReads.length,
       );
       const cachedAvatar = await header.locator('[data-viewer-id="profile-ada"]').elementHandle();
-      await gateway.resolveDeferred("connect", {
-        ...hello,
-        snapshot: {
-          ...hello?.snapshot,
-          presence: hello?.snapshot?.presence?.filter((row) => row.user?.id === "profile-operator"),
-        },
-      });
-      await waitForControlUiGatewayReady(page);
+      await gateway.setMethodDelay("sessions.list", null);
+      await gateway.setMethodDelay("sessions.describe", null);
+      await gateway.setMethodDelay("board.get", null);
+      await gateway.resolveDeferred("chat.startup");
       await header.locator("button.chat-pane__sharing-trigger").waitFor({ state: "visible" });
       expect(await sharing.boundingBox()).toEqual(cachedSharingBox);
-      await gateway.emitGatewayEvent("presence", { presence: hello?.snapshot?.presence });
+      await gateway.emitGatewayEvent("presence", { presence: reconnectedPresence });
       await viewers("5");
       expect(await cachedAvatar?.evaluate((element) => element.isConnected)).toBe(true);
       const frames: unknown[] = await page.evaluate(() => Reflect.get(window, "headerFrames"));
