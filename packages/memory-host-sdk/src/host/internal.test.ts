@@ -787,6 +787,18 @@ describe("memory host SDK package internals", () => {
       label: "weighted text before the word",
       line: `${"中".repeat(401)}${"x".repeat(1590)}.Silverbrook.${"x".repeat(2000)}`,
     },
+    {
+      label: "a weighted window after a moved cut",
+      line: `${"note ".repeat(318)}abcdefghijklmnop 中 ${"log ".repeat(392)}okay Silverbrook ${"agenda ".repeat(300)}`,
+    },
+    {
+      label: "emoji separators",
+      line: `${"note ".repeat(300)}${"agenda🌸".repeat(199)}Silverbrook🌸${"agenda ".repeat(300)}`,
+    },
+    {
+      label: "one weighted character early in the line",
+      line: `a · ${"note ".repeat(318)}${"x".repeat(1)}Silverbrook was chosen. ${"agenda ".repeat(240)}`,
+    },
   ])("keeps a word whole in one chunk for $label", ({ line }) => {
     const chunks = chunkMarkdown(line, { tokens: 400, overlap: 80 });
 

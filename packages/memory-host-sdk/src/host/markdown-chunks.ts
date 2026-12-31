@@ -69,16 +69,31 @@ function takeTailByEstimatedChars(text: string, budget: number): string {
   return text.slice(start);
 }
 
-const WORD_CHARACTER = /[\p{L}\p{N}\p{M}\uD800-\uDFFF]/u;
+const WORD_CHARACTER = /[\p{L}\p{N}\p{M}]/u;
+
+function isWordCodePoint(codePoint: number | undefined): boolean {
+  return codePoint !== undefined && WORD_CHARACTER.test(String.fromCodePoint(codePoint));
+}
+
+function splitsWord(text: string, index: number): boolean {
+  const previous = text.charCodeAt(index - 1);
+  const next = text.charCodeAt(index);
+  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    return true;
+  }
+  const previousStart =
+    previous >= 0xdc00 && previous <= 0xdfff && index >= 2 ? index - 2 : index - 1;
+  return (
+    isWordCodePoint(text.codePointAt(previousStart)) && isWordCodePoint(text.codePointAt(index))
+  );
+}
 
 function endBeforeSplitWord(text: string, start: number, end: number): number {
-  const splitsWord = (index: number) =>
-    WORD_CHARACTER.test(text[index - 1] ?? "") && WORD_CHARACTER.test(text[index] ?? "");
-  if (end >= text.length || !splitsWord(end)) {
+  if (end >= text.length || !splitsWord(text, end)) {
     return end;
   }
   for (let index = end - 1; index > start + (end - start) / 2; index -= 1) {
-    if (!splitsWord(index)) {
+    if (!splitsWord(text, index)) {
       return index;
     }
   }
@@ -176,33 +191,40 @@ export function createMarkdownChunker(
             break;
           }
           const coarse = truncateUtf16Safe(line.slice(start), maxChars);
-          const coarseChars = estimateStringChars(coarse);
-          if (coarseChars > maxChars) {
-            let partStart = 0;
-            let partEnd = 0;
+          const windowEnd = start + coarse.length;
+          let partStart = start;
+          if (estimateStringChars(coarse) > maxChars) {
             let partChars = 0;
-            for (const character of coarse) {
-              const chars = estimateStringChars(character);
-              if (partChars + chars > maxChars) {
-                appendSegment(coarse.slice(partStart, partEnd), lineNo, partChars);
-                partStart = partEnd;
-                partChars = 0;
+            for (let index = start; index < windowEnd;) {
+              const length = (line.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
+              const chars = estimateStringChars(line.slice(index, index + length));
+              while (partChars + chars > maxChars) {
+                const cut = endBeforeSplitWord(line, partStart, index);
+                appendSegment(
+                  line.slice(partStart, cut),
+                  lineNo,
+                  partChars - estimateStringChars(line.slice(cut, index)),
+                );
+                partChars = estimateStringChars(line.slice(cut, index));
+                partStart = cut;
               }
-              partEnd += character.length;
               partChars += chars;
+              index += length;
             }
-            appendSegment(coarse.slice(partStart), lineNo, partChars);
-            start += coarse.length;
-          } else {
-            const end = endBeforeSplitWord(line, start, start + coarse.length);
-            const piece = line.slice(start, end);
-            appendSegment(
-              piece,
-              lineNo,
-              end === start + coarse.length ? coarseChars : estimateStringChars(piece),
-            );
-            start = end;
           }
+          const end = endBeforeSplitWord(line, partStart, windowEnd);
+          if (
+            partStart > start &&
+            end === windowEnd &&
+            splitsWord(line, end) &&
+            !splitsWord(line, partStart)
+          ) {
+            start = partStart;
+            continue;
+          }
+          const piece = line.slice(partStart, end);
+          appendSegment(piece, lineNo, estimateStringChars(piece));
+          start = end;
         }
       }
     },
