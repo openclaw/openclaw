@@ -4,6 +4,7 @@ import { messageSubagentCompletions } from "../../../../../src/shared/subagent-c
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import {
   agentRunFrameActiveStatusParts,
@@ -304,7 +305,32 @@ function projectChainPart(
       recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
     }
   };
+  let continuationRunId: string | undefined;
   const transcriptItems = collapsedItems.filter((item, index) => {
+    if (item.kind === "agent-run-frame") {
+      item.continuesAfterSend = continuationRunId === item.runId;
+      const tail = item.parts.at(-1);
+      continuationRunId = undefined;
+      if (tail?.kind === "group" && tail.recipientSession) {
+        item.peerReplyOnly = item.parts.every(
+          (part) =>
+            part === tail ||
+            (part.kind === "activity-run" &&
+              !collectRenderableActivityGroup(part.groups, {
+                showToolCalls: options.showToolCalls,
+                showReasoning: false,
+              })),
+        );
+        if (
+          (!item.peerReplyOnly || item.continuesAfterSend) &&
+          readSentTo(tail.messages[0]?.message)
+        ) {
+          continuationRunId = item.runId;
+        }
+      }
+    } else {
+      continuationRunId = undefined;
+    }
     if (item.kind === "group" && item.role === "user") {
       fallback = undefined;
     } else if (item.kind === "system-event-group") {
@@ -647,6 +673,7 @@ function completedFrameRows(
   }
   const groups = chatItemGroups(frame);
   if (
+    frame.peerReplyOnly ||
     (seenLive.has(frame.key) &&
       groups.reduce((count, group) => count + group.messages.length, 0) <=
         MAX_WHOLE_FRAME_MESSAGES) ||

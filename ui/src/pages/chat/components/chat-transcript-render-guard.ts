@@ -125,6 +125,7 @@ function itemDependencies(item: TranscriptDependencyItem, showsReply = true): re
       item.key,
       outcome.kind,
       item.continuesAfterSend,
+      item.peerReplyOnly,
       ...fragmentDependencies(item),
       ...item.parts.flatMap((part) => itemDependencies(part, !inside)),
       ...(item.detachedGroups ?? []).flatMap((group) => groupDependencies(group)),

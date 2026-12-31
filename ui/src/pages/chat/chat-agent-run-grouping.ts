@@ -2,7 +2,6 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
-import { readSentTo } from "../../lib/chat/sent-session-messages.ts";
 import {
   assistantMessageCanOwnTurnActions,
   groupEndsRunInFailure,
@@ -43,6 +42,7 @@ export type AgentRunFrameRenderItem = {
     | { kind: "interrupted" }
     | { kind: "failed" };
   continuesAfterSend?: boolean;
+  peerReplyOnly?: boolean;
   parts: AgentRunFramePart[];
   wakes?: ReadonlyMap<AgentRunFramePart, FrameWake>;
   fragment?: {
@@ -247,19 +247,11 @@ export function coalesceAgentRunFrames(
       : semanticKey;
     emittedFrameKeys.add(semanticKey);
     const detachedGroups = detached.filter((group) => group.runId === runId);
-    const previous = result.at(-1);
-    const tail =
-      previous?.kind === "agent-run-frame" && previous.runId === runId
-        ? previous.parts.at(-1)
-        : undefined;
     result.push({
       kind: "agent-run-frame",
       key,
       runId,
       boundaryId: frameBoundaryId,
-      continuesAfterSend: Boolean(
-        tail?.kind === "group" && tail.recipientSession && readSentTo(tail.messages[0]?.message),
-      ),
       outcome: failed
         ? { kind: "failed" }
         : active

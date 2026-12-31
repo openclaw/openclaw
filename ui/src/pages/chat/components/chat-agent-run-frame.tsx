@@ -26,7 +26,6 @@ import {
 } from "../chat-agent-run-grouping.ts";
 import { agentRunFrameResumes, type PartResume } from "../chat-agent-run-resumes.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
-import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
@@ -333,22 +332,10 @@ function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
       outcome: outcome.kind === "completed" ? { kind: "completed", actionOwner: null } : outcome,
     };
   });
-  const showsWork = createMemo(() =>
-    work().parts.some(
-      (part) =>
-        part.kind !== "activity-run" ||
-        Boolean(
-          collectRenderableActivityGroup(part.groups, {
-            showToolCalls: replyOptions().showToolCalls,
-            showReasoning: false,
-          }),
-        ),
-    ),
-  );
   const frameOutcome = <FrameOutcome frame={props.frame} options={props.options} state={state()} />;
   return (
     <>
-      <Show when={showsWork()}>
+      <Show when={!props.frame.peerReplyOnly && work().parts.length > 0}>
         <RunFrame frame={work()} options={props.options} continues />
       </Show>
       <MessageGroup group={props.reply} options={{ ...replyOptions(), frameOutcome }} />
