@@ -588,6 +588,62 @@ describe("Slack message file intake", () => {
     });
   }
 
+  describe.each([true, false])("preloaded %s", (preload) => {
+    it.each(["direct", "shared", "both"])(
+      "voice origin with overlapping file id: %s",
+      async (mode) => {
+        mockFetch.mockImplementation(async () => mediaResponse("OggS", "audio/ogg"));
+        saveMediaBufferMock.mockResolvedValue(createSavedMedia("/tmp/note.ogg", "audio/ogg"));
+        const own = {
+          ...file("FNOTE"),
+          url_private_download: "https://files.slack.com/note.ogg",
+          name: "note.ogg",
+          mimetype: "audio/ogg",
+        };
+        const shared = { ...own, id: " FNOTE " };
+        const note = { ...preloadedFile("note.ogg", "FNOTE"), contentType: "audio/ogg" };
+        const result = await resolveMessageFiles({
+          direct: mode === "shared" ? [] : [own],
+          forwarded: mode === "direct" ? [] : [[shared]],
+          preloadedMedia: preload
+            ? new Map([
+                [own, note],
+                [shared, note],
+              ])
+            : undefined,
+        });
+        expect(mockFetch).toHaveBeenCalledTimes(preload ? 0 : 1);
+        expect(result?.effectiveDirectMedia).toHaveLength(1);
+        const media = result?.effectiveDirectMedia?.[0];
+        expect(media?.contentType).toBe("audio/ogg");
+        if (mode === "direct") {
+          expect(media).not.toHaveProperty("source");
+        } else {
+          expect(media).toMatchObject({ source: "quote", forwardedMedia: true });
+        }
+      },
+    );
+  });
+  it.each([7, 8])("classifies shared audio after %i earlier shares", async (count) => {
+    const own = {
+      ...file("FNOTE"),
+      name: "note.ogg",
+      mimetype: "audio/ogg",
+      url_private_download: "https://files.slack.com/note.ogg",
+    };
+    const note = { ...preloadedFile("note.ogg", "FNOTE"), contentType: "audio/ogg" };
+    const result = await resolveMessageFiles({
+      direct: [own],
+      forwarded: [...Array.from({ length: count }, () => []), [{ ...own }]],
+      preloadedMedia: new Map([[own, note]]),
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(result?.effectiveDirectMedia).toHaveLength(1);
+    expect(result?.effectiveDirectMedia?.[0]).toMatchObject({
+      source: "quote",
+      forwardedMedia: true,
+    });
+  });
   it("distinguishes shared audio from direct recordings in one message", async () => {
     const direct = { ...file("F1"), id: "F1", name: "own.ogg", mimetype: "audio/ogg" };
     const shared = { ...file("F2"), id: "F2", name: "shared.ogg", mimetype: "audio/ogg" };

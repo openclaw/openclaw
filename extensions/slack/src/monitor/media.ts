@@ -263,6 +263,7 @@ export async function resolveSlackMedia(params: {
   assertCurrent?: () => void;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
   unavailableFiles?: Map<SlackFile, string>;
+  sharedFiles?: ReadonlySet<SlackFile | string>;
 }): Promise<SlackMediaResult[] | null> {
   const assertCurrent = captureSlackMediaReadGuard(params);
   const govSlack = isGovSlackClient(params.client);
@@ -303,16 +304,21 @@ export async function resolveSlackMedia(params: {
   const { results, hasError, firstError } = await runTasksWithConcurrency({
     tasks: limitedFiles.map((file) => async (): Promise<SlackMediaResult | null> => {
       assertCurrent?.();
+      const shared = params.sharedFiles?.has(normalizeOptionalString(file.id) ?? file);
       const preloaded = params.preloadedMedia?.get(file);
       if (preloaded) {
-        return preloaded;
+        // Mention preflight identifies this message's downloaded recording by object identity.
+        return shared
+          ? Object.assign(preloaded, markReferencedSlackAudio(preloaded, "share"))
+          : preloaded;
       }
       const eventUrl = file.url_private_download ?? file.url_private;
       let url = eventUrl ?? (await refreshFileUrl(file));
       let reason = "no private download URL";
       for (let attempt = 0; url && attempt < 2; attempt += 1) {
         try {
-          return await downloadSlackMediaFile({ ...params, file, url, govSlack });
+          const downloaded = await downloadSlackMediaFile({ ...params, file, url, govSlack });
+          return shared ? markReferencedSlackAudio(downloaded, "share") : downloaded;
         } catch (error) {
           const overLimit = resolveOverLimitReason(error, params.overLimitReason);
           if (overLimit) {
@@ -362,13 +368,10 @@ export async function resolveSlackAttachmentContent(params: {
   files?: (SlackFile & { reason: string })[];
   unavailableMediaCount: number;
 } | null> {
-  const forwardedAttachments = (params.attachments ?? [])
-    .filter((attachment) => attachment.is_share === true)
-    .slice(0, MAX_SLACK_FORWARDED_ATTACHMENTS);
-  const candidates = [
-    ...(params.files ?? []),
-    ...forwardedAttachments.flatMap((attachment) => attachment.files ?? []),
-  ];
+  const shares = (params.attachments ?? []).filter((attachment) => attachment.is_share === true);
+  const forwardedAttachments = shares.slice(0, MAX_SLACK_FORWARDED_ATTACHMENTS);
+  const forwardedFiles = forwardedAttachments.flatMap((attachment) => attachment.files ?? []);
+  const candidates = [...(params.files ?? []), ...forwardedFiles];
   if (forwardedAttachments.length === 0 && candidates.length === 0) {
     return null;
   }
@@ -410,11 +413,22 @@ export async function resolveSlackAttachmentContent(params: {
       .slice(0, MAX_SLACK_MEDIA_FILES)
       .map((file) => [normalizeOptionalString(file.id) ?? file, file]),
   );
+  // Beyond the download limit a share can still disqualify a direct copy, never supply its URL.
+  const sharedFiles = new Set<SlackFile | string>();
+  for (const share of shares) {
+    for (const file of share.files ?? []) {
+      const key = normalizeOptionalString(file.id) ?? file;
+      if (pendingFiles.has(key)) {
+        sharedFiles.add(key);
+      }
+    }
+  }
   const unavailableFileReasons = new Map<SlackFile, string>();
   const resolveFiles = (files?: SlackFile[]) =>
     resolveSlackMedia({
       ...params,
       unavailableFiles: unavailableFileReasons,
+      sharedFiles,
       files: files?.flatMap((file) => {
         const key = normalizeOptionalString(file.id) ?? file;
         const selected = pendingFiles.get(key);
@@ -468,11 +482,7 @@ export async function resolveSlackAttachmentContent(params: {
           if (textBlocks.length) {
             textByAttachment.set(att, textBlocks.join("\n\n"));
           }
-          attachmentMedia.push(
-            ...((await resolveFiles(att.files)) ?? []).map((entry) =>
-              markReferencedSlackAudio(entry, "share"),
-            ),
-          );
+          attachmentMedia.push(...((await resolveFiles(att.files)) ?? []));
         }
         return attachmentMedia;
       },
