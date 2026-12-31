@@ -23,10 +23,14 @@ import { attachHistoryActivity } from "../chat-history-snapshot.ts";
 import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import { agentEvent, createHost } from "../tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "../tool-stream.ts";
+import { selectActivityHeadline } from "./chat-activity-headline-selection.ts";
+import { ChatActivityHeadline } from "./chat-activity-headline.solid.tsx";
 import { DiffBlock } from "./chat-diff-render.solid.tsx";
+import { PreparedActivityRow } from "./chat-message-activity-operation.tsx";
 import { createActivityGroupHarness } from "./chat-message-native.test-support.tsx";
 import { createMessageEntry, createToolGroup } from "./chat-message.test-support.ts";
 import { mountCard, mountPreview } from "./chat-tool-cards.test-support.tsx";
+import { resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
 const canvas = { kind: "canvas", surface: "assistant_message", render: "url" } as const;
@@ -548,6 +552,20 @@ it.each([
     const card = extractToolCardsCached(host.chatToolMessages[0])[0]!;
     expect(resolveToolCardOutcome(card, true)).toBe(outcome);
     expect(isToolCardError(card)).toBe(outcome === "failed");
+    const item = card.activity!;
+    const headline = selectActivityHeadline([item], {
+      preparedByCard: new Map([[card, item]]),
+      label: resolveToolOperationLabel,
+    });
+    const view = mountComponent(ChatActivityHeadline, { activity: headline, summary: "" });
+    onTestFinished(view.dispose);
+    expect(textOf(view.container, ".chat-activity-group__outcome")).toBe(outcome);
+    if (!result) {
+      const row = mountComponent(PreparedActivityRow, { activity: item, options: {} });
+      onTestFinished(row.dispose);
+      expect(textOf(row.container, ".chat-tool-msg-summary")).toContain(outcome);
+      expect(Boolean(query(row.container, ".chat-tool-failure"))).toBe(outcome === "failed");
+    }
   },
 );
 

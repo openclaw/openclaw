@@ -2,6 +2,10 @@ import type { AgentActivityItem } from "../../../../../packages/gateway-protocol
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
+import {
+  isInterruptedCommandActivity,
+  isToolCardInterrupted,
+} from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
 import type { resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
@@ -10,7 +14,7 @@ export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"
   compaction?: boolean;
   key: string;
   title: string;
-  status: AgentActivityItem["status"];
+  status: AgentActivityItem["status"] | "interrupted";
 };
 
 export function selectActivityHeadline(
@@ -31,7 +35,9 @@ export function selectActivityHeadline(
   if (!operation) {
     return undefined;
   }
-  const status = operation.status;
+  let status: ActivityHeadline["status"] = isInterruptedCommandActivity(operation)
+    ? "interrupted"
+    : operation.status;
   const callId = operation.toolCallId;
   let operationLabel: string | undefined;
   let hasRawCard = false;
@@ -41,6 +47,9 @@ export function selectActivityHeadline(
         continue;
       }
       hasRawCard = true;
+      if (status === "interrupted" && !isToolCardInterrupted(card)) {
+        status = operation.status;
+      }
       const addressed = addressedSession(card, subagentSessions, recordedStopNames);
       const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
       const outcome =
@@ -70,7 +79,7 @@ export function selectActivityHeadline(
             : operation.title),
         name: operation.name,
         commandBearing: operation.commandBearing,
-        status: urgent ? status : operation.status,
+        status,
         compaction: operation.kind === "compaction",
       }
     : undefined;
