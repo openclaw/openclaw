@@ -263,7 +263,7 @@ function coerceWithJsonSchema(
 
     if (properties) {
       for (const [key, propertySchema] of Object.entries(properties)) {
-        if (key in nextValue) {
+        if (Object.hasOwn(nextValue, key)) {
           nextValue[key] = coerceWithJsonSchema(nextValue[key], propertySchema, root);
         }
       }
@@ -422,7 +422,14 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): unknown {
         for (const key of Object.keys(args)) {
           delete args[key];
         }
-        Object.assign(args, coerced);
+        for (const [key, value] of Object.entries(coerced)) {
+          Object.defineProperty(args, key, {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
       } else if (validator.Check(coerced)) {
         return coerced;
       }

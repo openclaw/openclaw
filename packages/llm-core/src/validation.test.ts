@@ -349,4 +349,40 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
     expect(call(wrappedNullableItems, { items: { a: null } })).toEqual({ items: [{ a: null }] });
     expect(() => call(wrappedNullableItems, { items: { a: "0" } })).toThrow(/Validation failed/);
   });
+
+  it("skips inherited prototype properties when coercing optional object fields", () => {
+    const hasOwn = (value: unknown, key: string) =>
+      typeof value === "object" && value !== null && Object.hasOwn(value, key);
+    const typed = validator(objectSchema({ constructor: string, count: integer }));
+    const omitted = typed({ count: "2" });
+    expect(omitted).toEqual({ count: 2 });
+    expect(hasOwn(omitted, "constructor")).toBe(false);
+    const explicit = typed({ constructor: 42, count: "2" });
+    expect(explicit).toEqual({ constructor: "42", count: 2 });
+    expect(hasOwn(explicit, "constructor")).toBe(true);
+    const unconstrained = validator(objectSchema({ constructor: {} }))({});
+    expect(unconstrained).toEqual({});
+    expect(hasOwn(unconstrained, "constructor")).toBe(false);
+
+    const rootUnion = validator({
+      anyOf: [
+        {
+          ...objectSchema({
+            constructor: string,
+            ["__proto__"]: objectSchema({ label: string }),
+            count: integer,
+          }),
+          additionalProperties: false,
+        },
+      ],
+    });
+    const protoResult = rootUnion(JSON.parse('{"__proto__":{"label":"example"},"count":"2"}'));
+    expect(hasOwn(protoResult, "__proto__")).toBe(true);
+    expect(hasOwn(protoResult, "constructor")).toBe(false);
+    expect(Object.getPrototypeOf(protoResult)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(protoResult, "__proto__")?.value).toEqual({
+      label: "example",
+    });
+    expect(Object.getOwnPropertyDescriptor(protoResult, "count")?.value).toBe(2);
+  });
 });
