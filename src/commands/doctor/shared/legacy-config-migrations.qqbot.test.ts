@@ -1160,10 +1160,35 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(migrate(config).changes).toEqual([]);
   });
 
+  it.each([
+    ["is also in allowFrom", ["M9"], undefined, undefined],
+    ["is not in allowFrom", ["M9", "M2"], undefined, "disabled"],
+    ["is an access group", ["accessGroup:ops"], undefined, "disabled"],
+    ["is not in commands.allowFrom", ["M9", "M2"], { qqbot: ["M9"] }, undefined],
+  ])("with restricted group commands, when someone in the group list %s", (...row) => {
+    const [, groupAllowFrom, allowFrom, groupPolicy] = row;
+    installed.load = () => ({ qqbot: {} });
+    const { config, qqbot } = migrate({
+      ...(allowFrom ? { commands: { allowFrom } } : {}),
+      channels: {
+        qqbot: {
+          allowFrom: ["M9", "M1"],
+          groupPolicy: "allowlist",
+          groupAllowFrom,
+          groups: { G1: { commandLevel: "strict" } },
+        },
+      },
+    });
+    expect(qqbot?.groupSenderAllowFrom).toEqual(groupAllowFrom);
+    expect(qqbot?.groupPolicy).toBe(groupPolicy);
+    expect(migrate(config).changes).toEqual([]);
+  });
+
   it("checks who can use commands separately for a default account that inherits the groups", () => {
     const groups = { "*": { commandLevel: "strict" } };
-    const inherit = (rootAllowFrom: string[], account: object) =>
+    const inherit = (rootAllowFrom: string[], account: object, root = {}) =>
       migrateChannel({
+        ...root,
         allowFrom: rootAllowFrom,
         groupPolicy: "open",
         groups,
@@ -1178,5 +1203,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     const named = inherit(["*"], { allowFrom: ["M9"], groupPolicy: "open" });
     expect(named).toHaveProperty("groupPolicy", "disabled");
     expect(named).toHaveProperty("accounts.default.groupPolicy", "open");
+    const listed = inherit(["M9"], { groupPolicy: "open" }, { groupSenderAllowFrom: ["M2"] });
+    expect(listed).toHaveProperty("accounts.default.groupPolicy", "disabled");
   });
 });

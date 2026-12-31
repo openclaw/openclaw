@@ -328,6 +328,8 @@ You can also set `toolPolicy` under `"*"` for every group. When Doctor migrates 
 group instead of being sent to a private chat. If the list of those people
 (`commands.allowFrom`, or `allowFrom` when that isn't set) is empty or contains
 `"*"` or an access group, Doctor sets `groupPolicy: "disabled"` for that account.
+It does the same if `commands.allowFrom` isn't set and `groupSenderAllowFrom`
+lists someone who isn't in `allowFrom`.
 Check your group settings before you turn groups back on.
 
 When several people post in a group at once, the agent can receive those messages

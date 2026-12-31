@@ -591,13 +591,19 @@ function someQQBotGroup(
   });
 }
 
-function limitsCommandsToNamedPeople(commandsAllowFrom: string[] | undefined, allowFrom: unknown) {
+function limitsCommandsToNamedPeople(
+  commandsAllowFrom: string[] | undefined,
+  allowFrom: unknown,
+  groupSenders?: unknown,
+) {
   const ids = commandsAllowFrom ?? normalizeLegacyAllowFrom(allowFrom);
   return (
     ids.length > 0 &&
     !ids.some(
       (id) => id === "*" || id === APPROVALS_DISABLED_SENTINEL || id.startsWith("ACCESSGROUP:"),
-    )
+    ) &&
+    (commandsAllowFrom !== undefined ||
+      normalizeLegacyAllowFrom(groupSenders).every((id) => ids.includes(id)))
   );
 }
 
@@ -609,6 +615,9 @@ function migrateGroupCommandLevels(
   const namedOnly = limitsCommandsToNamedPeople(
     params.commandsAllowFrom,
     allowFromBefore ?? inheritedAllowFrom,
+    params.entry.groupSenderAllowFrom ??
+      params.inheritedEntry?.groupSenderAllowFrom ??
+      params.inheritedEntry?.groupAllowFrom,
   );
   const groups = getRecord(params.entry.groups);
   if (!groups) {
