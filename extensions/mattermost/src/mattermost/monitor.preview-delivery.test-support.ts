@@ -484,7 +484,9 @@ export function registerMattermostPreviewDeliveryTests(harness: {
         progressConfig,
       );
       expectParticipation("partial-root");
-      expect(mockState.progressDrafts.at(-1)?.getSnapshot().lines).toEqual([]);
+      expect(mockState.progressDrafts.at(-1)?.getSnapshot().lines).toEqual(
+        failurePoint === "send" ? [] : [expect.stringContaining("late reasoning")],
+      );
     },
   );
 }
