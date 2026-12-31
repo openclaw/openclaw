@@ -10,10 +10,12 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { exactToolGrant, toolGrantNames, isExactToolGrant } from "../../shared/tool-grant.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
 import { resolveAgentRunCwd } from "../agent-scope.js";
+import { CLI_AUTH_EPOCH_VERSION, resolveCliAuthEpoch } from "../cli-auth-epoch.js";
 import {
   cliBackendSupportsSessionFork,
   resolveCliRuntimeCanonicalProvider,
 } from "../cli-backends.js";
+import { resolveCliSessionAuthMismatch } from "../cli-session.js";
 import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { createRuntimeToolMatcher } from "../tool-policy-match.js";
@@ -70,7 +72,9 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     return undefined;
   }
   const toolsAllow = [...new Set(names)];
-  const eligibility = await resolveEmbeddedCliBackendDispatchEligibilityAsync(params);
+  const eligibility = params.selectedCliBackend
+    ? { provider: params.selectedCliBackend }
+    : await resolveEmbeddedCliBackendDispatchEligibilityAsync(params);
   if (!eligibility) {
     return undefined;
   }
@@ -102,7 +106,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   const sourceCwd =
     policySessionEntry?.spawnedCwd?.trim() ||
     (config && params.agentId ? resolveAgentRunCwd(config, params.agentId) : undefined);
-  const nativeFork =
+  let nativeFork =
     sourceBinding &&
     resumeAt &&
     (await claudeCliSessionTranscriptHasContent({
@@ -124,10 +128,35 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
           authProfileProvider: params.provider ?? eligibility.provider,
           config,
           agentDir,
-          selected: { authProfileId: params.authProfileId },
-          ...(nativeFork ? { sessionBinding: nativeFork.binding } : {}),
+          selected: {
+            authProfileId: params.authProfileId,
+            ...(params.selectedCliBackend
+              ? { authProfileIdSource: params.authProfileIdSource }
+              : {}),
+          },
+          ...(params.selectedCliBackend
+            ? { sessionBinding: sourceBinding }
+            : nativeFork
+              ? { sessionBinding: nativeFork.binding }
+              : {}),
         })
       : params.authProfileId;
+  if (
+    params.selectedCliBackend &&
+    nativeFork &&
+    resolveCliSessionAuthMismatch({
+      binding: nativeFork.binding,
+      authProfileId,
+      authEpoch: await resolveCliAuthEpoch({
+        provider: eligibility.provider,
+        agentDir,
+        authProfileId,
+      }),
+      authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+    })
+  ) {
+    nativeFork = undefined;
+  }
   const admittedRunContext = await resolvePreparedRunAdmission({
     runId: params.runId,
     runtimeKind: "embedded",

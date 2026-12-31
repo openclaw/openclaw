@@ -11,10 +11,23 @@ const nativeOwnership = vi.hoisted(() => ({
   current: undefined as { modelRef: { provider: string; model: string } } | undefined,
 }));
 const cliExecutionProvider = vi.hoisted(() =>
-  vi.fn<(params: { authProfileId?: string }) => string | undefined>(() => undefined),
+  vi.fn<
+    (
+      params: Parameters<
+        typeof import("./model-runtime-aliases.js").resolveCliRuntimeExecutionProvider
+      >[0],
+    ) => string | undefined
+  >(() => undefined),
 );
 const cliBackends = vi.hoisted(() =>
-  vi.fn<() => { id: string; subscriptionAuthDispatch?: boolean }[]>(() => []),
+  vi.fn<
+    () => {
+      id: string;
+      modelProvider?: string;
+      subscriptionAuthDispatch?: boolean;
+      config?: { command: string };
+    }[]
+  >(() => []),
 );
 const sessionAuthSelection = vi.hoisted(() =>
   vi.fn<() => Promise<{ profileId: string; source: "auto" | "user" } | undefined>>(
@@ -93,7 +106,10 @@ const sideQuestion = (
     "operatorAuthority" | "assertCurrent" | "sideForkHistory"
   > &
     Partial<
-      Pick<Parameters<typeof runSessionSideFork>[0], "owner" | "prompt" | "optionalTools">
+      Pick<
+        Parameters<typeof runSessionSideFork>[0],
+        "owner" | "prompt" | "optionalTools" | "provider" | "model" | "sessionEntry"
+      >
     > = {},
 ) =>
   runSessionSideFork({
@@ -280,6 +296,71 @@ describe("runSessionSideFork", () => {
       sessionAuthSelection.mockResolvedValue(undefined);
     }
   });
+
+  it.each([
+    { runtime: "config", account: "auto", expectedBackend: "claude-cli" },
+    { runtime: "session", account: "auto", expectedBackend: "claude-cli" },
+    { runtime: "session", account: "none", expectedBackend: "claude-cli" },
+    { runtime: "direct", account: "user", expectedBackend: undefined },
+  ] as const)(
+    "keeps the selected route for $runtime runtime with $account account selection",
+    async ({ runtime, account, expectedBackend }) => {
+      const actual = await vi.importActual<typeof import("./model-runtime-aliases.js")>(
+        "./model-runtime-aliases.js",
+      );
+      cliExecutionProvider.mockImplementation(actual.resolveCliRuntimeExecutionProvider);
+      cliBackends.mockReturnValue([
+        {
+          id: "claude-cli",
+          modelProvider: "anthropic",
+          subscriptionAuthDispatch: true,
+          config: { command: "claude" },
+        },
+      ]);
+      sessionAuthSelection.mockResolvedValue(
+        account === "none" ? undefined : { profileId: "anthropic:api", source: account },
+      );
+      forkLatestTurn.mockClear();
+      forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "answer" } });
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: {
+            models: { "anthropic/claude-opus-5-6": { agentRuntime: { id: "claude-cli" } } },
+          },
+        },
+      };
+      if (runtime === "session") {
+        cfg.agents = {};
+      }
+      try {
+        await expect(
+          sideQuestion(cfg, {
+            provider: "anthropic",
+            model: "claude-opus-5-6",
+            sessionEntry: {
+              sessionId: "fixture-session",
+              updatedAt: 1,
+              ...(runtime === "config"
+                ? {}
+                : { agentRuntimeOverride: runtime === "direct" ? "openclaw" : "claude-cli" }),
+            },
+          }),
+        ).resolves.toEqual({ text: "answer" });
+        const selected = forkLatestTurn.mock.calls[0]?.[0].currentModel;
+        expect(selected.cliBackend).toBe(expectedBackend);
+        if (expectedBackend) {
+          expect(selected.auth).toEqual({
+            profileId: account === "none" ? undefined : "anthropic:api",
+            source: account === "none" ? undefined : account,
+          });
+        }
+      } finally {
+        cliBackends.mockReturnValue([]);
+        cliExecutionProvider.mockReturnValue(undefined);
+        sessionAuthSelection.mockResolvedValue(undefined);
+      }
+    },
+  );
 
   it("agrees with CLI dispatch when a directly registered provider has a CLI alias", async () => {
     activePrompt.mockReturnValue(undefined);
