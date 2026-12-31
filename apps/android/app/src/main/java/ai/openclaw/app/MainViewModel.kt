@@ -15,6 +15,8 @@ import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatHistoryPart
 import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatMessageHit
+import ai.openclaw.app.chat.ChatMessageTarget
 import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -756,6 +758,7 @@ class MainViewModel internal constructor(
   internal val chatReactionViewerId: StateFlow<String?> = runtimeState(initial = null) { it.chat.reactionViewerId }
   val chatHistoryLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.historyLoading }
   internal val chatHistoryAccess: StateFlow<ChatHistoryAccess> = runtimeState(initial = ChatHistoryAccess.Unknown) { it.chat.historyAccess }
+  internal val chatMessageTarget: StateFlow<ChatMessageTarget?> = runtimeState(initial = null) { it.chat.messageTarget }
   internal val chatHistoryPaging: StateFlow<ChatHistoryPaging> = runtimeState(initial = ChatHistoryPaging()) { it.chat.historyPaging }
 
   internal fun loadChatHistoryPage(part: ChatHistoryPart) = ensureRuntime().chat.loadHistoryPage(part)
@@ -2361,6 +2364,14 @@ class MainViewModel internal constructor(
     search: String?,
     archived: Boolean,
   ): List<ChatSessionEntry>? = ensureRuntime().chat.fetchSessionList(search = search, archived = archived)
+
+  internal suspend fun searchChatMessages(query: String): List<ChatMessageHit>? = ensureRuntime().chat.searchMessages(query)
+
+  internal fun openChatMessage(hit: ChatMessageHit): Unit = ensureRuntime().chat.openMessage(hit)
+
+  internal fun clearChatMessageTarget() {
+    runtimeRef.value?.chat?.clearMessageTarget()
+  }
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 

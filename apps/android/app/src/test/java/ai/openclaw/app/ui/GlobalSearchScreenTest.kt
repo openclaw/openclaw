@@ -10,45 +10,38 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.resolveNativeText
-import ai.openclaw.app.i18n.verbatimText
-import ai.openclaw.app.ui.design.assertCompleteText
 import android.content.Context
-import android.graphics.Bitmap
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
-import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
@@ -67,14 +60,13 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
-import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-420dpi")
-class CommandPaletteLogicTest {
+class GlobalSearchScreenTest {
   @get:Rule
   val composeRule = createComposeRule()
 
@@ -99,10 +91,9 @@ class CommandPaletteLogicTest {
 
       composeRule.onNode(hasContentDescription(nativeString("Search")) and outsideDrawer).performClick()
       composeRule.onNode(hasSetTextAction()).performTextReplacement(page)
-      val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
+      val searchResults = hasTestTag("search-results")
       composeRule
-        .onNode(hasText(page) and hasClickAction() and hasSetTextAction().not() and hasAnyAncestor(searchResults))
-        .performScrollTo()
+        .onNode(hasText(page) and hasClickAction() and hasAnyAncestor(searchResults))
         .performClick()
       composeRule.onNodeWithText(pageDescription).assertIsDisplayed()
       composeRule.onNodeWithContentDescription(nativeString("Back")).performClick()
@@ -112,79 +103,16 @@ class CommandPaletteLogicTest {
   }
 
   @Test
-  fun localizedCopyDrivesRenderingAndSearchWithoutChangingActionIdentity() {
-    val item =
-      CommandItem(
-        action = CommandAction.Chat,
-        title = verbatimText("Ouvrir le chat"),
-        subtitle = verbatimText("Démarrer ou poursuivre une conversation"),
-        icon = Icons.Outlined.ChatBubbleOutline,
-      )
-
-    assertEquals("Ouvrir le chat", item.title.resolveNativeText())
-    assertEquals("Démarrer ou poursuivre une conversation", item.subtitle.resolveNativeText())
-    assertTrue(item.matches("ouvrir"))
-    assertTrue(item.matches("OUVRIR"))
-    assertTrue(item.matches("conversation"))
-    assertFalse(item.matches("open chat"))
-    assertTrue(item.copy(title = verbatimText("İletişim")).matches("iletişim"))
-    assertEquals(CommandAction.Chat, item.action)
-  }
-
-  @Test
-  fun sessionSearchIgnoresQueryCase() {
-    assertTrue(commandSessionMatches(title = "Incident Review", query = "INCIDENT"))
-    assertTrue(commandSessionMatches(title = "Incident Review", query = "review"))
-    assertFalse(commandSessionMatches(title = "Incident Review", query = "deployment"))
-  }
-
-  @Test
-  fun accessibilityDescriptionUsesLocalizedActionCopyWithoutDuplicateVerbs() {
-    val chatDescription =
-      commandActionAccessibilityDescription(CommandAction.Chat, "Ouvrir le chat") { _, _ ->
-        error("verb-led commands should use their localized title directly")
-      }
-    val settingsDescription =
-      commandActionAccessibilityDescription(CommandAction.Settings(SettingsRoute.Home), "Paramètres") { source, title ->
-        assertEquals("Open \${row.title}", source)
-        "Ouvrir $title"
-      }
-
-    assertEquals("Ouvrir le chat", chatDescription)
-    assertEquals("Ouvrir Paramètres", settingsDescription)
-  }
-
-  @Test
-  fun settingsCommandsUseTypedDestinationsAndCategoriesWithoutDuplicatingProviders() {
-    val providerAction = CommandAction.Settings(SettingsRoute.ProvidersModels)
-    val providerSubtitle = "2 providers ready"
-    val quickActions = commandItems(query = "", desktopObserveAvailable = false, providerSubtitle = providerSubtitle)
-    assertEquals("Empty search must keep the compact quick-action menu", 5, quickActions.size)
-    assertEquals(providerSubtitle, quickActions.single { it.action == providerAction }.subtitle.resolveNativeText())
-
-    val categoryMatches = commandItems(query = nativeString("Configuration"), desktopObserveAvailable = false, providerSubtitle = providerSubtitle)
-    assertEquals(providerSubtitle, categoryMatches.single { it.action == providerAction }.subtitle.resolveNativeText())
-    val workspaceMatches = commandItems(query = nativeString("Workspace"), desktopObserveAvailable = false, providerSubtitle = providerSubtitle)
-    assertTrue(workspaceMatches.any { it.action == CommandAction.Settings(SettingsRoute.CronJobs) })
-    assertTrue(workspaceMatches.any { it.action == CommandAction.Settings(SettingsRoute.Usage) })
-    assertFalse(workspaceMatches.any { it.action == providerAction })
-
-    // These destinations are outside the main Settings row group but still own routes.
-    listOf(nativeString("Profile") to SettingsRoute.Profile, nativeString("Licenses") to SettingsRoute.Licenses).forEach { (query, route) ->
-      val matches = commandItems(query = query, desktopObserveAvailable = false, providerSubtitle = providerSubtitle)
-      assertEquals(query, matches.single { it.action == CommandAction.Settings(route) }.title.resolveNativeText())
-    }
-  }
-
-  @Test
-  fun desktopCommandsRequireAvailabilityAndSearchDoesNotExposeSignOut() {
-    val query = nativeString("Desktop")
-    assertTrue(commandItems(query = query, desktopObserveAvailable = false, providerSubtitle = "Ready").isEmpty())
-    assertEquals(
-      listOf(CommandAction.Settings(SettingsRoute.Desktop)),
-      commandItems(query = query, desktopObserveAvailable = true, providerSubtitle = "Ready").map { it.action },
-    )
-    assertTrue(commandItems(query = nativeString("Sign out"), desktopObserveAvailable = true, providerSubtitle = "Ready").isEmpty())
+  fun pageSearchFindsAvailablePagesByNameOrCategory() {
+    assertTrue(searchPages("", desktopObserveAvailable = true).isEmpty())
+    val workspace = searchPages(nativeString("Workspace").uppercase(), desktopObserveAvailable = false)
+    assertTrue(SearchPage.Settings(SettingsRoute.CronJobs) in workspace)
+    assertFalse(SearchPage.Settings(SettingsRoute.ProvidersModels) in workspace)
+    assertEquals(listOf(SearchPage.Destination(SidebarDestination.Files)), searchPages(nativeString("Files"), desktopObserveAvailable = false))
+    val desktop = nativeString("Desktop")
+    assertTrue(searchPages(desktop, desktopObserveAvailable = false).isEmpty())
+    assertEquals(listOf(SearchPage.Settings(SettingsRoute.Desktop)), searchPages(desktop, desktopObserveAvailable = true))
+    assertTrue(searchPages(nativeString("Sign out"), desktopObserveAvailable = true).isEmpty())
   }
 
   @Test
@@ -227,70 +155,6 @@ class CommandPaletteLogicTest {
   }
 
   @Test
-  @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  @Config(qualifiers = "fr-w320dp-h800dp-420dpi")
-  fun quickActionTitlesAndDescriptionsRemainReadableAtLargeFont() {
-    val fontScale = mutableStateOf(1f)
-    val labels =
-      listOf(
-        "Open Chat",
-        "Start or continue a conversation",
-        "Start Voice",
-        "Talk or dictate with OpenClaw",
-        "Browse Threads",
-        "Find previous conversations",
-        "Providers & models",
-        "Connect Gateway to view providers",
-        "Settings",
-        "Gateway, voice, notifications, privacy",
-      ).map { nativeString(it) }
-    val evidence = File("build/outputs/search-action-readability", UUID.randomUUID().toString())
-    assertTrue(evidence.mkdirs())
-    withShell(HomeDestination.Settings, Modifier.width(320.dp), { fontScale.value }) { _, assertRuntimeUnchanged ->
-      val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
-      val failures = mutableListOf<String>()
-      for (scale in listOf(1f, 2f)) {
-        composeRule.runOnIdle { fontScale.value = scale }
-        composeRule.onNodeWithContentDescription(nativeString("Search settings")).performClick()
-        try {
-          composeRule.onNode(hasText("OC") and hasAnyAncestor(searchResults), useUnmergedTree = true).assertCompleteText("OC")
-        } catch (error: AssertionError) {
-          failures += "$scale: avatar OC: ${error.message}"
-        }
-        for ((index, label) in labels.withIndex()) {
-          val node = composeRule.onNode(hasText(label) and hasAnyAncestor(searchResults), useUnmergedTree = true)
-          node.performScrollTo().assertIsDisplayed()
-          File(evidence, "$scale-$index.png").outputStream().use {
-            assertTrue(
-              composeRule
-                .onRoot()
-                .captureToImage()
-                .asAndroidBitmap()
-                .compress(Bitmap.CompressFormat.PNG, 100, it),
-            )
-          }
-          try {
-            node.assertCompleteText(label)
-          } catch (error: AssertionError) {
-            failures += "$scale: $label: ${error.message}"
-          }
-          if (index % 2 == 0) {
-            val action = composeRule.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(searchResults)).fetchSemanticsNode()
-            val clickLabel = if (index < 6) label else nativeString("Open \${row.title}", label)
-            assertEquals(clickLabel, action.config[SemanticsActions.OnClick].label)
-          }
-          assertRuntimeUnchanged()
-        }
-        composeRule.onNode(hasText(nativeString("Settings")) and hasClickAction() and hasAnyAncestor(searchResults)).performClick()
-        composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
-        composeRule.onNodeWithTag("sidebar-open-settings").assertIsDisplayed()
-        assertRuntimeUnchanged()
-      }
-      assertTrue("Quick actions must expose their complete title and description:\n${failures.joinToString("\n")}", failures.isEmpty())
-    }
-  }
-
-  @Test
   fun threadActivityBelongsToEachSearchResultNotTheSelectedChat() = verifyThreadActivity(queued = false)
 
   @Test
@@ -300,62 +164,46 @@ class CommandPaletteLogicTest {
   fun inactiveQueuedSidebarRowsDoNotShowQueuedActivity() = verifyThreadActivity(queued = true, sidebar = true)
 
   @Test
-  fun matchingThreadsReplaceEmptyActionsWithoutLosingQueryFocus() =
-    verifyThreadActivity(queued = false, recallHelper = true) { model ->
+  fun searchGroupsResultsAndKeepsThemWhenMessagesFail() =
+    verifyThreadActivity(queued = false, recallHelper = true) { model, messageSearchFails ->
       val query = composeRule.onNode(hasSetTextAction())
-      val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
-      val actions = composeRule.onNodeWithText(nativeString("Quick actions"), ignoreCase = true)
-      val emptyActions = composeRule.onNodeWithText(nativeString("No actions found"))
-      query.assertIsFocused().assertTextEquals("Activity")
-      emptyActions.assertDoesNotExist()
-      actions.assertDoesNotExist()
+      val results = composeRule.onNode(hasTestTag("search-results"))
+      val message = hasText("The launch is set for Friday.") and hasClickAction()
 
-      assertTrue(model.isConnected.value)
-      query.performTextReplacement("no-matching-result")
-      emptyActions.assertIsDisplayed()
-      actions.assertIsDisplayed()
-      composeRule.onNodeWithText(nativeString("No matching threads yet.")).assertIsDisplayed()
-      query.assertIsFocused().assertTextEquals("no-matching-result")
-
-      query.performTextReplacement(nativeString("Appearance"))
-      emptyActions.assertDoesNotExist()
-      actions.assertIsDisplayed()
-      composeRule.onNode(hasText(nativeString("Appearance")) and hasClickAction() and hasSetTextAction().not() and hasAnyAncestor(searchResults)).assertIsDisplayed()
-      composeRule.onNodeWithText(nativeString("No matching threads yet.")).assertIsDisplayed()
-
-      val suggestions = listOf("Selected elsewhere", "Activity active", "Activity idle", "Activity finished", "Activity fifth")
-      val suggestionTitles = suggestions.map { hasText(it) }.reduce { left, right -> left or right }
-      for (blank in listOf("", " \t ")) {
-        query.performTextReplacement(blank)
-        actions.assertIsDisplayed()
-        composeRule.onNodeWithText(nativeString("Open Chat")).assertIsDisplayed()
-        composeRule.onNode(hasText("Activity recall") and outsideDrawer).assertDoesNotExist()
-        composeRule.onNode(hasText("Activity sixth") and outsideDrawer).assertDoesNotExist()
-        assertEquals(
-          suggestions,
-          composeRule
-            .onAllNodes(suggestionTitles and hasClickAction() and hasAnyAncestor(searchResults))
-            .fetchSemanticsNodes()
-            .map { it.config[SemanticsProperties.Text].first().text },
-        )
+      fun awaitResult(matcher: SemanticsMatcher) {
+        composeRule.waitUntil(timeoutMillis = 5_000) { runCatching { results.performScrollToNode(matcher) }.isSuccess }
       }
+      awaitResult(message)
+
+      messageSearchFails.set(true)
+      query.performTextReplacement("Activity ")
+      query.performTextReplacement("Activity i")
+      awaitResult(hasText(nativeString("Couldn’t search messages")))
+      results.performScrollToNode(hasText("Activity idle") and hasClickAction())
+      messageSearchFails.set(false)
+      results.performScrollToNode(hasText(nativeString("Retry")))
+      composeRule.onNodeWithText(nativeString("Retry")).performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.onAllNodesWithText(nativeString("Couldn’t search messages")).fetchSemanticsNodes().isEmpty()
+      }
+
+      query.performTextReplacement("no-matching-result")
+      awaitResult(hasText(nativeString("No results")))
+      query.performTextReplacement(" \t ")
+      awaitResult(hasText("Activity idle"))
+      composeRule.onNode(hasText("Activity recall") and outsideDrawer).assertDoesNotExist()
       query.performTextReplacement("Activity recall")
-      composeRule.onNode(hasText("Activity recall") and hasSetTextAction().not() and hasAnyAncestor(searchResults)).assertExists()
-      query.performTextReplacement("Activity")
-      query.assertIsFocused().assertTextEquals("Activity")
-      emptyActions.assertDoesNotExist()
-      actions.assertDoesNotExist()
-      composeRule.onNode(hasText("Activity idle") and outsideDrawer).assertIsDisplayed()
+      awaitResult(hasText("Activity recall"))
+      query.assertIsFocused()
       assertEquals("agent:main:selected-elsewhere", model.chatSessionKey.value)
     }
 
   @Test
-  fun emptyOfflineSearchRetainsConnectionGuidance() {
+  fun offlineSearchSaysItCoversSavedSessions() {
     withShell(HomeDestination.Settings) { _, assertRuntimeUnchanged ->
       composeRule.onNodeWithContentDescription(nativeString("Search settings")).performClick()
       composeRule.onNode(hasSetTextAction()).performTextReplacement("no-matching-result")
-      composeRule.onNodeWithText(nativeString("No actions found")).assertIsDisplayed()
-      composeRule.onNodeWithText(nativeString("Connect the Gateway to search threads.")).assertIsDisplayed()
+      composeRule.onNodeWithText(nativeString("Saved sessions only")).assertIsDisplayed()
       composeRule.onNode(hasSetTextAction()).assertIsFocused()
       assertRuntimeUnchanged()
     }
@@ -365,7 +213,7 @@ class CommandPaletteLogicTest {
     queued: Boolean,
     sidebar: Boolean = false,
     recallHelper: Boolean = false,
-    verifySearch: (MainViewModel) -> Unit = {},
+    verifySearch: (MainViewModel, AtomicBoolean) -> Unit = { _, _ -> },
   ) {
     val selectedKey = "agent:main:selected-elsewhere"
     val activeKey = "agent:main:activity-active"
@@ -387,6 +235,7 @@ class CommandPaletteLogicTest {
     val sessionReads = AtomicInteger()
     var restoreRequest: () -> Unit = {}
     val selectedBusy = AtomicBoolean(true)
+    val messageSearchFails = AtomicBoolean(false)
 
     fun selectedState(busy: Boolean) =
       if (busy) {
@@ -423,8 +272,17 @@ class CommandPaletteLogicTest {
                 history()
               }
 
+              "sessions.search" -> {
+                check(!messageSearchFails.get()) { "search unavailable" }
+                if (params.orEmpty().contains("\"Activity\"")) {
+                  """{"results":[{"sessionKey":"$idleKey","sessionId":"idle","messageId":"m1","role":"assistant","timestamp":1,"snippet":"The launch is set for Friday.","score":1}],"sessions":[{"key":"$idleKey","agentId":"main","label":"Activity idle"}]}"""
+                } else {
+                  """{"results":[]}"""
+                }
+              }
+
               else -> {
-                original(gatewayId, method, params)
+                if (method == "sessions.list" && params.orEmpty().contains("no-matching-result")) """{"sessions":[]}""" else original(gatewayId, method, params)
               }
             }
           }
@@ -435,7 +293,7 @@ class CommandPaletteLogicTest {
           val listRequest: suspend (String, String?) -> String = { method, params ->
             if (method == "sessions.list") {
               sessionReads.incrementAndGet()
-              sessions()
+              if (params.orEmpty().contains("no-matching-result")) """{"sessions":[]}""" else sessions()
             } else {
               originalListRequest(method, params)
             }
@@ -489,18 +347,16 @@ class CommandPaletteLogicTest {
         }
         composeRule.onNodeWithContentDescription(nativeString("Search settings")).performClick()
         composeRule.onNode(hasSetTextAction()).performTextReplacement("Activity")
-        val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
+        val searchResults = hasTestTag("search-results")
 
         fun assertResultActivity() {
           val labels =
-            listOf("Activity active" to if (queued) "Waiting for a concurrency slot" else "Assistant working", "Activity idle" to "OpenClaw thread", "Activity finished" to "OpenClaw thread") +
-              if (queued) listOf("Activity queued" to "Waiting for a concurrency slot") else emptyList()
-          for ((title, subtitle) in labels) {
-            composeRule
-              .onNode(hasText(title) and hasClickAction() and hasAnyAncestor(searchResults))
-              .performScrollTo()
-              .assertIsDisplayed()
-              .assertTextContains(nativeString(subtitle))
+            listOf("Activity active" to if (queued) "Queued" else "Working", "Activity idle" to null, "Activity finished" to null) +
+              if (queued) listOf("Activity queued" to "Queued") else emptyList()
+          for ((title, state) in labels) {
+            composeRule.onNode(searchResults).performScrollToNode(hasText(title) and hasClickAction())
+            val row = composeRule.onNode(hasText(title) and hasClickAction() and hasAnyAncestor(searchResults)).assertIsDisplayed()
+            assertEquals("$title must describe current activity", state?.let { nativeString(it) }, row.fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription))
           }
           assertEquals("Search does not switch the unrelated selected chat", selectedKey, model.chatSessionKey.value)
         }
@@ -526,7 +382,7 @@ class CommandPaletteLogicTest {
         }
         assertResultActivity()
         assertEquals(0, controller.pendingRunCount.value)
-        verifySearch(model)
+        verifySearch(model, messageSearchFails)
       }
     } finally {
       restoreRequest()
@@ -562,12 +418,10 @@ class CommandPaletteLogicTest {
       }
       assertOrigin()
       searchAppearance()
-      composeRule.onNodeWithText(nativeString("No actions found")).assertDoesNotExist()
-      // Settings Home remains below the palette; scope the result to its query container.
-      val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
+      // Settings Home remains below the search page.
+      val searchResults = hasTestTag("search-results")
       composeRule
-        .onNode(hasText(appearance) and hasClickAction() and hasSetTextAction().not() and hasAnyAncestor(searchResults))
-        .performScrollTo()
+        .onNode(hasText(appearance) and hasClickAction() and hasAnyAncestor(searchResults))
         .assertIsDisplayed()
         .performClick()
       composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
@@ -596,6 +450,8 @@ class CommandPaletteLogicTest {
     val models = ViewModelStore().apply { put("settings-search", viewModel) }
     lateinit var backDispatcher: OnBackPressedDispatcher
     try {
+      val gateway = GatewayEndpoint.manual("127.0.0.1", 19000, false)
+      prefs.gatewayRegistry.upsert(GatewayRegistryEntry(gateway.stableId, GatewayRegistryEntryKind.MANUAL, "Search gateway"))
       prepare(viewModel, prefs)
       viewModel.requestHomeDestination(origin)
       composeRule.setContent {
