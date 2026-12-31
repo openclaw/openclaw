@@ -78,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.window.layout.DisplayFeature
@@ -229,7 +230,7 @@ internal fun ChatMessageList(
     header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
-    transcript = {
+    transcript = { headerInset ->
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
         ChatMessageDisclosure(
           messages = messages,
@@ -247,8 +248,8 @@ internal fun ChatMessageList(
               modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
               reverseLayout = true,
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-              contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
+              verticalArrangement = Arrangement.Top,
+              contentPadding = remember(headerInset) { TranscriptPadding(headerInset) },
             ) {
               if (historyPaging.hasNewer) {
                 item(key = "history-newer") {
@@ -258,8 +259,9 @@ internal fun ChatMessageList(
                   }
                 }
               }
-              itemsIndexed(items = timeline.items, key = { _, item -> chatTimelineItemKey(item) }) { _, item ->
-                ChatReaderItem(chatTimelineItemKey(item)) {
+              itemsIndexed(items = timeline.items, key = { _, item -> chatTimelineItemKey(item) }) { index, item ->
+                val spacing = chatRowSpacing(timeline.items.getOrNull(index + 1), item, startsList = !historyPaging.hasOlder && !historyPaging.olderComplete)
+                ChatTimelineRow(chatTimelineItemKey(item), spacing) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
                       val messageBubble: @Composable () -> Unit = {
@@ -450,7 +452,7 @@ internal fun ChatMessageList(
                   state = empty,
                   onStarterPrompt = onStarterPrompt,
                   onRefresh = onRefresh,
-                  modifier = Modifier.align(if (empty == EmptyChatState.Loading) Alignment.TopCenter else Alignment.Center),
+                  modifier = if (empty == EmptyChatState.Loading) Modifier.align(Alignment.TopCenter).padding(TranscriptPadding(headerInset)) else Modifier.align(Alignment.Center),
                 )
               }
             }
@@ -459,6 +461,28 @@ internal fun ChatMessageList(
       }
     },
   )
+}
+
+@Composable
+private fun ChatTimelineRow(
+  key: String,
+  spacing: Dp,
+  content: @Composable () -> Unit,
+) {
+  Box(Modifier.padding(top = spacing)) { ChatReaderItem(key, content) }
+}
+
+/** Read while measuring, because the floating header is measured just before the transcript. */
+private class TranscriptPadding(
+  private val headerInset: () -> Dp,
+) : PaddingValues {
+  override fun calculateTopPadding(): Dp = headerInset() + 14.dp
+
+  override fun calculateBottomPadding(): Dp = 22.dp
+
+  override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+
+  override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = 0.dp
 }
 
 @Composable

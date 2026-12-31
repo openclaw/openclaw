@@ -215,7 +215,7 @@ class ChatQuestionDraftLayoutTest {
 
     val visitedMessages = mutableSetOf<String>()
     repeat(12) {
-      history.performTouchInput { swipeDown(durationMillis = 500) }
+      history.performTouchInput { swipeDown(startY = height * 0.25f, durationMillis = 500) }
       composeRule.waitForIdle()
       composeRule.onAllNodes(hasText("Earlier discussion", substring = true)).fetchSemanticsNodes().forEach { node ->
         if (node.boundsInRoot.height > 0f) {

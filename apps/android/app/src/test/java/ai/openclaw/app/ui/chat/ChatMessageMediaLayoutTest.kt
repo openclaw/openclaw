@@ -328,8 +328,8 @@ class ChatMessageMediaLayoutTest {
     val userText = composeRule.onNodeWithText("Looks good.", useUnmergedTree = true).getUnclippedBoundsInRoot()
     val agentText = composeRule.onNodeWithText("A short reply.", useUnmergedTree = true).getUnclippedBoundsInRoot()
     assertTrue("Short messages do not force a wide surface", (short.right - short.left).value < 160f)
-    assertEquals(12f, (userText.left - short.left).value, 1f)
-    assertEquals("Both roles use the same text inset", (userText.left - short.left).value, (agentText.left - assistant.left).value, 1f)
+    assertEquals(16f, (userText.left - short.left).value, 1f)
+    assertEquals("Replies start at the reading column", 0f, (agentText.left - assistant.left).value, 1f)
     composeRule.onNodeWithTag("transcript").performTouchInput { longClick(Offset(20f, (short.top.value + short.bottom.value) / 2)) }
     composeRule.onNodeWithText("Reply").assertDoesNotExist()
     user.performTouchInput { longClick(center) }
@@ -337,7 +337,7 @@ class ChatMessageMediaLayoutTest {
     capture("text-short-gutters")
     composeRule.runOnIdle { text.value = "Keep a clear path between the planters and leave enough space for the herbs to grow. ".repeat(5) }
     val long = user.getUnclippedBoundsInRoot()
-    assertTrue("Long user text keeps the original 78% budget", (long.right - long.left).value <= 328f * 0.78f + 1f)
+    assertTrue("Long user text leaves a leading gutter", (long.right - long.left).value <= 328f * 0.82f + 1f)
     assertEquals("User messages remain right aligned", short.right.value, long.right.value, 1f)
     capture("text-long-gutters")
   }

@@ -3,7 +3,6 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.GatewayAgentSummary
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionHandoff
 import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.GatewayModelSummary
@@ -1406,7 +1405,10 @@ class ChatComposerLayoutTest {
       val initialRoot = composeRule.onNodeWithTag("chat-viewport").getUnclippedBoundsInRoot()
       val initialViewport = transcript.getUnclippedBoundsInRoot()
       val chrome = (initialRoot.bottom - initialRoot.top) - (initialViewport.bottom - initialViewport.top)
-      val targetHeight = chrome + contentSpan + 24.dp
+      // The transcript runs behind the header, whose 48dp actions are centered in it, and starts 14dp below.
+      val actions = assertReaderHeaderControl("Chat actions")
+      val headerSpace = (actions.top - initialRoot.top) + (actions.bottom - initialRoot.top) + 12.dp
+      val targetHeight = chrome + headerSpace + contentSpan + 24.dp
       assertTrue(
         "The measured near-fit target must leave room for a smaller starting viewport: $targetHeight",
         targetHeight - 96.dp > chrome && targetHeight < initialRoot.bottom - initialRoot.top,
@@ -1430,14 +1432,14 @@ class ChatComposerLayoutTest {
         composeRule.runOnIdle { viewportHeight.value = targetHeight }
         composeRule.waitForIdle()
         val root = composeRule.onNodeWithTag("chat-viewport").getUnclippedBoundsInRoot()
-        val calibratedSpare = (root.bottom - root.top) - chrome - contentSpan
+        val calibratedSpare = (root.bottom - root.top) - chrome - headerSpace - contentSpan
         assertTrue(
           "Cycle $cycle must reach the measured near-fit band: $calibratedSpare",
           calibratedSpare > 0.dp && calibratedSpare < 56.dp,
         )
         val measuredSpan = assertReaderHistoryFits(assistantCount)
         val viewport = transcript.getUnclippedBoundsInRoot()
-        val actualSpare = (viewport.bottom - viewport.top) - measuredSpan
+        val actualSpare = (viewport.bottom - viewport.top) - headerSpace - measuredSpan
         assertTrue(
           "Cycle $cycle leaves positive space smaller than the former jump strip: $actualSpare",
           actualSpare > 0.dp && actualSpare < 56.dp,
@@ -7290,7 +7292,7 @@ class ChatComposerLayoutTest {
           """{"sessionKey":"${model.chatSessionKey.value}","runId":"$runId","seq":1,"state":"delta","message":{"role":"assistant","content":[{"type":"text","text":"Two reviews remain before release."}]}}""",
         )
       }
-      composeRule.onNodeWithText("OpenClaw · Live", useUnmergedTree = true).assertIsDisplayed()
+      assertReaderMessageVisible("OpenClaw", "Two reviews remain before release.")
       capture("streaming")
       verifyGeometry("streaming")
       composeRule.runOnIdle {
@@ -7353,7 +7355,6 @@ class ChatComposerLayoutTest {
   private fun assertReaderHeaderControl(label: String): DpRect {
     val bounds = readerHeaderControl(label).assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
     val root = composeRule.onNodeWithTag("chat-viewport").getUnclippedBoundsInRoot()
-    val transcript = readerTranscript().getUnclippedBoundsInRoot()
     val retainsTouchTarget =
       with(composeRule.density) {
         (bounds.right - bounds.left).roundToPx() >= 48.dp.roundToPx() &&
@@ -7364,7 +7365,6 @@ class ChatComposerLayoutTest {
       "The full $label target stays inside the visible root: $bounds within $root",
       bounds.left >= root.left && bounds.right <= root.right && bounds.top >= root.top && bounds.bottom <= root.bottom,
     )
-    assertTrue("The $label target stays outside transcript content: $bounds versus $transcript", bounds.bottom <= transcript.top)
     return bounds
   }
 

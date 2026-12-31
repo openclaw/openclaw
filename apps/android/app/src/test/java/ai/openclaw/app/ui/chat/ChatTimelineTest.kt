@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -11,6 +12,7 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
+import ai.openclaw.app.providerDisplayName
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -324,7 +326,7 @@ class ChatTimelineTest {
       listOf(
         "System · restart recovery" to
           "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
-        "System · gateway restarted" to "Gateway restarted during update.",
+        "Gateway restarted" to "Gateway restarted during update.",
         "System" to "Keep the raw fallback copy.",
         "System" to "Exact matching matters.",
       ),
@@ -370,7 +372,7 @@ class ChatTimelineTest {
       timeline.items.map(::chatTimelineItemKey),
     )
     val notices = timeline.items.filterIsInstance<ChatTimelineItem.SystemNotice>()
-    assertEquals(listOf("System · gateway restarted" to "Gateway restarted during update."), notices.map { it.label to it.body })
+    assertEquals(listOf("Gateway restarted" to "Gateway restarted during update."), notices.map { it.label to it.body })
   }
 
   @Test
@@ -481,6 +483,32 @@ class ChatTimelineTest {
       listOf("divider:reset:reset-1", "divider:compaction:checkpoint-1"),
       rebuilt.items.map(::chatTimelineItemKey),
     )
+  }
+
+  @Test
+  fun modelChangesAppearOnceAsDividersInsteadOfReplies() {
+    fun change(
+      id: String,
+      from: String?,
+      to: String?,
+      phase: String? = null,
+    ) = textMessage(id = id, role = "assistant", text = "Model notice $id").copy(entryId = id, deliveryMirror = ChatDeliveryMirror("model-fallback", phase, from, to))
+    val items =
+      prepareChatHistory(
+        listOf(
+          change("model", "openai/gpt-4.1", "anthropic/claude-sonnet-4.5"),
+          change("route", "openai/gpt-4.1", "openrouter/gpt-4.1"),
+          change("back", "anthropic/claude-sonnet-4.5", "openai/gpt-4.1", "restored"),
+          change("speed", null, null, "speed"),
+        ),
+        "agent:main:main",
+        mainSessionKey = "agent:main:main",
+      ).buildTimeline(0, emptyList(), null).items.reversed()
+    assertEquals(
+      listOf("Switched to claude-sonnet-4.5", "Switched to ${providerDisplayName("openrouter")}", "Back to gpt-4.1"),
+      items.filterIsInstance<ChatTimelineItem.SystemDivider>().map { it.label },
+    )
+    assertEquals(listOf("Model notice speed"), items.filterIsInstance<ChatTimelineItem.SystemNotice>().map { it.body })
   }
 
   @Test
