@@ -66,7 +66,8 @@ internal fun SavedGatewayLoginScreen(
       )
     }
   val origin = entry.browserOrigin()
-  val browserLogin = viewModel.usesBrowserLogin(entry.stableId, origin)
+  // The saved login decides what a change clears, even after a nearby Gateway moved to another address.
+  val browserLogin = viewModel.leavesBrowserLogin(endpoint, GatewayProxyAuthAction.Remove)
   val basicLogin = viewModel.hasGatewayProxyCredentials(entry.stableId)
   val signedIn = browserLogin && origin in signedInOrigins
   val current =
@@ -77,7 +78,7 @@ internal fun SavedGatewayLoginScreen(
     }
   var chosen by rememberSaveable(entry.stableId, current) { mutableStateOf(current) }
   // A review only holds for the address it showed.
-  var page by rememberSaveable(entry.stableId, entry.address) { mutableStateOf(ProxyLoginPage.Method) }
+  var page by rememberSaveable(entry.stableId, gatewayDisplayAddress(endpoint)) { mutableStateOf(ProxyLoginPage.Method) }
   var saving by remember { mutableStateOf(false) }
   var failure by remember { mutableStateOf<GatewayProxySaveResult?>(null) }
   val browser = rememberBrowserSignIn(viewModel, endpoint) { viewModel.signInToGateway(endpoint, it) }
@@ -216,12 +217,17 @@ private fun ProxyLoginMethodScreen(
   onOpen: (ProxyLoginPage) -> Unit,
   onBack: () -> Unit,
 ) {
-  val secure = endpoint.tlsEnabled
+  val secure = rememberProxyDestination(endpoint) != null
+  val finishSigningOut = browser?.finishSigningOut?.takeIf { browser.signOutPending }
   SettingsPage(
     title = nativeString("Proxy login"),
     onBack = onBack,
     footer = {
       val fill = Modifier.fillMaxWidth()
+      if (finishSigningOut != null) {
+        ClawPrimaryButton(text = nativeString("Finish signing out"), onClick = finishSigningOut, modifier = fill)
+        return@SettingsPage
+      }
       when (chosen) {
         ProxyLoginKind.Browser -> ClawPrimaryButton(text = nativeString("Review browser sign-in"), onClick = { onOpen(ProxyLoginPage.Browser) }, modifier = fill, enabled = browser?.changing == false)
         ProxyLoginKind.Basic -> ClawPrimaryButton(text = nativeString("Edit credentials"), onClick = { onOpen(ProxyLoginPage.Basic) }, modifier = fill)
@@ -237,16 +243,15 @@ private fun ProxyLoginMethodScreen(
       )
     }
     SettingsGroup(title = nativeString("Proxy authentication"), exclusive = true) {
-      SettingsRadioRow(title = nativeString("None"), selected = chosen == ProxyLoginKind.None, onClick = { onChoose(ProxyLoginKind.None) })
-      SettingsRadioRow(title = nativeString("HTTP Basic"), selected = chosen == ProxyLoginKind.Basic, onClick = { onChoose(ProxyLoginKind.Basic) }, enabled = secure)
+      SettingsRadioRow(title = nativeString("None"), selected = chosen == ProxyLoginKind.None, onClick = { onChoose(ProxyLoginKind.None) }, enabled = finishSigningOut == null)
+      SettingsRadioRow(title = nativeString("HTTP Basic"), selected = chosen == ProxyLoginKind.Basic, onClick = { onChoose(ProxyLoginKind.Basic) }, enabled = secure && finishSigningOut == null)
       if (browserAvailable) {
-        SettingsRadioRow(title = nativeString("Browser sign-in"), selected = chosen == ProxyLoginKind.Browser, onClick = { onChoose(ProxyLoginKind.Browser) })
+        SettingsRadioRow(title = nativeString("Browser sign-in"), selected = chosen == ProxyLoginKind.Browser, onClick = { onChoose(ProxyLoginKind.Browser) }, enabled = finishSigningOut == null)
       }
     }
     browser?.error?.let { ConnectError(it) }
-    when {
-      browser?.signOutPending == true -> ClawRow(nativeString("Finish signing out"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_logout), emphasized = true, onClick = browser.finishSigningOut)
-      signedIn -> ClawRow(nativeString("End browser session"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_logout), emphasized = true, enabled = browser?.changing == false, onClick = { onOpen(ProxyLoginPage.EndSession) })
+    if (signedIn && finishSigningOut == null) {
+      ClawRow(nativeString("End browser session"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_logout), emphasized = true, enabled = browser?.changing == false, onClick = { onOpen(ProxyLoginPage.EndSession) })
     }
     if (!secure) SettingsNote(nativeString("HTTP Basic requires a verified HTTPS connection."))
     SettingsNote(nativeString("Changing proxy accounts may require forgetting this Gateway and adding it again."))
@@ -331,6 +336,7 @@ internal fun SignOutScreen(
 ) {
   val gateways by viewModel.pairedGateways.collectAsState()
   val activeStableId by viewModel.activeGatewayStableId.collectAsState()
+  val connectedStableIds by viewModel.connectedGatewayStableIds.collectAsState()
   val name = gateways.firstOrNull { it.stableId == activeStableId }?.displayName
   SettingsPage(
     title = nativeString("Sign out"),
@@ -343,7 +349,11 @@ internal fun SignOutScreen(
     SettingsPrompt(
       ImageVector.vectorResource(R.drawable.ic_symbol_logout),
       if (name == null) nativeString("Return to setup?") else nativeString("Disconnect from \$gatewayName?", name),
-      nativeString("You’ll return to setup. Saved Gateways stay on this phone."),
+      if (connectedStableIds.size > 1) {
+        nativeString("All connected Gateways disconnect and you’ll return to setup. Saved Gateways stay on this phone.")
+      } else {
+        nativeString("You’ll return to setup. Saved Gateways stay on this phone.")
+      },
     )
   }
 }
