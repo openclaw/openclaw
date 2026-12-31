@@ -1,15 +1,16 @@
-import { writeFile } from "node:fs/promises";
+import fs, { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeHttpServer, listenLoopback } from "../test/helpers/gateway-integration-fixtures.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../test/helpers/tls-fixture.js";
 import type { OpenClawConfig } from "./config/types.openclaw.js";
-import { readActiveGatewayLockPort } from "./infra/gateway-lock.js";
+import { readActiveGatewayLockIdentity, readActiveGatewayLockPort } from "./infra/gateway-lock.js";
 import { withTestDir } from "./test-helpers/temp-dir.js";
 
 vi.mock("./infra/gateway-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./infra/gateway-lock.js")>()),
+  readActiveGatewayLockIdentity: vi.fn(),
   readActiveGatewayLockPort: vi.fn(),
 }));
 
@@ -39,6 +40,7 @@ describe("Docker healthcheck", () => {
   afterEach(() => {
     vi.doUnmock("./config/config.js");
     vi.clearAllMocks();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
@@ -93,6 +95,44 @@ describe("Docker healthcheck", () => {
         vi.stubEnv("OPENCLAW_GATEWAY_PORT", new URL(await listenLoopback(server)).port);
         loadConfigAsync.mockResolvedValueOnce({ gateway: { tls: { enabled: true, certPath } } });
         await expect(probeDockerGatewayHealth()).resolves.toBe(true);
+      } finally {
+        await closeHttpServer(server);
+      }
+    });
+  });
+
+  it("finds this container's live TLS Gateway when only its command selects the profile", async () => {
+    fetch.mockRejectedValue(new Error("TLS required"));
+    await withTestDir({ prefix: "docker-healthcheck-profile-" }, async (home) => {
+      const stateDir = path.join(home, ".openclaw-work");
+      const otherContainerStateDir = path.join(home, ".openclaw-other");
+      await mkdir(otherContainerStateDir);
+      await mkdir(path.join(stateDir, "gateway", "tls"), { recursive: true });
+      await writeFile(path.join(stateDir, "gateway", "tls", "gateway-cert.pem"), TEST_TLS_CERT_PEM);
+      vi.stubEnv("OPENCLAW_HOME", home);
+      for (const key of ["OPENCLAW_PROFILE", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]) {
+        vi.stubEnv(key, undefined);
+      }
+      const server = createServer({ cert: TEST_TLS_CERT_PEM, key: TEST_TLS_KEY_PEM }, (_req, res) =>
+        res.end(),
+      );
+      try {
+        const port = Number(new URL(await listenLoopback(server)).port);
+        const gateways = new Map([
+          [otherContainerStateDir, { pid: 101, port: 19003, createdAt: "" }],
+          [stateDir, { pid: 102, port, createdAt: "" }],
+        ]);
+        vi.mocked(readActiveGatewayLockIdentity).mockImplementation(async (options) =>
+          gateways.get(options?.env?.OPENCLAW_STATE_DIR ?? ""),
+        );
+        vi.spyOn(fs, "readlink").mockImplementation(async (target) =>
+          target === "/proc/101/ns/mnt" ? "mnt:[2]" : "mnt:[1]",
+        );
+        loadConfigAsync.mockImplementationOnce(async () => ({
+          gateway: { tls: { enabled: process.env.OPENCLAW_PROFILE === "work" } },
+        }));
+        await expect(probeDockerGatewayHealth()).resolves.toBe(true);
+        expect(fetch.mock.calls).toEqual([[`http://127.0.0.1:${port}/healthz`]]);
       } finally {
         await closeHttpServer(server);
       }

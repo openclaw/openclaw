@@ -1,11 +1,40 @@
+import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { isValidProfileName } from "./cli/profile-name.js";
+import { applyCliProfileEnv } from "./cli/profile.js";
 import { parseGatewayPortEnvValue, resolveGatewayPort } from "./config/paths.js";
-import { readActiveGatewayLockPort } from "./infra/gateway-lock.js";
+import { readActiveGatewayLockIdentity, readActiveGatewayLockPort } from "./infra/gateway-lock.js";
+import { resolveRequiredHomeDir } from "./infra/home-dir.js";
 import { isMainModule } from "./infra/is-main.js";
+import { pinConfigDir } from "./utils.js";
+
+const PROFILE_STATE_DIR_PREFIX = ".openclaw-";
+
+async function selectLiveProfilePort(): Promise<number | undefined> {
+  const containerMounts = await fs.readlink("/proc/self/ns/mnt");
+  for (const name of await fs.readdir(resolveRequiredHomeDir())) {
+    const profile = name.slice(PROFILE_STATE_DIR_PREFIX.length);
+    if (!name.startsWith(PROFILE_STATE_DIR_PREFIX) || !isValidProfileName(profile)) {
+      continue;
+    }
+    const env = { ...process.env };
+    applyCliProfileEnv({ env, profile });
+    const gateway = await readActiveGatewayLockIdentity({ env });
+    const gatewayMounts =
+      gateway && (await fs.readlink(`/proc/${gateway.pid}/ns/mnt`).catch(() => undefined));
+    if (gatewayMounts === containerMounts) {
+      applyCliProfileEnv({ profile });
+      pinConfigDir();
+      return gateway?.port;
+    }
+  }
+  return undefined;
+}
 
 async function readLiveOrEnvPort(): Promise<number | null> {
   try {
-    const activePort = await readActiveGatewayLockPort({ env: process.env });
+    const activePort =
+      (await readActiveGatewayLockPort({ env: process.env })) ?? (await selectLiveProfilePort());
     if (activePort !== undefined) {
       return activePort;
     }
