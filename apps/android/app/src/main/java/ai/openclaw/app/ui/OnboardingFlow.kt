@@ -499,7 +499,10 @@ fun OnboardingFlow(
               onBack = ::goBack,
               onContinueToChat = ::openChat,
               onApprove = ::approveNodeAccess,
-              onUseComputer = ::openNodeApproval,
+              onUseComputer = {
+                viewModel.requestNodeAccess()
+                openNodeApproval()
+              },
               modifier = modifier,
             )
             return@ClawDesignTheme

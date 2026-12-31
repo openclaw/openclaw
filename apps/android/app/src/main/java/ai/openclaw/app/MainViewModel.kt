@@ -1735,6 +1735,8 @@ class MainViewModel internal constructor(
 
   fun refreshNodesDevices(): Unit = ensureRuntime().refreshNodesDevices()
 
+  fun requestNodeAccess(): Unit = ensureRuntime().requestNodeAccess()
+
   fun approveNodeCapabilities(requestId: String): Unit = ensureRuntime().approveNodeCapabilities(requestId)
 
   fun approveDevicePairing(
