@@ -5,6 +5,7 @@ import { recordAcceptedSteeredInput } from "../../../sessions/reply-operation-st
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { resolveOpenClawPluginToolInputs } from "../../openclaw-tools.plugin-context.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -14,7 +15,7 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { withInterruptedTurn, withReplaySession } from "./attempt-session-replay.test-support.js";
-import { createEmbeddedAttemptSessionResources } from "./attempt-session-settle.js";
+import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt.js";
 
 registerAgentSessionLoopTestLifecycle();
 
@@ -178,9 +179,12 @@ it("quotes every committed message of a live turn after tool work and a text res
         input: { text: "Attach the signed copy", timestamp: 5, idempotencyKey: "steered:user" },
       });
       await steered.stageApproved!({ runId: fixture.attempt.runId, assertCurrent: () => {} });
+      let transcript: AgentMessage[] = [];
+      const opener = fixture.attempt.prompt;
       const quotes: Record<string, string | undefined>[] = [];
       let steering: Promise<unknown> | undefined;
       let onToolCall: (() => Promise<void>) | undefined;
+      const replyOperation = createReplyOperation({ ...fixture.target, resetTriggered: false });
       try {
         await withReplaySession(
           fixture,
@@ -228,26 +232,8 @@ it("quotes every committed message of a live turn after tool work and a text res
             );
             await submit();
             await steering;
+            transcript = session.messages.slice(0, -1);
             expect(session.getLastAssistantText()).toBe("Done.");
-            const { runId } = fixture.attempt;
-            const replyOperation = createReplyOperation({
-              ...fixture.target,
-              resetTriggered: false,
-            });
-            await steered.confirmSteerTargetRunIdForPersistence!(runId);
-            recordAcceptedSteeredInput(replyOperation, steered);
-            const retry = createEmbeddedAttemptSessionResources(new AbortController().signal, {
-              runId,
-              replyOperation,
-              replayCurrentTranscript: true,
-            });
-            retry.resources.session = session;
-            const quote = resolveOpenClawPluginToolInputs({
-              options: { getCurrentUserMessages: retry.getCurrentUserMessages },
-            }).context.resolveUserMessageExcerpt!;
-            expect(quote("Attach the signed copy")).toBe("Attach the signed copy");
-            retry.takeForCleanup();
-            expect(quote("Attach the signed copy")).toBeUndefined();
           },
           {
             customTools: [
@@ -267,7 +253,29 @@ it("quotes every committed message of a live turn after tool work and a text res
             ],
           },
         );
+        await steered.confirmSteerTargetRunIdForPersistence!(fixture.attempt.runId);
+        recordAcceptedSteeredInput(replyOperation, steered);
+        Object.assign(fixture.attempt, {
+          replyOperation,
+          prompt: TRANSCRIPT_CONTINUATION_PROMPT,
+          skipPreparedUserTurnMessage: true,
+          suppressNextUserMessagePersistence: true,
+        });
+        await withReplaySession(
+          fixture,
+          async (session, submit, _manager, currentInput) => {
+            session.agent.state.messages = transcript;
+            const quote = resolveOpenClawPluginToolInputs({
+              options: { getCurrentUserMessages: currentInput },
+            }).context.resolveUserMessageExcerpt!;
+            await submit();
+            expect(quote("Attach the signed copy")).toBe("Attach the signed copy");
+            expect(quote(TRANSCRIPT_CONTINUATION_PROMPT)).toBeUndefined();
+          },
+          { withoutPendingInput: true },
+        );
       } finally {
+        replyOperation.complete();
         steered.finishPendingInput!("interrupted", "failed");
       }
       const refused = {
@@ -276,12 +284,12 @@ it("quotes every committed message of a live turn after tool work and a text res
       };
       expect(quotes).toEqual([
         {
-          [fixture.attempt.prompt]: fixture.attempt.prompt,
+          [opener]: opener,
           "Attach the signed copy": undefined,
           ...refused,
         },
         {
-          [fixture.attempt.prompt]: fixture.attempt.prompt,
+          [opener]: opener,
           "Attach the signed copy": "Attach the signed copy",
           ...refused,
         },

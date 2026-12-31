@@ -115,7 +115,9 @@ it("releases prompt payloads while completed attempts' resource owners remain re
   const payloads: WeakRef<PromptPayload>[] = [];
   let sequence = 0;
   const createRetainedReview = (release: boolean) => {
-    const owner = createEmbeddedAttemptSessionResources(new AbortController().signal);
+    const owner = createEmbeddedAttemptSessionResources(new AbortController().signal, {
+      runId: "retained-review",
+    });
     const lease = retainEmbeddedSessionPromptState(`retained-review-${sequence++}`);
     lease.state.toolResults.frozen = new PromptPayload(["tool-result"]);
     payloads.push(new WeakRef(lease.state.toolResults.frozen));

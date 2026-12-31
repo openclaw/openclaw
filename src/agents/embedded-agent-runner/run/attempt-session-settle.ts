@@ -80,13 +80,13 @@ export type EmbeddedAttemptSessionResources = {
 
 export function createEmbeddedAttemptSessionResources(
   signal: AbortSignal,
-  attempt?: Pick<EmbeddedRunAttemptParams, "runId" | "replyOperation" | "replayCurrentTranscript">,
+  attempt: Pick<EmbeddedRunAttemptParams, "runId" | "replyOperation">,
 ) {
   let resources: EmbeddedAttemptSessionResources = {
     trajectoryRecorder: null,
     buildAbortSettlePromise: () => null,
   };
-  if (attempt?.replayCurrentTranscript) {
+  if (attempt.replyOperation) {
     for (const message of readCommittedSteeredInputs(attempt.replyOperation)) {
       const key = readMessageIdempotencyKey(message);
       if (key && matchTranscriptRun(message, attempt.runId) === "steer") {

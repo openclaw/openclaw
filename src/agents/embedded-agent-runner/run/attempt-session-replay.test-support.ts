@@ -462,7 +462,7 @@ export async function withReplaySession(
                 session.prompt(text, { ...opts, expandPromptTemplates: false }),
               ),
       });
-    const resources = createEmbeddedAttemptSessionResources(new AbortController().signal);
+    const resources = createEmbeddedAttemptSessionResources(new AbortController().signal, attempt);
     resources.resources.session = session;
     resources.resources.getUserTranscriptContexts =
       prepared.userMessageBoundary.getUserTranscriptContexts;
