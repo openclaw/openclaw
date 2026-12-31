@@ -135,6 +135,7 @@ it("reads local skill companions through the worker without exposing escaped, bi
   const flatPath = path.join(dir, "reviewer.md");
   const flatContent = "Flat review instructions.";
   await fs.writeFile(flatPath, flatContent);
+  await fs.writeFile(path.join(dir, "sibling.md"), "Unselected sibling instructions.");
   const flat = createCanonicalFixtureSkill({
     name: "flat-reviewer",
     description: "Flat review",
@@ -171,7 +172,7 @@ it("reads local skill companions through the worker without exposing escaped, bi
     const companion = await skills.read("guide", "references/workflow.md");
     const flatWhole = await skills.read("flat-reviewer");
     let flatDenied = false;
-    try { await skills.read("flat-reviewer", "outside.md"); }
+    try { await skills.read("flat-reviewer", "sibling.md"); }
     catch { flatDenied = true; }
     const denied = [];
     for (const relativePath of ${JSON.stringify([
@@ -215,7 +216,7 @@ it("reads local skill companions through the worker without exposing escaped, bi
     details: { content: flatContent },
   });
   await expect(
-    read.execute("native-flat-companion", { name: "flat-reviewer", relativePath: "outside.md" }),
+    read.execute("native-flat-companion", { name: "flat-reviewer", relativePath: "sibling.md" }),
   ).rejects.toThrow("instruction-only");
   const syncLookups = [
     vi.spyOn(syncFs, "statSync"),
