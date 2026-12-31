@@ -114,23 +114,21 @@ function runTransaction<T>(
         const requested = options?.postgresSessionKey;
         const session =
           !readOnly && !options?.maintenance && requested?.length ? requested : undefined;
-        const lock = session ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
-        db.exec(
-          readOnly
-            ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-            : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT ${lock}(${db.advisoryLockKey})`,
-        );
-        if (session) {
+        let begin = "BEGIN ISOLATION LEVEL READ COMMITTED";
+        if (readOnly) {
+          begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+        } else if (session) {
+          begin += `; SELECT pg_advisory_xact_lock_shared(${db.advisoryLockKey})`;
           const keys = lockKeys(session);
           sessionTransactions.set(db, keys);
           for (const name of [...keys].toSorted()) {
             const key = createHash("sha256").update(`${db.advisoryLockKey}:${name}`).digest();
-            db.prepare("SELECT pg_advisory_xact_lock(?, ?)").get(
-              key.readInt32BE(0),
-              key.readInt32BE(4),
-            );
+            begin += `; SELECT pg_advisory_xact_lock(${key.readInt32BE(0)}, ${key.readInt32BE(4)})`;
           }
+        } else {
+          begin += `; SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`;
         }
+        db.exec(begin);
       }
       const previousTimeout =
         options?.maintenance && nested
