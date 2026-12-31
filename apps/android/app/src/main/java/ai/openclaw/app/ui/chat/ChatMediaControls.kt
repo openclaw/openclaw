@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -107,7 +108,6 @@ internal fun ChatVideoPlayer(
   if (expanded) ChatVideoFullScreen(state, title, player, poster) { onExpandedChange(false) }
 }
 
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatVideoFullScreen(
   state: ChatMediaControlsState,
@@ -115,6 +115,21 @@ private fun ChatVideoFullScreen(
   player: ExoPlayer?,
   poster: ChatVideoPoster?,
   onDismiss: () -> Unit,
+) {
+  ChatMediaSheet(title, onDismiss) {
+    Column(Modifier.fillMaxWidth().weight(1f).background(ChatMediaStage)) {
+      ChatVideoFrame(title, player, poster, Modifier.fillMaxWidth().weight(1f).heightIn(min = 96.dp))
+      ChatVideoControls(state, expanded = true, onToggleExpanded = onDismiss)
+    }
+  }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ChatMediaSheet(
+  title: String,
+  onDismiss: () -> Unit,
+  content: @Composable ColumnScope.() -> Unit,
 ) {
   AppModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -125,16 +140,7 @@ private fun ChatVideoFullScreen(
     dragHandle = { ClawSheetHandle() },
   ) {
     ClawSheetHeader(title, onClose = onDismiss, onBack = onDismiss)
-    Column(
-      Modifier
-        .fillMaxWidth()
-        .weight(1f)
-        .padding(bottom = 12.dp)
-        .background(ChatMediaStage),
-    ) {
-      ChatVideoFrame(title, player, poster, Modifier.fillMaxWidth().weight(1f).heightIn(min = 96.dp))
-      ChatVideoControls(state, expanded = true, onToggleExpanded = onDismiss)
-    }
+    Column(Modifier.fillMaxWidth().weight(1f).padding(bottom = 12.dp), content = content)
   }
 }
 

@@ -73,6 +73,7 @@ import ai.openclaw.app.gateway.normalizeGatewayTlsFingerprintInput
 import ai.openclaw.app.gateway.parseChatSendAck
 import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.probeGatewayTlsFingerprint
+import ai.openclaw.app.gateway.resolveGatewayAllowsEmbedScripts
 import ai.openclaw.app.gateway.resolveGatewayMediaBasePath
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
@@ -1206,6 +1207,8 @@ class NodeRuntime internal constructor(
 
   private val _gatewayMediaBasePath = MutableStateFlow<String?>(null)
   val gatewayMediaBasePath: StateFlow<String?> = _gatewayMediaBasePath.asStateFlow()
+  private val _gatewayAllowsEmbedScripts = MutableStateFlow(false)
+  val gatewayAllowsEmbedScripts: StateFlow<Boolean> = _gatewayAllowsEmbedScripts.asStateFlow()
 
   @Volatile
   private var appearancePreferenceScopeOwner: GatewayAppearanceScopeOwner? = null
@@ -1469,6 +1472,7 @@ class NodeRuntime internal constructor(
         _devicePairingCapabilities.value =
           selectGatewayDevicePairingCapabilities(hello.methods.orEmpty(), operatorScopes)
         _gatewayMediaBasePath.value = null
+        _gatewayAllowsEmbedScripts.value = false
         refreshGatewayControlPage(
           operatorReady = true,
           browserFocusAvailable = hello.capabilities?.contains("control-ui-browser-focus") == true,
@@ -1849,6 +1853,7 @@ class NodeRuntime internal constructor(
     chat.setReactionAccess(ChatReactionAccess())
     _devicePairingCapabilities.value = GatewayDevicePairingCapabilities()
     _gatewayMediaBasePath.value = null
+    _gatewayAllowsEmbedScripts.value = false
     // Offline edits retain their profile or device-local policy; the expired
     // physical lease still prevents requests and response publication.
     appearancePreferenceRefreshGuard.invalidate()
@@ -7028,6 +7033,7 @@ class NodeRuntime internal constructor(
       publishAppearancePreferences(gatewayScope, lease, refreshGeneration) {
         // A profile lookup failure does not invalidate the configured Gateway fallback.
         prefs.setGatewayAccentArgb(resolveGatewayAccentArgb(config))
+        _gatewayAllowsEmbedScripts.value = resolveGatewayAllowsEmbedScripts(config)
         _gatewayMediaBasePath.value =
           connectedEndpoint?.let { endpoint ->
             resolveGatewayMediaBasePath(config, gatewayControlPageBaseUrl(endpoint))

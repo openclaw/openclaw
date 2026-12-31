@@ -189,6 +189,7 @@ internal fun ChatScreen(
   val dismissedBrowserPresentations by viewModel.chatBrowserDismissals.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val inboundMediaBasePath by viewModel.gatewayMediaBasePath.collectAsState()
+  val embedScriptsAllowed by viewModel.gatewayAllowsEmbedScripts.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
   val historyAccess by viewModel.chatHistoryAccess.collectAsState()
@@ -976,6 +977,7 @@ internal fun ChatScreen(
     inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
     inboundMediaBasePath = inboundMediaBasePath,
+    embedScriptsAllowed = embedScriptsAllowed,
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,

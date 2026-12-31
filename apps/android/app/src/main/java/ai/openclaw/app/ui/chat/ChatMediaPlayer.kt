@@ -115,7 +115,7 @@ private object ChatInlineMediaSessionCallback : MediaSession.Callback {
   }
 }
 
-private object ChatMediaPlaybackArbiter {
+internal object ChatMediaPlaybackArbiter {
   private data class AudioFocusHandle(
     val manager: AudioManager,
     val request: AudioFocusRequest,
@@ -134,9 +134,24 @@ private object ChatMediaPlaybackArbiter {
 
   private var pending: ActivePlayback? = null
   private var playbackIntentGeneration = 0L
+  private var embedStop: (() -> Unit)? = null
+
+  @Synchronized
+  fun startEmbed(onStop: () -> Unit) {
+    pauseAll()
+    embedStop = onStop
+  }
+
+  @Synchronized
+  fun stopEmbed(onStop: (() -> Unit)? = embedStop) {
+    if (onStop == null || embedStop !== onStop) return
+    embedStop = null
+    onStop()
+  }
 
   @Synchronized
   fun claimPlaybackIntent(preservePlayer: ExoPlayer? = null): Long {
+    stopEmbed()
     if (pending?.player !== preservePlayer) releasePending()
     playbackIntentGeneration += 1L
     return playbackIntentGeneration
@@ -152,6 +167,7 @@ private object ChatMediaPlaybackArbiter {
 
   @Synchronized
   fun pauseAll() {
+    stopEmbed()
     playbackIntentGeneration += 1L
     releasePending()
     claims.pauseIf { true }
