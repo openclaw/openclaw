@@ -172,23 +172,22 @@ describe("chat app notification settings", () => {
 
   it.each([
     ["discord", "123456789012345678", "123456789012345678", "user:alice"],
-    ["discord", "discord:123456789012345678", "123456789012345678"],
+    ["discord", "discord:  123456789012345678", "123456789012345678"],
     ["discord", "user:123456789012345678", "123456789012345678"],
+    ["discord", "user: 123456789012345678", "123456789012345678"],
     ["discord", "<@123456789012345678>", "123456789012345678"],
     ["discord", "<@!123456789012345678>", "123456789012345678"],
     ["telegram", "42", "42"],
-    ["telegram", "tg:4242", "4242", "tg:@alice"],
-    ["telegram", "telegram:4242", "4242"],
+    ["telegram", "Tg:4242", "4242", "tg:@alice"],
+    ["telegram", "Telegram:4242", "4242"],
     ["googlechat", "users/1234567890", "users/1234567890", "users/app"],
     ["googlechat", "1234567890", "users/1234567890"],
-    ["googlechat", "gchat:users/1234567890", "users/1234567890"],
-    ["googlechat", "google-chat:1234567890", "users/1234567890"],
-    ["googlechat", "googlechat:users/1234567890", "users/1234567890"],
-    ["slack", "U0TEST0001", "U0TEST0001", "workspace"],
-    ["slack", "user:U0TEST0001", "U0TEST0001"],
-    ["slack", "UABC12DEF", "UABC12DEF", "WORKSPACE"],
-    ["slack", "slack:W0TEST0001", "W0TEST0001"],
-    ["slack", "<@U0TEST0001>", "U0TEST0001"],
+    ["googlechat", "GChat:Users/1234567890", "users/1234567890"],
+    ["googlechat", "Google-Chat:1234567890", "users/1234567890"],
+    ["googlechat", "GoogleChat:users/ 1234567890", "users/1234567890"],
+    ["slack", "user:U0TEST0001", "U0TEST0001", "WORKSPACE1"],
+    ["slack", "User:uabc12def", "UABC12DEF", "slack:W0TEST0001"],
+    ["slack", "<@w0test0001>", "W0TEST0001", "U0TEST0001"],
   ])(
     "links the native %s sender for %s only after confirmation",
     async (channelId, entry, senderId, ambiguous?: string) => {
@@ -215,9 +214,27 @@ describe("chat app notification settings", () => {
   );
 
   it.each([
-    ["discord", ["<@&123>", "<@123", "pk:123", "channel:123", "alice", "0123"]],
-    ["telegram", ["-4242", "tg:@alice", "0", "tg:042", "channel:4242"]],
-    ["googlechat", ["users/app", "users/alice@example.test", "spaces/123", "alice@example.test"]],
+    [
+      "discord",
+      ["User:123", "DISCORD:123", "<@&123>", "<@123", "pk:123", "channel:123", "alice", "0123"],
+    ],
+    [
+      "telegram",
+      ["tg: 4242", "telegram: 4242", "-4242", "tg:@alice", "0", "tg:042", "channel:4242"],
+    ],
+    [
+      "googlechat",
+      [
+        "gchat: 123",
+        "googlechat: users/123",
+        "google-chat: 123",
+        "users/app",
+        "users/alice@example.test",
+        "spaces/123",
+        "alice@example.test",
+      ],
+    ],
+    ["slack", ["WORKSPACE1", "U0TEST0001"]],
     [
       "slack",
       [
@@ -231,6 +248,8 @@ describe("chat app notification settings", () => {
         "user:workspace",
         "<@workspace>",
         "slack:w0test0001",
+        "user: U0TEST0001",
+        "slack: U0TEST0001",
         "U0test0001",
       ],
     ],

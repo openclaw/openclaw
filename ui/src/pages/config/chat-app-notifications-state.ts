@@ -64,20 +64,24 @@ function notificationSenderId(channelId: string, entry: string): string | undefi
   switch (channelId) {
     case "discord":
       return (
-        /^(?:(?:discord|user):)?([1-9]\d*)$/.exec(value)?.[1] ??
+        /^(?:(?:discord|user):\s*)?([1-9]\d*)$/.exec(value)?.[1] ??
         /^<@!?([1-9]\d*)>$/.exec(value)?.[1]
       );
     case "telegram":
       return /^(?:(?:telegram|tg):)?([1-9]\d*)$/i.exec(value)?.[1];
     case "googlechat": {
-      const id = /^(?:(?:googlechat|google-chat|gchat):)?(?:users\/)?([1-9]\d*)$/i.exec(value)?.[1];
+      const id = /^(?:(?:googlechat|google-chat|gchat):)?(?:users\/\s*)?([1-9]\d*)$/i.exec(
+        value,
+      )?.[1];
       return id ? `users/${id}` : undefined;
     }
-    case "slack":
-      return (
-        /^(?:(?:slack|user):)?([UW](?=[A-Z0-9]*[0-9])[A-Z0-9]{8,})$/.exec(value)?.[1] ??
-        /^<@([UW](?=[A-Z0-9]*[0-9])[A-Z0-9]{8,})>$/.exec(value)?.[1]
-      );
+    case "slack": {
+      // Both bare and slack: entries can match names. Status doesn't tell us if that is enabled.
+      const id = /^user:([a-z0-9]+)$/i.exec(value)?.[1] ?? /^<@([a-z0-9]+)>$/i.exec(value)?.[1];
+      return id && /^[UW][A-Z0-9]{8,}$/i.test(id) && /[0-9]/.test(id)
+        ? id.toUpperCase()
+        : undefined;
+    }
     default:
       return undefined;
   }
