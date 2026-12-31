@@ -236,7 +236,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       sessionMessageSubscriptionOwners.set(subscription, {
         coordinator: this,
         entry,
-        recoverRelease: Boolean(cleanup),
+        recoverRelease: Boolean(releaseOnTimeout),
       });
       return subscription;
     } catch (error) {

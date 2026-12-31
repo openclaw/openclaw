@@ -103,80 +103,89 @@ it("hands off one connection, initial history, and ordered events without loss o
 });
 
 it.each([
-  [false, false],
-  [true, false],
-  [true, true],
-] as const)(
-  "streams the other pane during handoff (other ready first: %s, changed cursor: %s)",
-  async (otherFirst, changed) => {
-    const connection = await handshake();
-    const { socket } = connection;
-    const initial = await acceptHello(connection);
-    const { gateway, emitEvent } = createGatewayHarness(boot.client);
-    const received: unknown[] = [];
-    gateway.subscribeEvents((event) => received.push(event.payload));
-    expect(boot.adopt({ ...options, onEvent: emitEvent })).toBe(boot.client);
-    await preloadSessionMessageSubscriptions();
-    const firstPane = createTestSessionCapability(gateway);
-    const secondPane = createTestSessionCapability(gateway);
-    const first = firstPane.subscribeMessages(key, {
+  "opening reply first",
+  "other reply first",
+  "changed cursor",
+  "split before claim",
+  "disconnect before claim",
+])("streams the other pane during handoff (%s)", async (order) => {
+  const otherFirst = order !== "opening reply first";
+  const changed = order === "changed cursor";
+  const connection = await handshake();
+  const { socket } = connection;
+  const initial = await acceptHello(connection);
+  const { gateway, emitEvent } = createGatewayHarness(boot.client);
+  const received: unknown[] = [];
+  gateway.subscribeEvents((event) => received.push(event.payload));
+  expect(boot.adopt({ ...options, onEvent: emitEvent })).toBe(boot.client);
+  await preloadSessionMessageSubscriptions();
+  const firstPane = createTestSessionCapability(gateway);
+  const secondPane = createTestSessionCapability(gateway);
+  const claim = () =>
+    firstPane.subscribeMessages(key, {
       initialHistory: changed ? { ...initialHistory, cursor: "new-cursor" } : initialHistory,
     });
-    void first.catch(() => undefined);
-    await vi.advanceTimersByTimeAsync(0);
-    location.href = `${href}-other`;
-    const otherKey = "agent:main:other";
-    const second = secondPane.subscribeMessages(otherKey, { initialHistory });
-    void second.catch(() => undefined);
-    await vi.advanceTimersByTimeAsync(0);
-    const frames = () => socket.sent.map((value) => JSON.parse(value));
-    const subscriptions = frames().filter(
-      (frame) => frame.method === "sessions.messages.subscribe",
-    );
-    expect(subscriptions).toHaveLength(2);
-    expect(subscriptions[1].params.key).toBe(otherKey);
-    const firstHistory = { ok: true, payload: { messages: ["first"] } };
-    const secondHistory = { ok: true, payload: { messages: ["second"] } };
-    const firstReply = gatewaySuccessFrame(initial.id, { key, initialHistory: firstHistory });
-    if (!otherFirst) {
-      socket.emitMessage(firstReply);
-    }
-    socket.emitMessage(
-      gatewaySuccessFrame(subscriptions[1].id, { key: otherKey, initialHistory: secondHistory }),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    await expect(second).resolves.toMatchObject({ key: otherKey, initialHistory: secondHistory });
-    const delta = {
-      sessionKey: otherKey,
-      runId: "other-run",
-      seq: 1,
-      state: "delta",
-      message: { role: "assistant", content: "Live" },
-    };
-    socket.emitMessage({ type: "event", event: "chat", payload: delta });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(received).toEqual([delta]);
-    await vi.advanceTimersByTimeAsync(11_000);
-    const final = { ...delta, state: "final", seq: 2 };
-    socket.emitMessage({ type: "event", event: "chat", payload: final });
-    expect(received).toEqual([delta, final]);
-    if (otherFirst) {
-      socket.emitMessage(firstReply);
-    }
-    await vi.advanceTimersByTimeAsync(0);
-    expect(frames().filter((frame) => frame.method === "sessions.messages.unsubscribe")).toEqual(
-      [],
-    );
-    const claimed = await first;
-    expect(claimed.key).toBe(key);
-    expect(claimed.initialHistory).toEqual(changed ? undefined : firstHistory);
-    expect(received).toEqual([delta, final]);
-    expect(socket.lastClose).toBeNull();
-    expect(wsInstances).toHaveLength(1);
-  },
-);
+  const first = order.endsWith("before claim") ? undefined : claim();
+  void first?.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(0);
+  location.href = `${href}-other`;
+  const otherKey = "agent:main:other";
+  const second = secondPane.subscribeMessages(otherKey, { initialHistory });
+  void second.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(0);
+  const frames = () => socket.sent.map((value) => JSON.parse(value));
+  const subscriptions = frames().filter((frame) => frame.method === "sessions.messages.subscribe");
+  expect(subscriptions).toHaveLength(2);
+  expect(subscriptions[1].params.key).toBe(otherKey);
+  const firstHistory = { ok: true, payload: { messages: ["first"] } };
+  const secondHistory = { ok: true, payload: { messages: ["second"] } };
+  const firstReply = gatewaySuccessFrame(initial.id, { key, initialHistory: firstHistory });
+  if (!otherFirst) {
+    socket.emitMessage(firstReply);
+  }
+  socket.emitMessage(
+    gatewaySuccessFrame(subscriptions[1].id, { key: otherKey, initialHistory: secondHistory }),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(second).resolves.toMatchObject({ key: otherKey, initialHistory: secondHistory });
+  const delta = {
+    sessionKey: otherKey,
+    runId: "other-run",
+    seq: 1,
+    state: "delta",
+    message: { role: "assistant", content: "Live" },
+  };
+  socket.emitMessage({ type: "event", event: "chat", payload: delta });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toEqual([delta]);
+  await vi.advanceTimersByTimeAsync(11_000);
+  const final = { ...delta, state: "final", seq: 2 };
+  socket.emitMessage({ type: "event", event: "chat", payload: final });
+  expect(received).toEqual([delta, final]);
+  expect(socket.lastClose).toBeNull();
+  if (order === "disconnect before claim") {
+    socket.emitClose(1006, "restart");
+    expect(takeEarlyGatewaySubscription(boot.client, key, { initialHistory })).toBeUndefined();
+    return;
+  }
+  const opening = first ?? claim();
+  if (otherFirst) {
+    socket.emitMessage(firstReply);
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(frames().filter((frame) => frame.method === "sessions.messages.unsubscribe")).toEqual([]);
+  expect(frames().filter((frame) => frame.method === "sessions.messages.subscribe")).toHaveLength(
+    2,
+  );
+  const claimed = await opening;
+  expect(claimed.key).toBe(key);
+  expect(claimed.initialHistory).toEqual(changed ? undefined : firstHistory);
+  expect(received).toEqual([delta, final]);
+  expect(socket.lastClose).toBeNull();
+  expect(wsInstances).toHaveLength(1);
+});
 
-it.each(["alone", "peer", "backoff", "timeout", "timeout-peer"])(
+it.each(["alone", "peer", "backoff", "timeout", "timeout-peer", "timeout-upgrade-peer"])(
   "retains an abandoned adopted reader through failed releases (%s)",
   async (mode) => {
     const connection = await handshake();
@@ -188,16 +197,28 @@ it.each(["alone", "peer", "backoff", "timeout", "timeout-peer"])(
     const sessions = createTestSessionCapability(gateway);
     const view = new AbortController();
     const timeout = mode.startsWith("timeout");
-    const failed = expect(
-      sessions.subscribeMessages(key, { initialHistory, signal: view.signal }),
-    ).rejects.toMatchObject({ code: timeout ? "CLIENT_TIMEOUT" : "UNAVAILABLE" });
-    view.abort();
-    socket.emitMessage(gatewaySuccessFrame(initial.id, { key }));
-    await vi.advanceTimersByTimeAsync(0);
+    const upgrade = mode === "timeout-upgrade-peer";
     const frames = (method: string) =>
       socket.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.method === method);
     const releases = () => frames("sessions.messages.unsubscribe");
     const params = { key, subscriptionId: initial.params.subscriptionId };
+    const failed = expect(
+      sessions.subscribeMessages(key, {
+        initialHistory,
+        signal: view.signal,
+        includeLiveToolOutput: upgrade,
+      }),
+    ).rejects.toMatchObject({ code: timeout ? "CLIENT_TIMEOUT" : "UNAVAILABLE" });
+    let pending = initial;
+    if (upgrade) {
+      socket.emitMessage(gatewaySuccessFrame(initial.id, { key }));
+      await vi.advanceTimersByTimeAsync(0);
+      pending = frames("sessions.messages.subscribe")[1];
+      expect(pending.params).toEqual({ ...params, includeLiveToolOutput: true });
+    }
+    view.abort();
+    socket.emitMessage(gatewaySuccessFrame(pending.id, { key }));
+    await vi.advanceTimersByTimeAsync(0);
     const busy = { code: "UNAVAILABLE", message: "busy", retryable: true, retryAfterMs: 20 };
     expect(releases()).toMatchObject([{ params }]);
     if (timeout) {
@@ -229,9 +250,10 @@ it.each(["alone", "peer", "backoff", "timeout", "timeout-peer"])(
     if (peer && timeout) {
       await vi.advanceTimersByTimeAsync(0);
       const subscriptions = frames("sessions.messages.subscribe");
-      expect(subscriptions).toHaveLength(2);
-      expect(subscriptions[1].params).toMatchObject(params);
-      socket.emitMessage(gatewaySuccessFrame(subscriptions[1].id, { key }));
+      expect(subscriptions).toHaveLength(upgrade ? 3 : 2);
+      const reader = subscriptions.at(-1);
+      expect(reader.params).toEqual(params);
+      socket.emitMessage(gatewaySuccessFrame(reader.id, { key }));
     }
     await reopened;
     sessions.dispose();

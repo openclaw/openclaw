@@ -87,7 +87,7 @@ export class EarlyGateway {
           }
           return;
         }
-        if (this.active) {
+        if (this.retained) {
           this.retire();
           if (!this.owner) {
             if (!info.willRetry) {
@@ -147,12 +147,16 @@ export class EarlyGateway {
           });
       })
       .then((subscription) => {
-        if (this.active && !this.retain(subscription)) {
+        if (this.retained && !this.retain(subscription)) {
           throw new Error("Early Gateway retired");
         }
         return subscription;
       });
     void this.subscription.catch(() => undefined);
+  }
+
+  private get retained() {
+    return this.active || Boolean(this.subscription);
   }
 
   private retain(value: unknown): boolean {
@@ -203,15 +207,17 @@ export class EarlyGateway {
     drop?: Release,
   ) {
     const pending = this.subscription;
-    if (this.draining || pending === null) {
+    if (pending === null) {
       return null;
     }
     if (globalThis.location?.href !== this.location) {
-      if (pending || !owns?.()) {
+      if (!owns?.()) {
         this.fallback();
         throw new Error("Early Gateway route changed");
       }
-    } else if (key !== this.sessionKey || options.agentId?.trim() || options.mode) {
+      this.drain();
+    }
+    if (key !== this.sessionKey || options.agentId?.trim() || options.mode) {
       return null;
     }
     if (!pending) {
@@ -242,6 +248,7 @@ export class EarlyGateway {
           .acquire(this.sessionKey, {
             includeApprovals: subscription.includeApprovals,
             includeLiveToolOutput: true,
+            releaseOnTimeout: this.drop,
           });
         if (
           !live() ||
@@ -267,6 +274,9 @@ export class EarlyGateway {
   }
 
   private drain() {
+    if (!this.subscription) {
+      boots.delete(this.client);
+    }
     if (this.draining) {
       return;
     }
@@ -287,14 +297,13 @@ export class EarlyGateway {
         this.active = false;
         clearTimeout(this.timeout);
         this.bytes = 0;
-        boots.delete(this.client);
       }
     };
     queueMicrotask(next);
   }
 
   private fallback() {
-    if (!this.active) {
+    if (!this.retained) {
       return;
     }
     this.retire();

@@ -278,7 +278,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
             initialHistory,
             signal,
             retainFailedCleanup,
-            releaseOnTimeout: drop,
+            releaseOnTimeout: initialHistory && drop,
           }));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
