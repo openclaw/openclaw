@@ -320,7 +320,7 @@ public actor GatewayChannelActor {
                     shouldReconnect: true)
                 return
             }
-            if self.isConnected(connectionGeneration: generation) { self.inboundFrameCount &+= 1 }
+            self.recordPong(generation: generation)
         } else if self.reconnectTask != nil {
             self.clearConnectFailureBackoff()
         }
@@ -583,18 +583,26 @@ public actor GatewayChannelActor {
         }
     }
 
+    private func recordPong(generation: UInt64) {
+        if self.isConnected(connectionGeneration: generation) { self.inboundFrameCount &+= 1 }
+    }
+
     private func ping(_ task: WebSocketTaskBox, generation: UInt64) async throws {
         if let activePing, activePing.generation == generation {
             guard activePing.inbound == self.inboundFrameCount else { return }
             return try await activePing.task.value
         }
-        let ping = Task { try await task.sendPing() }
+        let ping = Task {
+            try await task.sendPing(timeout: WebSocketTaskBox.pingTimeout) { [weak self] in
+                Task { await self?.recordPong(generation: generation) }
+            }
+        }
         self.activePing = (generation, self.inboundFrameCount, ping)
         defer {
             if self.activePing?.generation == generation { self.activePing = nil }
         }
         try await ping.value
-        if self.isConnected(connectionGeneration: generation) { self.inboundFrameCount &+= 1 }
+        self.recordPong(generation: generation)
     }
 
     private func checkSilentSend(id: String, generation: UInt64) async {
