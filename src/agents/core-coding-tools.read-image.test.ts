@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { createTinyJpegBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
 import { encodePngRgba } from "../media/png-encode.js";
@@ -395,6 +396,54 @@ it("checks a wide PNG without a second encode for the viewer", async () => {
   using optimize = vi.spyOn(media, "optimizeImageBufferForWebMedia");
   expect(await notice("large.png")).toContain("view_image");
   expect(optimize).not.toHaveBeenCalled();
+});
+
+it("does not resolve a donor transport to suggest a viewer for an unlisted model", async () => {
+  const root = tempDirs.make("read-cold-transport-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const { withViewer, notice } = imageTools(
+    root,
+    undefined,
+    undefined,
+    { maxBytes: 4096 },
+    root,
+    "proof/claude-haiku-4-5",
+  );
+  finalizeAgentToolAvailability(withViewer);
+  const transport = await import("./embedded-agent-runner/model.provider-transport.js");
+  using resolve = vi.spyOn(transport, "resolveProviderTransport").mockImplementation(() => {
+    throw new Error("the read hint must not load provider transports");
+  });
+  expect(await notice("pixel.png")).not.toContain("view_image");
+  expect(resolve).not.toHaveBeenCalled();
+});
+
+it("omits the hint when a transparent PNG cannot fit its compressed stream", async () => {
+  const root = tempDirs.make("read-transparent-");
+  const transparent = encodePngRgba(Buffer.from([0, 255, 0, 0]), 1, 1);
+  await fs.writeFile(path.join(root, "pixel.png"), transparent);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, { maxBytes: 60 });
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("pixel.png")).not.toContain("view_image");
+});
+
+it("does not offer to re-encode a JPEG below its minimum header size", async () => {
+  const root = tempDirs.make("read-small-jpeg-");
+  await fs.writeFile(path.join(root, "pixel.jpg"), createTinyJpegBuffer());
+  const { withViewer, notice } = imageTools(root, undefined, undefined, { maxBytes: 100 });
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("pixel.jpg")).not.toContain("view_image");
+});
+
+it("still suggests a transparent PNG that fits without encoding", async () => {
+  const root = tempDirs.make("read-transparent-");
+  const transparent = encodePngRgba(Buffer.from([0, 255, 0, 0]), 1, 1);
+  await fs.writeFile(path.join(root, "pixel.png"), transparent);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, {
+    maxBytes: transparent.length,
+  });
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("pixel.png")).toContain("view_image");
 });
 
 it("checks the model output budget for a PNG that needs encoding", async () => {

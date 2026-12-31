@@ -133,6 +133,7 @@ export async function prepareImageCompressionPolicy(params: {
         cfg: params.cfg,
         workspaceDir: params.workspaceDir,
         includeRuntimeDiscovery: true,
+        allowTransportDonors: false,
         ...(runtime ? { metadataSnapshot: runtime.metadataSnapshot } : {}),
       });
       const input = resolveProviderModelInput({
