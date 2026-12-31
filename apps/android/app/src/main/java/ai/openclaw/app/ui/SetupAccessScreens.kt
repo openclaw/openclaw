@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -45,11 +47,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -352,9 +356,15 @@ internal fun NodeAccessRequestScreen(
     )
     NodeCapabilityPanel(action)
     if (action.errorText != null) {
+      // A long feature list would otherwise leave the failure below the fold, as if nothing happened.
+      val requester = remember { BringIntoViewRequester() }
+      LaunchedEffect(action.errorText) {
+        withFrameNanos {}
+        requester.bringIntoView()
+      }
       ClawStatusStrip(
         text = nativeString("Couldn’t request access from \$gatewayName", gatewayName),
-        modifier = SettingsMargin(top = 4.dp, bottom = 4.dp).then(Modifier.padding(horizontal = 8.dp)),
+        modifier = SettingsMargin(top = 4.dp, bottom = 4.dp).then(Modifier.bringIntoViewRequester(requester).padding(horizontal = 8.dp)),
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
         status = ClawStatus.Danger,
         actionLabel = nativeString("Use computer"),
