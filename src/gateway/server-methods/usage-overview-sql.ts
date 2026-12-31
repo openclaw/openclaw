@@ -26,6 +26,7 @@ import type {
   SessionsUsageOverview,
   SessionUsageCreator,
   UsageFilterOptionCounts,
+  UsageCreatorModelCheck,
 } from "../../shared/usage-types.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { SessionActorProfileIdentity } from "../session-identity-projection.js";
@@ -37,6 +38,7 @@ type AgentOverview = Extract<UsageOverviewSqlLoad, { report: unknown }> & { agen
 
 export type UsageOverviewSqlSummary = {
   creatorModelUsage?: SessionsUsageOverview["creatorModelUsage"];
+  creatorModelChecks?: UsageCreatorModelCheck[];
   usage: Array<NonNullable<SessionUsageEntry["usage"]>>;
   attribution: SessionsUsageAggregates;
   population: number;
@@ -326,6 +328,16 @@ export function summarizeUsageOverviewSql(params: {
     const creatorOf = (group: UsageOverviewSqlCreator) =>
       projectSqlCreator(group, agent.agentId, creatorKeys, profiles, params.config);
     if (modelTokens) {
+      for (const group of report.creatorModelChecks ?? []) {
+        (summary.creatorModelChecks ??= []).push({
+          agentId: agent.agentId,
+          creatorKey: creatorOf(group).key,
+          sessionId: group.sessionId,
+          sessionFile: group.sessionFile,
+          possibleTokens: group.possibleTokens,
+          calls: group.calls,
+        });
+      }
       for (const group of report.creatorModelTokens ?? []) {
         const { key } = creatorOf(group);
         modelTokens.set(key, (modelTokens.get(key) ?? 0) + group.tokens);

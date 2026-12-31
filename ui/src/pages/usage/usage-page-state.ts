@@ -140,7 +140,7 @@ export function createUsagePage(context: ApplicationContext) {
     notify,
     () => (gateway.connected && canReadUsage() ? gateway.client : null),
     currentQuery,
-    isCurrentQuery,
+    (query) => isCurrentQuery(query, "filterOptions"),
     usageLoading,
   );
 

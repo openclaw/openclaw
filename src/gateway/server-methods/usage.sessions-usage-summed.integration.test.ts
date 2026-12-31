@@ -431,6 +431,90 @@ it("reloads a keyed read after any session is created, since a new exact key can
   );
 });
 
+it.each([false, true])(
+  "recovers merged model identities without replacing a deleted session's spend (archive: %s)",
+  async (archive) => {
+    await withOpenClawTestState({ label: "usage-merged-model" }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      const config = await captureRuntimeConfigAsyncReader()();
+      const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+      const target = dashboardScope("legacy-pair", storePath);
+      const now = Math.floor((Date.now() - 900_000) / 900_000) * 900_000 + 10_000;
+      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+      const missing = usageMessage(20, now + 10);
+      Reflect.deleteProperty(missing, "model");
+      await persistSessionTranscriptTurn(target, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [
+          { message: { ...usageMessage(80, now), model: "unknown" }, now },
+          { message: missing, now: now + 10 },
+        ],
+      });
+      await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+      const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+      expect(
+        db.prepare("SELECT model, total_tokens FROM session_usage_models ORDER BY model").all(),
+      ).toMatchObject([
+        { model: "", total_tokens: 20 },
+        { model: "unknown", total_tokens: 80 },
+      ]);
+      db.exec(
+        "DELETE FROM session_usage_models WHERE model = ''; UPDATE session_usage_models SET calls = 2, total_tokens = 100, input = 100, total_cost = 0.02, input_cost = 0.02 WHERE model = 'unknown'",
+      );
+      using uncached = spyOnUncachedUsage();
+      const read = (creatorModel: UsageCreatorModel, query?: string) =>
+        readUsage(
+          { agentId: "main", range: "7d", projection: "overview", creatorModel, query },
+          undefined,
+          config,
+        );
+      for (const query of [undefined, "provider:fixture"]) {
+        for (const [model, tokens] of [
+          ["unknown", 80],
+          [null, 20],
+        ] as const) {
+          const report = await read({ provider: "fixture", model }, query);
+          expect(report).not.toHaveProperty("creatorModelChecks");
+          expect(report.totals).toMatchObject({ totalTokens: 100, totalCost: 0.02 });
+          expect(report.overview?.creatorModelUsage?.rows).toEqual([
+            { key: '["unknown"]', tokens },
+          ]);
+        }
+      }
+      await deleteSessionEntryLifecycle({
+        agentId: "main",
+        storePath,
+        target: { canonicalKey: target.sessionKey, storeKeys: [target.sessionKey] },
+        archiveTranscript: archive,
+        deleteTranscriptWithoutArchive: !archive,
+      });
+      if (archive) {
+        await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+      }
+      for (const model of ["unknown", null]) {
+        const report = await read({ model });
+        expect(report.totals).toMatchObject({ totalTokens: 100, totalCost: 0.02 });
+        expect(report.overview?.creatorModelUsage?.rows).toEqual(
+          archive ? [{ key: '["unknown"]', tokens: model === null ? 20 : 80 }] : undefined,
+        );
+        expect(report).not.toHaveProperty("creatorModelChecks");
+      }
+      expect((await read({ provider: "fixture" })).overview?.creatorModelUsage?.rows).toEqual([
+        { key: '["unknown"]', tokens: 100 },
+      ]);
+      expect(
+        db
+          .prepare(
+            "SELECT model, calls, total_tokens FROM session_usage_models JOIN session_usage_sources USING(source_id) WHERE session_id = 'legacy-pair' AND rollup_key LIKE 'sqlite:%'",
+          )
+          .all(),
+      ).toMatchObject([{ model: "unknown", calls: 2, total_tokens: 100 }]);
+      uncached.mockRestore();
+    });
+  },
+);
+
 it("scopes selected model totals to visible creators across pages and access changes", async () => {
   await withOpenClawTestState(
     { label: "usage-fallback-grant", prepareProfileCatalog: true },

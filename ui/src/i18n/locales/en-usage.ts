@@ -122,6 +122,8 @@ const enUsage = {
       modelNotRecorded: "Model not recorded",
       providerNotRecorded: "Provider not recorded",
       modelEmpty: "No tokens recorded for this selection.",
+      modelUnsplit:
+        "This usage can’t be split by model or provider. The report total still includes it.",
       modelUnavailable:
         "Couldn’t load token usage for this selection. Select Refresh to try again.",
       select: "Filter by session creator",

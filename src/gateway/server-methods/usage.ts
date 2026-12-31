@@ -91,6 +91,7 @@ import {
   loadUsageSessionSummaries,
   runUsageAgentTasks,
   withUsageRequestBudget,
+  verifyUsageCreatorModel,
 } from "./usage-session-loading.js";
 import {
   loadUsageSessionContext,
@@ -792,6 +793,33 @@ export const usageHandlers: GatewayRequestHandlers = {
               totals: accumulator.totals,
               aggregates: accumulator.finish(),
             };
+      }
+      if ("overview" in slice && slice.overview.creatorModelUsage) {
+        const checks = slice.creatorModelChecks ?? result.summed?.creatorModelChecks;
+        if (checks?.length) {
+          const usage = await verifyUsageCreatorModel({
+            config,
+            startMs,
+            endMs,
+            dayBucket,
+            includeUntimestamped,
+            read: budget.read,
+            usage: slice.creatorModelChecks
+              ? { ...slice.overview.creatorModelUsage, rows: [] }
+              : slice.overview.creatorModelUsage,
+            checks,
+            selectedDays: p.selectedDays,
+            source: (agentId, key) => sourcesByAgent.get(agentId)?.get(key),
+          });
+          const { creatorModelChecks: _checks, ...verified } = slice;
+          slice = {
+            ...verified,
+            overview: {
+              ...verified.overview,
+              creatorModelUsage: snapshotIsCurrent() ? usage : undefined,
+            },
+          };
+        }
       }
       const selection = p.selectedSessions?.length ? new Set(p.selectedSessions) : undefined;
       const explicit =

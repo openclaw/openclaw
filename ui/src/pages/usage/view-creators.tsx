@@ -142,13 +142,20 @@ function CreatorModelPicker(
 ) {
   const key = (scope?: CreatorModel) =>
     scope ? JSON.stringify({ model: scope.model, provider: scope.provider }) : "";
+  const choices = (id: string | undefined) =>
+    !id || id === "unknown" ? [id || null, id ? null : "unknown"] : [id];
   const scopes = createMemo(() => {
     const optionsByKey = new Map<string, CreatorModel>();
     for (const row of props.models) {
-      const model = row.model ?? null;
-      const provider = row.provider ?? null;
-      for (const scope of [{ model }, { provider }, { model, provider }]) {
-        optionsByKey.set(key(scope), scope);
+      for (const model of choices(row.model)) {
+        for (const provider of choices(row.provider)) {
+          if (model === null && provider === null) {
+            continue;
+          }
+          for (const scope of [{ model }, { provider }, { model, provider }]) {
+            optionsByKey.set(key(scope), scope);
+          }
+        }
       }
     }
     return optionsByKey;
@@ -317,7 +324,9 @@ export function UsageCreators(props: UsageCreatorsProps) {
                       ? t("usage.creators.modelEmpty")
                       : props.modelScope?.loading
                         ? t("usage.loading.badge")
-                        : t("usage.creators.modelUnavailable")}
+                        : props.modelScope?.unavailable
+                          ? t("usage.creators.modelUnsplit")
+                          : t("usage.creators.modelUnavailable")}
                   </p>
                 )
               }

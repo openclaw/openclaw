@@ -1,5 +1,9 @@
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
+import {
+  countCreatorModelTokens,
+  type UsageCreatorModelVerification,
+} from "../shared/usage-creator-model.js";
 import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { sha256Hex } from "./crypto-digest.js";
 import {
@@ -182,6 +186,32 @@ export async function replayUsageCostReportEntry(params: {
   return { ...canonical, scannedAt: cached.scannedAt };
 }
 
+function needsModelReplay(
+  rollup: SessionUsageRollupData,
+  params: {
+    verifyCreatorModel?: UsageCreatorModelVerification;
+    includeUntimestamped?: boolean;
+    dayBucket: UsageDailyBucket;
+  },
+) {
+  const pair = params.verifyCreatorModel;
+  if (!pair) {
+    return false;
+  }
+  const days = pair.selectedDays?.length ? new Set(pair.selectedDays) : undefined;
+  const calendar = days && createUsageCalendar(params.dayBucket);
+  return (
+    (!days &&
+      params.includeUntimestamped &&
+      countCreatorModelTokens(rollup.untimestamped.models, pair).needsCheck) ||
+    Object.values(rollup.buckets).some(
+      (bucket) =>
+        (!days || days.has(calendar!.at(bucket.firstTimestampMs ?? bucket.timestampMs).date)) &&
+        countCreatorModelTokens(bucket.models, pair).needsCheck,
+    )
+  );
+}
+
 export async function readUsageCostReportEntry(params: {
   prepared: ReturnType<typeof prepareUsageCostReportEntry>;
   file: UsageCostTranscriptFile | undefined;
@@ -192,6 +222,8 @@ export async function readUsageCostReportEntry(params: {
   throwIfCancelled: () => void;
   replayBudget: { remainingBytes: number; deadline: number };
   cacheBudget: { remainingBytes: number };
+  includeUntimestamped?: boolean;
+  verifyCreatorModel?: UsageCreatorModelVerification;
 }): Promise<UsageCostRollupEntry | null | undefined> {
   const { file, scan } = params;
   params.throwIfCancelled();
@@ -203,7 +235,7 @@ export async function readUsageCostReportEntry(params: {
     params.cacheBudget,
   );
   params.throwIfCancelled();
-  if (!cached || !envelope?.projection) {
+  if (!cached || (!envelope?.projection && !needsModelReplay(cached.rollup, params))) {
     return cached;
   }
   if (!file) {
@@ -211,7 +243,7 @@ export async function readUsageCostReportEntry(params: {
   }
   const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
   const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
-  if (selected) {
+  if (selected && envelope?.projection) {
     const startMonth = Number.isFinite(startMs)
       ? `${new Date(startMs).toISOString().slice(0, 7)}-01`
       : "";
@@ -250,7 +282,9 @@ export async function readUsageCostReportEntry(params: {
         dayBucket: params.dayBucket,
       })
     ) {
-      return { ...cached, rollup };
+      if (!needsModelReplay(rollup, params)) {
+        return { ...cached, rollup };
+      }
     }
   }
   return replayUsageCostReportEntry({
@@ -376,6 +410,7 @@ export async function projectUsageCostSessionsInWorker(params: {
         const fromTables = tableEntries.get(row.key);
         if (fromTables) {
           if (
+            !needsModelReplay(fromTables.rollup, operation) &&
             areRollupBucketsAlignedToRange({
               buckets: fromTables.rollup.buckets,
               startMs,
@@ -404,6 +439,8 @@ export async function projectUsageCostSessionsInWorker(params: {
           replayBudget,
           cacheBudget,
           scan,
+          verifyCreatorModel: operation.verifyCreatorModel,
+          includeUntimestamped: operation.includeUntimestamped,
           prepared: entries.get(row.key)!,
           file: filesByPath.get(row.key),
         });

@@ -162,6 +162,17 @@ export type UsageFilterOptionCounts = Record<
   Record<string, number>
 >;
 
+export type UsageCreatorModelCheck = {
+  creatorKey: string;
+  agentId?: string;
+  key?: string;
+  sessionId?: string;
+  sessionFile?: string;
+  possibleTokens: number;
+  calls: number;
+};
+
 export type UsageOverviewSlice = Pick<SessionsUsageResult, "sessions" | "totals" | "aggregates"> & {
   overview: SessionsUsageOverview;
+  creatorModelChecks?: UsageCreatorModelCheck[];
 };

@@ -112,10 +112,17 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  "retains expanded creators through both stages of a search (scoped: %s)",
-  async (scoped) => {
-    const many = Array.from({ length: 9 }, (_, i) => session("Person" + i, [["first", i + 1]]));
+it.each([
+  [false, 0],
+  [true, 0],
+  [true, 50],
+] as const)(
+  "retains expanded creators through both stages of a search (scoped: %s, offset: %i)",
+  async (scoped, offset) => {
+    const many = Array.from({ length: offset + 9 }, (_, i) => ({
+      ...session("Person" + (i % 9), [["first", i + 1]]),
+      key: "agent:main:example-" + i,
+    }));
     const held = Promise.withResolvers<ReturnType<typeof report>>();
     const breakdown = Promise.withResolvers<ReturnType<typeof report>>();
     const pair = { model: "shared", provider: "first" };
@@ -129,6 +136,11 @@ it.each([false, true])(
       }
       return params.creatorModel ? breakdown.promise : held.promise;
     });
+    if (offset) {
+      page.read().callbacks.display.onPageChange(offset);
+      await settleUsagePage(page);
+      expect(page.read().data.overview?.offset).toBe(offset);
+    }
     if (scoped) {
       await pick(page.element, "shared, first");
       await waitForSolid(() => expect(cells(page.element)).toHaveLength(9));
@@ -142,6 +154,7 @@ it.each([false, true])(
     expect(more.closest("[hidden][inert]")).not.toBeNull();
     held.resolve(report({ query }, many));
     await settleUsagePage(page);
+    expect(page.read().data.overview?.offset).toBe(0);
     if (scoped) {
       expect(more.isConnected).toBe(true);
       expect(more.closest("[hidden][inert]")).not.toBeNull();
@@ -183,6 +196,37 @@ it("distinguishes a recorded unknown ID from missing metadata in either dimensio
     await pick(page.element, label);
     await waitForSolid(() => expect(cells(page.element)).toEqual([tokens]));
   }
+});
+
+it("makes both sides of a merged legacy identity reachable without inventing a split", async () => {
+  const source = [
+    session("Alex", [
+      ["cloud", 80, "unknown"],
+      ["cloud", 20, null],
+    ]),
+  ];
+  const legacy = report({}, [session("Alex", [["cloud", 100, "unknown"]])]);
+  legacy.aggregates.byModel[0]!.count = 2;
+  let available = true;
+  const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    return params?.creatorModel && available ? report(params, source) : structuredClone(legacy);
+  });
+  await pick(page.element, "Model not recorded, cloud");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
+  await pick(page.element, "unknown, cloud");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["80"]));
+  available = false;
+  await page.refresh();
+  await waitForSolid(() =>
+    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
+      "can’t be split",
+    ),
+  );
+  expect(cells(page.element)).toEqual([]);
+  expect(page.read().data.totals?.totalTokens).toBe(100);
 });
 
 it("keeps exact provider/model token rankings local to Started by and restores all columns without a read", async () => {

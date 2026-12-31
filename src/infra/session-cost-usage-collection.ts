@@ -66,6 +66,7 @@ export type UsageCostCollectionAccess = {
 
 type UsageCostJsonlSource = {
   kind: "jsonl";
+  recordedArchive?: true;
   aliases?: string[];
   sourcePath: string;
   sessionId?: string;
@@ -217,6 +218,7 @@ async function listUsageCountedTranscriptFileSources(
         const stats = await fs.promises.stat(filePath);
         return {
           kind: "jsonl",
+          ...(archives.has(entry.name) ? { recordedArchive: true as const } : {}),
           sourcePath: filePath,
           sessionId:
             archives.get(entry.name)?.sessionId ??
@@ -347,6 +349,7 @@ export async function listUsageCountedTranscriptFiles(
     sessionId?: string;
     mtimeMs: number;
     observed: UsageCostTranscriptFile;
+    recordedArchive?: true;
   }>
 > {
   const files = await listUsageCountedTranscriptFileSources(normalizeAgentId(agentId), {
@@ -359,6 +362,7 @@ export async function listUsageCountedTranscriptFiles(
   return files.map((file) => {
     const observed = usageCostTranscriptSourceFile(file);
     return {
+      recordedArchive: file.recordedArchive,
       rollupKey: observed.filePath,
       sessionFile: observed.sourcePath,
       sessionId: observed.sessionId,

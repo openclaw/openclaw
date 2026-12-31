@@ -6,6 +6,7 @@ import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.j
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
 import { createPermitPool } from "../shared/permit-pool.js";
+import type { UsageCreatorModelVerification } from "../shared/usage-creator-model.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -480,6 +481,7 @@ type SessionCostReadParams = {
   requestRefresh?: boolean;
   maxPublicationWaitMs?: number;
   reportBudgetBytes?: number;
+  verifyCreatorModel?: UsageCreatorModelVerification;
 };
 
 export async function loadSessionCostSummariesFromCache(params: SessionCostReadParams): Promise<{
@@ -509,12 +511,14 @@ export async function loadCapturedSessionCostSummariesFromCache(
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
   const { databasePath, storePath } = prepared.location;
   const { missing, record } = collectMissingTranscripts();
-  await flushPendingUsageCostRefresh(
-    prepared,
-    record,
-    params.sessions.map((session) => session.sessionFile),
-    params.maxPublicationWaitMs,
-  );
+  if (!params.verifyCreatorModel) {
+    await flushPendingUsageCostRefresh(
+      prepared,
+      record,
+      params.sessions.map((session) => session.sessionFile),
+      params.maxPublicationWaitMs,
+    );
+  }
   const pricingFingerprint = await resolveUsageCostPricingFingerprint(
     prepared.config,
     prepared.agentDir,
@@ -527,6 +531,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
     endMs: params.endMs,
     includeUntimestamped: params.includeUntimestamped,
     reportBudgetBytes: params.reportBudgetBytes,
+    verifyCreatorModel: params.verifyCreatorModel,
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
   });
   if (result.kind !== "sessions") {

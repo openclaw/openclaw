@@ -6,6 +6,7 @@ import {
 import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
+import { ambiguousUsageId, countCreatorModelTokens } from "./usage-creator-model.js";
 import { extractQueryTerms } from "./usage-query.js";
 import {
   sessionRowTotals,
@@ -17,6 +18,7 @@ import type {
   SessionsUsageAggregates,
   SessionsUsageOverview,
   UsageCreatorModel,
+  UsageCreatorModelCheck,
   UsageFilterOptionCounts,
   UsageOverviewOptions,
   UsageOverviewSlice,
@@ -441,22 +443,23 @@ function creatorModelUsage(
   rows: readonly SessionUsageEntry[],
   pair: UsageCreatorModel,
   days: ReadonlySet<string>,
+  checks: UsageCreatorModelCheck[],
 ): NonNullable<SessionsUsageOverview["creatorModelUsage"]> {
   const tokensByCreator = new Map<string, number>();
-  for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage } of rows) {
+  for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, agentId, key } of rows) {
     const entries = days.size ? usage?.dailyModelUsage : usage?.modelUsage;
-    for (const entry of entries ?? []) {
-      if (
-        (pair.provider !== undefined && (entry.provider ?? null) !== pair.provider) ||
-        (pair.model !== undefined && (entry.model ?? null) !== pair.model)
-      ) {
-        continue;
-      }
-      if ("date" in entry && !days.has(entry.date)) {
-        continue;
-      }
-      const amount = "tokens" in entry ? entry.tokens : entry.totals.totalTokens;
-      tokensByCreator.set(creatorKey, (tokensByCreator.get(creatorKey) ?? 0) + amount);
+    const count = countCreatorModelTokens(entries ?? [], pair, days);
+    if (count.calls && (ambiguousUsageId(pair.provider) || ambiguousUsageId(pair.model))) {
+      checks.push({
+        creatorKey,
+        agentId,
+        key,
+        possibleTokens: count.possibleTokens,
+        calls: count.calls,
+      });
+    }
+    if (count.tokens !== undefined) {
+      tokensByCreator.set(creatorKey, (tokensByCreator.get(creatorKey) ?? 0) + count.tokens);
     }
   }
   return { ...pair, rows: Array.from(tokensByCreator, ([key, tokens]) => ({ key, tokens })) };
@@ -559,9 +562,17 @@ export function buildUsageOverview(params: {
   const toRow = (session: SessionUsageEntry) =>
     params.compact === false ? session : compactUsageOverviewSession(session, days);
   const accumulator = createUsageAggregateAccumulator(days);
+  const creatorModelChecks: UsageCreatorModelCheck[] = [];
   const overview: SessionsUsageOverview = {
     ...(options.creatorModel
-      ? { creatorModelUsage: creatorModelUsage(scoped, options.creatorModel, days) }
+      ? {
+          creatorModelUsage: creatorModelUsage(
+            scoped,
+            options.creatorModel,
+            days,
+            creatorModelChecks,
+          ),
+        }
       : {}),
     total: roster.length,
     unfilteredSessionCount: sessions.length,
@@ -648,6 +659,7 @@ export function buildUsageOverview(params: {
     }
   }
   return {
+    ...(creatorModelChecks.length ? { creatorModelChecks } : {}),
     sessions: usageOverviewPage(roster, options).map(toRow),
     totals,
     aggregates,
@@ -849,6 +861,7 @@ export function buildSummedUsageOverview(params: {
   });
   return {
     sessions,
+    ...(scoped.creatorModelChecks ? { creatorModelChecks: scoped.creatorModelChecks } : {}),
     totals: scoped.totals,
     aggregates: scoped.aggregates,
     overview: {

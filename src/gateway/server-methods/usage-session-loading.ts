@@ -22,8 +22,16 @@ import {
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
+import {
+  countCreatorModelTokens,
+  type UsageCreatorModelVerification,
+} from "../../shared/usage-creator-model.js";
 import { usageOverviewRowKey } from "../../shared/usage-overview.js";
-import type { SessionUsageEntry } from "../../shared/usage-types.js";
+import type {
+  SessionUsageEntry,
+  SessionsUsageOverview,
+  UsageCreatorModelCheck,
+} from "../../shared/usage-types.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -106,6 +114,7 @@ export function mergeUsageCacheStatus(
 
 export async function loadUsageSessionSummaries(params: {
   entries: UsageSessionSummaryTarget[];
+  verifyCreatorModel?: UsageCreatorModelVerification;
   read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
   config: OpenClawConfig;
   startMs: number;
@@ -164,6 +173,9 @@ export async function loadUsageSessionSummaries(params: {
               dayBucket,
               maxPublicationWaitMs: Math.max(0, publicationDeadline - monotonicNow()),
               reportBudgetBytes,
+              ...(params.verifyCreatorModel
+                ? { verifyCreatorModel: params.verifyCreatorModel, requestRefresh: false }
+                : {}),
             }),
           () => ({
             summaries: batch.map(() => null),
@@ -207,6 +219,64 @@ export async function loadUsageSessionSummaries(params: {
   );
 
   return { summaries: usageByEntryIndex, computing, cacheStatus };
+}
+
+export async function verifyUsageCreatorModel(
+  params: Omit<Parameters<typeof loadUsageSessionSummaries>[0], "entries"> & {
+    usage: NonNullable<SessionsUsageOverview["creatorModelUsage"]>;
+    checks: UsageCreatorModelCheck[];
+    source: (agentId: string, key: string) => UsageSessionSummaryTarget | undefined;
+    selectedDays?: string[];
+  },
+): Promise<SessionsUsageOverview["creatorModelUsage"]> {
+  const entries: UsageSessionSummaryTarget[] = [];
+  for (const check of params.checks) {
+    const entry =
+      check.agentId &&
+      (check.key !== undefined
+        ? params.source(check.agentId, check.key)
+        : check.sessionFile
+          ? {
+              agentId: check.agentId,
+              sessionFile: check.sessionFile,
+              sessionId: check.sessionId ?? "",
+              instances: [{ sessionFile: check.sessionFile, sessionId: check.sessionId ?? "" }],
+            }
+          : undefined);
+    if (!entry) {
+      return undefined;
+    }
+    entries.push(entry);
+  }
+  const loaded = await loadUsageSessionSummaries({
+    ...params,
+    entries,
+    verifyCreatorModel: {
+      provider: params.usage.provider,
+      model: params.usage.model,
+      selectedDays: params.selectedDays,
+    },
+  });
+  const days = new Set(params.selectedDays);
+  const byCreator = new Map(params.usage.rows.map(({ key, tokens }) => [key, tokens]));
+  for (const [i, check] of params.checks.entries()) {
+    const summary = loaded.summaries[i];
+    if (!summary || loaded.computing[i] || summary.staleSince !== undefined) {
+      return undefined;
+    }
+    const { possibleTokens, calls, tokens } = countCreatorModelTokens(
+      (days.size ? summary.dailyModelUsage : summary.modelUsage) ?? [],
+      params.usage,
+      days,
+    );
+    if (possibleTokens !== check.possibleTokens || calls !== check.calls) {
+      return undefined;
+    }
+    if (tokens !== undefined) {
+      byCreator.set(check.creatorKey, (byCreator.get(check.creatorKey) ?? 0) + tokens);
+    }
+  }
+  return { ...params.usage, rows: Array.from(byCreator, ([key, tokens]) => ({ key, tokens })) };
 }
 
 export async function loadUsageOverviewSummaries(params: {

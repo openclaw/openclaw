@@ -13,7 +13,7 @@ export function createCreatorModelScope(
   notify: () => void,
   client: () => GatewayBrowserClient | null,
   currentQuery: () => SessionUsageQuery,
-  isCurrent: (query: SessionUsageQuery) => boolean,
+  matchesFilters: (query: SessionUsageQuery) => boolean,
   overviewLoading: () => boolean,
 ) {
   let model: CreatorModel | undefined;
@@ -21,7 +21,7 @@ export function createCreatorModelScope(
     | {
         query: SessionUsageQuery;
         partial: boolean;
-        usage: NonNullable<NonNullable<SessionsUsageResult["overview"]>["creatorModelUsage"]>;
+        usage: NonNullable<SessionsUsageResult["overview"]>["creatorModelUsage"];
         groups: SessionsUsageResult["aggregates"]["byCreator"];
       }
     | undefined;
@@ -29,7 +29,7 @@ export function createCreatorModelScope(
   function accept(query: SessionUsageQuery, result: SessionsUsageResult) {
     const usage = result.overview?.creatorModelUsage;
     report =
-      usage && sameCreatorModel(usage, model)
+      !usage || sameCreatorModel(usage, model)
         ? {
             query,
             usage,
@@ -84,21 +84,17 @@ export function createCreatorModelScope(
         return null;
       }
       const loading = overviewLoading() || request.pending;
-      const matches = report && isCurrent(report.query);
-      const retained = Boolean(
-        report &&
-        !matches &&
-        loading &&
-        isCurrent({ ...report.query, query: currentQuery().query }),
-      );
-      const current = matches || retained ? report : undefined;
+      const inScope = report && matchesFilters(report.query);
+      const sameSearch = report?.query.query === currentQuery().query;
+      const current = inScope && (sameSearch || loading) ? report : undefined;
       return {
         model,
-        rows: current?.usage.rows,
+        rows: current?.usage?.rows,
+        unavailable: Boolean(current && !current.usage),
         partial: current?.partial,
         groups: current?.groups,
         loading,
-        retained,
+        retained: Boolean(current && !sameSearch),
       };
     },
   };
