@@ -8729,13 +8729,30 @@ class NodeRuntime internal constructor(
   ): GatewayExecApprovalSnapshot {
     val method = methodsSnapshot.approvalRpcFamily.method("get")
     val canonical = methodsSnapshot.approvalRpcFamily == GatewayApprovalRpcFamily.Canonical
-    val response =
+    suspend fun read(includeReviewEvidence: Boolean) =
       requestGatewayApprovalData(
         gatewayScope = gatewayScope,
         methodsSnapshot = methodsSnapshot,
         method = method,
-        paramsJson = buildGatewayExecApprovalGetParams(id, canonical).toString(),
+        paramsJson = buildGatewayExecApprovalGetParams(id, includeReviewEvidence).toString(),
       )
+    val response =
+      try {
+        read(canonical)
+      } catch (err: GatewayRequestRejected) {
+        val error = err.gatewayError
+        if (
+          !canonical ||
+          error.code != "INVALID_REQUEST" ||
+          error.message != "invalid approval.get params" ||
+          error.details != null ||
+          error.retryable ||
+          error.retryAfterMs != null
+        ) {
+          throw err
+        }
+        read(false)
+      }
     return if (canonical) {
       parseGatewayExecApprovalGetPayload(response, json, expectedId = id)
     } else {

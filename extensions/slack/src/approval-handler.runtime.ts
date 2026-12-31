@@ -231,7 +231,7 @@ function buildSlackApprovalPayload(
     return { cut, escaped };
   };
   const { cut: bodyCut, escaped: bodyPreview } = escapeBodyWithin(APPROVAL_TEXT_LIMIT);
-  const incomplete =
+  let incomplete =
     login &&
     (bodyCut !== bodyText ||
       description.length > APPROVAL_TEXT_LIMIT ||
@@ -240,6 +240,7 @@ function buildSlackApprovalPayload(
   const display = view.phase === "pending" ? loginApprovalDisplay(view, incomplete) : undefined;
   if (display && !display.offersAlways) {
     description = escapeSlackMrkdwn(display.warningText);
+    incomplete ||= description.length > APPROVAL_TEXT_LIMIT;
     metadataLines = formatMetadata(display.metadata);
   }
   if (incomplete) {

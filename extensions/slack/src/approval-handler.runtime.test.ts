@@ -278,6 +278,26 @@ describe("slackApprovalNativeRuntime", () => {
     expect(payload.text).not.toContain("<!here>");
   });
 
+  it.each(["x".repeat(4000), "&".repeat(1100)])(
+    "bounds the escaped warning when a missing directory leaves only Deny",
+    async (extra) => {
+      const warning =
+        "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+      const payload = await buildPendingPayload({
+        approvalKind: "exec",
+        approvalId: "req-incomplete",
+        commandText: "echo ok",
+        warningText: warning + "\n" + extra,
+        decisions: ["deny"],
+      });
+      const header = findApprovalMrkdwn(payload, "*Exec approval required*");
+      expect(header.length).toBeLessThanOrEqual(3000);
+      expect(header).toContain(warning.split("\n\n")[0]);
+      expect(header).toContain("Review the full request in OpenClaw to approve.");
+      expectPendingActions(payload, "exec", ["Deny"], ["deny"]);
+    },
+  );
+
   it.each([false, true])(
     "bounds long exec warnings and keeps only usable actions (login %s)",
     async (login) => {

@@ -109,9 +109,16 @@ struct ExecApprovalPanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.1)))
     }
 
+    private var workingDirectory: String? {
+        guard let login = self.request.loginDetails else {
+            return ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.cwd)
+        }
+        return login.directory.map { $0.contains(" ") ? $0.debugDescription : $0 }
+    }
+
     private var context: some View {
         HStack(alignment: .top, spacing: 10) {
-            if let cwd = ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.cwd) {
+            if let cwd = self.workingDirectory {
                 Image(systemName: "folder")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)

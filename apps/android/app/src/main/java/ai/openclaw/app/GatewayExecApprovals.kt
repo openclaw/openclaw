@@ -210,10 +210,10 @@ internal fun selectGatewayApprovalRpcFamily(methods: Set<String>): GatewayApprov
   return GatewayApprovalRpcFamily.Unavailable
 }
 
-internal fun buildGatewayExecApprovalGetParams(id: String, canonical: Boolean = false): JsonObject =
+internal fun buildGatewayExecApprovalGetParams(id: String, includeReviewEvidence: Boolean = false): JsonObject =
   buildJsonObject {
     put("id", id)
-    if (canonical) put("includeReviewEvidence", true)
+    if (includeReviewEvidence) put("includeReviewEvidence", true)
   }
 
 internal const val LOGIN_REVIEW_CHOICE = "Always allow"

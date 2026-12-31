@@ -9707,11 +9707,29 @@ extension NodeAppModel {
             let payloadJSON = try rpcFamily == .legacy
                 ? Self.encodePayload(ExecApprovalGetParams(id: approvalId))
                 : Self.encodePayload(ApprovalGetParams(id: approvalId, includereviewevidence: true))
-            let response = try await operatorGateway.request(
-                method: rpcFamily == .legacy ? "exec.approval.get" : "approval.get",
-                paramsJSON: payloadJSON,
-                timeoutSeconds: 12,
-                ifCurrentRoute: context.route)
+            func read(_ paramsJSON: String) async throws -> Data {
+                try await self.operatorGateway.request(
+                    method: rpcFamily == .legacy ? "exec.approval.get" : "approval.get",
+                    paramsJSON: paramsJSON,
+                    timeoutSeconds: 12,
+                    ifCurrentRoute: context.route)
+            }
+            let response: Data
+            do {
+                response = try await read(payloadJSON)
+            } catch let error as GatewayResponseError
+                where rpcFamily == .unified && error.method == "approval.get" &&
+                error.code == "INVALID_REQUEST" && error.message == "invalid approval.get params" &&
+                error.retryable != true && Set(error.details.keys).isSubset(of: ["code", "message"])
+            {
+                guard !Task.isCancelled, await self.isCurrentGatewaySessionRoute(
+                    context,
+                    shouldContinue: shouldContinue)
+                else {
+                    return .failed(message: "route_changed")
+                }
+                response = try await read(Self.encodePayload(ApprovalGetParams(id: approvalId)))
+            }
             guard !Task.isCancelled, await self.isCurrentGatewaySessionRoute(
                 context,
                 shouldContinue: shouldContinue)

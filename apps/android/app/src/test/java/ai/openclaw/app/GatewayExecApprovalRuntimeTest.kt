@@ -280,6 +280,44 @@ class GatewayExecApprovalRuntimeTest {
   }
 
   @Test
+  fun idOnlyUnifiedGatewayReadsPendingAndReconcilesAnUncertainDecision() =
+    runBlocking {
+      val gateway = createGateway(allApprovalMethods)
+      val runtime = gateway.runtime
+      gateway.controlRuntimeTime()
+      var resolved = false
+      gateway.respond = { request ->
+        when (request.method) {
+          "approval.get" -> {
+            if (request.params.keys != setOf("id")) {
+              throw rejected("INVALID_REQUEST", "invalid approval.get params")
+            }
+            if (resolved) unifiedGet("denied", "deny") else unifiedGet("pending", null)
+          }
+          "approval.resolve" -> {
+            resolved = true
+            awaitCancellation()
+          }
+          else -> null
+        }
+      }
+      invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
+      gateway.await { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
+      val offer = runtime.execApprovalInbox.value.approvals.single()
+      assertEquals(verbatimText("echo ok"), offer.commandText)
+      assertTrue("allow-once" in offer.localDecisions)
+      runtime.resolveExecApproval(offer.id, "deny")
+      gateway.request("approval.resolve")
+      gateway.clock.advanceTimeBy(15_000)
+      gateway.await { runtime.execApprovalInbox.value.notice != null }
+      assertTrue(runtime.execApprovalInbox.value.approvals.isEmpty())
+      assertEquals(
+        listOf("approval.get", "approval.get", "approval.resolve", "approval.get", "approval.get"),
+        approvalRequests(gateway).map { it.method },
+      )
+    }
+
+  @Test
   fun reviewsLoginFromTheCanonicalResponseWithoutALegacyLookup() =
     runBlocking {
       val gateway = createGateway(unifiedMethods)
