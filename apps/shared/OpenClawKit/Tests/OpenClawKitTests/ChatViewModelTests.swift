@@ -6046,10 +6046,10 @@ struct ChatViewModelTests {
             #expect(OpenClawChatGatewayPayloadCodec.acceptsEvent(frame))
             return try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
         }
-        await vm.handleTransportEvent(try sideResult("another-client"))
+        try await vm.handleTransportEvent(sideResult("another-client"))
         #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == ["/btw what is left?"])
-        await vm.handleTransportEvent(try sideResult(runId))
-        await vm.handleTransportEvent(try sideResult(runId))
+        try await vm.handleTransportEvent(sideResult(runId))
+        try await vm.handleTransportEvent(sideResult(runId))
         let refresh = await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))
         await send.value
         await refresh?.value
@@ -14966,6 +14966,29 @@ struct ChatHistoryDeltaTests {
         #expect(model.messages.flatMap { $0.content.compactMap(\.text) } == ["exec", "completion", "wait"])
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `confirming a send reads only what is new`(resets: Bool) async {
+        let (script, model) = self.fixture()
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        await script.advance(to: 3)
+        if resets { await script.reset() }
+        let lease = OpenClawChatTransportRouteLease(
+            sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
+            requestHistoryWithReceipts: { sessionKey, _, cursor, _ in
+                try await script.read(sessionKey: sessionKey, cursor: cursor)
+            })
+        await model.refreshHistoriesAfterOutboxFlush(
+            targets: [OpenClawChatViewModel.OutboxDeliveryTarget(
+                presentationSessionKey: "main",
+                deliverySessionKey: "main",
+                agentID: nil): ["sent"]],
+            routeLease: lease)
+        let cursors = await script.snapshot().map { $0.params["cursor"]?.stringValue }
+        #expect(cursors == (resets ? [nil, "0", nil] : [nil, "0"]))
+        #expect(model.messages.count == 4)
+    }
+
     @Test @MainActor func `reset falls back to canonical page`() async {
         let (script, model) = self.fixture()
         defer { model.detachTransport() }
@@ -15236,7 +15259,7 @@ struct ChatHistoryCoalescingTests {
         await gate.waitUntilBlocked()
         let lease = OpenClawChatTransportRouteLease(
             sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
-            requestHistoryWithReceipts: { _, _, _ in
+            requestHistoryWithReceipts: { _, _, _, _ in
                 _ = await confirmations.increment()
                 return historyPayload()
             })
