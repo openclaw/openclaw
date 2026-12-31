@@ -98,10 +98,14 @@ function expectOpenAIPromptContribution(
 }
 
 describe("openai plugin", () => {
-  it("keeps separate requests answerable when several messages arrive together", () => {
-    expect(OPENAI_GPT5_BEHAVIOR_CONTRACT).toContain(
-      "When instructions conflict, the newest wins. Separate requests each still need an answer.",
-    );
+  it("keeps independent requests active when newer steering changes one request", () => {
+    const { provider } = registerOpenAIPluginWithHook();
+    expect(promptContribution(provider)).toMatchObject({
+      stablePrefix: expect.stringContaining(
+        "When user instructions conflict, follow the latest for that part. " +
+          "Complete other requests unless canceled or replaced.",
+      ),
+    });
     expect(OPENAI_GPT5_BEHAVIOR_CONTRACT).not.toContain("initiative; newest wins.");
   });
 
