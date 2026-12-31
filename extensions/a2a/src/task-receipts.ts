@@ -203,7 +203,7 @@ export function trackPeerReport(peerScope: string, report: Promise<void>): void 
 export function isSettledReceipt(readId: string, receipt: TaskReceipt | undefined): boolean {
   return (
     receipt !== undefined &&
-    receipts.get(readId) === receipt &&
+    getTaskReceipt(readId) === receipt &&
     !unsettledPeers.has(receipt.peerScope)
   );
 }

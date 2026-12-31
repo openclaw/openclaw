@@ -101,7 +101,6 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   if (ctx.dryRun) {
     return jsonResult({ to, taskId: receipt?.taskId ?? messageId, dryRun: true });
   }
-  let started = false;
   let response: Awaited<ReturnType<typeof requestA2aPeer>> | undefined;
   while (!response) {
     const admitted = receipt;
@@ -112,16 +111,12 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
         method: "GetTask",
         rpcParams: { id: admitted?.taskId ?? messageId, historyLength: 0 },
         beforeRequest: () => {
-          if (started) {
-            return;
-          }
           assertAuthority?.();
           ctx.assertDirectAdapterHandoff?.();
           outdated = !directOperator && !isSettledReceipt(messageId, admitted);
           if (outdated) {
             throw new Error("A2A task ownership changed before the read started");
           }
-          started = true;
         },
         timeoutMs,
         signal,

@@ -174,8 +174,8 @@ export async function requestA2aPeer(params: {
   const timeoutMs = params.timeoutMs ?? A2A_OUTBOUND_TIMEOUT_MS;
   const signal = params.signal ?? AbortSignal.timeout(timeoutMs);
 
-  let dispatched = false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    let dispatched = false;
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
       timeoutMs,

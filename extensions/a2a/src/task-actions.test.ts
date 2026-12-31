@@ -615,6 +615,56 @@ describe("A2A task reads", () => {
     expect(f.methods).toEqual(["SendMessage"]);
   });
 
+  it.each(["expires", "is withdrawn"])(
+    "does not repeat a read by the older method once its receipt %s",
+    async (event) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      f.fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
+        const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+        if (event === "expires") {
+          vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60 * 1000);
+        } else {
+          endSessionTasks("incarnation-1");
+        }
+        const error = { code: -32601, message: "Method not found" };
+        return Response.json({ jsonrpc: "2.0", id, error });
+      });
+      await expect(f.read()).rejects.toThrow("requires the readId");
+      expect(f.fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps earlier read IDs when a send stops before its repeat by the older method", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      const error = { code: -32601, message: "Method not found" };
+      return Response.json({ jsonrpc: "2.0", id, error });
+    });
+    const handoff = vi.fn(() => {
+      if (handoff.mock.calls.length > 1) {
+        throw new Error("run ended");
+      }
+    });
+    await expect(
+      handleA2aTaskAction({ ...f.context, assertDirectAdapterHandoff: handoff }),
+    ).rejects.toThrow("run ended");
+    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+  });
+
+  it("refuses a queued voice recording without text before it reaches the peer", async () => {
+    const f = fixture();
+    const send = a2aChannelPlugin.message!.send!.payload!;
+    const payload = { mediaUrl: "file:///voice.ogg", audioAsVoice: true };
+    const request = { cfg: f.cfg, to: "alpha", payload };
+    await expect(send({ ...request, text: "" })).rejects.toThrow("A2A sends only text");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+    await send({ ...request, text: "Listen", payload: { ...payload, text: "Listen" } });
+    expect(f.methods).toEqual(["SendMessage"]);
+  });
+
   it("bounds the disputed tasks it remembers while sends overlap", async () => {
     const f = fixture();
     const held = heldAnswers(f);
