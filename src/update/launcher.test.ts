@@ -228,6 +228,42 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toBe('["update","status"]\n');
   });
 
+  it.runIf(process.platform === "linux").each([
+    { name: "limits memory arenas for a systemd service", arenas: "2" },
+    { name: "keeps the service value for memory arenas", value: "4", arenas: "4" },
+    {
+      name: "leaves memory arenas alone when a terminal names the unit",
+      invocation: undefined,
+      arenas: "undefined",
+    },
+    {
+      name: "leaves memory arenas alone on macOS",
+      platform: "darwin",
+      arenas: "undefined",
+    },
+    {
+      name: "leaves memory arenas alone on Windows",
+      platform: "win32",
+      arenas: "undefined",
+    },
+  ])("$name", async ({ arenas, value, platform = "linux", ...service }) => {
+    const { state, launcher } = await fixture(
+      "",
+      "console.log(`ARENAS ${process.env.MALLOC_ARENA_MAX}`); ready();",
+    );
+    const host = path.join(state, "platform.mjs");
+    await fs.writeFile(
+      host,
+      `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });`,
+    );
+    const running = start(launcher, undefined, host, {
+      OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway",
+      INVOCATION_ID: "invocation" in service ? service.invocation : "service-start",
+      MALLOC_ARENA_MAX: value,
+    });
+    await output(running.child, `ARENAS ${arenas}\n`, running.stdout);
+  });
+
   it("commits a pending trial only after the new child announces ready", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);

@@ -157,7 +157,6 @@ struct ChatToolGroupRow: View {
         Button(action: self.open) {
             ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .font(OpenClawChatTypography.callout)
             }
             .chatActionRow()
             .contentShape(Rectangle())

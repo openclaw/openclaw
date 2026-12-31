@@ -8,7 +8,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { refreshLocalBuildStampTimes } from "./lib/local-build-metadata.mts";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
 
-const archiveName = "repo-e2e-build.tar.gz";
+const archiveName = "repo-e2e-build.tar.zst";
 
 export function transferRepoE2eArtifacts(
   operation: string,
@@ -55,7 +55,7 @@ export function transferRepoE2eArtifacts(
       ),
     );
     fs.mkdirSync(artifactRoot, { recursive: true });
-    execFileSync("tar", ["-czf", archive, "--null", "-T", "-"], {
+    execFileSync("tar", ["--zstd", "-cf", archive, "--null", "-T", "-"], {
       cwd: root,
       input: outputs.join("\0") + "\0",
     });
@@ -69,7 +69,7 @@ export function transferRepoE2eArtifacts(
   if (recorded.sha256 !== digest(archive)) {
     throw new Error("Repo E2E artifact archive digest mismatch");
   }
-  execFileSync("tar", ["-xzf", archive], { cwd: root });
+  execFileSync("tar", ["--zstd", "-xf", archive], { cwd: root });
   refreshLocalBuildStampTimes({ cwd: root });
 }
 

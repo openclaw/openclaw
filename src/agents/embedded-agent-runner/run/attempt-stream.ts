@@ -283,11 +283,13 @@ export function installEmbeddedAttemptStreamGuards(
     },
   };
   let lastReplyScrubbedEndingToolName: string | undefined;
+  let lastReplyOpenToolNames: string[] = [];
   installStreamWrapper(
     wrapStreamFnPromoteStandaloneTextToolCalls,
     liveAllowedToolNames,
-    (value) => {
-      lastReplyScrubbedEndingToolName = value;
+    (scrubbed, open) => {
+      lastReplyScrubbedEndingToolName = scrubbed;
+      lastReplyOpenToolNames = open;
     },
     toolCallGuard,
   );
@@ -370,8 +372,7 @@ export function installEmbeddedAttemptStreamGuards(
     input.setup.prepStages.mark("model-dispatch");
     input.setup.emitPrepStageSummary("model-dispatch");
   };
-  const providerRetry =
-    input.prepared.sessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
+  const { providerRetry } = input.prepared;
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,
@@ -630,5 +631,6 @@ export function installEmbeddedAttemptStreamGuards(
     getPromptCacheObservation: cacheObserver.getObservation,
     isModelCallActive: () => activeModelCallId !== undefined,
     lastReplyScrubbedEndingToolName: () => lastReplyScrubbedEndingToolName,
+    lastReplyOpenToolNames: () => lastReplyOpenToolNames,
   };
 }

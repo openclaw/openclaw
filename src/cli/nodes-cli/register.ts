@@ -32,6 +32,7 @@ import {
   writeScreenRecordToFile,
 } from "../nodes-screen.js";
 import { setCommandJsonMode } from "../program/json-mode.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { runNodesCommand, runNodesReadCommand, getNodesTheme } from "./cli-utils.js";
 import { isNodesMachineOutput } from "./output-mode.js";
 import { registerNodesPairingCommands } from "./register.pairing.js";
@@ -84,6 +85,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           ["openclaw nodes camera snap --node <id>", "Capture a photo from a node camera."],
         ])}\n\n${theme.muted("Docs:")} ${formatDocsLink("/cli/nodes", "docs.openclaw.ai/cli/nodes")}\n`,
     );
+  applyParentDefaultHelpAction(nodes.helpCommand(true));
 
   registerNodesStatusCommands(nodes);
   registerNodesPairingCommands(nodes);
@@ -234,6 +236,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
     { timeoutMs: 25_000 },
   );
   const camera = nodes.command("camera").description("Capture camera media from a paired node");
+  applyParentDefaultHelpAction(camera.helpCommand(true));
 
   nodesCallOpts(
     camera

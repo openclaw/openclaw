@@ -674,6 +674,14 @@ export async function resolveSessionMutationAuthorizationAsync({
         ...readPreparedTargetFacts(retained, initialFacts.readSource, target.sessionKey),
       });
     }
+    for (;;) {
+      const pending = preparedTargets.flatMap((target) => target.prepareRead() ?? []);
+      if (pending.length === 0) {
+        break;
+      }
+      await Promise.all(pending);
+      preparationSignal?.throwIfAborted();
+    }
     phases.mark("sessionAuthority.policy");
     preparationSignal?.throwIfAborted();
     params.assertInvocationCurrent?.();

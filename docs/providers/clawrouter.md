@@ -378,7 +378,9 @@ the model call's `callId`. The plugin also sends
 | A configured ClawRouter model is missing         | Check its `/v1/catalog` capability and route support. Unsupported formats are not listed.                                               |
 | Model override rejected by policy                | Add the exact catalog ref or `clawrouter/*` to `agents.defaults.modelPolicy.allow`.                                                     |
 | `401` or `403` from catalog or usage             | Reissue or re-scope the ClawRouter key.                                                                                                 |
-| `429`                                            | Billing or budget denials pause the key locally. Rate limits and overloads do not.                                                      |
+| `402 provider_budget_exhausted`                  | Choose another provider on the same key. OpenClaw tries a configured fallback unless you pinned the model.                              |
+| `429`                                            | Rate limits and overloads don't pause the key locally. A key-wide budget denial does.                                                   |
+| OpenAI or Anthropic `429` for credit or spending | OpenClaw can try a configured fallback on the same key unless you locked the model.                                                     |
 | Model call fails after discovery                 | Check the provider connection and upstream health in ClawRouter.                                                                        |
 | Anthropic `400` with `credit balance is too low` | The upstream account needs credit; ask the ClawRouter operator. OpenClaw tries the next fallback model unless you pinned one.           |
 | `invalid_request_error`                          | Read `providerError` in the HTTP `400` `[model-fetch]` log.                                                                             |

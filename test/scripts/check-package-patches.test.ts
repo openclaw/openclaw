@@ -62,6 +62,7 @@ it("allows the registered workspace patches together", () => {
 
 it.each([
   ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
+  ["acorn@8.19.0", "patches/acorn@8.19.0.patch"],
   ["left-pad@1.3.0", "patches/left-pad@1.3.0.patch"],
   ["tar@7.5.22", "patches/tar@7.5.22.patch"],
   ["apache-arrow@21.2.0", "patches/apache-arrow@21.2.0.patch"],

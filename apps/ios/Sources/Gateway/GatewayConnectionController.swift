@@ -68,7 +68,7 @@ final class GatewayConnectionController {
     @ObservationIgnored private var pendingForgetCleanups: [
         GatewayStableIdentifier.Key: (id: UUID, task: Task<Bool, Never>)
     ] = [:]
-    private var pendingConnectionStableID: String?
+    private(set) var pendingConnectionStableID: String?
     private let tcpReachabilityProbe: GatewayTCPReachabilityProbe
     private let tlsFingerprintProbe: GatewayTLSFingerprintProbeFunction
     let serviceEndpointResolver: GatewayServiceEndpointResolver?
@@ -249,6 +249,7 @@ final class GatewayConnectionController {
 
         let connectAttempt = beginConnectAttempt(
             targetStableID: gateway.stableID,
+            userInitiated: userInitiated,
             admissionCheckpoint: admissionCheckpoint)
         self.preconnectRetryContext = PreconnectRetryContext(
             target: .discovered(gateway),
@@ -269,6 +270,10 @@ final class GatewayConnectionController {
         let target = await self.resolveServiceEndpoint(gateway.endpoint)
         guard self.connectAttemptGeneration == connectAttempt.suppressionLease.generation else { return .superseded }
         guard let target else {
+            self.preconnectRetryContext = nil
+            self.appModel?.failGatewayLookup(
+                stableID: gateway.stableID,
+                expectedGeneration: connectAttempt.gatewayGeneration)
             return .failed("Failed to resolve the discovered gateway endpoint.")
         }
 
@@ -623,6 +628,9 @@ extension GatewayConnectionController {
         admissionCheckpoint: UInt64? = nil) async -> ConnectionAttemptResult
     {
         let admissionCheckpoint = admissionCheckpoint ?? self.ingress.admissionCheckpoint()
+        if self.appModel?.lookupFailure(for: entry.stableID) != nil {
+            self.appModel?.finishManualGatewayConnect()
+        }
         // Saved-profile actions share the pending setup attempt with the dedicated Retry
         // action. Reloading its persisted credentials would discard the original expiry.
         if let retry = self.currentPreconnectRetry,
@@ -1207,7 +1215,7 @@ extension GatewayConnectionController {
         // Advancing again at handoff rejects work that captured the reservation generation while
         // endpoint resolution or trust verification was suspended.
         let previousGeneration = appModel.gatewayConnectGeneration
-        let generation = appModel.beginGatewayConnectAttempt()
+        let generation = appModel.beginGatewayConnectAttempt(userInitiated: userInitiated)
         if let retry = preconnectRetryContext,
            GatewayStableIdentifier.matches(retry.stableID, gatewayStableID)
         {
@@ -1258,6 +1266,7 @@ extension GatewayConnectionController {
                     GatewayTLSStore.loadFingerprint(stableID: gatewayStableID) == tls?.expectedFingerprint
             }
             defer {
+                appModel.finishGatewayPreparation(expectedGeneration: generation)
                 if self.pendingAutoConnectGeneration == generation {
                     self.pendingAutoConnectTask = nil
                     self.pendingAutoConnectGeneration = nil
@@ -1409,18 +1418,22 @@ extension GatewayConnectionController {
         }
     }
 
-    private func beginConnectAttempt(targetStableID: String?, admissionCheckpoint: UInt64? = nil)
+    private func beginConnectAttempt(
+        targetStableID: String?,
+        userInitiated: Bool = true,
+        admissionCheckpoint: UInt64? = nil)
         -> (suppressionLease: AutoConnectSuppressionLease, gatewayGeneration: UInt64?, admissionCheckpoint: UInt64)
     {
         let admissionCheckpoint = admissionCheckpoint ?? self.ingress.admissionCheckpoint()
         let suppressionLease = self.beginAutoConnectSuppression(restoresAutoReconnect: false)
         // Allocate both tokens before any resolution or trust work. A new explicit target must
         // invalidate queued config construction from the previous target immediately.
-        let gatewayGeneration = self.reserveGatewayConnectAttempt(targetStableID: targetStableID)
+        let gatewayGeneration = self.reserveGatewayConnectAttempt(
+            targetStableID: targetStableID, userInitiated: userInitiated)
         return (suppressionLease, gatewayGeneration, admissionCheckpoint)
     }
 
-    private func reserveGatewayConnectAttempt(targetStableID: String? = nil) -> UInt64? {
+    private func reserveGatewayConnectAttempt(targetStableID: String? = nil, userInitiated: Bool = false) -> UInt64? {
         let previousTask = self.pendingAutoConnectTask
         previousTask?.cancel()
         self.ingress.cancelSignIn()
@@ -1431,7 +1444,7 @@ extension GatewayConnectionController {
             $0.generation == appModel.gatewayConnectGeneration &&
                 activeConfig?.hasSameConnectionInputs(as: $0.config) == true
         } == true
-        let generation = appModel.beginGatewayConnectAttempt()
+        let generation = appModel.beginGatewayConnectAttempt(userInitiated: userInitiated)
         let shouldRestoreActiveConfig = appModel.canAutoReconnect &&
             (inheritedRestoration || appModel.hasGatewaySessionResetInFlight)
         self.pendingGatewayRestoration = if shouldRestoreActiveConfig, let activeConfig {
@@ -1479,6 +1492,7 @@ extension GatewayConnectionController {
         guard self.connectAttemptGeneration == lease.generation else { return }
         guard self.pendingTrustPrompt == nil else { return }
         guard self.pendingAutoConnectSuppressionGeneration != lease.generation else { return }
+        if self.appModel?.isManualGatewayConnectPending == true { self.appModel?.finishManualGatewayConnect() }
         self.pendingConnectionStableID = nil
         if lease.restoresAutoReconnect {
             self.resumeAutoConnect(after: lease)

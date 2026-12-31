@@ -79,7 +79,11 @@ export type UsageCostWorkerOperation =
       kind: "inventory";
       minMtimeMs?: number;
     }
-  | ({ kind: "summary"; pricingFingerprint: string } & UsageCostWorkerRange)
+  | ({
+      kind: "summary";
+      pricingFingerprint: string;
+      recheckArchives?: string[];
+    } & UsageCostWorkerRange)
   | {
       kind: "sessions";
       pricingFingerprint: string;
@@ -112,6 +116,7 @@ export type UsageCostWorkerOperation =
       maxFiles?: number;
       sessionsDir?: string;
       sessionFiles?: string[];
+      deferredArchives?: ReadonlyMap<string, string>;
       startMs?: number;
       rebuildRows?: SessionCostUsageRollupRow[];
       forkRecount?: string[];
@@ -126,7 +131,12 @@ export type UsageCostWorkerInput = {
   operation: UsageCostWorkerOperation;
 };
 
-export type UsageCostPendingFile = { sessionFile: string; rollupId: string };
+export type UsageCostPendingFile = {
+  sessionFile: string;
+  rollupId: string;
+  sourcePath?: string;
+  reselected?: boolean;
+};
 
 export type UsageCostWorkerResult =
   | {
@@ -140,6 +150,7 @@ export type UsageCostWorkerResult =
   | {
       kind: "summary";
       summary: CostUsageSummary;
+      archiveCoverageLost?: boolean;
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
     }
@@ -150,6 +161,7 @@ export type UsageCostWorkerResult =
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
       remainingReportBytes?: number;
+      missingSessionIndexes?: number[];
     }
   | {
       kind: "overview";
@@ -165,8 +177,12 @@ export type UsageCostWorkerResult =
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
       missingTranscripts?: string[];
+      archiveSources?: Map<string, string>;
+      archiveSessionIds?: Map<string, string>;
+      missingArchivePaths?: Map<string, string | undefined>;
       disappearedDuringScan?: string[];
       forkRecount?: string[];
+      unreadableSelectors?: string[];
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
 
