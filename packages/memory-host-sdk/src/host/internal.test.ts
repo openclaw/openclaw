@@ -23,6 +23,7 @@ import {
   shouldSkipMemorySearchPath,
   stripMemoryAnnotationCarriers,
 } from "./internal.js";
+import { createMarkdownChunker } from "./markdown-chunks.js";
 import { normalizeMemoryMultimodalSettings, type MemoryMultimodalSettings } from "./multimodal.js";
 import { readMemoryFile } from "./read-file.js";
 
@@ -783,6 +784,22 @@ describe("memory host SDK package internals", () => {
     const chunks = chunkMarkdown(line, { tokens: 400, overlap: 80 });
 
     expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
+  });
+
+  it("chunks a streamed long line the same as the whole line", () => {
+    const line = `${"note ".repeat(319)}Silverbrook was chosen. ${"agenda ".repeat(240)}`;
+    const streamed: string[] = [];
+    const chunker = createMarkdownChunker({ tokens: 400, overlap: 80 }, (chunk) =>
+      streamed.push(chunk.text),
+    );
+    for (let start = 0; start < line.length; start += 100) {
+      chunker.appendLine(line.slice(start, start + 100), 1, start + 100 >= line.length);
+    }
+    chunker.flush();
+
+    expect(streamed).toEqual(
+      chunkMarkdown(line, { tokens: 400, overlap: 80 }).map((chunk) => chunk.text),
+    );
   });
 
   it("keeps chunks within budget for mixed short and long lines", () => {

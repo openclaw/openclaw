@@ -105,27 +105,17 @@ function bridgeAcrossCut(
     end += (point ?? 0) > 0xffff ? 2 : 1;
     point = text.codePointAt(end);
   }
-  if (start === cut || end === cut || start <= lower || end >= to || end - start > size) {
+  const word = text.slice(start, end);
+  if (
+    start === cut ||
+    end === cut ||
+    start <= lower ||
+    (end >= to && to < text.length) ||
+    estimateStringChars(word) > maxChars
+  ) {
     return undefined;
   }
-  const pad = Math.floor((size - (end - start)) / 2);
-  let left = Math.max(from, start - pad);
-  let right = Math.min(to, end + pad);
-  const leftUnit = text.charCodeAt(left);
-  if (leftUnit >= 0xdc00 && leftUnit <= 0xdfff) {
-    left += 1;
-  }
-  const rightUnit = text.charCodeAt(right - 1);
-  if (rightUnit >= 0xd800 && rightUnit <= 0xdbff) {
-    right -= 1;
-  }
-  let bridge = text.slice(left, right);
-  if (estimateStringChars(bridge) > maxChars) {
-    bridge = text.slice(start, end);
-  }
-  return estimateStringChars(bridge) > maxChars
-    ? undefined
-    : { text: bridge, lineNo, before: cut - start, after: end - cut };
+  return { text: word, lineNo, before: cut - start, after: end - cut };
 }
 
 export function createMarkdownChunker(
@@ -197,15 +187,24 @@ export function createMarkdownChunker(
     const lineSize = chars + 1;
     const bridge = pendingBridge;
     pendingBridge = undefined;
-    let joined = true;
     if (currentChars + lineSize > maxChars && current.length > 0) {
       flush();
       carryOverlap(Math.min(overlapChars, Math.max(0, maxChars - lineSize)));
-      const carried = current.at(-1);
-      joined = carried?.lineNo === lineNo && carried.line.length >= (bridge?.before ?? 0);
     }
-    if (bridge && !(joined && segment.length >= bridge.after)) {
-      emit(bridge.text, bridge.lineNo, bridge.lineNo);
+    if (bridge) {
+      let held = 0;
+      for (let index = current.length - 1; current[index]?.lineNo === lineNo; index -= 1) {
+        held += current[index]?.line.length ?? 0;
+      }
+      if (held < bridge.before) {
+        emit(bridge.text, bridge.lineNo, bridge.lineNo);
+      } else if (segment.length < bridge.after) {
+        pendingBridge = {
+          ...bridge,
+          before: bridge.before + segment.length,
+          after: bridge.after - segment.length,
+        };
+      }
     }
     current.push({ line: segment, lineNo });
     currentChars += lineSize;
@@ -233,7 +232,7 @@ export function createMarkdownChunker(
               const chars = estimateStringChars(character);
               if (partChars + chars > maxChars) {
                 appendSegment(coarse.slice(partStart, partEnd), lineNo, partChars);
-                pendingBridge = bridgeAcrossCut(
+                pendingBridge ??= bridgeAcrossCut(
                   line,
                   start + partEnd,
                   start,
@@ -253,7 +252,7 @@ export function createMarkdownChunker(
           }
           start += coarse.length;
           if (start < line.length) {
-            pendingBridge = bridgeAcrossCut(
+            pendingBridge ??= bridgeAcrossCut(
               line,
               start,
               start - coarse.length,
