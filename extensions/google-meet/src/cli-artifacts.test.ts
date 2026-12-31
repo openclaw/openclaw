@@ -59,6 +59,47 @@ it.each([
   cli.expectText(output(), heading, participant, participantSession);
 });
 
+it("distinguishes unknown attendance times from known results in reports and exports", async () => {
+  const api = "https://meet.googleapis.com/v2";
+  const url = `${api}/${record}`;
+  const participants = [
+    { name: `${record}/participants/joined`, earliestStartTime: "2026-04-25T10:01:00Z" },
+    { name: `${record}/participants/left`, latestEndTime: "2026-04-25T10:24:59Z" },
+    {
+      name: `${record}/participants/both`,
+      earliestStartTime: "2026-04-25T10:06:02Z",
+      latestEndTime: "2026-04-25T10:25:00Z",
+    },
+  ];
+  cli.stubJsonRoutes({
+    [url]: { name: record, startTime: "2026-04-25T10:00:00Z", endTime: "2026-04-25T10:30:00Z" },
+    [`${url}/participants`]: { participants },
+    ...Object.fromEntries(
+      participants.map(({ name }) => [`${api}/${name}/participantSessions`, {}]),
+    ),
+    [`${url}/recordings`]: {},
+    [`${url}/transcripts`]: {},
+    [`${url}/smartNotes`]: {},
+  });
+
+  const timings = (text: string) => text.match(/^(?:late|early leave): .+$/gim);
+  const expected = [
+    "Late: no",
+    "Early leave: n/a",
+    "Late: n/a",
+    "Early leave: 5m 1s",
+    "Late: 6m 2s",
+    "Early leave: no",
+  ];
+  await runRecordCommand("attendance", ["--format", "markdown"]);
+  const markdown = output();
+  expect(timings(markdown)).toEqual(expected);
+  await runRecordCommand("attendance");
+  expect(timings(output())).toEqual(expected.map((line) => line.toLowerCase()));
+  await runRecordCommand("export", ["--output", tempDir]);
+  expect(readOutput("summary.md")).toContain(markdown);
+});
+
 it.each([
   [["--meeting", "abc-defg-hij"], "space: spaces/abc-defg-hij"],
   [["--today"], "calendar event: Project sync"],

@@ -14,6 +14,7 @@ import {
   getGatewayRestartDrainSignal,
   retainGatewayRootWorkAdmissionContinuation,
 } from "../../../process/gateway-work-admission.js";
+import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
@@ -251,6 +252,7 @@ export abstract class SubagentWaitManager {
       const observedStartedAt =
         asFiniteNumber(wait.startedAt) ??
         (await this.options.resolveSubagentSessionStartedAt({
+          runId,
           childSessionKey: entry.childSessionKey,
           childAgentId: entry.childAgentId,
           notBeforeMs: entry.execution.startedAt ?? entry.createdAt,
@@ -291,6 +293,7 @@ export abstract class SubagentWaitManager {
             ? hardDeadlineMs
             : undefined;
         const completion = await this.options.resolveSubagentSessionCompletion({
+          runId,
           childSessionKey: entry.childSessionKey,
           childAgentId: entry.childAgentId,
           fallbackEndedAt:
@@ -311,7 +314,11 @@ export abstract class SubagentWaitManager {
           );
           return;
         }
-        if (isTerminalWaitTimeout || hardRunTimeoutEndedAt !== undefined) {
+        if (
+          isTerminalWaitTimeout ||
+          (hardRunTimeoutEndedAt !== undefined &&
+            findSessionControllerOperationByRunId(runId)?.key !== entry.childSessionKey)
+        ) {
           const timeoutEndedAt =
             typeof wait.endedAt === "number" ? wait.endedAt : hardRunTimeoutEndedAt;
           await completeWithDeadline(observedStartedAt, timeoutEndedAt, now, () =>

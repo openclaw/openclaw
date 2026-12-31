@@ -13,6 +13,7 @@ import {
   parseStaggerSchedule,
   resolveCronScheduleAt,
 } from "./form-schedule.ts";
+import { parseCronTokenBudget } from "./payload.ts";
 import type { CronFieldErrors, CronFormState } from "./types.ts";
 import { resolveCronWebhookDeliveryError } from "./webhook-url.ts";
 
@@ -79,6 +80,13 @@ export function invalidateStaleDeliveryRoute(
     deliveryIdentityChanged && patch.deliveryThreadId === undefined
       ? { ...patch, deliveryThreadId: undefined }
       : patch;
+  if (
+    patch.deliveryMode !== undefined &&
+    (patch.deliveryMode === "webhook") !== (current.deliveryMode === "webhook") &&
+    patch.deliveryTo === undefined
+  ) {
+    resolved = { ...resolved, deliveryTo: "" };
+  }
   if (editing && (patch.deliveryChannel || patch.failureAlertChannel)) {
     const next = { ...current, ...patch };
     if (next.deliveryChannel !== "last" && next.deliveryChannel !== current.deliveryChannel) {
@@ -209,6 +217,9 @@ export function validateCronForm(
         errors.timeoutSeconds = "cron.errors.timeoutInvalid";
       }
     }
+    if (form.sessionTarget === "isolated" && parseCronTokenBudget(form.tokenBudget) === "invalid") {
+      errors.tokenBudget = "cron.errors.tokenBudgetInvalid";
+    }
   }
   if (!form.deliveryMode) {
     errors.deliveryMode = "cron.errors.deliveryModeRequired";
@@ -280,7 +291,7 @@ export function jobToForm(job: CronJob, prev: CronFormState): CronFormState {
     sessionKey: job.sessionKey ?? "",
     clearAgent: false,
     enabled: job.enabled,
-    deleteAfterRun: job.deleteAfterRun ?? job.schedule.kind === "at",
+    deleteAfterRun: job.deleteAfterRun === true,
     scheduleKind: job.schedule.kind,
     eventSource: "mcp-events",
     eventServer: "",
@@ -345,6 +356,7 @@ export function jobToForm(job: CronJob, prev: CronFormState): CronFormState {
     failureAlertThreadId: failureAlert?.threadId,
     timeoutSeconds:
       typeof agentTurn?.timeoutSeconds === "number" ? String(agentTurn.timeoutSeconds) : "",
+    tokenBudget: typeof agentTurn?.tokenBudget === "number" ? String(agentTurn.tokenBudget) : "",
   };
 
   if (job.schedule.kind === "event") {

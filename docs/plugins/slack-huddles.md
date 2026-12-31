@@ -17,7 +17,7 @@ virtual-audio setup, transcripts, remote-node requirements, and verification.
 
 ## Requirements
 
-- OpenClaw 2026.9.8 or newer. Install refuses older hosts.
+- An OpenClaw version at least as new as the plugin's. Install refuses older hosts.
 - A dedicated Slack user account signed into Slack in the OpenClaw Chrome profile.
 - Membership in the channel or conversation containing the huddle.
 - An active huddle, started by a person in Slack.

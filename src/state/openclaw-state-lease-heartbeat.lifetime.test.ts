@@ -2,6 +2,8 @@ import { once, type EventEmitter } from "node:events";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  LEASE_HEARTBEAT_START_TIMEOUT_MS,
+  leaseHeartbeatStartupPhase as startupPhase,
   leaseHeartbeatState as state,
   type LeaseHeartbeatRequest,
   type LeaseHeartbeatParentMessage,
@@ -19,6 +21,7 @@ type ControlledWorker = EventEmitter & {
   shared: BigInt64Array;
   messages: LeaseHeartbeatRequest[];
   finishExit: () => void;
+  terminate: () => Promise<number>;
   activation: ReturnType<typeof createDeferredCore<void>>;
   activationSeen: boolean;
 };
@@ -87,7 +90,11 @@ vi.mock("node:worker_threads", async (importOriginal) => {
         controls.workers.push(this);
       }
 
-      postMessage(message: LeaseHeartbeatParentMessage) {
+      postMessage(message: LeaseHeartbeatParentMessage | { close: true }) {
+        if ("close" in message) {
+          this.emit("close-request");
+          return;
+        }
         if ("startup" in message) {
           this.activationSeen = true;
           this.activation.resolve();
@@ -335,6 +342,76 @@ describe("state lease heartbeat lifetime", () => {
     await stopped;
     activeHeartbeat = undefined;
     expect(cleanup?.pending).toBe(false);
+  });
+
+  it.each(["error", "timeout"])("retains heartbeat custody after a close %s", async (failure) => {
+    let cleanup: LeaseHeartbeatCleanup | undefined;
+    const heartbeat = start({
+      ...options(),
+      retainCleanup(value) {
+        cleanup = value;
+      },
+    });
+    const worker = await constructedWorker(Date.now() + 60_000);
+    await heartbeat.ready;
+    assert(cleanup);
+    Atomics.store(worker.shared, state.startupPhase, startupPhase["open-complete"]);
+    const terminating = createDeferredCore();
+    const terminate = worker.terminate.bind(worker);
+    const termination = vi.spyOn(worker, "terminate").mockImplementation(() => {
+      terminating.resolve();
+      return terminate();
+    });
+    const requested = once(worker, "close-request");
+    const stopped = expect(heartbeat.stop()).rejects.toThrow(
+      failure === "error" ? "close failed" : "database close timed out",
+    );
+    await requested;
+    if (failure === "error") {
+      worker.emit("message", { closeError: "close failed" });
+    } else {
+      await vi.advanceTimersByTimeAsync(LEASE_HEARTBEAT_START_TIMEOUT_MS);
+    }
+    await stopped;
+    expect(termination).not.toHaveBeenCalled();
+    expect(cleanup.pending).toBe(true);
+
+    const retried = once(worker, "close-request");
+    const done = cleanup.close();
+    await retried;
+    worker.emit("message", { closed: true });
+    await terminating.promise;
+    expect(cleanup.pending).toBe(true);
+    worker.finishExit();
+    await done;
+    expect(cleanup.pending).toBe(false);
+    expect(termination).toHaveBeenCalledOnce();
+    activeHeartbeat = undefined;
+  });
+
+  it("bounds each wait for the last worker exit after close was acknowledged", async () => {
+    const { heartbeat, worker } = await readyHeartbeat();
+    Atomics.store(worker.shared, state.startupPhase, startupPhase["open-complete"]);
+    const termination = vi.spyOn(worker, "terminate");
+    const requested = once(worker, "close-request");
+    const first = expect(heartbeat.stop()).rejects.toThrow("database close timed out");
+    await requested;
+    worker.emit("message", { closed: true });
+    await vi.advanceTimersByTimeAsync(LEASE_HEARTBEAT_START_TIMEOUT_MS);
+    await first;
+
+    const retryFailed = vi.fn();
+    void heartbeat.stop().catch(retryFailed);
+    await vi.advanceTimersByTimeAsync(LEASE_HEARTBEAT_START_TIMEOUT_MS);
+    expect(retryFailed).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "State lease heartbeat database close timed out" }),
+    );
+    expect(termination).toHaveBeenCalledOnce();
+
+    worker.finishExit();
+    await expect(heartbeat.stop()).resolves.toBe(0);
+    expect(termination).toHaveBeenCalledOnce();
+    activeHeartbeat = undefined;
   });
 
   it("closes startup custody after a constructor failure without replay", async () => {

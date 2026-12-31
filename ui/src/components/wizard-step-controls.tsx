@@ -66,13 +66,7 @@ function Message(props: WizardStepControlsProps) {
       <div class={stepClass(props, "message")}>
         <Show
           when={props.presentation === "model-setup"}
-          fallback={
-            <>
-              {"\n        "}
-              {formatUiExternalText(props.step.message!)}
-              {"\n      "}
-            </>
-          }
+          fallback={formatUiExternalText(props.step.message!)}
         >
           <For each={formatUiExternalText(props.step.message!).split("\n\n")} keyed={false}>
             {(paragraph, index) => <p class={index === 0 ? undefined : "muted"}>{paragraph()}</p>}
@@ -404,10 +398,10 @@ function SingleChoice(props: WizardStepControlsProps & { options: WizardStepOpti
     },
   };
   return (
-    <Show
-      when={props.presentation !== "channels" && props.options.length <= 2}
-      fallback={
-        <>
+    <>
+      <Show
+        when={props.presentation !== "channels" && props.options.length <= 2}
+        fallback={
           <Switch fallback={<Picker params={params} />}>
             <Match when={channels()}>
               <ChannelPicker {...params} />
@@ -440,46 +434,39 @@ function SingleChoice(props: WizardStepControlsProps & { options: WizardStepOpti
               </div>
             </Match>
           </Switch>
-          <Show when={confirms()}>
-            <Answer
-              {...props}
-              label={t("modelSetup.wizard.continue")}
-              disabled={selectedIndex() < 0}
-              onClick={() => props.onAnswer(current())}
-            />
-          </Show>
-        </>
-      }
-    >
-      <div
-        class={[
-          "wizard-step__actions",
-          {
-            "wizard-step__actions--split":
-              props.presentation === "model-setup" && Boolean(props.leadingAction),
-          },
-        ]}
-        role="group"
-        aria-label={label()}
-        aria-describedby={props.validationErrorId}
+        }
       >
-        <Show when={props.presentation === "model-setup"}>{props.leadingAction}</Show>
-        <For each={props.options} keyed={false}>
-          {(option, index) => (
-            <button
-              ref={(element) => props.onAutofocusRef?.(element)}
-              type="button"
-              class={index === 0 ? "btn primary" : "btn"}
-              autofocus={props.presentation === "model-setup" && index === 0}
-              disabled={props.busy}
-              onClick={() => props.onAnswer(option().value)}
-            >
-              <OptionBody option={option()} />
-            </button>
-          )}
-        </For>
-      </div>
-    </Show>
+        <div
+          class="wizard-step__choices"
+          role="group"
+          aria-label={label()}
+          aria-describedby={props.validationErrorId}
+        >
+          <For each={props.options} keyed={false}>
+            {(option, index) => (
+              <button
+                ref={(element) => props.onAutofocusRef?.(element)}
+                type="button"
+                class={index === 0 ? "btn primary" : "btn"}
+                autofocus={props.presentation === "model-setup" && index === 0}
+                disabled={props.busy}
+                onClick={() => props.onAnswer(option().value)}
+              >
+                <OptionBody option={option()} />
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={confirms()} fallback={props.leadingAction}>
+        <Answer
+          {...props}
+          label={t("modelSetup.wizard.continue")}
+          disabled={selectedIndex() < 0}
+          onClick={() => props.onAnswer(current())}
+        />
+      </Show>
+    </>
   );
 }
 
@@ -555,14 +542,7 @@ function OptionsStep(props: WizardStepControlsProps) {
       <Message {...props} />
       <Show
         when={props.step.type === "multiselect"}
-        fallback={
-          <>
-            <SingleChoice {...props} options={options()} />
-            {props.presentation === "channels" || props.presentation === "model-setup"
-              ? undefined
-              : props.leadingAction}
-          </>
-        }
+        fallback={<SingleChoice {...props} options={options()} />}
       >
         <MultipleChoice {...props} options={options()} />
       </Show>
@@ -635,7 +615,7 @@ function ProgressStep(props: WizardStepControlsProps) {
     <>
       <Show when={!props.step.externalUrl && !props.step.deviceCode}>
         <div class="wizard-step__progress" role="status" aria-live="polite">
-          <span class="wizard-step__spinner" aria-hidden="true" />
+          <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
           <Message {...props} />
         </div>
       </Show>

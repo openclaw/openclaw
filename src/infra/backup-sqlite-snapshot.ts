@@ -18,7 +18,10 @@ import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { capturePostgresBackup, readBackupEngineImage } from "../snapshot/database-backup.js";
-import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
+import {
+  createAgentDatabaseOwnerLookup,
+  listDefaultAgentDatabasePaths,
+} from "../state/agent-database-path-discovery.js";
 import type { OpenClawRegisteredAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { assertOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-maintenance.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
@@ -34,6 +37,7 @@ import {
   sanitizeOpenClawGlobalStateSnapshot,
   sanitizeOpenClawStateLeaseRows,
 } from "../state/openclaw-state-snapshot-sanitizer.js";
+import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import type { ReportBackupProgress, BackupProgressStage } from "./backup-progress.js";
 import { createBackupSqliteDiscovery } from "./backup-sqlite-discovery.js";
 import {
@@ -483,6 +487,13 @@ export async function createBackupSqliteSnapshotPlan(params: {
     { role: "global", sourcePath: globalPath, identity: globalIdentity },
   ];
   const defaultDatabases = await listDefaultAgentDatabasePaths(params.resources.stateDir);
+  const ownerForPath = createAgentDatabaseOwnerLookup([
+    ...capturedAgents.map(({ agentId, sourcePath }) => ({ agentId, path: sourcePath })),
+    ...params.resources.agentRoots.map(({ agentId, databasePath }) => ({
+      agentId,
+      path: databasePath,
+    })),
+  ]);
   const discoveredDatabasePaths: string[] = [];
   const candidates: Array<BackupCoreDatabase & { discoveredPath?: string }> = [
     {
@@ -514,7 +525,9 @@ export async function createBackupSqliteSnapshotPlan(params: {
       .toSorted((a, b) => a.path.localeCompare(b.path))
       .map(({ agentId, path: sourcePath }) => ({
         role: "agent" as const,
-        agentId: normalizeAgentId(agentId),
+        agentId: isReservedSystemAgentId(agentId)
+          ? normalizeAgentId(agentId)
+          : (ownerForPath(sourcePath) ?? normalizeAgentId(agentId)),
         sourcePath,
         discoveredPath: sourcePath,
       })),

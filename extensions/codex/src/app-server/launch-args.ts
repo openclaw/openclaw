@@ -218,6 +218,13 @@ export function resolveCodexPrivateLauncher(params: {
   return { launcherArgs, launcherFiles, nativeArgs };
 }
 
+export function ownsCodexAppServerProcess(start: {
+  transport: string;
+  args: readonly string[];
+}): boolean {
+  return start.transport === "stdio" && !isCodexAppServerProxyLaunch(start.args);
+}
+
 export function isCodexAppServerProxyLaunch(args: readonly string[]): boolean {
   const tokens = readCodexArgs(args);
   const server = tokens.findLastIndex(({ name }) => name === "app-server");

@@ -108,8 +108,9 @@ Plugin problems are warnings, not failed updates. The summary names the recovery
 command, for example `openclaw plugins update <id>` or `openclaw doctor --fix`. A
 plugin that cannot load stays off; `openclaw status` lists it under
 **Plugins not loaded**. If an official runtime such as Codex is reported as
-unavailable, run `openclaw update repair` or `openclaw plugins update codex`, then
-restart the Gateway. You update plugins from `plugins.load.paths` yourself.
+unavailable, run `openclaw update repair`, or stop the Gateway, run
+`openclaw plugins update codex`, and start the Gateway again. You update plugins
+from `plugins.load.paths` yourself.
 
 ### Installs that update elsewhere
 
@@ -138,16 +139,17 @@ A refusal happens before anything changes, unless noted.
 
 | Situation                                                                                                                            | What to do                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node too old, Git or npm missing, or less than 1.4 GB free on the installation filesystem                                            | Install or free what the refusal names. npm must be next to the Node.js executable the updater uses.                                                                                                                                                                         |
+| Node too old, Git or npm missing, or less than about 1.5 GB free on the installation filesystem                                      | Install or free what the refusal names. npm must be next to the Node.js executable the updater uses, or on the updater's `PATH`. That is normally the Gateway service's, but your shell's when the update runs in the terminal, such as with `--no-restart` or `--tag`.      |
 | macOS: `/usr/bin/git` with no active developer directory                                                                             | Run `xcode-select --install`, or select an installed Xcode, then retry.                                                                                                                                                                                                      |
 | `preflight-node-runtime-incompatible`                                                                                                | The target needs a newer Node than the Gateway service uses. Upgrade the service's Node, not only the one in your shell.                                                                                                                                                     |
-| A node host service on the same state directory holds `state/openclaw.sqlite`                                                        | Run `openclaw node stop`, rerun `openclaw update`, then `openclaw node start`. Older updaters fail with `database is locked`: run `openclaw node stop`, `openclaw update repair`, then `openclaw node start`.                                                                |
+| `database-migration-owner-live`: a node host service on the same state directory holds `state/openclaw.sqlite`                       | Run `openclaw node stop`, rerun `openclaw update`, then `openclaw node start`. Older updaters fail with `database is locked`: run `openclaw node stop`, `openclaw update repair`, then `openclaw node start`.                                                                |
 | The refusal names an older Mac app's node worker                                                                                     | Quit OpenClaw.app, rerun `openclaw update`, and reopen the app.                                                                                                                                                                                                              |
-| `database-migration-owner-live`: a foreground Gateway is using state that needs migration                                            | Stop that Gateway with Ctrl+C, rerun `openclaw update`, then restart it.                                                                                                                                                                                                     |
+| `database-migration-owner-live`: a foreground Gateway is using state that needs migration                                            | Stop the Gateway with Ctrl+C. Repeat your original update command, including any `--profile`, `--channel` or `--tag` options. Then restart the Gateway.                                                                                                                      |
 | Linux: masked unit (`masked` or `masked-runtime`), `RefuseManualStart=yes`, or a disabled, inactive unit with no start path          | Unmask with `systemctl --user unmask openclaw-gateway.service`, then retry. Use the unit and scope that `openclaw gateway status --deep` reports. See [Linux maintenance holds](/cli/gateway/service#linux-maintenance-holds).                                               |
 | Linux: the unit's `ExecStart` points directly to an installed release instead of the launcher                                        | Restore the launcher path shown in the error in the unit or its `ExecStart` drop-in, reload the same systemd manager, then retry.                                                                                                                                            |
 | `service-membership-unverified`, `inside-gateway-service`, or `inside-gateway-process-tree`                                          | Run the update from an external terminal under the installation's owning account, or use `update.run`, `/update`, or the Control UI. If that is not possible: `openclaw gateway stop && openclaw update --yes && openclaw gateway start`. Repeat any `--channel` or `--tag`. |
 | `global-install-permission-denied`                                                                                                   | The npm directory is not writable. The refusal names the directory, owner, and next action. See [Node and global install permissions](/cli/update/repair-and-recovery#node-and-global-install-permissions).                                                                  |
+| `launcher-node-unavailable`                                                                                                          | Restart the Gateway with a supported Node.js installation. If the update was already prepared, for example with `--tag`, the restart finishes it. Otherwise, retry the update.                                                                                               |
 | `restart-unavailable`                                                                                                                | See [Update never finishes or rolls back](#startup-tuning-blocks-updates).                                                                                                                                                                                                   |
 | `plugins.load.paths: plugin path not found` (updaters before 2026.7.2-beta.5, including 2026.6.34–2026.6.35 and 2026.7.33–2026.7.35) | Restore the custom plugin directory or remove its configured path, then update. `openclaw doctor --fix` repairs recognized bundled-path aliases.                                                                                                                             |
 | `managed-service-stop-failed` from the Control UI                                                                                    | Update once from an external terminal using the same installation owner, then retry the Control UI update.                                                                                                                                                                   |
@@ -203,13 +205,16 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-A common Linux layout has a root-owned global npm package and a systemd system
-unit whose `User=` is a service account, with state in that account's `HOME` or
-in the unit's `OPENCLAW_STATE_DIR`. Run the update as root:
+This covers a root-owned global npm package and a systemd system unit whose
+`User=` is a service account, with state in that account's `HOME` or in the
+unit's `OPENCLAW_STATE_DIR`. Run the update as root:
 
 ```bash
 sudo openclaw update --yes
 ```
+
+`--tag <version>` selects a version. If several units run this package, use
+`sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
 
 Root replaces only the package and restarts the unit. The service then migrates its own
 state when it starts. Run plugin maintenance and Doctor as the service account with the
@@ -221,11 +226,10 @@ are refused.
   [`/startupz`](/gateway/health#http-checks). If it never starts, the CLI restores the
   previous package. That does not undo migrated state; if the previous version cannot
   start, restore your backup.
-- With `--no-restart`, only the package is replaced; restart and check the unit
-  yourself.
+- With `--no-restart`, only the package is replaced; restart the unit yourself.
 - Automatic core updates do not start when the service account cannot write the
-  package. Run `openclaw update status` as the service account to see the reason
-  and the root command.
+  package. Run `openclaw update status` as the service account to see the reason,
+  service and version.
 
 ```bash
 sudo systemctl status openclaw-gateway.service

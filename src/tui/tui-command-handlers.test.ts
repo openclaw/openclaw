@@ -1,7 +1,11 @@
+import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createSessionProjection } from "../../packages/gateway-client/src/session-projection.js";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { SearchableSelectList } from "./components/searchable-select-list.js";
+import { SelectionCursor } from "./components/selection-cursor.js";
 import { registerTuiCommandForwardingTests } from "./tui-command-forwarding.test-support.js";
 import type {
   LoadHistoryMock,
@@ -73,6 +77,27 @@ describe("tui command handlers", () => {
     expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
   });
 
+  it("keeps the current agent when the typed one does not exist", async () => {
+    const h = createHarness({ agents: [{ id: "support" }] });
+    await h.handleCommand("/agent suport");
+    expect(h.setSession).not.toHaveBeenCalled();
+    expect(h.addSystem).toHaveBeenCalledExactlyOnceWith(
+      'unknown agent "suport"; use /agents to choose one',
+    );
+    await h.handleCommand("/agent Support");
+    expect(h.setSession).toHaveBeenCalledExactlyOnceWith("", "support");
+  });
+
+  it("finds a typed agent that was added after the list was loaded", async () => {
+    const refreshAgents = vi.fn(async () => {
+      h.state.agents.push({ id: "new" });
+      return true;
+    }) as RefreshAgentsMock;
+    const h: ReturnType<typeof createHarness> = createHarness({ refreshAgents });
+    await h.handleCommand("/agent new");
+    expect(h.setSession).toHaveBeenCalledExactlyOnceWith("", "new");
+  });
+
   it("filters the refreshed agent roster and switches through the session owner", async () => {
     let previousAgent: string | undefined;
     const setSession = vi.fn(async () => {
@@ -131,6 +156,50 @@ describe("tui command handlers", () => {
     pendingRefresh.resolve(true);
     await olderPicker;
     expect(harness.openOverlay).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps model IDs distinct when navigating a narrow screen-reader /models picker", async () => {
+    const h = createHarness({
+      listModels: vi.fn().mockResolvedValue([
+        { provider: "local", id: "team-shared-model-a", name: "Team Shared Model A" },
+        { provider: "local", id: "team-shared-model-b", name: "Team Shared Model B" },
+        { provider: "local", id: "短", name: "東京" },
+      ]),
+    });
+    await h.handleCommand("/models");
+    const picker = firstMockArg(h.openOverlay, "openOverlay");
+    if (!(picker instanceof SearchableSelectList)) {
+      throw new Error("expected a model picker");
+    }
+    picker.screenReaderRows = () => 24;
+    const view = new SelectionCursor(picker);
+    view.focused = true;
+    const rows = (width: number) =>
+      view.render(width).map((row) => stripAnsi(row.replace(CURSOR_MARKER, "|")));
+    expect(rows(32).slice(-3)).toEqual([
+      "  |local/team-shared-model-a, Tea",
+      "  local/team-shared-model-b, Tea",
+      "  local/短, 東京",
+    ]);
+    expect(rows(80)).toContain("  |local/team-shared-model-a, Team Shared Model A");
+    expect(rows(28)).toContain("  |local/team-shared-model-a");
+    expect(rows(26).slice(-3)).toEqual([
+      "  |1. local/team…ed-model-a",
+      "  2. local/team…ed-model-b",
+      "  local/短, 東京",
+    ]);
+    expect(rows(3).slice(-3)).toEqual(["  |1", "  2", "  3"]);
+    expect(rows(15)).toContain("  local/短, 東");
+    expect(rows(13)).toContain("  local/短");
+    view.handleInput("\x1b[B");
+    expect(rows(32)).toContain("  |local/team-shared-model-b, Tea");
+    expect(rows(26)).toContain("  |2. local/team…ed-model-b");
+    view.handleInput("\r");
+    await flushAsyncSelect();
+    expect(h.patchSession).toHaveBeenCalledExactlyOnceWith({
+      key: "agent:main:main",
+      model: "local/team-shared-model-b",
+    });
   });
 
   it("consumes a model selection before its patch finishes", async () => {
@@ -477,9 +546,24 @@ describe("tui command handlers", () => {
     });
   });
 
+  const pendingImage = {
+    id: "img-1",
+    type: "image" as const,
+    mimeType: "image/png" as const,
+    fileName: "capture.png",
+    content: "aW1hZ2U=",
+    origin: "file" as const,
+    sizeBytes: 5,
+    width: 1,
+    height: 1,
+  };
+
   it.each([false, true])("stale send ACK (rejected=%s)", async (rejected) => {
     const deferred = createDeferred<{ runId: string; status: string }>();
+    const restorePendingAttachments = vi.fn();
     const h = createHarness({
+      takePendingAttachments: () => [pendingImage],
+      restorePendingAttachments,
       currentSessionId: rejected ? null : "old-session",
       sendChat: vi.fn(() => deferred.promise),
     });
@@ -521,7 +605,13 @@ describe("tui command handlers", () => {
     expect(h.forgetLocalRunId).toHaveBeenCalledWith(localRunId);
     if (rejected) {
       expect(h.dropPendingUser).not.toHaveBeenCalled();
+      expectCall(restorePendingAttachments, [
+        [pendingImage],
+        "old prompt",
+        { agentId: "main", sessionKey: "agent:main:main" },
+      ]);
     } else {
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
       expect(h.state.activeChatRunId).toBe("new-active");
       expect(h.loadHistory).not.toHaveBeenCalled();
       expect(h.setActivityStatus).toHaveBeenCalledExactlyOnceWith("sending");
@@ -537,11 +627,18 @@ describe("tui command handlers", () => {
     const loadHistory = vi.fn<() => Promise<void>>(async () => {
       h.addSystem.mockClear();
     });
-    const h = createHarness({ sendChat, loadHistory });
+    const restorePendingAttachments = vi.fn();
+    const h = createHarness({
+      sendChat,
+      loadHistory,
+      takePendingAttachments: () => [pendingImage],
+      restorePendingAttachments,
+    });
     await h.handleCommand("hello");
     expect(h.state.pendingSubmit).toBeNull();
     expect(h.loadHistory).toHaveBeenCalledOnce();
     if (status === "timeout") {
+      expect(restorePendingAttachments).toHaveBeenCalledOnce();
       const sentRunId = (firstMockArg(sendChat, "sendChat") as { runId: string }).runId;
       expect(h.dropPendingUser).toHaveBeenCalledWith("accepted-failed-run");
       expect(h.rekeyPendingUser).toHaveBeenCalledWith(sentRunId, "accepted-failed-run");
@@ -549,6 +646,7 @@ describe("tui command handlers", () => {
       expectCall(h.addSystem, ["send failed: Chat failed before the run started; try again."]);
       expect(h.setActivityStatus).toHaveBeenLastCalledWith("error");
     } else {
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
       expect(h.dropPendingUser).not.toHaveBeenCalled();
       expect(h.state.sessionProjection?.entries).toHaveLength(1);
       expect(h.setActivityStatus).toHaveBeenLastCalledWith("idle", "completed");
@@ -612,15 +710,16 @@ describe("tui command handlers", () => {
       status === "in_flight" ? "/btw continue detached" : "/side finish detached",
     );
     const sent = firstMockArg(h.sendChat, "sendChat") as { runId: string };
-    expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
     expect(h.state).toMatchObject({ activeChatRunId: "run-main", pendingSubmit: null });
     if (status === "in_flight") {
       expect(h.noteLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
-      expect(h.noteLocalBtwRunId).toHaveBeenCalledWith("accepted-btw");
+      expect(h.noteLocalBtwRunId).toHaveBeenCalledWith("accepted-btw", sent.runId);
+      expect(h.forgetLocalBtwRunId).not.toHaveBeenCalled();
       expectUnused(h.noteLocalRunId, h.addUser);
       expect(h.state.sessionProjection).toBeUndefined();
       expect(h.setActivityStatus).not.toHaveBeenCalled();
     } else {
+      expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
       expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith("accepted-btw");
     }
     if (status === "error") {
@@ -824,7 +923,7 @@ describe("tui command handlers", () => {
       { ok: true },
       { sessionKey: "global", agentId: "work" },
     );
-    expect(h.loadHistory).toHaveBeenCalledOnce();
+    expect(h.loadHistory).toHaveBeenCalledExactlyOnceWith("reset");
   });
 
   it("preserves the canonical transcript when the selected session reset fails", async () => {
@@ -955,7 +1054,7 @@ describe("tui command handlers", () => {
     });
     const pending = h.handleCommand("/verbose full");
     await entered.promise;
-    expect(h.loadHistory).toHaveBeenCalledOnce();
+    expect(h.loadHistory).toHaveBeenCalledExactlyOnceWith();
     expectUnused(h.refreshSessionInfo, h.clearTools);
     h.addSystem.mockClear();
     h.state.currentAgentId = "ops";
@@ -1225,17 +1324,6 @@ describe("tui command handlers", () => {
   });
 
   it("does not consume editor pending attachments for automatic sends or slash commands", async () => {
-    const pendingImage = {
-      id: "img-1",
-      type: "image" as const,
-      mimeType: "image/png" as const,
-      fileName: "capture.png",
-      content: "aW1hZ2U=",
-      origin: "file" as const,
-      sizeBytes: 5,
-      width: 1,
-      height: 1,
-    };
     const takePendingAttachments = vi.fn(() => [pendingImage]);
     const harness = createHarness({
       opts: { message: "delayed startup prompt" },
@@ -1270,5 +1358,104 @@ describe("tui command handlers", () => {
     expect(harness.sendChat).toHaveBeenCalledTimes(4);
     expect(harness.sendChat.mock.calls[3]?.[0]?.message).toBe("user draft with image");
     expect(harness.sendChat.mock.calls[3]?.[0]?.attachments).toHaveLength(1);
+  });
+
+  it.each(["rejected", "terminal failure"])(
+    "returns a queued message to its paused queue after a %s send",
+    async (failure) => {
+      const pauseMessageQueue = vi.fn();
+      const restorePendingAttachments = vi.fn();
+      const restoreFailedSend = vi.fn();
+      const h = createHarness({
+        pauseMessageQueue,
+        restorePendingAttachments,
+        sendChat: vi.fn(async ({ runId }: { runId: string }) => {
+          if (failure === "rejected") {
+            throw new Error("gateway down");
+          }
+          return { runId, status: "timeout" };
+        }),
+      });
+      await h.sendMessage("queued", undefined, {
+        queueMode: "followup",
+        attachments: [{ fileName: "shot.png", mimeType: "image/png", content: "AA==" } as never],
+        restoreFailedSend,
+      });
+
+      expect(h.sendChat).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: "queued", queueMode: "followup" }),
+      );
+      expect(restoreFailedSend).toHaveBeenCalledOnce();
+      expect(pauseMessageQueue).toHaveBeenCalledOnce();
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not return an accepted message to the queue when a later history load fails", async () => {
+    const restoreFailedSend = vi.fn();
+    const h = createHarness({
+      sendChat: vi.fn(async ({ runId }: { runId: string }) => ({ runId, status: "ok" })),
+      loadHistory: vi.fn().mockRejectedValue(new Error("history down")) as LoadHistoryMock,
+    });
+    await h.sendMessage("queued", undefined, { restoreFailedSend });
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+  });
+
+  it("clears the queue on /stop and pauses it on /reset", async () => {
+    const clearMessageQueue = vi.fn();
+    const pauseMessageQueue = vi.fn();
+    const h = createHarness({ clearMessageQueue, pauseMessageQueue });
+    await h.handleCommand("/reset");
+    expect(clearMessageQueue).not.toHaveBeenCalled();
+    expect(pauseMessageQueue).toHaveBeenCalledOnce();
+    await h.handleCommand("/stop");
+    expect(clearMessageQueue).toHaveBeenCalledOnce();
+  });
+
+  it("does not bring back an unconfirmed message after /stop", async () => {
+    const pauseMessageQueue = vi.fn();
+    const restoreFailedSend = vi.fn();
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({
+      pauseMessageQueue,
+      clearMessageQueue: vi.fn(),
+      sendChat: vi.fn(() => ack.promise),
+    });
+    const sending = h.sendMessage("queued", undefined, { restoreFailedSend });
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+    expect(pauseMessageQueue).not.toHaveBeenCalled();
+  });
+
+  it("keeps the images of a queued message stopped by /stop as a draft", async () => {
+    const restorePendingAttachments = vi.fn();
+    const restoreFailedSend = vi.fn();
+    const image = { fileName: "shot.png", mimeType: "image/png", content: "AA==" } as never;
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({ restorePendingAttachments, sendChat: vi.fn(() => ack.promise) });
+    const sending = h.sendMessage("look", undefined, { attachments: [image], restoreFailedSend });
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+    expect(restorePendingAttachments).toHaveBeenCalledExactlyOnceWith(
+      [image],
+      "look",
+      expect.objectContaining({ sessionKey: h.state.currentSessionKey }),
+    );
+  });
+
+  it("keeps an unconfirmed message when another session is stopped", async () => {
+    const restoreFailedSend = vi.fn();
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({ sendChat: vi.fn(() => ack.promise) });
+    const sending = h.sendMessage("queued", undefined, { restoreFailedSend });
+    h.state.currentSessionKey = "agent:main:elsewhere";
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).toHaveBeenCalledOnce();
   });
 });

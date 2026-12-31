@@ -272,7 +272,7 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
     fs.renameSync(`${dbPath}.replacement`, dbPath);
   }
 
-  it("upgrades version 3 index ordering once while retaining board rows and nullable indexes", async () => {
+  it("upgrades version 3 ordering and session links once without replacing existing nullable indexes", async () => {
     const dbPath = databasePath();
     const schema = withEngineStoreAdmission(() => {
       using anchor = new DatabaseSync(dbPath);
@@ -292,6 +292,10 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
         db.prepare(
           "INSERT INTO workboard_boards (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
         ).run("retained", "Retained board", 1, 2);
+        db.exec(`INSERT INTO workboard_cards (id,board_id,title,status,priority,position,created_at,updated_at,session_key,execution_id,execution_session_key)
+          VALUES ('c','retained','Card','done','normal',1,1,1,' Agent:Main:Key ','run','Agent:MAIN:catalog:Case');
+          INSERT INTO workboard_card_events (id,card_id,ordinal,kind,at,session_key) VALUES ('e','c',1,'created',1,'Agent:Main:Matrix:Channel:!Room');
+          INSERT INTO workboard_card_attempts (id,card_id,ordinal,status,started_at,session_key) VALUES ('a','c',1,'succeeded',1,'Agent:Main:Signal:Group: ID ');`);
         return String(anchor.prepare("SELECT schema FROM openclaw_engine_anchor").get()?.schema);
       } finally {
         db.close();
@@ -310,6 +314,20 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
     const upgraded = await openDatabase(dbPath);
     await upgraded.close();
     const after = await indexRows();
+    const namespace = quoteIdentifier(schema);
+    expect(
+      await rows(
+        `SELECT c.session_key, c.session_key_lookup, c.execution_session_key_lookup, e.session_key_lookup AS event, a.session_key_lookup AS attempt FROM ${namespace}.workboard_cards c JOIN ${namespace}.workboard_card_events e ON c.id=e.card_id JOIN ${namespace}.workboard_card_attempts a ON c.id=a.card_id`,
+      ),
+    ).toEqual([
+      {
+        session_key: " Agent:Main:Key ",
+        session_key_lookup: "agent:main:key",
+        execution_session_key_lookup: "agent:main:catalog:Case",
+        event: "agent:main:matrix:channel:!Room",
+        attempt: "agent:main:signal:group:ID",
+      },
+    ]);
     expect(after[0]!.definition).not.toContain("NULLS FIRST");
     expect(after[0]!.oid).not.toBe(before[0]!.oid);
     expect(after[1]).toEqual(before[1]);

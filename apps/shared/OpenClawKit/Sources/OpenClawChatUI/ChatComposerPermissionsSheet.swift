@@ -70,6 +70,7 @@ private struct ChatComposerPermissionsSheet: View {
         var canChangeMode: Bool
         var canSelectFull: Bool
         var modeReason: String?
+        var modeAppliesNextReply: Bool
         var webSearchOn: Bool
         var canChangeWebSearch: Bool
         var webSearchReason: String?
@@ -92,6 +93,7 @@ private struct ChatComposerPermissionsSheet: View {
             modeReason: catalog.permissionMutationAvailable
                 ? nil
                 : self.viewModel.composerPermissionMutationDisabledReason,
+            modeAppliesNextReply: self.viewModel.composerPermissionAppliesNextReply,
             webSearchOn: self.viewModel.composerWebSearchEnabled,
             canChangeWebSearch: canChangeWebSearch,
             webSearchReason: webSearchReason == error ? nil : webSearchReason,
@@ -150,8 +152,8 @@ private struct ChatComposerPermissionsSheet: View {
         } header: {
             Text("Access").font(OpenClawChatTypography.settingsSectionHeader)
         } footer: {
-            // A confirmed mode closes the sheet, so its next-reply notice is never shown here.
-            self.footer(facts.modeReason)
+            self.footer(facts.modeReason ??
+                (facts.modeAppliesNextReply ? OpenClawChatViewModel.permissionsNextRunNotice : nil))
         }
     }
 
