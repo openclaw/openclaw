@@ -3,9 +3,8 @@ import { SANDBOX_DOC_PAGES } from "../src/agents/sandbox-docs.ts";
 
 const listed = new Set(SANDBOX_DOC_PAGES.map(({ file }) => file));
 const reference = fs.readFileSync("docs/gateway/configuration-reference.md", "utf8");
-const pages = [...reference.matchAll(/^\| `.*\]\(\/([^)#]+)\) *\|$/gm)].map(
-  ([, page]) => `docs/${page}.md`,
-);
+const table = /^\| Keys .*(?:\r?\n\|.*)+/m.exec(reference)?.[0] ?? "";
+const pages = [...table.matchAll(/\]\(\/([^)#]+)/g)].map(([, page]) => `docs/${page}.md`);
 if (pages.length === 0) {
   throw new Error("No linked pages found in the docs/gateway/configuration-reference.md table.");
 }
