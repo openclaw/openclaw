@@ -7569,7 +7569,7 @@ class NodeRuntime internal constructor(
           _providerModelCatalog.value = catalog.models
           providerModelCatalogNeedsStatusRefresh = catalog.refreshFailed || catalog.hasPendingProviders
           _providerModelCatalogErrorText.value =
-            if (catalog.refreshFailed) nativeText("Some models could not be refreshed. Tap Refresh to retry.") else null
+            if (catalog.refreshFailed) nativeText("Some providers didn’t refresh") else null
         }
       } catch (err: CancellationException) {
         throw err
@@ -7580,7 +7580,7 @@ class NodeRuntime internal constructor(
             if (err is ProviderModelConfigUnsupported) {
               nativeText("Update your Gateway to view provider model config.")
             } else {
-              nativeText("Could not load provider model config.")
+              nativeText("Some providers didn’t refresh")
             }
         }
       }
@@ -7598,7 +7598,7 @@ class NodeRuntime internal constructor(
         providerModelCatalogRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
           if (_providerModelCatalogErrorText.value == null) {
             _providerModelCatalogErrorText.value =
-              nativeText("Provider models loaded, but readiness is unavailable.")
+              nativeText("Some providers didn’t refresh")
           }
         }
       }
@@ -9310,18 +9310,6 @@ class NodeRuntime internal constructor(
     return if (level in setOf("trace", "debug", "info", "warn", "error", "fatal")) level else null
   }
 
-  private fun parseGatewayModelProviders(providers: JsonArray?): List<GatewayModelProviderSummary> =
-    providers
-      .mapObjects { obj ->
-        val id = obj.nonBlankString("provider") ?: return@mapObjects null
-        GatewayModelProviderSummary(
-          id = id,
-          displayName = obj.nonBlankString("displayName") ?: providerDisplayName(id),
-          status = obj.nonBlankString("status") ?: "unknown",
-          profileCount = ((obj["profiles"] as? JsonArray)?.size ?: 0),
-        )
-      }
-
   private fun parseUsageProviders(providers: JsonArray?): List<GatewayUsageProviderSummary> =
     providers
       .mapObjects { obj ->
@@ -9577,13 +9565,6 @@ internal suspend fun requestProviderModelConfig(
     if (err.gatewayError.code != "INVALID_REQUEST") throw err
     throw ProviderModelConfigUnsupported()
   }
-
-data class GatewayModelProviderSummary(
-  val id: String,
-  val displayName: String,
-  val status: String,
-  val profileCount: Int,
-)
 
 data class GatewayUsageSummary(
   val updatedAtMs: Long?,

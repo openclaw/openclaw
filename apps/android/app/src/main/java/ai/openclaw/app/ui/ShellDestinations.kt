@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
+import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import androidx.compose.runtime.Composable
 import androidx.window.layout.DisplayFeature
 
@@ -48,6 +49,9 @@ internal fun ShellDestination(
       ProvidersModelsScreen(
         viewModel = viewModel,
         onBack = nav::back,
+        onOpenRoute = nav::openSettingsRoute,
+        navigation = ClawTopBarNavigation.Menu.takeIf { showSidebarButton },
+        onNavigate = onOpenSidebar,
       )
     }
 

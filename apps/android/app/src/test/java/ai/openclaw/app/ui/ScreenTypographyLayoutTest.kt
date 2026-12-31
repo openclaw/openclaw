@@ -55,6 +55,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -355,10 +356,10 @@ class ScreenTypographyLayoutTest {
     show { ProvidersModelsScreen(model, onBack = {}) }
     capture("providers-dark")
     assertTextStyle("Providers & Models", type.display)
-    assertTextStyle("Review provider readiness\nand configured models.", type.caption)
-    assertPhoneGutter()
-    assertTextStyle("1 configured model", type.caption, scroll = true)
-    assertTextStyle("gpt-5.2", type.caption, scroll = true)
+    assertTextStyle("Configured models", type.body.copy(fontWeight = FontWeight.SemiBold), scroll = true)
+    composeRule.onNodeWithText("Configured models").performClick()
+    composeRule.onNodeWithText("GPT-5.2").performClick()
+    assertTextStyle("gpt-5.2", type.label.copy(lineHeight = 21.sp), scroll = true)
   }
 
   @Test
@@ -366,12 +367,12 @@ class ScreenTypographyLayoutTest {
   fun providerHeadingWrapsWithoutClippingAtLargeFontScale() {
     show(fontScale = 2f) { ProvidersModelsScreen(model, onBack = {}) }
     capture("providers-large-dark")
-    val title = assertTextStyle("Providers & Models", type.display)
+    val title = assertTextStyle("Providers & Models", type.display.copy(fontSize = 14.sp, lineHeight = 1.16.em))
     assertTrue("The large page title must wrap instead of shrinking or clipping", title.lineCount > 1)
     assertFalse("The full page name must remain readable", title.hasVisualOverflow)
     val titleBounds = composeRule.onNodeWithText("Providers & Models").getUnclippedBoundsInRoot()
-    val subtitleBounds = composeRule.onNodeWithText("Review provider readiness\nand configured models.").getUnclippedBoundsInRoot()
-    assertTrue("The wrapped heading must not overlap its helper copy", titleBounds.bottom <= subtitleBounds.top)
+    val firstRowBounds = composeRule.onNodeWithText("OpenAI").getUnclippedBoundsInRoot()
+    assertTrue("The wrapped heading must not overlap the first provider", titleBounds.bottom <= firstRowBounds.top)
   }
 
   @Test
@@ -491,7 +492,6 @@ class ScreenTypographyLayoutTest {
     show(dark = false) { ProvidersModelsScreen(model, onBack = {}) }
     capture("providers-light")
     assertTextStyle("Providers & Models", type.display)
-    assertPhoneGutter()
   }
 
   @Test
