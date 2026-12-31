@@ -131,6 +131,11 @@ export async function runReplyQuestionInput(
         if (state) {
           state.admission = { status: "skipped", reason: "question-response-refused" };
         }
+        if (injection && !followupRun.userTurnTranscriptRecorder?.getPendingInputMessage?.()) {
+          assertSourceCurrent();
+          consumed = true;
+          completeFollowupRunLifecycle(followupRun, "consumed");
+        }
         return {
           handled: true,
           payload: markReplyPayloadForSourceSuppressionDelivery({
