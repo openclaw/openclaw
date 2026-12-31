@@ -10,6 +10,8 @@ import {
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
+import * as killSession from "../../agents/subagents/registry/subagent-control-session.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { releaseSwarmRun, isSwarmRunActive } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -665,6 +667,41 @@ it("exact embedded Stop cancels running and queued collectors without dispatchin
     clearActiveEmbeddedRun(parentId, parent, parentKey);
     clearActiveEmbeddedRun("running", child, childKey("running"));
   }
+});
+
+it("embedded Stop lets the next queued helper start when the stopped one completes last", async () => {
+  await seedParent();
+  await seedChild("running", "parent", false);
+  await seedChild("other-turn", "other-parent");
+  const dispatch = vi.fn(async () => {});
+  enqueueCollector("completes-last", "other-turn", dispatch);
+  const { handle: parent } = endingEmbeddedRun("parent", parentId, parentKey);
+  const { handle: child } = endingEmbeddedRun("running", "running", childKey("running"));
+  const prepare = killSession.prepareSubagentKillSession;
+  const heldCompletion = vi.fn();
+  using _ = vi
+    .spyOn(killSession, "prepareSubagentKillSession")
+    .mockImplementation(async (...args) => {
+      const stopSaved = () => subagentRuns.get("running")?.endedReason === "subagent-killed";
+      if (args[1] === childKey("running") && stopSaved()) {
+        heldCompletion();
+        await vi
+          .waitFor(() => expect(subagentRuns.get("running")?.killReconciliation).toBeUndefined(), {
+            timeout: 2_000,
+          })
+          .catch(() => {});
+      }
+      return await prepare(...args);
+    });
+  using cleanup = new DisposableStack();
+  cleanup.use(trackEmbeddedRun(parentId, parent, parentKey));
+  cleanup.use(trackEmbeddedRun("running", child, childKey("running")));
+
+  await stopParent();
+
+  await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce(), { timeout: 10_000 });
+  expect(heldCompletion).toHaveBeenCalledOnce();
+  expect(isSwarmRunActive("running")).toBe(false);
 });
 
 it.each(["missing", "replaced", "finalizing", "throwing", "unreadable child"])(

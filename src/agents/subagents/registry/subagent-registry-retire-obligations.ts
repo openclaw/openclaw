@@ -67,13 +67,13 @@ export async function retireSubagentObligationsInContext(
       const owed = open && current.delivery?.status !== "delivered";
       const cancelledLate = cancelLateExecCompletion(next, current);
       const missedLate = cancelledLate && open;
+      const parentPaused = hasRequesterTurnYielded(current);
       if (!drop) {
         return {
-          value: { missed: missedLate, parentPaused: false },
+          value: { missed: missedLate, parentPaused },
           postimages: cancelledLate ? new Map([[next.runId, next]]) : undefined,
         };
       }
-      const parentPaused = hasRequesterTurnYielded(current);
       const missed =
         missedLate || (owed && (parentPaused || current.expectsCompletionMessage === true));
       if (current.delivery?.status !== "delivered") {
@@ -116,13 +116,15 @@ export async function retireSubagentObligationsInContext(
     return false;
   }
   const current = getCurrentSubagentRunOwner(context.options.runs, entry);
+  if (
+    current?.killReconciliation &&
+    (retired.parentPaused ||
+      pausedBeforeKillAt(current) !== undefined ||
+      (retired.missed && !current.collect))
+  ) {
+    context.options.confirmProvisionalKill(current);
+  }
   if (!drop) {
-    if (
-      current?.killReconciliation &&
-      (hasRequesterTurnYielded(current) || pausedBeforeKillAt(current) !== undefined)
-    ) {
-      context.options.confirmProvisionalKill(current);
-    }
     return retired.missed;
   }
   if (retired.parentPaused) {
@@ -138,9 +140,6 @@ export async function retireSubagentObligationsInContext(
     !current.cleanupHandled
   ) {
     context.scheduleResume(current, 0, stateContext, { waitForRegistryOutcome: true });
-  }
-  if (current?.killReconciliation) {
-    context.options.confirmProvisionalKill(current);
   }
   context.resumeAncestorCleanup(current ?? entry);
   return retired.missed;
