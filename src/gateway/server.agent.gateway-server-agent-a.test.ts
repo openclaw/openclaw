@@ -16,6 +16,7 @@ import {
   captureGatewayRootWorkReleaseObserver,
   getActiveGatewayRootWorkCount,
 } from "../process/gateway-work-admission.js";
+import { INTERNAL_PROVENANCE_SOURCE_CHANNEL } from "../sessions/input-provenance.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -252,10 +253,26 @@ describe("gateway server agent", () => {
       alert: "none",
     },
     {
-      name: "helper woken by the host",
+      name: "helper woken when its own helpers settle",
       spawned: true,
-      inputProvenance: { kind: "internal_system", sourceTool: "subagent_announce" },
+      inputProvenance: {
+        kind: "inter_session",
+        sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
+        sourceTool: "subagent_announce",
+      },
+      wakesItself: true,
       alert: "none",
+    },
+    {
+      name: "helper started as its own chat, written to by its parent",
+      spawned: true,
+      inputProvenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSessionKey: "agent:main:main",
+      },
+      visible: true,
+      alert: "agent-finished",
     },
     {
       name: "person writing in a helper's chat",
@@ -277,7 +294,7 @@ describe("gateway server agent", () => {
     },
   ])(
     "completion alert for a continued $name: $alert",
-    async ({ name, spawned, inputProvenance, alert }) => {
+    async ({ name, spawned, inputProvenance, wakesItself, visible, alert }) => {
       await prepareGatewayReplyRuntimeForTest();
       const runId = `idem-continued-${name.replace(/[^a-z]+/g, "-")}`;
       const sessionKey = `agent:main:subagent:${runId}`;
@@ -321,7 +338,15 @@ describe("gateway server agent", () => {
             message: "next step",
             idempotencyKey: runId,
             deliver: false,
-            ...(inputProvenance ? { inputProvenance } : {}),
+            ...(visible ? { sessionEffects: "visible" as const } : {}),
+            ...(inputProvenance
+              ? {
+                  inputProvenance: {
+                    ...inputProvenance,
+                    ...(wakesItself ? { sourceSessionKey: sessionKey } : {}),
+                  },
+                }
+              : {}),
           },
           { resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext },
         ),

@@ -357,6 +357,7 @@ export async function prepareAgentRunDispatch(
           params.request.sessionEffects !== "visible" &&
           isSubagentSessionKey(params.resolvedSessionKey)) ||
         (!params.request.deliver &&
+          params.request.sessionEffects !== "visible" &&
           isAgentDrivenHelperTurn({
             sessionKey: params.resolvedSessionKey,
             entry: params.sessionEntry,

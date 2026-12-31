@@ -105,6 +105,7 @@ import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 import { resolveReplySessionEventDelivery } from "./reply-operation-run-state.js";
 import { isReplyProfilerEnabled } from "./reply-timing-tracker.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+import { hasUnansweredExecRequestUserReply } from "./source-reply-delivery-mode.js";
 
 async function executeAgentTurnInternalLoop(
   inputParams: AppContextTurnParams,
@@ -189,6 +190,7 @@ async function executeAgentTurnInternalLoop(
         sessionKey: params.sessionKey,
         entry: params.activeSessionStore?.[params.sessionKey] ?? params.getActiveSessionEntry(),
         inputProvenance: params.followupRun.run.inputProvenance,
+        personAwaitsReply: hasUnansweredExecRequestUserReply(params.followupRun.run),
       })
         ? { hiddenHelper: true }
         : {}),

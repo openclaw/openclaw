@@ -15,6 +15,7 @@ import {
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   captureExecRequestOwners,
+  createExecRequestOwner,
   setExecRequestOwnersUnansweredUserReply,
   type ExecRequestOwner,
 } from "../../infra/exec-request-context.js";
@@ -111,6 +112,43 @@ describe("helper turns an agent drives", () => {
     await executeAgentTurn({
       ...createMinimalRunAgentTurnParams({ followupRun, replyOperation, opts: { runId } }),
       sessionKey: "agent:main:subagent:helper-turn",
+      activeSessionStore: undefined,
+      getActiveSessionEntry: () => ({
+        sessionId: "helper-session",
+        updatedAt: Date.now(),
+        spawnedBy: "agent:main:main",
+      }),
+    });
+
+    const context = registration.mock.calls.find(([id]) => id === runId)?.[1];
+    expect(context).toBeDefined();
+    expect(context?.hiddenHelper).toBe(hidden);
+  });
+
+  it.each([
+    { name: "a background command's result a person is still owed", owed: true, hidden: undefined },
+    { name: "a background command's result for its parent", owed: false, hidden: true },
+  ] as const)("marks $name as hidden: $hidden", async ({ owed, hidden }) => {
+    const registry = await import("../../infra/agent-run-registry.js");
+    const registration = vi.mocked(registry.registerAgentRunContext);
+    const sessionKey = "agent:main:subagent:helper-exec";
+    const runId = "helper-exec-" + String(owed);
+    const owner = createExecRequestOwner({ runId: "helper-asked", sessionKey });
+    setExecRequestOwnersUnansweredUserReply([owner], owed);
+    const followupRun = createFollowupRun({
+      sessionKey,
+      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      internalEventExecution: { ...createEventExecution(), execRequestOwners: [owner] },
+    });
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "The command finished." }],
+      meta: {},
+    });
+    const { replyOperation } = createMockReplyOperation();
+
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun, replyOperation, opts: { runId } }),
+      sessionKey,
       activeSessionStore: undefined,
       getActiveSessionEntry: () => ({
         sessionId: "helper-session",
