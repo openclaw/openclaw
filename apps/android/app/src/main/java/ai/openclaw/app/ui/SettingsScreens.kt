@@ -75,7 +75,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Profile -> ProfileSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Chat -> ChatSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.EndPullShortcut -> EndPullShortcutSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Verbosity -> VerbositySettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Verbosity -> VerbositySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Voice -> VoiceSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Agents -> AgentsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.ProvidersModels -> ProvidersModelsScreen(viewModel = viewModel, onBack = onBack)
@@ -97,11 +97,11 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Appearance -> AppearanceSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.ThemeFamily -> ThemeFamilySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.TextSize -> TextSizeSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.ThemeSync -> ThemeSyncSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.ThemeSync -> ThemeSyncSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Advanced -> AdvancedSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
     SettingsRoute.Health -> HealthLogsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
-    SettingsRoute.GatewayUpdate -> GatewayUpdateScreen(viewModel = viewModel, onBack = onBack, onOpenTab = onOpenTab)
+    SettingsRoute.GatewayUpdate -> GatewayUpdateScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
     SettingsRoute.Licenses -> LicensesSettingsScreen(onBack = onBack)
   }
 }
@@ -117,8 +117,10 @@ private fun ProfileSettingsScreen(
   val canSave = name.isNotEmpty() && name != displayName
   val notice = remember { SettingsNotice() }
   val saved = nativeString("Device name saved")
+  var renamed by rememberSaveable { mutableStateOf(false) }
   val save = {
     viewModel.setDisplayName(name)
+    renamed = true
     notice.show(saved)
   }
 
@@ -140,7 +142,14 @@ private fun ProfileSettingsScreen(
       keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
       keyboardActions = KeyboardActions(onDone = { if (canSave) save() }),
     )
-    SettingsNote(namedGateway(viewModel)?.let { nativeString("This is the name \$gatewayName sees.", it) } ?: nativeString("This is the name your Gateway sees."))
+    val gatewayName = namedGateway(viewModel)
+    SettingsNote(
+      when {
+        renamed -> nativeString("Your Gateway sees this name the next time this phone connects.")
+        gatewayName != null -> nativeString("This is the name \$gatewayName sees.", gatewayName)
+        else -> nativeString("This is the name your Gateway sees.")
+      },
+    )
   }
 }
 

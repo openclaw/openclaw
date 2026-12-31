@@ -970,7 +970,7 @@ class NodeRuntime internal constructor(
   internal val chatSettings =
     GatewayChatSettings(json, prefs) {
       captureGatewayDataScope()?.let { gatewayScope ->
-        GatewayChatSettings.Connection(canEdit = operatorScopesAllowAdmin(_operatorScopes.value)) { method, params -> requestGatewayData(gatewayScope, method, params) }
+        GatewayChatSettings.Connection(gatewayScope.stableId, canEdit = operatorScopesAllowAdmin(_operatorScopes.value)) { method, params -> requestGatewayData(gatewayScope, method, params) }
       }
     }
 
@@ -7063,6 +7063,7 @@ class NodeRuntime internal constructor(
             resolveGatewaySourcePreviewConfig(config, gatewayControlPageBaseUrl(endpoint), gatewayScope.generation)
           }
       }
+      scope.launch { chatSettings.shareOwed() }
       val profileRead = pinProfileRead ?: fetchProfileAppearancePreferences(gatewayScope, lease, refreshGeneration)
       if (profileRead is GatewayAppearancePreferencesRead.Unavailable) return
       val profile =

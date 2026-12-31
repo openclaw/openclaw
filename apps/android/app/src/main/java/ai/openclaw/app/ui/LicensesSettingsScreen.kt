@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,7 +29,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -77,10 +80,12 @@ private fun LicenseNoticePage(
   val mono = ClawTheme.type.mono.copy(lineHeight = 21.sp)
   SettingsPage(title = notice.title, onBack = onBack) {
     sections.artifacts.forEach { artifact ->
-      SelectionContainer(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        FlowRow(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-          Text(artifact.substringBefore(':') + ":", style = mono, color = ClawTheme.colors.text)
-          Text(artifact.substringAfter(':'), style = mono, color = ClawTheme.colors.accent)
+      CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        SelectionContainer(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+          FlowRow(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(artifact.substringBefore(':') + ":", style = mono, color = ClawTheme.colors.text)
+            Text(artifact.substringAfter(':'), style = mono, color = ClawTheme.colors.accent)
+          }
         }
       }
     }

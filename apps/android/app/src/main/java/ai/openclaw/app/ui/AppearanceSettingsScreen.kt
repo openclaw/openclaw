@@ -9,6 +9,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.appearanceAccentPreferenceValue
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.node.parseHexColorArgb
 import ai.openclaw.app.ui.design.ClawTheme
@@ -165,6 +166,7 @@ private fun ThemeFamilyCard(
 internal fun ThemeSyncSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
 ) {
   val family by viewModel.appearanceThemeFamily.collectAsState()
   val mode by viewModel.appearanceThemeMode.collectAsState()
@@ -194,7 +196,7 @@ internal fun ThemeSyncSettingsScreen(
 
   SettingsPage(title = SettingsRoute.ThemeSync.title.resolveNativeTextResource(), onBack = onBack) {
     SettingsGroup(settingsGatewayName(viewModel)) {
-      Theme(nativeString("This phone"), family, mode, accent, onBack)
+      Theme(nativeString("This phone"), family, mode, accent) { onOpenRoute(SettingsRoute.Appearance) }
       sync.shared?.let { shared ->
         Theme(
           nativeString("Other devices"),
@@ -222,6 +224,13 @@ private fun ThemeSyncRow(
   )
 }
 
+private val themeChoiceTitles =
+  mapOf(
+    "ui.theme" to nativeText("Theme family"),
+    "ui.themeMode" to nativeText("Color mode"),
+    "ui.accent" to nativeText("Accent color"),
+  )
+
 @Composable
 private fun themeSyncStatus(
   viewModel: MainViewModel,
@@ -230,7 +239,8 @@ private fun themeSyncStatus(
   val gatewayName = settingsGatewayName(viewModel)
   return when {
     sync.pending -> nativeString("Saved on this phone · Sync pending")
-    sync.localOnly -> nativeString("Saved on this phone")
+    sync.localOnly.size == themeChoiceTitles.size -> nativeString("Saved on this phone")
+    sync.localOnly.isNotEmpty() -> nativeString("Only on this phone: \$choices", themeChoiceTitles.filterKeys { it in sync.localOnly }.values.map { it.resolveNativeTextResource() }.joinToString())
     !sync.connected -> nativeString("\$gatewayName is offline", gatewayName)
     sync.fromGateway -> nativeString("Theme and accent from \$gatewayName", gatewayName)
     else -> nativeString("Synced across devices")
