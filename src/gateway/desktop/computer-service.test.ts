@@ -294,6 +294,8 @@ describe("Gateway computer service", () => {
     f.config.plugins!.entries!.fixture!.enabled = true;
     expect((await f.declared()).computerUse?.actions).toContain("list_windows");
     expect(computerUse).toHaveBeenCalledTimes(2);
+    f.config.desktop!.computerControl = false;
+    expect(await f.declared()).toEqual({ configured: false, available: false });
     expect(startComputerHostProcess).not.toHaveBeenCalled();
   });
 

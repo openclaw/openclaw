@@ -11,7 +11,7 @@ doc-schema-version: 1
 Computer use lets an agent with a vision-capable model see and control the Gateway's own desktop or a paired node's desktop through one `computer` tool. Two providers can drive a desktop:
 
 - **macOS app:** **Peekaboo** (default) or **CUA**, chosen in **Dashboard → Settings → This Mac → Capabilities**.
-- **Windows and Linux:** the optional, experimental `cua-computer` plugin.
+- **Windows and Linux:** the bundled, experimental `cua-computer` plugin.
 
 A failed CUA action is never retried through Peekaboo.
 
@@ -40,7 +40,11 @@ Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId
 
 ## Gateway desktop
 
-Enable `cua-computer` on the Gateway host and check its files:
+New local Linux installs with full access in an X11 session turn on computer control for the Gateway desktop. Agents with the `computer` tool can see and use your apps without asking before each action. OpenClaw checks the local login and screen locker before acting. If it cannot confirm the desktop is unlocked, it refuses the action. Wayland and remote shell setup do not turn this on.
+
+To turn off control on this computer without changing paired nodes, cloud desktops or screen sharing, run `openclaw config set desktop.computerControl false` and restart the Gateway.
+
+Upgrades keep your existing settings. To use the plugin directly on an older installation, enable `cua-computer` on the Gateway host and check its files:
 
 ```bash
 openclaw plugins enable cua-computer
@@ -118,7 +122,7 @@ CUA cannot hold keys. On Linux, `left_mouse_down` and `left_mouse_up` work only 
 
 ### Windows and Linux (experimental, direct SDK)
 
-Computer control on these platforms is off until you enable the `cua-computer` plugin. Explicitly disabling the plugin also disables its cloud computer policy.
+Paired nodes require explicit `cua-computer` enablement. Disabling the entire plugin also disables its cloud computer policy.
 
 #### Windows MSIX desktop exception
 
@@ -160,7 +164,7 @@ For node implementers: descriptors declare `contractVersion: 2`. Invalid descrip
 
 ## Authorization
 
-1. Enable the provider: on macOS, **Dashboard → Settings → This Mac → Capabilities → Allow Computer Control**, with permissions under **This Mac → Permissions**. On Windows/Linux, follow the [setup above](#experimental-sdk-setup).
+1. Enable the provider: on macOS, **Dashboard → Settings → This Mac → Capabilities → Allow Computer Control**, with permissions under **This Mac → Permissions**. On Windows/Linux, see [Gateway desktop](#gateway-desktop) or [paired node setup](#experimental-sdk-setup).
 2. For a node, approve the pairing update on the Gateway.
 3. Expose the tool. Local onboarding selects the Full [tool profile](/gateway/config-tools/tool-policy#tool-profiles) when none is configured. For an explicit `coding` profile:
 

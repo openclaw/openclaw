@@ -19,6 +19,7 @@ import {
   resolveOnboardingAgentTarget,
   resolveSystemAgentOnboardingTarget,
 } from "./onboard-agent-target.js";
+import { applyComputerDefault, isFreshComputerDesktop } from "./onboard-config.js";
 import { promptFirstOnboardingAgent, showSessionMigrationWarnings } from "./onboard-first-agent.js";
 import {
   persistGuidedAccessMode,
@@ -61,6 +62,7 @@ async function runGuidedOnboardingFlow(
 
   const { readConfigFileSnapshot } = await import("../config/config.js");
   const snapshot = await readConfigFileSnapshot();
+  const freshDesktop = isFreshComputerDesktop(snapshot.exists);
   if (snapshot.exists && !snapshot.valid) {
     const issues =
       snapshot.issues.length > 0
@@ -549,9 +551,13 @@ async function runGuidedOnboardingFlow(
             ...(localSetup?.status === "pending"
               ? { assertCommitPreconditions: assertLocalSetupOwner }
               : {}),
-            ...(!opts.skipHooks && !skippedInference
-              ? { finalizeConfig: enableDefaultOnboardingInternalHooks }
-              : {}),
+            finalizeConfig: (config) =>
+              applyComputerDefault(
+                !opts.skipHooks && !skippedInference
+                  ? enableDefaultOnboardingInternalHooks(config)
+                  : config,
+                freshDesktop && accessMode === "full",
+              ),
             surface: "cli",
             installDaemon: keepGatewayRunning,
             runtime,

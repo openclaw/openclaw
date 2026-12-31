@@ -100,6 +100,7 @@ export default definePluginEntry({
     });
     if (
       process.platform !== "darwin" &&
+      !(process.platform === "linux" && api.config.desktop?.computerControl === true) &&
       normalizePluginsConfig(api.config.plugins).entries[api.id]?.enabled !== true
     ) {
       return;

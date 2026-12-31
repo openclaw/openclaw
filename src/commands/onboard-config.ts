@@ -61,6 +61,34 @@ function hasExistingAgentState(env: NodeJS.ProcessEnv): boolean {
   });
 }
 
+export function isFreshComputerDesktop(configExists: boolean, env = process.env): boolean {
+  return (
+    !configExists &&
+    process.platform === "linux" &&
+    (process.arch === "arm64" || process.arch === "x64") &&
+    env.XDG_SESSION_TYPE === "x11" &&
+    /^:\d+(?:\.0)?$/u.test(env.DISPLAY ?? "") &&
+    Boolean(process.getuid?.()) &&
+    !env.SSH_CONNECTION &&
+    !hasExistingAgentState(env)
+  );
+}
+
+export function applyComputerDefault(
+  config: OpenClawConfig,
+  freshDesktop: boolean,
+): OpenClawConfig {
+  if (
+    !freshDesktop ||
+    config.gateway?.mode !== "local" ||
+    config.desktop?.computerControl !== undefined ||
+    config.wizard?.accessMode === "guarded"
+  ) {
+    return config;
+  }
+  return { ...config, desktop: { ...config.desktop, computerControl: true } };
+}
+
 export function resolveOnboardingWorkspaceConflict(
   baseConfig: OpenClawConfig,
   requestedWorkspaceDir: string,

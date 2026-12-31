@@ -10,6 +10,7 @@ import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-ses
 import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { applyComputerDefault, isFreshComputerDesktop } from "./onboard-config.js";
 
 export type FirstOnboardingAgent = { name: string; team?: boolean };
 
@@ -114,6 +115,7 @@ export async function ensureOnboardingAgent(params: {
       createdAgent: false,
     };
   }
+  const freshDesktop = isFreshComputerDesktop(before.exists);
   const firstAgentName = params.firstAgent?.name.trim() ?? "main";
   const agentId = normalizeAgentId(firstAgentName);
   const { resolveDefaultProactiveCadenceMs } = await import("../cron/default-proactive-job.js");
@@ -164,7 +166,7 @@ export async function ensureOnboardingAgent(params: {
   });
   const sessionMigrationWarnings = sessionMigration.warnings;
   return {
-    config,
+    config: applyComputerDefault(config, freshDesktop),
     configBase: after.config,
     agentId: createdTeam ? created.coordinatorId : created.agentId,
     bootstrapPending: createdTeam ? false : created.bootstrapPending,

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
+  applyComputerDefault,
   applyLocalSetupWorkspaceConfig,
   applySkipBootstrapConfig,
   describeSetupToolProfile,
@@ -16,6 +17,19 @@ const current = "/tmp/current-workspace";
 const requested = "/tmp/requested-workspace";
 const workspaceConfig: OpenClawConfig = { agents: { defaults: { workspace: current } } };
 afterEach(() => vi.restoreAllMocks());
+
+it("only defaults computer control for a new local desktop without an explicit choice", () => {
+  const local: OpenClawConfig = { gateway: { mode: "local" } };
+  expect(applyComputerDefault(local, true).desktop?.computerControl).toBe(true);
+  expect(applyComputerDefault(local, false)).toBe(local);
+  for (const config of [
+    { ...local, desktop: { computerControl: false } },
+    { ...local, wizard: { accessMode: "guarded" } },
+    { gateway: { mode: "remote" } },
+  ] satisfies OpenClawConfig[]) {
+    expect(applyComputerDefault(config, true)).toBe(config);
+  }
+});
 
 it("sets skipBootstrap without mutating the existing agent defaults or other config", () => {
   const config: OpenClawConfig = {

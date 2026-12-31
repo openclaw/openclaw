@@ -83,10 +83,18 @@ it("enables Gateway policy by default while keeping explicit plugin disable auth
 
 it.each([
   { platform: "linux", nativeCalls: 0, commandNames: [] },
+  {
+    platform: "linux",
+    control: true,
+    nativeCalls: 1,
+    commandNames: ["screen.snapshot", "computer.act"],
+  },
   { platform: "darwin", nativeCalls: 1, commandNames: ["screen.snapshot", "computer.act"] },
-])("registers defaults on $platform", ({ platform, nativeCalls, commandNames }) => {
+])("registers defaults on $platform", ({ platform, nativeCalls, commandNames, control }) => {
   Object.defineProperty(process, "platform", { configurable: true, value: platform });
-  const { commands, policies } = registerPlugin({ config: {} });
+  const { commands, policies } = registerPlugin({
+    config: control ? { desktop: { computerControl: true } } : {},
+  });
   expect(policies).toMatchObject([{ commands: ["computer.act"], dangerous: true }]);
   expect(commands.map((command) => command.command)).toEqual(commandNames);
   expect(artifactMocks.verify).toHaveBeenCalledTimes(nativeCalls);

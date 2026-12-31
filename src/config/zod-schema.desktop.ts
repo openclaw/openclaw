@@ -35,6 +35,10 @@ const DesktopHostConfigSchema = z
 
 export const DesktopConfigSchema = z
   .strictObject({
+    computerControl: z.boolean().optional().register(configUiMetadata, {
+      label: "Control This Computer",
+      help: "Allow agents with the computer tool to see and control this Gateway's desktop. Does not enable screen sharing or paired node control.",
+    }),
     host: DesktopHostConfigSchema.optional().register(configUiMetadata, {
       label: "Local Desktop",
       help: "Desktop observation for paired nodes, or the experimental Gateway host source, backed by a local VNC server.",

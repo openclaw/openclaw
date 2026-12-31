@@ -27,6 +27,7 @@ async function runComputerHost(): Promise<void> {
   const write = (message: ComputerHostOutput) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
   const log = (message: string) => process.stderr.write(`${message}\n`);
+  let checkDesktop: ((signal: AbortSignal) => Promise<void>) | undefined;
   let startup: Promise<void> | undefined;
   let stopWatching: ReturnType<typeof watchRegisteredNodeHostCommandAvailability> | undefined;
   let stopping: Promise<void> | undefined;
@@ -100,6 +101,15 @@ async function runComputerHost(): Promise<void> {
           await import("../../commands/config-preflight-snapshot.js");
         await selectStandaloneProcessDatabaseEngine();
         const config = await captureRuntimeConfigAsyncReader()();
+        const host = config.desktop?.host;
+        if (
+          process.platform === "linux" &&
+          config.desktop?.computerControl === true &&
+          !(host?.enabled && host.managed && host.port === undefined)
+        ) {
+          const { linuxLoginCheck } = await import("./linux-computer.js");
+          checkDesktop = linuxLoginCheck(process.env);
+        }
         const context = { config, env: process.env };
         await ensureNodeHostPluginRegistry({
           ...context,
@@ -137,6 +147,7 @@ async function runComputerHost(): Promise<void> {
     const operation = (async () => {
       try {
         await startup;
+        await checkDesktop?.(controller.signal);
         controller.signal.throwIfAborted();
         if (stopping) {
           throw new Error("Computer host is stopping");

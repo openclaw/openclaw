@@ -153,7 +153,10 @@ export async function prepareNodeHostRuntime(params?: {
   const config = params?.config ?? (await captureRuntimeConfigAsyncReader()());
   const env = params?.env ?? process.env;
   const platform = process.platform;
-  await ensureNodeHostPluginRegistry({ config, env, commandAllowlist });
+  const nodeConfig = config.desktop?.computerControl
+    ? { ...config, desktop: { ...config.desktop, computerControl: false } }
+    : config;
+  await ensureNodeHostPluginRegistry({ config: nodeConfig, env, commandAllowlist });
   const pathEnv = ensureNodePathEnv();
   env.PATH = pathEnv;
   const installedAppsSharingEnabled =

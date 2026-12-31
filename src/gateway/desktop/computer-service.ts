@@ -88,7 +88,13 @@ export function createGatewayComputerService(options: {
         plugin?.enabled === true &&
         plugin.status === "loaded" &&
         config.plugins?.enabled !== false &&
-        config.plugins?.entries?.[entry.pluginId]?.enabled === true
+        config.desktop?.computerControl !== false &&
+        (config.plugins?.entries?.[entry.pluginId]?.enabled === true ||
+          (config.desktop?.computerControl === true &&
+            plugin.origin === "bundled" &&
+            entry.pluginId === "cua-computer" &&
+            config.plugins?.entries?.[entry.pluginId]?.enabled !== false &&
+            process.platform === "linux"))
       );
     });
   };
@@ -212,6 +218,12 @@ export function createGatewayComputerService(options: {
           onStop: () => retireForShutdown(runtime),
         });
         env = runtime.desktop.env;
+      } else if (
+        process.platform === "linux" &&
+        options.getConfig().desktop?.computerControl === true
+      ) {
+        const { linuxDesktop } = await import("./linux-computer.js");
+        env = await linuxDesktop(env);
       }
       assertRuntime(runtime);
       runtime.process = startComputerHostProcess({
