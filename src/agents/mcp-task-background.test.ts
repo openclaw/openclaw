@@ -352,13 +352,14 @@ it.each([68, 200])(
       const job = backgroundJob();
       await waitForExecSession(job);
       await expect.poll(() => enqueue.mock.calls.length, { timeout: 5_000 }).toBe(1);
-      const notice = JSON.stringify(enqueue.mock.calls[0]);
+      const [notice, options] = enqueue.mock.calls[0]!;
       const log = getFinishedSession(job.id)?.aggregated ?? "";
 
       expect(log).toContain("Storage is full.");
       expect(notice).toContain("Export stopped.");
       expect(notice).toContain("Storage is full.");
       expect(notice.split(imagePath)).toHaveLength(9);
+      expect(options.mcpTaskImages?.split(imagePath)).toHaveLength(9);
     });
   },
 );
