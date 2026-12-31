@@ -149,7 +149,7 @@ import {
   unsupportedIsolatedCompletionError,
 } from "./execution-target.js";
 import { isClaudeCliBackendId } from "./helpers.js";
-import { admitCliHistoryAccount, CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
+import { admitCliHistoryAccount, createCliForkHistoryError } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import { prepareCliLoopbackBundleMcp } from "./loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
@@ -1578,8 +1578,8 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
-    if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
-      throw new Error(CLI_FORK_HISTORY_REFUSAL);
+    if (forkSource && !cliHistoryAdmission?.replaysHistory) {
+      throw createCliForkHistoryError();
     }
     const rawTranscriptReseedReason = !(params.sessionManager || cliHistoryAdmission?.target)
       ? "auth-unknown"

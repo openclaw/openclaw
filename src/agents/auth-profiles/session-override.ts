@@ -622,6 +622,21 @@ export async function resolveSessionAuthSelection(params: {
           profileId,
         })
       : store;
+  const profileProvider =
+    authStore.profiles[profileId]?.provider ?? cfg.auth?.profiles?.[profileId]?.provider;
+  if (
+    preference.origin !== "model" &&
+    profileProvider &&
+    !uniqueProviders(params.provider).some((provider) =>
+      isStoredCredentialCompatibleWithAuthProvider({
+        cfg,
+        provider,
+        credential: { provider: profileProvider },
+      }),
+    )
+  ) {
+    return undefined;
+  }
   if (
     preference.origin === "model" &&
     !isProfileForProvider({

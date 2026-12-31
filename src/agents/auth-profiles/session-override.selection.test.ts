@@ -65,6 +65,38 @@ async function select(
   });
 }
 
+it.each(["auto", "user"] as const)(
+  "filters a read-only %s account selection without changing the source chat",
+  (source) =>
+    withProfiles(async (state) => {
+      const { resolveSessionAuthSelection } = await import("./session-override.js");
+      const sessionEntry = automatic({ authProfileOverrideSource: source });
+      const before = structuredClone(sessionEntry);
+      const selectReadOnly = (provider: string) =>
+        resolveSessionAuthSelection({
+          cfg: {},
+          provider,
+          modelId: "fixture-model",
+          agentId: "main",
+          agentDir: state.agentDir(),
+          sessionEntry,
+          sessionKey: "agent:main:main",
+          isNewSession: false,
+        });
+      await expect(selectReadOnly("openai")).resolves.toMatchObject({
+        profileId: PRIMARY,
+        source,
+      });
+      await expect(selectReadOnly("anthropic")).resolves.toBeUndefined();
+      delete authStoreMocks.state.store.profiles[PRIMARY];
+      await expect(selectReadOnly("openai")).resolves.toMatchObject({
+        profileId: PRIMARY,
+        source,
+      });
+      expect(sessionEntry).toEqual(before);
+    }),
+);
+
 it("selects the configured profile after model activation", () =>
   withProfiles(async (state) => {
     await expect(

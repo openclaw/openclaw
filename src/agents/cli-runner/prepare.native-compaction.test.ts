@@ -348,7 +348,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   await expect(recover({ sessionId, version: 1, state: "mixed" })).rejects.toThrow(
     "current Claude account cannot read",
   );
-  expect(sent.map((input) => input.useResume)).toEqual([true, false, true]);
+  expect(sent.map((input) => input.useResume)).toEqual([true, false]);
 
   await fs.promises.unlink(saved.path);
   expect((await prepare()).resumeContext).toBe("[Some requester images could not be included.]");
