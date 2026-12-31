@@ -20,7 +20,6 @@ import type { MarkdownMathBudget } from "./markdown-math.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
 import { stripProgressCardRawContentBlocks } from "./markdown-raw-content.ts";
 import {
-  MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
   type MarkdownRenderEnv,
   type MarkdownRenderOptions,
@@ -188,7 +187,7 @@ export function renderSanitizedMarkdown(
   if (blockArt ?? isMarkdownBlockArtText(truncated.text)) {
     return sanitize(renderMarkdownCodeBlock(input, "", renderOptions, { blockArt: true }));
   }
-  if (!documentMode && truncated.text.length > MARKDOWN_PARSE_LIMIT) {
+  if (truncated.text.length > renderOptions.parseLimit) {
     return sanitize(toPlainTextElement(input, renderOptions));
   }
   let rendered: string | HTMLDivElement;
@@ -243,7 +242,7 @@ function prepareSanitizedMarkdown(
 ): MarkdownContent {
   const renderOptions = normalizeMarkdownRenderOptions(options);
   const prepared =
-    renderOptions.mode === "document" || markdownLocal.length <= MARKDOWN_PARSE_LIMIT
+    markdownLocal.length <= renderOptions.parseLimit
       ? prepareMarkdownHumanMentions(
           markdownLocal,
           renderOptions.humanMentions,
@@ -294,7 +293,7 @@ function prepareSanitizedMarkdown(
 }
 
 export function markdownRenderKey(options: MarkdownRenderEnv): string {
-  return `${i18n.getLocale()}\0${currentControlUiBasePath()}\0${options.assistantTranscriptRoleHeaders}\0${options.codeBlockChrome}\0${options.codeBlockInteraction}\0${options.fileLinks}\0${options.documentFileLinks}\0${options.interactiveImages}\0${options.linkFavicons}\0${options.progressBars}\0${options.relativeLinks}\0${options.mode}\0${options.remoteImages}\0${options.sessionLinks}\0${options.tableInteractions}\0${JSON.stringify(options.humanMentionTokens ?? [])}\0${JSON.stringify(options.skillReferences)}`;
+  return `${i18n.getLocale()}\0${currentControlUiBasePath()}\0${options.assistantTranscriptRoleHeaders}\0${options.codeBlockChrome}\0${options.codeBlockInteraction}\0${options.fileLinks}\0${options.documentFileLinks}\0${options.interactiveImages}\0${options.linkFavicons}\0${options.parseLimit}\0${options.progressBars}\0${options.relativeLinks}\0${options.mode}\0${options.remoteImages}\0${options.sessionLinks}\0${options.tableInteractions}\0${JSON.stringify(options.humanMentionTokens ?? [])}\0${JSON.stringify(options.skillReferences)}`;
 }
 
 function toPlainTextElement(value: string, options: MarkdownRenderEnv): HTMLDivElement {

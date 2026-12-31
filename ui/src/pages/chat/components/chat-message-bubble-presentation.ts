@@ -4,6 +4,7 @@ import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gatew
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { parseMarkdownJson } from "../../../components/markdown-json.ts";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
+import { MARKDOWN_CHAR_LIMIT } from "../../../components/markdown.ts";
 import {
   type ChatMessageRenderPreparation,
   prepareChatMessageRender,
@@ -292,6 +293,8 @@ function messageMarkdownRenderOptions(
       role === "user" ? opts.skillCommands : undefined,
     ),
     interactiveImages: opts.onOpenImage !== undefined,
+    parseLimit: MARKDOWN_CHAR_LIMIT,
+    remoteImages: false,
     sessionLinks: true,
     tableInteractions: "enabled",
     linkFavicons: opts.linkFavicons ?? Boolean(opts.fetchLinkFavicon),

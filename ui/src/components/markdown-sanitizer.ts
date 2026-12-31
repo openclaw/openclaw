@@ -67,6 +67,8 @@ const allowedAttrs = [
   "data-file-line",
   "data-file-path",
   "data-file-document-relative",
+  "data-image-alt",
+  "data-image-src",
   "data-link-favicon-host",
   "data-template-package",
   "aria-haspopup",

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
+import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { messageRecoveryKey } from "./chat-message-recovery.ts";
 import {
@@ -43,6 +44,16 @@ it.each([
     "<details>\n<summary><strong>Proof</strong></summary>\n\nsteps\n</details>",
   ],
   ["shortened file link", "open foo.ts now", "Open `/tmp/src/foo.ts` now"],
+  [
+    "formatted text above the previous parse budget",
+    "hello world",
+    `**hello** world ${"x".repeat(40_000)}`,
+  ],
+  [
+    "bracketed formatted text above the JSON shortcut bound",
+    "hello world",
+    `[Contents](https://example.com/docs)\n\n**hello** world ${"x".repeat(50_000)}\n\n[end]`,
+  ],
 ])("matches transcript search across %s", (_case, query, source) => {
   const texts = messageGroups({
     messages: [
@@ -58,7 +69,6 @@ it.each([
 
 it.each([
   ["raw HTML", "hello <b>world</b>"],
-  ["a message above the parse budget", `**hello** world ${"x".repeat(40_000)}`],
   ["a JSON message", '{"value":"**hello** world"}'],
   ["text around an image", "Hello ![chart](https://example.com/chart.png) world"],
 ])("does not match across content the transcript renders differently: %s", (_case, source) => {
@@ -201,7 +211,7 @@ it("keeps selected mention labels literal while searching surrounding formatting
   expect(searchMessage(message, "@**Ada** now")).toHaveLength(1);
 });
 
-it("searches recovered Markdown with the document rendering budget", () => {
+it("searches recovered Markdown with the chat rendering budget", () => {
   const message = assistant("Preview", 1_000, { __openclaw: { id: "full", truncated: true } });
   const markdown = "**Use** #fff now " + "x".repeat(40_000);
   expect(
@@ -216,6 +226,91 @@ it("searches recovered Markdown with the document rendering budget", () => {
       },
     }),
   ).toHaveLength(1);
+});
+
+it("searches the formatted portion of an oversized recovered reply", () => {
+  const message = assistant("Preview", 1_000, {
+    __openclaw: { id: "full-oversized", truncated: true },
+  });
+  const markdown = `Use **blue** now\n\n${"x".repeat(150_000)}\n\nUse **green** now`;
+  expect(markdown).not.toContain("Use blue now");
+  const groups = (searchQuery: string) =>
+    messageGroups({
+      messages: [message],
+      searchQuery,
+      messageRecovery: {
+        revision: 1,
+        messages: new Map([
+          [
+            messageRecoveryKey(undefined, "full-oversized"),
+            { status: "loaded", markdown, revision: 1 },
+          ],
+        ]),
+      },
+    });
+  expect(groups("Use blue now")).toHaveLength(1);
+  expect(groups("Use green now")).toHaveLength(1);
+});
+
+it("searches the formatted prefix of an oversized completed reply", () => {
+  const markdown = `Use **blue** now\n\n${"x".repeat(150_000)}`;
+  expect(markdown).not.toContain("Use blue now");
+  expect(searchMessage(assistant(markdown, 1_000), "Use blue now")).toHaveLength(1);
+});
+
+it("finds a formatted live prefix when only the unfinished tail falls back", () => {
+  const prefix = "Use **blue** now\n\n";
+  const row = `| ${"wide cell ".repeat(70)} | ${"detail ".repeat(35)} |\n`;
+  const source = `${prefix}| Heading | Detail |\n| --- | --- |\n${row.repeat(90)}`;
+  expect(source.length).toBeGreaterThan(80_000);
+  const stream = {
+    kind: "stream",
+    key: "live-formatted-prefix-fallback-tail",
+    text: source,
+    startedAt: 1_000,
+    isStreaming: true,
+  } satisfies Extract<ChatItem, { kind: "stream" }>;
+  const findLive = (query: string) =>
+    compileTranscriptSearch(query).matchesStreams!([stream], () => ({
+      message: { role: "assistant", content: [{ type: "text", text: source }] },
+    }));
+  expect(findLive("Use blue now")).toBe(true);
+  expect(findLive("Use **blue** now")).toBe(true);
+});
+
+it.each([40_001, 139_000])(
+  "keeps formatted Find visible for user, assistant, and recovered replies with %i characters of padding",
+  (padding) => {
+    const markdown = `Use **blue** now\n\n${"x".repeat(padding)}`;
+    expect(searchMessage(user(markdown, 1_000), "Use blue now")).toHaveLength(1);
+    expect(searchMessage(assistant(markdown, 1_000), "Use blue now")).toHaveLength(1);
+    const recovered = assistant("Preview", 1_000, {
+      __openclaw: { id: `recovered-${padding}`, truncated: true },
+    });
+    expect(
+      messageGroups({
+        messages: [recovered],
+        searchQuery: "Use blue now",
+        messageRecovery: {
+          revision: 1,
+          messages: new Map([
+            [
+              messageRecoveryKey(undefined, `recovered-${padding}`),
+              { status: "loaded", markdown, revision: 1 },
+            ],
+          ]),
+        },
+      }),
+    ).toHaveLength(1);
+  },
+);
+
+it("normalizes line endings before cutting the Find projection", () => {
+  const markdown = `${"a".repeat(138_900)}${"\r\n".repeat(1_000)}Use **blue** now`;
+  expect(markdown.length).toBeGreaterThan(140_000);
+  expect(markdown.replace(/\r\n/gu, "\n").length).toBeLessThan(140_000);
+  expect(markdown).not.toContain("Use blue now");
+  expect(searchMessage(user(markdown, 1_000), "Use blue now")).toHaveLength(1);
 });
 
 describe("recovered command output", () => {

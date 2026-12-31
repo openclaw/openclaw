@@ -37,6 +37,21 @@ function linkedImageIndices(tokens: readonly { type: string }[]): ReadonlySet<nu
   return linked;
 }
 
+function remoteImageUrl(src: string, relativeLinks: unknown): URL | null {
+  if (relativeLinks === false && !src.startsWith("//") && !URL.canParse(src)) {
+    return null;
+  }
+  if (!src || /^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) {
+    return null;
+  }
+  try {
+    const url = typeof document === "undefined" ? new URL(src) : new URL(src, document.baseURI);
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 function renderAssistantTranscriptRoleImageLabel(
   text: string,
   spans: ReadonlyArray<{ start: number; end: number }>,
@@ -71,19 +86,26 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
     const roleMeta = (token.meta as AssistantTranscriptRoleImageMeta | undefined)
       ?.assistantTranscriptRoleImage;
     const linkedImage = linkedImageIndices(tokens).has(index);
-    if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(src) && env?.remoteImages !== true) {
+    if (env?.remoteImages !== true && !/^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) {
       const renderedLabel = roleMeta
         ? renderAssistantTranscriptRoleImageLabel(roleMeta.text, roleMeta.spans)
         : escapeHtml(alt);
-      const url = URL.parse(src);
-      if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
+      if (!remoteImageUrl(src, env?.relativeLinks)) {
         return renderedLabel;
       }
-      const label = `<span>${escapeHtml(t("chat.externalImage.notLoaded"))}: ${renderedLabel}</span>`;
+      const labelText = `${escapeHtml(t("chat.externalImage.notLoaded"))}: ${renderedLabel}`;
+      if (env?.interactiveImages === true && env?.mode === "document" && !linkedImage) {
+        const title = token.content.trim() ? alt : t("chat.imageLightbox.untitled");
+        const label = `<span class="markdown-external-image"><span>${labelText}</span></span>`;
+        const button = `<button class="markdown-inline-image-button markdown-inline-image-button--deferred" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title }))}" data-image-src="${escapeHtml(src)}" data-image-alt="${escapeHtml(alt)}">${label}</button>`;
+        return roleMeta
+          ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${button}`
+          : button;
+      }
       const action = linkedImage
         ? ""
         : ` <a href="${escapeHtml(src)}">${escapeHtml(t("chat.externalImage.open"))}</a>`;
-      return `<span class="markdown-external-image">${label}${action}</span>`;
+      return `<span class="markdown-external-image"><span>${labelText}</span>${action}</span>`;
     }
     const image = `<img class="markdown-inline-image" src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">`;
     const interactiveImage =
@@ -93,6 +115,36 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
     return roleMeta
       ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${interactiveImage}`
       : interactiveImage;
+  };
+  md.renderer.rules.link_close = (tokens, index, options, env, renderer) => {
+    const rendered = renderer.renderToken(tokens, index, options);
+    if (env?.remoteImages === true) {
+      return rendered;
+    }
+    let openIndex = index - 1;
+    while (openIndex >= 0 && tokens[openIndex]?.type !== "link_open") {
+      openIndex -= 1;
+    }
+    const open = tokens[openIndex];
+    if (!open) {
+      return rendered;
+    }
+    const href = String(open.attrGet("href") ?? "").trim();
+    const actions: string[] = [];
+    const seen = new Set<string>();
+    for (let cursor = openIndex + 1; cursor < index; cursor += 1) {
+      const token = tokens[cursor];
+      if (token?.type !== "image") {
+        continue;
+      }
+      const src = String(token.attrGet("src") ?? "").trim();
+      if (!src || src === href || seen.has(src) || !remoteImageUrl(src, env?.relativeLinks)) {
+        continue;
+      }
+      seen.add(src);
+      actions.push(` <a href="${escapeHtml(src)}">${escapeHtml(t("chat.externalImage.open"))}</a>`);
+    }
+    return actions.length ? `${rendered}${actions.join("")}` : rendered;
   };
 }
 

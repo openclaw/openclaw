@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
+import { parseMarkdownJson } from "./markdown-json.ts";
 import type { MarkdownRenderOptions } from "./markdown-render-options.ts";
 import {
   htmlFragment,
@@ -127,18 +128,43 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(fragment.querySelector("img")).toBeNull();
   });
 
-  it("preserves rich authored links around remote image placeholders", () => {
+  it("keeps relative and protocol-relative recovered images behind deferred activation", () => {
+    const fragment = render(
+      "![Relative](assets/report.png)\n\n![Root](/same-origin/chart.png)\n\n![Protocol](//cdn.example.test/diagram.png)\n\n![Unsafe](javascript:alert(1))",
+      { mode: "document", remoteImages: false, interactiveImages: true },
+    );
+    const buttons = Array.from(
+      fragment.querySelectorAll<HTMLButtonElement>(".markdown-inline-image-button--deferred"),
+    );
+    expect(buttons.map((button) => button.getAttribute("data-image-src"))).toEqual([
+      "assets/report.png",
+      "/same-origin/chart.png",
+      "//cdn.example.test/diagram.png",
+    ]);
+    expect(fragment.querySelector("img")).toBeNull();
+    expect(fragment.querySelector("a")).toBeNull();
+  });
+
+  it("preserves rich authored links and adds a direct image action around remote image placeholders", () => {
     const fragment = render(
       "[Before ![Preview](https://example.com/image.png) after](https://example.com/full.png)",
     );
     const links = fragment.querySelectorAll("a");
     const placeholder = links[0]?.querySelector(".markdown-external-image");
 
-    expect(links).toHaveLength(1);
+    expect(links).toHaveLength(2);
     expect(links[0]?.getAttribute("href")).toBe("https://example.com/full.png");
     expect(placeholder?.textContent).toBe("External image not loaded: Preview");
     expect(placeholder?.querySelector("a")).toBeNull();
+    expect(links[1]?.getAttribute("href")).toBe("https://example.com/image.png");
+    expect(links[1]?.textContent).toBe("Open image");
     expect(fragment.querySelector("img")).toBeNull();
+
+    const shared = render(
+      "[![Preview](https://example.com/image.png)](https://example.com/image.png)",
+    );
+    expect(shared.querySelectorAll("a")).toHaveLength(1);
+    expect(shared.querySelector("a")?.getAttribute("href")).toBe("https://example.com/image.png");
   });
 
   it("tracks linked and standalone images across one inline token stream", () => {
@@ -275,6 +301,33 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(render(markdown, without).querySelector(selector)).toBeNull();
     expect(render(markdown, withButton).querySelector(selector)).toBeInstanceOf(HTMLButtonElement);
   });
+  it("parses message markdown up to an explicit parse limit while default messages fall back", () => {
+    const input = `# Heading\n\n${"x".repeat(40_000)}\n\n**Done**`;
+    expect(input.length).toBeGreaterThan(40_000);
+    expect(input.length).toBeLessThan(50_000);
+
+    const fallback = toSanitizedMarkdownHtml(input);
+    expect(fallback).toContain("markdown-plain-text-fallback");
+    const parsed = htmlFragment(toSanitizedMarkdownHtml(input, { parseLimit: 140_000 }));
+    expect(parsed.querySelector("h1")?.textContent).toBe("Heading");
+    expect(parsed.querySelector("strong")?.textContent).toBe("Done");
+    expect(parsed.querySelector(".markdown-plain-text-fallback")).toBeNull();
+  });
+
+  it("bounds raw JSON detection independently from the explicit render parse limit", () => {
+    const small = JSON.stringify({ report: "x".repeat(30_000) });
+    const large = JSON.stringify({ report: "x".repeat(45_000) });
+    expect(small.length).toBeLessThan(40_000);
+    expect(large.length).toBeGreaterThan(40_000);
+    expect(large.length).toBeLessThan(140_000);
+
+    expect(parseMarkdownJson(small)).not.toBeNull();
+    expect(parseMarkdownJson(large)).toBeNull();
+    const parsed = htmlFragment(toSanitizedMarkdownHtml(large, { parseLimit: 140_000 }));
+    expect(parsed.querySelector(".markdown-plain-text-fallback")).toBeNull();
+    expect(parsed.textContent).toContain("report");
+  });
+
   it("bypasses cache keys and preserves oversized text", () => {
     const locale = vi.spyOn(i18n, "getLocale");
 
