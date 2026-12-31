@@ -42,7 +42,6 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
-import { hasPathSelector, isCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import {
   requestExecHostViaSocket,
   supportsExecHostApprovalFormat,
@@ -701,7 +700,7 @@ async function evaluateSystemRunPolicyPhase(
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
-    relativeScript: allowlistEvaluation.relativeScript,
+    cwdBoundSegments: allowlistEvaluation.cwdBoundSegments,
     delegated:
       opts.preferMacAppExecHost &&
       (security === "allowlist" ||
@@ -741,8 +740,8 @@ async function revalidateSystemRunApprovedPathBindings(
       receivers: undefined,
       delegatedArgv: undefined,
       lookupName: undefined,
-      lookupCwd: undefined,
-      operandCwd: undefined,
+      guardLogin: false,
+      unguardedLogin: false,
       delegatedBuiltin: false,
     };
   }
@@ -753,6 +752,8 @@ async function revalidateSystemRunApprovedPathBindings(
     shellCommand: phase.shellPayload,
     env: phase.env,
     bindOperand,
+    reviewed: phase.policy.approvedByAsk,
+    cwdBoundSegments: phase.policy.approvedByAsk ? undefined : phase.cwdBoundSegments,
     authorizationPlan: phase.authorizationPlan,
   });
   if (!files.ok) {
@@ -901,21 +902,9 @@ async function executeSystemRunPhase(
     phase.allowlistMatches.push(...launcher.matches);
   }
 
-  const login = hasPosixShellStartupBeforeInlineCommand(execArgv);
+  const requireLoginCwd = files.guardLogin || (requiresLocalAllowlist && launcher?.guardLogin);
   const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
-  const operandCwd = phase.policy.approvedByAsk ? files.operandCwd : undefined;
-  const requireLoginCwd = Boolean(
-    files.lookupCwd ||
-    operandCwd ||
-    (login &&
-      requiresLocalAllowlist &&
-      (phase.relativeScript ||
-        phase.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern)))),
-  );
-  if (
-    requireLoginCwd &&
-    (!phase.cwd || !canGuardLogin || files.lookupCwd === "unbound" || operandCwd === "unbound")
-  ) {
+  if (requireLoginCwd && (!phase.cwd || !canGuardLogin)) {
     await phase.deny(
       "SYSTEM_RUN_DENIED: login can change the approved directory. Run directly in the approved directory.",
       "allowlist-miss",
@@ -1004,16 +993,11 @@ async function executeSystemRunPhase(
           }),
       ...(!Object.keys(requestedExecutables).length &&
       files.lookupName &&
-      execArgv === files.delegatedArgv &&
+      files.delegatedArgv &&
+      argvArraysMatch(execArgv, files.delegatedArgv) &&
       requiresLocalAllowlist &&
       !macApprovalDecision &&
-      !macApprovalSource &&
-      phase.allowlistMatches.some(
-        (entry) =>
-          entry.source !== "allow-always" &&
-          entry.pattern !== "*" &&
-          !hasPathSelector(entry.pattern),
-      )
+      macApprovalSource !== "auto-review"
         ? { lookupName: files.lookupName }
         : {}),
       cwd: phase.cwd ?? null,
@@ -1107,10 +1091,10 @@ async function executeSystemRunPhase(
           }
         : { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }
-  if (login && allowAlwaysDecision && !canGuardLogin) {
+  if (files.unguardedLogin && allowAlwaysDecision) {
     allowAlwaysDecision = { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }
-  const guardSavedCwd = login && allowAlwaysDecision?.kind === "patterns";
+  const guardSavedCwd = canGuardLogin && allowAlwaysDecision?.kind === "patterns";
   let assertCommittedAuthorization: () => void;
   try {
     assertCommittedAuthorization = await commitExecAuthorizationLocked({

@@ -293,7 +293,7 @@ A stricter approvals document on the host still wins, except in a full-permissio
 - Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
 - Bare names: `rg` matches via `PATH`, never `./rg` or `/tmp/rg`. Node and Mac app must find the same program.
 
-The Gateway can't see node `PATH`. Use absolute paths or **Always allow here**.
+Gateways can't see node `PATH`. Use absolute paths or **Always allow here**.
 With older Mac apps, use **Allow once** if available.
 
 Use agent ID `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
@@ -378,7 +378,7 @@ Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 After `-` or `--`, only the selected script counts.
 `sh - -x report` or blank arguments may require one-time approval.
 
-Upgrades can pause jobs without deleting rules. Approve unverified interpreters separately
+Upgrades can pause jobs but preserve rules. Approve unverified interpreters separately
 by path, arguments and directory.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved
@@ -389,8 +389,8 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Directory-dependent commands can stop after login changes directories or before
-nested login. Absolute paths can fail preparation.
+Login can redirect commands. Use absolute paths for nested lookups.
+Run directory-dependent commands directly in the approved directory.
 
 To skip login, verify both paths. Send
 `command: ["/bin/sh", "-", "/work/-x", "report"]` and `cwd: "/work"` to `system.run.prepare`.

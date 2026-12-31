@@ -1373,7 +1373,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "retains the original bare lookup only for a matching manual Mac rule",
+    "distinguishes original bare lookups from explicit paths for manual Mac rules",
     async () => {
       const cwd = fixtureDir("app-manual-");
       vi.stubEnv("PATH", "/bin:/usr/bin");
@@ -1398,6 +1398,37 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect((await invoke("/bin/date -u", "date")).requestExecHost).not.toHaveBeenCalled();
       const explicit = await invoke("/bin/date -u", fs.realpathSync("/bin/date"));
       expect(readMacCall(explicit.requestExecHost).request).not.toHaveProperty("lookupName");
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["manual", "skill"] as const)(
+    "preserves the original name for %s authorization at Mac timeout fallback",
+    async (source) => {
+      const cwd = fixtureDir("app-timeout-");
+      const date = executable(fixtureDir("app-date-"), "date");
+      vi.stubEnv("PATH", path.dirname(date) + ":/bin:/usr/bin");
+      const command = ["/bin/sh", "-c", "date -u"];
+      const prepared = await buildSystemRunApprovalPlan({ command, rawCommand: command[2], cwd });
+      requireApprovalPlan(prepared);
+      const manual = source === "manual";
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "allowlist", {
+          main: { autoAllowSkills: !manual, allowlist: manual ? [{ pattern: "date" }] : [] },
+        }),
+      );
+      const run = await runMac({
+        preparedPlan: prepared.plan,
+        approvalSource: "ask-fallback",
+        security: "allowlist",
+        skillBinsCurrent: async () => [{ name: "date", resolvedPath: date }],
+        runViaResponse: macSuccess(),
+      });
+      expect(readMacCall(run.requestExecHost).request).toMatchObject({
+        command: ["/bin/sh", "-c", `${date} -u`],
+        lookupName: "date",
+        approvalSource: "ask-fallback",
+        approvalDecision: null,
+      });
     },
   );
 
@@ -1465,9 +1496,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["echo *", "bin note.txt reports"],
     ["ls reports", "note.txt"],
     ["touch output", ""],
+    ["ln", ""],
   ] as const)(
     "keeps directory-dependent %s in the selected directory after login",
-    async (payload, expected) => {
+    async (operation, expected) => {
+      let payload: string = operation;
       const home = fixtureDir("startup-home-");
       const cwd = fixtureDir("startup-work-");
       for (const dir of [home, cwd]) {
@@ -1477,6 +1510,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         fs.writeFileSync(path.join(dir, "note.txt"), dir === cwd ? "work" : "home");
         fs.mkdirSync(path.join(dir, "reports"));
         fs.writeFileSync(path.join(dir, "reports/note.txt"), "");
+      }
+      if (payload === "ln") {
+        fs.mkdirSync(path.join(cwd, "input"));
+        fs.writeFileSync(path.join(cwd, "input/output"), "link");
+        payload = `ln ${path.join(cwd, "input/output")}`;
       }
       const approved = payload !== "report OK";
       vi.stubEnv("PATH", approved ? "/usr/bin:/bin" : "bin:/usr/bin:/bin");
@@ -1500,7 +1538,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const stable = await invoke();
       expect(stable.success).toBe(true);
       expect(stable.stdout.trim()).toBe(expected);
-      if (payload === "touch output") {
+      if (operation === "touch output" || operation === "ln") {
         expect(fs.existsSync(path.join(cwd, "output"))).toBe(true);
         fs.unlinkSync(path.join(cwd, "output"));
       }
@@ -1520,11 +1558,95 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           cwd,
           approved: true,
         });
-      for (const payload of ["/bin/cat note.txt", "/bin/ls", "echo *"]) {
+      for (const payload of ["cat /dev/null", "ln /dev/null"]) {
+        const prepared = await prepareCwd(["/bin/sh", "-c", `/bin/sh -lc '${payload}'`], cwd);
+        expect(prepared).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("login can change the selected program"),
+        });
+      }
+      for (const payload of ["/bin/cat note.txt", "/bin/ls", "echo *", "/bin/ln /dev/null"]) {
         expect((await invoke(payload)).runCommand).not.toHaveBeenCalled();
       }
+      const pattern = fs.realpathSync("/bin/sh");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: {
+            allowlist: [
+              { pattern, argPattern: "^-lc echo OK$" },
+              {
+                pattern,
+                argPattern: commandResolution.buildCwdBoundHashedArgPattern(
+                  ["/bin/sh", "-c", "cat /dev/null"],
+                  cwd,
+                ),
+              },
+            ],
+          },
+        }),
+      );
+      const siblings = await runLocal({
+        command: ["/bin/sh", "-c", "/bin/sh -lc 'echo OK' && /bin/sh -c 'cat /dev/null'"],
+        cwd,
+        security: "allowlist",
+      });
+      expect(siblings.runCommand).toHaveBeenCalledOnce();
       for (const payload of ["/bin/cat /dev/null", "/usr/bin/printf OK"]) {
         expect((await invoke(payload)).runCommand).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps saved directory scope across a nested login with and without a timeout",
+    async () => {
+      const cwd = fixtureDir("saved-login-");
+      const nested = ["/bin/sh", "-lc", "/bin/cat note.txt"];
+      const command = ["/bin/sh", "-c", "/bin/sh -lc '/bin/cat note.txt'"];
+      const rule = {
+        pattern: fs.realpathSync("/bin/sh"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(nested, cwd),
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "allowlist", { main: { allowlist: [rule] } }),
+      );
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      for (const fallback of [false, true]) {
+        const run = await runLocal({
+          command,
+          cwd,
+          security: "allowlist",
+          ...(fallback ? { preparedPlan: prepared.plan, approvalSource: "ask-fallback" } : {}),
+        });
+        expect(run.runCommand).not.toHaveBeenCalled();
+        expectError(run.sendInvokeResult, "login can change");
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps Bash builtins in the selected shell without changing external dispatch",
+    async () => {
+      const cwd = fixtureDir("builtin-path-");
+      const help = executable(fixtureDir("app-help-"), "help");
+      vi.stubEnv("PATH", path.dirname(help) + ":/usr/bin:/bin");
+      const invoke = async (shell: string, command: string) => {
+        const run = await runMac({
+          command: [shell, "-c", command],
+          rawCommand: command,
+          cwd,
+          approved: true,
+          runViaResponse: macSuccess(),
+        });
+        return readMacCall(run.requestExecHost).request.command[2];
+      };
+      expect(await invoke("/bin/bash", "help cd")).toBe("help cd");
+      expect(await invoke("/bin/bash", "exec help cd")).toBe(`exec ${help} cd`);
+      expect(await invoke("/bin/sh", "/bin/bash -c 'help cd'")).toBe("/bin/bash -c 'help cd'");
+      expect(await invoke("/bin/bash", "/usr/bin/env help cd")).toBe(`/usr/bin/env ${help} cd`);
+      if (process.platform === "darwin") {
+        expect(await invoke("/bin/bash", "/bin/zsh -c 'help cd'")).toBe(`/bin/zsh -c '${help} cd'`);
       }
     },
   );

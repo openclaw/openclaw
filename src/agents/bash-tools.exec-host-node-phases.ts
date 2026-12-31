@@ -1025,7 +1025,11 @@ export async function analyzeNodeApprovalRequirement(params: {
   const macBuiltin =
     macPayload &&
     autoReviewBindingEval.segments.some((segment) =>
-      isSystemRunShellBuiltin((segment.sourceArgv ?? segment.argv)[0] ?? ""),
+      isSystemRunShellBuiltin(
+        (segment.sourceArgv ?? segment.argv)[0] ?? "",
+        transportArgv[0] ?? "",
+        true,
+      ),
     );
   if (launcherSatisfied === false || macBuiltin) {
     allowlistSatisfied = false;

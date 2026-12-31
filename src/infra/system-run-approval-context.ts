@@ -21,8 +21,26 @@ const SHELL_BUILTINS = new Set(
   ),
 );
 
-export function isSystemRunShellBuiltin(token: string): boolean {
-  return SHELL_BUILTINS.has(token);
+const BASH_BUILTINS = new Set(
+  "bind caller compgen complete declare dirs disown enable help history let local logout popd pushd shopt source suspend typeset".split(
+    " ",
+  ),
+);
+const ZSH_BUILTINS = new Set(
+  "autoload bindkey bye chdir declare dirs disable disown emulate enable float functions getln history integer let limit local log logout noglob popd print pushd pushln rehash sched setopt source suspend ttyctl typeset unfunction unhash unlimit unsetopt vared whence where which zcompile zle zmodload".split(
+    " ",
+  ),
+);
+
+export function isSystemRunShellBuiltin(token: string, shell: string, mac: boolean): boolean {
+  if (SHELL_BUILTINS.has(token)) {
+    return true;
+  }
+  const name = normalizeExecutableToken(shell);
+  if (name === "bash" || (mac && name === "sh")) {
+    return BASH_BUILTINS.has(token);
+  }
+  return name === "zsh" && ZSH_BUILTINS.has(token);
 }
 
 export function isStaticMacShellPayload(payload: string): boolean {
@@ -37,13 +55,26 @@ const MAC_DISPATCH_CARRIERS = new Set(
   ),
 );
 
+const MAC_INTERPRETERS = new Set(
+  "awk bun deno find gawk gmake gsed lua make mawk nawk node nodejs osascript perl php pypy pypy3 python python2 python3 r rscript ruby sed xargs".split(
+    " ",
+  ),
+);
+
 export function isReusableMacTarget(...paths: (string | undefined)[]): boolean {
-  return paths.every(
-    (name) =>
-      !name ||
-      (!isShellWrapperExecutable(name) &&
-        !MAC_DISPATCH_CARRIERS.has(normalizeExecutableToken(name))),
-  );
+  return paths.every((name) => {
+    if (!name) {
+      return true;
+    }
+    const token = normalizeExecutableToken(name);
+    const unversioned = token.replace(/-?\d+(?:\.\d+)*$/u, "");
+    return (
+      !isShellWrapperExecutable(name) &&
+      !MAC_DISPATCH_CARRIERS.has(token) &&
+      !MAC_INTERPRETERS.has(token) &&
+      !(unversioned.length >= 2 && MAC_INTERPRETERS.has(unversioned))
+    );
+  });
 }
 
 export type PreparedRunExecPolicy = {

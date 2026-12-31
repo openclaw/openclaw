@@ -525,7 +525,8 @@ async function resolveSegmentAllowlistMatch(params: {
   if (
     isCwdBoundHashedArgPattern(executableMatch?.argPattern) &&
     params.context.transportArgv &&
-    hasPosixShellStartupBeforeInlineCommand(params.context.transportArgv)
+    (hasPosixShellStartupBeforeInlineCommand(effectiveArgv) ||
+      hasPosixShellStartupBeforeInlineCommand(params.context.transportArgv))
   ) {
     executableMatch =
       matchAllowlist(
@@ -841,7 +842,7 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
   );
 }
 
-function changesShellDirectory(segment: ExecCommandSegment): boolean {
+export function changesShellDirectory(segment: ExecCommandSegment): boolean {
   const [head, ...args] = segment.argv;
   const command =
     head === "command" || head === "builtin" ? args.find((arg) => !arg.startsWith("-")) : head;
@@ -929,8 +930,11 @@ async function evaluateAuthorizationPlan(params: {
         requireArguments: requiresArguments,
       });
       match = evaluation?.match ?? null;
-      if (evaluation?.relativeScript) {
-        result.relativeScript = true;
+      if (
+        evaluation?.relativeScript ||
+        evaluation?.matches.some((entry) => isCwdBoundHashedArgPattern(entry.argPattern))
+      ) {
+        (result.cwdBoundSegments ??= new Set()).add(candidate.sourceSegment);
       }
       if (evaluation) {
         result.allowlistMatches.push(...evaluation.matches);
@@ -998,7 +1002,7 @@ export async function evaluateExecAllowlist(
 
 export type ExecAllowlistAnalysis = ExecAllowlistEvaluation & {
   uncertainCwd?: boolean;
-  relativeScript?: boolean;
+  cwdBoundSegments?: Set<ExecCommandSegment>;
   analysisOk: boolean;
   segments: ExecCommandSegment[];
   authorizationPlan?: ExecAuthorizationPlan;

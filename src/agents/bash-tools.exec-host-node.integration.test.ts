@@ -1241,6 +1241,8 @@ it.skipIf(process.platform === "win32").each([
   ["alias", "report -u", false],
   ["changed alias", "report -u +%Y", true],
   ["excluded carrier", "npm --version", true],
+  ["excluded interpreter", "find . -name report", true],
+  ["excluded version", "python-3.11 --version", true],
   ["excluded target", "report --version", true],
   ["sensitive", "env PGPASSWORD=fixture date -u", true],
   ["changed", "date -u +%Y", true],
@@ -1264,10 +1266,19 @@ it.skipIf(process.platform === "win32").each([
       () => "/bin/date",
     );
     const date = await fs.realpath(selectedDate);
-    if (command.startsWith("report ") || command.startsWith("npm ")) {
+    if (mode.startsWith("excluded")) {
+      const config = { tools: { exec: { strictInlineEval: true } } };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+    }
+    if (
+      command.startsWith("report ") ||
+      command.startsWith("npm ") ||
+      mode === "excluded version"
+    ) {
       const bin = path.join(request.workdir, "bin");
       await fs.mkdir(bin);
-      const npm = path.join(bin, "npm");
+      const npm = path.join(bin, mode === "excluded version" ? "python-3.11" : "npm");
       await fs.writeFile(npm, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
       await fs.symlink(mode === "excluded target" ? npm : selectedDate, path.join(bin, "report"));
       vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
@@ -1302,7 +1313,10 @@ it.skipIf(process.platform === "win32").each([
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "active", stderr: "" },
     });
     resolveDecision({ decision: "allow-once" });
-    const result = await executeWithApproval({ command });
+    const result = await executeWithApproval({
+      command,
+      strictInlineEval: mode.startsWith("excluded"),
+    });
     expect(result.details.status).toBe("completed");
     expect(capability).toHaveBeenCalledOnce();
     expect(calledRpc("exec.approval.request")).toBe(prompt);

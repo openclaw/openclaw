@@ -258,7 +258,7 @@ enum ExecApprovalEvaluator {
             env: env,
             rawCommand: allowlistRawCommand,
             selection: (allowlistResolutions, boundCommand))
-        let allowlistMatches = self.matchAllowlist(
+        let (allowlistMatches, lookup) = self.matchAllowlist(
             entries: approvals.allowlist,
             resolutions: allowlistResolutions,
             boundCommand: boundCommand,
@@ -286,7 +286,7 @@ enum ExecApprovalEvaluator {
             askFallback: approvals.agent.askFallback,
             env: env,
             resolution: allowlistResolutions.first,
-            allowlistResolutions: allowlistResolutions,
+            allowlistResolutions: lookup.map { [$0] } ?? allowlistResolutions,
             boundCommand: boundCommand,
             allowAlwaysPatterns: allowAlwaysPatterns,
             allowlistMatches: allowlistMatches,
@@ -302,7 +302,7 @@ enum ExecApprovalEvaluator {
         resolutions: [ExecCommandResolution],
         boundCommand: [String]?,
         lookupName: String?,
-        env: [String: String]) -> [ExecAllowlistEntry]
+        env: [String: String]) -> (matches: [ExecAllowlistEntry], lookup: ExecCommandResolution?)
     {
         let matches = ExecAllowlistMatcher.matchAll(entries: entries, resolutions: resolutions)
         guard matches.isEmpty, let lookupName, let boundCommand,
@@ -314,11 +314,12 @@ enum ExecApprovalEvaluator {
               lookup.rawExecutable == lookupName,
               lookup.resolvedPath == pinned.rawExecutable,
               ExecCommandResolution.bindForAllowlistExecution(
-                  command: lookup.argv ?? [], rawCommand: nil, resolutions: [lookup]) == boundCommand,
-              let entry = ExecAllowlistMatcher.match(entries: entries, resolution: lookup),
+                  command: lookup.argv ?? [], rawCommand: nil, resolutions: [lookup]) == boundCommand
+        else { return (matches, nil) }
+        guard let entry = ExecAllowlistMatcher.match(entries: entries, resolution: lookup),
               entry.source != "allow-always"
-        else { return matches }
-        return [entry]
+        else { return ([], lookup) }
+        return ([entry], lookup)
     }
 
     static func isSkillAutoAllowed(

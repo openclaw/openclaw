@@ -149,13 +149,18 @@ struct ExecAllowlistTests {
         let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
             command: command, rawCommand: nil, resolutions: resolutions))
         #expect(bound == [path, "-u"])
-        func matches(_ name: String?, search: String = "/bin", entries: [ExecAllowlistEntry] = [rule]) -> Bool {
-            !ExecApprovalEvaluator.matchAllowlist(
+        func evaluate(_ name: String?, search: String = "/bin", entries: [ExecAllowlistEntry] = [rule])
+            -> (matches: [ExecAllowlistEntry], lookup: ExecCommandResolution?)
+        {
+            ExecApprovalEvaluator.matchAllowlist(
                 entries: entries,
                 resolutions: resolutions,
                 boundCommand: bound,
                 lookupName: name,
-                env: ["PATH": search]).isEmpty
+                env: ["PATH": search])
+        }
+        func matches(_ name: String?, search: String = "/bin", entries: [ExecAllowlistEntry] = [rule]) -> Bool {
+            !evaluate(name, search: search, entries: entries).matches.isEmpty
         }
         #expect(matches("date"))
         #expect(!matches(nil))
@@ -165,7 +170,15 @@ struct ExecAllowlistTests {
         #expect(!matches("date", search: "/usr/sbin"))
         #expect(!matches("date", entries: []))
         #expect(!matches("date", entries: [ExecAllowlistEntry(pattern: "date", argPattern: "^-R$")]))
-        #expect(!ExecApprovalEvaluator.isSkillAutoAllowed(resolutions, trustedBinsByName: ["date": [path]]))
+        let trust: [String: Set<String>] = ["date": [path]]
+        let lookup = try #require(evaluate("date", entries: []).lookup)
+        #expect(ExecApprovalEvaluator.isSkillAutoAllowed([lookup], trustedBinsByName: trust))
+        #expect(!ExecApprovalEvaluator.isSkillAutoAllowed([lookup], trustedBinsByName: [:]))
+        #expect(!ExecApprovalEvaluator.isSkillAutoAllowed([lookup], trustedBinsByName: ["date": ["/other/date"]]))
+        #expect(!ExecApprovalEvaluator.isSkillAutoAllowed(resolutions, trustedBinsByName: trust))
+        #expect(evaluate(nil).lookup == nil)
+        #expect(evaluate(path).lookup == nil)
+        #expect(evaluate("date", search: "/usr/sbin").lookup == nil)
     }
 
     @Test func `pinned lookup rejects a retargeted link`() throws {
@@ -186,7 +199,7 @@ struct ExecAllowlistTests {
                 resolutions: [pinned],
                 boundCommand: bound,
                 lookupName: "report",
-                env: env).isEmpty
+                env: env).matches.isEmpty
         }
         #expect(matches())
         try manager.removeItem(at: link)
