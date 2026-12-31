@@ -2004,7 +2004,6 @@ private fun HeaderIcon(
 
 @Composable
 internal fun ChatMessageList(
-  wrapsContent: Boolean = false,
   sessionKey: String,
   mainSessionKey: String,
   fullMessageOwner: ChatComposerOwner,
@@ -2059,6 +2058,7 @@ internal fun ChatMessageList(
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
   modifier: Modifier = Modifier,
+  wrapsContent: Boolean = false,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
