@@ -51,7 +51,7 @@ type ProviderRequestCredentialContext = {
 
 function collectProviderRequestCredentialValues(
   params: ProviderRequestCredentialContext,
-  sensitiveHeaderComponentsOnly = false,
+  includePrefixedComponents = false,
 ): string[] {
   const auth = params.request?.auth;
   const headers: [string, string][] = [];
@@ -72,7 +72,7 @@ function collectProviderRequestCredentialValues(
     }
   }
   return [
-    ...collectRequestHeaderSecretValues(headers, { sensitiveHeaderComponentsOnly }),
+    ...collectRequestHeaderSecretValues(headers, { includePrefixedComponents }),
     extractHeaderCredential(params.headers, params.defaultAuthHeader, params.defaultAuthPrefix),
     auth?.mode === "header"
       ? extractHeaderCredential(params.headers, auth.headerName, auth.prefix ?? "")
@@ -83,13 +83,13 @@ function collectProviderRequestCredentialValues(
 export function createProviderCredentialMatcher(
   params: ProviderRequestCredentialContext,
 ): (text: string) => boolean {
-  return createExactSecretValueMatcher(collectProviderRequestCredentialValues(params, true));
+  return createExactSecretValueMatcher(collectProviderRequestCredentialValues(params));
 }
 
 export function createProviderErrorTextRedactor(
   params: ProviderRequestCredentialContext,
 ): (text: string, context?: ProviderErrorTextRedactionContext) => string {
-  const credentials = collectProviderRequestCredentialValues(params);
+  const credentials = collectProviderRequestCredentialValues(params, true);
   let redactCredentials: ReturnType<typeof createExactSecretValueRedactor> | undefined;
   return (text, context) => {
     const withoutActiveCredential = (redactCredentials ??=
@@ -129,6 +129,7 @@ function readProviderResponseBytes(
 
 type ProviderHttpErrorOptions = {
   includeRetryFloor?: boolean;
+  retryAfterMsFromBody?: (body: string) => number | undefined;
   statusPrefix?: string;
   signal?: AbortSignal;
   maxBodyBytes?: number;
@@ -298,10 +299,24 @@ async function extractProviderErrorInfo(
         bodyText: rawBody,
       })
     : parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
-  const retryAfterMs =
+  let retryAfterMs =
     retryAfterSeconds === undefined ? undefined : Math.ceil(retryAfterSeconds * 1000);
   if (!rawBody) {
     return { requestId, retryAfterMs };
+  }
+  if (options?.retryAfterMsFromBody) {
+    try {
+      const bodyRetryAfterMs = options.retryAfterMsFromBody(rawBody);
+      if (
+        typeof bodyRetryAfterMs === "number" &&
+        Number.isSafeInteger(bodyRetryAfterMs) &&
+        bodyRetryAfterMs >= 0
+      ) {
+        retryAfterMs = Math.max(bodyRetryAfterMs, retryAfterMs ?? 0);
+      }
+    } catch {
+      options.signal?.throwIfAborted();
+    }
   }
   const safeBody = options?.requestHeaders
     ? redactProviderResponseErrorText(rawBody, options.requestHeaders, {

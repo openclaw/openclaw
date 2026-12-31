@@ -98,7 +98,7 @@ it("matches the active values of configured headers without matching transport d
   const matches = matcher(
     {
       Accept: "application/json",
-      "X-API-Key": "Key active-key",
+      "X-API-Key": "active-key",
       "X-Request-Key": "request-key",
     },
     {

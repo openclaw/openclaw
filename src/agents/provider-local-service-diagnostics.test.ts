@@ -128,8 +128,9 @@ describe("local service diagnostic egress", () => {
     const diagnostics = { serverName: "local demo", healthUrl: url, stderrTail: "" };
     const stderr = new PassThrough();
     const service = { command: "/synthetic/server", args };
-    captureLocalServiceOutput({ stderr }, diagnostics, service, undefined);
-    const lease = createLocalServiceLease(() => {}, diagnostics);
+    const headers = { "X-Route": "port 19362" };
+    captureLocalServiceOutput({ stderr }, diagnostics, service, headers);
+    const lease = createLocalServiceLease(() => {}, diagnostics, headers);
     stderr.end(output);
 
     expect(getLocalServiceDiagnosticTail(lease)).toBe(`; stderr: ${expected}`);

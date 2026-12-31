@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Headers as UndiciHeaders } from "undici";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createLocalServiceLease } from "../agents/provider-local-service-diagnostics.js";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
@@ -226,6 +227,11 @@ it("redacts sensitive request and response headers before persistence", async ()
 });
 
 it("masks a short request credential in both bodies and headers only for that exchange", async () => {
+  createLocalServiceLease(
+    () => {},
+    { serverName: "local demo", healthUrl: "http://127.0.0.1/health", stderrTail: "" },
+    { "X-Route": "via localhost" },
+  );
   registerSecretValueForRedaction("mint");
   const body = JSON.stringify({ error: "model 'local-mint' not found" });
   for (const [flowId, headers] of [
@@ -262,6 +268,7 @@ it("masks a short request credential in both bodies and headers only for that ex
       "Content-Type": `text/plain; id=${value}`,
     });
     for (const event of captured) {
+      expect(event.host).toBe("localhost");
       expect(event.path).toBe(`/api/${value}?route=${value}`);
       expect(JSON.parse(String(event.metaJson))).toMatchObject({
         route: `local-${value}`,

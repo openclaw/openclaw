@@ -101,6 +101,7 @@ export function prepareCaptureRequestHeaders(
   }
   const values = collectRequestHeaderSecretValues(sensitiveHeaders, {
     includeCookieComponents: true,
+    includePrefixedComponents: true,
   });
   const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;
   return {

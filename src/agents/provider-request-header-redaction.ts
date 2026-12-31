@@ -8,9 +8,15 @@ import { redactToolPayloadText } from "../logging/redact.js";
 export function redactProviderResponseErrorText(
   text: string,
   headers: HeadersInit,
-  options?: { sourceTruncated?: boolean; streamed?: boolean },
+  options?: {
+    sourceTruncated?: boolean;
+    streamed?: boolean;
+    includePrefixedComponents?: boolean;
+  },
 ): string {
-  const credentials = collectRequestHeaderSecretValues(headers);
+  const credentials = collectRequestHeaderSecretValues(headers, {
+    includePrefixedComponents: options?.includePrefixedComponents !== false,
+  });
   const values = new Set(credentials);
   if (options?.streamed) {
     for (const credential of credentials) {

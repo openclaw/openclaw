@@ -206,7 +206,10 @@ function readLocalServiceStderr(
 ): string {
   const rawTail = redactors.get(diagnostics)?.(diagnostics.stderrTail) ?? "";
   const tail = headers
-    ? redactProviderResponseErrorText(rawTail, headers, { sourceTruncated: true })
+    ? redactProviderResponseErrorText(rawTail, headers, {
+        sourceTruncated: true,
+        includePrefixedComponents: false,
+      })
     : rawTail;
   return truncateUtf8Suffix(tail, LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES);
 }

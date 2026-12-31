@@ -252,9 +252,10 @@ describe("Gemini embedding provider", () => {
     ["9007199254741s", undefined, undefined, false],
     ["1.500000001s", undefined, 1501, true],
   ] as const)(
-    "parses RetryInfo %s / Retry-After %s => %s (clone failure: %s)",
+    "parses RetryInfo %s / Retry-After %s => %s (clone unavailable: %s)",
     async (delay, retryAfter, expected, cloneFails) => {
-      const fetchMock = vi.fn(async () => {
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        expect(new Headers(init?.headers).get("X-Route")).toBe("shard 1");
         const response = Response.json(createGeminiRetryInfoPayload(delay), {
           status: 429,
           headers: retryAfter ? { "Retry-After": retryAfter } : undefined,
@@ -267,7 +268,11 @@ describe("Gemini embedding provider", () => {
         return response;
       });
       vi.stubGlobal("fetch", fetchMock);
-      const { provider } = await createLegacyGeminiEmbeddingProvider();
+      const { provider } = await createProvider({
+        model: "gemini-embedding-001",
+        dimensions: undefined,
+        remote: { apiKey: "test-key", headers: { "X-Route": "shard 1" } },
+      });
 
       await expect(provider.embed("test query", { inputType: "query" })).rejects.toMatchObject({
         status: 429,

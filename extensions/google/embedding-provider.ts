@@ -32,7 +32,7 @@ import {
   createProviderHttpError,
   providerOperationRetryConfig,
   readProviderJsonObjectResponse,
-  readProviderResponseErrorText,
+  readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
 import {
   asOptionalRecord,
@@ -118,15 +118,16 @@ async function fetchGeminiEmbeddingPayload(params: {
               const error = await createProviderHttpError(res, "gemini embeddings failed", {
                 requestHeaders: headers,
                 signal: params.signal,
+                maxBodyBytes: GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES,
+                retryAfterMsFromBody: extractGoogleRetryInfoDelayMs,
               });
               let retryInfoSource: unknown = error.errorBody;
               if (errorBodyClone) {
                 try {
-                  retryInfoSource = await readProviderResponseErrorText(
+                  retryInfoSource = await readResponseTextLimited(
                     errorBodyClone,
                     GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES,
-                    headers,
-                    params.signal,
+                    { signal: params.signal },
                   );
                 } catch {
                   params.signal?.throwIfAborted();

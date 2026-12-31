@@ -1,4 +1,3 @@
-import { isLikelySensitiveModelProviderHeaderName } from "../secrets/model-provider-header-policy.js";
 import { decodeHtmlEntities } from "../shared/html-entities.js";
 import { escapeRegExp } from "../shared/regexp.js";
 
@@ -454,7 +453,7 @@ export function createNormalizedSecretRedactor(
 
 export function collectRequestHeaderSecretValues(
   headers: HeadersInit,
-  options?: { includeCookieComponents?: boolean; sensitiveHeaderComponentsOnly?: boolean },
+  options?: { includeCookieComponents?: boolean; includePrefixedComponents?: boolean },
 ): string[] {
   const entries =
     headers instanceof Headers
@@ -484,8 +483,8 @@ export function collectRequestHeaderSecretValues(
     if (
       normalizedHeaderName === "cookie" ||
       normalizedHeaderName === "set-cookie" ||
-      (options?.sensitiveHeaderComponentsOnly &&
-        !isLikelySensitiveModelProviderHeaderName(normalizedHeaderName))
+      (!options?.includePrefixedComponents &&
+        !AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName))
     ) {
       return [headerValue];
     }
