@@ -118,18 +118,25 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
   () => {
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
     const root = fs.realpathSync(tempDirs.make("sqlite-capacity-alias-"));
-    const parent = path.join(root, `${SQLITE_SNAPSHOT_PREFIX}abc123`);
-    fs.mkdirSync(parent);
+    const name = `${SQLITE_SNAPSHOT_PREFIX}abc123`;
+    const parent = path.join(root, "volume", name);
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
     const alias = path.join(root, "alias");
     fs.symlinkSync(parent, alias, "dir");
-    vi.stubEnv("TMPDIR", path.relative(process.cwd(), alias));
-    const failure = sqliteSnapshotStagingError(
-      path.join(parent, `${SQLITE_SNAPSHOT_PREFIX}def456`),
-      Object.assign(new Error("full"), { code: "ENOSPC" }),
-    );
-    expect(failure).toMatchObject({
-      message: expect.stringContaining("set TMPDIR to a writable filesystem"),
-    });
+    const relative = path.relative(process.cwd(), alias);
+    for (const directory of [relative, `${relative}/../${name}`, `${alias}/../${name}`]) {
+      vi.stubEnv("TMPDIR", directory);
+      const failure = sqliteSnapshotStagingError(
+        path.join(parent, `${SQLITE_SNAPSHOT_PREFIX}def456`),
+        Object.assign(new Error("full"), { code: "ENOSPC" }),
+      );
+      expect(failure).toMatchObject({
+        message: expect.stringContaining(`snapshot staging root ${parent}`),
+      });
+      expect(failure).toMatchObject({
+        message: expect.stringContaining("set TMPDIR to a writable filesystem"),
+      });
+    }
   },
 );
 

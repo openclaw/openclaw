@@ -106,11 +106,12 @@ export function sqliteSnapshotStagingError(
   const normalizeRoot = (directory: string) =>
     cwd ? path.resolve(cwd, directory) : path.normalize(directory);
   let root = normalizeRoot(allocation ? tempDir : path.dirname(tempDir));
-  const temporary = normalizeRoot(tmpdir());
+  const configuredTemp = tmpdir();
+  const temporary = normalizeRoot(configuredTemp);
   const physical =
     process.platform === "win32" || process.platform === "android" || root === temporary
       ? temporary
-      : realpathOrUndefined(temporary);
+      : realpathOrUndefined(configuredTemp);
   const isTemporary = () => root === temporary || root === physical;
   while (!isTemporary() && isSqliteSnapshotStagingName(path.basename(root))) {
     root = path.dirname(root);
