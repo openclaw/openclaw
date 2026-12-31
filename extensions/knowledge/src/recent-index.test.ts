@@ -603,15 +603,16 @@ it("takes a page's type from its folder when the page names none", async () => {
   expect(index).toContain("- person: Alex Rivera");
 });
 
-it("omits a person with a never-observed identity candidate without scanning the vault", async () => {
+it("skips a never-observed identity candidate but recovers the person after a missing candidate returns", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Healthy page");
   const origin = await claim(f, "A possible name match.");
   const { metadata } = await f.current(origin.id, { metadataView: "full" });
   const dir = path.join(f.root, "private", "notes");
   const candidate = randomUUID();
+  const candidatePath = path.join(dir, "candidate.md");
   await writeFile(
-    path.join(dir, "candidate.md"),
+    candidatePath,
     record({ id: candidate, title: "Unverified name", type: "unknown_type" }),
   );
   await writeFile(
@@ -633,19 +634,21 @@ it("omits a person with a never-observed identity candidate without scanning the
   expect(index).toContain(RECENT);
   expect(index).not.toContain("Harbour contact");
   expect(index).not.toContain("Unverified name");
-  await writeFile(
-    path.join(dir, "candidate.md"),
-    record({ id: candidate, title: "Verified name", type: "person" }),
-  );
+  await rm(candidatePath);
   await search(f);
-  expect(await openChat(f)).toContain("Harbour contact");
+  expect(await openChat(f)).not.toContain("Harbour contact");
+  await writeFile(candidatePath, record({ id: candidate, title: "Verified name", type: "person" }));
+  const restored = await openChat(f);
+  expect(restored).toContain("Harbour contact");
+  expect(restored).toContain("Healthy page");
+  expect(restored).toContain(FULL);
 });
 
-it.each(["recent", "older", "none"])(
+it.each(["recent", "older", "dependent", "none"])(
   "keeps a later title out of a rebuilt chat when the old revision needs a deleted page (other note: %s)",
   async (otherNote) => {
     const f = await memoryFixture(tempDirs);
-    const healthy = otherNote === "none" ? undefined : await f.save("Healthy page");
+    const healthyId = randomUUID();
     const project = await f.service.save_page(
       { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
       f.tool,
@@ -658,6 +661,17 @@ it.each(["recent", "older", "none"])(
       note,
       record({ ...metadata, title: "Old schedule", dependencies: [project.id] }),
     );
+    if (otherNote !== "none") {
+      await writeFile(
+        path.join(path.dirname(note), "healthy.md"),
+        record({
+          id: healthyId,
+          type: "note",
+          title: "Healthy page",
+          dependencies: otherNote === "dependent" ? [metadata.id] : undefined,
+        }),
+      );
+    }
     await search(f);
     const cutoff = Date.now();
     expect(await newChat(f, cutoff)).toContain("Old schedule");
@@ -665,8 +679,8 @@ it.each(["recent", "older", "none"])(
     await writeFile(note, record({ ...metadata, title: "New schedule", revision: 2 }));
     await rm(page);
     await search(f);
-    if (otherNote === "older") {
-      stateDb(f).prepare("UPDATE history SET sequence=-10001 WHERE id=?").run(healthy!.id);
+    if (otherNote === "older" || otherNote === "dependent") {
+      stateDb(f).prepare("UPDATE history SET sequence=-10001 WHERE id=?").run(healthyId);
     }
     const rebuilt = await openChat(f, cutoff);
     expect(rebuilt).not.toContain("New schedule");

@@ -198,10 +198,14 @@ class RecentRecords {
     const reachable = new Set([record]);
     let needsScan = false;
     for (const current of reachable) {
-      needsScan ||= this.unproven.has(current);
+      const unproven = this.unproven.has(current);
+      needsScan ||= unproven;
       const { metadata } = current;
       const problems = annotationProblems(metadata, (id) => {
-        const target = this.read(id) && this.find(id);
+        if (!unproven && !this.read(id)) {
+          return [];
+        }
+        const target = this.find(id);
         return target ? [target] : [];
       });
       if (problems.length) {

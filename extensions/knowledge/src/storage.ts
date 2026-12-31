@@ -247,15 +247,14 @@ export class KnowledgeStorage extends StorageConversations {
     }
     return this.run(access, async (vault) => {
       const data = await vault.scan();
-      const records = this.store.withDatabase((db) => {
-        const excluded = withdrawnIds(db, this.retrievalBinding(access));
-        for (const id of omittedHistoricalIds) {
-          excluded.add(id);
-        }
-        return eligible(data, excluded, false);
-      });
+      const records = this.store.withDatabase((db) =>
+        eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
+      );
       access.assertCurrent();
-      return { text: buildMemoryIndex(records, input.asOf) };
+      const visible = omittedHistoricalIds.size
+        ? records.filter((record) => !omittedHistoricalIds.has(record.id))
+        : records;
+      return { text: buildMemoryIndex(visible, input.asOf) };
     });
   }
   private recentIndex(
