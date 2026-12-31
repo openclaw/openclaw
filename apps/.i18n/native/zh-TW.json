@@ -2873,6 +2873,7 @@
     "native.apple.3daa9d32e2ab1652": "啟動時自動連線",
     "native.apple.3dcb38c6f7bf4de6": "設定碼",
     "native.apple.3dcede2497f8ebb1": "切換至前置相機",
+    "native.apple.3dda6bca69adb7ac": "無法儲存 API 金鑰。請再試一次。",
     "native.apple.3de95899b3297585": "無效的 Watch 訊息提交時間。",
     "native.apple.3df72eeef2997669": "請啟用 Gateway TLS，或在手動設定中輸入您的 Tailscale Serve HTTPS 主機。僅限搭配受信任的私人區域網路位址使用未加密連線。",
     "native.apple.3dfd01a0e7106a37": "要停用 %@ 嗎？",
