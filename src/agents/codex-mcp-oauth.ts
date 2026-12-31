@@ -12,11 +12,7 @@ import { safeEqualSecret } from "../security/secret-equal.js";
 import { decodeHeaderEnvPlaceholder } from "./bundle-mcp-adapter.js";
 import type { LocalCodexMcpConnection } from "./codex-mcp-config.types.js";
 import { createCodexMcpOAuthConnector } from "./codex-mcp-oauth-connector.js";
-import {
-  buildMcpOAuthAuthorizationFetch,
-  buildMcpOAuthHttpFetch,
-  withoutMcpAuthorizationHeader,
-} from "./mcp-http-fetch.js";
+import { buildMcpOAuthHttpFetch, withoutMcpAuthorizationHeader } from "./mcp-http-fetch.js";
 import { captureMcpOAuthAuthorization } from "./mcp-oauth-authorization.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
@@ -264,6 +260,16 @@ export function createCodexMcpOAuthProjection(
   };
 }
 
+function authorizationFetch(config: ResolvedHttpMcpTransportConfig) {
+  return buildMcpOAuthHttpFetch({
+    resourceUrl: config.url,
+    sslVerify: config.sslVerify,
+    clientCert: config.clientCert,
+    clientKey: config.clientKey,
+    headers: config.headers,
+  });
+}
+
 function allowsStartupRedirects(resource: string, headers: Headers) {
   if (
     headers.has("x-openai-agent-assertion") ||
@@ -340,9 +346,10 @@ async function forward(
     identity,
     config: config.oauth,
     expectedAuthorizationId: grant.authorizationId,
-    fetchFn: buildMcpOAuthAuthorizationFetch(config),
+    fetchFn: authorizationFetch(config),
     signal,
   });
+  signal.throwIfAborted();
   headers.set("authorization", "Bearer " + token);
   const send = buildMcpOAuthHttpFetch({
     resourceUrl: config.url,
@@ -474,7 +481,7 @@ export async function bindCodexMcpOAuth(
       identity,
       config: config.oauth,
       expectedAuthorizationId: grant.authorizationId,
-      fetchFn: buildMcpOAuthAuthorizationFetch(config),
+      fetchFn: authorizationFetch(config),
       signal,
     });
     const owner = clientFor(client);

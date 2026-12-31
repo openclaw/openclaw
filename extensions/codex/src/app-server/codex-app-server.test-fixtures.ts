@@ -91,16 +91,17 @@ export function buildConnectorPluginApprovalElicitation(overrides: Record<string
   };
 }
 
-export function mockClientRuntimeMethods() {
+export function mockClientRuntimeMethods(disconnect = new AbortController()) {
   const getServerVersion = () => CODEX_APP_SERVER_VERSION;
   const waitForCloseWork: CodexAppServerClient["waitForCloseWork"] = async () => {};
-  const closeAndWait: CodexAppServerClient["closeAndWait"] = async () => ({
-    exited: true,
-    cleanup: "closed",
-  });
+  const closeAndWait: CodexAppServerClient["closeAndWait"] = async () => {
+    disconnect.abort();
+    return { exited: true, cleanup: "closed" };
+  };
   const protectPrivateTransportSecret =
     vi.fn<CodexAppServerClient["protectPrivateTransportSecret"]>();
   return {
+    disconnectSignal: disconnect.signal,
     closeAndWait,
     waitForCloseWork,
     protectPrivateTransportSecret,
@@ -180,8 +181,7 @@ export function createFakeCodexAppServerClient(
   let modelCatalogRevision = 0;
   const request = vi.fn(requestImpl);
   const client = {
-    ...mockClientRuntimeMethods(),
-    disconnectSignal: disconnect.signal,
+    ...mockClientRuntimeMethods(disconnect),
     request,
     addNotificationHandler(handler: NotificationHandler) {
       notificationHandlers.add(handler);

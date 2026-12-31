@@ -220,6 +220,11 @@ describe("MCP OAuth provider", () => {
         });
         expect((await send()).status).toBe(200);
         expect(authMock).toHaveBeenCalledTimes(1);
+        const authorizationRequests = httpFetch.mock.calls.filter(([options]) => options.headers);
+        expect(authorizationRequests.length).toBeGreaterThan(0);
+        for (const [options] of authorizationRequests) {
+          expect(options.timeoutMs).toBeUndefined();
+        }
         status = 401;
         const rejected = await send();
         expect(rejected.status).toBe(401);
