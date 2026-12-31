@@ -155,7 +155,10 @@ export function startServiceChildRelayInput(options: {
       if (params.input !== undefined && params.prepareInput) {
         await params.prepareInput();
       }
-      const input = typeof params.input === "function" ? await params.input() : params.input;
+      const input =
+        typeof params.input === "function"
+          ? await Promise.race([params.input(), options.constructionAbort])
+          : params.input;
       const waitError = options.getWaitError();
       if (params.abortSignal?.aborted || waitError) {
         throw waitError ?? new Error("service child construction aborted");

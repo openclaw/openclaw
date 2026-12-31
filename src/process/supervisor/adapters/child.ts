@@ -6,6 +6,7 @@ import {
   type ManagedWindowsJob,
   type WindowsJobExtinction,
 } from "../../../../scripts/lib/managed-windows-job.mts";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import {
   resolveWindowsExecutablePath,
@@ -768,7 +769,11 @@ export async function createChildAdapter(
         }
         let input = params.input;
         if (typeof input === "function") {
-          input = await input();
+          input = await racePromiseWithAbortSignal(
+            input(),
+            params.abortSignal,
+            () => new Error("child construction aborted"),
+          );
           assertCurrent();
         }
         if (input && params.onInputSubmitted) {

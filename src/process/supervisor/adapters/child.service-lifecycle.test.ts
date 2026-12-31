@@ -87,6 +87,31 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
     },
   );
 
+  it.runIf(transport === "native" && !process.versions.bun).for([false, true])(
+    "stops a command whose input is never ready (relay=%s)",
+    async (relay, { onTestFinished }) => {
+      if (relay) {
+        process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
+      }
+      const supervisor = createProcessSupervisor();
+      onTestFinished(() => supervisor.shutdown());
+      const requested = Promise.withResolvers<void>();
+      const starting = supervisor.spawn({
+        mode: "child",
+        runId: "input-never-ready",
+        argv: ["/bin/sh", "-c", "read -r line; echo started"],
+        exactEnv: true,
+        input: () => {
+          requested.resolve();
+          return new Promise<string>(() => {});
+        },
+      });
+      await requested.promise;
+      supervisor.cancel("input-never-ready", "manual-cancel");
+      expect(await (await starting).wait()).toMatchObject({ reason: "manual-cancel", stdout: "" });
+    },
+  );
+
   it.runIf(transport === "native" && !process.versions.bun).for([
     { relay: false, partial: false },
     { relay: false, partial: true },
