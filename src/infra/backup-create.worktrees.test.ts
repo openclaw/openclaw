@@ -5,6 +5,8 @@ import { withWorktreeAllocationLease } from "../agents/worktrees/allocation.js";
 import { reservePendingWorktree } from "../agents/worktrees/pending-slots.js";
 import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
+import { withLocalWorkspaceStore } from "../gateway/worker-environments/local-workspace-store.js";
+import { localWorkspaceProjectionFixture } from "../gateway/worker-environments/local-workspace-store.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
@@ -41,21 +43,14 @@ describe("backup managed workspaces", () => {
       await fs.writeFile(path.join(removed, "source.txt"), "reused path\n");
       createOwnedSqliteDatabase({ sqlitePath: databasePath, role: "global", schemaVersion });
       withDatabase(databasePath, (database) => {
-        database.exec(`CREATE TABLE state_leases (
-          scope TEXT NOT NULL
-        )`);
+        database.exec("CREATE TABLE state_leases (scope TEXT NOT NULL)");
         if (schemaVersion === 17) {
           database.exec(`CREATE TABLE worktrees (
             path TEXT NOT NULL, removed_at INTEGER
           ) STRICT`);
-          for (const [root, removedAt] of [
-            [live, null],
-            [removed, 2],
-          ] as const) {
-            database
-              .prepare("INSERT INTO worktrees (path, removed_at) VALUES (?, ?)")
-              .run(root, removedAt);
-          }
+          const insert = database.prepare("INSERT INTO worktrees (path, removed_at) VALUES (?, ?)");
+          insert.run(live, null);
+          insert.run(removed, 2);
         }
       });
       const original = await fs.readFile(databasePath);
@@ -158,15 +153,19 @@ describe("backup managed workspaces", () => {
     backupCase({ prefix: "backup-worktree-alias-" })(async (state, includeWorkspace) => {
       const src = await state.writeText("worktrees/chat/source.txt", "managed source");
       const alias = state.statePath("chat-alias");
+      const root = "worktree-projections";
       const id = "00000000-0000-4000-8000-000000000001";
-      const copy = await state.writeText(`worktree-projections/${id}/workspace/copy.txt`, "copy");
-      const note = await state.writeText(`worktree-projections/${id}/notes.txt`, "keep");
+      const copy = await state.writeText(`${root}/${id}/workspace/copy.txt`, "copy");
+      const worktreeId = "00000000-0000-4000-8000-000000000002";
+      const row = localWorkspaceProjectionFixture(worktreeId, state.statePath(root));
+      await withLocalWorkspaceStore({ worktreeId, env: state.env }, (store) => store.create(row));
+      const edit = await state.writeText(`${root}/${worktreeId}/workspace/edit.txt`, "keep");
       await fs.symlink(path.dirname(src), alias, process.platform === "win32" ? "junction" : "dir");
       await insertRegistryWorktree(state.env, record(state.root, "aliased", alias));
       await closeStateDatabaseForTest();
       const { archiveRoot, archivePath } = await createVerifiedBackup(state, { includeWorkspace });
       const entries = await listArchiveEntries(archivePath);
-      expect(entries).toContain(buildBackupArchivePath(archiveRoot, note));
+      expect(entries).toContain(buildBackupArchivePath(archiveRoot, edit));
       for (const file of [src, alias, copy]) {
         expect(entries.includes(buildBackupArchivePath(archiveRoot, file))).toBe(includeWorkspace);
       }

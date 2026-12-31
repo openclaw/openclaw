@@ -14,6 +14,7 @@ import {
   resolveStateDir,
 } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { listLocalWorkspaceProjections } from "../gateway/worker-environments/local-workspace-paths.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import {
   resolveBackupConfigCapture,
@@ -554,20 +555,6 @@ export async function resolveBackupAgentRoots(config: OpenClawConfig): Promise<B
   );
 }
 
-async function listWorkspaceProjections(stateDir: string): Promise<string[]> {
-  // Sandboxes can outlive their registry rows. Keep templates and other sibling state.
-  const root = path.join(stateDir, "worktree-projections");
-  const entries = await fs.readdir(root, { withFileTypes: true }).catch((error: unknown) => {
-    if (isNotFoundPathError(error)) {
-      return [];
-    }
-    throw error;
-  });
-  return entries
-    .filter((entry) => entry.isDirectory() && /^[a-f0-9-]{36}$/u.test(entry.name))
-    .map((entry) => path.join(root, entry.name, "workspace"));
-}
-
 async function listDoctorMigrationBackups(databasePaths: readonly string[]): Promise<string[]> {
   const physicalPaths = await Promise.all(databasePaths.map(realpathOrResolve));
   const listed = await Promise.all(
@@ -682,7 +669,15 @@ async function resolveBackupPlanFromState(params: {
       ).pluginInventory
     : resolveActivatedPluginBackupInventory(discoveryInput);
   if (!includeWorkspace) {
-    discoveredWorkspaceDirs.push(...(await listWorkspaceProjections(stateDir)));
+    for (const { id, workspace } of await listLocalWorkspaceProjections()) {
+      const projection = await executeExistingOpenClawStateRead(
+        { env: process.env },
+        { type: "localWorkspace.exists", input: { id } },
+      );
+      if (!projection?.exists) {
+        discoveredWorkspaceDirs.push(workspace);
+      }
+    }
   }
   if (!includeWorkspace && discoverySnapshot.valid) {
     discoveredWorkspaceDirs.push(...(await readExistingWorktreePaths(process.env)));
