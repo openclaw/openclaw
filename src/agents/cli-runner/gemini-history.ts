@@ -6,7 +6,7 @@ type GeminiCliHistoryRequest = {
   terminalText?: string;
   startedAt?: number;
   replyIds?: readonly string[];
-  maxBytes: number;
+  maxChars: number;
   abortSignal?: AbortSignal;
 };
 
@@ -23,7 +23,7 @@ type GeminiCliHistoryResult = {
 };
 
 export async function readGeminiCliNativeHistory(
-  params: Omit<GeminiCliHistoryRequest, "maxBytes">,
+  params: Omit<GeminiCliHistoryRequest, "maxChars">,
 ): Promise<GeminiCliHistoryResult | undefined> {
   try {
     const surface = loadBundledPluginPublicArtifactModuleSync<{
@@ -31,7 +31,7 @@ export async function readGeminiCliNativeHistory(
         params: GeminiCliHistoryRequest,
       ) => Promise<GeminiCliHistoryResult | undefined>;
     }>({ dirName: "google", artifactBasename: "runtime-api.js" });
-    return await surface.readGeminiCliNativeHistory({ ...params, maxBytes: 5 * 1024 * 1024 });
+    return await surface.readGeminiCliNativeHistory({ ...params, maxChars: 256 * 1024 });
   } catch {
     params.abortSignal?.throwIfAborted();
     return undefined;
