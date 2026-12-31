@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { tracingChannel } from "node:diagnostics_channel";
 import { performance } from "node:perf_hooks";
 import { versions } from "node:process";
 import { promiseHooks } from "node:v8";
@@ -36,6 +37,8 @@ type TaskObserver = {
 type TaskStep = { name: string | undefined; outer: TaskScope | undefined };
 type TaskScope = string | TaskStep;
 type MainThreadTaskState = { observer?: TaskObserver; context: AsyncLocalStorage<TaskScope> };
+
+const nativeSpawn = tracingChannel("child_process.spawn");
 
 const taskState = resolveGlobalSingleton<MainThreadTaskState>(
   Symbol.for("openclaw.mainThreadTask"),
@@ -279,9 +282,39 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       }
     },
   };
+  let spawnScope: { ownsTurn: boolean; previousPhase: string | undefined } | undefined;
+  const spawnEvents = {
+    start() {
+      const at = now();
+      const ownsTurn = !active;
+      if (ownsTurn) {
+        begin(currentTaskScopeName() ?? "process:spawn", at);
+      } else {
+        segment(at);
+      }
+      spawnScope = { ownsTurn, previousPhase: phase };
+      phase ??= "native-spawn";
+    },
+    end() {
+      if (!spawnScope) {
+        return;
+      }
+      const { ownsTurn, previousPhase } = spawnScope;
+      spawnScope = undefined;
+      const at = now();
+      segment(at);
+      phase = previousPhase;
+      if (ownsTurn) {
+        finish(at);
+      }
+    },
+    error: () => spawnEvents.end(),
+  };
+  nativeSpawn.subscribe(spawnEvents);
   const observer: TaskObserver = {
     currentName: () => (active ? task : undefined),
     stop() {
+      nativeSpawn.unsubscribe(spawnEvents);
       clearInterval(heartbeat);
       heartbeat = undefined;
       stopContinuations?.();
