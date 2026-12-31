@@ -32,7 +32,6 @@ import {
 import {
   getActiveTranscriptKysely,
   withBorrowedProjectionSnapshot,
-  selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
   selectActiveTranscriptMetadataRows,
   type ActiveTranscriptDatabase,
@@ -693,23 +692,35 @@ export function createSessionTranscriptActiveContextReader(
       !hasForkRowsStoredBeforeParents(projection, { orActiveLabel: true });
     const replies =
       omitsReplaced && window?.boundaryType === "compaction"
-        ? iterateSqliteQuerySync(
+        ? readTranscriptInOrder(
             projection.database.db,
-            selectActiveTranscriptEventRows(projection.database)
-              .select([
-                "active.event_seq",
-                transcriptEventModelNavigationSql(projection.database.db, "event").as(
-                  "navigation_json",
-                ),
-              ])
-              .where("active.session_id", "=", projection.resolved.sessionId)
-              .where("active.active_position", ">=", selectedRows.at(-1)!.active_position)
-              .where(
-                transcriptPredicateSql(projection.database.db, "message_role", "event"),
-                "=",
-                "assistant",
-              )
-              .orderBy("active.active_position", "desc"),
+            projection.resolved.sessionId,
+            { by: "position", descending: true },
+            (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
+              stored
+                .selectFrom("session_transcript_active_events as active")
+                .crossJoin("transcript_events as event")
+                .whereRef("event.session_id", "=", "active.session_id")
+                .whereRef("event.seq", "=", "active.event_seq")
+                .select([
+                  "active.event_seq",
+                  transcriptEventModelNavigationSql(projection.database.db, "event").as(
+                    "navigation_json",
+                  ),
+                ])
+                .where("active.session_id", "=", ownerId)
+                .where(
+                  "active.active_position",
+                  ">=",
+                  Math.max(first, selectedRows.at(-1)!.active_position),
+                )
+                .where("active.active_position", "<=", last)
+                .where(
+                  transcriptPredicateSql(projection.database.db, "message_role", "event"),
+                  "=",
+                  "assistant",
+                )
+                .orderBy("active.active_position", "desc"),
           )
         : [];
     let latestReplySeq: number | undefined;
