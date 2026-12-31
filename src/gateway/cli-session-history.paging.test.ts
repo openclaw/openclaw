@@ -281,16 +281,32 @@ it.each(["clipped", "mixed"] as const)("reconciles native restart content: %s", 
   });
 });
 
-it.each([1, 2, "mirror", "mixed", "plain tail", "unheld", "unheld tail"] as const)(
+const formattedRestarts = [
+  1,
+  2,
+  "mirror",
+  "mixed",
+  "plain tail",
+  "unheld",
+  "unheld tail",
+  "tool",
+  "thought",
+  "second thought",
+] as const;
+it.each(formattedRestarts)(
   "does not reimport native labels after a formatted restart: %s",
   async (count) => {
     await withPagingHistory("cli-format-restart", async (fixture) => {
       const unheld = count === "unheld" || count === "unheld tail";
-      const mirrored = typeof count === "string";
+      const mirrored =
+        typeof count === "string" && count !== "thought" && count !== "second thought";
       const tail = "Build passed.\n\nTests passed.";
       const labels = unheld
         ? ["First.", " More."]
-        : ["Details", count === "plain tail" ? tail : "Schedule"].slice(0, mirrored ? 2 : count);
+        : ["Details", count === "plain tail" ? tail : "Schedule"].slice(
+            0,
+            typeof count === "number" ? count : 2,
+          );
       if (count === "mixed") {
         labels.push("Build passed.");
       }
@@ -310,7 +326,15 @@ it.each([1, 2, "mirror", "mixed", "plain tail", "unheld", "unheld tail"] as cons
           role: "assistant",
           id: unheld ? "answer" : `response-${i}`,
           stop_reason: null,
-          content: [{ type: "text", text }],
+          content: [
+            ...(i === 0 && count === "tool"
+              ? [{ type: "tool_use", id: "read-first", name: "Read", input: {} }]
+              : []),
+            ...((i === 0 && count === "thought") || (i === 1 && count === "second thought")
+              ? [{ type: "thinking", thinking: "Check.", signature: "opaque" }]
+              : []),
+            { type: "text", text },
+          ],
         },
       }));
       await fs.writeFile(
@@ -392,6 +416,28 @@ it.each([1, 2, "mirror", "mixed", "plain tail", "unheld", "unheld tail"] as cons
       const page = await fixture.owner.run(fixture.target.database, () =>
         readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
       );
+      if (count === "tool") {
+        expect(page.activity?.flatMap((entry) => entry.items)).toMatchObject([
+          { toolCallId: "read-first", name: "Read" },
+        ]);
+        expect(page.messages).toContainEqual(
+          expect.objectContaining({
+            content: expect.arrayContaining([
+              expect.objectContaining({ id: "read-first", name: "Read" }),
+            ]),
+          }),
+        );
+      }
+      if (count === "thought" || count === "second thought") {
+        expect(page.messages).toContainEqual(
+          expect.objectContaining({
+            content: expect.arrayContaining([
+              expect.objectContaining({ type: "thinking", thinking: "Check." }),
+            ]),
+          }),
+        );
+        expect(JSON.stringify(page.messages)).not.toContain("opaque");
+      }
       if (mirrored) {
         expect(page.messages).toContainEqual(
           expect.objectContaining({

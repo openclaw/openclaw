@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
+import { isThinkingLikeBlock } from "../agents/thinking-block.js";
 import { isToolCallContentType } from "../chat/tool-content.js";
 import type {
   ChatHistoryPage,
@@ -60,7 +61,7 @@ export type CliHistoryReaders = SessionTranscriptPageReader & {
 };
 type Readers = CliHistoryReaders;
 type CachedIndex = {
-  nativeTools: Map<number, unknown[]>;
+  nativeActivity: Map<number, NativeActivity>;
   mirrorBytes: Map<number, number>;
   database?: EngineConnection;
   key: string;
@@ -84,22 +85,22 @@ function retire(identity: string): void {
   cached.index.close();
 }
 
-function appendNativeTools(message: unknown, tools: unknown[]) {
-  const row = asOptionalRecord(message);
+type NativeActivity = { before: unknown[]; after: unknown[] };
+
+function withNativeActivity(message: unknown, activity: NativeActivity | undefined) {
+  const row = activity && asOptionalRecord(message);
   return row && Array.isArray(row.content)
-    ? { ...row, content: [...row.content, ...tools] }
+    ? { ...row, content: [...activity.before, ...row.content, ...activity.after] }
     : message;
 }
 
-function toolBlocks(content: unknown): unknown[] {
-  return Array.isArray(content)
-    ? content.filter((block) => isToolCallContentType(asOptionalRecord(block)?.type))
-    : [];
+function isNativeActivity(block: unknown) {
+  return isThinkingLikeBlock(block) || isToolCallContentType(asOptionalRecord(block)?.type);
 }
 
 function nativeAnswerCoverage() {
-  const mixed = new Map<string, unknown[]>();
-  const nativeTools = new Map<number, unknown[]>();
+  const mixed = new Map<string, NativeActivity>();
+  const nativeActivity = new Map<number, NativeActivity>();
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
   const textRecords = new Map<string, number>();
@@ -128,7 +129,7 @@ function nativeAnswerCoverage() {
   };
   return {
     covered,
-    nativeTools,
+    nativeActivity,
     flush,
     observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
       const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
@@ -139,11 +140,20 @@ function nativeAnswerCoverage() {
       const { text, thinking, supported } = readClaudeReplyContent(message.content);
       if (text && supported && !thinking) {
         textRecords.set(key, index);
-      }
-      if (text && !supported) {
-        const tools = toolBlocks(message.content);
-        if (tools.length) {
-          mixed.set(key, tools);
+      } else if (text && Array.isArray(message.content)) {
+        const before: unknown[] = [];
+        const after: unknown[] = [];
+        let seenText = false;
+        for (const block of message.content) {
+          if (isNativeActivity(block)) {
+            (seenText ? after : before).push(block);
+          } else if (asOptionalRecord(block)?.type === "text") {
+            seenText = true;
+          }
+        }
+        if (before.length || after.length) {
+          mixed.set(key, { before, after });
+          textRecords.set(key, index);
         }
       }
       if (!responseId) {
@@ -180,24 +190,44 @@ function nativeAnswerCoverage() {
       }
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
-      const tools = key && row.stopReason === "aborted" && mixed.get(key);
-      if (tools && !toolBlocks(row.content).length) {
-        nativeTools.set(localId + 1, tools);
-      }
+      const mirror = isOpenClawDeliveryMirrorAssistantMessage(row);
+      const ids = meta?.cliCoveredExternalIds;
       if (
         key &&
         meta?.importedFrom === "claude-cli" &&
-        Array.isArray(meta.cliCoveredExternalIds) &&
-        (row.stopReason === "aborted" || isOpenClawDeliveryMirrorAssistantMessage(row))
+        (row.stopReason === "aborted" || (mirror && Array.isArray(ids)))
       ) {
-        for (const externalId of meta.cliCoveredExternalIds) {
-          const identity = resolveImportedExternalIdentityKey({ ...meta, externalId });
-          const index = identity ? textRecords.get(identity) : undefined;
-          if (index !== undefined) {
-            covered.set(index, localId);
+        const keys = new Set<string>(mirror ? [] : [key]);
+        if (Array.isArray(ids)) {
+          for (const externalId of ids) {
+            const identity = resolveImportedExternalIdentityKey({ ...meta, externalId });
+            if (identity) {
+              keys.add(identity);
+              const index = textRecords.get(identity);
+              if (index !== undefined) {
+                covered.set(index, localId);
+              }
+            }
           }
         }
-        return isOpenClawDeliveryMirrorAssistantMessage(row) ? row : undefined;
+        if (
+          row.display !== false &&
+          Array.isArray(row.content) &&
+          !row.content.some(isNativeActivity)
+        ) {
+          for (const identity of keys) {
+            const activity = mixed.get(identity);
+            if (activity) {
+              const target = nativeActivity.get(localId + 1) ?? { before: [], after: [] };
+              target.before.push(...activity.before);
+              target.after.push(...activity.after);
+              nativeActivity.set(localId + 1, target);
+            }
+          }
+        }
+        if (Array.isArray(ids)) {
+          return mirror ? row : undefined;
+        }
       }
       const group = key ? groups.get(key) : undefined;
       const source = group && readClaudeReplyContent(row.content);
@@ -326,21 +356,18 @@ export async function prepareCliSessionHistoryReader(
       let leafEventId = revision?.leafEventId ?? null;
       let boundaryMessage: unknown;
       const mirrorBytes = new Map<number, number>();
-      const withTools = (message: unknown, seq: number) => {
-        const tools = coverage.nativeTools.get(seq);
-        return tools ? appendNativeTools(message, tools) : message;
-      };
       const localRow = (message: unknown) => {
         const seq = readChatHistoryMessageSeq(message);
         if (seq === undefined) {
           throw new Error("Indexed CLI history requires a canonical source sequence");
         }
         const mirror = coverage.match(message, seq - 1);
+        const projected = withNativeActivity(message, coverage.nativeActivity.get(seq));
         if (mirror) {
-          mirrorBytes.set(seq, Buffer.byteLength(JSON.stringify(mirror)));
+          mirrorBytes.set(seq, Buffer.byteLength(JSON.stringify(projected)));
           return { message: { ...mirror, content: undefined, text: undefined }, seq };
         }
-        return { message: withTools(message, seq), seq };
+        return { message: projected, seq };
       };
       for (;;) {
         const page = await readers.readSessionMessagesPageWithStatsAsync(scope, {
@@ -394,7 +421,7 @@ export async function prepareCliSessionHistoryReader(
       index.finish(coverage.covered);
       if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
-          nativeTools: coverage.nativeTools,
+          nativeActivity: coverage.nativeActivity,
           mirrorBytes,
           database: revision?.database,
           key,
@@ -414,7 +441,7 @@ export async function prepareCliSessionHistoryReader(
         cached = {
           key,
           index,
-          nativeTools: coverage.nativeTools,
+          nativeActivity: coverage.nativeActivity,
           mirrorBytes,
           readWindow,
           displaySource,
@@ -502,8 +529,7 @@ export async function prepareCliSessionHistoryReader(
       for (const message of localPage.messages) {
         const seq = readChatHistoryMessageSeq(message);
         if (seq !== undefined) {
-          const tools = cached.nativeTools.get(seq);
-          localMessages.set(seq, tools ? appendNativeTools(message, tools) : message);
+          localMessages.set(seq, withNativeActivity(message, cached.nativeActivity.get(seq)));
         }
       }
     }
