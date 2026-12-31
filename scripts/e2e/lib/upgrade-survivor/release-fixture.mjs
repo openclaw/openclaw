@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { writeReleaseChangelog } from "../../../lib/release-changelog.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const [repo, sourceTarball, directory] = process.argv.slice(2);
 const readPacked = (file) =>
@@ -69,7 +70,6 @@ fs.writeFileSync(
   path.join(tree, "src/state/openclaw-state-db-schema-fixture.ts"),
   `
 import type { DatabaseSync } from "node:sqlite";
-import { writtenSchemas } from "./written-schemas.mjs";
 export const fixtureUpdateMigration = {
   version: ${schema}, tables: ["fixture_update_migration", "mcp_oauth_stores"], columns: [],
   migrate(db: DatabaseSync, previousVersion: number): boolean {
