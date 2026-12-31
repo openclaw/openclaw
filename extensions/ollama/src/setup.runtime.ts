@@ -549,7 +549,7 @@ export async function configureOllamaNonInteractive(params: {
     availableModelNames,
   );
   const requestedCloudModel = isOllamaCloudModel(requestedDefaultModelId);
-  let pulledRequestedModel = false;
+  let pulledRequestedModel: boolean | undefined;
 
   if (requestedCloudModel) {
     availableModelNames.add(requestedDefaultModelId);
@@ -602,7 +602,7 @@ export async function configureOllamaNonInteractive(params: {
       : models;
     const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
-    let hasUndersizedChatModel = false;
+    let undersizedFallbackModelId: string | undefined;
     for (const name of allModelNames) {
       const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
       if (!availableName) {
@@ -612,24 +612,32 @@ export async function configureOllamaNonInteractive(params: {
       if (isOllamaNonChatModel(model)) {
         continue;
       }
-      if (params.opts.reset || isUsableOllamaChatModel(params.nextConfig, baseUrl, model)) {
+      if (
+        params.opts.reset ||
+        pulledRequestedModel !== false ||
+        isUsableOllamaChatModel(params.nextConfig, baseUrl, model)
+      ) {
         fallbackModelId = availableName;
         break;
       }
-      hasUndersizedChatModel = true;
+      undersizedFallbackModelId ??= availableName;
+    }
+    if (!fallbackModelId && undersizedFallbackModelId) {
+      fallbackModelId = undersizedFallbackModelId;
+      params.runtime.error(
+        [
+          "Installed Ollama chat models are too small for this chat.",
+          "Setup will use the first installed chat model. Pull a larger chat model before chatting.",
+          "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+        ].join("\n"),
+      );
     }
     if (!fallbackModelId) {
       throw new Error(
-        hasUndersizedChatModel
-          ? [
-              "Installed Ollama chat models are too small for this chat.",
-              "Pull a larger chat model, then re-run setup.",
-              "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
-            ].join("\n")
-          : [
-              `No Ollama chat models are available at ${baseUrl}.`,
-              "Pull a chat model first, then re-run setup.",
-            ].join("\n"),
+        [
+          `No Ollama chat models are available at ${baseUrl}.`,
+          "Pull a chat model first, then re-run setup.",
+        ].join("\n"),
       );
     }
 

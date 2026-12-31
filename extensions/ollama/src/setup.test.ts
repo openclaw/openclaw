@@ -911,11 +911,11 @@ describe("Ollama non-interactive onboarding", () => {
   );
 
   it.each([
-    { customModelId: undefined, tagCapabilities: undefined },
-    { customModelId: "qwen3:nope", tagCapabilities: ["embedding"] },
+    { customModelId: undefined, tagCapabilities: undefined, contextWindow: 2_048 },
+    { customModelId: "qwen3:nope", tagCapabilities: ["embedding"], contextWindow: 32_768 },
   ])(
     "keeps inspected chat capabilities when skipping a Cloud alias for $customModelId",
-    async ({ customModelId, tagCapabilities }) => {
+    async ({ customModelId, tagCapabilities, contextWindow }) => {
       const { configure, fetchMock } = startNonInteractive({
         tagModels: [
           { name: "gemma4:latest", remote_host: "https://ollama.com" },
@@ -926,6 +926,7 @@ describe("Ollama non-interactive onboarding", () => {
           },
         ],
         capabilities: { "team-model": ["embedding", "completion", "tools"] },
+        show: { "team-model": contextWindow },
         meResponse: new Response(null, { status: 401 }),
         pullResponse: jsonResponse({ error: "model not found" }, 404),
       });
@@ -1082,7 +1083,7 @@ describe("Ollama non-interactive onboarding", () => {
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, "tiny-chat"])("keeps config after an incomplete pull: %s", async (tag) => {
+  it.each([undefined, "tiny-chat"])("keeps incomplete-pull fallback behavior: %s", async (tag) => {
     const { body, error } = {
       body: '{"status":"pulling manifest"}\n',
       error: "Failed to download missing-model: pull stream ended before success",
@@ -1100,9 +1101,14 @@ describe("Ollama non-interactive onboarding", () => {
       previousConfig,
     );
 
-    await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
-      tag ? "Pull a larger chat model" : "No Ollama chat models",
-    );
+    if (tag) {
+      const config = await configure({ customModelId: "missing-model" });
+      expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/tiny-chat" });
+    } else {
+      await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
+        "No Ollama chat models",
+      );
+    }
     expect(runtime.error).toHaveBeenCalledWith(error);
     expect(runtime.log).not.toHaveBeenCalledWith("Downloaded missing-model");
     expect(runtime.exit).not.toHaveBeenCalled();
