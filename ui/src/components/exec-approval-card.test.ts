@@ -522,11 +522,11 @@ describe("exec approval card", () => {
     ["sidebar", "exec"],
   ] as const)("only offers to check an unknown decision (%s, %s)", (variant, kind) => {
     const request = plugin({ title: "Review command", description: "Run the test suite" }, true);
-    const approval = { ...request, kind } as ExecApprovalRequest;
+    const unsettled = { ...request, kind } as ExecApprovalRequest;
     const checkDecision = vi.fn(async () => undefined);
     const onDecision = vi.fn();
     renderSurface(
-      approval,
+      unsettled,
       variant,
       onDecision,
       undefined,
@@ -544,7 +544,7 @@ describe("exec approval card", () => {
       }
     }
     check!.click();
-    expect(checkDecision).toHaveBeenCalledExactlyOnceWith(approval.id);
+    expect(checkDecision).toHaveBeenCalledExactlyOnceWith(unsettled.id);
     expect(onDecision).not.toHaveBeenCalled();
   });
 
