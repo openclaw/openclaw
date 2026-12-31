@@ -92,6 +92,8 @@ const allowance = {
 };
 type SeedCase = Partial<typeof allowance> & {
   name: string;
+  modelContextWindow?: number;
+  summaryWitness?: string;
   summary?: string;
   expected?: number;
   revoke?: boolean;
@@ -114,6 +116,38 @@ it.each<SeedCase>([
   { ...allowance, name: "larger allowance cannot widen host", requestTokens: 1024 },
   { ...allowance, name: "invalid allowance is ignored", requestTokens: Infinity },
   { ...allowance, name: "oversized summary is bounded again", oversizedSummary: true },
+  {
+    name: "known small model window",
+    summaryWitness: "oldoldold",
+    modelContextWindow: 32_768,
+    maxBytes: 1_048_576,
+    oldBytes: 50_000,
+    expectedBytes: 131_072,
+  },
+  {
+    name: "known large model cannot widen default",
+    summaryWitness: "oldoldold",
+    modelContextWindow: 1_050_000,
+    maxBytes: 1_048_576,
+    oldBytes: 300_000,
+    expectedBytes: 800_000,
+  },
+  {
+    name: "explicit budget beats model window",
+    modelContextWindow: 32_768,
+    contextTokens: 250_000,
+    maxBytes: 1_048_576,
+    oldBytes: 50_000,
+    expected: 0,
+  },
+  {
+    name: "explicit zero keeps default fallback",
+    modelContextWindow: 32_768,
+    contextTokens: 0,
+    maxBytes: 1_048_576,
+    oldBytes: 50_000,
+    expected: 0,
+  },
   { name: "omitted existing summary", summary: "summary ".repeat(1024), expected: 0 },
   { name: "unsummarized retained tail", summary: "older prefix covered" },
   { name: "revoked source", revoke: true },
@@ -137,6 +171,8 @@ it.each<SeedCase>([
     decline,
     maxBytes = 1024,
     contextTokens,
+    modelContextWindow,
+    summaryWitness = "recent request",
     requestTokens,
     expectedBytes = maxBytes,
     oversizedSummary,
@@ -237,7 +273,7 @@ it.each<SeedCase>([
         const prepared = expectDefined(result.ok ? result.value : undefined, "prepared compaction");
         expect(
           JSON.stringify([...prepared.messagesToSummarize, ...prepared.turnPrefixMessages]),
-        ).toContain(oversizedTail ? "TAIL_EVIDENCE" : "recent request");
+        ).toContain(oversizedTail ? "TAIL_EVIDENCE" : summaryWitness);
         await persistCompaction(manager, persist, () =>
           manager.appendCompactionAsync(
             oversizedSummary ? "generated".repeat(1000) : generatedSummary,
@@ -259,6 +295,9 @@ it.each<SeedCase>([
       const maybePrepare = fixture.bind({
         sessionTarget: { ...target, expectedWriterRunId: "seed-writer" },
         contextTokenBudget: contextTokens,
+        provider: "fixture",
+        modelId: "native-seed",
+        modelContextWindow,
         config: seedConfig(maxBytes),
         userTurnTranscriptRecorder: recorder,
         onAgentEvent,
