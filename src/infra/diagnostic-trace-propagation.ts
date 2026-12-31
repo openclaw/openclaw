@@ -44,6 +44,16 @@ export function isBackgroundCompletionPurpose(
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
+  hasRetainedDeliveryParent?: (trace: DiagnosticTraceContext) => boolean;
+  startChannelTurn?: (
+    trace: DiagnosticTraceContext,
+    channel: string,
+    agentId?: string,
+  ) => ((failed: boolean) => void) | undefined;
+  retryChannelTurn?: (
+    trace: DiagnosticTraceContext,
+    state: "provisional" | "waiting" | "cancelled",
+  ) => void;
   startMcpRequest?: (
     trace: DiagnosticTraceContext,
     request: McpRequest,
@@ -76,19 +86,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
 type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBridge<
   unknown,
   unknown
-> &
-  Readonly<{
-    hasRetainedDeliveryParent?: (trace: DiagnosticTraceContext) => boolean;
-    startChannelTurn?: (
-      trace: DiagnosticTraceContext,
-      channel: string,
-      agentId?: string,
-    ) => ((failed: boolean) => void) | undefined;
-    retryChannelTurn?: (
-      trace: DiagnosticTraceContext,
-      state: "provisional" | "waiting" | "cancelled",
-    ) => void;
-  }>;
+>;
 
 type DiagnosticTracePropagationState = {
   marker: symbol;

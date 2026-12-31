@@ -25,7 +25,7 @@ import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
-import type { HarnessRunDiagnosticEvent } from "./service-types.js";
+import type { ChannelTurnBridge, HarnessRunDiagnosticEvent } from "./service-types.js";
 
 const HTTP_METHODS = new Set([
   "CONNECT",
@@ -329,7 +329,7 @@ export function createDiagnosticsTraceRuntime(
       exportedSpanContextForDiagnosticTraceContext(traceContext, "span", owner) ??
       retained(traceContext.spanId) ??
       exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner) ??
-      retained(traceContext.parentSpanId);
+      (traceContext.parentKind === "http" ? undefined : retained(traceContext.parentSpanId));
     if (!span) {
       return traceContext.parentSpanId ? null : parentless;
     }
@@ -512,7 +512,7 @@ export function createDiagnosticsTraceRuntime(
     span.setStatus({ code: SpanStatusCode.ERROR });
   };
 
-  const startChannelTurn = (scope: DiagnosticTraceContext, channel: string, agentId?: string) => {
+  const startChannelTurn: ChannelTurnBridge["startChannelTurn"] = (scope, channel, agentId) => {
     const id = scope.spanId;
     if (!areDiagnosticsEnabledForProcess() || !id) {
       return undefined;
@@ -658,17 +658,14 @@ export function createDiagnosticsTraceRuntime(
     spanWithDuration,
     channelTurnBridge: {
       startChannelTurn,
-      hasRetainedDeliveryParent(scope: DiagnosticTraceContext) {
+      hasRetainedDeliveryParent(scope) {
         return Boolean(
           scope.spanId &&
           retainedChannelTurns.get(retainedTrustedSpanContextKey(scope.traceId, scope.spanId))
             ?.context,
         );
       },
-      retryChannelTurn(
-        scope: DiagnosticTraceContext,
-        state: "provisional" | "waiting" | "cancelled",
-      ) {
+      retryChannelTurn(scope, state) {
         const span = scope.spanId && activeTrustedSpans.get(scope.spanId);
         if (!span && scope.spanId && state === "waiting") {
           const retained = retainedChannelTurns.get(
@@ -690,7 +687,7 @@ export function createDiagnosticsTraceRuntime(
           );
         }
       },
-    },
+    } satisfies ChannelTurnBridge,
     channelTurnSpans,
     provisionalErrors,
     startGatewayHttpSpan,

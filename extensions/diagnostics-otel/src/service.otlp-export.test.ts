@@ -1123,14 +1123,12 @@ test("keeps event-only group deliveries on exported processing spans", async () 
   const messages = spans.filter((s) => s.name === "openclaw.message.processed");
   const deliveries = spans.filter((s) => s.name === "openclaw.message.delivery");
   expect(deliveries).toHaveLength(2);
-  for (const d of deliveries) {
-    expect(
-      messages.some(
-        (s) =>
-          s.spanContext().spanId === d.parentSpanContext?.spanId &&
-          s.spanContext().traceId === d.spanContext().traceId,
-      ),
-    ).toBe(true);
+  expect(messages).toHaveLength(2);
+  for (const [index, agent] of ["alice", "bob"].entries()) {
+    const sender = messages.find((s) => s.attributes["openclaw.agent"] === agent);
+    expect(sender, agent).toBeDefined();
+    expect(deliveries[index]?.parentSpanContext?.spanId, agent).toBe(sender?.spanContext().spanId);
+    expect(deliveries[index]?.spanContext().traceId, agent).toBe(sender?.spanContext().traceId);
   }
 });
 

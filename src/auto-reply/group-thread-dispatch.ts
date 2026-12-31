@@ -5,7 +5,11 @@ import {
   recordAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
-import { runWithParticipantProcessingTrace } from "../infra/diagnostic-trace-context.js";
+import {
+  createDiagnosticTraceContextFromActiveScope,
+  runWithDiagnosticTraceContext,
+  runWithParticipantProcessingTrace,
+} from "../infra/diagnostic-trace-context.js";
 import {
   hasActiveChannelTurnTrace,
   runWithChannelTurnTrace,
@@ -300,8 +304,14 @@ export async function dispatchGroupThread(
         const child = prepareParticipant(params, sessionKey);
         return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
       };
-      if (cfg.diagnostics?.enabled === false || !hasActiveChannelTurnTrace()) {
+      if (cfg.diagnostics?.enabled === false) {
         return runParticipant();
+      }
+      if (!hasActiveChannelTurnTrace()) {
+        return runWithDiagnosticTraceContext(
+          createDiagnosticTraceContextFromActiveScope(),
+          runParticipant,
+        );
       }
       return runWithParticipantProcessingTrace(() =>
         runWithChannelTurnTrace(channel, { participant: turn.agentId }, ctx, runParticipant),

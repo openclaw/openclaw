@@ -11,6 +11,15 @@ export type OtelHttpAgentOptions = HttpsAgentOptions & {
   keepAlive: true;
 };
 export type OtelLogger = OpenClawPluginServiceContext["logger"];
+type RegisterBridge = NonNullable<
+  NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>["registerTracePropagationBridge"]
+>;
+export type ChannelTurnBridge = Required<
+  Pick<
+    Parameters<RegisterBridge>[0],
+    "startChannelTurn" | "retryChannelTurn" | "hasRetainedDeliveryParent"
+  >
+>;
 
 export type MessageDeliveryDiagnosticEvent = Extract<
   DiagnosticEventPayload,

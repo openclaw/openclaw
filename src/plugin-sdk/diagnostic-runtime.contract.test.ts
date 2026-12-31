@@ -2,9 +2,45 @@ import {
   formatDiagnosticTraceparent,
   getActiveDiagnosticTraceContext,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { expect, it } from "vitest";
+import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
+import { expect, it, vi } from "vitest";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import {
+  noteChannelTurnRetry,
+  registerDiagnosticTracePropagationBridge,
+  runWithChannelTurnTrace,
+  runWithExportedDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-propagation.js";
+
+it("connects channel lifecycle and deferred delivery through the service bridge", async () => {
+  const scope = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+  type Register = NonNullable<
+    NonNullable<
+      OpenClawPluginServiceContext["internalDiagnostics"]
+    >["registerTracePropagationBridge"]
+  >;
+  const register: Register = registerDiagnosticTracePropagationBridge;
+  const finish = vi.fn();
+  const retry = vi.fn();
+  const stop = register({
+    resolveTraceContext: () => undefined,
+    startChannelTurn: (trace, channel) =>
+      trace.spanId === scope.spanId && channel === "discord" ? finish : undefined,
+    retryChannelTurn: retry,
+    hasRetainedDeliveryParent: (trace) => trace.spanId === scope.spanId,
+  });
+  try {
+    await runWithExportedDiagnosticTraceContext(scope, () =>
+      runWithChannelTurnTrace("discord", "prepared", {}, async () => {
+        noteChannelTurnRetry()?.(true);
+      }),
+    );
+    expect(retry).toHaveBeenCalledExactlyOnceWith(scope, "waiting");
+    expect(finish).toHaveBeenCalledExactlyOnceWith(false);
+  } finally {
+    stop();
+  }
+});
 
 it("lets plugins propagate only a matching active span", async () => {
   const scope = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
