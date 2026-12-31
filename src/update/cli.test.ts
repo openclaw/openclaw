@@ -1666,6 +1666,16 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
+it.each(["lab", "default"])("keeps --profile %s in update hints", async (profile) => {
+  vi.stubEnv("OPENCLAW_PROFILE", profile);
+  expect(await waitForReleaseUpdateFailure()).toContain(
+    `\`openclaw --profile ${profile} update status\``,
+  );
+  expect(new installationIdentity.UnverifiedForegroundUpdateOwnerError(123).message).toContain(
+    `\`openclaw --profile ${profile} update\``,
+  );
+});
+
 it("waits for activation of an old pending trial instead of expiring its preparation clock", async () => {
   const trial = await createTrialPending({
     runId: "delayed-adoption",

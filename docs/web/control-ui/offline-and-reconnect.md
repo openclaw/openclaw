@@ -151,6 +151,15 @@ Personal sidebar pins work offline.
 During the first connection, your draft stays in the composer. After that, text and
 attachment messages queue in the tab and send automatically after reconnect.
 
+If you close the tab or browser first, reopen the chat in the same browser. The
+queued messages return to their conversations and send once the Gateway is back.
+This needs HTTPS or localhost. Closing the tab discards them over plain HTTP, in an
+OpenClaw incognito chat, when the browser's storage is full, or after you switch
+accounts or choose **Forget this browser**.
+
+If the Gateway rejects your sign-in, the queued messages wait until you sign in to
+the same account again.
+
 If you close a tab while sending a microphone recording, reopen the same chat in
 the same browser. **Saved on this device** lets you play or delete the recording.
 Choose **Send** to send it yourself. If the conversation has moved on, the clip

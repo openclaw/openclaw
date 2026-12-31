@@ -2911,6 +2911,7 @@
     "native.apple.3d91de55ac46969e": "Durch die Skill-Zulassungsliste blockiert.",
     "native.apple.3daa9d32e2ab1652": "Beim Start automatisch verbinden",
     "native.apple.3dcede2497f8ebb1": "Zur Frontkamera wechseln",
+    "native.apple.3dda6bca69adb7ac": "Der API-Schlüssel konnte nicht gespeichert werden. Versuchen Sie es erneut.",
     "native.apple.3de95899b3297585": "Ungültiger Sendezeitpunkt der Watch-Nachricht.",
     "native.apple.3df72eeef2997669": "Aktivieren Sie Gateway-TLS oder geben Sie Ihren Tailscale Serve-HTTPS-Host unter „Manuelle Einrichtung“ ein. Verwenden Sie „Unverschlüsselt“ nur mit einer vertrauenswürdigen privaten LAN-Adresse.",
     "native.apple.3dfd01a0e7106a37": "%@ deaktivieren?",

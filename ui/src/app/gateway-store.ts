@@ -599,6 +599,9 @@ export function createApplicationGateway(
           credentials.retire(false);
         }
         const lastErrorCode = resolveGatewayErrorDetailCode(error) ?? error?.code ?? null;
+        if (error?.code === "PAIRING_REQUIRED" || lastErrorCode?.startsWith("AUTH_")) {
+          credentials.releaseOutbox();
+        }
         const mismatchId = readControlUiBuildMismatchId(error?.details);
         const buildMismatch = mismatchId !== null && error?.code !== "INVALID_REQUEST";
         if (mismatchId || lastErrorCode === ConnectErrorDetailCodes.PROTOCOL_MISMATCH) {

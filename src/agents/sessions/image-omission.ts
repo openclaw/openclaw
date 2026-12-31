@@ -3,7 +3,10 @@ import {
   type ImageOmission,
   omitMessageImages,
 } from "../../../packages/agent-core/src/harness/session/image-omission.js";
-import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import {
+  isCompletedModelReply,
+  releasesEarlierImages,
+} from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   isImageMediaFact,
@@ -18,7 +21,44 @@ function readImageFactIndexes(message: AgentMessage): number[] | undefined {
 }
 
 export function withoutImages(message: AgentMessage, id?: string): AgentMessage {
-  return omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) });
+  return "content" in message &&
+    Array.isArray(message.content) &&
+    message.content.some((block) => asOptionalRecord(block)?.type === "image")
+    ? omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) })
+    : message;
+}
+
+function readUnseenImageMessages(entry: SessionEntry | undefined): string[] {
+  const ids =
+    entry?.type === "compaction" ? asOptionalRecord(entry.details)?.unseenImageMessages : undefined;
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+}
+
+/**
+ * Messages whose images leave the history before a completed reply. An unknown `firstKeptEntryId`
+ * is the new checkpoint itself, which keeps no messages. The previous checkpoint names the ones it
+ * removed, because a bounded read no longer loads them.
+ */
+export function findUnseenImageMessages(
+  entries: readonly SessionEntry[],
+  firstKeptEntryId: string,
+): string[] {
+  const seenEnd = entries.findLastIndex(
+    (entry) => entry.type === "message" && isCompletedModelReply(entry.message),
+  );
+  const keptStart = entries.findIndex((entry) => entry.id === firstKeptEntryId);
+  const removed = entries
+    .slice(seenEnd + 1, keptStart < 0 ? undefined : keptStart)
+    .flatMap((entry) =>
+      entry.type === "message" &&
+      omitMessageImages(entry.message, {
+        mediaFactIndexes: readImageFactIndexes(entry.message),
+      }) !== entry.message
+        ? [entry.id]
+        : [],
+    );
+  const previous = entries.slice(seenEnd + 1).findLast((entry) => entry.type === "compaction");
+  return [...new Set([...readUnseenImageMessages(previous), ...removed])];
 }
 
 function imageDataLength(block: unknown): number {
@@ -52,20 +92,16 @@ export function measureEntryBytes(entry: SessionEntry | undefined): number {
 
 /**
  * Picks the oldest images to leave out of model requests until `excessBytes` are saved. Images
- * after the last completed reply stay, because the model has not seen them.
+ * after the last completed reply or failed request stay, because the model has not seen them.
  */
 export function planImageOmissions(
   entries: readonly SessionEntry[],
   omitted: ReadonlySet<string>,
   excessBytes: number,
+  measureAttachedImages: (message: AgentMessage) => number = () => 0,
 ): ImageOmission[] | undefined {
   const seenEnd = entries.findLastIndex(
-    (entry) =>
-      entry.type === "message" &&
-      entry.message.role === "assistant" &&
-      !isTranscriptArtifactProvider(entry.message.provider) &&
-      entry.message.stopReason !== "error" &&
-      entry.message.stopReason !== "aborted",
+    (entry) => entry.type === "message" && releasesEarlierImages(entry.message),
   );
   const omissions: ImageOmission[] = [];
   let remaining = excessBytes;
@@ -75,7 +111,9 @@ export function planImageOmissions(
     }
     const savedBytes =
       entry.type === "message" && !omitted.has(entry.id) ? countImageBytes(entry.message) : 0;
-    if (entry.type !== "message" || savedBytes === 0) {
+    const attachedBytes =
+      entry.type === "message" && !omitted.has(entry.id) ? measureAttachedImages(entry.message) : 0;
+    if (entry.type !== "message" || savedBytes + attachedBytes === 0) {
       continue;
     }
     const mediaFactIndexes = readImageFactIndexes(entry.message);
@@ -84,7 +122,7 @@ export function planImageOmissions(
       savedBytes,
       ...(mediaFactIndexes ? { mediaFactIndexes } : {}),
     });
-    remaining -= savedBytes;
+    remaining -= savedBytes + attachedBytes;
   }
   return remaining <= 0 && omissions.length > 0 ? omissions : undefined;
 }

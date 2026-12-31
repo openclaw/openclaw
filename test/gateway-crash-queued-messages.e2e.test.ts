@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import type { GatewayClient } from "../src/gateway/client.js";
@@ -16,7 +15,7 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "./helpers/openclaw-test-instance.js";
-import { createDeferred, withinTest } from "./helpers/promise.js";
+import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const sessionKey = "agent:main:crash-queue";
@@ -34,13 +33,19 @@ it.skipIf(process.platform !== "linux")(
       modelId: "gpt-5.6-luna",
       bindError: "crash queue model unavailable",
       async onRequest(request, response) {
-        const text = JSON.stringify(JSON.parse(await readRequestText(request)));
-        const newest = waiting.findLast((marker) => text.includes(marker));
+        const { input } = JSON.parse(await readRequestText(request)) as {
+          input: { role?: string }[];
+        };
+        const current = JSON.stringify(input.findLast(({ role }) => role === "user"));
+        const newest = waiting.find((marker) => current?.includes(marker));
         if (!killed) {
           modelCalls++;
           await release.promise;
         } else if (newest) {
           answered.push(newest);
+        }
+        if (response.destroyed) {
+          return;
         }
         writeOpenAiResponsesText(response, {
           text: `Answered ${newest ?? "the first message"}`,
@@ -90,29 +95,31 @@ it.skipIf(process.platform !== "linux")(
         for (const message of waiting) {
           await send(message);
         }
-        const child = expectDefined(instance.child, "running Gateway");
-        const closed = once(child, "close");
-        killed = true;
-        expect(child.kill("SIGKILL")).toBe(true);
-        await withinTest(closed, signal);
-        release.resolve();
         await client.stopAndWait({ timeoutMs: 1000 });
         client = undefined;
+        killed = true;
+        await gateway.crashGateway(signal);
+        release.resolve();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
+        const readHistory = () =>
+          expectDefined(client, "connected client").request<{
+            messages: { role?: string }[];
+          }>("chat.history", { sessionKey });
+        const readReplies = async () =>
+          (await readHistory()).messages
+            .filter(({ role }) => role === "assistant")
+            .flatMap((message) => JSON.stringify(message).match(/Answered QUEUED_\w+/)?.[0] ?? []);
         await expect
-          .poll(() => answered.length, { timeout: 90_000, interval: 250 })
-          .toBeGreaterThanOrEqual(waiting.length)
+          .poll(readReplies, { timeout: 90_000, interval: 250 })
+          .toEqual(waiting.map((message) => `Answered ${message}`))
           .catch((error: unknown) => {
             throw new Error(`answered ${answered.join(", ") || "nothing"}\n${gateway.logs()}`, {
               cause: error,
             });
           });
         expect(answered).toEqual(waiting);
-        const history = await client.request<{
-          pendingInputs?: { items: unknown[] };
-          messages: { role?: string; content?: unknown }[];
-        }>("chat.history", { sessionKey });
+        const history = await readHistory();
         const sent = JSON.stringify(history.messages.filter(({ role }) => role === "user"));
         for (const message of waiting) {
           expect(sent.split(message)).toHaveLength(2);
