@@ -82,7 +82,11 @@ internal fun SavedGatewayLoginScreen(
   var page by rememberSaveable(entry.stableId, gatewayDisplayAddress(endpoint)) { mutableStateOf(ProxyLoginPage.Method) }
   var saving by remember { mutableStateOf(false) }
   var failure by remember { mutableStateOf<GatewayProxySaveResult?>(null) }
-  val browser = rememberBrowserSignIn(viewModel, endpoint) { viewModel.signInToGateway(endpoint, it) }
+  val browser =
+    rememberBrowserSignIn(viewModel, endpoint) {
+      page = ProxyLoginPage.Method
+      viewModel.signInToGateway(endpoint, it)
+    }
   val principal = viewModel.gatewayProxyPrincipal(entry.stableId)
   val error =
     when (failure) {

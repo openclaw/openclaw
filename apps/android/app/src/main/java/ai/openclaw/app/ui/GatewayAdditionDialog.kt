@@ -71,6 +71,7 @@ internal fun GatewayAdditionDialog(
           viewModel = viewModel,
           state = review,
           onCancel = { cancel() },
+          onBack = { back() },
           enabled = !handoff.pending,
           error =
             when (proxySaveFailure) {

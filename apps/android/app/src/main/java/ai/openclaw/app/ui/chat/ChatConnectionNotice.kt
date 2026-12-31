@@ -35,7 +35,7 @@ internal fun ChatConnectionNotice(
   modifier: Modifier = Modifier,
   compact: Boolean = false,
 ) {
-  var showDetails by rememberSaveable { mutableStateOf(false) }
+  var showDetails by rememberSaveable(notice == ChatOfflineNoticeKind.None) { mutableStateOf(false) }
   val offline = nativeString("\$gatewayName is offline", gatewayName)
   val frame =
     modifier
