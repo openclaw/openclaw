@@ -1175,7 +1175,7 @@ class NodeForegroundServiceTest {
       assertTrue(ConversationReplyNotifier(app).show(target.toComposerOwner(), target.runId, "Synthetic stale reply"))
       val posted = notificationManager.activeNotifications.single { it.tag == target.notificationTag }
       val notification = posted.notification
-      val draft = ChatDraft("Keep this B draft", ChatDraftPlacement.Replace, ConversationNotificationTarget(active.stableId, "main", "agent:main:healthy-b", "draft").toComposerOwner())
+      val draft = ChatDraft("Keep this B draft", ChatDraftPlacement.AfterExisting, ConversationNotificationTarget(active.stableId, "main", "agent:main:healthy-b", "draft").toComposerOwner())
       viewModel.setChatDraft(draft)
       val beforeForget =
         viewModel.viewModelScope.coroutineContext.job.children

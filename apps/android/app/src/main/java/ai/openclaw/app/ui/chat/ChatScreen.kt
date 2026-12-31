@@ -114,10 +114,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -450,6 +448,7 @@ internal fun ChatScreen(
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
   val attachmentNotices by composerState.attachmentNotices.collectAsState()
+  val shareReviews by composerState.shareReviews.collectAsState()
   val shareOwnerRevision by viewModel.chatShareDraftOwnerRevision.collectAsState()
   val chatShareDraft =
     remember(chatShareDrafts, composerOwner, mainSessionKey, shareOwnerRevision) {
@@ -749,32 +748,8 @@ internal fun ChatScreen(
     val share = chatShareDraft ?: return@LaunchedEffect
     val ownerSnapshot = composerOwner
     viewModel.withChatShareDraftLease(share.id, ownerSnapshot) {
-      val staged =
-        withContext(Dispatchers.IO) {
-          stageChatShareDraft(share) { attachment ->
-            loadSharedAttachment(resolver, attachment)
-          }
-        }
       if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@withChatShareDraftLease
-      if (viewModel.chatShareDraftForOwner(ownerSnapshot, mainSessionKey)?.id != share.id) {
-        return@withChatShareDraftLease
-      }
-      // A non-resumed Activity must not acknowledge into its hidden composer; the next visible
-      // Activity keeps the process-owned head and retries the complete import instead.
-      if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-        return@withChatShareDraftLease
-      }
-      // Keep the head pending through both mutations: Send stays gated until text and images
-      // have been merged together, and disposal before this point leaves the head for retry.
-      inputDrafts[ownerSnapshot] =
-        mergeSharedChatText(sharedText = staged.text, currentInput = inputDrafts[ownerSnapshot])
-      composerState.addAttachments(
-        ownerSnapshot,
-        staged.attachments,
-        omittedBeforeAdmission = staged.failedAttachmentCount + staged.droppedAttachmentCount,
-        unsupportedCount = staged.unsupportedAttachmentCount,
-        unreadableMetadataCount = staged.unreadableMetadataCount,
-      )
+      viewModel.importChatShare(ownerSnapshot, share)
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
   }
@@ -1073,7 +1048,20 @@ internal fun ChatScreen(
       onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
       onRemoveAttachment = { id -> composerState.removeAttachments(composerOwner, setOf(id)) },
       onRetryAttachment = { id -> viewModel.retryChatComposerAttachment(id) },
-      shareReview = {},
+      shareReview = {
+        shareReviews[composerOwner]?.let { review ->
+          ChatShareReviewContent(
+            agentName = viewModel.chatComposerAgentName(composerOwner),
+            chatTitle = activeSessionTitle,
+            skipped = review.skipped,
+            attachments = attachments,
+            hasDraft = attachments.isNotEmpty() || inputDrafts[composerOwner].isNotBlank(),
+            compact = compactHeight && !detailsExpanded,
+            onRetry = { id -> viewModel.retryChatComposerAttachment(id) },
+            onDismiss = { composerState.clearShareReview(composerOwner) },
+          )
+        }
+      },
       voiceNoteState = voiceNoteState,
       voiceNoteElapsedMs = voiceNoteElapsedMs,
       voiceNoteLevel = voiceNoteLevel,

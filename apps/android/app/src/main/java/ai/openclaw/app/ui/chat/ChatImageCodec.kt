@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.AttachmentMetadataReadException
 import ai.openclaw.app.SharedAttachment
 import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.UnsupportedSharedAttachmentException
@@ -10,6 +11,7 @@ import ai.openclaw.app.node.JpegSizeLimiter
 import ai.openclaw.app.sharedAttachmentDisplayName
 import ai.openclaw.app.sharedAttachmentKindForMimeType
 import ai.openclaw.app.sharedAttachmentMimeTypeForAdmission
+import ai.openclaw.app.sharedAttachmentNameOrNull
 import ai.openclaw.app.takeUtf16Safe
 import ai.openclaw.app.ui.image.imageSampleSize
 import android.content.ContentResolver
@@ -59,6 +61,32 @@ internal fun pickedAttachmentSource(
     read = { loadPickedMediaOrDocumentAttachment(resolver, uri) },
   )
 
+internal fun sharedAttachmentSource(
+  resolver: ContentResolver,
+  attachment: SharedAttachment,
+): ChatAttachmentSource =
+  ChatAttachmentSource(
+    describe = {
+      ChatAttachmentLabel(
+        fileName = sharedAttachmentNameOrNull(attachment.uri) { sharedAttachmentDisplayName(resolver, it) }.orEmpty(),
+        mimeType = attachment.mimeType,
+        bytes = declaredAttachmentBytes(resolver, attachment.uri),
+        previewUri = if (attachment.kind == SharedAttachmentKind.Image) attachment.uri.toString() else null,
+      )
+    },
+    read = {
+      try {
+        loadSharedAttachment(resolver, attachment)
+      } catch (err: AttachmentMetadataReadException) {
+        when (val cause = err.cause) {
+          null -> throw UnsupportedSharedAttachmentException()
+          is SecurityException -> throw cause
+          else -> throw IllegalStateException(err)
+        }
+      }
+    },
+  )
+
 /** Names a picked file without opening it. Unsupported types are refused here, before anything is staged. */
 internal fun describePickedAttachment(
   resolver: ContentResolver,
@@ -91,7 +119,7 @@ private fun loadProviderAttachment(
     sharedAttachmentMimeTypeForAdmission(resolver.getType(uri), shared?.mimeType) { sharedAttachmentDisplayName(resolver, uri) }
       ?: throw UnsupportedSharedAttachmentException()
   val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw UnsupportedSharedAttachmentException()
-  check(shared == null || (kind == shared.kind && mimeType == shared.mimeType)) { "attachment type changed" }
+  check(shared?.kind == null || (kind == shared.kind && mimeType == shared.mimeType)) { "attachment type changed" }
   if (kind == SharedAttachmentKind.Image) return loadSizedImageAttachment(resolver, uri)
 
   val maxBytes = chatComposerAttachmentDecodedByteLimit(mimeType)
@@ -200,8 +228,8 @@ internal fun loadSizedImageAttachment(
 ): PendingAttachment {
   val fileName = normalizeAttachmentFileName(sharedAttachmentFileName(resolver, uri))
   val oriented =
-    decodeOrientedBitmap(CHAT_ATTACHMENT_MAX_WIDTH, Bitmap.Config.ARGB_8888) { resolver.openInputStream(uri) }
-      ?: throw IllegalStateException("unsupported attachment")
+    decodeOrientedBitmap(CHAT_ATTACHMENT_MAX_WIDTH, Bitmap.Config.ARGB_8888) { checkNotNull(resolver.openInputStream(uri)) { "attachment unavailable" } }
+      ?: throw UnsupportedSharedAttachmentException()
   val bitmap =
     oriented.scaleToMaxDimension(CHAT_ATTACHMENT_MAX_WIDTH).also { scaled ->
       if (scaled !== oriented) oriented.recycle()

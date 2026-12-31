@@ -198,7 +198,7 @@ class GatewaySettingsScreenTest {
         model.chatComposerState.textDrafts[currentOwner] = "Unsent in the previous account"
         model.chatComposerState.textDrafts[otherOwner] = "Unrelated"
         model.chatComposerState.addAttachments(currentOwner, listOf(PendingAttachment("a", "a.txt", "text/plain", "YQ==")))
-        assertTrue(app.chatShareDraftQueue.enqueue(ChatShareDraft(104L, "shared", emptyList(), 0), currentOwner))
+        assertTrue(app.chatShareDraftQueue.enqueue(ChatShareDraft(104L, "shared", emptyList()), currentOwner))
       }
       val otherProfile = app.prefs.loadBrowserSessionProfiles()[other.browserSessionOrigin()]
       composeRule.onNodeWithText("Sign in with browser").performScrollTo()

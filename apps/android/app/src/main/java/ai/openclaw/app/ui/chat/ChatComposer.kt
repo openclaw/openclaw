@@ -1,11 +1,7 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.AttachmentMetadataReadException
 import ai.openclaw.app.ChatDraft
 import ai.openclaw.app.ChatDraftPlacement
-import ai.openclaw.app.ChatShareDraft
-import ai.openclaw.app.SharedAttachment
-import ai.openclaw.app.UnsupportedSharedAttachmentException
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
@@ -13,7 +9,6 @@ import ai.openclaw.app.chat.OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.saveable.listSaver
-import kotlinx.coroutines.CancellationException
 import java.util.WeakHashMap
 
 internal const val CHAT_COMPOSER_MAX_DRAFT_OWNERS = 16
@@ -413,7 +408,7 @@ internal fun mergeChatDraft(
   if (draft?.owner != null && draft.owner != currentOwner) return null
   val text = draft?.text?.takeIf(String::isNotBlank) ?: return null
   return when (draft.placement) {
-    ChatDraftPlacement.Replace -> text
+    ChatDraftPlacement.AfterExisting -> mergeSharedChatText(text, currentInput)
     ChatDraftPlacement.BeforeExisting -> text + currentInput
   }
 }
@@ -426,15 +421,6 @@ internal fun mergeSharedChatText(
   val shared = sharedText?.trim()?.takeIf { it.isNotEmpty() } ?: return currentInput
   return if (currentInput.isEmpty()) shared else listOf(currentInput, shared).joinToString(separator = "\n\n")
 }
-
-internal data class StagedChatShare(
-  val text: String?,
-  val attachments: List<PendingAttachment>,
-  val failedAttachmentCount: Int,
-  val droppedAttachmentCount: Int,
-  val unsupportedAttachmentCount: Int = 0,
-  val unreadableMetadataCount: Int = 0,
-)
 
 internal const val CHAT_COMPOSER_MAX_ATTACHMENTS = 8
 
@@ -519,45 +505,6 @@ internal fun decodedBase64ByteCount(base64: String): Long {
       else -> 0
     }
   return ((base64.length.toLong() * 3) / 4 - padding).coerceAtLeast(0)
-}
-
-/** Loads a complete queue head before any part of it becomes visible in the composer. */
-internal suspend fun stageChatShareDraft(
-  draft: ChatShareDraft,
-  loadAttachment: suspend (SharedAttachment) -> PendingAttachment,
-): StagedChatShare {
-  val attachments = mutableListOf<PendingAttachment>()
-  var failedAttachmentCount = 0
-  var droppedAttachmentCount = draft.droppedAttachmentCount
-  var unsupportedAttachmentCount = draft.unsupportedAttachmentCount
-  var unreadableMetadataCount = draft.unreadableMetadataCount
-  for (sharedAttachment in draft.attachments) {
-    try {
-      val candidate = loadAttachment(sharedAttachment)
-      val admission = admitChatAttachments(attachments, listOf(candidate))
-      attachments += admission.accepted
-      droppedAttachmentCount += admission.omittedCount
-    } catch (error: CancellationException) {
-      // Screen disposal must leave the queue head unacknowledged for the next ChatScreen.
-      throw error
-    } catch (_: AttachmentMetadataReadException) {
-      failedAttachmentCount += 1
-      unreadableMetadataCount += 1
-    } catch (_: UnsupportedSharedAttachmentException) {
-      droppedAttachmentCount += 1
-      unsupportedAttachmentCount += 1
-    } catch (_: Exception) {
-      failedAttachmentCount += 1
-    }
-  }
-  return StagedChatShare(
-    text = draft.text,
-    attachments = attachments,
-    failedAttachmentCount = failedAttachmentCount,
-    droppedAttachmentCount = droppedAttachmentCount,
-    unsupportedAttachmentCount = unsupportedAttachmentCount,
-    unreadableMetadataCount = unreadableMetadataCount,
-  )
 }
 
 internal fun appendChatDictationTranscript(
