@@ -58,6 +58,10 @@ import {
   invalidateCodexComputerFrame,
   type CodexComputerContextEpoch,
 } from "./computer-context.js";
+import {
+  type ManagedComputerDeclaration,
+  retainManagedComputerDeclaration,
+} from "./computer-tool-catalog.js";
 import type { CodexDynamicToolsLoading } from "./config.js";
 import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automations-allowlist.js";
 import { finalizeCodexToolAvailability } from "./dynamic-tool-availability.js";
@@ -150,6 +154,7 @@ export function createCodexDynamicToolBridge(params: {
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
+  managedComputer?: ManagedComputerDeclaration;
   requireExactRegisteredDefinitions?: boolean;
   signal: AbortSignal;
   assertCurrent?: () => void;
@@ -258,7 +263,7 @@ export function createCodexDynamicToolBridge(params: {
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
-  const specs =
+  const proposedSpecs =
     inheritedSpecs ??
     createCodexDynamicToolSpecs({
       entries: registeredSpecTools,
@@ -275,8 +280,19 @@ export function createCodexDynamicToolBridge(params: {
   );
   const availableInheritedFunction = (spec: CodexDynamicToolFunctionSpec) => {
     const entry = toolMap.get(spec.name);
-    return entry ? [hasGatewayToolPolicy ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
+    const showLiveSchema =
+      hasGatewayToolPolicy ||
+      (params.requireExactRegisteredDefinitions && spec.name === "computer");
+    return entry ? [showLiveSchema ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
   };
+  const specs =
+    !inheritedSpecs && !hasGatewayToolPolicy && params.managedComputer
+      ? retainManagedComputerDeclaration(
+          proposedSpecs,
+          toolMap.get("computer"),
+          params.managedComputer,
+        )
+      : proposedSpecs;
   const resolveAutomationsToolsAllow = createCodexAutomationsToolsAllowResolver(specs);
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
   return {
@@ -290,7 +306,7 @@ export function createCodexDynamicToolBridge(params: {
           return tools.length ? [{ ...spec, tools }] : [];
         })
       : createCodexDynamicToolSpecs({
-          entries: availableTools,
+          entries: specs === proposedSpecs ? availableTools : [...toolMap.values()],
           loading: params.loading ?? "searchable",
           directToolNames,
           functionToolsOnly: params.functionToolsOnly,

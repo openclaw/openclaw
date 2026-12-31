@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   finalizeAgentToolAvailability,
+  getChannelAgentToolMeta,
+  getPluginToolMeta,
   type AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -8,7 +10,14 @@ import {
   type CodexDynamicToolSchemaQuarantine,
   type ProjectedCodexDynamicTool,
 } from "./dynamic-tool-catalog.js";
-import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
+import {
+  flattenCodexDynamicToolFunctions,
+  isJsonObject,
+  type CodexDynamicToolFunctionSpec,
+  type CodexDynamicToolSpec,
+  type JsonObject,
+  type JsonValue,
+} from "./protocol.js";
 
 /** Prepare the actual executable set, then reproject only changed owner definitions. */
 export function finalizeCodexToolAvailability(
@@ -48,12 +57,19 @@ export function finalizeCodexToolAvailability(
     if (!accepted) {
       return { tools, quarantinedTools, preparedNames };
     }
-    const matching = tools.filter((entry) => {
+    const matching = tools.flatMap((entry) => {
       const declaration = accepted.get(entry.name);
-      return (
-        declaration?.description === entry.description &&
+      if (!declaration) {
+        return [];
+      }
+      if (
+        declaration.description === entry.description &&
         isDeepStrictEqual(declaration.inputSchema, entry.inputSchema)
-      );
+      ) {
+        return [entry];
+      }
+      const inputSchema = retainedComputerSchema(entry, declaration);
+      return inputSchema ? [{ ...entry, inputSchema }] : [];
     });
     if (matching.length === candidates.length || matching.length === 0) {
       return { tools: matching, quarantinedTools, preparedNames };
@@ -62,4 +78,64 @@ export function finalizeCodexToolAvailability(
     // Reprepare only the surviving cohort; every retry removes at least one tool.
     candidates = matching;
   }
+}
+
+export function isCodexHostComputer(tool: AnyAgentTool): boolean {
+  return (
+    tool.name === "computer" &&
+    tool.catalogMode === "direct-only" &&
+    tool.executionMode === "sequential" &&
+    !getPluginToolMeta(tool) &&
+    !getChannelAgentToolMeta(tool)
+  );
+}
+
+function desktopContract(schema: JsonValue) {
+  if (!isJsonObject(schema) || !isJsonObject(schema.properties)) {
+    return undefined;
+  }
+  const { action, node, target } = schema.properties;
+  if (!isJsonObject(node) || !isJsonObject(target) || !isJsonObject(action)) {
+    return undefined;
+  }
+  const { enum: actions, ...selector } = action;
+  if (!Array.isArray(actions) || !actions.every((name) => typeof name === "string")) {
+    return undefined;
+  }
+  const properties: JsonObject = { ...schema.properties, action: selector };
+  for (const name of ["query", "depth", "maxElements"]) {
+    const property = properties[name];
+    if (isJsonObject(property)) {
+      const { description: _description, ...shape } = property;
+      properties[name] = shape;
+    }
+  }
+  if (actions.includes("run_steps")) {
+    delete properties.steps;
+  }
+  return { actions, shape: { ...schema, properties } };
+}
+
+export function retainedComputerSchema(
+  entry: ProjectedCodexDynamicTool<AnyAgentTool>,
+  saved: CodexDynamicToolFunctionSpec,
+) {
+  const schema = entry.inputSchema;
+  if (!isCodexHostComputer(entry.tool) || saved.name !== entry.name || !isJsonObject(schema)) {
+    return undefined;
+  }
+  const live = desktopContract(schema);
+  const prior = desktopContract(saved.inputSchema);
+  if (!live || !prior || !isDeepStrictEqual(live.shape, prior.shape)) {
+    return undefined;
+  }
+  const actions = live.actions.filter((action) => prior.actions.includes(action));
+  const properties = schema.properties;
+  if (!actions.length || !isJsonObject(properties) || !isJsonObject(properties.action)) {
+    return undefined;
+  }
+  return {
+    ...schema,
+    properties: { ...properties, action: { ...properties.action, enum: actions } },
+  };
 }

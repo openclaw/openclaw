@@ -13,6 +13,10 @@ import {
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { formatStageTimings } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
+import {
+  type ManagedComputerDeclaration,
+  registerCodexComputerTool,
+} from "./computer-tool-catalog.js";
 import { resolveCodexPluginsPolicy, shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import {
   buildDynamicTools,
@@ -262,8 +266,15 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         }
       : {}),
   };
+  let managedComputer: ManagedComputerDeclaration | undefined;
   const nativeSpecs = await loadCodexAttemptNativeToolCatalog({
     binding: mutable.startupBinding,
+    onManagedComputer:
+      !params.disableTools && params.model.input?.includes("image")
+        ? (computer) => {
+            managedComputer = computer;
+          }
+        : undefined,
     ephemeral: isIncognitoSessionKey(params.sessionKey),
     authority: connection.authority,
     appServer: connection.appServer,
@@ -332,11 +343,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     });
     const registeredTools = nativeSpecs
       ? []
-      : await buildDynamicTools({
-          ...commonToolParams,
-          ignoreDisableMessageTool: true,
-          ignoreRuntimePlan: true,
-        });
+      : registerCodexComputerTool(
+          tools,
+          await buildDynamicTools({
+            ...commonToolParams,
+            ignoreDisableMessageTool: true,
+            ignoreRuntimePlan: true,
+          }),
+        );
     const policyContext = {
       config: params.config,
       sessionKey: sandboxSessionKey,
@@ -525,6 +539,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       tools: toolsWithScopedMcp,
       registeredTools: registeredWithScopedMcp,
       registeredSpecs: nativeSpecs,
+      managedComputer,
       requireExactRegisteredDefinitions:
         nativeSpecs !== undefined && !hasCodexNativeToolCatalog(mutable.startupBinding),
       signal: runAbortController.signal,
