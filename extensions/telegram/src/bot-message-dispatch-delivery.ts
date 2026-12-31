@@ -61,6 +61,7 @@ import { prepareTelegramFinalDeliveryConfig } from "./final-delivery-config.js";
 import {
   applyTextToPayload,
   copyTelegramDroppedControlFallback,
+  resolveFinalTelegramButtonRows,
   resolveFinalTelegramPresentationText,
 } from "./interactive-fallback.js";
 import { createLaneDeliveryStateTracker } from "./lane-delivery-state.js";
@@ -82,6 +83,7 @@ import {
   type TelegramPromptContextSource,
 } from "./prompt-context-projection.js";
 import { registerTelegramQuestionDelivery } from "./question-finalization.js";
+import { resolveTelegramRichButtons } from "./rich-messages-config.js";
 import { editMessageReplyMarkupTelegram, editMessageTelegram } from "./send.js";
 import { resolveTelegramTargetChatType } from "./targets.js";
 
@@ -674,7 +676,7 @@ export function createDeliveryState(
   const deliverLaneText = createLaneTextDeliverer({
     lanes: config.lanes,
     sendPayload: async (payload, options) => await sendPayload(getTurn(), payload, options),
-    editStreamMessage: async ({ messageId, text, textMode, buttons }) => {
+    editStreamMessage: async ({ messageId, text, textMode, buttons, buttonPlacement }) => {
       const turn = getTurn();
       if (!turn.isSuperseded()) {
         await editMessageTelegram(turn.context.chatId, messageId, text, {
@@ -684,6 +686,7 @@ export function createDeliveryState(
           linkPreview: turn.telegramCfg.linkPreview,
           textMode,
           buttons,
+          buttonPlacement,
         });
       }
     },
@@ -693,6 +696,17 @@ export function createDeliveryState(
         payload,
         text,
         richMessages: getTurn().richMessages,
+        allowWebAppButtons:
+          resolveTelegramTargetChatType(String(getTurn().context.chatId)) === "direct",
+      }),
+    resolveFinalButtonRows: ({ payload, text }) =>
+      resolveFinalTelegramButtonRows({
+        payload,
+        text,
+        richButtons: resolveTelegramRichButtons({
+          cfg: getTurn().cfg,
+          accountId: getTurn().context.route.accountId,
+        }),
         allowWebAppButtons:
           resolveTelegramTargetChatType(String(getTurn().context.chatId)) === "direct",
       }),

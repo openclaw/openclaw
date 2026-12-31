@@ -67,7 +67,6 @@ export function createTelegramTextSender(config: {
     api,
     chatId,
     opts,
-    replyMarkup,
     reportDelivery,
     recordDeliveredPromptContext,
     singleUseReplyTo,
@@ -116,6 +115,7 @@ export function createTelegramTextSender(config: {
     };
     let pendingChunk: PendingChunk | undefined;
     let finalMeta: TelegramSendResult["meta"] | undefined;
+    let replyMarkup = config.replyMarkup;
 
     const flushChunk = async (chunk: PendingChunk, finalPart: boolean) => {
       let keyboardError: unknown;
@@ -219,6 +219,8 @@ export function createTelegramTextSender(config: {
       text:
         textMode === "html" ? renderTelegramHtmlText(rawText, { textMode, tableMode }) : rawText,
       maxChars,
+      replyMarkup,
+      buttonPlacement: opts.buttonPlacement,
       tableMode,
       chunkMode: opts.chunkMode ?? resolveChunkMode(cfg, "telegram", account.accountId),
       richMessages: useRichMessages,
@@ -226,6 +228,9 @@ export function createTelegramTextSender(config: {
       ...(textMode === "html" ? { textMode: "html" as const } : {}),
       warn: (message) => sendLogger.warn(message),
     });
+    if (pages.some((page) => page.keyboardRows)) {
+      replyMarkup = undefined;
+    }
     try {
       await sender.sendText({
         pages,

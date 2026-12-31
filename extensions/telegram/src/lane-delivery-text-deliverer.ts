@@ -20,6 +20,7 @@ import type { TelegramInlineButtons } from "./button-types.js";
 import type { TelegramDraftStream } from "./draft-stream.js";
 import { applyTextToPayload } from "./interactive-fallback.js";
 import type { TelegramPromptContextProjectionSequence } from "./prompt-context-projection.js";
+import type { TelegramButtonPlacement } from "./rich-button-rows.js";
 
 export type LaneName = "answer" | "reasoning";
 
@@ -77,6 +78,7 @@ type CreateLaneTextDelivererParams = {
     text: string;
     textMode?: "html" | "markdown";
     buttons?: TelegramInlineButtons;
+    buttonPlacement?: TelegramButtonPlacement;
   }) => Promise<void>;
   createPromptContextSequence: () => TelegramPromptContextProjectionSequence;
   resolveFinalPayloadCandidate?: (params: {
@@ -89,6 +91,10 @@ type CreateLaneTextDelivererParams = {
     payload: ReplyPayload;
     text: string;
   }) => Promise<string | undefined> | string | undefined;
+  resolveFinalButtonRows?: (params: {
+    payload: ReplyPayload;
+    text: string;
+  }) => { buttons: TelegramInlineButtons; buttonPlacement: TelegramButtonPlacement } | undefined;
   log: (message: string) => void;
   markDelivered: () => void;
 };
@@ -332,12 +338,24 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
         try {
           await onPlatformSendDispatch?.();
           assertPlatformSendAuthorized?.();
+          const buttonRows =
+            finalizePreview &&
+            activeSnapshot.sourceTextMode !== "html" &&
+            lane.retainedPromptContextPages.length === 0
+              ? params.resolveFinalButtonRows?.({ payload, text: previewText })
+              : undefined;
           await params.editStreamMessage({
             laneName,
             messageId,
-            text: activeSnapshot.sourceText,
-            ...(activeSnapshot.sourceTextMode ? { textMode: activeSnapshot.sourceTextMode } : {}),
-            buttons,
+            ...(buttonRows
+              ? { text: previewText, ...buttonRows }
+              : {
+                  text: activeSnapshot.sourceText,
+                  ...(activeSnapshot.sourceTextMode
+                    ? { textMode: activeSnapshot.sourceTextMode }
+                    : {}),
+                  buttons,
+                }),
           });
           stream.markButtonsReplaced();
           buttonsAttached = true;

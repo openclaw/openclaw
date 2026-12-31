@@ -1,4 +1,4 @@
-import type { RichTextDateTime, User } from "grammy/types";
+import type { InputRichBlockButtons, RichTextDateTime, User } from "grammy/types";
 
 export type TelegramRichBlocksDegradationReason = "list-limit" | "table-ascii" | "nesting-limit";
 
@@ -118,6 +118,7 @@ export type InputRichBlock =
   | { type: "voice_note"; voice_note: InputMediaUrl<"voice_note">; caption?: RichBlockCaption }
   | { type: "collage"; blocks: InputRichBlock[]; caption?: RichBlockCaption }
   | { type: "slideshow"; blocks: InputRichBlock[]; caption?: RichBlockCaption }
+  | InputRichBlockButtons
   | {
       type: "map";
       location: { latitude: number; longitude: number };
@@ -276,6 +277,7 @@ export function measureInputRichBlocks(blocks: readonly InputRichBlock[]) {
           measureRichBlockCaption(block.caption, size, depth + 1);
           break;
         case "anchor":
+        case "buttons":
         case "divider":
           break;
       }
@@ -423,6 +425,7 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
           `${captionToPlainText(block.caption)} ${block.location.latitude},${block.location.longitude}`.trim(),
         );
         break;
+      case "buttons":
       case "divider":
       case "anchor":
         break;

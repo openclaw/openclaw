@@ -2,7 +2,7 @@ import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { telegramMessageToolHints } from "./channel-actions.js";
 import { resolveTelegramInlineButtonsScope } from "./inline-buttons.js";
 import { resolveTelegramReactionLevel } from "./reaction-level.js";
-import { resolveTelegramRichMessages } from "./rich-messages-config.js";
+import { resolveTelegramRichButtons, resolveTelegramRichMessages } from "./rich-messages-config.js";
 
 export const telegramAgentPrompt: NonNullable<ChannelPlugin["agentPrompt"]> = {
   questionInputMode: "buttons",
@@ -21,6 +21,11 @@ export const telegramAgentPrompt: NonNullable<ChannelPlugin["agentPrompt"]> = {
           "Not MarkdownV2/parse_mode.",
           "Lists, checklists, and inline formatting: Markdown (`- item`, `1. item`, `- [ ]`, `- [x]`, `**bold**`, `*italic*`, inline code, `[label](url)`) so Control UI also renders them; HTML only for supported rich features without Markdown equivalents. Collapse=`<details>` (not expandable blockquote).",
           "Media https URLs only, block-level only, captions/credits when useful; buttons plain text; normal files via attachments.",
+          ...(resolveTelegramRichButtons({ cfg, accountId })
+            ? [
+                "Buttons inside messages ON: in a presentation with text, each `buttons`/`select` block shows as a button row right under the block before it, not below the message. For one action per item, alternate a text block and its buttons block. Give each item its own values. The buttons stay after a press; edit the message text to remove them.",
+              ]
+            : []),
         ],
       };
     }

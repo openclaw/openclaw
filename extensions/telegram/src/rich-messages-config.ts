@@ -26,6 +26,17 @@ export function resolveTelegramRichMessages(params: TelegramRichMessagesParams):
   return accountConfig.richMessages === true;
 }
 
+/** Whether presentation controls may render as button rows inside rich messages. */
+export function resolveTelegramRichButtons(
+  params: Omit<TelegramRichMessagesParams, "accountConfig">,
+): boolean {
+  const accountId = params.accountId ?? resolveDefaultTelegramAccountId(params.cfg);
+  return (
+    resolveTelegramRichMessages(params) &&
+    mergeTelegramAccountConfig(params.cfg, accountId).richButtons === true
+  );
+}
+
 export function resolveTelegramTableMode(params: TelegramRichMessagesParams): MarkdownTableMode {
   return resolveMarkdownTableMode({
     cfg: params.cfg,

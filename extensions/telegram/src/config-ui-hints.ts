@@ -74,6 +74,10 @@ export const telegramChannelConfigUiHints = {
     label: "Telegram Rich Messages",
     help: "Opt into Bot API 10.3 rich text sends and edits, including native tables and rich media. Default: false because some current Telegram clients render these messages as unsupported.",
   },
+  richButtons: {
+    label: "Telegram Buttons Inside Messages",
+    help: "Render agent presentation buttons as rows inside rich messages (Bot API 10.3), each under the text it belongs to instead of in the keyboard below. They stay after a press. Needs richMessages. Default: false.",
+  },
   widgets: {
     label: "Telegram Message Widgets",
     help: "Opt into Bot API 10.4 message widgets: show_widget sends interactive widgets in private chats, and taps update them in place. Default: false because older Telegram clients cannot render widgets.",

@@ -1,5 +1,5 @@
 import type { Bot } from "grammy";
-import type { InputRichMessage, ReplyParameters } from "grammy/types";
+import type { InlineKeyboardMarkup, InputRichMessage, ReplyParameters } from "grammy/types";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import {
   inputRichBlocksToPlainText,
@@ -22,10 +22,12 @@ type TelegramRichMessageOptions = {
   tableMode?: MarkdownTableMode;
 };
 
-type TelegramRichMessagePlan = {
+export type TelegramRichMessagePlan = {
   richMessage: TelegramInputRichMessage;
   plainText: string;
   degradationReasons: readonly TelegramRichBlocksDegradationReason[];
+  /** The button rows inside the message, as the keyboard of its plain-text fallback. */
+  keyboardRows?: InlineKeyboardMarkup["inline_keyboard"];
 };
 
 type TelegramSendRichMessageOptions = NonNullable<Parameters<Bot["api"]["sendRichMessage"]>[2]>;

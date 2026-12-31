@@ -45,6 +45,7 @@ import { dispatchTelegramPluginInteractiveHandler } from "./interactive-dispatch
 import {
   isTelegramEditTargetMissingError,
   isTelegramMessageHasNoTextError,
+  isTelegramMessageNotModifiedError,
 } from "./network-errors.js";
 import { buildInlineKeyboard } from "./send.js";
 
@@ -483,7 +484,11 @@ export async function handleTelegramInteractiveCallback(params: {
         await editCallbackButtons(buttons);
       },
       clearButtons: async () => {
-        await clearCallbackButtons();
+        await clearCallbackButtons().catch((error: unknown) => {
+          if (!isTelegramMessageNotModifiedError(error)) {
+            throw error;
+          }
+        });
       },
       deleteMessage: async () => {
         await deleteCallbackMessage();
