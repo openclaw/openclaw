@@ -187,7 +187,6 @@ it("preserves exact rank and stable label order across >10 ties, NFC/NFD queries
   ]);
   expect(alphaResult.more).toEqual([]);
 
-  // Mutating an item label invalidates its cached normalized search fields
   catalogItems[0]!.label = "Renamed target";
   const mutatedResult = filterCommandPaletteItems({
     query: "renamed",
@@ -199,38 +198,67 @@ it("preserves exact rank and stable label order across >10 ties, NFC/NFD queries
   expect(mutatedResult.named.map((item) => item.id)).toEqual(["nfd-cafe"]);
 });
 
-it("caches Unicode NFC normalization across repeated keystrokes on large catalogs", () => {
-  const catalogItems: CommandPaletteItem[] = Array.from({ length: 500 }, (_, index) => ({
+it("caches Unicode NFC normalization across interleaved catalogs and repeated keystrokes", () => {
+  const primaryCatalog: CommandPaletteItem[] = Array.from({ length: 250 }, (_, index) => ({
     id: `item-${index}`,
-    label: `Tool ${index} command`,
-    description: `Runs workflow ${index}`,
-    searchText: `alias-${index}`,
+    label: `Alpha ${index} command`,
+    description: `Runs primary workflow ${index}`,
+    searchText: `primary-alias-${index}`,
     primaryModel: "gpt-default",
     icon: "settings",
     category: "skills",
-    action: `skill:${index}`,
+    action: `skill:primary:${index}`,
   }));
-  // Prime cache
+  const secondaryCatalog: CommandPaletteItem[] = Array.from({ length: 250 }, (_, index) => ({
+    id: `item-${index}`,
+    label: `Bravo ${index} command`,
+    description: `Runs secondary workflow ${index}`,
+    searchText: `secondary-alias-${index}`,
+    primaryModel: "gpt-default",
+    icon: "settings",
+    category: "skills",
+    action: `skill:secondary:${index}`,
+  }));
   filterCommandPaletteItems({
-    query: "t",
+    query: "a",
     includeSlashCommands: false,
-    catalogItems,
+    catalogItems: primaryCatalog,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  filterCommandPaletteItems({
+    query: "b",
+    includeSlashCommands: false,
+    catalogItems: secondaryCatalog,
     desktopAvailable: false,
     custodianAvailable: false,
   });
   const normalizeSpy = vi.spyOn(String.prototype, "normalize");
   try {
-    for (const query of ["to", "too", "tool", "tool 42"]) {
-      const result = filterCommandPaletteItems({
-        query,
-        includeSlashCommands: false,
-        catalogItems,
-        desktopAvailable: false,
-        custodianAvailable: false,
-      });
-      expect(result.named.length).toBeGreaterThan(0);
-    }
-    // Only the 4 query strings + small static base item set should normalize, not 500 * 4 * 4 = 8,000 calls
+    const first = filterCommandPaletteItems({
+      query: "alpha 42",
+      includeSlashCommands: false,
+      catalogItems: primaryCatalog,
+      desktopAvailable: false,
+      custodianAvailable: false,
+    });
+    const second = filterCommandPaletteItems({
+      query: "bravo 42",
+      includeSlashCommands: false,
+      catalogItems: secondaryCatalog,
+      desktopAvailable: false,
+      custodianAvailable: false,
+    });
+    const returned = filterCommandPaletteItems({
+      query: "primary-alias-42",
+      includeSlashCommands: false,
+      catalogItems: primaryCatalog,
+      desktopAvailable: false,
+      custodianAvailable: false,
+    });
+    expect(first.named.map((item) => item.action)).toEqual(["skill:primary:42"]);
+    expect(second.named.map((item) => item.action)).toEqual(["skill:secondary:42"]);
+    expect(returned.more.map((item) => item.action)).toEqual(["skill:primary:42"]);
     expect(normalizeSpy.mock.calls.length).toBeLessThan(120);
   } finally {
     normalizeSpy.mockRestore();
