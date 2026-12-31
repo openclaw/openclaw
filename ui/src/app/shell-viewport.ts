@@ -190,15 +190,21 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
     (layoutWidth <= MOBILE_NAV_MAX_WIDTH && height >= layoutWidth) ||
     (layoutWidth <= COMPACT_WIDTH && height <= COMPACT_HEIGHT);
   const holdingDrawer = () => drawerHold || dismissal !== undefined;
-  drawerKeyboard = () =>
-    chatWidth === window.innerWidth &&
-    drawerLayout(chatWidth, chatHeight) &&
-    (holdingDrawer() ||
-      chatHeight - window.innerHeight >= KEYBOARD_MIN_SHRINK ||
-      (viewport.scale === 1 &&
-        (chatHeight - viewport.height >= KEYBOARD_MIN_SHRINK ||
-          (Math.round(viewport.height) <= chatHeight && window.innerHeight > chatHeight)))) &&
-    isChatRoute?.() === true;
+  const visibleHeight = (layoutHeight = root.clientHeight || window.innerHeight) =>
+    viewport.height > 0 ? viewport.height : layoutHeight;
+  drawerKeyboard = () => {
+    const height = visibleHeight();
+    return (
+      chatWidth === window.innerWidth &&
+      drawerLayout(chatWidth, chatHeight) &&
+      (holdingDrawer() ||
+        chatHeight - window.innerHeight >= KEYBOARD_MIN_SHRINK ||
+        (viewport.scale === 1 &&
+          (chatHeight - height >= KEYBOARD_MIN_SHRINK ||
+            (Math.round(height) <= chatHeight && window.innerHeight > chatHeight)))) &&
+      isChatRoute?.() === true
+    );
+  };
   const inChatComposer = (target: EventTarget | null) =>
     target instanceof Element &&
     target.closest("openclaw-chat-pane .agent-chat__composer-combobox");
@@ -207,7 +213,7 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
     if (
       (!focused || drawerHold) &&
       holdingDrawer() &&
-      (!drawerLayout(innerWidth, innerHeight) || Math.round(viewport.height) < chatHeight) &&
+      Math.round(visibleHeight()) < Math.max(chatHeight, innerHeight) &&
       shellViewport.drawerKeyboard
     ) {
       return;
@@ -240,8 +246,7 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
     frame = null;
     const layoutHeight = root.clientHeight || window.innerHeight;
     const nextWidth = root.clientWidth || window.innerWidth;
-    const hasVisualHeight = viewport.height > 0;
-    const height = hasVisualHeight ? viewport.height : layoutHeight;
+    const height = visibleHeight(layoutHeight);
     const offsetTop = Math.max(0, viewport.offsetTop);
     const focused = hasKeyboardFocus();
     if (width !== nextWidth || !focused) {
@@ -262,7 +267,7 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
       restoreFit?.();
       restoreFit = nativeScale ? refreshStandaloneViewportFit() : undefined;
     }
-    if (nativeScale && hasVisualHeight && landscapeBrowser?.matches) {
+    if (nativeScale && viewport.height > 0 && landscapeBrowser?.matches) {
       root.style.setProperty("--shell-canvas-height", "min(100lvh, var(--shell-viewport-height))");
     } else {
       root.style.removeProperty("--shell-canvas-height");
@@ -324,7 +329,7 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
     }),
     listen(document, "focusin", () => {
       if (hasKeyboardFocus()) {
-        focusHeight ??= viewport.height;
+        focusHeight ??= visibleHeight();
         trackChatInput(true, snapshot?.keyboardVisible === true);
       }
       schedule();

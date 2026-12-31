@@ -333,6 +333,26 @@ describe("shell visual viewport", () => {
     },
   );
 
+  it("docks an opened drawer when the keyboard clears above the compact breakpoint", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const input = compactChat();
+      vi.stubGlobal("innerHeight", 501);
+      resize({ height: 368 });
+      expect(keyboard()).toBe(true);
+      shellViewport.setNavDrawerOpen(true);
+      input.blur();
+      flush();
+      vi.advanceTimersByTime(1000);
+      resize({ height: 470 });
+      expect(isMobileNavLayout()).toBe(true);
+      resize({ height: 501 });
+      expect(isMobileNavLayout()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retains an intentionally opened drawer during a partial compact rebound", () => {
     const input = compactChat();
     resize({ height: 368 });
@@ -499,6 +519,27 @@ describe("shell visual viewport", () => {
     resize({ height: 210 });
     expect(height()).toBe("210px");
     expect(inset()).toBe("0px");
+  });
+
+  it("uses valid heights for chat navigation during and after a display handoff", () => {
+    vi.stubGlobal("innerWidth", 844);
+    vi.stubGlobal("innerHeight", 858);
+    viewport.height = 858;
+    vi.stubGlobal("matchMedia", () => ({ matches: window.innerHeight >= window.innerWidth }));
+    disconnect = connectShellViewport(() => true);
+    focusChat();
+    vi.stubGlobal("innerHeight", 820);
+    for (const sample of [820, 0, -82, 820]) {
+      resize({ height: sample });
+      expect(height()).toBe("820px");
+      expect(keyboard()).toBe(false);
+      expect(isMobileNavLayout()).toBe(false);
+    }
+    resize({ height: 540 });
+    expect(keyboard()).toBe(true);
+    expect(isMobileNavLayout()).toBe(true);
+    resize({ height: 820 });
+    expect(isMobileNavLayout()).toBe(false);
   });
 
   it("uses the layout height while the display handoff reports an invalid height", () => {
