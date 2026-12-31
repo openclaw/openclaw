@@ -90,10 +90,15 @@ owner's time zone).
    count that conversation as skipped, leave its checkpoint unchanged, and
    continue with the next listed conversation without retrying. This is not a
    failed step. Other errors still fail the step.
-   Read with `conversationOnly: true` and `offset: 0`, then follow each returned
-   `nextOffset` until `hasMore: false` or the saved checkpoint is reached. Never
-   compute an offset from the number of visible messages or use an anchored read
-   as proof that the whole window was read. Tool/noise filtering is intentional.
+   Read with `conversationOnly: true` and `offset: 0`. For scheduled batches,
+   request `limit: 200` and `maxChars: 64000` on ordinary reads, including
+   resumed chats and continuations. The limit counts stored rows before tool
+   messages and previously learned history are filtered out. Let the reader
+   narrow the page to fit rather than sampling a few rows first.
+   Follow each returned `nextOffset` until `hasMore: false` or the saved
+   checkpoint is reached. Never compute an offset from the number of visible
+   messages or use an anchored read as proof that the whole window was read.
+   Tool/noise filtering is intentional.
    `droppedMessages: true` with `contentTruncated: false` means the tool narrowed
    the page to its byte budget: the returned messages are complete; continue
    with its returned offset, not a retry of the original larger page.

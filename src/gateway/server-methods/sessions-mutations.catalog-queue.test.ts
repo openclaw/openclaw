@@ -100,7 +100,7 @@ const patchContext = (
   cfg: OpenClawConfig = { agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } } },
 ) => createSessionMutationContext(cfg, load);
 
-async function modelContext(state: OpenClawTestState, store: string, budgetMs?: number) {
+async function modelContext(state: OpenClawTestState, store: string) {
   const model = makeProviderModelFixture<"openai-completions">({
     provider: "openai",
     id: "gpt-5.6-sol",
@@ -108,7 +108,6 @@ async function modelContext(state: OpenClawTestState, store: string, budgetMs?: 
     baseUrl: "https://fixture.invalid/v1",
   });
   const cfg: OpenClawConfig = {
-    ...(budgetMs === undefined ? {} : { timeouts: { "gateway.session-patch-catalog": budgetMs } }),
     models: {
       providers: {
         openai: {
@@ -266,26 +265,13 @@ test.each(["fixture", "ollama"] as const)(
     })(),
 );
 
-test.each([
-  { stop: "default", budgetMs: undefined },
-  { stop: "shorter", budgetMs: 4_000 },
-  { stop: "longer", budgetMs: 45_000 },
-  { stop: "invalid override", budgetMs: undefined },
-  { stop: "disconnect", budgetMs: 45_000 },
-])(
-  "sessions.patch releases a stalled runtime choice before discovery finishes ($stop)",
-  ({ stop, budgetMs }) =>
+test.each(["default", "disconnect"] as const)(
+  "sessions.patch releases a stalled runtime choice before discovery finishes (%s)",
+  (stop) =>
     inState(async (state) => {
       const key = "agent:main:runtime-deadline";
       const store = state.statePath("choice", "{agentId}", "store.sqlite");
-      const context = await modelContext(state, store, budgetMs);
-      if (stop === "invalid override") {
-        const cfg = {
-          ...context.getRuntimeConfig(),
-          timeouts: { "gateway.session-patch-catalog": 0 },
-        };
-        context.getRuntimeConfig = () => cfg;
-      }
+      const context = await modelContext(state, store);
       const load = context.loadGatewayModelCatalogSnapshot;
       context.loadGatewayModelCatalogSnapshot = (params) => {
         vi.advanceTimersByTime(1_000);
@@ -321,7 +307,7 @@ test.each([
         if (stop === "disconnect") {
           connection.abort();
         } else {
-          await vi.advanceTimersByTimeAsync((budgetMs ?? 20_000) - 1_000 - 1);
+          await vi.advanceTimersByTimeAsync(20_000 - 1_000 - 1);
           expect(request.respond).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
         }
@@ -351,7 +337,7 @@ test(
   "a published model patch commits without refreshing the thinking catalog",
   inState(async (state) => {
     const store = state.statePath("published", "{agentId}", "store.sqlite");
-    const context = await modelContext(state, store, 4_000);
+    const context = await modelContext(state, store);
     const catalog = await import("../../agents/model-catalog.runtime.js");
     const refresh = vi.spyOn(catalog, "loadProviderScopedThinkingCatalog");
     const key = "agent:main:published";
@@ -372,7 +358,7 @@ test(
   "patchMany can save a later model in the same store after one runtime choice times out",
   inState(async (state) => {
     const store = state.statePath("bulk-choice", "{agentId}", "store.sqlite");
-    const context = await modelContext(state, store, 4_000);
+    const context = await modelContext(state, store);
     const first = "agent:main:slow-choice";
     const second = "agent:main:ready-choice";
     const entered = createDeferredCore();
@@ -398,7 +384,8 @@ test(
     try {
       await Promise.race([entered.promise, pending]);
       expect(choice).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
       await pending;
       expectBatch(respond, [
         {

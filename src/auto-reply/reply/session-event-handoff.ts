@@ -721,7 +721,6 @@ export function enqueueSessionEventForHost(
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
     await deliver(payload, kind);
     deliveredReplies.push(payload);
-    await attachDeliveredMedia();
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
@@ -754,6 +753,7 @@ export function enqueueSessionEventForHost(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
       recoveringScriptWake: recovery ? true : undefined,
+      scheduledRun: options.scheduledAutomation !== undefined,
       recoveryGrant: recovery?.origin.gatewayAccessGrant,
     });
     leaseTarget = target;
@@ -800,7 +800,10 @@ export function enqueueSessionEventForHost(
         }),
       ),
     };
-    if (recovery && (!scriptOrigin || scriptOrigin.policy !== recovery.origin.policy)) {
+    if (
+      recovery &&
+      (!scriptOrigin || (!recovery.converted && scriptOrigin.policy !== recovery.origin.policy))
+    ) {
       throw new Error("The automation follow-up's original conversation or permissions changed.");
     }
     if (
@@ -958,7 +961,7 @@ export function enqueueSessionEventForHost(
         ),
         ...resolveSessionEventReplyOptions(options),
         disableBlockStreaming: exec.marked ? true : undefined,
-        operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
+        operatorAuthority,
         admittedSessionSettings: settings,
         senderPermissionMode: permissionCeiling,
         ...projectToolGrant(toolsAllow),
@@ -1005,6 +1008,7 @@ export function enqueueSessionEventForHost(
             : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
+          onDelivered: attachDeliveredMedia,
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
             queuedInputSignal = sourceSignal;
@@ -1162,7 +1166,6 @@ export function enqueueSessionEventForHost(
                   signal,
                   assertCurrent: assertEffectCurrent,
                 });
-              await attachDeliveredMedia();
             }
             if (
               conversationResultCommitted &&
@@ -1207,6 +1210,9 @@ export function enqueueSessionEventForHost(
                   batch.completion.kind === "progress" ? "block" : "final",
                 );
               }
+            }
+            if (batch.completion.kind !== "progress") {
+              await attachDeliveredMedia();
             }
           } catch (error) {
             failure ??= error instanceof Error ? error : String(error);

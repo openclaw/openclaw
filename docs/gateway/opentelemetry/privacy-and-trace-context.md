@@ -41,6 +41,8 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 `traceparent` does not affect authentication or permissions.
 
+When tracing is enabled, the OpenClaw Node.js host [opts in during connection](/gateway/protocol/handshake#client-capabilities) to receive the caller's `traceparent` on WebSocket invocations. It returns the parent on progress and result requests for that invocation only. OpenClaw omits the field when it would exceed the receiver's frame limit. Older hosts, nodes that do not opt in and direct Apple Watch HTTP notifications keep their original payloads.
+
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 
 ## MCP tool calls
@@ -82,6 +84,8 @@ JS error messages can quote user input. They are exported only with `captureCont
 ## Privacy and content capture
 
 By default, spans, metrics and logs contain **no** prompt text, replies, tool inputs or outputs, log bodies, sender IDs, session IDs or session keys. They contain names, sizes, timings, error categories and hashed request IDs. Talk metrics never contain transcripts, audio or call IDs.
+
+Model server addresses are off by default, even with content capture on. Set `diagnostics.otel.captureModelServerAddress: true` only if trace readers may see private hostnames and IP addresses. This adds the hostname or IP reported by the transport to `server.address` on request spans, without credentials, port, path or query. A request override can select a different host from the catalog. Unknown endpoints are omitted. It does not enable content capture or add metric labels.
 
 Set `diagnostics.otel.captureContent: true` only when your collector and its retention policy are approved for prompts, replies and tool data. It then exports:
 

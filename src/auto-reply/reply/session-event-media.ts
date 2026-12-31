@@ -25,9 +25,9 @@ export async function attachSessionEventReplyMedia(params: {
   }
   const { createStructuredOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
   const plan = createStructuredOutboundPayloadPlan(params.payloads).filter(
-    ({ payload }) => payload.sensitiveMedia !== true,
+    ({ parts, payload }) => parts.mediaUrls.length > 0 && payload.sensitiveMedia !== true,
   );
-  if (!plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
+  if (!plan.length) {
     return;
   }
   const { finalizeAgentRunMedia } =
