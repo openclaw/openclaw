@@ -184,7 +184,24 @@ export function isHeaderlessCsvMime(mime: string): boolean {
   );
 }
 
-async function sniffMime(buffer?: Buffer): Promise<string | undefined> {
+const WEAKLY_SIGNED_MEDIA_MIMES = new Set(["image/bmp", "image/gif", "video/quicktime"]);
+
+function isTextMistakenForMedia(buffer: Buffer, mime: string): boolean {
+  if (!WEAKLY_SIGNED_MEDIA_MIMES.has(mime)) {
+    return false;
+  }
+  if (mime === "image/gif" && /^GIF8[79]a/.test(buffer.toString("latin1", 0, 6))) {
+    return false;
+  }
+  return buffer
+    .subarray(0, 4096)
+    .every((byte) => (byte >= 0x20 && byte !== 0x7f) || (byte >= 0x09 && byte <= 0x0d));
+}
+
+async function sniffMime(
+  buffer: Buffer | undefined,
+  hasTextHint: boolean,
+): Promise<string | undefined> {
   if (!buffer) {
     return undefined;
   }
@@ -196,6 +213,9 @@ async function sniffMime(buffer?: Buffer): Promise<string | undefined> {
         : buffer.subarray(0, FILE_TYPE_SNIFF_MAX_BYTES),
     );
     if (type?.mime) {
+      if (hasTextHint && isTextMistakenForMedia(buffer, type.mime)) {
+        return undefined;
+      }
       return normalizeMimeType(type.mime);
     }
   } catch {}
@@ -250,7 +270,9 @@ export async function detectMimeWithSniff(
     .map((mime) => normalizeMimeType(mime))
     .filter((mime): mime is string => Boolean(mime));
   const headerMime = mimeHints[0];
-  const sniffed = await sniffMime(opts.buffer);
+  const hasTextHint =
+    extMime?.startsWith("text/") || mimeHints.some((mime) => mime.startsWith("text/"));
+  const sniffed = await sniffMime(opts.buffer, hasTextHint);
   const sniffedGenericContainer =
     sniffed === "application/octet-stream" || sniffed === "application/zip";
 
