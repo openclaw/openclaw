@@ -23,6 +23,7 @@ type OwedOriginFacts = Readonly<{
   sourceRunId?: string;
   mcpTask?: true;
   execDelivery?: ExecExitDelivery;
+  replyOnExit?: true;
 }>;
 
 export type Owed = {

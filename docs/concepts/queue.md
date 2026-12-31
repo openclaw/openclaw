@@ -158,6 +158,7 @@ After a restart or crash:
 
 - An interrupted turn gets one resume message. Queued messages then run in order, if their senders still have access.
 - Messages from people and automation follow-ups do not wait for older command results. Those results arrive one at a time.
+- If the agent promised to report a command result and that result is already saved, messages queued in the Control UI and native apps wait for it. If its turn cannot start, they run first.
 - A message already in the transcript does not run twice, even when it is sent again with the same key.
 - Stopped, reset, deleted, and dropped messages do not come back.
 - A message whose original source cannot be recovered ends with the cause `restart-unrecoverable`. Send it again.

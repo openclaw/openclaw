@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
+import { holdSavedExitWait } from "../agents/bash-process-registry.js";
 import { captureOwedRequesterTarget } from "../agents/bash-tools.exec-notify.js";
 import { readExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
@@ -15,6 +16,7 @@ import { preparePendingInputStore } from "../config/sessions/session-pending-inp
 import {
   isOwedExecOutputForRetirement,
   isMissingOwedExecRequester,
+  isPromisedOwedResult,
   parseSessionPendingInputMessage,
   readOwedKind,
 } from "../config/sessions/session-pending-input-value.js";
@@ -390,10 +392,16 @@ export async function continueSessionQueuedInputs(
     options.signal.throwIfAborted();
     options.assertCurrent();
   };
-  // Results owed to this chat go to its wake owner after the scan, so they never hold up a person.
+  // Results owed to this chat go to its wake owner after the scan.
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
+  const exitWaits = new Map<string, () => void>();
   let through = -1;
+  const holdExitWait = (row: SessionPendingInputRow) => {
+    if (row.seq > through && isPromisedOwedResult(row.message_json)) {
+      exitWaits.set(row.idempotency_key, holdSavedExitWait(target));
+    }
+  };
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
@@ -443,8 +451,10 @@ export async function continueSessionQueuedInputs(
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
               execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
+              replyOnExit: originFacts?.replyOnExit === true || undefined,
             },
           },
+          onStartFailed: exitWaits.get(row.idempotency_key),
           sessionId: target.sessionId,
           requester,
           admit: admitRequester,
@@ -490,7 +500,6 @@ export async function continueSessionQueuedInputs(
       if (!row.origin_source_json) {
         throw new Error("Queued input has no original operator source; submit a new request.");
       }
-      // A person's message never waits for older command results: each of those can take a turn.
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
@@ -668,6 +677,7 @@ export async function continueSessionQueuedInputs(
     const page = await readSessionQueuedInputPage(target, {
       before,
     });
+    page.rows.forEach(holdExitWait);
     if (page.nextBefore !== undefined) {
       const deferred = await continuePage(page.nextBefore);
       if (deferred) {
@@ -706,14 +716,24 @@ export async function continueSessionQueuedInputs(
       options.signal,
     );
   const advance = async () => {
-    const failure = await continuePage().catch((error: unknown): QueuedInputReplayFailure => {
-      assertCurrent();
-      return { error, retryScriptWake: false };
-    });
-    for (const result of owedResults.splice(0)) {
-      wakeForOwed(result);
+    try {
+      const failure = await continuePage().catch((error: unknown): QueuedInputReplayFailure => {
+        assertCurrent();
+        return { error, retryScriptWake: false };
+      });
+      for (const result of owedResults.splice(0)) {
+        const { settled } = wakeForOwed(result);
+        const release = exitWaits.get(result.owed.id);
+        if (release) {
+          exitWaits.delete(result.owed.id);
+          void settled.finally(release);
+        }
+      }
+      return failure;
+    } finally {
+      exitWaits.forEach((release) => release());
+      exitWaits.clear();
     }
-    return failure;
   };
   let flight: Promise<void> | undefined;
   function defer(initial: QueuedInputReplayFailure): DeferredQueuedInputReplay {

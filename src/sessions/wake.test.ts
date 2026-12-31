@@ -127,6 +127,7 @@ function owed(
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
+    replyOnExit?: true;
     onStartFailed?: () => void;
   } = {},
 ) {
@@ -141,6 +142,7 @@ function owed(
         execDelivery: options.execDelivery,
         sourceRunId: options.sourceRunId,
         mcpTask: options.mcpTask,
+        replyOnExit: options.replyOnExit,
       },
     },
     requester: options.requester ?? "owner",
@@ -166,6 +168,16 @@ test("results that finish close together share one turn", async () => {
   owed("d");
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc", "d"]);
+});
+
+test("an ordinary result that shares a turn with a promised one keeps the promise", async () => {
+  owed("ordinary");
+  owed("promised", { replyOnExit: true });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["ordinary\npromised"]);
+  expect(vi.mocked(owedStore.fold).mock.calls[0]?.[0].originFacts).toMatchObject({
+    replyOnExit: true,
+  });
 });
 
 test("a result stays owed through any number of failed wakes", async () => {
