@@ -383,7 +383,7 @@ class ChatTimelineTest {
     assertEquals(
       listOf(
         "message:assistant-1",
-        "system-notice:11:2",
+        "divider:gateway-restart:11:2",
         "message:user-1",
       ),
       timeline.items.map(::chatTimelineItemKey),

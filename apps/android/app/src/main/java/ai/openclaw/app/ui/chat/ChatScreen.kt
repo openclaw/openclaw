@@ -64,6 +64,7 @@ import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.findCommandApproval
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
+import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sessionMenuItems
 import ai.openclaw.app.ui.settingsGatewayName
@@ -240,14 +241,10 @@ internal fun ChatScreen(
   val chatShareDrafts by viewModel.chatShareDrafts.collectAsState()
   val pendingAssistantAutoSend by viewModel.pendingAssistantAutoSend.collectAsState()
   val assistantAutoSendInFlight by viewModel.assistantAutoSendInFlight.collectAsState()
-  val remoteAddress by viewModel.remoteAddress.collectAsState()
   val outboxItems by viewModel.chatOutboxItems.collectAsState()
   val admittingMessageId by viewModel.chatAdmittingMessageId.collectAsState()
   val outboxPresentationRestored by viewModel.chatOutboxPresentationRestored.collectAsState()
   val messageSpeechState by viewModel.chatMessageSpeech.collectAsState()
-  val manualHost by viewModel.manualHost.collectAsState()
-  val manualPort by viewModel.manualPort.collectAsState()
-  val manualTls by viewModel.manualTls.collectAsState()
   val modelCatalog by viewModel.chatModelCatalog.collectAsState()
   val selectedModelRef by viewModel.chatSelectedModelRef.collectAsState()
   val pendingSessionSettingsKeys by viewModel.chatPendingSessionSettingsKeys.collectAsState()
@@ -280,8 +277,9 @@ internal fun ChatScreen(
   val modelSelectionLocked = activeSession?.modelSelectionLocked == true
   val permissionModePending = activeSession?.permissionModePending == true
   val sessionSettingsPending = sessionKey in pendingSessionSettingsKeys
-  val gatewayAddress = gatewayDiagnosticsEndpoint(remoteAddress = remoteAddress, manualHost = manualHost, manualPort = manualPort, manualTls = manualTls)
   val gatewayProblemMessage = gatewayConnectionDisplay.problem?.message?.takeIf { it.isNotBlank() }
+  val pairedGateways by viewModel.pairedGateways.collectAsState()
+  val connectionNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice
   val offlineStatus = gatewayConnectionStatusForDisplay(gatewayProblemMessage ?: gatewayConnectionDisplay.statusText)
   val gatewayOffline = !gatewayConnectionDisplay.isConnected
   val effectiveGatewayDefaultAgentId =
@@ -958,7 +956,8 @@ internal fun ChatScreen(
         )
       }
     }
-    errorText?.takeIf { it.isNotBlank() }?.let { error ->
+    // The connection line already says this; any other failure still shows while offline.
+    errorText?.takeIf { it.isNotBlank() && (connectionNotice == ChatOfflineNoticeKind.None || !it.contains("not connected", ignoreCase = true)) }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
@@ -1285,7 +1284,8 @@ internal fun ChatScreen(
         modelPickerEnabled = canWriteSessionSettings && (gatewayConnectionDisplay.isConnected || thinkingSupported),
         permissionLabel = if (permissionModePending) nativeString("Applying permissions…") else chatPermissionModeLabel(activeSession?.permissionMode),
         permissionsEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-        offlineNotice = if (healthOk || replyInterrupted) ChatOfflineNoticeKind.None else offlineNotice,
+        offlineNotice = if (replyInterrupted) ChatOfflineNoticeKind.None else connectionNotice,
+        gatewayName = pairedGateways.firstOrNull { it.stableId == activeGatewayStableId }?.displayName ?: nativeString("Gateway"),
         offlineStatus = offlineStatus,
         activeRunCount = selectedActiveRun.count,
         stopping = selectedActiveRun.stopping,
@@ -1421,14 +1421,6 @@ internal fun ChatScreen(
         onToggleTalk = { if (talkActive) viewModel.setTalkModeEnabled(false) else talkEntry.start() },
         onFixConnection = onOpenGatewaySettings,
         onRetryConnection = viewModel::refreshGatewayConnection,
-        onCopyDiagnostics = {
-          copyGatewayDiagnosticsReport(
-            context = context,
-            screen = "chat composer",
-            gatewayAddress = gatewayAddress,
-            statusText = offlineStatus,
-          )
-        },
         onAbort = viewModel::abortChat,
         onSend = { submitDraft(composerOwner, viewModel.chatFollowUpMode.value) },
         onOpenSendOptions =
@@ -1892,7 +1884,7 @@ internal fun userFacingChatError(
   val lower = error.lowercase(Locale.US)
   return when {
     lower.contains("not connected") && gatewayConnected -> nativeString("Chat is still checking Gateway health.")
-    lower.contains("not connected") -> nativeString("Gateway is offline. Fix the connection below or copy diagnostics.")
+    lower.contains("not connected") -> nativeString("The Gateway is offline. Check the connection and try again.")
     lower.contains("unauthorized") || lower.contains("auth") -> nativeString("Gateway authentication needs attention.")
     else -> error
   }

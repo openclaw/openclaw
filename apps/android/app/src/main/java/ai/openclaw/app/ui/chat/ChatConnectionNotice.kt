@@ -21,7 +21,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 
-/** One line about the connection above the message field. The transcript, draft and queue stay where they are. */
+/**
+ * One line about the connection above the message field, or a short button in the toolbar when [compact].
+ * The transcript, draft and queue stay where they are.
+ */
 @Composable
 internal fun ChatConnectionNotice(
   notice: ChatOfflineNoticeKind,
@@ -30,6 +33,7 @@ internal fun ChatConnectionNotice(
   onRetry: () -> Unit,
   onOpenSettings: () -> Unit,
   modifier: Modifier = Modifier,
+  compact: Boolean = false,
 ) {
   var showDetails by rememberSaveable { mutableStateOf(false) }
   val offline = nativeString("\$gatewayName is offline", gatewayName)
@@ -37,14 +41,22 @@ internal fun ChatConnectionNotice(
     modifier
       .padding(vertical = 4.dp)
       .border(1.dp, ClawTheme.colors.hairline, RoundedCornerShape(ClawTheme.radii.card))
-  when (notice) {
-    ChatOfflineNoticeKind.None -> {}
+  when {
+    notice == ChatOfflineNoticeKind.None -> {}
 
-    ChatOfflineNoticeKind.Reconnecting -> {
+    compact -> {
+      ClawTextButton(
+        text = if (notice == ChatOfflineNoticeKind.Reconnecting) nativeString("Reconnecting") else nativeString("Gateway offline"),
+        onClick = { showDetails = true },
+        modifier = modifier,
+      )
+    }
+
+    notice == ChatOfflineNoticeKind.Reconnecting -> {
       ClawStatusStrip(text = nativeString("Reconnecting"), modifier = frame)
     }
 
-    ChatOfflineNoticeKind.Panel -> {
+    else -> {
       ClawStatusStrip(
         text = offline,
         modifier = frame,
