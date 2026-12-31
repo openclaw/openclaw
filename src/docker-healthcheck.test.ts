@@ -5,12 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeHttpServer, listenLoopback } from "../test/helpers/gateway-integration-fixtures.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../test/helpers/tls-fixture.js";
 import type { OpenClawConfig } from "./config/types.openclaw.js";
-import { readActiveGatewayLockIdentity, readActiveGatewayLockPort } from "./infra/gateway-lock.js";
+import { acquireGatewayLock, readActiveGatewayLockPort } from "./infra/gateway-lock.js";
 import { withTestDir } from "./test-helpers/temp-dir.js";
 
 vi.mock("./infra/gateway-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./infra/gateway-lock.js")>()),
-  readActiveGatewayLockIdentity: vi.fn(),
   readActiveGatewayLockPort: vi.fn(),
 }));
 
@@ -101,32 +100,88 @@ describe("Docker healthcheck", () => {
     });
   });
 
-  it("finds this container's live TLS Gateway when only its command selects the profile", async () => {
+  function mockLaunch(args: string[], sameContainer = true) {
+    const argv = ["tini", "-s", "--", "node", "/app/docker-entrypoint.mjs", ...args, ""];
+    vi.spyOn(fs, "readFile").mockResolvedValueOnce(Buffer.from(argv.join("\0")));
+    vi.spyOn(fs, "readlink").mockImplementation(async (target) =>
+      !sameContainer && target === "/proc/1/ns/mnt" ? "mnt:[2]" : "mnt:[1]",
+    );
+  }
+
+  function selectHome(home: string, profile?: string) {
+    vi.stubEnv("OPENCLAW_HOME", home);
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+  }
+
+  it("keeps checking the stopped configured Gateway while a sibling is live", async () => {
+    await withTestDir({ prefix: "docker-healthcheck-sibling-" }, async (home) => {
+      selectHome(home, "work");
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", "19555");
+      const stateDir = path.join(home, ".openclaw-rescue");
+      const lock = await acquireGatewayLock({
+        env: {
+          ...process.env,
+          OPENCLAW_PROFILE: "rescue",
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+        },
+        allowInTests: true,
+        port: 19444,
+      });
+      try {
+        expect(lock).not.toBeNull();
+        vi.spyOn(fs, "readlink").mockResolvedValue("mnt:[1]");
+        fetch.mockImplementation(
+          async (url) =>
+            new Response(null, { status: url === "http://127.0.0.1:19444/healthz" ? 200 : 503 }),
+        );
+        await expect(probeDockerGatewayHealth()).resolves.toBe(false);
+        expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19555/healthz");
+      } finally {
+        await lock?.release();
+      }
+    });
+  });
+
+  it("lets an explicit default command override an inherited profile", async () => {
+    await withTestDir({ prefix: "docker-healthcheck-default-" }, async (home) => {
+      selectHome(home, "work");
+      mockLaunch(["node", "openclaw.mjs", "gateway", "--profile", "default", "--port", "19444"]);
+      vi.mocked(readActiveGatewayLockPort).mockImplementation(async (options) =>
+        options?.env?.OPENCLAW_STATE_DIR === path.join(home, ".openclaw") ? 19444 : 19555,
+      );
+      await expect(probeDockerGatewayHealth()).resolves.toBe(true);
+      expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19444/healthz");
+    });
+  });
+
+  it("ignores the init command from another container sharing the PID namespace", async () => {
+    mockLaunch(["openclaw", "--profile", "work", "gateway"], false);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "19555");
+    vi.mocked(readActiveGatewayLockPort).mockImplementation(async (options) =>
+      options?.env?.OPENCLAW_PROFILE === "work" ? 41984 : undefined,
+    );
+    await expect(probeDockerGatewayHealth()).resolves.toBe(true);
+    expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19555/healthz");
+  });
+
+  it("uses the command profile for both the live lock and TLS certificate", async () => {
     fetch.mockRejectedValue(new Error("TLS required"));
     await withTestDir({ prefix: "docker-healthcheck-profile-" }, async (home) => {
       const stateDir = path.join(home, ".openclaw-work");
-      const otherContainerStateDir = path.join(home, ".openclaw-other");
-      await mkdir(otherContainerStateDir);
       await mkdir(path.join(stateDir, "gateway", "tls"), { recursive: true });
       await writeFile(path.join(stateDir, "gateway", "tls", "gateway-cert.pem"), TEST_TLS_CERT_PEM);
-      vi.stubEnv("OPENCLAW_HOME", home);
-      for (const key of ["OPENCLAW_PROFILE", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]) {
-        vi.stubEnv(key, undefined);
-      }
+      selectHome(home);
       const server = createServer({ cert: TEST_TLS_CERT_PEM, key: TEST_TLS_KEY_PEM }, (_req, res) =>
         res.end(),
       );
       try {
         const port = Number(new URL(await listenLoopback(server)).port);
-        const gateways = new Map([
-          [otherContainerStateDir, { pid: 101, port: 19003, createdAt: "" }],
-          [stateDir, { pid: 102, port, createdAt: "" }],
-        ]);
-        vi.mocked(readActiveGatewayLockIdentity).mockImplementation(async (options) =>
-          gateways.get(options?.env?.OPENCLAW_STATE_DIR ?? ""),
-        );
-        vi.spyOn(fs, "readlink").mockImplementation(async (target) =>
-          target === "/proc/101/ns/mnt" ? "mnt:[2]" : "mnt:[1]",
+        mockLaunch(["openclaw", "--profile", "work", "gateway"]);
+        vi.mocked(readActiveGatewayLockPort).mockImplementation(async (options) =>
+          options?.env?.OPENCLAW_STATE_DIR === stateDir ? port : undefined,
         );
         loadConfigAsync.mockImplementationOnce(async () => ({
           gateway: { tls: { enabled: process.env.OPENCLAW_PROFILE === "work" } },
