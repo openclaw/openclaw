@@ -3215,6 +3215,20 @@ class ChatController internal constructor(
     }
   }
 
+  internal fun homeSessionKey(): String? {
+    val routing = sessionRouting()
+    if (routing?.mainSessionKey == "global") return "global"
+    val agentId = resolveAgentIdForSessionKey(_sessionKey.value) ?: return routing?.mainSessionKey
+    if (routing == null) {
+      _sessions.value
+        .firstOrNull {
+          it.isMain == true && (resolveAgentIdFromMainSessionKey(it.key) ?: it.ownerAgentId) == agentId
+        }?.let { return it.key }
+    }
+    val mainKey = routing?.mainKey?.takeIf { it.isNotBlank() } ?: "main"
+    return "agent:$agentId:$mainKey"
+  }
+
   /** Switches to another gateway chat session and starts a fresh history load. */
   fun switchSession(
     sessionKey: String,

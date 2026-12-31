@@ -1911,6 +1911,8 @@ class MainViewModel internal constructor(
     runtimeRef.value?.stopMessageSpeech()
   }
 
+  internal fun homeSessionKey(): String? = runtimeRef.value?.chat?.homeSessionKey()
+
   fun switchChatSession(
     sessionKey: String,
     ownerAgentId: String? = null,

@@ -854,6 +854,7 @@ class NodeRuntimeAgentSelectionTest {
 
       assertEquals("scout", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
       assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
+      assertEquals("agent:scout:main", runtime.chat.homeSessionKey())
     } finally {
       closeNodeRuntimeTestFixture(runtime)
     }
