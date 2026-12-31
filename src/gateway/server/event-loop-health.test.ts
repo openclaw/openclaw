@@ -270,6 +270,42 @@ describe("createGatewayEventLoopHealthMonitor", () => {
     expect(harness.monitor.persistentDegradationSnapshot()).toBeUndefined();
   });
 
+  it("treats repeated sub-second stalls as degraded until they stop", async () => {
+    const harness = createMonitorHarness();
+    const stalledSecond = async () => {
+      await harness.sample(350);
+      await harness.samples(33);
+    };
+    const quietSeconds = (count: number) => harness.samples(count * 50);
+    for (let index = 0; index < 11; index++) {
+      await stalledSecond();
+      await quietSeconds(4);
+    }
+    harness.expectHealth({ degraded: false });
+    await stalledSecond();
+    harness.expectHealth({
+      degraded: true,
+      degradedSinceMs: 0,
+      reasons: ["event_loop_delay"],
+      delayMaxMs: 350,
+    });
+    await quietSeconds(1);
+    harness.expectHealth({ degraded: true });
+    await quietSeconds(4);
+    harness.expectHealth({ degraded: false, degradedSinceMs: null });
+  });
+
+  it("notices repeated stalls that begin while the Gateway is idle", async () => {
+    const harness = createMonitorHarness({ isIdle: () => true });
+    await harness.samples(50);
+    for (let index = 0; index < 24; index++) {
+      harness.stall(350);
+      await harness.samples(100);
+    }
+    harness.expectHealth({ degraded: true, reasons: ["event_loop_delay"] });
+    await harness.samples(4_000, { degraded: false, intervalMs: 10_000 });
+  });
+
   it("discards the pending interval and rate baselines only for an explicit host-thaw reset", async () => {
     const harness = createMonitorHarness();
     await harness.sample(1_500);

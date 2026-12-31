@@ -148,6 +148,8 @@ Occasional stalls are normal under load. If they repeat, run `openclaw gateway d
 Point external monitors at `GET /health`. It returns `200` with
 `{"ok":true,"status":"live"}` while the HTTP server is live, with no session or LLM call.
 
+The answer also has `"slow":true` while the Gateway's main thread has been degraded for a minute or longer, so every chat waits. The status stays `200`. See [Main-thread stall logs](#main-thread-stall-logs) to find the cause.
+
 Do not monitor `/v1/chat/completions`. Each request can create a session and call a model, which costs money.
 
 ### Monitoring service setup examples

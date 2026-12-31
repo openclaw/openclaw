@@ -70,4 +70,5 @@ export type ReadinessChecker = (
 
 export type PreparedReadinessChecker = ReadinessChecker & {
   prepare: () => Promise<{ publish: () => ReadinessResult }>;
+  isSlow?: () => boolean;
 };

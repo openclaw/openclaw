@@ -502,6 +502,7 @@ export async function prepareGatewayKernelState(params: {
     channelManager,
     ...startupCheckerDeps,
     getEventLoopHealth: readinessEventLoopHealth.snapshot,
+    getPersistentEventLoopDegradation: readinessEventLoopHealth.persistentDegradationSnapshot,
     getStateDatabaseFailure: () =>
       openClawStateDatabaseCache.getOpenClawStateDatabaseRecordedFailure(resolveDatabasePath()),
     getAgentDatabaseAdmissionRefusals: () => {

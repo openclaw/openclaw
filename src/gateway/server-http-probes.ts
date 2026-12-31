@@ -146,7 +146,11 @@ export async function handleGatewayProbeRequest(
     }
   } else {
     statusCode = 200;
-    body = JSON.stringify({ ok: true, status });
+    body = JSON.stringify({
+      ok: true,
+      status,
+      ...(getReadiness?.isSlow?.() ? { slow: true } : {}),
+    });
   }
   res.statusCode = statusCode;
   if (statusCode === 503) {
