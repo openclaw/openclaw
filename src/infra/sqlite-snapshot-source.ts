@@ -188,7 +188,7 @@ export function openSqliteReadOnlyDatabase(
     ? undefined
     : readCustodiedDrainedSqliteSource(sourceIdentity.canonicalPath);
   if (!snapshot && !drained && !isUpdateRehearsalPrivateDatabase(pathname, process.env)) {
-    const prepared = prepareSqliteReadOnlyLocationSync(pathname);
+    const prepared = prepareSqliteReadOnlyLocationSync(pathname, sourceIdentity);
     snapshot = retainArtifactSnapshot(scope, prepared, sourceIdentity);
   }
   const release = snapshot

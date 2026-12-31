@@ -314,6 +314,42 @@ it("inventories live stores in place during the update check while a writer comm
   }
 });
 
+it("inspects the same temporary image that resolved the custom store owner", async () => {
+  const root = fs.realpathSync(dirs.make("state-preview-custom-"));
+  const store = path.join(root, "history.sqlite");
+  {
+    using db = new DatabaseSync(store);
+    seedLegacyAgentFixture(db, "main");
+    db.exec("PRAGMA journal_mode = WAL");
+  }
+  const before = fs.readFileSync(store);
+  const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+  const image = await withArtifactPreservingStateReads(
+    async () => {
+      const inventory = await discoverDatabases(
+        root,
+        { session: { store: path.join(root, "history.json") } },
+        { OPENCLAW_STATE_DIR: root },
+      );
+      expect(inventory.targets).toContainEqual(
+        expect.objectContaining({ path: store, agentId: "main", version: 24 }),
+      );
+      const retained = sqliteSource.getArtifactPreservingSqliteRead(store);
+      if (!retained) {
+        throw new Error("Custom owner lookup did not retain its snapshot");
+      }
+      expect(prepare.mock.calls.map(([file]) => file)).not.toContain(store);
+      return retained.canonicalPath;
+    },
+    { agentDatabases: true, temporary: true },
+  );
+  expect(fs.existsSync(image)).toBe(false);
+  expect(fs.readFileSync(store)).toEqual(before);
+  expect(fs.readdirSync(root).filter((name) => name.startsWith("history."))).toEqual([
+    "history.sqlite",
+  ]);
+});
+
 it("keeps best-effort journal cleanup distinct from strict preview cleanup", async () => {
   const root = dirs.make("state-boundary-journal-cleanup-");
   const { main, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (v)");

@@ -480,15 +480,35 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     },
   );
 
-  it.each([false, true])(
-    "prints the update plan with unavailable temporary storage (database present: %s)",
-    async (populated) => {
+  async function seedOfflineStore(stateDir: string, configPath: string, custom: boolean) {
+    const offlineStore = custom
+      ? path.join(stateDir, "offline", "history.sqlite")
+      : path.join(stateDir, "agents", "offline", "agent", "openclaw-agent.sqlite");
+    if (custom) {
+      await writeFixture(configPath, {
+        session: { store: path.join(stateDir, "offline", "history.json") },
+      });
+    }
+    await fs.mkdir(path.dirname(offlineStore), { recursive: true });
+    using db = new DatabaseSync(offlineStore);
+    if (custom) {
+      seedLegacyAgentFixture(db, "main");
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA application_id = 817364");
+    } else {
+      db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; PRAGMA application_id = 817364; CREATE TABLE witness (value); INSERT INTO witness VALUES (1)",
+      );
+    }
+    return offlineStore;
+  }
+
+  it.each(["empty", "native", "custom"])(
+    "prints the update plan with unavailable temporary storage for %s state",
+    async (layout) => {
       const { root, stateDir, configPath } = await createStateFixture("openclaw-update-no-tmp-");
+      const populated = layout !== "empty";
       if (populated) {
-        const store = path.join(stateDir, "agents", "offline", "agent", "openclaw-agent.sqlite");
-        await fs.mkdir(path.dirname(store), { recursive: true });
-        using db = new DatabaseSync(store);
-        db.exec("PRAGMA journal_mode = WAL; CREATE TABLE witness (value)");
+        await seedOfflineStore(stateDir, configPath, layout === "custom");
       }
       const before = await snapshotTree(stateDir, true);
       const result = await runPreview(root, {
@@ -594,26 +614,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } });
     await closeOpenClawStateDatabaseAsync();
     const custom = layout === "custom";
-    const offlineStore = custom
-      ? path.join(stateDir, "offline", "history.sqlite")
-      : path.join(stateDir, "agents", "offline", "agent", "openclaw-agent.sqlite");
-    if (custom) {
-      await writeFixture(configPath, {
-        session: { store: path.join(stateDir, "offline", "history.json") },
-      });
-    }
-    await fs.mkdir(path.dirname(offlineStore), { recursive: true });
-    {
-      using db = new DatabaseSync(offlineStore);
-      if (custom) {
-        seedLegacyAgentFixture(db, "main");
-        db.exec("PRAGMA journal_mode = WAL; PRAGMA application_id = 817364");
-      } else {
-        db.exec(
-          "PRAGMA journal_mode = WAL; PRAGMA user_version = 1; PRAGMA application_id = 817364; CREATE TABLE witness (value); INSERT INTO witness VALUES (1)",
-        );
-      }
-    }
+    const offlineStore = await seedOfflineStore(stateDir, configPath, custom);
     await fs.mkdir(path.join(stateDir, "agents", "empty"), { recursive: true });
     const observer = path.join(root, "observe-offline-wal.mjs");
     await fs.writeFile(

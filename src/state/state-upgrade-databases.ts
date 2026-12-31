@@ -31,7 +31,10 @@ import {
   isSqliteNotADatabaseError,
 } from "../infra/sqlite-error-diagnostics.js";
 import { withPreparedSqliteSnapshot } from "../infra/sqlite-readonly-location-cleanup.js";
-import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import {
+  getArtifactPreservingSqliteRead,
+  prepareSqliteReadOnlyLocation,
+} from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { formatAgentDatabaseCorruptionRepairHint } from "../infra/state-migrations.agent-owner-guidance.js";
@@ -198,7 +201,13 @@ export async function discoverDatabases(
     };
     let image;
     try {
-      if (isArtifactPreservingStateRead() || hasRollbackJournal(pathname)) {
+      const retained =
+        kind === "agent" && isTemporaryStateRead()
+          ? getArtifactPreservingSqliteRead(pathname)
+          : undefined;
+      if (retained) {
+        image = inspect(retained.canonicalPath);
+      } else if (isArtifactPreservingStateRead() || hasRollbackJournal(pathname)) {
         const prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: true,
         });

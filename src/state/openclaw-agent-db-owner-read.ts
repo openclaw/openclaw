@@ -5,13 +5,17 @@ import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/n
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { getOrLoadSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { readSqliteInspectionOperation } from "../infra/sqlite-error-diagnostics.js";
+import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   invalidateSqliteSchemaFacts,
   runSqliteReadOperationSync,
 } from "../infra/sqlite-schema-facts.js";
+import { isSqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-error.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { isTemporaryStateRead } from "./artifact-preserving-state-reads.js";
 import { agentDatabaseBorrowers as cache } from "./openclaw-agent-db-borrower.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -113,7 +117,15 @@ export function inspectOpenClawAgentDatabaseOwner(
       return { status: "unreadable" };
     }
     return { status: "owned", agentId: normalizeAgentId(existing.agentId) };
-  } catch {
+  } catch (error) {
+    if (
+      isTemporaryStateRead() &&
+      (readSqliteInspectionOperation(error) === "snapshot" ||
+        isSqliteSnapshotCapacityError(error) ||
+        error instanceof SqliteSnapshotCleanupError)
+    ) {
+      throw error;
+    }
     return { status: "unreadable" };
   } finally {
     try {
