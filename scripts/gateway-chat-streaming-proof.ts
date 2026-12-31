@@ -10,6 +10,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { ChatEvent, EventFrame } from "../packages/gateway-protocol/src/index.js";
 import { isRecord } from "../packages/normalization-core/src/record-coerce.js";
@@ -2482,6 +2483,95 @@ function summarizeTrials(trials: readonly TrialResult[]) {
   };
 }
 
+type StalledProjectorFactory = (options?: { managedMediaUrls?: readonly string[] }) => {
+  append: (delta: string) => { text: string };
+};
+
+async function runStalledProjectorWorkload(params: {
+  candidateRepoDir: string;
+  baseRepoDir: string;
+}) {
+  const loadProjector = async (repoDir: string) => {
+    const moduleUrl = pathToFileURL(
+      path.join(repoDir, "src", "gateway", "live-chat-projector.ts"),
+    ).href;
+    const loaded = (await import(moduleUrl)) as {
+      createLiveAssistantTextProjection: StalledProjectorFactory;
+    };
+    return loaded.createLiveAssistantTextProjection;
+  };
+  const candidateFactory = await loadProjector(params.candidateRepoDir);
+  const baseFactory = await loadProjector(params.baseRepoDir);
+  const proseLines: string[] = [];
+  let proseChars = 0;
+  for (let index = 0; proseChars < 64 * 1024; index += 1) {
+    const line = `Proof record ${index} carries ordinary gateway streaming prose for the bounded projection window.`;
+    proseLines.push(line);
+    proseChars += line.length + 1;
+  }
+  const source = `MEDIA:chart.png\n${proseLines.join("\n")}`;
+  const run = (factory: StalledProjectorFactory) => {
+    const projection = factory({ managedMediaUrls: ["chart.png"] });
+    const cpu0 = process.cpuUsage();
+    const startedAt = performance.now();
+    let text = "";
+    for (let offset = 0; offset < source.length; offset += 4) {
+      text = projection.append(source.slice(offset, offset + 4)).text;
+    }
+    const wallMs = performance.now() - startedAt;
+    const cpu = process.cpuUsage(cpu0);
+    return {
+      wallMs,
+      cpuMs: (cpu.user + cpu.system) / 1000,
+      outputChars: text.length,
+      output: text,
+    };
+  };
+  const order: Array<"base" | "candidate"> = [
+    "base",
+    "candidate",
+    "candidate",
+    "base",
+    "base",
+    "candidate",
+  ];
+  const trials: Array<{ role: "base" | "candidate" } & ReturnType<typeof run>> = [];
+  for (const role of order) {
+    const result = run(role === "base" ? baseFactory : candidateFactory);
+    trials.push({ role, ...result });
+  }
+  const baseTrials = trials.filter((trial) => trial.role === "base");
+  const candidateTrials = trials.filter((trial) => trial.role === "candidate");
+  const baseOutput = baseTrials[0]?.output ?? "";
+  const candidateOutput = candidateTrials[0]?.output ?? "";
+  assert(baseOutput === candidateOutput, "stalled projector base and candidate outputs differ");
+  assert(candidateOutput.length > 0, "stalled projector produced no output");
+  const summarizeRole = (runs: typeof trials) => ({
+    wallMs: summarize(runs.map((trial) => trial.wallMs)),
+    cpuMs: summarize(runs.map((trial) => trial.cpuMs)),
+    outputChars: runs[0]?.outputChars ?? 0,
+  });
+  const base = summarizeRole(baseTrials);
+  const candidate = summarizeRole(candidateTrials);
+  assert(
+    candidate.cpuMs.median < base.cpuMs.median,
+    `stalled projector candidate CPU ${candidate.cpuMs.median.toFixed(1)}ms was not below base ${base.cpuMs.median.toFixed(1)}ms`,
+  );
+  return {
+    workload: {
+      rawChars: source.length,
+      chunkChars: 4,
+      managedMediaUrl: "chart.png",
+      trialsPerRole: 3,
+    },
+    order,
+    base,
+    candidate,
+    outputsMatch: true,
+    cpuSpeedup: base.cpuMs.median / candidate.cpuMs.median,
+  };
+}
+
 type LaneComparison = {
   lane: LaneId;
   workload: unknown;
@@ -2499,6 +2589,7 @@ function renderMarkdown(summary: {
   kind: string;
   lanes?: LaneResult[];
   comparisons?: LaneComparison[];
+  stalledProjector?: Awaited<ReturnType<typeof runStalledProjectorWorkload>>;
 }): string {
   const lines = [
     "# Shipped Gateway streaming proof",
@@ -2614,6 +2705,24 @@ function renderMarkdown(summary: {
       `Profiler figures are CPU profile sample counts from \`diagnostics.cpuProfile\`, not exact wall-clock CPU time. Each comparison lane runs a calibration turn on both the base and candidate builds; the capture window is the longer calibration latency x ${BENCH_PROFILE_SAFETY_FACTOR} plus a ${BENCH_PROFILE_HEAD_START_MS / 1000}s head start and ${BENCH_PROFILE_TAIL_MARGIN_MS / 1000}s tail margin, rounded up to ${BENCH_PROFILE_WINDOW_MS / 1000}s windows, and is shared by all interleaved base and candidate trials. Every trial requires the profile artifact's own start/end span (no receipt-duration fallback; per-trial bounds are recorded in \`summary.json\`), and coverage is verified against the script's monotonic capture-request, receipt, turn-start, and turn-completion timestamps (V8 profile timestamps are monotonic ticks, not epoch microseconds): \`Lead\` and \`Tail\` are guaranteed lower bounds for how far the profile started before the turn and ended after turn completion. Owner attribution maps each runtime chunk through that runtime build's own \`.source-module-urls\` metadata.`,
       "",
       `Acceptance: functional proof ${comparison.acceptance.functionalProofPassed ? "passed" : "did not pass"}; candidate owner-union median no more than 10% above base: ${comparison.acceptance.workComparable ? "yes" : "no"}; candidate latency median no more than 10% above base: ${comparison.acceptance.latencyComparable ? "yes" : "no"}.`,
+      "",
+    );
+  }
+  if (summary.stalledProjector) {
+    const stalled = summary.stalledProjector;
+    lines.push(
+      "## Reported stalled-path projector workload",
+      "",
+      `Workload: ${JSON.stringify(stalled.workload)}`,
+      "",
+      `Interleaved order: ${stalled.order.join(" -> ")}`,
+      "",
+      "| Role | Wall ms median | Wall p95 ms | CPU ms median | CPU p95 ms | Output chars |",
+      "| --- | ---: | ---: | ---: | ---: | ---: |",
+      `| base | ${stalled.base.wallMs.median.toFixed(2)} | ${stalled.base.wallMs.p95.toFixed(2)} | ${stalled.base.cpuMs.median.toFixed(2)} | ${stalled.base.cpuMs.p95.toFixed(2)} | ${stalled.base.outputChars} |`,
+      `| candidate | ${stalled.candidate.wallMs.median.toFixed(2)} | ${stalled.candidate.wallMs.p95.toFixed(2)} | ${stalled.candidate.cpuMs.median.toFixed(2)} | ${stalled.candidate.cpuMs.p95.toFixed(2)} | ${stalled.candidate.outputChars} |`,
+      "",
+      `The direct projector workload follows issue #235927: it streams a managed MEDIA line plus ~64 KiB of prose through the shipped createLiveAssistantTextProjection() in 4-character deltas. Base and candidate outputs matched (${stalled.outputsMatch ? "pass" : "FAIL"}); candidate median CPU was ${stalled.cpuSpeedup.toFixed(1)}x lower than base.`,
       "",
     );
   }
@@ -2795,11 +2904,19 @@ if (mode === "compare" || mode === "full") {
   }
 }
 
+const stalledProjector =
+  baseRepoDir && (mode === "full" || mode === "compare")
+    ? await runStalledProjectorWorkload({
+        candidateRepoDir: repoDir,
+        baseRepoDir,
+      })
+    : undefined;
 const summary = {
   schemaVersion: 2,
   kind: "real-shipped-gateway-chat-streaming-proof",
   lanes,
   comparisons,
+  ...(stalledProjector ? { stalledProjector } : {}),
 };
 await fs.writeFile(
   path.join(outputDir, "summary.json"),
