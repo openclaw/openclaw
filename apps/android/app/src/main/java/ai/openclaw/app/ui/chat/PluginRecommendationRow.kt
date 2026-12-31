@@ -70,7 +70,8 @@ internal fun ChatPluginHost(
   val connected by viewModel.isConnected.collectAsState()
   val adminAccess by viewModel.operatorAdminScopeAvailable.collectAsState()
   val focusManager = LocalFocusManager.current
-  var openId by rememberSaveable { mutableStateOf<String?>(null) }
+  val sessionKey by viewModel.chatSessionKey.collectAsState()
+  var openId by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
   var openName by rememberSaveable { mutableStateOf("") }
   val access =
     remember(plugins, connected, adminAccess) {

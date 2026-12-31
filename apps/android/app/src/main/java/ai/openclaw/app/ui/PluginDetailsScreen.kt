@@ -315,7 +315,7 @@ internal fun ChatPluginScreen(
   val gatewayName = settingsGatewayName(viewModel)
   LaunchedEffect(catalogId, connection.isConnected) {
     if (!connection.isConnected) return@LaunchedEffect
-    viewModel.loadPluginListing(catalogId)
+    if (state.installed(catalogId, pluginId = null)?.catalogId == null) viewModel.loadPluginListing(catalogId)
     viewModel.refreshPlugins()
   }
   val installed = state.installed(catalogId, pluginId = null)

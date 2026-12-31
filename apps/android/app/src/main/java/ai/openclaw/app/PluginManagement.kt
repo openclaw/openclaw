@@ -74,6 +74,7 @@ data class GatewayPluginListing(
   val websiteUrl: String?,
   val features: List<GatewayPluginFeature>,
   val category: String?,
+  val partial: Boolean = false,
 )
 
 sealed interface GatewayPluginInstallSource {
@@ -235,7 +236,8 @@ internal class GatewayPlugins(
     connection.publish {
       mutableState.update { current ->
         val known = current.listings[catalogId] as? GatewayPluginListingState.Loaded
-        val next = listing?.let { GatewayPluginListingState.Loaded(it) } ?: known?.copy(stale = true) ?: GatewayPluginListingState.Failed
+        val fresh = listing?.takeUnless { it.partial && known != null }?.let { GatewayPluginListingState.Loaded(it, stale = it.partial) }
+        val next = fresh ?: known?.copy(stale = true) ?: GatewayPluginListingState.Failed
         current.copy(listings = current.listings + (catalogId to next))
       }
     }
@@ -365,6 +367,7 @@ internal fun parsePluginListing(
     websiteUrl = listOf("documentationUrl", "repositoryUrl").firstNotNullOfOrNull { key -> detail.nonBlankString(key)?.takeIf { it.startsWith("https://") } },
     features = pluginFeatures(detail, pluginId = local.nonBlankString("pluginId")),
     category = catalog?.get("categories").names().firstOrNull(),
+    partial = detail.nonBlankString("remoteError") != null,
   )
 }
 
