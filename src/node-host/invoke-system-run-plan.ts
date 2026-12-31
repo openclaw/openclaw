@@ -48,9 +48,9 @@ import {
   sanitizeHostExecEnv,
   sanitizeSystemRunEnvOverrides,
 } from "../infra/host-env-security.js";
-import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   isPowerShellInlineFileCommandFlag,
+  resolvePowerShellFileOperand,
   resolvePowerShellInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
 import {
