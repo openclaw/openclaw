@@ -4,6 +4,7 @@ import {
   canReuseMarkdownOwnershipForAppend,
   findCodeOwnership,
   findCodeRegions,
+  listMarkerEnd,
 } from "./code-regions.js";
 import type { TextProjector } from "./text-projection-types.js";
 
@@ -47,10 +48,16 @@ export function collapseDuplicateParagraphs(
   );
 }
 
-function normalizeDuplicateParagraph(text: string): string {
+function listIndent(text: string): string {
+  const start = text.length - text.trimStart().length;
+  return start > 0 && listMarkerEnd(text, start, text.length) > start ? text.slice(0, start) : "";
+}
+
+function normalizeDuplicateParagraph(paragraph: string, protectCode = true): string {
+  const text = paragraph.trimStart();
   let normalized = "";
   let cursor = 0;
-  for (const region of text.includes("`") ? findCodeRegions(text) : []) {
+  for (const region of protectCode && text.includes("`") ? findCodeRegions(text) : []) {
     normalized += text.slice(cursor, region.start).replace(/\s+/g, " ");
     normalized += text.slice(region.start, region.end);
     cursor = region.end;
@@ -65,10 +72,9 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
   let text = "";
   let completed = "";
   let lastNormalized: string | null = null;
-  let lastIndent = "";
+  let lastListIndent = "";
   let pendingEmpty = 0;
   let paragraph = "";
-  let indent = "";
   let pending = "";
   let normalizedLength = 0;
   let equal = false;
@@ -104,19 +110,18 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
       if (part[0].startsWith("\n")) {
         if (newlines < 2 && newlines + part[0].length >= 2) {
           completedParagraph = true;
-          const normalized = protectCode
-            ? normalizeDuplicateParagraph(paragraph)
-            : paragraph.replace(/\s+/g, " ");
+          const normalized = normalizeDuplicateParagraph(paragraph, protectCode);
+          const indent = listIndent(paragraph);
           if (!paragraph) {
             if (lastNormalized !== null) {
               pendingEmpty++;
             }
-          } else if (indent === lastIndent && normalized === lastNormalized) {
+          } else if (normalized === lastNormalized && indent === lastListIndent) {
             hasDuplicate = true;
           } else {
             completed += (completed ? separator : "") + paragraph;
             lastNormalized = normalized;
-            lastIndent = indent;
+            lastListIndent = indent;
           }
           paragraph = "";
           pending = "";
@@ -142,7 +147,6 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
       const piece = pending + content;
       pending = raw.slice(content.length);
       if (!paragraph) {
-        indent = piece.slice(0, piece.length - piece.trimStart().length);
         const empty = separator.repeat(pendingEmpty);
         if (pendingEmpty) {
           completed += empty;
@@ -160,7 +164,10 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
         equal = lastNormalized?.startsWith(normalized) === true;
         normalizedLength = normalized.length;
       } else if (equal) {
-        const normalized = piece.replace(/\s+/g, " ");
+        const normalized = (normalizedLength === 0 ? piece.trimStart() : piece).replace(
+          /\s+/g,
+          " ",
+        );
         equal = lastNormalized?.startsWith(normalized, normalizedLength) === true;
         normalizedLength += normalized.length;
       }
@@ -190,9 +197,9 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
     }
     const duplicate =
       Boolean(paragraph) &&
-      indent === lastIndent &&
       equal &&
-      normalizedLength === lastNormalized?.length;
+      normalizedLength === lastNormalized?.length &&
+      listIndent(paragraph) === lastListIndent;
     const collapsed = hasDuplicate || duplicate;
     let delta = input.delta;
     if (refreshOwnership || (codeProtectionRequired && nonlocalMarkersSeen && backticksSeen)) {

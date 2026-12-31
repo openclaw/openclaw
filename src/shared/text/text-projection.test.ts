@@ -145,6 +145,9 @@ it.each([
     "![label `a  b`][id]\n\n[id]: /url\n\nDone. More.",
   ],
   ["A\n\nA\n\n    code\n\n    code", "A\n\n    code\n\n    code"],
+  ["Status ready.\n\n  Status ready.", "Status ready."],
+  ["Start\n\n  Done.\n\n Done.\n\nNext", "Start\n\n  Done.\n\nNext"],
+  ["1. Build\n\n   1) Test\n\n1) Test", "1. Build\n\n   1) Test\n\n1) Test"],
   ["- Build\n\n  - Test\n\n- Test", "- Build\n\n  - Test\n\n- Test"],
   ["- App\n\n  - Test\n\n    - Test\n\n    - Test", "- App\n\n  - Test\n\n    - Test"],
   [
