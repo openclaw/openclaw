@@ -395,7 +395,9 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 enum Registration {
     Keep,
     IndexPackage,
-    RepairCommand,
+    RepairCommand {
+        named_backup: bool,
+    },
     Offer {
         user_defaults: bool,
         protect_backup: bool,
@@ -1647,9 +1649,9 @@ fn saved_registration(
                         && (existing_slot || !rest.iter().any(|id| backup(id.as_str())));
                     let protect_backup = eligible && may_offer && !existing_slot && has_backup();
                     selected = Some(if native_backup {
-                        // A recorded native backup needs its command repaired
-                        // even while the selected router is still available.
-                        Registration::RepairCommand
+                        // The saved list identifies this backup even while
+                        // the selected router is still available.
+                        Registration::RepairCommand { named_backup: true }
                     } else if eligible && (named || !protect_backup) {
                         Registration::Offer {
                             user_defaults,
@@ -1818,7 +1820,9 @@ fn saved_registration(
     // decision. The generated ID can still have its own explicit choice.
     if package_removed && !added {
         return resolve(if installed && advertises {
-            Registration::RepairCommand
+            Registration::RepairCommand {
+                named_backup: false,
+            }
         } else {
             Registration::Keep
         });
@@ -1876,7 +1880,9 @@ fn saved_registration(
         if backup_conflict(application_directories(), mime, &[generated, stock, legacy]) {
             // A cacheless route needs the moved command, but a new
             // index could take over when a different app is selected.
-            return resolve(Registration::RepairCommand);
+            return resolve(Registration::RepairCommand {
+                named_backup: false,
+            });
         }
     }
     if others.is_empty() || unindexed_package {
@@ -1903,7 +1909,9 @@ fn saved_registration(
     // GIO can prefer a user addition even while generic XDG opens the
     // first cache entry. A move should repair only the recorded command.
     resolve(if added {
-        Registration::RepairCommand
+        Registration::RepairCommand {
+            named_backup: false,
+        }
     } else {
         Registration::Keep
     })
@@ -2323,6 +2331,7 @@ fn register_handler(
         (&prior_order, advertises),
     )?;
     let evict_package = package_removed && prior_order.contains(&launcher);
+    let command_only = matches!(action, Registration::RepairCommand { .. });
     let local_opt_out = |id: &str| {
         for list in &local_lists {
             if lists_handler(list, "Added Associations", &mime, id) {
@@ -2345,7 +2354,7 @@ fn register_handler(
                     return update_generated
                         || (!installed
                             && planned.get().is_none()
-                            && matches!(action, Registration::Keep | Registration::RepairCommand)
+                            && (command_only || matches!(action, Registration::Keep))
                             && missing_launcher(id));
                 }
                 (evict_package && *id == &launcher)
@@ -2631,10 +2640,8 @@ fn register_handler(
             }
             _ => None,
         };
-        let keep = matches!(
-            action,
-            Registration::Keep | Registration::RepairCommand | Registration::Offer { .. }
-        );
+        let keep =
+            command_only || matches!(action, Registration::Keep | Registration::Offer { .. });
         // Generic XDG takes the user's defaults.list before the cache without
         // probing Exec. In mimeapps.list it can skip even a valid quoted path.
         let shared_router = match action {
@@ -2819,10 +2826,10 @@ fn register_handler(
             let track = !inactive || defer || (preserve_discovery && withdrawn && types.is_empty());
             // Neither resolver has to select a backup during its upgrade.
             // Record a verified in-place launch without rewriting its Exec.
-            let backup = matches!(action, Registration::RepairCommand);
+            let named_backup = matches!(action, Registration::RepairCommand { named_backup: true });
             let repair = track
                 && stock
-                && (!preserve_discovery || appimage.is_some() || backup)
+                && (!preserve_discovery || appimage.is_some() || command_only)
                 && !custom_launch(&entry)?
                 && command.as_deref().is_some_and(|command| {
                     let Some(previous) =
@@ -2845,14 +2852,13 @@ fn register_handler(
                     record_only = previous == target && (preserve_discovery || inactive);
                     if keep {
                         let eligible = match registered.as_deref() {
-                            // An in-place launch proves the target. Only the
-                            // package path identifies an absent native backup.
-                            None => {
-                                previous == target
-                                    || backup
-                                        && appimage.is_none()
-                                        && previous == Path::new(PACKAGED_EXECUTABLE)
+                            // A failed query can also request command repair.
+                            // Only a saved backup permits adoption in place.
+                            None if command_only && appimage.is_none() => {
+                                previous == Path::new(PACKAGED_EXECUTABLE)
+                                    || previous == target && named_backup
                             }
+                            None => previous == target,
                             Some(saved) if matches_record(command, &previous, saved) => {
                                 // A live backup still needs the version checks below.
                                 previous == target
@@ -2966,10 +2972,7 @@ fn register_handler(
         };
         if !evict_package
             && quoted
-            && matches!(
-                action,
-                Registration::Selected { .. } | Registration::RepairCommand
-            )
+            && (command_only || matches!(action, Registration::Selected { .. }))
         {
             if let Some(route) = follow_router() {
                 placement = Some(route);

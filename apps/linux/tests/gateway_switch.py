@@ -1920,7 +1920,9 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         partial = legacy_entry.replace(str(previous), str(binary)).encode()
         generated.write_bytes(partial)
         links.restart_for_registration()
-        if generated.read_bytes() != partial or cache.exists() or preferences.exists() or attempted.exists():
+        if generated.read_bytes() != partial:
+            raise RuntimeError("A failed query was mistaken for a named native backup")
+        if cache.exists() or preferences.exists() or attempted.exists():
             raise RuntimeError("A partial installation displaced a cacheless router")
         generated.write_text(old_entry)
         links.restart_for_registration()
