@@ -681,7 +681,9 @@ export function createPersistentModelCatalogAccess(
       await pending.promise.catch(() => undefined);
       return acquireCatalog(options, trigger);
     }
-    if (trigger === "request" && params.agentFacts.input.config.models?.mode !== "replace") {
+    if (trigger === "request" && requireNativeProviderOwnership) {
+      attempt.setPending(providers, "replay");
+    } else if (trigger === "request" && params.agentFacts.input.config.models?.mode !== "replace") {
       const { input } = params.agentFacts;
       const candidates = demand.providers ?? eligibleProviders;
       const customTargets =
@@ -698,7 +700,7 @@ export function createPersistentModelCatalogAccess(
       });
       attempt.setPending(
         candidates.filter((id) => ownedProviderIds.has(id) || customTargets?.has(id)),
-        requireNativeProviderOwnership ? "replay" : "provider",
+        "provider",
       );
     }
     let providerFailureRecorded = false;
