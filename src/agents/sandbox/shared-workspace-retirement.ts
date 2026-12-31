@@ -53,6 +53,8 @@ export type SandboxRecoveryConfirmation = {
 };
 
 const log = createSubsystemLogger("sandbox");
+const previousWorkspaceWarning =
+  "Until recovery finishes, an older sandbox may still be able to read files created in agent and session workspaces.";
 const deadline = (signal: AbortSignal) =>
   AbortSignal.any([
     signal,
@@ -79,8 +81,11 @@ function recovery(runtime: Runtime, cause: unknown, confirmPodmanStore = false):
   const confirmDocker =
     backendFor(runtime) === "docker" &&
     (runtime.kind === "browser" || !runtime.entry.backendTarget);
+  const warning = runtime.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX)
+    ? ""
+    : `\n\n${previousWorkspaceWarning}`;
   return new Error(
-    `Shared sandbox ${containerName} needs recovery.\n\nStop the Gateway and restore the original engine. Verify that the runtime belongs to this installation and save any files you need.\n\n${confirmPodmanStore ? "If the runtime is still missing, run" : "Then run"}\nopenclaw sandbox recreate --runtime ${containerName}${runtime.kind === "browser" ? " --browser" : ""}${confirmDocker ? " --original-docker-daemon <id>" : ""}${confirmPodmanStore ? " --original-podman-store <path>" : ""}\n\n${cause instanceof Error ? cause.message : String(cause)}`,
+    `Shared sandbox ${containerName} needs recovery.${warning}\n\nStop the Gateway and restore the original engine. Verify that the runtime belongs to this installation and save any files you need.\n\n${confirmPodmanStore ? "If the runtime is still missing, run" : "Then run"}\nopenclaw sandbox recreate --runtime ${containerName}${runtime.kind === "browser" ? " --browser" : ""}${confirmDocker ? " --original-docker-daemon <id>" : ""}${confirmPodmanStore ? " --original-podman-store <path>" : ""}\n\n${cause instanceof Error ? cause.message : String(cause)}`,
     { cause },
   );
 }
@@ -91,10 +96,10 @@ function unpinnedDockerRecovery(runtimes: Runtime[], other?: { error: unknown })
       `openclaw sandbox recreate --runtime ${entry.containerName}${kind === "browser" ? " --browser" : ""} --original-docker-daemon <id>`,
   );
   const detail = other
-    ? `\n\nAdditional recovery is required.\n${other.error instanceof Error ? other.error.message : String(other.error)}`
+    ? `\n\nAdditional recovery is required.\n${(other.error instanceof Error ? other.error.message : String(other.error)).replace(`\n\n${previousWorkspaceWarning}`, "")}`
     : "";
   return new Error(
-    `Shared sandbox recovery is required.\n\nStop the Gateway. For each listed runtime, select its original Docker daemon and confirm its ID with docker info --format '{{.ID}}'. Verify that the runtime belongs to this installation and save any files you need.\n\nRun the matching commands below.\n• ${commands.join("\n• ")}${detail}\n\nRestart the Gateway after completing recovery.`,
+    `Shared sandbox recovery is required.\n\n${previousWorkspaceWarning}\n\nStop the Gateway. For each listed runtime, select its original Docker daemon and confirm its ID with docker info --format '{{.ID}}'. Verify that the runtime belongs to this installation and save any files you need.\n\nRun the matching commands below.\n• ${commands.join("\n• ")}${detail}\n\nRestart the Gateway after completing recovery.`,
     other && { cause: other.error },
   );
 }

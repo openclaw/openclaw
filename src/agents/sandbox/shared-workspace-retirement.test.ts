@@ -1332,12 +1332,17 @@ it.each([false, true])(
       });
     }
     const detail =
-      /Shared sandbox recovery is required\.\n\nStop the Gateway\..*\n\nRun the matching commands below\.\n• openclaw sandbox recreate --runtime old-shared --original-docker-daemon <id>\n• openclaw sandbox recreate --runtime old-browser-shared --browser --original-docker-daemon <id>/u;
+      /Shared sandbox recovery is required\.\n\nUntil recovery finishes, an older sandbox may still be able to read files created in agent and session workspaces\.\n\nStop the Gateway\..*\n\nRun the matching commands below\.\n• openclaw sandbox recreate --runtime old-shared --original-docker-daemon <id>\n• openclaw sandbox recreate --runtime old-browser-shared --browser --original-docker-daemon <id>/u;
     const error = await expectSandboxWorkspaceRecovery(prepare(), detail);
     if (otherFailure) {
       expect(error).toMatchObject({
         administratorError: expect.objectContaining({
           message: expect.stringContaining("previous-podman"),
+        }),
+      });
+      expect(error).not.toMatchObject({
+        administratorError: expect.objectContaining({
+          message: expect.stringMatching(/Until recovery finishes.*Until recovery finishes/su),
         }),
       });
     }
@@ -1434,7 +1439,13 @@ it.each([
     } else {
       await expect(prepare()).resolves.toBeDefined();
     }
-    await expect(remove(name, undefined, {})).rejects.toThrow(/--original-docker-daemon <id>/u);
+    const missingConfirmation = remove(name, undefined, {});
+    await expect(missingConfirmation).rejects.toThrow(/--original-docker-daemon <id>/u);
+    if (generation === "current") {
+      await expect(missingConfirmation).rejects.not.toThrow(/Until recovery finishes/u);
+    } else {
+      await expect(missingConfirmation).rejects.toThrow(/Until recovery finishes/u);
+    }
     await expect(remove(name, undefined, { originalDockerDaemon: "different" })).rejects.toThrow(
       /does not match --original-docker-daemon/u,
     );
@@ -1503,7 +1514,7 @@ it("requires recovery when the original registered shared Podman runtime is miss
   await expect(prepare()).resolves.toBeDefined();
   await expectSandboxWorkspaceRecovery(
     prepare("agent:shared:chat"),
-    /old-shared needs recovery\.\n\nStop the Gateway and restore the original engine.*\nopenclaw sandbox recreate --runtime old-shared --original-podman-store <path>\n\nCheck the original Podman account and storage configuration/su,
+    /old-shared needs recovery\.\n\nUntil recovery finishes, an older sandbox may still be able to read files created in agent and session workspaces\.\n\nStop the Gateway and restore the original engine.*\nopenclaw sandbox recreate --runtime old-shared --original-podman-store <path>\n\nCheck the original Podman account and storage configuration/su,
   );
   await expect(removeSandboxContainer(name)).rejects.toThrow(/--original-podman-store/u);
   await expect(removeSandboxContainer(name, undefined, {})).rejects.toThrow(
