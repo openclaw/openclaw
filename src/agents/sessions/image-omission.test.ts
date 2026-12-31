@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
-import { planImageOmissions } from "./image-omission.js";
+import { measureEntryBytes, planImageOmissions } from "./image-omission.js";
 import type { SessionEntry } from "./session-manager-types.js";
 
 const entry = (id: string, message: unknown) =>
@@ -27,4 +27,13 @@ it.each([
     150,
   );
   expect(plan?.map(({ id }) => id)).toEqual(expected);
+});
+
+it.each([
+  ["photo", [{ type: "image", data: "A".repeat(100), mimeType: "image/jpeg" }]],
+  ["photo saved without its data", [{ type: "image", mimeType: "image/png", omitted: true }]],
+  ["plain text among the blocks", ["text", null, { type: "text", text: "ü" }]],
+])("measures a stored %s like its serialized entry", (_name, content) => {
+  const stored = entry("stored", { role: "toolResult", content, timestamp: 1 });
+  expect(measureEntryBytes(stored)).toBe(Buffer.byteLength(JSON.stringify(stored), "utf8"));
 });

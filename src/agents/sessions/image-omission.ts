@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   type ImageOmission,
   omitMessageImages,
@@ -20,13 +21,15 @@ export function withoutImages(message: AgentMessage, id?: string): AgentMessage 
   return omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) });
 }
 
+function imageDataLength(block: unknown): number {
+  const image = asOptionalRecord(block);
+  return image?.type === "image" && typeof image.data === "string" ? image.data.length : 0;
+}
+
 export function countImageBytes(message: AgentMessage): number {
   return (message.role === "user" || message.role === "toolResult") &&
-    typeof message.content !== "string"
-    ? message.content.reduce(
-        (bytes, block) => bytes + (block.type === "image" ? block.data.length : 0),
-        0,
-      )
+    Array.isArray(message.content)
+    ? message.content.reduce((bytes, block) => bytes + imageDataLength(block), 0)
     : 0;
 }
 
@@ -34,12 +37,12 @@ export function measureEntryBytes(entry: SessionEntry | undefined): number {
   if (
     entry?.type !== "message" ||
     (entry.message.role !== "user" && entry.message.role !== "toolResult") ||
-    typeof entry.message.content === "string"
+    !Array.isArray(entry.message.content)
   ) {
     return Buffer.byteLength(JSON.stringify(entry), "utf8");
   }
   const content = entry.message.content.map((block) =>
-    block.type === "image" ? { ...block, data: "" } : block,
+    imageDataLength(block) > 0 ? { ...block, data: "" } : block,
   );
   return (
     countImageBytes(entry.message) +

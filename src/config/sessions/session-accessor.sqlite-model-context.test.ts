@@ -382,7 +382,7 @@ it("counts the notice for a tool result whose images were already omitted", () =
           toolName: "screenshot",
           content: [
             { type: "text", text: "y".repeat(3000) },
-            { type: "image", data: "A".repeat(6000), mimeType: "image/png" },
+            { type: "image", data: "A".repeat(4500), mimeType: "image/png" },
           ],
           isError: false,
           timestamp: 3,
@@ -393,7 +393,7 @@ it("counts the notice for a tool result whose images were already omitted", () =
         id: "marker",
         parentId: "result",
         customType: IMAGE_OMISSION_CUSTOM_TYPE,
-        data: { omissions: [{ id: "result", savedBytes: 6000 }] },
+        data: { omissions: [{ id: "result", savedBytes: 4500 }] },
       },
     ];
     await replaceTranscriptEvents(scope, events);
