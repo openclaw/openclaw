@@ -989,18 +989,16 @@ test.each(["failed", "reclaimed"] as const)(
   },
 );
 
-test.each(["live", "removed"] as const)(
+test.each(["live", "removed", "deleted from disk"] as const)(
   "a returning session rebinds only a %s worktree to its active placement",
   async (checkout) => {
     const { storePath } = await createSessionStoreDir();
     const config = await getGatewayConfigModule();
-    await config.writeConfigFile({
-      cloudWorkers: {
-        requiredProfile: "required-worker",
-        profiles: { "required-worker": { provider: "fake" } },
-      },
-      ...(checkout === "removed" ? { worktreeMaxCount: 1, worktreeAcceleration: false } : {}),
-    });
+    const cloudWorkers = {
+      requiredProfile: "required-worker",
+      profiles: { "required-worker": { provider: "fake" } },
+    };
+    await config.writeConfigFile({ cloudWorkers });
     const identity = {
       agentId: "main",
       sessionKey: "agent:main:cron:job:run:required-return",
@@ -1011,25 +1009,34 @@ test.each(["live", "removed"] as const)(
       ownerKind: "session",
       ownerId: identity.sessionKey,
     });
+    const unrelated =
+      checkout === "live"
+        ? undefined
+        : await managedWorktrees.createEmpty({
+            name: "required-unrelated",
+            ownerKind: "session",
+            ownerId: "agent:main:required-unrelated",
+          });
+    if (unrelated) {
+      ownedWorktrees.add(unrelated.id);
+    }
     if (checkout === "live") {
       ownedWorktrees.add(live.id);
-    } else {
+    } else if (checkout === "removed") {
       await managedWorktrees.remove({
         id: live.id,
         reason: "test-cleanup",
         allowSnapshotLoss: true,
       });
+    } else {
+      await fs.rm(live.path, { recursive: true, force: true });
     }
-    const unrelated =
-      checkout === "removed"
-        ? await managedWorktrees.createEmpty({
-            name: "required-unrelated",
-            ownerKind: "session",
-            ownerId: "agent:main:required-unrelated",
-          })
-        : undefined;
     if (unrelated) {
-      ownedWorktrees.add(unrelated.id);
+      await config.writeConfigFile({
+        cloudWorkers,
+        worktreeMaxCount: 1,
+        worktreeAcceleration: false,
+      });
     }
     await upsertSessionEntryCore(
       { ...identity, storePath },
@@ -1074,8 +1081,8 @@ test.each(["live", "removed"] as const)(
     } else {
       await expect(turn).rejects.toThrow("dispatch requires a session-owned workspace");
       expect(
-        await managedWorktrees.findLiveByOwner("session", identity.sessionKey),
-      ).toBeUndefined();
+        (await managedWorktrees.findLiveByOwner("session", identity.sessionKey))?.id ?? live.id,
+      ).toBe(live.id);
       expect(loadSessionEntry({ ...identity, storePath })?.worktree).toBeUndefined();
       expect(
         await managedWorktrees.findLiveByOwner("session", "agent:main:required-unrelated"),

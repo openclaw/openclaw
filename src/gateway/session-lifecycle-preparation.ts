@@ -5,6 +5,7 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
+import { worktreePathExists } from "../agents/worktrees/git.js";
 import { prepareSessionEntryMutationDatabases } from "../config/sessions/session-accessor.entry-mutation.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.types.js";
@@ -564,7 +565,8 @@ export async function ensureSessionWorkspaceForPlacement(params: {
       }
       if (params.reuseOnly) {
         const { managedWorktrees } = await loadWorkerPlacementSessionRuntimeModule();
-        if (!(await managedWorktrees.findLiveByOwner("session", target.canonicalKey))) {
+        const live = await managedWorktrees.findLiveByOwner("session", target.canonicalKey);
+        if (!live || !(await worktreePathExists(live.path))) {
           return entry;
         }
       }
