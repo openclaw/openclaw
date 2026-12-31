@@ -44,7 +44,6 @@ import type { SessionPendingInputOwner } from "./session-pending-input-owner.typ
 import {
   isFinalInputCompletion,
   parseSessionPendingInputMessage,
-  stripOwedRecoveryFields,
 } from "./session-pending-input-value.js";
 import type {
   SessionPendingInputCustodyRow,
@@ -761,7 +760,7 @@ export function resolveSessionPendingInputAppend(
     row?.message_json ?? owner.messageJson,
     owner.redeliveredMedia,
   );
-  stripOwedRecoveryFields(input);
+  delete asOptionalRecord(asOptionalRecord(input)?.originFacts)?.sourcePolicy;
   const sourceTool =
     input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
   const requesterRecovery =

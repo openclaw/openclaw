@@ -18,15 +18,9 @@ import type {
   SessionPendingInputRow,
 } from "./session-pending-input.types.js";
 
-export function stripOwedRecoveryFields(message: unknown): void {
-  const origin = asOptionalRecord(asOptionalRecord(message)?.originFacts);
-  delete origin?.sourcePolicy;
-  delete origin?.restartTraceparent;
-}
-
 export function withoutPolicy(messageJson: string): string {
   const message = safeParseJsonRecord(messageJson);
-  stripOwedRecoveryFields(message);
+  delete asOptionalRecord(message?.originFacts)?.sourcePolicy;
   return message ? JSON.stringify(message) : messageJson;
 }
 
@@ -212,12 +206,10 @@ export function projectSessionPendingInput(row: SessionPendingInputRow): Session
     throw new Error("Pending input has an invalid disposition");
   }
   const endCause = readSessionPendingInputEndCause(row);
-  const message = parseSessionPendingInputMessage(row.message_json);
-  delete asOptionalRecord(asOptionalRecord(message)?.originFacts)?.restartTraceparent;
   return {
     id: row.input_id,
     runId: row.run_id,
-    message,
+    message: parseSessionPendingInputMessage(row.message_json),
     acceptedAt: row.accepted_at,
     state: row.state,
     ...(endCause ? { endCause } : {}),

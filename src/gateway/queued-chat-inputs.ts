@@ -556,7 +556,6 @@ export async function continueSessionQueuedInputs(
             text: owedText,
             originFacts: {
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
-              restartTraceparent: normalizeOptionalString(originFacts?.restartTraceparent),
               execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
               sourcePolicy,
