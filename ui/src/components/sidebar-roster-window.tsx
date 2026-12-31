@@ -25,7 +25,7 @@ export function createSidebarRosterWindow<T extends { id: string }>(
       height: () => undefined,
       position: (_id: string) => undefined,
       index: (_id: string) => undefined,
-      measure: (_element: HTMLElement) => {},
+      measure: () => (_element: HTMLElement) => {},
       focus: (_id: string) => {},
     };
   }
@@ -91,10 +91,14 @@ export function createSidebarRosterWindow<T extends { id: string }>(
       return `${virtualizer.getTotalSize()}px`;
     },
     index: (id: string) => items().get(id)?.index,
-    measure: (element: HTMLElement) => {
-      if (element.hasAttribute("data-index")) {
-        virtualizer.measureElement(element);
-      }
+    measure: () => {
+      let element: HTMLElement;
+      onSettled(() => {
+        if (element.hasAttribute("data-index")) {
+          virtualizer.measureElement(element);
+        }
+      });
+      return (node: HTMLElement) => (element = node);
     },
     position: (id: string) => {
       const item = items().get(id);

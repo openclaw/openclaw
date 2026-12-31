@@ -401,7 +401,7 @@ export function SidebarAgentRoster(props: {
         }}
         onFocusIn={() => rosterWindow.focus(card().id)}
         data-index={rosterWindow.index(card().id)}
-        ref={rosterWindow.measure}
+        ref={rosterWindow.measure()}
         data-agent-group={card().id}
         aria-label={card().name}
       >
