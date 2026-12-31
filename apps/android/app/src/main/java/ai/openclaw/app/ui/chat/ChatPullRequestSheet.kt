@@ -330,7 +330,10 @@ private fun ChatPullRequestDetails(
           Icon(ImageVector.vectorResource(pullRequest.stateIcon()), contentDescription = null, modifier = Modifier.size(13.dp), tint = ClawTheme.colors.textMuted)
           Text(pullRequest.stateLabel(), style = meta.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.textMuted)
         }
-        Text("${pullRequest.owner}/${pullRequest.repo} #${pullRequest.number}", Modifier.weight(1f), style = meta, color = ClawTheme.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+          Text("${pullRequest.owner}/${pullRequest.repo}", Modifier.weight(1f, fill = false), style = meta, color = ClawTheme.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(" #${pullRequest.number}", style = meta, color = ClawTheme.colors.textMuted, maxLines = 1)
+        }
         createdAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }?.let {
           Text(
             DateUtils.formatDateTime(context, it, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH),
