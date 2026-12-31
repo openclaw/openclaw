@@ -1,5 +1,6 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
+  createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
   type BuiltChannelInboundEventContext,
   type ChannelBotLoopProtectionFacts,
@@ -355,6 +356,14 @@ export async function dispatchMattermostInboundTurn(
       });
       if (result.visibleReplySent) {
         await markThreadParticipation();
+        if (info.kind === "block" && info.completedReply) {
+          try {
+            await draftStream?.deleteCurrentMessage();
+            hasStreamedPreview = false;
+          } catch (error) {
+            throw createChannelPartialDeliveryError(error, { ...result, visibleReplySent: true });
+          }
+        }
       }
       return result;
     },
