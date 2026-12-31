@@ -282,8 +282,8 @@ export function serve(
       new GitHistory(
         init.config.root,
         undefined,
-        createHostGit((channel, transfer) =>
-          port.postMessage(channel satisfies WorkerMessage, transfer),
+        createHostGit((channel) =>
+          port.postMessage(channel satisfies WorkerMessage, [channel.port]),
         ),
       ),
     ),

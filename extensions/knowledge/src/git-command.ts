@@ -1,10 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-  MessageChannel,
-  receiveMessageOnPort,
-  type MessagePort,
-  type TransferListItem,
-} from "node:worker_threads";
+import { MessageChannel, receiveMessageOnPort, type MessagePort } from "node:worker_threads";
 
 export const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024;
 const REPLY_GRACE_MS = 30_000;
@@ -42,15 +37,13 @@ export const runGitHere: RunGit = ({ argv: [executable, ...args], cwd, input, en
   return { status: result.error ? null : result.status, stdout: result.stdout ?? "" };
 };
 
-export function createHostGit(
-  announce: (channel: GitChannel, transfer: TransferListItem[]) => void,
-): RunGit {
+export function createHostGit(announce: (channel: GitChannel) => void): RunGit {
   let connection: { port: MessagePort; signal: Int32Array } | undefined;
   let nextId = 0;
   const connect = () => {
     const { port1, port2 } = new MessageChannel();
     const signal = new SharedArrayBuffer(4);
-    announce({ type: "git", port: port2, signal }, [port2]);
+    announce({ type: "git", port: port2, signal });
     return { port: port1, signal: new Int32Array(signal) };
   };
   return (command) => {

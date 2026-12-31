@@ -1,0 +1,125 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { runExec, runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { StorageClient } from "./storage-client.js";
+import { createVault, plainAccess, useTestTempDirs } from "./test-support.js";
+
+// mock-isolation: the spawn broker belongs to a running Gateway; only its command entry point is replaced.
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>()),
+  runUtf8CommandWithTimeout: vi.fn(),
+}));
+
+const dirs = useTestTempDirs();
+const command = vi.mocked(runUtf8CommandWithTimeout);
+type Outcome = Awaited<ReturnType<typeof runUtf8CommandWithTimeout>>;
+const outcome = (code: number | null, stdout = ""): Outcome => ({
+  code,
+  stdout,
+  stderr: "",
+  signal: null,
+  killed: false,
+  termination: "exit",
+});
+
+beforeEach(() => {
+  command.mockReset();
+});
+
+async function fixture() {
+  const { config, root } = await createVault(dirs.make("knowledge-git-broker-"));
+  const client = new StorageClient(config);
+  onTestFinished(() => client.close());
+  const save = (title: string) =>
+    client.call("save", plainAccess(), {
+      value: { requestId: randomUUID(), title, type: "concept", body: `${title} body` },
+      actor: "agent",
+    });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  return { client, save, git };
+}
+
+const runLikeBroker: typeof runUtf8CommandWithTimeout = async (argv, options) => {
+  if (typeof options === "number") {
+    throw new TypeError("Expected command options.");
+  }
+  try {
+    const { stdout } = await runExec(argv[0]!, argv.slice(1), {
+      cwd: options.cwd,
+      input: options.input,
+      baseEnv: options.baseEnv,
+      env: options.env,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return outcome(0, stdout);
+  } catch {
+    return outcome(1);
+  }
+};
+
+it("records every worker checkpoint through broker-only commands", async () => {
+  command.mockImplementation(runLikeBroker);
+  const { save, git } = await fixture();
+
+  const first = await save("First");
+  const second = await save("Second");
+
+  expect([first.git?.state, second.git?.state]).toStrictEqual(["committed", "committed"]);
+  expect(git("rev-list", "--count", "HEAD")).toBe("2");
+  expect(git("diff", "--cached", "--name-only")).toBe("");
+  const options = command.mock.calls.map(([, value]) => value);
+  expect(options.length).toBeGreaterThan(0);
+  expect(options.every((value) => typeof value === "object" && value.joinBrokerCleanup)).toBe(true);
+  const listings = command.mock.calls
+    .map(([argv]) => argv)
+    .filter((argv) => argv.includes("ls-tree") || argv.includes("--stage"));
+  expect(listings.length).toBeGreaterThan(0);
+  expect(listings.every((argv) => argv.at(-1)?.startsWith("private/"))).toBe(true);
+});
+
+it("commits in the worker when no spawn broker is available", async () => {
+  command.mockRejectedValue(
+    Object.assign(new Error("Command requires the spawn broker"), {
+      code: "ERR_SPAWN_BROKER_UNAVAILABLE",
+    }),
+  );
+  const { save, git } = await fixture();
+
+  expect((await save("Local")).git?.state).toBe("committed");
+  expect(git("rev-list", "--count", "HEAD")).toBe("1");
+});
+
+it("keeps the saved record and commits it later when a brokered command fails", async () => {
+  command.mockResolvedValue(outcome(null));
+  const { save, git } = await fixture();
+
+  const interrupted = await save("Interrupted");
+  expect(interrupted.state).toBe("published");
+  expect(interrupted.git?.state).toBe("pending");
+
+  command.mockImplementation(runLikeBroker);
+  await save("Recovered");
+  expect(git("rev-list", "--count", "HEAD")).toBe("2");
+});
+
+it("closing the store cancels a running brokered command", async () => {
+  const started = Promise.withResolvers<void>();
+  command.mockImplementation(async (_argv, options) => {
+    started.resolve();
+    const signal = typeof options === "object" ? options.signal : undefined;
+    await new Promise<void>((resolve) => {
+      signal?.addEventListener("abort", () => resolve(), { once: true });
+    });
+    return { ...outcome(null), termination: "signal" };
+  });
+  const { client, save } = await fixture();
+  const saving = save("Closing");
+  const settled = expect(saving).rejects.toThrow("Knowledge storage stopped");
+  await started.promise;
+
+  await client.close();
+
+  await settled;
+});
