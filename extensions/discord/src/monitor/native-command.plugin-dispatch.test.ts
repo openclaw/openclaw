@@ -21,7 +21,22 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import * as sessionStore from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  registerSessionBindingAdapter,
+  unregisterSessionBindingAdapter,
+  type SessionBindingAdapter,
+} from "openclaw/plugin-sdk/thread-bindings-session-runtime";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 import { dispatchDiscordNativeAgentReply } from "./native-command-agent-reply.js";
 import * as nativeCommandRoute from "./native-command-route.js";
@@ -303,7 +318,7 @@ describe("Discord native plugin command dispatch", () => {
     );
     vi.spyOn(commandStatus, "resolveDirectStatusReplyForSession").mockImplementation(statusReply);
     vi.spyOn(nativeCommandRoute, "resolveDiscordNativeInteractionRouteState").mockImplementation(
-      (params) =>
+      async (params) =>
         createRouteState({
           sessionKey: params.channelContext.isDirectMessage
             ? `agent:main:discord:dm:${params.interaction.user?.id ?? "owner"}`
@@ -346,7 +361,7 @@ describe("Discord native plugin command dispatch", () => {
       ...sourceCfg,
       session: { dmScope: "per-channel-peer" },
     } as OpenClawConfig;
-    const resolveRouteState = vi.fn((params: { cfg: OpenClawConfig }) =>
+    const resolveRouteState = vi.fn(async (params: { cfg: OpenClawConfig }) =>
       createRouteState({
         sessionKey:
           params.cfg.session?.dmScope === "per-channel-peer"
@@ -371,6 +386,42 @@ describe("Discord native plugin command dispatch", () => {
       2,
       expect.objectContaining({ sessionKey: "agent:main:discord:direct:owner" }),
     );
+  });
+
+  it.each([
+    { bound: true, target: "agent:main:private:sealed" },
+    { bound: false, target: "agent:main:discord:direct:owner" },
+  ])("runs a DM command in the session the DM uses (bound=$bound)", async ({ bound, target }) => {
+    vi.mocked(nativeCommandRoute.resolveDiscordNativeInteractionRouteState).mockRestore();
+    const scope = { channel: "discord", accountId: "default" };
+    const adapter: SessionBindingAdapter = {
+      ...scope,
+      listBySession: () => [],
+      resolveByConversation: ({ conversationId }) =>
+        bound && conversationId === "user:owner"
+          ? {
+              bindingId: "private-dm",
+              targetSessionKey: target,
+              targetKind: "session",
+              status: "active",
+              boundAt: 1,
+              conversation: { ...scope, conversationId },
+            }
+          : null,
+    };
+    const command = await createNativeCommand(
+      { ...createConfig(), session: { dmScope: "per-channel-peer" } },
+      { name: "private", description: "Private session.", acceptsArgs: true },
+    );
+    registerSessionBindingAdapter(adapter);
+    onTestFinished(() => unregisterSessionBindingAdapter({ ...scope, adapter }));
+    interaction.options.getString.mockReturnValue("status");
+
+    await command.run(interaction);
+
+    expect(dispatchReply.mock.calls[0]?.[0].ctx).toMatchObject({
+      CommandTargetSessionKey: target,
+    });
   });
 
   it("carries the built-in catalog winner through the interaction", async () => {
@@ -408,7 +459,7 @@ describe("Discord native plugin command dispatch", () => {
   it("passes the configured binding agent to plugin-owned Discord command sessions", async () => {
     const pluginSessionKey = "plugin-binding:openclaw-codex-app-server:dm";
     vi.spyOn(nativeCommandRoute, "resolveDiscordNativeInteractionRouteState").mockImplementation(
-      () => ({
+      async () => ({
         ...createRouteState({ bound: true, sessionKey: pluginSessionKey, agentId: "main" }),
         configuredBinding: {
           statefulTarget: {

@@ -3,6 +3,7 @@ import { resolveConfiguredBindingRoute } from "openclaw/plugin-sdk/conversation-
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { BaseComponentInteraction, CommandInteraction } from "../internal/discord.js";
+import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
 import type { resolveDiscordNativeInteractionChannelContext } from "./native-interaction-channel-context.js";
 import {
   buildDiscordRoutePeer,
@@ -21,16 +22,33 @@ type DiscordNativeInteractionRouteState = {
   configuredBinding: ConfiguredBindingResolution | null;
 };
 
-export function resolveDiscordNativeInteractionRouteState(params: {
+export async function resolveDiscordNativeInteractionRouteState(params: {
   cfg: OpenClawConfig;
   accountId: string;
   interaction: CommandInteraction | BaseComponentInteraction;
   channelContext: Awaited<ReturnType<typeof resolveDiscordNativeInteractionChannelContext>>;
   threadBindings?: ThreadBindingManager;
   conversationId?: string;
-}): DiscordNativeInteractionRouteState {
+}): Promise<DiscordNativeInteractionRouteState> {
   const { channelContext, interaction } = params;
   const conversationId = params.conversationId ?? channelContext.rawChannelId;
+  if (!interaction.guild && interaction.user) {
+    const { effectiveRoute, boundSessionKey, configuredBinding } =
+      await resolveDiscordPreflightRoute({
+        preflight: { cfg: params.cfg, accountId: params.accountId, data: {} },
+        author: interaction.user,
+        isDirectMessage: channelContext.isDirectMessage,
+        isGroupDm: channelContext.isGroupDm,
+        messageChannelId: conversationId,
+        memberRoleIds: channelContext.memberRoleIds,
+        earlyThreadParentId: channelContext.threadParentId,
+      });
+    return {
+      effectiveRoute,
+      boundSessionKey: normalizeOptionalString(boundSessionKey),
+      configuredBinding,
+    };
+  }
   const threadBinding = channelContext.isThreadChannel
     ? params.threadBindings?.getByThreadId(channelContext.rawChannelId)
     : undefined;

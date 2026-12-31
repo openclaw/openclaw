@@ -294,18 +294,18 @@ async function dispatchDiscordCommandInteraction(
       conversationId: rawChannelId || "unknown",
       threadBindings,
     }));
-  const canBypassConfiguredAcpGuildGuards = () => {
+  const canBypassConfiguredAcpGuildGuards = async () => {
     if (!interaction.guild || !shouldBypassConfiguredAcpGuildGuards(commandName)) {
       return false;
     }
-    const routeState = getNativeRouteState();
+    const routeState = await getNativeRouteState();
     return (
       routeState.effectiveRoute.matchedBy === "binding.channel" ||
       routeState.boundSessionKey != null ||
       routeState.configuredBinding != null
     );
   };
-  if (channelAccess.channelDenial && !canBypassConfiguredAcpGuildGuards()) {
+  if (channelAccess.channelDenial && !(await canBypassConfiguredAcpGuildGuards())) {
     return reject(
       channelAccess.channelDenial === "disabled"
         ? "This channel is disabled."
@@ -380,7 +380,7 @@ async function dispatchDiscordCommandInteraction(
       sender,
       ownerAllowListConfigured: channelAccess.ownerAllowList != null,
     });
-    if (!commandAuthorized && !canBypassConfiguredAcpGuildGuards()) {
+    if (!commandAuthorized && !(await canBypassConfiguredAcpGuildGuards())) {
       return reject("You are not authorized to use this command.", true);
     }
   }
@@ -388,7 +388,7 @@ async function dispatchDiscordCommandInteraction(
   if (policy?.isCurrent() === false) {
     return reject("Access policy changed. Try this interaction again.", true);
   }
-  const routeState = getNativeRouteState();
+  const routeState = await getNativeRouteState();
   const effectiveRoute = routeState.effectiveRoute;
   const { ctxPayload, sessionKey, commandTargetSessionKey } =
     await buildDiscordNativeInteractionContext({
