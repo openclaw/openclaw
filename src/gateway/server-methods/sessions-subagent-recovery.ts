@@ -31,7 +31,6 @@ import {
   readRecoveryCheckpoint,
   recoveryTarget,
 } from "../../agents/subagents/registry/subagent-run-recovery-control.js";
-import { buildSubagentStandingInstructions } from "../../agents/subagents/spawn/subagent-system-prompt.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import {
@@ -470,8 +469,6 @@ async function recover(
       checkpoint,
       resume,
       caller,
-      child,
-      cfg,
       failedTask,
     };
   };
@@ -507,8 +504,7 @@ async function recover(
       }
     );
   }
-  const { actions, original, assertCurrent, checkpoint, resume, caller, child, cfg, failedTask } =
-    offer;
+  const { actions, original, assertCurrent, checkpoint, resume, caller, failedTask } = offer;
   if (action === "inspect") {
     return { status: "available", actions, target, ...(pending && receipt ? { pending } : {}) };
   }
@@ -583,14 +579,6 @@ async function recover(
             disableMessageTool: true,
             lane: AGENT_LANE_SUBAGENT,
             timeout: run.runTimeoutSeconds,
-            ...(undispatched
-              ? {
-                  extraSystemPrompt: buildSubagentStandingInstructions({
-                    childDepth: child.entry.spawnDepth,
-                    maxSpawnDepth: cfg.agents?.defaults?.subagents?.maxSpawnDepth,
-                  }),
-                }
-              : {}),
             message:
               failedTask?.text ??
               "Continue from your recorded pause. Use completed results already in this conversation; do not repeat finished or uncertain actions. If input or approval is still needed, stop and report what is missing.",

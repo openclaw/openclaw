@@ -111,6 +111,7 @@ it.each([
     const retry = scenario.endsWith("retry");
     const action = retry ? "retry" : scenario === "takeover" ? "takeover" : "resume";
     const childModels: unknown[] = [];
+    const retryInputs: { taskCopies: number; instructionBlocks: number }[] = [];
     const spawned = createDeferred<SpawnReceipt>();
     const finish = createDeferred();
     const settle = createDeferred();
@@ -150,6 +151,12 @@ it.each([
         } else {
           const selected = asOptionalRecord(JSON.parse(raw))?.model;
           childModels.push(selected);
+          if (retry) {
+            retryInputs.push({
+              taskCopies: raw.split(task).length - 1,
+              instructionBlocks: raw.match(/(?<!#)# Subagent Context/g)?.length ?? 0,
+            });
+          }
           if (!retry && (childModels.length === 1 || scenario === "second-pause")) {
             writeToolCall(response, "sessions_yield", {
               waitFor: "message",
@@ -867,6 +874,9 @@ it.each([
         expectReleased();
         return;
       }
+      const retryDispatch = retry
+        ? vi.spyOn(dispatch, "dispatchGatewayMethodInProcess")
+        : undefined;
       await expect(
         gateway.client.request("sessions.subagentRecovery", recovery),
       ).resolves.toMatchObject({ status: "accepted" });
@@ -937,6 +947,13 @@ it.each([
       }
       finish.resolve();
       if (retry) {
+        expect(retryInputs).toEqual([{ taskCopies: 1, instructionBlocks: 1 }]);
+        const requests = retryDispatch?.mock.calls.filter(
+          ([method, params]) => method === "agent" && params.sessionKey === childSessionKey,
+        );
+        expect(requests?.map(([, params]) => Object.hasOwn(params, "extraSystemPrompt"))).toEqual([
+          false,
+        ]);
         const consumed = await readSessionSubmittedInput(scope, runId + ":user", {
           includeSource: true,
         });
