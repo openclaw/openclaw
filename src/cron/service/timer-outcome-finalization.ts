@@ -138,7 +138,10 @@ export async function finalizeCompletedCronRunOutcomes(
             waitForAbortSignal(shutdown, decision).then(() => "stopped" as const),
           ])
         : await decision;
-      const notSent = typeof settled === "object" && settled.deliveryNotStarted === true;
+      const notSent =
+        typeof settled === "object" &&
+        settled.deliveryNotStarted === true &&
+        result.deliveryAttempted === undefined;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
