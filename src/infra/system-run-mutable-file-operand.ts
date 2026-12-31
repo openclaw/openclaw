@@ -1084,7 +1084,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         }
         next = argv[index] ?? "";
       }
-      const diagnostic = next.replaceAll("_", "-");
+      const diagnostic = next.startsWith("--") ? next.replaceAll("_", "-") : next;
       if (
         (index === argv.length - 1 &&
           (INTERPRETER_INFO_FLAGS.has(next) ||
