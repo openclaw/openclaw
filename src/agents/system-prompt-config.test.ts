@@ -162,6 +162,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(await docsPrompt(local, codeMode)).toContain(
       'call `read({ path: "openclaw-docs://index" })` inside `exec`',
     );
+    const deferred = { toolNames: ["dispatch_action"], capabilityToolNames: ["read"] };
+    expect(await docsPrompt(local, deferred)).toContain(
+      'call `dispatch_action` with `{"id":"read","args":{"path":"openclaw-docs://index"}}`',
+    );
+    expect(await docsPrompt(local, { ...deferred, deferredToolsDirectlyCallable: true })).toContain(
+      "`read` on openclaw-docs://index",
+    );
     const web = await docsPrompt(local, { toolNames: ["read", "web_fetch"] });
     expect(web).toContain("read the docs mirror first when a web tool exists");
     expect(web).not.toContain(local);
