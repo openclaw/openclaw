@@ -153,19 +153,19 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   return record as StoredDurableComposerDraft;
 }
 
-export function hasDraftInput(record: StoredDurableComposerDraft): boolean {
+export function isActiveDraft(
+  record: StoredDurableComposerDraft,
+  purpose: "presence" | "retention",
+): boolean {
   return Boolean(
     record.text ||
     record.goalMode ||
     record.replyTarget ||
     record.attachments.length > 0 ||
     record.questionDrafts?.length ||
-    record.selectionAnnotations?.length,
+    record.selectionAnnotations?.length ||
+    (purpose === "retention" && (record.modelSelection || record.permissionMode)),
   );
-}
-
-export function isActiveDraft(record: StoredDurableComposerDraft): boolean {
-  return hasDraftInput(record) || Boolean(record.modelSelection || record.permissionMode);
 }
 
 function restoreStoredDraft(
@@ -201,7 +201,7 @@ function restoreStoredDraft(
 }
 
 export function storedDraftResult(current: StoredDurableComposerDraft | null) {
-  if (!current || !isActiveDraft(current)) {
+  if (!current || !isActiveDraft(current, "retention")) {
     return {
       status: "not-found" as const,
       ...(current ? { revision: current.revision, writeId: current.writeId } : {}),
