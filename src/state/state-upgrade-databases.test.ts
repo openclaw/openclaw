@@ -346,12 +346,14 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
   "checks the temporary parent before opening either kind of preview snapshot",
   async () => {
     const { store, discover, expectUnchanged } = createCustomPreviewStore();
-    const parent = path.join(fs.realpathSync(dirs.make("state-preview-parent-")), "tmp");
-    fs.mkdirSync(parent);
+    const base = fs.realpathSync(dirs.make("state-preview-parent-"));
+    const parent = path.join(base, "volume", "tmp");
+    fs.mkdirSync(parent, { recursive: true });
     fs.chmodSync(parent, 0o770);
-    const alias = path.join(path.dirname(parent), "alias");
+    const alias = path.join(base, "alias");
     fs.symlinkSync(parent, alias, "dir");
-    vi.stubEnv("TMPDIR", path.relative(process.cwd(), alias));
+    const relative = path.relative(process.cwd(), alias);
+    vi.stubEnv("TMPDIR", relative);
     const options = { temporary: true, agentDatabases: true } as const;
     const prepare = () => sqliteSource.prepareArtifactPreservingSqliteRead(store);
     const refused = /writable by group or others.*set TMPDIR/s;
@@ -360,6 +362,7 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
     expect(fs.readdirSync(parent)).toEqual([]);
 
     fs.chmodSync(parent, 0o1770);
+    vi.stubEnv("TMPDIR", `${relative}/../tmp`);
     const allocate = vi.spyOn(fs, "mkdtempSync");
     const lstatSync = fs.lstatSync;
     const foreignUid = process.geteuid?.() === 1 ? 2 : 1;
