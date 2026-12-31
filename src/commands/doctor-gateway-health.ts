@@ -119,9 +119,22 @@ function formatGatewayHealthDiagnostic(value: unknown): string {
   return scrubDoctorErrorMessage(sanitizeTerminalText(redactSensitiveUrlLikeString(raw)));
 }
 
+function gatewayStatusCommand(
+  cfg: OpenClawConfig,
+  options: { deep?: boolean; env?: NodeJS.ProcessEnv } = {},
+): string {
+  const command =
+    cfg.gateway?.mode === "remote"
+      ? "openclaw gateway call status"
+      : options.deep
+        ? "openclaw gateway status --deep"
+        : "openclaw gateway status";
+  return formatNonDevRecoveryCommand(command, options.env);
+}
+
 function gatewayCrashFinding(
   crashes: readonly GatewayCrashRecord[],
-  env?: NodeJS.ProcessEnv,
+  statusCommand: string,
 ): HealthFinding[] {
   const now = Date.now();
   const recent = crashes.filter((crash) => now - crash.detectedAtMs <= 24 * 60 * 60_000);
@@ -135,7 +148,7 @@ function gatewayCrashFinding(
           category: "fix-now",
           message: `Gateway ended unexpectedly ${relevant.length} time(s):\n${relevant.map((crash) => `${new Date(crash.detectedAtMs).toISOString()}: ${formatGatewayHealthDiagnostic(formatGatewayCrash(crash))}`).join("\n")}`,
           path: "gateway",
-          fixHint: `Inspect \`${formatNonDevRecoveryCommand("openclaw gateway status", env)}\` and Gateway or supervisor logs for the recorded exits. A healthy successor does not erase a previous crash.`,
+          fixHint: `Inspect \`${statusCommand}\` and Gateway or supervisor logs for the recorded exits. A healthy successor does not erase a previous crash.`,
           docsUrl: "https://docs.openclaw.ai/gateway/restart-recovery#unexpected-exits",
         },
       ]
@@ -147,14 +160,17 @@ async function readLocalGatewayCrashFindings(cfg: OpenClawConfig, env?: NodeJS.P
     return [];
   }
   try {
-    return gatewayCrashFinding(await readGatewayRecentCrashesAsync(env), env);
+    return gatewayCrashFinding(
+      await readGatewayRecentCrashesAsync(env),
+      gatewayStatusCommand(cfg, { env }),
+    );
   } catch (error) {
     return [
       {
         checkId: "core/doctor/gateway-health",
         severity: "warning" as const,
         message: `Gateway crash history unavailable: ${formatGatewayHealthDiagnostic(error)}`,
-        fixHint: `Inspect \`${formatNonDevRecoveryCommand("openclaw gateway status --deep", env)}\` using the same profile and account.`,
+        fixHint: `Inspect \`${gatewayStatusCommand(cfg, { deep: true, env })}\` using the same profile and account.`,
       },
     ];
   }
@@ -254,7 +270,12 @@ export async function collectGatewayHealthFindings(
       }),
     );
     if (mode === "remote") {
-      findings.push(...gatewayCrashFinding(status.recentCrashes ?? [], ctx.env));
+      findings.push(
+        ...gatewayCrashFinding(
+          status.recentCrashes ?? [],
+          gatewayStatusCommand(ctx.cfg, { env: ctx.env }),
+        ),
+      );
     }
     const sqliteWalWarning = formatSqliteWalHealthWarning(status.sqliteWal);
     const renewal = formatTlsRenewalHealthLine(status);
@@ -316,7 +337,7 @@ export async function collectGatewayHealthFindings(
             fixHint:
               mode === "remote"
                 ? "Verify the remote Gateway URL, network path, TLS settings, and credentials."
-                : `Inspect the service with \`${formatNonDevRecoveryCommand("openclaw gateway status --deep", ctx.env)}\`, or run \`${formatNonDevRecoveryCommand("openclaw doctor", ctx.env)}\` for guided checks.`,
+                : `Inspect the service with \`${gatewayStatusCommand(ctx.cfg, { deep: true, env: ctx.env })}\`, or run \`${formatNonDevRecoveryCommand("openclaw doctor", ctx.env)}\` for guided checks.`,
           };
     return [...historyFindings, warning(diagnostic.message, diagnostic.fixHint)];
   }
@@ -381,11 +402,12 @@ export async function checkGatewayHealth(params: {
   cfg: OpenClawConfig;
   onFinding?: (finding: HealthFinding) => void;
 }): Promise<{ healthOk: boolean; authenticated: boolean; status?: StatusSummary }> {
+  const statusCommand = gatewayStatusCommand(params.cfg, { deep: true });
   const report = (
     message: string,
     title: string,
     category: HealthFinding["category"] = "fix-now",
-    fixHint = `Run ${formatNonDevRecoveryCommand("openclaw gateway status --deep")} using the same profile and account, inspect the reported startup errors, then rerun Doctor.`,
+    fixHint = `Run ${statusCommand} using the same profile and account, inspect the reported startup errors, then rerun Doctor.`,
   ) => {
     if (params.onFinding) {
       params.onFinding({
@@ -426,6 +448,7 @@ export async function checkGatewayHealth(params: {
         serviceMode: isServiceRepairExternallyManaged() ? "external" : "native",
       },
       params.runtime,
+      params.onFinding ? "separate" : "inline",
     );
     if (remainingMs === undefined) {
       return { healthOk: true, authenticated: false };
@@ -453,7 +476,10 @@ export async function checkGatewayHealth(params: {
       `Gateway answered status in ${formatDurationSeconds(statusElapsedMs)}; ${diagnostic} diagnostics did not finish within ${formatDurationSeconds(diagnosticsTimeoutMs)}. The host may be slow; this does not mark the Gateway unhealthy.`;
     healthOk = true;
     if (params.cfg.gateway?.mode === "remote") {
-      for (const finding of gatewayCrashFinding(status.recentCrashes ?? [])) {
+      for (const finding of gatewayCrashFinding(
+        status.recentCrashes ?? [],
+        gatewayStatusCommand(params.cfg),
+      )) {
         report(finding.message, "Gateway crashes", finding.category, finding.fixHint);
       }
     }
@@ -462,7 +488,7 @@ export async function checkGatewayHealth(params: {
       note(
         [
           `This command is OpenClaw ${VERSION}; the running Gateway is OpenClaw ${gatewayVersion}.`,
-          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`${formatNonDevRecoveryCommand("openclaw gateway status --deep")}\`.`,
+          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`${statusCommand}\`.`,
           "If this mismatch is unexpected, update PATH so `openclaw` points to the version you want, or reinstall the Gateway service from that same OpenClaw install.",
         ].join("\n"),
         "OpenClaw version mismatch",
