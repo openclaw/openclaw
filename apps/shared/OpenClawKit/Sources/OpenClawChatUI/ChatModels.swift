@@ -735,6 +735,22 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         var replyToId: String?
         /// What the Gateway knew about that message when it recorded the reply.
         var replyToPreview: ReplyPreview?
+        var replyToMessage: ReplyToMessage?
+
+        struct ReplyToMessage: Codable, Hashable, Sendable {
+            let ok: Bool
+            let message: Original
+
+            struct Original: Codable, Hashable, Sendable {
+                let role: String
+                let metadata: ChatReplyAuthor
+
+                enum CodingKeys: String, CodingKey {
+                    case role
+                    case metadata = "__openclaw"
+                }
+            }
+        }
 
         struct Continuation: Codable, Hashable, Sendable {
             let source: String?
@@ -1280,7 +1296,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     humanMentions: self.sourceMetadata?.humanMentions,
                     appContext: self.sourceMetadata?.appContext,
                     replyToId: self.sourceMetadata?.replyToId,
-                    replyToPreview: self.sourceMetadata?.replyToPreview),
+                    replyToPreview: self.sourceMetadata?.replyToPreview,
+                    replyToMessage: self.sourceMetadata?.replyToMessage),
                 forKey: .openClaw)
         }
         try container.encodeIfPresent(self.provenance, forKey: .provenance)
@@ -1372,6 +1389,13 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.replyToId = ChatPayloadDecoding.trimmedNonEmptyString(
             try? container.decodeIfPresent(String.self, forKey: .replyToId))
         self.replyToPreview = try? container.decodeIfPresent(ReplyPreview.self, forKey: .replyToPreview)
+        if let id = self.replyToId,
+           let reply = try? container.decode(ReplyToMessage.self, forKey: .replyToMessage),
+           reply.ok, reply.message.role == "user",
+           reply.message.metadata.id == nil || reply.message.metadata.id == id
+        {
+            self.replyToMessage = reply
+        }
     }
 }
 
