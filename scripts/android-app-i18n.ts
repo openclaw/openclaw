@@ -515,6 +515,10 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
     new Set(["${endpoint.host}:${endpoint.port}"]),
   ],
   [
+    "apps/android/app/src/main/java/ai/openclaw/app/ui/SessionPresentation.kt",
+    new Set(["H:mm", "h:mm"]),
+  ],
+  [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarShell.kt",
     new Set(["sidebar-content-translation"]),
   ],
