@@ -121,7 +121,7 @@ from `plugins.load.paths` yourself.
 | Docker, Podman, Kubernetes                                            | Replace the image. The first start migrates supported state.                                                                 |
 | [Standalone builds](/install/standalone#update-the-complete-artifact) | Update the desktop app that contains it, or replace the complete directory.                                                  |
 | Distro packages, bootc, rpm-ostree                                    | See [System-package and image-based installs](/install/updating/update-methods#system-package-and-image-based-installs).     |
-| Linux system service under another account                            | See [below](#linux-system-service-run-by-another-account).                                                                   |
+| Linux system service (root-owned npm install)                         | See [below](#linux-system-service-run-by-another-account).                                                                   |
 
 For the macOS app, official container images, and standalone builds, `openclaw update`
 and `openclaw update repair` change nothing and print how to update. Packagers mark an
@@ -205,40 +205,39 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-This covers a root-owned global npm package and a systemd system unit whose
-`User=` is a service account, with state in that account's `HOME` or in the
-unit's `OPENCLAW_STATE_DIR`. Run the update as root:
+For [Bun or pnpm](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun),
+skip `openclaw gateway install --force`. Stop and start the unit with `systemctl`;
+run Doctor as the service account.
 
-```bash
-sudo openclaw update --yes
-```
+**Root-owned global npm installs:** For standard and custom prefixes, use the
+[Gateway runbook](/gateway#supervision-and-service-lifecycle). In the same root shell,
+check the executables and package trees, then run the quoted absolute-path command
+with `OPENCLAW_SYSTEMD_UNIT` set to your unit. Select versions with `--tag <version>`.
+State stays in the service account's `HOME` or `OPENCLAW_STATE_DIR`.
 
-`--tag <version>` selects a version. If several units run this package, use
-`sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
-
-Root replaces only the package and restarts the unit. The service then migrates its own
-state when it starts. Run plugin maintenance and Doctor as the service account with the
+Root replaces the package and restarts the unit. The service migrates its state.
+Run plugin maintenance and Doctor as the service account with the
 unit's profile and state settings, **never as root**. Updates by another non-root account
 are refused.
 
 - `runuser` from util-linux must be installed.
-- After a restart, the CLI waits up to 20 minutes for the Gateway to answer
-  [`/startupz`](/gateway/health#http-checks). If it never starts, the CLI restores the
-  previous package. That does not undo migrated state; if the previous version cannot
-  start, restore your backup.
-- With `--no-restart`, only the package is replaced; restart the unit yourself.
-- Automatic core updates do not start when the service account cannot write the
-  package. Run `openclaw update status` as the service account to see the reason,
-  service and version.
+- After restart, OpenClaw waits up to 20 minutes for [`/startupz`](/gateway/health#http-checks).
+  If startup fails, it tries to restore the previous package, not migrated state.
+  If restoration is unverified, check the unit status and journal below. If the old
+  version cannot start, restore your backup.
+- With `--no-restart`, only the package changes; restart the unit yourself.
+- Automatic core updates require service-account write access to the package.
+  Check `openclaw update status` as that account.
 
 ```bash
 sudo systemctl status openclaw-gateway.service
 sudo journalctl -u openclaw-gateway.service
 ```
 
-If a wrapper script replaces the unit's `ExecStart`, a root update refuses and
-prints the commands to run instead. If the wrapper only loads environment values, keep
-a direct Node/OpenClaw `ExecStart` and put those values in an operator-owned `EnvironmentFile=` drop-in.
+For npm updates, `ExecStart=` must start with an absolute Node or compatible Bun path,
+not a launcher or wrapper. See [launcher recovery](/gateway#supervision-and-service-lifecycle).
+Move environment-only wrapper values to an operator-owned `EnvironmentFile=`
+drop-in; for other wrappers, follow the refused update's instructions.
 
 Before a significant update, create a verified backup as the service account.
 
@@ -246,7 +245,8 @@ Before a significant update, create a verified backup as the service account.
 
 OpenClaw does not install this timer; an administrator can create it. Use absolute,
 root-owned paths for Node and `openclaw.mjs`. The service account must not be able to
-write to their parent directories or to the package manager on `PATH`.
+write to their parent directories or to the package manager on `PATH` or beside the
+OpenClaw installation.
 
 `/etc/systemd/system/openclaw-update.service`, owned by root:
 

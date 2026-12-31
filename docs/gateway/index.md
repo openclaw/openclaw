@@ -247,12 +247,75 @@ The service is a Scheduled Task named `OpenClaw Gateway`, or `OpenClaw Gateway (
 
   <Tab title="Linux (system service)">
 
-For a shared or always-on host, save the user unit example as `/etc/systemd/system/openclaw-gateway[-<profile>].service`. Adjust `ExecStart=` and add the account that owns the OpenClaw state:
+For a new unit, copy the user example to `/etc/systemd/system/openclaw-gateway[-<profile>].service`. In `[Service]`, set `User=` to the non-root account that owns the Gateway state and config (`gateway` in the examples). For repairs, keep the existing `User=`.
+
+For a **root-owned global npm install**, use the npm section below.
+
+**For other installs**, including [Bun-only](/install/bun#bun-only-installs), replace `ExecStart=` with the absolute path to the service account's installed `openclaw` command and the Gateway arguments:
 
 ```ini
 [Service]
-User=<user>
+User=gateway
+ExecStart="/path/to/openclaw" gateway --port 18789
 ```
+
+The launcher can start the Gateway, but root package updates require `ExecStart=` to begin with an absolute Node or compatible Bun path. For Bun or pnpm, follow the [system-service update notes](/install/updating#linux-system-service-run-by-another-account).
+
+**Root-owned global npm installs only**
+
+Use a trusted root login and `PATH`. **Before running Node, npm or OpenClaw as root**, verify every executable and its code, including the entire OpenClaw package and nested `node_modules`. Require absolute, root-owned paths, including symlinks and targets. The service account must not be able to modify them or write to any parent directory.
+
+The updater can prefer `<prefix>/bin/npm` or fall back to `PATH` (including for some version managers). It can also probe pnpm. Check both locations even if system npm is first on `PATH`. Use installation records, not npm, to substitute your OpenClaw prefix:
+
+```bash
+prefix="/usr/local"
+namei -l "$(command -v node)" "$(command -v npm)" "$prefix/bin" "$prefix/lib/node_modules/openclaw/openclaw.mjs"
+for file in "$prefix/bin/node" "$prefix/bin/npm"; do
+  if [ -e "$file" ] || [ -L "$file" ]; then namei -l "$file"; fi
+done
+if command -v pnpm >/dev/null; then namei -l "$(command -v pnpm)"; fi
+```
+
+Check OpenClaw and **each** package manager's code tree with GNU find and Bash. Substitute all physical directories without trailing slashes:
+
+```bash
+for tree in "/usr/local/lib/node_modules/openclaw" "/usr/local/lib/node_modules/npm"; do
+  find -P "$tree" \( ! -user root -o ! -type l -perm /022 -o \
+    -type l ! -exec bash -c '
+      target=$(realpath -e -- "$2") && [[ $2 != "$1" && $target == "$1/"* ]]
+    ' _ "$tree" {} \; \) -print
+done
+```
+
+**Stop** on any error, unexpected permissions or output from `find`. It reports non-root owners, group or other write access (excluding symlink modes), symlinked roots and links that fail to resolve inside their tree. Check ACLs and intermediate symlink paths separately. For split installations, verify dependencies outside the trees with your distribution's package manager. If unsure, use a root-owned system Node and reinstall from a trusted source, then repeat both checks.
+
+For a custom `--prefix`, set `export npm_config_prefix="/your/install/prefix"` before the probe.
+
+From that root shell, check both paths as the unit's `User=` (replace `gateway` with that account):
+
+```bash
+sh -ec '
+  [ "$(id -u)" = 0 ] || { echo "Use the root installation environment" >&2; exit 1; }
+  modules=$(npm root -g)
+  entry="$modules/openclaw/openclaw.mjs"
+  [ -f "$entry" ] || { echo "Missing $entry; check the npm prefix" >&2; exit 1; }
+  node=$(node -p "process.execPath")
+  runuser -u gateway -- "$node" "$entry" --version >&2
+  printf "%s\n" "$node" "$entry"
+'
+```
+
+Proceed only if the version appears and both printed paths match the installation you checked. If Node is private to root, put a compatible root-owned system Node first on `PATH` and repeat both checks with the same npm prefix. If the package is also private, reinstall the same version under a shared, root-owned prefix and repeat both checks there.
+
+Replace `ExecStart=` using the two verified paths. Keep the quotes:
+
+```ini
+[Service]
+User=gateway
+ExecStart="/usr/local/bin/node" "/usr/local/lib/node_modules/openclaw/openclaw.mjs" gateway run --port 18789
+```
+
+**All installs**
 
 <Warning>
 Use a non-root account. Without `User=`, the Gateway and every command its agents run would run as root.
@@ -262,11 +325,21 @@ OpenClaw reads state and config from that account's home. For other locations, s
 
 Do not install a user service for the same profile or port too. Set `OPENCLAW_SERVICE_REPAIR_POLICY=external` so that Doctor leaves services alone. To repair, stop the unit with `sudo systemctl stop`, run `openclaw doctor --fix` as the `User=` account, then start the unit again.
 
-Enable the unit:
+After setting `ExecStart=`, enable a new unit as root (substitute your unit name):
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now openclaw-gateway[-<profile>].service
+systemctl daemon-reload &&
+  systemctl enable --now openclaw-gateway.service
+```
+
+**Repair and updates: root-owned global npm installs only**
+
+If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the unit as above, keeping its arguments. Before updating as root, repeat all checks above, including both npm locations. Substitute your unit name in **both** `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. The updater manages that unit, but other Gateways sharing the package can restart when they detect its replacement. Keep your profile and update options. For routine updates, repeat the checks, then run only the last command.
+
+```bash
+systemctl daemon-reload &&
+  systemctl restart openclaw-gateway.service &&
+  OPENCLAW_SYSTEMD_UNIT=openclaw-gateway.service "/usr/local/bin/node" "/usr/local/lib/node_modules/openclaw/openclaw.mjs" update --yes
 ```
 
   </Tab>
