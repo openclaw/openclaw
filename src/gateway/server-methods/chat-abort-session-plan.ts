@@ -349,7 +349,9 @@ export function prepareChatSessionAbort(
     }
     if (ownsQueue) {
       params.onStopAuthorized?.(
-        queuedSources.flatMap(({ entry }) => (entry.adapter.kind === "agent" ? [] : [entry.input])),
+        queuedSources.flatMap(({ entry }) =>
+          entry.adapter.kind === "agent" || targetByInput.has(entry.input) ? [] : [entry.input],
+        ),
       );
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {

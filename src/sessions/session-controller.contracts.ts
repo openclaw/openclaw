@@ -620,7 +620,10 @@ export function waitsForChatResult(input: SessionControllerInput): boolean {
 /** A held message lets others pass, the awaited result above all. */
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
-    !(input.phase === "waiting" && input.custody.enqueued && waitsForChatResult(input)) &&
+    !(
+      input.phase === "waiting" &&
+      (input.paused || (input.custody.enqueued && waitsForChatResult(input)))
+    ) &&
     (input.phase !== "replying" || input.retirementRequested === true) &&
     !input.claim?.operation?.admissionRetired
   );
