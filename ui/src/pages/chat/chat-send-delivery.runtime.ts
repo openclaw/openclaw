@@ -349,6 +349,9 @@ export async function sendPreparedChatQueueItem(
         sessionKey,
         sessionId:
           item.sessionId ?? (isVisible() ? (host.currentSessionId ?? undefined) : undefined),
+        ...(options?.queuedSteerSessionId && item.queueMode === "steer"
+          ? { guardedSteer: true as const, sessionId: options.queuedSteerSessionId }
+          : {}),
         agentId: prepared.agentId,
       }));
       if (!sendingItem) {
@@ -451,7 +454,7 @@ export async function sendPreparedChatQueueItem(
             : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,
-          ...(recording || sendingItem.offlineTarget
+          ...(recording || sendingItem.offlineTarget || sendingItem.guardedSteer
             ? { expectedSessionId: recording?.sessionId ?? sendingItem.sessionId }
             : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
