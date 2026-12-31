@@ -163,7 +163,6 @@ describe("readSessionMethodAccess", () => {
       allowed: true,
       requiredScope: "operator.sessions.write",
     });
-    // Unproven absence and another creator's row keep the ownership requirement.
     for (const request of [
       send,
       { ...send, sessionAbsent: true, session: { sharingRole: "member" } },
@@ -179,7 +178,6 @@ describe("readSessionMethodAccess", () => {
         cause: "session-not-owned",
       });
     }
-    // Absence never lends a session writer broad or administrative scope.
     expect(
       readSessionMethodAccess(scoped, { ...send, sessionScope: false, sessionAbsent: true }),
     ).toMatchObject({ allowed: false, cause: "missing-scope", requiredScope: "operator.write" });

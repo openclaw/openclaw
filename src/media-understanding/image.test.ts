@@ -32,7 +32,6 @@ const {
   registerProviderStreamForModelMock,
 } = imageRuntimeMocks;
 
-// OpenAI route selection reads the agent auth store; these tests do not exercise it.
 vi.mock("../agents/auth-profiles/store-runtime.js", async () => ({
   ...(await vi.importActual<typeof import("../agents/auth-profiles/store-runtime.js")>(
     "../agents/auth-profiles/store-runtime.js",
@@ -46,7 +45,6 @@ const {
 } = await import("./image.js");
 const imageModelRuntime = await import("./image-model-runtime.js");
 type ImageRequest = Parameters<typeof describeImageWithModelCore>[0];
-// A provider with one route, so these generic cases skip OpenAI credential-route selection.
 const acme = { provider: "acme", model: "gpt-5.4-mini" };
 const minimax = { provider: "minimax-portal", model: "MiniMax-VL-01" };
 function request(ref = acme, overrides: Partial<ImageRequest> = {}): ImageRequest {
@@ -323,7 +321,6 @@ describe("describeImageWithModelCore", () => {
       source: "profile:amazon-bedrock:default",
       mode: "aws-sdk",
     });
-    // An empty key must bypass the normal key-required boundary.
     requireApiKeyMock.mockImplementation((auth: { apiKey?: string; mode?: string }) => {
       const key = auth.apiKey?.trim();
       if (!key) {
@@ -397,7 +394,6 @@ describe("image runtime cancellation and retries", () => {
   ])(
     "applies caller transforms after retry stripping ($asyncTransform, $replace)",
     async ({ asyncTransform, replace }) => {
-      // The retry stripping is OpenAI-specific, and OpenAI needs a Platform key to pick its route.
       vi.stubEnv("OPENAI_API_KEY", "test-token");
       getApiKeyForModelMock.mockResolvedValue({
         apiKey: "test-token",
@@ -636,7 +632,6 @@ describe("image runtime cancellation and retries", () => {
         await drain;
         await work.drain();
       }
-      // The image runtime resolves the model once, then the shared owner resolves it for auth.
       expect(resolveModelAsyncMock).toHaveBeenCalledTimes(
         { admission: 0, model: 1, credential: 2, "prepared-model": 2, "runtime-auth": 2 }[stage],
       );

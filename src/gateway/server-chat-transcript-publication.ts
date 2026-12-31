@@ -23,7 +23,6 @@ type PendingPublication = {
   terminal?: () => void;
 };
 
-/** Retire committed source bytes immediately, then hand their wire display to durable history. */
 export function createChatTranscriptPublication(params: {
   chatRunState: ChatRunState;
   agentRunSeq: Map<string, number>;
@@ -66,8 +65,6 @@ export function createChatTranscriptPublication(params: {
       if (!pending) {
         return false;
       }
-      // A terminal retains its complete snapshot past normal run cleanup and
-      // supersedes paced text. Each run retains at most these two callbacks.
       pending.terminal = publish;
       return true;
     },
@@ -79,8 +76,6 @@ export function createChatTranscriptPublication(params: {
       clientRunId: string,
       isCurrent: () => boolean,
     ) => {
-      // A detached worker may reuse its correlation id under a new claim.
-      // Retire its old occurrence capabilities with the old text buffer.
       if (chatRunState.runs.get(clientRunId)?.bufferIsCurrent?.() === false) {
         chatRunState.clearRun(clientRunId);
         agentRunSeq.delete(event.runId);
@@ -97,7 +92,6 @@ export function createChatTranscriptPublication(params: {
       const item = items.get(itemId) ?? {};
       const { runId, contextClaimId, lifecycleGeneration } = event;
       const { sessionKey, sessionId } = context;
-      // Capture first admission, never borrow a current claim when a delayed commit arrives.
       item.publishThinkingReceipt ??= (
         messageId: string,
         targetSessionKey?: string,
@@ -143,8 +137,6 @@ export function createChatTranscriptPublication(params: {
         Array.isArray(content) &&
         content.some((block) => asNullableRecord(block)?.type === "thinking")
       ) {
-        // Claimed events retain the source run; shared events use its registered alias.
-        // Their captured authority and target, not unrelated alias buffers, own the receipt.
         for (const itemId of source?.itemId ? [source.itemId] : (event.assistantItemIds ?? [])) {
           const publish =
             chatRunState.runs.get(sourceRunId)?.assistantItems?.get(itemId)
@@ -181,9 +173,6 @@ export function createChatTranscriptPublication(params: {
               currentLink.clientRunId !== clientRunId &&
               currentLink.sessionKey === sessionKey &&
               (currentLink.agentId ?? currentContext?.agentId ?? event.agentId) === event.agentId;
-            // Completion removes these owners; replacement must leave the old
-            // gate before accepting its callbacks. A queued successor has its
-            // own wire run; shifting the head must not release the finishing run.
             return (
               (!currentContext ||
                 currentContext === context ||
@@ -200,14 +189,11 @@ export function createChatTranscriptPublication(params: {
           for (const id of publicationIds) {
             const item = items?.get(id);
             if (item) {
-              // A failed duplicate cannot retract an earlier successful handoff.
               item.published = published || item.published === true;
             }
           }
           if (run.assistantItems === items && run.display) {
             run.display.reset = true;
-            // An undelivered occurrence keeps its live fallback. That restored
-            // text cannot certify retirement to a client that observed a later delta.
             if (!published && publicationIds.some((id) => items?.get(id)?.published === false)) {
               run.liveTextEpoch = {};
             }

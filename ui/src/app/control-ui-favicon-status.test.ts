@@ -161,6 +161,23 @@ it.each([false, true])(
   },
 );
 
+it("keeps an awaited command working without treating the wait as a completed model run", () => {
+  const { sessions } = setup(false);
+  const result = sessions.sessions.state.result!;
+  const row = {
+    ...result.sessions[0]!,
+    hasActiveRun: false,
+    backgroundProcessCount: 1,
+  };
+  visibility("hidden");
+  status("working", () =>
+    sessions.publish({
+      result: { ...result, sessions: [{ ...row, waitingForBackgroundProcess: true }] },
+    }),
+  );
+  status("idle", () => sessions.publish({ result: { ...result, sessions: [row] } }));
+});
+
 it("clears resolved questions, retains pending questions on reconnect and retires the old Gateway", async () => {
   const { harness } = setup();
   await flushMicrotasks();

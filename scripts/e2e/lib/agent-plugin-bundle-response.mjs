@@ -24,7 +24,6 @@ function readToolOutput(value) {
   if (typeof value !== "string") {
     return undefined;
   }
-  // MCP metadata and results use the normal API-content boundary on the model wire.
   const framed = value.match(
     /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\nSource: API\n---\n([\s\S]*)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/u,
   );

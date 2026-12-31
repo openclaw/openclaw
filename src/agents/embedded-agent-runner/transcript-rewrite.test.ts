@@ -127,7 +127,6 @@ it.each([false, true])(
       ).resolves.toEqual(
         keys.map((runId) => ({ runId, state: "consumed", consumedByEventId: copy.id })),
       );
-      // Editing the old user message must not attest to either original source.
       await current.run(() =>
         rewrite(reopened, copy.id, { ...group.message, content: "edited collection" }),
       );
@@ -613,8 +612,6 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
   ])(
     "preserves compaction measurements and identity %j when rewriting keep markers",
     async ({ identity, tokensAfter }) => {
-      // Re-appending entries changes ids; compaction records must follow the new
-      // first-kept entry or future branch reconstruction points at stale ids.
       const {
         sessionManager,
         toolResultEntryId,

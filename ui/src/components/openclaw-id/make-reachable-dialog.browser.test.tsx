@@ -21,7 +21,6 @@ let storedDevice = false;
 afterEach(async () => {
   endFeature();
   vi.restoreAllMocks();
-  // Remove only this flow's real browser key, retaining any other test's custody.
   if (storedDevice) {
     const db = await requestResult(indexedDB.open("openclaw-id", 1));
     try {
@@ -101,6 +100,16 @@ it("retains the setup anchor and gates controls through publication", async () =
   expect(title.getBoundingClientRect().top).toBe(top);
   const saved = page.getByRole("checkbox");
   await expect.element(saved).not.toBeChecked();
+  const { innerWidth, innerHeight } = window;
+  await page.viewport(1280, 360);
+  const footer = body.querySelector("openclaw-modal-actions")!;
+  const box = (element: Element) => element.getBoundingClientRect();
+  body.scrollTop += box(saved.element()).top - box(footer).top - 10;
+  const covered = box(saved.element());
+  expect(covered.top).toBeGreaterThan(box(footer).top);
+  expect(covered.right).toBeLessThan(box(footer.querySelector("button")!).left);
+  expect(document.elementFromPoint(covered.left + 5, covered.top + 5)).toBe(footer);
+  await page.viewport(innerWidth, innerHeight);
   await userEvent.click(alert.getByRole("button", { name: "Dismiss", exact: true }));
   await expect.element(alert).not.toBeInTheDocument();
   await userEvent.click(saved);

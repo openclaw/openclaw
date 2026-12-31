@@ -1,4 +1,3 @@
-// Persists pairing challenges and approved channel account bindings through the shared-state owner.
 import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -257,7 +256,6 @@ export async function upsertChannelPairingRequest(params: {
   accountId: string;
   meta?: Record<string, string | undefined | null>;
   env?: NodeJS.ProcessEnv;
-  /** Extension channels can pass their adapter directly to bypass registry lookup. */
   pairingAdapter?: ChannelPairingAdapter;
 }): Promise<PairingRequestUpsertResult> {
   const accountId = normalizeLowercaseStringOrEmpty(params.accountId) || DEFAULT_ACCOUNT_ID;
@@ -309,7 +307,6 @@ export async function approveChannelPairingCode(
   return code ? resolveChannelPairingRequest(params, { code }, true) : null;
 }
 
-/** Approves a pending request by opaque id without exposing its pairing code. */
 export async function approveChannelPairingRequest(params: {
   channel: PairingChannel;
   requestId: string;
@@ -322,7 +319,6 @@ export async function approveChannelPairingRequest(params: {
     : null;
 }
 
-/** Dismisses a pending request without blocking the sender from requesting again. */
 export async function dismissChannelPairingRequest(params: {
   channel: PairingChannel;
   requestId: string;

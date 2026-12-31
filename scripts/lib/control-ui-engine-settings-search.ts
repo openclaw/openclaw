@@ -4,7 +4,6 @@ import type { MockGatewayWindow } from "../../ui/src/test-helpers/control-ui-e2e
 import type { EngineScenario } from "./control-ui-engine-boot-scenarios.ts";
 import { createEnginePageScenarios } from "./control-ui-engine-page-scenarios.ts";
 
-/** Search needs schema labels before a separately delayed config snapshot can finish. */
 export function createEngineSettingsSearchScenarios(
   baseUrl: string,
   gatewayLatencyMs = 0,

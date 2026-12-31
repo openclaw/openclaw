@@ -1,4 +1,3 @@
-// QA Lab producer proves cron receipts and admitted execution identity through a real mock Gateway.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";

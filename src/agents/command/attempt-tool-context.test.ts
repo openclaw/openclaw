@@ -1,7 +1,42 @@
 import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSenderToolPolicy } from "../sender-tool-policy.js";
+import { resolveSpawnRequesterConversationTarget } from "../spawn-requester-origin.js";
 import { buildCommandAttemptToolContext } from "./attempt-tool-context.js";
+
+it.each(["222", undefined])(
+  "keeps a forwarded spawn on the destination (thread %s)",
+  (threadId) => {
+    const requesterOrigin = {
+      sessionKey: "agent:main:discord:channel:111",
+      messageThreadId: "111",
+    };
+    const to = "channel:222";
+    const context = buildCommandAttemptToolContext({
+      cfg: {},
+      opts: {
+        message: "follow up",
+        sessionKey: "agent:main:discord:channel:222",
+        inputProvenance: { kind: "inter_session", sourceSessionKey: requesterOrigin.sessionKey },
+        deliver: true,
+        to,
+        threadId,
+        requesterOrigin,
+      },
+      messageChannel: "discord",
+      runContext: {},
+      sessionEntry: undefined,
+      spawnedBy: undefined,
+    });
+    expect(context.requesterOrigin).toEqual(requesterOrigin);
+    expect(
+      resolveSpawnRequesterConversationTarget({
+        agentTo: to,
+        agentThreadId: context.messageThreadId,
+      }),
+    ).toEqual({ to, threadId });
+  },
+);
 
 it.each(["id", "name", "username", "e164", "allowed"] as const)(
   "applies %s sender policy to command attempts",

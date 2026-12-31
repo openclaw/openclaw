@@ -12,7 +12,6 @@ import { relaunchGatewayScheduledTask } from "./windows-task-restart.js";
 const spawnMock = vi.hoisted(() => vi.fn());
 const resolvePreferredOpenClawTmpDirMock = vi.hoisted(() => vi.fn(() => os.tmpdir()));
 const resolveTaskScriptPathMock = vi.hoisted(() => vi.fn<(env: NodeJS.ProcessEnv) => string>());
-// Prevent host OEM probes from affecting script encoding assertions.
 const resolveWindowsOemEncodingMock = vi.hoisted(() => vi.fn((): string | null => null));
 
 vi.mock("node:child_process", async () => {
@@ -52,8 +51,6 @@ function executeRestart(command: (line: string) => number, env: NodeJS.ProcessEn
   return { commands, output };
 }
 
-// Execute the emitted batch control flow with native commands stubbed. Unknown
-// syntax fails closed so a newly added branch cannot silently escape the proof.
 function runRestartBatch(script: string, command: (line: string) => number): string[] {
   const lines = script.split(/\r?\n/).map((line) => line.trim());
   const output: string[] = [];
@@ -148,7 +145,6 @@ it("writes a detached schtasks relaunch helper", () => {
   expect(spawnCall[2]).toMatchObject({ detached: true, stdio: "ignore", windowsHide: true });
   expect(unref).toHaveBeenCalledOnce();
   const script = readScript();
-  // ASCII helper scripts stay marker-free UTF-8 bytes.
   expect(script.startsWith("@echo off\r\n")).toBe(true);
   for (const fragment of [
     `Get-Process -Id ${process.pid}`,
@@ -168,7 +164,6 @@ it("writes a detached schtasks relaunch helper", () => {
   }
   expect(script).not.toContain("Get-ScheduledTask");
   if (process.platform === "win32") {
-    // Exercise the actual invocation without restarting a task on the test host.
     fs.writeFileSync(expectDefined(scriptPath, "helper path"), "@exit /b 42\r\n");
     expect(spawnSync(cmdExePath, spawnCall[1], spawnCall[2]).status).toBe(42);
   }
@@ -218,7 +213,6 @@ it("isolates task names from PowerShell observation", () => {
   const observations: string[][] = [];
   for (const taskName of ["OpenClaw Gateway", "OpenClaw Gateway (Bob's work)"]) {
     const result = relaunchGatewayScheduledTask({
-      // Log paths may contain the same text as the task name without affecting observation.
       OPENCLAW_STATE_DIR: path.join(os.tmpdir(), "Bob-restart-logs"),
       OPENCLAW_WINDOWS_TASK_NAME: taskName,
     });
@@ -238,7 +232,6 @@ it("isolates task names from PowerShell observation", () => {
 it("roundtrips marked CJK task names", () => {
   resolveWindowsOemEncodingMock.mockReturnValue("gbk");
   const result = relaunchGatewayScheduledTask({
-    // Keep host paths ASCII; only the task name tests GBK encoding.
     HOME: "C:\\ocw-test",
     USERPROFILE: "C:\\ocw-test",
     OPENCLAW_STATE_DIR: "C:\\ocw-test\\state",
@@ -249,7 +242,6 @@ it("roundtrips marked CJK task names", () => {
   expect(
     raw.toString("latin1").startsWith("@chcp 936 >nul\r\n@rem openclaw-launcher-encoding=gbk\r\n"),
   ).toBe(true);
-  // The old raw-UTF-8 writer would have kept the task name readable here.
   expect(raw.toString("utf8")).not.toContain("隆");
   const script = decodeWindowsLauncherScript({ buffer: raw });
   expect(script.startsWith("@echo off\r\n")).toBe(true);

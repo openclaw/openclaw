@@ -17,14 +17,12 @@ import { resolveProfileActivityViewerId } from "../session-profile-activity-poli
 import { invalidateGatewayPolicyClient } from "./ws-policy-close.js";
 import type { GatewayWsBrowserOrigin, GatewayWsClient } from "./ws-types.js";
 
-/** Retain attested transport facts only for connections governed by browser-origin policy. */
 export function resolveGatewayWsBrowserOrigin(
   params: GatewayWsBrowserOrigin & {
     client: ConnectParams["client"];
     enforceOriginCheckForAnyClient: boolean;
   },
 ): GatewayWsBrowserOrigin | undefined {
-  // Extension origins are bound by device approval, independently of the host allowlist.
   if (isBrowserCopilotClient(params.client) && normalizeChromeExtensionOrigin(params.origin)) {
     return undefined;
   }
@@ -41,10 +39,10 @@ export function resolveGatewayWsBrowserOrigin(
     isLocalClient: params.isLocalClient,
     remoteControlUiIngress: params.remoteControlUiIngress,
     ...(params.openclawIdTunnel ? { openclawIdTunnel: true } : {}),
+    ...(params.managedTailscaleServe ? { managedTailscaleServe: true } : {}),
   };
 }
 
-/** Revocation follows committed publication; unrelated authenticated connections remain live. */
 export function disconnectDisallowedGatewayPolicyClients(
   clients: Iterable<
     Pick<
@@ -80,7 +78,6 @@ export function disconnectDisallowedGatewayPolicyClients(
         if (principal?.kind === "owner" && !isOpenClawIdTunnelPrincipalCurrent(principal)) {
           throw new Error("OpenClaw ID owner connection changed. Reconnect and try again.");
         }
-        // A linked owner device keeps the owner's grants under its person's profile.
         currentRole = openclawIdSubjectRolePolicy(principal, () =>
           resolveOperatorRolePolicyForProfile(client.authenticatedUserProfile?.profileId, cfg),
         );
@@ -94,12 +91,9 @@ export function disconnectDisallowedGatewayPolicyClients(
             currentRole.accessPolicyPlugin !==
               client.internal?.operatorAccessAuthority?.requiredPolicyPlugin);
       } catch {
-        // A retired profile cannot retain its connection's grants.
         roleAuthorityRevoked = true;
       }
     }
-    // A role that now allows a scope this connection lost to its role at connect reconnects it,
-    // so widening applies right away instead of waiting for the person to reconnect.
     const capped = client.internal?.roleCappedScopes;
     const roleAccessWidened =
       capped !== undefined &&
@@ -129,8 +123,6 @@ export function disconnectDisallowedGatewayPolicyClients(
       });
       continue;
     }
-    // A presentation refresh fences new requests without revoking accepted work.
-    // Stronger revocation above still runs for retained, already-fenced sources.
     if (!client.invalidated && client.profileActivity && client.connect) {
       const viewerId = resolveProfileActivityViewerId(
         {

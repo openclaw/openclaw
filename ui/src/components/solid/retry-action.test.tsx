@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { RetryAction } from "./settings-ui.tsx";
-
-let cleanup: (() => void) | undefined;
-afterEach(() => cleanup?.());
 
 it("retains its native button and dispatches the current retry after props change", () => {
   const first = vi.fn();
@@ -14,10 +11,6 @@ it("retains its native button and dispatches the current retry after props chang
     disabled: true,
     label: "Retry",
   });
-  cleanup = () => {
-    view.dispose();
-    view.container.remove();
-  };
   const button = view.container.querySelector("button")!;
   expect(button.className).toBe("btn btn--sm");
   expect(button.hasAttribute("type")).toBe(false);

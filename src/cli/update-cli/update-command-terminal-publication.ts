@@ -60,7 +60,6 @@ export function captureUpdateFinalization(
     interruptedResult: (result: UpdateRunResult) =>
       recordMutableUpdateInterruption(params.opts, result),
     beganSuccessfully: params.result.status === "ok",
-    // Publication follows environment restoration; retain the admitted notice and sentinel scope.
     sentinelOptions: {
       meta: params.controlPlaneUpdateSentinelMeta,
       jsonMode: Boolean(params.opts.json),
@@ -81,7 +80,6 @@ export async function withUpdateProgressSettlement(
       await settle();
     }
   } catch (cause) {
-    // A settled receipt refusal must not bypass owned rollback. Uncertain writers still fence it.
     if (hasCommandProcessCleanupError(cause)) {
       throw cause;
     }
@@ -221,7 +219,6 @@ export async function prepareSettledUpdateCommandResult(
     await reporting.notify(result);
   }
   assertCurrent?.();
-  // Notification can yield. Preserve the finalizer's original observation points.
   const { rolledBack, completedDowntimeMs } = state.readReportingState();
   return prepareUpdateCommandTerminalResult(
     params,
@@ -263,7 +260,6 @@ export function createPostUpdateExceptionResult(
     error instanceof Error &&
     !(params.result.recovery?.serviceRestartSafe === false && params.result.recovery.dataAtRisk)
   ) {
-    // Only known maintenance failures qualify; health does not grant authority.
     const warning = `Gateway activation verified; post-update maintenance needs attention: ${message}`;
     return {
       message: warning,

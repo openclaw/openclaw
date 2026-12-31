@@ -14,7 +14,6 @@ export type BrowserObservationPolicy = Pick<
   "ssrfPolicy" | "browserProxyMode"
 > & { signal?: AbortSignal };
 
-/** Apply the admitted request's navigation policy to the producing documents. */
 async function allowedSources(entries: readonly Observation[], policy: BrowserObservationPolicy) {
   const origins = new Set(entries.flatMap((entry) => entry.observationSource ?? []));
   const allowed = new Set<string>();

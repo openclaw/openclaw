@@ -32,7 +32,6 @@ function response(events: readonly unknown[], open = false) {
   const bytes = new TextEncoder().encode(": keepalive\r\n\r\n" + sse(events));
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      // Split CRLF delimiters, UTF-8 code points, and JSON across transport chunks.
       for (let i = 0; i < bytes.length; i += 7) {
         controller.enqueue(bytes.slice(i, i + 7));
       }
@@ -220,7 +219,6 @@ it.each([
     { state: "available", promptTokens: 30, totalTokens: 33 },
     { state: "available", promptTokens: 30, totalTokens: 33 },
   ],
-  // Without an upstream snapshot, Pi's counters measure the prompt: 50 + 10 + 4.
   [undefined, { state: "available", promptTokens: 64, totalTokens: 76 }],
 ])("keeps an upstream context snapshot %j over its counters", async (upstream, expected) => {
   mockEvents([

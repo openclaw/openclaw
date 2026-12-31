@@ -37,8 +37,6 @@ vi.mock("../../daemon/systemd-stop-policy.js", async (actual) => ({
   readSystemdGatewayStopTimeout: async () => 330_000,
 }));
 
-// Exercise the real client over a socket and apply the Gateway's actual identity
-// predicates, so a diagnostic client cannot accidentally stand in for local control.
 describe("restart verifier local control identity", () => {
   it.each([
     { mode: "token", channelFailure: true, host: "127.0.0.1" },
@@ -300,7 +298,6 @@ describe("restart verifier local control identity", () => {
               delayMs: 1,
             });
             expect(result).toMatchObject({
-              // Plugin load errors are notices; only the channel failure is unhealthy.
               healthy: !channelFailure,
               waitOutcome: channelFailure ? "channel-errors" : "healthy",
               gatewayVersion: "2026.8.1",

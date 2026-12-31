@@ -125,7 +125,6 @@ function ConfigSection(props: SectionFormProps & { section: Section }): SolidJSX
       description: sectionMeta?.description ?? hint?.help ?? node.description ?? "",
     };
   });
-  // Objects the form renders in place leave their help to the section.
   const tiers = createMemo(() =>
     splitConfigSchemaByTier({
       schema: props.section.node,
@@ -167,7 +166,6 @@ function ConfigSection(props: SectionFormProps & { section: Section }): SolidJSX
       `${name?.toLowerCase()} `.startsWith(`${heading} `),
     );
   };
-  // A search result or deep link has to land on open rows.
   const revealTarget = () =>
     props.form.forceAdvancedSection === props.section.path[0] || Boolean(props.form.searchQuery);
   const revealAdvanced = () => props.form.showAdvanced === true || revealTarget();
@@ -212,7 +210,13 @@ function ConfigSection(props: SectionFormProps & { section: Section }): SolidJSX
                     aria-label={t("configForm.sectionHelp", { section: meta().label })}
                     aria-controls={`settings-section-help-popover-${props.section.id}`}
                     aria-haspopup="dialog"
-                    onClick={() => docsPopover.overlay.request(!docsPopover.overlay.open)}
+                    onClick={(event) => {
+                      if (docsPopover.overlay.open) {
+                        docsPopover.hide();
+                      } else if (docsPopover.show() && event.detail === 0) {
+                        docsPopover.overlay.surface.focus({ preventScroll: true });
+                      }
+                    }}
                   >
                     <span aria-hidden="true">
                       <Icon name="circleQuestionMark" />

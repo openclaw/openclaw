@@ -5,10 +5,6 @@ import { sanitizeOpenAICompletionsToolSignature } from "./transcript-sanitize.js
 type ThoughtSignatureSanitizeOptions = {
   allowBase64Only?: boolean;
   includeCamelCase?: boolean;
-  /**
-   * Keep serialized `reasoning.encrypted` details, which Chat Completions routes replay as
-   * `reasoning_details` rather than as a Gemini thought signature.
-   */
   keepEncryptedReasoningDetails?: boolean;
 };
 
@@ -35,12 +31,6 @@ function isBase64Signature(value: string): boolean {
   }
 }
 
-/**
- * Strips Claude-style thought_signature fields from content blocks.
- *
- * Gemini expects thought signatures as base64-encoded bytes, but Claude stores message ids
- * like "msg_abc123...". We only strip "msg_*" to preserve any provider-valid signatures.
- */
 export function stripThoughtSignatures<T>(
   content: T,
   options?: ThoughtSignatureSanitizeOptions,

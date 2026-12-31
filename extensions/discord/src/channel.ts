@@ -129,7 +129,6 @@ async function sendDiscordHeartbeatTyping(params: {
   };
   assertCurrent();
   await withDiscordRequestAuthority(assertCurrent, async () => {
-    // DM sessions target `user:<id>`; typing goes to the DM channel, as for every DM send.
     const { channelId } = await resolveDiscordTargetChannelId(
       resolveDiscordAttachedOutboundTarget(params),
       opts,
@@ -236,8 +235,6 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             const resolved = await (
               await loadDiscordTargetResolverModule()
             ).resolveDiscordTarget(input, { cfg, accountId }, defaultKind ? { defaultKind } : {});
-            // Shared directory lookup owns mutable names. Fallback may only return
-            // a canonical Discord snowflake, never an unresolved channel/user name.
             if (!resolved || !looksLikeDiscordTargetId(resolved.normalized)) {
               return null;
             }
@@ -375,7 +372,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
           }
           return lines;
         },
-        buildCapabilitiesDiagnostics: async ({ account, target, timeoutMs }) => {
+        buildCapabilitiesDiagnostics: async ({ account, cfg, target, timeoutMs }) => {
           if (!target?.trim()) {
             return undefined;
           }
@@ -421,6 +418,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
                 new Error(`Capabilities diagnostic timed out after ${timeoutMs}ms`),
               run: async (signal) =>
                 await sendModule.fetchChannelPermissionsDiscord(parsedTarget.id, {
+                  includeMessagePolicyContext: true,
                   cfg: statusCfg,
                   token,
                   accountId: account.accountId ?? undefined,
@@ -441,6 +439,16 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
               missingRequired,
               raw: perms.raw,
             };
+            const messagePolicy = perms.guildId
+              ? (await import("./capabilities-policy.js")).buildDiscordMessagePolicyDiagnostics({
+                  account,
+                  cfg,
+                  target: perms,
+                })
+              : undefined;
+            if (messagePolicy) {
+              details.messagePolicy = messagePolicy.details;
+            }
             return {
               details,
               lines: [
@@ -450,6 +458,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
                 missingRequired.length > 0
                   ? { text: `Missing required: ${missingRequired.join(", ")}`, tone: "warn" }
                   : { text: "Missing required: none", tone: "success" },
+                ...(messagePolicy?.lines ?? []),
               ],
             };
           } catch (err) {
@@ -642,9 +651,6 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
       isThreadAddressedByTarget: ({ to, threadId }) =>
         /^\d+$/.test(String(threadId)) &&
         to === resolveDiscordAttachedOutboundTarget({ to, threadId }),
-      // A Discord thread is addressed by its own channel id, so only a send to
-      // that thread's channel carries the current thread. Parent and sibling
-      // channels stay unthreaded; this never redirects a send into the thread.
       resolveAutoThreadId: ({ to, toolContext }) => {
         const threadId = normalizeOptionalString(toolContext?.currentThreadTs);
         if (!threadId) {
@@ -704,7 +710,6 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             return { threadId: adopted, replyToId: null };
           }
         }
-        // Session-event UUIDs are not valid Discord reply references.
         return replyToId && !normalizeDiscordSnowflake(replyToId) ? { replyToId: null } : null;
       },
     },

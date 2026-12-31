@@ -1,6 +1,3 @@
-/**
- * Mock IncomingMessage builder for webhook and HTTP request tests.
- */
 import { IncomingMessage } from "node:http";
 import { Socket } from "node:net";
 
@@ -14,7 +11,6 @@ export function createMockIncomingRequest(chunks: string[]): IncomingMessage {
       }
       req.push(Buffer.from(chunk, "utf-8"));
     }
-    // Like Node's parser, mark complete before EOF so normal cleanup keeps the socket open.
     req.complete = true;
     req.push(null);
   });

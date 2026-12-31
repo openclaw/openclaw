@@ -1,4 +1,5 @@
 import { stableStringify } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import type { SessionTranscriptWriteScope } from "../../config/sessions/session-accessor.sqlite-contract.js";
@@ -12,6 +13,9 @@ import { sanitizeTranscriptMessageForStorage } from "../../config/sessions/sessi
 import { getSessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "../../config/sessions/session-actor-storage-result.js";
 import { restoreSessionColdTranscript } from "../../config/sessions/session-cold-storage.js";
+import type { SessionPendingInputAuthorityFacts } from "../../config/sessions/session-pending-input-authority.js";
+import type { SessionPendingInputWorkerReceipt } from "../../config/sessions/session-pending-input.types.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
@@ -47,6 +51,8 @@ import type {
   TranscriptCommitInput,
 } from "./transcript-commit.types.js";
 import type { WorkerTranscriptOperations } from "./transcript-commit.worker.js";
+import { captureWorkerTurnSteering } from "./worker-turn-run-owner.js";
+import type { WorkerSteerCustody } from "./worker-turn-steering.js";
 
 const log = createSubsystemLogger("gateway/worker-transcript");
 const moduleUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workerTranscriptCommit);
@@ -57,6 +63,9 @@ async function applyWorkerTranscriptCommit(params: {
   identity: WorkerConnectionIdentity;
   messages: readonly CommittedAgentMessage[];
   assistantItemIds: ReadonlyMap<string, string>;
+  steerIdentities: ReadonlyMap<string, string>;
+  /** Pending custody each steer row consumes in this same write, by its idempotency key. */
+  custodies: ReadonlyMap<string, WorkerSteerCustody>;
   recoverPersistedBatch: boolean;
   memoryReceipt?: WorkerTranscriptCommitInput;
   requestedBaseLeafId: string | null;
@@ -73,6 +82,35 @@ async function applyWorkerTranscriptCommit(params: {
   const assertCurrent = () => {
     params.assertCurrent();
     params.assertOwned();
+    for (const custody of params.custodies.values()) {
+      custody.assertCurrent();
+    }
+  };
+  const custody: {
+    idempotencyKey: string;
+    facts: WorkerSteerCustody["facts"];
+    relocation?: string;
+  }[] = [];
+  for (const [idempotencyKey, { facts, relocation }] of params.custodies) {
+    custody.push(
+      relocation === undefined ? { idempotencyKey, facts } : { idempotencyKey, facts, relocation },
+    );
+  }
+  const publishCustody = (
+    receipts: readonly { idempotencyKey: string; receipt: SessionPendingInputWorkerReceipt }[],
+  ) => {
+    for (const { idempotencyKey, receipt } of receipts) {
+      params.custodies.get(idempotencyKey)?.publish(receipt);
+    }
+  };
+  const custodyOwners = [...params.custodies.values()];
+  /** Each consumed input's write runs under its current authority, like its local write. */
+  const withCustodyCurrent = async (
+    run: () => Promise<ApplyTranscriptCommitResult>,
+    index = 0,
+  ): Promise<ApplyTranscriptCommitResult> => {
+    const owner = custodyOwners[index];
+    return owner ? await owner.withCurrent(() => withCustodyCurrent(run, index + 1)) : await run();
   };
   assertCurrent();
   const normalizedMessages = params.messages.map((message) =>
@@ -116,7 +154,13 @@ async function applyWorkerTranscriptCommit(params: {
     const outcome = await memory.actor.storage!.mutate(
       {
         type: "session.workerTranscript.commit",
-        input: { scope: target, batch, preparedMessages, receipt: params.memoryReceipt },
+        input: {
+          scope: target,
+          batch,
+          preparedMessages,
+          receipt: params.memoryReceipt,
+          ...(custody.length > 0 ? { custody } : {}),
+        },
       },
       {
         ...memory.authority,
@@ -124,11 +168,28 @@ async function applyWorkerTranscriptCommit(params: {
           memory.authority.assertCurrent();
           assertCurrent();
         },
+        authorize(stage, facts, publication) {
+          memory.authority.authorize(stage, facts, publication);
+          if (
+            isRecord(publication) &&
+            publication.kind === "session-message" &&
+            publication.check === "pending"
+          ) {
+            // SAFETY: The memory actor publishes the transaction's pending-input authority facts.
+            const authority = publication.authority as
+              | SessionPendingInputAuthorityFacts
+              | undefined;
+            for (const owner of params.custodies.values()) {
+              owner.assertCurrent(authority, assertCurrent);
+            }
+          }
+        },
       },
     );
     const committed = readSessionActorStorageResult(outcome);
     applied = committed.result;
     memoryOutcome = committed.outcome;
+    publishCustody(committed.custody ?? []);
   } else {
     const options = toDatabaseOptions(resolveSqliteTranscriptScope(target));
     await restoreSessionColdTranscript(target, assertCurrent);
@@ -144,43 +205,53 @@ async function applyWorkerTranscriptCommit(params: {
         { execution },
         { moduleUrl, input: undefined },
       );
-      const value = await worker.run(async (writer): Promise<ApplyTranscriptCommitResult> => {
-        const databaseIdentity = execution.fileIdentity;
-        if (!databaseIdentity) {
-          throw new Error("Worker transcript has no prepared database identity");
-        }
-        const plan = await writer.execute({
-          type: "transcript.prepare",
-          input: { ...input, scope: { ...scope, storePath: databaseIdentity.nativeLocation } },
-        });
-        assertCurrent();
-        if (!plan.ok || plan.messages.length === input.messages.length) {
-          return plan;
-        }
-        const messages = prepareFresh(plan.messages.length);
-        if (!messages) {
-          return { ok: false, reason: "invalid-batch" };
-        }
-        assertCurrent();
-        const committed = await writer.execute({ type: "transcript.commit", input: { messages } });
-        if (committed.result.ok && committed.result.messages.some((message) => message.appended)) {
-          publishSessionEntryWorkerMetadataInvalidation({
-            agentId: target.agentId,
-            storePath: execution.path,
-            databaseIdentity: databaseIdentity.physicalIdentity,
-            sessionKey: target.sessionKey,
-            entry: committed.entry,
-            fullEntry: committed.entry,
+      const store = worker;
+      const value = await withCustodyCurrent(() =>
+        store.run(async (writer): Promise<ApplyTranscriptCommitResult> => {
+          const databaseIdentity = execution.fileIdentity;
+          if (!databaseIdentity) {
+            throw new Error("Worker transcript has no prepared database identity");
+          }
+          const plan = await writer.execute({
+            type: "transcript.prepare",
+            input: { ...input, scope: { ...scope, storePath: databaseIdentity.nativeLocation } },
           });
-        }
-        if (committed.projectionNeedsReconcile) {
-          startSessionTranscriptIndexReconcile({
-            ...options,
-            preferredSessionId: target.sessionId,
+          assertCurrent();
+          if (!plan.ok || plan.messages.length === input.messages.length) {
+            return plan;
+          }
+          const messages = prepareFresh(plan.messages.length);
+          if (!messages) {
+            return { ok: false, reason: "invalid-batch" };
+          }
+          assertCurrent();
+          const committed = await writer.execute({
+            type: "transcript.commit",
+            input: { messages, ...(custody.length > 0 ? { custody } : {}) },
           });
-        }
-        return committed.result;
-      }, assertCurrent);
+          publishCustody(committed.custody ?? []);
+          if (
+            committed.result.ok &&
+            committed.result.messages.some((message) => message.appended)
+          ) {
+            publishSessionEntryWorkerMetadataInvalidation({
+              agentId: target.agentId,
+              storePath: execution.path,
+              databaseIdentity: databaseIdentity.physicalIdentity,
+              sessionKey: target.sessionKey,
+              entry: committed.entry,
+              fullEntry: committed.entry,
+            });
+          }
+          if (committed.projectionNeedsReconcile) {
+            startSessionTranscriptIndexReconcile({
+              ...options,
+              preferredSessionId: target.sessionId,
+            });
+          }
+          return committed.result;
+        }, assertCurrent),
+      );
       outcome = { ok: true, value };
     } catch (error) {
       outcome = { ok: false, error };
@@ -206,9 +277,7 @@ async function applyWorkerTranscriptCommit(params: {
         log.warn(
           `Worker transcript completed before cleanup failed: ${formatErrorMessage(cleanupError)}`,
         );
-      } catch {
-        // A diagnostic failure cannot erase the committed batch receipt.
-      }
+      } catch {}
     }
     if (!outcome.ok) {
       throw outcome.error;
@@ -233,8 +302,6 @@ async function publishWorkerTranscriptCommit(
       message.message.role === "assistant"
         ? params.assistantItemIds.get(readTranscriptMessageIdempotencyKey(message.message) ?? "")
         : undefined;
-    // Pending recovery can find a committed row whose original publication was lost.
-    // A recovered sequence certifies active-branch membership; abandoned rows stay silent.
     if (!message.appended && (!itemId || message.messageSeq === undefined)) {
       continue;
     }
@@ -246,6 +313,7 @@ async function publishWorkerTranscriptCommit(
       message: message.message,
       messageId: message.messageId,
       messageSeq: message.messageSeq,
+      ...(message.anchor ? { anchor: message.anchor } : {}),
       ...(itemId ? { assistantItemIds: [itemId] } : {}),
       ...(runId ? { runId } : {}),
     });
@@ -273,7 +341,9 @@ export async function commitWorkerTranscript(
   });
   const assertOwned = captureOwnedTranscriptWriteAssertion(target);
   const assistantItemIds = new Map<string, string>();
-  // Correlation belongs to the commit receipt, never stored or provider-visible content.
+  const steerIdentities = new Map<string, string>();
+  const custodies = new Map<string, WorkerSteerCustody>();
+  const steering = captureWorkerTurnSteering(params.identity);
   const messages = params.request.messages.map((message, index) => {
     const idempotencyKey = `worker-commit-${sha256Base64Url(
       [sessionId, params.request.runEpoch, params.request.seq, index].join("\0"),
@@ -285,14 +355,52 @@ export async function commitWorkerTranscript(
       }
       return { ...assistant, idempotencyKey };
     }
+    if (message.role === "user") {
+      const { steerIdentity, ...user } = structuredClone(message);
+      const row = { ...user, idempotencyKey };
+      if (!steerIdentity) {
+        return row;
+      }
+      // Before preparation, so batch recovery and consumption read the same key.
+      const prepared: { message: CommittedAgentMessage; custody?: WorkerSteerCustody } =
+        steering?.prepareCommittedMessage(steerIdentity, row) ?? { message: row };
+      steerIdentities.set(prepared.message.idempotencyKey, steerIdentity);
+      if (prepared.custody) {
+        custodies.set(prepared.message.idempotencyKey, prepared.custody);
+      }
+      return prepared.message;
+    }
     return { ...structuredClone(message), idempotencyKey };
   });
+  const { env: _env, ...anchorScope } = target;
+  // Settles before the ACK cursor: a committed steer must never return to the queue.
+  const committed = async (outcome: WorkerTranscriptCommitOutcome) => {
+    if (outcome.ok) {
+      for (const [index, message] of messages.entries()) {
+        const steerIdentity = steerIdentities.get(message.idempotencyKey);
+        const entryId = outcome.result.entryIds[index];
+        if (!steerIdentity || !entryId) {
+          continue;
+        }
+        try {
+          await steering?.settleCommitted(steerIdentity, message, () =>
+            readActiveTranscriptEntryAnchorAsync({ ...anchorScope, entryId }),
+          );
+        } catch (error) {
+          log.warn(`Worker steering settlement failed: ${formatErrorMessage(error)}`);
+        }
+      }
+    }
+    await params.onCommitted?.(outcome);
+  };
   const application = {
     assertCurrent: params.assertCurrent,
     assertOwned,
     identity: params.identity,
     messages,
     assistantItemIds,
+    steerIdentities,
+    custodies,
     requestedBaseLeafId: params.request.baseLeafId,
     runId: params.identity.runId,
     target,
@@ -307,7 +415,7 @@ export async function commitWorkerTranscript(
       if (!applied.memoryOutcome) {
         throw new Error("Memory transcript commit omitted its batch receipt");
       }
-      await params.onCommitted?.(applied.memoryOutcome);
+      await committed(applied.memoryOutcome);
       return applied.memoryOutcome;
     } finally {
       await publishWorkerTranscriptCommit(applied, application);
@@ -317,15 +425,15 @@ export async function commitWorkerTranscript(
     throw new Error("Durable transcript commit requires its ledger");
   }
   const complete = async (outcome: WorkerTranscriptCommitOutcome) => {
-    const committed = await store.complete({ ...input, outcome }, params.assertCurrent);
-    await params.onCommitted?.(committed);
-    return committed;
+    const completed = await store.complete({ ...input, outcome }, params.assertCurrent);
+    await committed(completed);
+    return completed;
   };
   params.assertCurrent();
   const started = await store.begin(input, params.assertCurrent);
   if (started.kind === "replay") {
     params.assertCurrent();
-    await params.onCommitted?.(started.outcome);
+    await committed(started.outcome);
     return started.outcome;
   }
   if (started.kind === "rejected") {
@@ -349,8 +457,6 @@ export async function commitWorkerTranscript(
       recoverPersistedBatch: started.kind === "recover",
     });
   } catch (error) {
-    // A callback refusal has rolled back the agent transaction. Free only
-    // this invocation's fresh reservation; unknown commit outcomes must recover.
     if (started.kind === "claimed" && authorityFailure && authorityFailure.error === error) {
       await store.discardUncommitted(input);
     }
@@ -367,7 +473,6 @@ export async function commitWorkerTranscript(
     }
     return await complete({ ok: true, result: { entryIds, newLeafId } });
   } finally {
-    // Publication can replace the claim, and still runs if replay bookkeeping fails.
     await publishWorkerTranscriptCommit(applied, application);
   }
 }

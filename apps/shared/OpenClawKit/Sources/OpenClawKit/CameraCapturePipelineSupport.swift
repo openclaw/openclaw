@@ -142,8 +142,7 @@ public enum CameraCapturePipelineSupport {
     }
 
     public static func warmUpCaptureSession() async throws {
-        // A short delay after `startRunning()` significantly reduces "blank first frame" captures on some devices.
-        try await Task.sleep(nanoseconds: 150_000_000) // 150ms
+        try await Task.sleep(nanoseconds: 150_000_000)
     }
 
     public static func positionLabel(_ position: AVCaptureDevice.Position) -> String {

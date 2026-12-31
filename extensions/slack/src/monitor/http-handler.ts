@@ -1,4 +1,3 @@
-// Slack HTTP ingress bounds the body before passing it to Bolt's void listener.
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
 import {
@@ -23,7 +22,6 @@ export function registerSlackHttpHandler(params: {
     pluginId: "slack",
     source: "slack-webhook",
     handler: async (req, res) => {
-      // Slack's configured Request URL remains exact, not a canonical alias.
       if (new URL(req.url ?? "/", "http://localhost").pathname !== params.path) {
         return false;
       }

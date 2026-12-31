@@ -36,8 +36,6 @@ describe("catalog session open", () => {
     expect(state.chatAttachments).toEqual([]);
     expect(publishedAttachments).toEqual([[]]);
     unsubscribe();
-    // The payload-store entry must be gone: a retained entry keeps the File
-    // and its object URL resident for the whole tab lifetime.
     expect(getChatAttachmentDataUrl(attachment)).toBeNull();
   });
 });

@@ -32,7 +32,6 @@ function collectPluginLegacyConfigRules(
   return contracts.legacyConfigRules(pluginIds);
 }
 
-/** Find legacy config issues using core rules plus relevant channel/plugin doctor contracts. */
 export async function findDoctorLegacyConfigIssues(
   raw: unknown,
   sourceRaw?: unknown,
@@ -57,7 +56,6 @@ export async function addDoctorLegacyIssues(
     return snapshot;
   }
   if (!pluginMetadataSnapshot) {
-    // Core-invalid snapshots may skip metadata; diagnostics still need worker-owned policy facts.
     const activatePluginState = await preparePluginMetadataMachineStateAsync({});
     activatePluginState();
   }

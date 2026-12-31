@@ -1,4 +1,3 @@
-// QA Lab tests cover the Slack plugin runtime facade.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const loadQaRunnerBundledPluginTestApi = vi.hoisted(() => vi.fn());

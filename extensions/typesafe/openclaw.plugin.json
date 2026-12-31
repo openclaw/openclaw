@@ -2,6 +2,8 @@
   "id": "typesafe",
   "name": "TypeSafe AI",
   "description": "Typed decision provider for hosted Jev and local System One models.",
+  "homepage": "https://typesafe.ai/",
+  "termsOfServiceUrl": "https://typesafe.ai/legal/mca",
   "categories": [
     "developer-tools"
   ],

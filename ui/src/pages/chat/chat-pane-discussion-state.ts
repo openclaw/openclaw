@@ -1,6 +1,5 @@
 import type { SessionDiscussionState } from "../../../../packages/gateway-protocol/src/index.js";
 
-/** Connection-scoped discussion facts stay synchronous while views observe their publication. */
 export function createChatPaneDiscussionState() {
   const states = new Map<string, SessionDiscussionState>();
   const openUrls = new Map<string, string | null>();

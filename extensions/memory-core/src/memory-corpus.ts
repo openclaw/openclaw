@@ -9,6 +9,7 @@ import {
   type MemoryCorpusSearchResult,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { isMemoryEmbeddingBillingInactiveError } from "./memory/manager-embedding-errors.js";
 import { createPausedDeadline } from "./memory/paused-deadline.js";
 import {
   createMemorySearchDeadlineError,
@@ -28,7 +29,12 @@ type MemorySupplementReadResult = Omit<MemorySupplementGetResult, "content"> & {
   text: string;
 };
 
-export type MemoryCorpusFailure = { error: string; code?: string; deadline: boolean };
+export type MemoryCorpusFailure = {
+  error: string;
+  code?: string;
+  billingInactive?: boolean;
+  deadline: boolean;
+};
 type UnavailableMemoryCorpus<T> = {
   corpus: MemoryCorpus;
   outcome: "unavailable";
@@ -41,13 +47,13 @@ export type MemoryCorpusAttempt<T> =
   | (Omit<UnavailableMemoryCorpus<T>, "outcome"> & { outcome: "partial" })
   | { corpus: MemoryCorpus; outcome: "not-registered" };
 
-// Derive deadline provenance before flattening: provider errors may have identical text.
 export function unavailableMemoryCorpus<T>(
   corpus: MemoryCorpus,
   value: T,
   error: unknown,
 ): UnavailableMemoryCorpus<T> {
   const code = extractErrorCode(error);
+  const billingInactive = isMemoryEmbeddingBillingInactiveError(error);
   return {
     corpus,
     outcome: "unavailable",
@@ -55,6 +61,7 @@ export function unavailableMemoryCorpus<T>(
     error: formatErrorMessage(error),
     deadline: isMemorySearchDeadlineError(error),
     ...(code ? { code } : {}),
+    ...(billingInactive ? { billingInactive: true } : {}),
   };
 }
 
@@ -107,7 +114,6 @@ export async function runMemoryCorpusDeadline<T>(params: {
     `${params.operation} timed out after ${DEFAULT_MEMORY_SEARCH_TIMEOUT_MS / 1000}s`,
   );
   const expire = () => controller.abort(timeoutError);
-  // Managed readiness has its own deadline; preserve the remaining search budget.
   const control = createMemorySearchDeadlineControl();
   const deadline = createPausedDeadline({
     kind: "corpus",
@@ -117,7 +123,6 @@ export async function runMemoryCorpusDeadline<T>(params: {
     expire,
   });
   const checkDeadline = () => {
-    // A synchronous database operation can finish before an overdue timer is serviced.
     if (!controller.signal.aborted && deadline.isExpired()) {
       expire();
     }
@@ -221,7 +226,6 @@ async function settleMemorySupplements<T>(params: {
     orderedFailures.length === 1
       ? orderedFailures[0]!.error
       : orderedFailures.map((entry) => `${entry.pluginId}: ${entry.error}`).join("; ");
-  // Individual supplement failures are the plugin's, never this tool's deadline.
   return { corpus: "wiki", outcome: "unavailable", value, error, deadline: false };
 }
 

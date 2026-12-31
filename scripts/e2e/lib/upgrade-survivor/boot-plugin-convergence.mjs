@@ -1,4 +1,3 @@
-// Real npm-plugin lifecycle proof; uses only the installed CLI and public plugin API.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

@@ -11,8 +11,6 @@ import { buildMessageItems, persistedMessageEntryId } from "./chat-thread-items.
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 
-// Search identifies lines in the saved entry, not words to search for again. A line
-// outside the projected commentary belongs to the remaining answer.
 function selectedSearchKeys(
   items: ReturnType<typeof buildMessageItems>,
   match: URLSearchParams,
@@ -23,7 +21,6 @@ function selectedSearchKeys(
       .filter((value) => /^\d+$/u.test(value))
       .map(Number),
   );
-  // Some stores can locate the entry but not a narrower passage. Don't invent one.
   if (!lines.size) {
     return new Set(items.map((item) => item.key));
   }
@@ -54,7 +51,6 @@ function selectedSearchKeys(
   return keys.size ? keys : new Set(items.map((item) => item.key));
 }
 
-/** Load the original on a reader action rather than at chat startup. */
 export async function revealOriginalMessage(
   pane: ChatPaneReplyNavigation,
   state: ChatPageHost,
@@ -71,7 +67,6 @@ export async function revealOriginalMessage(
         pane.routeMessageId === messageId &&
         window.location.href === route.href));
   const currentPassage = () => {
-    // An in-flight page belongs to the entry, not to a particular passage in it.
     if (route && window.location.hash.startsWith("#hit=")) {
       route.hash = window.location.hash;
     }
@@ -91,7 +86,6 @@ export async function revealOriginalMessage(
       }
     }
     const isOriginal = (message: unknown) => persistedMessageEntryId(message) === messageId;
-    // Only search or page the live thread for a message from its own transcript.
     let parts = currentTranscript ? state.chatMessages.filter(isOriginal) : undefined;
     while (parts?.length === 0 && state.chatHistoryPagination.hasMore) {
       const loaded = await loadOlder();
@@ -100,13 +94,11 @@ export async function revealOriginalMessage(
       }
       if (!loaded && state.chatHistoryPagination.hasMore) {
         if (route && document.visibilityState === "hidden" && !pane.history.olderError) {
-          // The history owner resumes this route when the document returns.
           waitingForHistoryRetry = true;
           return;
         }
         waitingForHistoryRetry = Boolean(transcript && pane.history.olderError?.retryMessage);
         if (waitingForHistoryRetry) {
-          // The inline retry lives at the start of the retained history, not at the tail.
           pane.revealHistoryRetry();
         } else if (route && !state.lastError) {
           state.lastError = t("chat.messages.originalUnavailable");
@@ -125,7 +117,6 @@ export async function revealOriginalMessage(
         scopedAgentIdForSession(state, state.sessionKey) === agentId;
       const anchor = { messageId, sessionId: transcript };
       if (openInReview) {
-        // An explicit anchor can read across a reset without changing the live window or its cache.
         const result = await requestOlderChatHistoryPage(
           state.client,
           state.sessionKey,
@@ -143,8 +134,6 @@ export async function revealOriginalMessage(
           parts = result.messages?.filter(isOriginal);
         }
       }
-      // A source read folds display siblings together. Only replace a single capped original,
-      // never a selected commentary segment or an oversized reference to a whole group.
       const row = parts?.length === 1 ? asOptionalRecord(parts[0]) : undefined;
       const meta = asOptionalRecord(row?.["__openclaw"]);
       if (
@@ -169,7 +158,6 @@ export async function revealOriginalMessage(
       return;
     }
     if (!route) {
-      // Files can select a loaded message that the transcript filter has removed from its row index.
       const search = getTranscriptState(pane.presentationId).search;
       if (search.snapshot.open && search.snapshot.query.trim()) {
         search.close();
@@ -203,7 +191,6 @@ export async function revealOriginalMessage(
         ? { sessionId: state.currentSessionId, keys: matchedKeys }
         : undefined;
     await pane.awaitDomCommit();
-    // If selection changed while rendering, project the new passage from the loaded entry.
     if (!current()) {
       if (route && currentPassage()) {
         return pane.openReplyMessage(messageId, route);

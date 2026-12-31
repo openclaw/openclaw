@@ -1,6 +1,3 @@
-/**
- * Detects providers whose model selections are backed by CLI runtimes.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveManifestActivationPluginIds } from "../plugins/activation-planner.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
@@ -30,7 +27,6 @@ function resolveSetupCliBackendSnapshot(
   });
 }
 
-/** Prepare one CLI-provider lookup for request paths that classify multiple models. */
 export function prepareCliProviderClassifier(cfg?: OpenClawConfig): CliProviderClassifier {
   const runtimeIds = resolveRuntimeCliBackends("metadata").map((backend) => backend.id);
   const snapshot = resolveSetupCliBackendSnapshot(cfg);
@@ -49,7 +45,6 @@ export function prepareCliProviderClassifier(cfg?: OpenClawConfig): CliProviderC
   return (provider) => providers.has(normalizeProviderId(provider));
 }
 
-/** Return true when a provider id resolves to a configured or plugin CLI backend. */
 export function isCliProvider(
   provider: string,
   cfg?: OpenClawConfig,
@@ -60,12 +55,10 @@ export function isCliProvider(
   if (cliBackends.some((backend) => normalizeProviderId(backend.id) === normalized)) {
     return true;
   }
-  // An admitted projection's missing metadata cannot trigger setup discovery.
   if (metadataSnapshot === null) {
     return false;
   }
   const snapshot = resolveSetupCliBackendSnapshot(cfg, metadataSnapshot);
-  // The immutable owner map preserves declaration order; only activation uses live policy.
   const pluginId = snapshot.owners.cliBackends
     .get(normalized)
     ?.find((id) => isInstalledPluginEnabled(snapshot.index, id, cfg, process.env));

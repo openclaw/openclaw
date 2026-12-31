@@ -23,7 +23,6 @@ export type WorkerWriteOperationContext = WorkerOperationContext & {
     options?: Parameters<WorkerWriteOperationContext["write"]>[1] & {
       singleStatement?: never;
       receipt?: "result";
-      /** Preserve worker-process ownership checks for native-default callers. */
       transactionEnvironment?: "process";
     },
   ) => T;

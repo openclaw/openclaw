@@ -57,7 +57,6 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
       "INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at) VALUES ('primary', 'global', ?, 1, 1)",
     ).run(version);
     if (version === 39) {
-      // Pending initial boots lack provenance; maintenance boots already have an owner epoch.
       for (const state of [
         "requested",
         "provisioning",

@@ -24,6 +24,7 @@ export type UserProfileMutationPublication = {
   before: Array<[string, ProfileDisplayRow | undefined]>;
   after: Array<[string, ProfileDisplayRow | undefined]>;
   emailBindings: UserProfileEmailBindingChange[];
+  modelAccountLinks?: string[];
   githubConnections?: UserGitHubConnectionCommit;
 };
 export type UserProfileMutationContext = {
@@ -31,6 +32,7 @@ export type UserProfileMutationContext = {
   before(db: EngineConnection, ...profileIds: string[]): void;
   authority(...profileIds: string[]): void;
   identity(...profileIds: string[]): void;
+  modelAccountLinks(profileId: string): void;
   publish(...profileIds: string[]): void;
   publishGitHubConnections?(receipt: UserGitHubConnectionCommit): void;
 };
@@ -38,7 +40,6 @@ export type UserProfileMutationOptions = OpenClawStateDatabaseOptions & {
   mutation?: UserProfileMutationContext;
 };
 
-/** Worker-only admission augments the existing transaction; native one-shots keep its kernel. */
 export function runUserProfileWriteTransaction<T>(
   operation: Parameters<typeof runOpenClawStateWriteTransaction<T>>[0],
   options: UserProfileMutationOptions,
@@ -57,6 +58,5 @@ export function runUserProfileWriteTransaction<T>(
 export function isUserProfileMutationPublication(
   value: unknown,
 ): value is UserProfileMutationPublication {
-  // Only the typed profile writer publishes this private admission/commit fact.
   return isRecord(value) && value.kind === "user-profile-mutation";
 }

@@ -140,8 +140,6 @@ suite.define(() => {
           ).toBe(false);
           expect(await page.locator("openclaw-board-view").count()).toBe(0);
           expect(await gateway.getRequests("board.update")).toHaveLength(0);
-          // The header may offer the data-owned action before code loads; no live
-          // view exists to admit it yet.
           const pendingMenu = await showDashboardMenu(page);
           await pendingMenu.locator('[data-value="resize:xl"]').click();
           expect(await gateway.getRequests("board.update")).toHaveLength(0);
@@ -196,7 +194,6 @@ suite.define(() => {
             const itemFonts = await menu.evaluate((element) =>
               Array.from(element.querySelectorAll('[role^="menuitem"]'), (item) => {
                 const style = getComputedStyle(item);
-                // Numeric presets use tabular-nums, which prevents font shorthand serialization.
                 return [
                   style.fontFamily,
                   style.fontSize,
@@ -225,7 +222,6 @@ suite.define(() => {
                 },
               ],
             });
-            // Request capture precedes completion of the board's serialized mutation.
             await expect
               .poll(() => page.locator(".board-announcer").textContent())
               .toBe("Resized Release status.");
@@ -233,7 +229,6 @@ suite.define(() => {
               await frame.evaluate((element, previous) => element === previous, original),
             ).toBe(true);
             expect(await note.inputValue()).toBe("Keep this local draft");
-            // Request capture precedes completion; wait before changing pages and mutating again.
             await page
               .getByText("Resized Release status.", { exact: true })
               .waitFor({ state: "attached" });

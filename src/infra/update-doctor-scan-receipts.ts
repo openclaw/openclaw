@@ -6,7 +6,6 @@ import { sha256Hex } from "./crypto-digest.js";
 import { formatErrorMessage } from "./errors.js";
 import type { UpdateDatabaseGenerations } from "./update-database-generations.js";
 
-// Optional, operation-local IPC through the existing Doctor invocation/result channel.
 export const UPDATE_DOCTOR_HISTORICAL_SCANS_ENV = "OPENCLAW_UPDATE_DOCTOR_HISTORICAL_SCANS";
 export const UpdateDoctorHistoricalScansSchema = z
   .array(
@@ -22,8 +21,6 @@ export const UpdateDoctorHistoricalScansSchema = z
   .max(128);
 export type UpdateDoctorHistoricalScans = z.infer<typeof UpdateDoctorHistoricalScansSchema>;
 
-// Only an interval guard, never a durable generation or a substitute for the owner's
-// full content fingerprint. stat does not open/close raw descriptors beside SQLite.
 function observeFileFamily(pathname: string): string {
   return JSON.stringify(
     ["", "-wal", "-journal"].map((suffix) => {
@@ -44,14 +41,10 @@ function observeFileFamily(pathname: string): string {
 type Scan = { databasePath: string; reused: boolean; complete(): void };
 const scans = new AsyncLocalStorage<(pathname: string, key: string) => Scan | undefined>();
 
-/** Call complete only for an exhaustive, clean result, never a warning or partial scan.
- * Implementation IDs belong to the frozen migration and must change with its semantics. */
 export function beginUpdateDoctorHistoricalScan(pathname: string, identity: readonly unknown[]) {
   return scans.getStore()?.(pathname, sha256Hex(JSON.stringify(identity)));
 }
 
-/** Reuse the update owner's full physical generations and bracket admission with file observations.
- * The maintenance owner holds write custody; these optional hints never authorize a repair. */
 export function createUpdateDoctorHistoricalScanCapture(options: {
   env: NodeJS.ProcessEnv;
   warn(message: string): void;
@@ -71,7 +64,6 @@ export function createUpdateDoctorHistoricalScanCapture(options: {
   };
   const begin = (pathname: string, key: string): Scan | undefined => {
     try {
-      // Backup generations name canonical owners, while profile paths can traverse symlinks.
       const databasePath = fs.realpathSync.native(pathname);
       if (typeof admitted[databasePath] !== "string") {
         return undefined;
@@ -84,13 +76,11 @@ export function createUpdateDoctorHistoricalScanCapture(options: {
             entry.databasePath === databasePath &&
             entry.generation === admitted[databasePath],
         );
-      // A missing/stale optional hint is ordinary scan work, not a Doctor finding.
       return {
         databasePath,
         reused,
         complete() {
           try {
-            // Do not certify the old owner if the profile alias changed during the scan.
             if (fs.realpathSync.native(pathname) !== databasePath) {
               return;
             }
@@ -113,7 +103,6 @@ export function createUpdateDoctorHistoricalScanCapture(options: {
       observed.clear();
       for (const pathname of paths) {
         try {
-          // Bracket the existing full generation read, not just the later scan.
           observed.set(pathname, observeFileFamily(pathname));
         } catch (error) {
           fallback(formatErrorMessage(error));
@@ -138,7 +127,6 @@ export function createUpdateDoctorHistoricalScanCapture(options: {
       const result = [...completed]
         .flatMap(([key, databasePath]) => {
           const generation = generations?.[databasePath];
-          // Only certify an entirely unchanged maintenance interval, including child writes.
           return typeof generation === "string" && generation === admitted[databasePath]
             ? [{ key, databasePath, generation }]
             : [];

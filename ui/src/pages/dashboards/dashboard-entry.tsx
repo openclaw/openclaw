@@ -29,7 +29,6 @@ import type {
 
 export type DashboardRow = SessionsListResult["sessions"][number];
 
-/** An agent author without a label of its own reads as the agent's name. */
 export function dashboardAuthor(
   row: DashboardRow,
   fallbackAgentId: string,
@@ -42,7 +41,6 @@ export function dashboardAuthor(
       ? agents.find((entry) => normalizeAgentId(entry.id) === normalizeAgentId(id))
       : undefined;
   const label = actor?.label?.trim() || (agent ? normalizeAgentLabel(agent) : id);
-  // Without an actor id the author is the session's agent, drawn with its agent avatar.
   const avatar: SessionCreatedActor = actor?.id?.trim()
     ? actor
     : { type: "agent", id, label, identity: { type: "agent", id } };
@@ -51,12 +49,6 @@ export function dashboardAuthor(
 
 type DashboardGroup = { key: string; label?: JSX.Element; rows: DashboardRow[] };
 
-function startOfDay(time: number) {
-  const date = new Date(time);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
-
 export function dashboardGroups(
   data: DashboardsRouteData,
   rows: DashboardRow[],
@@ -64,8 +56,11 @@ export function dashboardGroups(
   selfId: string | undefined,
 ): DashboardGroup[] {
   if (group === "updated") {
-    const today = startOfDay(Date.now());
-    const week = today - 6 * 24 * 60 * 60 * 1000;
+    const now = new Date(Date.now());
+    const startOfDay = (daysAgo: number) =>
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo).getTime();
+    const today = startOfDay(0);
+    const week = startOfDay(6);
     const buckets = Object.groupBy(rows, (row) => {
       const updatedAt = row.updatedAt ?? 0;
       return updatedAt >= today ? "today" : updatedAt >= week ? "week" : "earlier";
@@ -115,7 +110,6 @@ type DashboardEntryProps = {
   contentRef?: (element: HTMLElement) => void;
 };
 
-/** Actions beside the entry's link: pinning the dashboard to the sidebar rail. */
 function DashboardActions(props: {
   sessionKey: string;
   class: string;
@@ -150,7 +144,6 @@ function DashboardActions(props: {
   );
 }
 
-/** One dashboard as a grid card or a list row; both share the title, author and time treatment. */
 export function DashboardEntry(props: DashboardEntryProps) {
   const target = createMemo(() =>
     isSessionKeyAddressable(props.row.key, props.data.globalScope)
@@ -227,7 +220,7 @@ export function DashboardEntry(props: DashboardEntryProps) {
           <div class="dashboard-card__body">
             <div class="dashboard-card__heading">
               <h2>{titleText()}</h2>
-              {/* Reserved even while idle, so a run starting never shifts the title. */}
+              {}
               <span class="dashboard-card__status">
                 <Show when={running()}>{spinner()}</Show>
               </span>
@@ -244,7 +237,7 @@ export function DashboardEntry(props: DashboardEntryProps) {
         <div class="dashboard-row__thumb" aria-hidden="true" inert>
           <div class="dashboard-row__canvas">{preview()}</div>
         </div>
-        {/* In a row the spinner follows the title instead of holding the row's end. */}
+        {}
         <div class="dashboard-row__title">
           <h2>{titleText()}</h2>
           <Show when={running()}>{spinner()}</Show>

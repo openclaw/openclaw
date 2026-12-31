@@ -55,7 +55,7 @@ it("bounds full payload hydration at the native seed worker operation, not its o
     const baseline = measure(unbounded);
     const candidate = measure(bounded);
     expect(baseline.count).toBe(16);
-    expect(candidate.count).toBe(1); // Only the first overflowing row, not all omitted bodies.
+    expect(candidate.count).toBe(1);
     expect(candidate.bytes).toBeLessThan(baseline.bytes / 8);
     expect(candidate.result).toMatchObject({
       messages: boundContextEngineAssembly({ messages: full, estimatedTokens: 0 }, 4096, 1024)
@@ -130,7 +130,6 @@ it("preserves full-fidelity seed selection, tool pairs, summary and admitted-tai
           summary: history.findLast((message) => message.role === "compactionSummary"),
         });
         expect(result.seed?.admittedUser).toEqual(beforeAdmittedUser ? full[current] : undefined);
-        // Resident memory shares the exact same projection/selection owner.
         expect(readSessionContextSeed(manager.getBranch(), seed)).toEqual({
           messages: result.messages,
           seed: result.seed,

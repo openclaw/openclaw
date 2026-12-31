@@ -70,14 +70,12 @@ function mockProcessGroup(pid: number, pgid = pid) {
 
 type ProcFixture = {
   children?: number[];
-  /** Process group id; defaults to the pid itself. */
   pgid?: number;
   ppid?: number;
   starttime?: string | (() => string);
   status?: () => string;
 };
 
-// Stay distinct from the test process, which the walker excludes.
 const rootPid = process.pid + 1;
 const childPid = rootPid + 1;
 const grandchildPid = rootPid + 2;
@@ -118,7 +116,6 @@ function mockProcTree(nodes: Record<number, ProcFixture>) {
     if (starttime === undefined) {
       throw new Error("process identity unavailable");
     }
-    // proc(5) places ppid at field 4 and starttime at field 22, after comm.
     return `${pid} (fixture) S ${node.ppid ?? 1} ${node.pgid ?? pid} ${pid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${starttime} 0`;
   });
 }
@@ -268,7 +265,6 @@ describe("killProcessTree", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(killSpy).toHaveBeenCalledWith(-3333, "SIGTERM");
     expect(killSpy).not.toHaveBeenCalledWith(-3333, "SIGKILL");
-    expect(killSpy).not.toHaveBeenCalledWith(3333, "SIGKILL");
     expect(killSpy.mock.calls.every((call: unknown[]) => call[0] === -3333)).toBe(true);
   });
 
@@ -308,7 +304,6 @@ describe("killProcessTree", () => {
     mockProcTree({
       [rootPid]: { starttime: "100", children: [childPid, foreignPid] },
       [childPid]: { starttime: "101", ppid: rootPid, pgid: rootPid },
-      // A child that moved to its own group is not a member of the selected group.
       [foreignPid]: { starttime: "103", ppid: rootPid, pgid: foreignPid },
     });
   }
@@ -349,7 +344,6 @@ describe("killProcessTree", () => {
     };
     mockProcTree(nodes);
     const termination = killProcessTree(rootPid, { graceMs: 10, detached: true });
-    // The leader exits on SIGTERM; its child ignores it, is reparented, and keeps the group.
     delete nodes[rootPid];
     nodes[childPid] = { ...nodes[childPid], ppid: 1 };
     expect(termination?.exited()).toBe(false);
@@ -455,7 +449,6 @@ describe("killProcessTree", () => {
   it("on Linux binds each child identity before traversing its own descendants", async () => {
     killSpy.mockReturnValue(true);
     attachedTree({
-      // Its identity disappeared before capture. Do not read the replacement's children.
       [childPid]: { children: [grandchildPid] },
     });
     await killAttached();
@@ -505,7 +498,6 @@ describe("killProcessTree", () => {
       [childPid]: { starttime: "667", ppid: rootPid },
     });
     await killAttached();
-    // Neither the recycled root nor its replacement's child is authorized.
     expect(signalCalls(killSpy)).toEqual([]);
   });
 
@@ -525,7 +517,6 @@ describe("killProcessTree", () => {
         return match && Number(match[1]) > rootPid ? [Number(match[1])] : [];
       }),
     );
-    // The root fills one of 4096 slots. The next child must not even be probed.
     expect(probedChildStats.size).toBe(4095);
     expect(probedChildStats.has(childPids[4095]!)).toBe(false);
     const signaledChildren = killSpy.mock.calls
@@ -555,7 +546,6 @@ describe("killProcessTree", () => {
       ),
     );
     await killAttached();
-    // Reach the last permitted level; only its level-129 child is excluded.
     expect(killSpy).toHaveBeenCalledWith(overCapPid - 1, "SIGTERM");
     expect(readFileSyncMock).not.toHaveBeenCalledWith(`/proc/${overCapPid}/stat`, "utf8");
     expect(killSpy).not.toHaveBeenCalledWith(overCapPid, expect.anything());
@@ -628,7 +618,6 @@ describe("killProcessTree", () => {
     deadPids.add(childPid);
     expect(termination?.exited()).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
-    // Even reused numbers cannot revive the retired escalation.
     deadPids.clear();
     expect(termination?.exited()).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);

@@ -1,4 +1,3 @@
-// Resolves trusted official external plugin installs from the OpenClaw-owned catalog.
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { resolveDefaultNpmSpec } from "./install-channel-specs.js";
@@ -37,7 +36,6 @@ export function resolveCatalogOfficialExternalNpmPackageTrust(npmSpec: string): 
     resolveOfficialExternalPluginInstallSources(entry).find(
       (candidate) => candidate.source === "npm",
     );
-  // A catalog's ClawHub identity does not endorse an npm namesake.
   if (!parsed || !pluginId || !source || parseRegistryNpmSpec(source.spec)?.name !== parsed.name) {
     return null;
   }
@@ -66,8 +64,6 @@ export function resolveOfficialInstallSources(
       return source;
     }
     const spec = `${source.source === "clawhub" ? "clawhub:" : ""}${name}@${selector}`;
-    // Requested latest intent follows each declared identity; a catalog digest
-    // authenticates only its original spec, never a different release target.
     return spec === source.spec ? source : { source: source.source, spec };
   });
 }

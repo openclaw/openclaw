@@ -130,7 +130,6 @@ describe("plugin embedded-agent runtime admission", () => {
         return { payloads: [{ text: "deferred reply" }] };
       }),
     );
-    // The continuation inherits both owners before either is retired.
     const run = parent.run(() =>
       work.run(() =>
         withPluginRuntimePluginScope({ pluginId: "memory-plugin" }, async () => {
@@ -214,6 +213,8 @@ describe("plugin embedded-agent runtime admission", () => {
         ...params,
         config: configSource === "explicit" ? config : undefined,
         githubPublicationAvailable: configSource === "explicit",
+        permissionMode: "read-only" as const,
+        sessionRoot: "/tmp/workspace",
       };
       if (configSource === "runtime") {
         mocks.getRuntimeConfig.mockReturnValueOnce(config);
@@ -227,6 +228,7 @@ describe("plugin embedded-agent runtime admission", () => {
       expect(mocks.prepareAgentRunAdmission).toHaveBeenCalledWith({
         cfg: config,
         operationalRunInstance: { instanceId: "instance:run-plugin", runId: "run-plugin" },
+        executionGrant: { permissionMode: "read-only", sessionRoot: "/tmp/workspace" },
         facts: {
           runId: "run-plugin",
           agentId: "researcher",
@@ -249,6 +251,8 @@ describe("plugin embedded-agent runtime admission", () => {
       expect(mocks.runEmbeddedAgentCore.mock.calls[0]![0]).not.toHaveProperty(
         "githubPublicationAvailable",
       );
+      expect(mocks.runEmbeddedAgentCore.mock.calls[0]![0]).not.toHaveProperty("permissionMode");
+      expect(mocks.runEmbeddedAgentCore.mock.calls[0]![0]).not.toHaveProperty("sessionRoot");
       expect(mocks.getRuntimeConfig).toHaveBeenCalledTimes(configSource === "runtime" ? 1 : 0);
       expect(mocks.close).toHaveBeenCalledOnce();
     },
@@ -283,7 +287,6 @@ describe("plugin embedded-agent runtime admission", () => {
     expect(() => assertMemoryAudienceSession(childAudience, "agent:researcher:parent")).toThrow(
       "different session",
     );
-    // The run releases its delegated grant when it ends.
     expect(() => assertMemoryAudienceCurrent(childAudience)).toThrow("released by its owner");
     expect(() => assertMemoryAudienceCurrent(audience)).not.toThrow();
   });

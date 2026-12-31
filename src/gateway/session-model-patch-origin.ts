@@ -20,12 +20,10 @@ export function isAgentSessionModelPatchOrigin(): boolean {
   return agentSessionModelPatch.getStore()?.kind === "agent";
 }
 
-/** Status selections remain per-session and do not establish an automatic fallback. */
 export function isSessionStatusModelPatchOrigin(): boolean {
   return agentSessionModelPatch.getStore()?.kind === "session-status";
 }
 
-/** Only the mutation owner records whether the scoped selection committed a change. */
 export function recordSessionStatusModelPatchOutcome(applied: boolean): void {
   const origin = agentSessionModelPatch.getStore();
   if (origin?.kind === "session-status") {

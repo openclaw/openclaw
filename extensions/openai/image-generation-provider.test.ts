@@ -1,5 +1,3 @@
-// Finish lazy SDK/worker fixture initialization during collection so a cold import
-// cannot outlive a test and resume against the next test's reset mocks.
 import "openclaw/plugin-sdk/image-generation";
 import "openclaw/plugin-sdk/media-generation-runtime";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -78,7 +76,6 @@ vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => {
     assertOkOrThrowHttpError: assertOkOrThrowHttpErrorMock,
     postJsonRequest: postJsonRequestMock,
     postMultipartRequest: postMultipartRequestMock,
-    // Pass-through: bounded-reader enforcement is tested via bounded-reader unit tests.
     readProviderJsonResponse: async (response: { json(): Promise<unknown> }) => response.json(),
     resolveProviderHttpRequestConfig: resolveProviderHttpRequestConfigMock,
     sanitizeConfiguredModelProviderRequest: sanitizeConfiguredModelProviderRequestMock,
@@ -341,6 +338,15 @@ describe("openai image generation provider", () => {
     expect(request.headers?.get("X-Provider-Control")).toBe("kept");
     expect(request.headers?.get("X-Route")).toBe("model");
     expect(result.images[0]?.buffer).toEqual(Buffer.from("png-bytes"));
+  });
+
+  it("names an untyped direct image from the bytes despite a different requested format", async () => {
+    postJsonRequestMock.mockResolvedValueOnce({
+      response: Response.json({ data: [{ b64_json: "iVBORw0KGgo=" }] }),
+      release: noopRelease,
+    });
+    const result = await generateOpenAIImage("Landscape", { outputFormat: "jpeg" });
+    expect(result.images[0]).toMatchObject({ mimeType: "image/png", fileName: "image-1.png" });
   });
 
   it("serializes a direct JPEG generation request and decodes its image", async () => {
@@ -619,8 +625,6 @@ describe("openai image generation provider", () => {
   });
 
   it("falls back to the provider baseUrl when the model catalog is omitted", async () => {
-    // Plugin-scoped runtime snapshots can carry a built-in provider overlay
-    // before its model catalog is present.
     const cfg = {
       models: {
         providers: {

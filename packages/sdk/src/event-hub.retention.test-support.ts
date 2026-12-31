@@ -2,17 +2,22 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { EventHub } from "./event-hub.js";
 
-type Mode = "return" | "filter-error" | "reentrant-return" | "hub-close";
+type Mode =
+  | "return"
+  | "filter-error"
+  | "filter-error-return"
+  | "reentrant-return"
+  | "reentrant-return-throw"
+  | "hub-close";
 type Payload = { kind: "backlog" | "trigger" };
 type Held = {
   mode: Mode;
   hub: EventHub<Payload>;
   iterator: AsyncIterator<Payload>;
-  refs: WeakRef<Payload>[];
+  refs: WeakRef<object>[];
 };
 const held: Held[] = [];
 function publishWeak(hub: EventHub<Payload>, kind: Payload["kind"]) {
-  // This activation owns the only temporary strong payload reference.
   const payload: Payload = { kind };
   hub.publish(payload);
   return new WeakRef(payload);
@@ -22,11 +27,23 @@ async function prepare(mode: Mode) {
   const hub = new EventHub<Payload>();
   let returned: Promise<IteratorResult<Payload>> | undefined;
   const stream = hub.stream((event) => {
-    if (event.kind === "trigger" && mode === "filter-error") {
-      throw new Error("synthetic filter retirement");
+    if (event.kind === "trigger" && (mode === "filter-error" || mode === "filter-error-return")) {
+      const error = new Error("synthetic filter retirement");
+      if (mode === "filter-error-return") {
+        item.refs.push(new WeakRef(error));
+      }
+      throw error;
     }
-    if (event.kind === "trigger" && mode === "reentrant-return") {
+    if (
+      event.kind === "trigger" &&
+      (mode === "reentrant-return" || mode === "reentrant-return-throw")
+    ) {
       returned = iterator.return?.();
+      if (mode === "reentrant-return-throw") {
+        const error = new Error("synthetic reentrant filter retirement");
+        item.refs.push(new WeakRef(error));
+        throw error;
+      }
     }
     return true;
   });
@@ -39,7 +56,9 @@ async function prepare(mode: Mode) {
     hub.close();
   } else {
     item.refs.push(publishWeak(hub, "trigger"));
-    if (mode === "reentrant-return") {
+    if (mode === "filter-error-return") {
+      await iterator.return?.();
+    } else if (mode === "reentrant-return" || mode === "reentrant-return-throw") {
       assert.ok(returned, "The filter must actually return the entered iterator");
       await returned;
     }
@@ -48,10 +67,16 @@ async function prepare(mode: Mode) {
 
 assert.ok(globalThis.gc, "The retirement probe requires --expose-gc");
 const control = new WeakRef({ uncached: true });
-for (const mode of ["return", "filter-error", "reentrant-return", "hub-close"] as const) {
+for (const mode of [
+  "return",
+  "filter-error",
+  "filter-error-return",
+  "reentrant-return",
+  "reentrant-return-throw",
+  "hub-close",
+] as const) {
   await prepare(mode);
 }
-// WeakRef construction keeps its target alive for the current job.
 await setImmediate();
 for (let pass = 0; pass < 8; pass++) {
   globalThis.gc();
@@ -76,5 +101,4 @@ for (const { mode, hub, iterator, refs } of held) {
   await iterator.return?.();
   hub.close();
 }
-// An uncaught assertion or cleanup error fails this disposable child via its exit status.
 process.stdout.write(`${JSON.stringify({ verdict: "passed", cleanupErrors: [] })}\n`);

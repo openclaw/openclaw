@@ -144,10 +144,22 @@ afterEach(async () => {
 });
 
 it("keeps inline recovery executable and its DOM intact after document compaction", async () => {
-  const source = `<style>/* fallback */ h1 { color: rgb(255, 0, 0); }</style>
+  const source = `<head>
+    <title>  Keep title spacing  </title>
+    <style>/* fallback */ h1 { color: rgb(255, 0, 0); }</style>
+    </head><body>
     <h1>Still loading</h1><button>Retry</button>
     <p><span>Keep</span>
       <span>spacing</span></p><pre>  code\n  next</pre><textarea>  draft\n  next</textarea>
+    <svg><defs>
+      <linearGradient id="gradient">
+        <stop offset="0%" stop-color="red" />
+      </linearGradient>
+    </defs><g>
+      <circle r="1" />
+      <path d="M 100 -200 L 300 400 L -10 -5 L 30 20 Z" />
+      <text>one <tspan> two </tspan> three</text>
+    </g></svg>
     <script data-cfasync="false">/* recovery */
       document.querySelector("button").addEventListener("click", function () {
         document.querySelector("h1").textContent = "Retrying";
@@ -158,7 +170,18 @@ it("keeps inline recovery executable and its DOM intact after document compactio
   const { html: compact } = await buildOutput(createConfig());
   const dom = new JSDOM(compact, { runScripts: "dangerously" });
   const { document } = dom.window;
+  expect(document.title).toBe("Keep title spacing");
+  expect(document.querySelector("title")?.textContent).toBe("  Keep title spacing  ");
+  expect(
+    [...document.head.childNodes]
+      .filter((node) => node.nodeType === dom.window.Node.TEXT_NODE)
+      .map((node) => node.textContent)
+      .join(""),
+  ).toBe("");
   expect(document.querySelector("h1")?.outerHTML).toBe("<h1>Still loading</h1>");
+  expect(document.querySelector("svg path")?.getAttribute("d")).toBe(
+    "M100-200L300 400-10-5 30 20Z",
+  );
   expect(dom.window.getComputedStyle(document.querySelector("h1")!).color).toBe("rgb(255, 0, 0)");
   document.querySelector("button")!.click();
   expect(document.querySelector("h1")?.textContent).toBe("Retrying");
@@ -169,6 +192,7 @@ it("keeps inline recovery executable and its DOM intact after document compactio
   expect(document.querySelector("p")?.textContent).toBe("Keep spacing");
   expect(document.querySelector("pre")?.textContent).toBe("  code\n  next");
   expect(document.querySelector("textarea")?.value).toBe("  draft\n  next");
+  expect(document.querySelector("svg")?.textContent).toBe("one  two  three");
   dom.window.close();
 });
 
@@ -392,7 +416,7 @@ it("preloads only the selected locale's Chat catalogs after the entry graph is a
   const config = createConfig();
   await writeRoot(
     "main.js",
-    `globalThis.locales = [${["de", "ar"].map((locale) => `() => import(${JSON.stringify(fileURLToPath(new URL(`../i18n/locales/${locale}.ts`, import.meta.url)))})`).join(",")}];`,
+    `globalThis.locales = [${["zh-CN", "zh-TW", "pt-BR", "de", "ar", "ca"].map((locale) => `() => import(${JSON.stringify(fileURLToPath(new URL(`../i18n/locales/${locale}.ts`, import.meta.url)))})`).join(",")}];`,
   );
   await writeRoot(
     "index.html",
@@ -404,6 +428,11 @@ it("preloads only the selected locale's Chat catalogs after the entry graph is a
     ["", "/chat/main/session", "de", "en-US", "de"],
     ["/control", "/chat/main/session", "ar", "en-US", "ar"],
     ["/control", "/chat", null, "de-DE", "de"],
+    ["", "/chat", null, "zh-Hans-HK", "zh-CN"],
+    ["", "/chat", "invalid", "zh-Hant", "zh-TW"],
+    ["", "/chat", null, "pt-PT", "pt-BR"],
+    ["", "/chat", null, "ca-ES", "ca"],
+    ["", "/chat", "fr", "de-DE", null],
     ["", "/chat", "en", "de-DE", null],
     ["", "/new", "de", "de-DE", null],
     ["", "/settings/appearance", "de", "de-DE", null],
@@ -432,7 +461,7 @@ it("preloads only the selected locale's Chat catalogs after the entry graph is a
       const afterParse = Reflect.get(page.window, "afterParse");
       expect(afterParse.state).toBe("interactive");
       const hints = afterParse.hints.filter((href: string) => href.startsWith(`${base}/assets/`));
-      expect(hints).toHaveLength(expected ? 14 : 0);
+      expect(hints).toHaveLength(expected ? 15 : 0);
       for (const href of hints) {
         expect(href.startsWith(`${base}/assets/`)).toBe(true);
         const file = href.slice(base.length + 1);
@@ -441,6 +470,7 @@ it("preloads only the selected locale's Chat catalogs after the entry graph is a
           file.startsWith(`assets/${expected}-`) ||
             file.startsWith(`assets/locale-namespace-${expected}-`) ||
             file.startsWith(`assets/locale-errors-${expected}-`) ||
+            file.startsWith("assets/locale-keys-chat-") ||
             file.startsWith("assets/lazy-catalog-"),
         ).toBe(true);
       }
@@ -521,6 +551,46 @@ it("keeps page styles separate from measured JavaScript boot groups", async () =
   }
 });
 
+it("loads transcript rendering together without pulling in live chat events", async () => {
+  const thread = uiPath("pages/chat/components/chat-thread-view.tsx");
+  const markdown = uiPath("components/markdown.ts");
+  const streaming = uiPath("components/markdown-live.ts");
+  const events = uiPath("pages/chat/chat-live-events.runtime.ts");
+  const config = createConfig();
+  await writeRoot(
+    "main.js",
+    'globalThis.read = () => import("fixture:thread"); globalThis.listen = () => import("fixture:events");',
+  );
+  addModules(
+    config,
+    new Map([
+      [
+        thread,
+        'import { render } from "../../../components/markdown.ts"; export const read = () => render("history");',
+      ],
+      [markdown, "export const render = (text) => text.trim();"],
+      [
+        streaming,
+        'import { render } from "./markdown.ts"; export const stream = (text) => render(text) + "…";',
+      ],
+      [
+        events,
+        'import { stream } from "../../components/markdown-live.ts"; export const listen = () => stream("live");',
+      ],
+    ]),
+    { "fixture:thread": thread, "fixture:events": events },
+  );
+  const { output } = await buildOutput(config);
+  const chunkFor = (id: string) => {
+    const chunk = output.find((item) => item.type === "chunk" && Object.hasOwn(item.modules, id));
+    assert.ok(chunk?.type === "chunk", `Expected a chunk for ${id}`);
+    return chunk.fileName;
+  };
+  expect(chunkFor(streaming)).not.toBe(chunkFor(events));
+  expect(chunkFor(markdown)).toBe(chunkFor(thread));
+  expect(chunkFor(streaming)).toBe(chunkFor(thread));
+});
+
 it("compresses small route boot modules while leaving deferred modules lazy", async () => {
   const entry = uiPath("pages/chat/route-entry.ts");
   const source = 'export const message = "Route content loaded".repeat(20);';
@@ -555,7 +625,7 @@ it("compresses small route boot modules while leaving deferred modules lazy", as
   await missingOutput(`${lazy.fileName}.br`);
 });
 
-it.each(["login", "saved transcript", "attachment"] as const)(
+it.each(["login", "saved transcript", "draft", "attachment"] as const)(
   "prepares %s assets offline without preloading the wrong modules",
   async (kind) => {
     const attachment = kind === "attachment";
@@ -563,6 +633,7 @@ it.each(["login", "saved transcript", "attachment"] as const)(
       {
         attachment: "components/app-sidebar.tsx",
         login: "components/login-gate-solid.tsx",
+        draft: "lib/chat/composer-draft-store.runtime.ts",
         "saved transcript": "lib/protocol-validators.generated/history-state.js",
       }[kind],
     );
@@ -696,7 +767,6 @@ it("reports completed compression work before build completion at a bounded cade
       ).size,
       sidecars: emitted.filter((name) => /\.(br|gz)$/u.test(name)).length,
     });
-    // The logger observes real disk writes while build() is still finalizing.
     expect(fsSync.existsSync(path.join(outDir, "sw.js"))).toBe(false);
   });
   config.plugins = [
@@ -733,7 +803,6 @@ it("reports completed compression work before build completion at a bounded cade
   for (let index = 1; index < activity.length - 1; index++) {
     const elapsed = activity[index]!.elapsed - activity[index - 1]!.elapsed;
     expect(elapsed).toBeGreaterThanOrEqual(10_000);
-    // One completed asset can cross the reporting interval by one sidecar write.
     expect(elapsed).toBeLessThanOrEqual(12_500);
   }
   expect(activity[0]?.message).toMatch(/starting/u);
@@ -877,9 +946,6 @@ it("does not count an asset or report completion when its second sidecar write f
 });
 
 it("consolidates shared boot without pulling in the chat route or optional panels", () => {
-  // Recursive inclusion is a correctness requirement for this group: merging
-  // the lazy boot graph without it emitted chunks whose execution order broke
-  // at application start.
   const sharedGroup = controlUiCodeSplitting.groups.find(
     (group) => group.name === "control-ui-boot-shared",
   );
@@ -888,30 +954,24 @@ it("consolidates shared boot without pulling in the chat route or optional panel
     test: (id: string) => boolean;
   };
   const repoRoot = new URL("../../..", import.meta.url).pathname.replace(/\/$/, "");
-  // Representative always-loaded boot surface and a lazy island that must
-  // keep its own chunk (terminal runtime is not part of the default boot).
   expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar.tsx`)).toBe(true);
-  // The draft reader is reached through a dynamic import inside an already-fetched chunk.
-  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.runtime.ts`)).toBe(true);
-  // The sidebar starts targeted subscriptions before its optional narration renderer loads.
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.ts`)).toBe(true);
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.runtime.ts`)).toBe(false);
   expect(
     bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-narration-subscriptions.ts`),
   ).toBe(true);
   expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-session-narration.ts`)).toBe(
     false,
   );
-  // Provider account labels belong to the opened picker, not either route's boot.
   expect(bootGroup.test(`${repoRoot}/ui/src/lib/model-provider-auth-label.ts`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/chat/chat-page.tsx`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/cron/cron-page.tsx`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/plugins/plugins-page.tsx`)).toBe(false);
-  // Fetched shared chunks once co-located the chat view with modules New Session needs.
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/chat/chat-view.ts`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/styles/chat.ts`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/components/assistant-panel-content-solid.tsx`)).toBe(
     false,
   );
-  // Opening state stays cheap; rendering the debug overlay belongs to its lazy graph.
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay-state.ts`)).toBe(true);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay-content.ts`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay.ts`)).toBe(false);

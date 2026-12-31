@@ -40,13 +40,13 @@ export type SqliteExpectedSessionTranscriptTurnResult = {
 
 export type SqliteSessionTurnOptions = {
   resolveRuntimeTarget?: true;
-  /** Same-store voice bookkeeping commits atomically with its reserved transcript event. */
   voiceTranscript?: ClientVoiceRunBinding & { failureKey: string; role: "user" | "assistant" };
   ownerSource?: PreparedSessionSourceAuthority;
   workerPrepared?: true;
   assertCurrent?: () => void;
   acceptedResultGuard?: SessionTranscriptTurnPersistOptions["acceptedResultGuard"];
   atomicGroup?: boolean;
+  groupCommit?: true;
   keyFormat?: "agent-qualified";
   config?: OpenClawConfig;
   cwd?: string;
@@ -78,6 +78,7 @@ export type SessionTurnPlan = {
     | "assertCurrent"
     | "config"
     | "ownerSource"
+    | "groupCommit"
   > & {
     messages: Array<
       Omit<
@@ -112,5 +113,10 @@ export type SessionTurnCommitted = {
   projectionNeedsReconcile: boolean;
   custody?: SessionPendingInputWorkerReceipt;
   authority?: import("./session-pending-input-authority.js").SessionPendingInputAuthorityFacts;
+  publication?: SessionEntryReplacementPublication;
+};
+export type SessionTurnGroupCommitted = {
+  kind: "session-turn-group";
+  turns: Omit<SessionTurnCommitted, "publication">[];
   publication?: SessionEntryReplacementPublication;
 };

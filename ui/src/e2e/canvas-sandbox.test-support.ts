@@ -2,7 +2,6 @@ import { afterAll, beforeAll } from "vitest";
 import { buildSandboxHostPath } from "../../../src/agents/sandbox-host.js";
 import { createControlUiSandboxFixtureServer } from "../test-helpers/control-ui-sandbox-fixture-server.ts";
 
-/** Supplies real sandbox metadata for mocked Canvas view responses in one suite. */
 export function useCanvasSandboxFixture(
   readResource?: Parameters<typeof createControlUiSandboxFixtureServer>[0],
 ) {

@@ -28,7 +28,6 @@ import type {
 } from "./sessions-patch-types.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// Mac shows Undo for six seconds of unpaused time; abandoned capabilities have a separate hard bound.
 const UNDO_MAX_AGE_MS = 60 * 60_000;
 export function admitArchiveUndo(
   options: GatewayRequestHandlerOptions,

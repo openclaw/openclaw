@@ -104,8 +104,6 @@ describe("renderTable", () => {
   it.each(["rows", "wrapped lines", "soft-wrap suffix"])(
     "renders large %s with the CLI process stack",
     (shape) => {
-      // Worker threads have a larger stack than the CLI process. Neither many
-      // rows nor one heavily wrapped cell may depend on V8's argument-count limit.
       const result = spawnSync(
         process.execPath,
         [...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(tableStackEntrypoint)), shape],
@@ -136,7 +134,6 @@ describe("renderTable", () => {
   it("does not reopen a leading OSC-8 link onto wrapped suffix lines (BEL ST)", () => {
     const out = renderValue(`${linkOpen}OpenClaw${linkClose} after`, 20);
     expect(out.replaceAll(linkOpen, "").replaceAll(linkClose, "")).not.toContain("\x1b");
-    // Reopening here would leak an unclosed hyperlink past the cell border.
     const lines = linesOf(out);
     const afterLines = lines.filter((line) => line.includes("after"));
     expect(afterLines.length).toBeGreaterThan(0);
@@ -193,6 +190,19 @@ describe("renderTable", () => {
     vi.stubEnv("OPENCLAW_HOME", " /srv/openclaw-home ");
     const out = renderRow([column("Path")], { Path: home });
     expect(cells(linesOf(out).slice(3, -1), stripAnsi, "│")).toEqual([["$OPENCLAW_HOME"]]);
+  });
+
+  it("preserves literal home paths only in opted-in columns", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    vi.stubEnv("OPENCLAW_HOME", "/srv/openclaw-home");
+    const command = '"/srv/openclaw-home/bin/mcp"';
+    const out = renderRow([column("Display"), column("Literal", { preserveHomePaths: true })], {
+      Display: command,
+      Literal: command,
+    });
+    expect(cells(linesOf(out).slice(3, -1), stripAnsi, "│")).toEqual([
+      ['"$OPENCLAW_HOME/bin/mcp"', command],
+    ]);
   });
 
   it("terminates with aligned borders when a flex column starts at its floor", () => {

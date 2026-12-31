@@ -38,7 +38,6 @@ suite.define(() => {
             });
           }
         }, storage);
-        // The document-start script must set the palette without runtime correcting it.
         await page.route("**/*", (route) =>
           route.request().resourceType() === "script" ? route.abort() : route.fallback(),
         );
@@ -53,7 +52,6 @@ suite.define(() => {
 
   it("prepares the ordinary browser offline shell without the iOS palette", async () => {
     await suite.withPage({ serviceWorkers: "allow" }, async ({ page, context }) => {
-      // Network-isolated Chromium can report offline even when loopback works.
       if (!(await page.evaluate(() => navigator.onLine))) {
         const protocol = await context.newCDPSession(page);
         await protocol.send("Network.overrideNetworkState", {
@@ -76,7 +74,6 @@ suite.define(() => {
       });
       await page.goto(new URL("automations", suite.server.baseUrl).toString());
       await waitForControlUiRoute(page, { routeId: "cron" });
-      // Wait for the real worker to finish preparing its cache, not just to register.
       await expect
         .poll(
           async () =>
@@ -217,7 +214,6 @@ suite.define(() => {
             appearanceFrame.png,
           );
 
-          // A normal browser sharing the same storage must still render the selected theme.
           const browser = await context.newPage();
           const browserPalettes: string[] = [];
           browser.on("request", (request) => {

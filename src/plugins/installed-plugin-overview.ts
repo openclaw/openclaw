@@ -11,7 +11,6 @@ import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import { parsePluginCacheJson, readPluginCacheFile } from "./plugin-cache-files.js";
 
-/** Project a selected manifest's summary, never its package-wide consent union. */
 export function projectPluginOverviewCapabilities(
   declared: Pick<PluginDeclaredSurface, "providers" | "channels" | "contracts">,
   uiCapabilities?: unknown,
@@ -33,7 +32,6 @@ export function projectPluginOverviewCapabilities(
   };
 }
 
-/** Read presentation artifacts through the lifecycle-owned, bounded plugin root cache. */
 export function readInstalledPluginOverview(
   manifest:
     | Pick<

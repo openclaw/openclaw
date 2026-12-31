@@ -113,7 +113,6 @@
   background: var(--bg-hover);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  /* currentColor drives every chart part; degraded flips one token below. */
   color: var(--accent-2);
 }
 

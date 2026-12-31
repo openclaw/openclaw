@@ -172,16 +172,17 @@ enum AutoRestoreBlocker: String, CaseIterable, Sendable {
 }
 
 extension ChatViewModelOutboxTests {
-    @Test @MainActor func `video replay checks exact receipt before sending`() async throws {
+    @Test(arguments: [("video/mp4", "clip.mp4"), ("image/jpeg", "photo.jpg")])
+    @MainActor func `media replay checks exact receipt before sending`(mimeType: String, name: String) async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = OutboxTestTransport(healthy: false)
-        let video = OpenClawChatOutboxAttachment(
-            type: "file", mimeType: "video/mp4", fileName: "clip.mp4", data: Data(repeating: 7, count: 12))
+        let media = OpenClawChatOutboxAttachment(
+            type: "file", mimeType: mimeType, fileName: name, data: Data(repeating: 7, count: 12))
         let command = queuedCommand(
             id: "clip",
             text: "original caption",
-            attachments: [video],
+            attachments: [media],
             lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
         try #require(await store.enqueueCommand(command))
         let model = try await loadedModel(store, transport: transport)
@@ -281,6 +282,77 @@ extension ChatViewModelOutboxTests {
         #expect(model.outboxState(for: retained.id)?.isFailed == true)
     }
 
+    @Test(arguments: [
+        "reset", "revoked", "restart-unrecoverable", "overflow", "policy-refused", "failed",
+        "user-stop", "delete", "later-cause", nil,
+    ] as [String?], [.awaitingConfirmation, .failed, .queued] as [OpenClawChatOutboxCommand.Status]) @MainActor
+    func `a message the gateway dropped stays with its reason`(
+        cause: String?,
+        status: OpenClawChatOutboxCommand.Status) async throws
+    {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try #require(await store.enqueueCommand(queuedCommand(
+            id: "dropped",
+            text: "Then the tests",
+            status: status,
+            lastError: status == .awaitingConfirmation
+                ? nil : OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)))
+        let transport = OutboxTestTransport(healthy: status != .queued)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let messageID = try outboxMessageID(model, text: "Then the tests")
+        let endCause = cause.map { #","endCause":"\#($0)""# } ?? ""
+        let history = Data(#"""
+        {"sessionKey":"main","sessionId":"sess-live","messages":[],
+         "pendingInputs":{"items":[{"runId":"dropped","state":"cancelled"\#(endCause)}],"total":1},
+         "inputReceipts":[{"runId":"dropped","state":"pending","cancelled":true}]}
+        """#.utf8)
+        await transport.state.update { $0.historyForRequestedInput = ("dropped", history) }
+        _ = await model.refreshHistoryAfterRun()
+
+        guard let dropped = cause.flatMap(ChatDroppedInput.init(rawValue:)) else {
+            try await waitForOutboxState { model.messages.isEmpty }
+            #expect(await store.loadCommands().isEmpty)
+            return
+        }
+        try await waitForOutboxState { model.outboxState(for: messageID) == .failed(reason: dropped.error) }
+        let kept = try #require(await store.loadCommands().first)
+        #expect(kept.status == .failed && kept.lastError == dropped.error)
+        #expect(model.messageQueue.held.isEmpty)
+
+        await transport.goOnline()
+        model.retryOutboxMessage(messageID)
+        await transport.state.waitForState { !$0.sentIdempotencyKeys.isEmpty }
+        await settleOutboxFlushes(model)
+        let sent = await transport.state.sentIdempotencyKeys
+        #expect(sent.count == 1 && !sent.contains("dropped"))
+        #expect(model.messages.filter { $0.role == "user" }.count == 1)
+    }
+
+    @Test @MainActor func `a message dropped right after its send stays with its reason`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try #require(await store.enqueueCommand(queuedCommand(id: "dropped", text: "Then the tests")))
+        let transport = OutboxTestTransport(healthy: false)
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let messageID = try outboxMessageID(model, text: "Then the tests")
+        let history = Data(#"""
+        {"sessionKey":"main","sessionId":"sess-live","messages":[],
+         "pendingInputs":{"items":[{"runId":"dropped","state":"cancelled","endCause":"policy-refused"}],"total":1}}
+        """#.utf8)
+        await transport.state.update { $0.historyForRequestedInput = ("dropped", history) }
+        await transport.goOnline()
+        try await waitForOutboxState {
+            model.outboxState(for: messageID) == .failed(reason: ChatDroppedInput.policy.error)
+        }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.sentIdempotencyKeys == ["dropped"])
+        #expect(await store.loadCommands().map(\.lastError) == [ChatDroppedInput.policy.error])
+        #expect(model.messages.map(\.id) == [messageID])
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func `uncertain video cannot become A new draft`(permissionChangedOffline: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
@@ -355,6 +427,11 @@ extension ChatViewModelOutboxTests {
 
         await transport.state.update { $0.staleHistoryRows = [canonicalRow("one clip", idempotencyKey: "video:user")] }
         await reloadHistory(vm)
+        let confirmationDeadline = ContinuousClock.now + .seconds(30)
+        while !(await store.loadCommands().isEmpty), ContinuousClock.now < confirmationDeadline {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(await store.loadCommands().isEmpty)
         #expect(vm.messages.filter { $0.idempotencyKey == "video:user" }.count == 1)
     }
@@ -589,13 +666,19 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: draftKey)?.attachments.map(\.attachment.fileName) == ["big.mov"])
     }
 
-    @Test(arguments: GatewayRejection.allCases)
+    @Test(arguments: GatewayRejection.allCases, [false, true])
     @MainActor
-    func `a rejected message returns to an idle visible composer`(rejection: GatewayRejection) async throws {
+    func `a rejected message returns to an idle visible composer`(
+        rejection: GatewayRejection,
+        custody: Bool) async throws
+    {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let transport = OutboxTestTransport(healthy: false)
-        await transport.state.update { $0.staleHistoryRows = [canonicalRow("earlier answer")] }
+        await transport.state.update {
+            $0.supportsInputCustody = custody
+            $0.staleHistoryRows = [canonicalRow("earlier answer")]
+        }
         let vm = try await loadedModel(store, transport: transport)
         defer { vm.detachTransport() }
         vm.setComposerPresentationActive(true)
@@ -603,6 +686,8 @@ extension ChatViewModelOutboxTests {
         let messageID = try await rejectOnEveryAttempt("doomed", in: vm, transport: transport, rejection: rejection)
         try await waitForOutboxState { vm.input == "doomed" && !vm.messages.contains { $0.id == messageID } }
         await settleComposerDraft(vm)
+        let expectedAttempts = custody ? 1 : OpenClawChatViewModel.maxOutboxSendAttempts
+        #expect(await transport.state.startedMessages.count == expectedAttempts)
 
         let notice = try #require(vm.composerNotice)
         if rejection == .errorAck {

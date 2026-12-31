@@ -15,7 +15,8 @@ import {
   RealtimeTalkMediaStreamMeter,
   RealtimeTalkPcmInputPump,
 } from "./talk/audio.ts";
-import { describeRealtimeTalkInputError, RealtimeTalkInputOwner } from "./talk/input.ts";
+import { RealtimeTalkInputOwner } from "./talk/capture.ts";
+import { describeRealtimeTalkInputError } from "./talk/input.ts";
 import { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 registerEnglishCatalog(registerChatDictationEnglish);
@@ -44,8 +45,6 @@ type ComposerDictationSessionCallbacks = {
   onSilence?: () => void;
 };
 
-// Transcription relay events use the shared transcriptionSessionId envelope;
-// the canonical TalkEvent rides alongside it as `talkEvent`.
 function eventPayload(frame: GatewayEventFrame) {
   if (frame.event !== "talk.event" || !frame.payload || typeof frame.payload !== "object") {
     return null;
@@ -60,30 +59,104 @@ function formatDictationError(error: unknown): string {
   return formatUiError(error);
 }
 
-/**
- * Stopped recordings that still await their final transcript. Each keeps its
- * Gateway session until settled; results are delivered in capture order, even
- * when a later recording's provider finishes first.
- */
-export class ComposerDictationCommits {
+export type ComposerDictationDelivery = {
+  enabled: boolean;
+  realtimeTalkActive: boolean;
+  onCommit: (
+    text: string,
+    late?: true,
+    preservePreview?: true,
+    recording?: { id: string; canSave: () => boolean },
+  ) => void | boolean | Promise<boolean>;
+};
+
+type DictationDestination = ComposerDictationDelivery & {
+  onError: (
+    message: string,
+    failure: { kind: "interrupted" | "recovering"; preservesText: boolean },
+  ) => void;
+};
+
+export class ComposerDictationSessions {
   private readonly sessions = new Set<ComposerDictationSession>();
   private tail: Promise<unknown> = Promise.resolve();
-  // Consumers place delivered and preview transcripts in their drafts.
   readonly place = placeComposerDictation;
 
   get size(): number {
     return this.sessions.size;
   }
 
-  has(session: ComposerDictationSession): boolean {
-    return this.sessions.has(session);
+  current?: ComposerDictationSession;
+
+  constructor(
+    private readonly composer: EventTarget & {
+      readonly active: boolean;
+      finishActive(): Promise<boolean>;
+    },
+    private readonly options: () => DictationDestination | undefined,
+    private readonly onReady: () => void,
+  ) {}
+
+  start(
+    client: GatewayBrowserClient,
+    sessionKey?: string,
+    recovery?: ComposerDictationRecoveryTarget,
+  ) {
+    const changed = () => this.composer.dispatchEvent(new Event("change"));
+    const session = new ComposerDictationSession(
+      client,
+      {
+        onError: (message, preservesText) => {
+          if (this.current !== session && !this.sessions.has(session)) {
+            return;
+          }
+          try {
+            this.options()?.onError(message, { kind: "interrupted", preservesText });
+          } finally {
+            if (this.current === session) {
+              void this.composer.finishActive();
+            } else if (this.sessions.has(session)) {
+              changed();
+            }
+          }
+        },
+        onTranscriptChange: changed,
+        onReady: () => {
+          if (this.current === session) {
+            this.onReady();
+          }
+        },
+      },
+      { sessionKey, fastFirstFrame: true, recovery },
+    );
+    this.current = session;
+    return session.start();
   }
 
-  /** Delivers once earlier recordings settle; a retired recording resolves false. */
-  add(
-    session: ComposerDictationSession,
-    deliver: (transcript: string) => boolean | "deferred" | Promise<boolean | "deferred">,
-  ): Promise<boolean | "deferred"> {
+  private async deliver(session: ComposerDictationSession, transcript: string) {
+    const options = this.options();
+    if (!transcript || !options?.enabled || options.realtimeTalkActive || !session.canDeliver) {
+      return false;
+    }
+    if (session.recoveryRecordingId) {
+      const saved = await options.onCommit(
+        transcript,
+        true,
+        this.composer.active ? true : undefined,
+        {
+          id: session.recoveryRecordingId,
+          canSave: () => session.canDeliver,
+        },
+      );
+      return saved === false ? ("deferred" as const) : true;
+    }
+    await (this.composer.active
+      ? options.onCommit(transcript, true, true)
+      : options.onCommit(transcript, true));
+    return true;
+  }
+
+  commit(session: ComposerDictationSession, wasActive: boolean): Promise<boolean | "deferred"> {
     const previous = this.tail;
     this.sessions.add(session);
     const settled = session
@@ -92,7 +165,9 @@ export class ComposerDictationCommits {
       .then(async (transcript) => {
         await previous;
         try {
-          return this.sessions.has(session) && (await deliver(transcript));
+          return (
+            this.sessions.has(session) && wasActive && (await this.deliver(session, transcript))
+          );
         } finally {
           this.sessions.delete(session);
         }
@@ -102,13 +177,30 @@ export class ComposerDictationCommits {
     return settled;
   }
 
-  markGatewayDisconnected(): boolean {
+  markGatewayDisconnected(notify?: DictationDestination): void {
     let recovering = false;
     for (const session of this.sessions) {
       session.markGatewayDisconnected();
       recovering ||= Boolean(session.recoveryRecordingId);
     }
-    return recovering;
+    if (notify && (recovering || this.current?.recoveryRecordingId)) {
+      notify.onError(t("chat.composer.dictationDisconnected"), {
+        kind: "recovering",
+        preservesText: false,
+      });
+    }
+  }
+
+  interruptCurrent() {
+    const recovering = this.current?.recoveryRecordingId;
+    if (this.current?.markGatewayDisconnected() && !recovering) {
+      return (options: DictationDestination) =>
+        options.onError(t("chat.composer.dictationDisconnected"), {
+          kind: "interrupted",
+          preservesText: true,
+        });
+    }
+    return undefined;
   }
 
   retire(preserveRecovery: boolean): void {
@@ -148,11 +240,6 @@ function insertComposerDictation(
   };
 }
 
-/**
- * Places a transcript in a draft. The captured selection holds unless a late final
- * finds the draft edited after Stop; with a newer recording's preview painted over
- * the draft, the next result chains from the captured draft instead.
- */
 export function placeComposerDictation(
   transcript: string,
   captured: DictationSelection | null,
@@ -173,19 +260,23 @@ export function placeComposerDictation(
 }
 
 export function describeDictationStartError(error: unknown): [string, "busy" | "start"] {
-  // Stopped recordings hold their Gateway sessions until transcribed; a full
-  // connection refuses the next one before its microphone opens.
   const details = asOptionalObjectRecord(asOptionalObjectRecord(error)?.details);
   return details?.code === "TALK_SESSION_CAPACITY"
     ? [t("chat.dictation.busy"), "busy"]
     : [formatDictationError(error), "start"];
 }
 
-export function showDictationUnavailable(ready: false | undefined, openSettings?: () => void) {
+export function showDictationUnavailable(
+  ready: false | "deferred" | undefined,
+  openSettings?: () => void,
+) {
   const setup = ready === false ? openSettings : undefined;
   showToast({
     severity: "warning",
-    message: t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
+    message:
+      ready === "deferred"
+        ? t("chat.composer.dictationDeferred")
+        : t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
     actionLabel: setup ? t("chat.dictation.setUp") : undefined,
     onAction: setup,
   });
@@ -200,7 +291,6 @@ export class ComposerDictationSession {
   private context: AudioContext | null = null;
   private readonly inputPump = new RealtimeTalkPcmInputPump();
   private inputMeter: RealtimeTalkMediaStreamMeter | null = null;
-  // Live microphone level for the listening meter; lives with the lazily loaded capture.
   readonly inputLevel = new RealtimeTalkLevelSignal();
   private unsubscribe: (() => void) | null = null;
   private sessionId: string | null = null;
@@ -262,16 +352,11 @@ export class ComposerDictationSession {
       this.options && "inputDeviceId" in this.options
         ? this.options.inputDeviceId
         : loadSettings().realtimeTalkInputDeviceId?.trim() || undefined;
-    // Start the audio graph while the Gateway admits the session instead of after it.
-    // stopCapture() closes the context on every exit.
     try {
       this.context = new AudioContext({ sampleRate: DICTATION_SAMPLE_RATE_HZ });
     } catch {
       this.context = null;
     }
-    // Claim the Gateway session before the microphone opens. Stopped recordings
-    // hold their sessions while they transcribe, so a full connection must refuse
-    // here rather than after the user has started speaking.
     const result = await this.client.request<DictationSessionResult>("talk.session.create", {
       mode: "transcription",
       transport: "gateway-relay",
@@ -291,8 +376,6 @@ export class ComposerDictationSession {
       await this.closeRemote();
       throw new Error(t("chat.composer.dictationAudioUnsupported"));
     }
-    // Listen before awaiting the permission prompt: a provider failure while it is
-    // open must stop startup instead of capturing against a removed session.
     this.unsubscribe = this.client.addEventListener((frame) => {
       const payload = eventPayload(frame);
       if (
@@ -381,7 +464,6 @@ export class ComposerDictationSession {
         if (firstFrame || !fastFirstFrame) {
           this.queueAudio(samples);
         } else {
-          // The browser reuses callback buffers. Copy now, but keep normal-sized relay packets.
           this.pendingAudio ??= new Float32Array(DICTATION_RELAY_PACKET_SAMPLES);
           this.pendingAudio.set(samples, this.pendingSamples);
           this.pendingSamples += samples.length;
@@ -414,14 +496,11 @@ export class ComposerDictationSession {
   async finish(requireTranscript?: true): Promise<string> {
     const transcript =
       this.gatewayDisconnected || this.failed ? this.transcriptSnapshot() : this.waitForLateFinal();
-    // Bound admission separately; a started close uses the media provider timeout.
     void this.stopAndClose(true).catch(() => undefined);
     const text = await transcript;
     if (this.recoveryInterrupted) {
       return "";
     }
-    // Composer dictation needs a visible outcome; split Talk can quietly listen again.
-    // Cancellation and already-reported provider failures keep their existing outcomes.
     if (requireTranscript && !text && !this.discarded && !this.failed) {
       this.reportFailure(
         t(
@@ -449,7 +528,6 @@ export class ComposerDictationSession {
 
   private async stopAndClose(reportStartFailure: boolean): Promise<void> {
     await this.stopCapture();
-    // Startup may already be waiting for a normal close; discard must interrupt it.
     if (!this.discarded || !this.sessionId) {
       await this.startPromise?.catch((error: unknown) => {
         if (reportStartFailure && !isAbortError(error)) {
@@ -546,8 +624,6 @@ export class ComposerDictationSession {
     }
     const discard = this.discarded && !(this.preserveRecovery && this.recoveryRecordingId);
     if (!this.closeRequest || (discard && !this.closeRequest.discard)) {
-      // Buffered STT finalizes during close; its media owner bounds the request.
-      // The browser's late-event grace starts only after that work completes.
       this.pauseFinalDrain?.();
       const promise = this.client
         .request(
@@ -610,7 +686,6 @@ export class ComposerDictationSession {
           }
         }
       });
-      // Failed finalization retains the preview, not its provisional result.
       this.settleLateFinalDrain = (discard) =>
         finish(discard ? "" : this.failed ? initialTranscript : transcript());
     });

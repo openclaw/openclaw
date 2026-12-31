@@ -38,7 +38,6 @@ export function createChannelInboundEnvelopeBuilder(params: ChannelInboundEnvelo
   );
 }
 
-/** Prepare once per inbound message; history formatting remains synchronous and SQL-free. */
 export async function createChannelInboundEnvelopeBuilderAsync(
   params: ChannelInboundEnvelopeBuilderParams,
 ) {

@@ -1,10 +1,3 @@
-// Real recall owner and transcript worker, synthetic resident roster; no transport/model claim.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-recall-measure.ts \
-//   --state-dir <new-directory> --agents 3 --sessions 10800 --keys 400 --allocation
-// Reuse the fixture serially with --reuse; alternate fresh baseline/candidate processes.
-// Acceptance: identical ordered results, lower consume/main-thread CPU and V8 allocation
-// beyond A/A spread, no sustained >20% worker CPU or p95 wall regression.
-// Run >=5 serial, rotated A1/A2/B processes per fixture size. First calls are reported separately.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -258,7 +251,6 @@ try {
       assert.equal(source.currentRevision(), source.revision, "worker set changed during sampling");
       const lifetime = new AbortController();
       try {
-        // Idle worker handles are unref'ed. Keep the harness alive until the sample settles.
         const usage = await Promise.race([
           Promise.all(source.workers.map((worker) => worker.cpuUsage())),
           delay(5_000, undefined, { signal: lifetime.signal }).then(() => {

@@ -1,5 +1,3 @@
-// Runtime plan type-compat tests keep copied structural aliases aligned with
-// their source runtime contracts without importing those sources in production.
 import { expectTypeOf } from "vitest";
 import type { FAILOVER_REASONS } from "../../packages/gateway-protocol/src/failover-reasons.js";
 import type {
@@ -33,21 +31,16 @@ type AgentRuntimeReplyPayload = Parameters<
 >[0]["payload"];
 type AgentRuntimeThinkLevel = NonNullable<BuildAgentRuntimePlanParams["thinkingLevel"]>;
 
-// AgentRuntimePlan structural type compatibility
-
-// keeps scalar unions and the failover projection aligned with their owners
 expectTypeOf<AgentRuntimeThinkLevel>().toEqualTypeOf<ProviderThinkLevel>();
 expectTypeOf<AgentRuntimeFailoverReason>().toEqualTypeOf<(typeof FAILOVER_REASONS)[number]>();
 expectTypeOf<AgentRuntimePromptMode>().toEqualTypeOf<PromptMode>();
 
-// keeps reply payload shapes structurally compatible with the runtime leaf payload shape
 expectTypeOf<
   Assert<Equal<keyof ReplyPayload, keyof AgentRuntimeReplyPayload>>
 >().toEqualTypeOf<true>();
 expectTypeOf<ReplyPayload>().toMatchTypeOf<AgentRuntimeReplyPayload>();
 expectTypeOf<AgentRuntimeReplyPayload>().toMatchTypeOf<ReplyPayload>();
 
-// keeps builder call signatures aligned with exported structural params
 expectTypeOf<
   Parameters<typeof buildAgentRuntimeDeliveryPlan>[0]
 >().toEqualTypeOf<BuildAgentRuntimeDeliveryPlanParams>();

@@ -6,7 +6,6 @@ import { selectRenderedRouteMatch } from "./router-outlet-presentation.ts";
 export type ShellRouteState = {
   routeId?: RouteId;
   routeFailed?: boolean;
-  /** Undefined while loading; null when the route resolved without a session. */
   renderedSessionKey?: string | null;
   location?: RouteLocation;
   committedRouteId?: RouteId;
@@ -48,7 +47,6 @@ export function selectShellRouteState(routerState: RouterState<RouteId>): ShellR
     committedRouteId: committedMatch?.routeId,
     committedLocation: committedMatch?.location,
     committedSessionKey,
-    // Deferred identity resolution owns canonicalization, including conflicting answers.
     sessionUrlPending:
       routerState.pendingMatches.length > 0 ||
       Boolean(committedSession?.canonicalLocationReady) ||

@@ -7,7 +7,6 @@ export type PrepareModelPromptProjection = () => Promise<PreparedModelPromptProj
 
 const projections = new WeakMap<CustomMessage, PrepareModelPromptProjection>();
 
-/** Prepare after message listeners have finalized the user text, before the carrier commit. */
 export function bindModelPromptProjectionAppend(
   carrier: CustomMessage,
   prepare: PrepareModelPromptProjection,

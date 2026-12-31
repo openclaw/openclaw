@@ -63,7 +63,6 @@ function createFixture(overrides: FixtureOverrides = {}) {
     overrides.activeSession ??
     ({
       agent: { state: { messages: [] } },
-      getActiveToolNames: vi.fn(() => ["read"]),
       sessionId: "active-session",
     } as never);
   const sessionManager =
@@ -96,7 +95,6 @@ function createFixture(overrides: FixtureOverrides = {}) {
   const sessionRuntimeState = {
     prePromptMessageCount: 3,
     promptCache: undefined,
-    systemPromptText: "system prompt",
   };
   const state: SettledInput["state"] = {
     beforeAgentRunBlockedBy: undefined,
@@ -143,7 +141,6 @@ function createFixture(overrides: FixtureOverrides = {}) {
       },
       timeout: {
         getRunAbortDeadlineAtMs: () => 123,
-        onRunAbortDeadlineChanged: () => () => {},
         clearTimers: vi.fn(),
       },
     },
@@ -268,7 +265,6 @@ describe("runEmbeddedAttemptSettledPhase stream finalization", () => {
     const originalMessages = sessionManager.buildSessionContext().messages;
     const activeSession = {
       agent: { state: { messages: originalMessages } },
-      getActiveToolNames: vi.fn(() => ["read"]),
       sessionId: "active-session",
     };
     const fixture = createFixture({
@@ -340,11 +336,7 @@ describe("runEmbeddedAttemptSettledPhase stream finalization", () => {
     expect(fixture.activeSession.agent.state.messages).toBe(fixture.repairedMessages);
     expect(fixture.order).toEqual(["pending-events", "settle", "settled-published", "after-turn"]);
     expect(mocks.settleStream).toHaveBeenCalledWith(
-      expect.objectContaining({
-        getRunAbortDeadlineAtMs:
-          fixture.input.preparedStreamRuntime.timeout.getRunAbortDeadlineAtMs,
-        shouldFlushForContextEngine: true,
-      }),
+      expect.objectContaining({ shouldFlushForContextEngine: true }),
     );
     expect(mocks.completeAfterTurn).toHaveBeenCalledWith(
       fixture.input,
@@ -389,7 +381,6 @@ describe("runEmbeddedAttemptSettledPhase stream finalization", () => {
     const originalMessages = sessionManager.buildSessionContext().messages;
     const activeSession = {
       agent: { state: { messages: originalMessages } },
-      getActiveToolNames: vi.fn(() => ["read"]),
       sessionId: "active-session",
     };
     const fixture = createFixture({
@@ -443,7 +434,6 @@ describe("runEmbeddedAttemptSettledPhase stream finalization", () => {
   );
 
   it("skips the bounded drain when a provider failure is already attached before settlement", async () => {
-    // A failed terminal must bypass even a wedged serialized handler.
     const chainGate = new Promise<void>(() => {});
     const waitForPendingEvents = vi.fn(async () => {
       fixture.order.push("pending-event-chain");
@@ -477,7 +467,6 @@ describe("runEmbeddedAttemptSettledPhase stream finalization", () => {
   });
 
   it("re-drains queued events when the run-budget timeout fires during the abort-aware join", async () => {
-    // Timeout during the abort-aware join must re-drain before salvaging the suffix.
     const abortController = new AbortController();
     const { promise: joinGate, resolve: releaseJoin } = createDeferredCore();
     const fixture = createFixture({

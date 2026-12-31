@@ -3,6 +3,7 @@ import { afterAll, afterEach, assert, beforeAll, beforeEach, expect, it, vi } fr
 import { runWithAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.entry.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { SessionWorkStartInvalidatedError } from "../../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -10,12 +11,19 @@ import {
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../../../test-utils/retention.js";
-import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import {
+  prepareSystemAgentRunAdmission,
+  prepareAgentRunAdmission,
+  createOperationalRunInstanceRef,
+} from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.js";
 import type { AnyAgentTool } from "../../agent-tools.types.js";
 import { markCodeModePermissionChangeResult } from "../../code-mode-permission-change.js";
+import { resetCodeModeTestState, resultText } from "../../code-mode.test-support.js";
 import { prepareCoreToolPolicy } from "../../prepared-tool-surface.js";
+import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../../subagents/registry/subagent-registry-memory.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
@@ -24,6 +32,7 @@ import {
   registerHeadlessToolSearchCatalog,
 } from "../../tool-search-catalog.js";
 import { createToolSearchTools } from "../../tool-search.js";
+import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { getHoisted, resetEmbeddedAttemptHarness } from "./attempt-spawn-workspace.test-support.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
@@ -51,7 +60,7 @@ async function createFixture(
   );
   resources.defer(() => admission.close());
   const provider = overrides.provider ?? "anthropic";
-  const native = provider === "openai";
+  const openai = provider === "openai";
   const attempt = {
     config,
     runId: "attribution",
@@ -63,8 +72,8 @@ async function createFixture(
     model: makeProviderModelFixture({
       id: "test-model",
       provider,
-      api: native ? "openai-responses" : "anthropic-messages",
-      baseUrl: native ? "https://api.openai.com/v1" : "https://api.anthropic.com",
+      api: openai ? "openai-responses" : "anthropic-messages",
+      baseUrl: openai ? "https://api.openai.com/v1" : "https://api.anthropic.com",
     }),
     authProfileStore: { version: 1, profiles: {} },
     admittedRunContext: await admission.admit("embedded"),
@@ -73,13 +82,16 @@ async function createFixture(
   const result = await prepareEmbeddedAttemptToolBase({
     attempt,
     agentDir: attempt.agentDir ?? "/tmp/attribution-agent",
-    setup: createAttemptSetupFixture({ sandboxSessionKey: attempt.sessionKey! }),
+    setup: createAttemptSetupFixture({
+      sandboxSessionKey: attempt.sandboxSessionKey ?? attempt.sessionKey!,
+    }),
     markCoreToolStage: () => {},
     onYield: async () => {},
     runAbortController,
     runTrace: { traceId: "1234567890abcdef1234567890abcdef" },
     skillUsagePaths: [],
     skillsSnapshot: undefined,
+    skillEnv: { SKILL_FIXTURE_KEY: "own" },
     codeModeSkills: [],
     toolSearchCatalogExecutor: async () => ({ content: [], details: {} }),
   });
@@ -118,6 +130,39 @@ beforeAll(async () => {
 });
 afterAll(async () => await state?.cleanup());
 
+it("shows pending results for the shared-main DM execution session in Code Mode", async () => {
+  const sessionKey = "agent:main:main";
+  const sandboxSessionKey = "agent:main:telegram:direct:123";
+  const config = { session: { store: storePath }, tools: { codeMode: true } };
+  codingTools.mockReturnValue([createStubTool("read")]);
+  await using fixture = await createFixture({ sessionKey, sandboxSessionKey, config });
+  const run = createSubagentRunRecord({
+    runId: "dm-child",
+    requesterSessionKey: sessionKey,
+    requesterStorePath: resolvePhysicalSessionStorePath({ sessionKey, agentId: "main" }, config),
+    expectsCompletionMessage: true,
+    endedAt: Date.now(),
+  });
+  subagentRuns.set(run.runId, run);
+  try {
+    const { result } = fixture;
+    expect(codingTools.mock.calls[0]?.[0]).toMatchObject({
+      sessionKey: sandboxSessionKey,
+      runSessionKey: sessionKey,
+    });
+    const { tools } = result.toolSurfaceRuntime.compactTools(result.toolsRaw, {
+      hookContext: result.toolHookContext,
+    });
+    const exec = tools.find((tool) => tool.name === "exec")!;
+    const output = await exec.execute("dm-cell", { code: 'text("done");' });
+    expect(resultText(output)).toContain("done");
+    expect(resultText(output)).toMatch(/1 queued.*sessions_yield/);
+  } finally {
+    subagentRuns.delete(run.runId);
+    await resetCodeModeTestState();
+  }
+});
+
 it.each(["completion", "permission change"] as const)(
   "retained %s signals release the retiring run without changing cancellation",
   async (outcome) => {
@@ -137,7 +182,6 @@ it.each(["completion", "permission change"] as const)(
       await run.settle(fixture.result);
       return { signal, reasonAtAbort, run: new WeakRef(run) };
     })();
-    // Error matchers can materialize the lazy stack and hide the retained caller.
     await expectCollected(retained.run);
     expect(retained.signal.aborted).toBe(true);
     expect(retained.signal.reason).toBe(retained.reasonAtAbort);
@@ -184,7 +228,6 @@ it.each(
       execute,
     };
     let pending: ReturnType<AnyAgentTool["execute"]> | undefined;
-    // Built-ins must use the factory-forwarded callback, not the catalog hook path.
     codingTools.mockImplementation((options) =>
       surface === "built-in"
         ? [
@@ -251,15 +294,36 @@ it.each([
   { name: "inherited dashboard policy denied", inheritedDeny: true, expected: false },
   { name: "globally disabled", disabled: true, expected: false },
   { name: "session disabled", sessionDisabled: true, expected: false },
-  { name: "native OpenAI", native: true, expected: false, callable: true },
-  { name: "native denied", native: true, deny: true, expected: false },
-  { name: "native inherited denial", native: true, inheritedDeny: true, expected: false },
-  { name: "native disabled", native: true, disabled: true, expected: false },
-  { name: "native session disabled", native: true, sessionDisabled: true, expected: false },
-  { name: "native runtime denied", native: true, runtimeDenied: true, expected: false },
-  { name: "native execution denied", native: true, executionDenied: true, expected: false },
-  { name: "native tools disabled", native: true, toolsDisabled: true, expected: false },
-  { name: "native raw run", native: true, raw: true, expected: false },
+  { name: "native OpenAI", provider: "openai", expected: false, callable: true },
+  { name: "native Anthropic", provider: "anthropic", expected: false, callable: true },
+  {
+    name: "native Anthropic inherited denial",
+    provider: "anthropic",
+    inheritedDeny: true,
+    expected: false,
+  },
+  { name: "native denied", provider: "openai", deny: true, expected: false },
+  { name: "native inherited denial", provider: "openai", inheritedDeny: true, expected: false },
+  { name: "native disabled", provider: "openai", disabled: true, expected: false },
+  { name: "native session disabled", provider: "openai", sessionDisabled: true, expected: false },
+  { name: "native runtime denied", provider: "openai", runtimeDenied: true, expected: false },
+  { name: "native execution denied", provider: "openai", executionDenied: true, expected: false },
+  { name: "native tools disabled", provider: "openai", toolsDisabled: true, expected: false },
+  { name: "native raw run", provider: "openai", raw: true, expected: false },
+  {
+    name: "native withheld from children by deployment policy",
+    provider: "openai",
+    gatewayPolicy: { allow: ["sessions_spawn"] },
+    expected: false,
+    callable: true,
+  },
+  {
+    name: "native withheld from children by a deployment action rule",
+    provider: "openai",
+    gatewayPolicy: { allow: ["web_search"], actions: { web_search: ["query"] } },
+    expected: false,
+    callable: true,
+  },
 ])("keeps search guidance and admission truthful for $name on rebuild", async (scenario) => {
   const config: OpenClawConfig = {
     session: { store: storePath },
@@ -269,13 +333,14 @@ it.each([
       toolSearch: { enabled: false },
       ...(scenario.deny ? { deny: ["web_search"] } : {}),
       ...(scenario.disabled ? { web: { search: { enabled: false } } } : {}),
+      gatewayPolicy: scenario.gatewayPolicy,
     },
   };
   codingTools.mockImplementation((options) => {
     options?.onWebSearchConfiguration?.(scenario.configured === true);
+    options?.inheritedToolAllowlistRef?.push("sessions_spawn");
     return [];
   });
-  // Invoke the real callback after dashboard metadata preparation, without a Gateway projection.
   await using fixture = await createFixture({
     config,
     runId: "search-guidance",
@@ -286,7 +351,7 @@ it.each([
         ? dashboardSessionKey
         : "agent:main:search-guidance",
     agentDir: state.agentDir(),
-    provider: scenario.native ? "openai" : "anthropic",
+    provider: scenario.provider ?? "messages-proxy",
     toolsAllow: scenario.runtimeDenied ? ["exec"] : ["web_search", "exec"],
     toolExecutionAllow: scenario.executionDenied ? ["read"] : undefined,
     disableTools: scenario.toolsDisabled,
@@ -298,11 +363,23 @@ it.each([
     expect(codingTools).not.toHaveBeenCalled();
   } else {
     expect(codingTools.mock.calls[0]?.[0]?.modelAuthProfileId).toBe("selected-search-profile");
+    expect(codingTools.mock.calls[0]?.[0]?.skillEnv).toEqual({ SKILL_FIXTURE_KEY: "own" });
   }
   expect(result.webSearchUnconfigured).toBe(scenario.expected);
+  const setup = createAttemptSetupFixture({ sandboxSessionKey: attempt.sessionKey! });
+  await prepareEmbeddedAttemptBundleTools({
+    agentDir: state.agentDir(),
+    attempt,
+    setup,
+    isRawModelRun: scenario.raw === true,
+    preparedToolBase: result,
+  });
+  expect(result.inheritedToolAllowlist).toEqual(
+    scenario.callable && !scenario.gatewayPolicy ? ["web_search"] : [],
+  );
   const catalog = await prepareEmbeddedAttemptToolCatalog({
     attempt,
-    setup: createAttemptSetupFixture({ sandboxSessionKey: attempt.sessionKey! }),
+    setup,
     preparedToolBase: result,
     bundleTools: { clientTools: undefined, uncompactedEffectiveTools: result.toolsRaw },
     abortSignal: result.toolAbortSignal,
@@ -314,7 +391,6 @@ it.each([
     expect(catalog.emptyExplicitToolAllowlistError).toBeNull();
     expect(catalog.toolSearchRunPlan.liveAllowedToolNames.has("web_search")).toBe(false);
   }
-  // A disabled factory never reports configuration, so rebuild must clear the old fact.
   codingTools.mockImplementation(() => []);
   attempt.toolOverrides = { webSearch: false };
   await result.refreshPermissionMode(null, () => {});
@@ -355,7 +431,6 @@ it.each(["full", null] as const)(
         participationCeiling,
       }),
     );
-    // An active explicit mode must not replace the saved default overrides on reset.
     fixture.attempt.execOverrides = { mode: "full" };
     await fixture.result.refreshPermissionMode(mode, () => {});
     const options = codingTools.mock.calls.at(-1)?.[0];
@@ -365,6 +440,36 @@ it.each(["full", null] as const)(
     expect(options.sessionPermissionPolicy?.root).toBe("/tmp/workspace");
   },
 );
+
+it("keeps the scheduling owner's read-only policy when refreshing destination tools", async () => {
+  const runId = "attribution";
+  const admission = prepareAgentRunAdmission({
+    cfg: {},
+    operationalRunInstance: createOperationalRunInstanceRef(runId),
+    executionGrant: { permissionMode: "read-only", scheduledOwnerReadOnly: true },
+    facts: {
+      runId,
+      agentId: "main",
+      ingress: { kind: "system", boundary: "test", state: "present" },
+    },
+  });
+  await using resources = new AsyncDisposableStack();
+  resources.defer(() => admission.close());
+  await using fixture = await createFixture({
+    admittedRunContext: await admission.admit("embedded"),
+    permissionMode: "read-only",
+    execOverrides: { mode: "full" },
+  });
+  for (const mode of ["workspace", null] as const) {
+    await fixture.result.refreshPermissionMode(mode, () => {});
+    const options = codingTools.mock.calls.at(-1)?.[0];
+    assert(options);
+    expect(prepareCoreToolPolicy(options).readOnly).toBe(true);
+    expect(fixture.attempt.permissionMode).toBe("read-only");
+    expect(fixture.attempt.execOverrides?.mode).toBe("deny");
+    expect(options.exec?.mode).toBe("deny");
+  }
+});
 
 it("keeps owner default permission refresh unrestricted", async () => {
   await using fixture = await createFixture({

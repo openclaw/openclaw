@@ -334,8 +334,6 @@ function resolveSpawnCapacity(
   maxSpawnDepth: number,
 ) {
   const collector = params.collector;
-  // Build each mode's params in its own branch so collector counts can never
-  // pair with the announce cap (or vice versa) through fallback chaining.
   return collector
     ? resolveChildAdmission({
         callerDepth,
@@ -361,10 +359,9 @@ function resolveSpawnCapacity(
       });
 }
 
-/** Retain admitted policy while pending launches refresh only live capacity. */
 export function createSpawnAdmission(
   params: Omit<SpawnAdmissionParams, "collector" | "additionalActiveChildren"> & {
-    readCollector?: () => SpawnAdmissionParams["collector"];
+    readCollector?: (pendingRunIds?: ReadonlySet<string>) => SpawnAdmissionParams["collector"];
     countAdditionalActiveChildren?: (pendingChildSessionKeys?: ReadonlySet<string>) => number;
   },
 ) {
@@ -375,7 +372,7 @@ export function createSpawnAdmission(
   ): SpawnAdmissionResult => {
     const current = {
       ...params,
-      collector: params.readCollector?.(),
+      collector: params.readCollector?.(pendingChildSessionKeys),
       additionalActiveChildren:
         pendingChildren + (params.countAdditionalActiveChildren?.(pendingChildSessionKeys) ?? 0),
     };

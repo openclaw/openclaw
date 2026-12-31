@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { buildCommandExecApprovalDefaults } from "../auto-reply/reply/commands-private-route.js";
 import { buildCommandTestParams } from "../auto-reply/reply/commands.test-harness.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../gateway/method-scopes.js";
@@ -94,7 +94,6 @@ describe("gateway-hosted exec approvals", () => {
       await step();
     }
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
     resetProcessRegistryForTests();
   });
@@ -142,13 +141,10 @@ describe("gateway-hosted exec approvals", () => {
       setTestEnvValue("OPENCLAW_SKIP_CANVAS_HOST", "1");
       setTestEnvValue("OPENCLAW_SKIP_BROWSER_CONTROL_SERVER", "1");
       setTestEnvValue("OPENCLAW_SKIP_PROVIDERS", "1");
-      // The minimal test Gateway skips the managed config reloader that config.patch needs.
       setTestEnvValue("OPENCLAW_TEST_MINIMAL_GATEWAY", options.configReload ? "0" : "1");
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       clearSessionStoreCacheForTest();
 
-      // Shared channel stubs make post-connect health checks load unrelated channel runtimes.
       setActivePluginRegistry(createEmptyPluginRegistry());
       return await startGatewayServer(claim.port, {
         bind: "loopback",
@@ -250,26 +246,44 @@ describe("gateway-hosted exec approvals", () => {
       ).rejects.toThrow("exec denied: allowlist miss");
 
       await setPolicy("allowlist", "on-miss");
+      const resolveFromOlderClient = async (decision: "allow-once" | "deny") => {
+        const resolved = await operator.request("approval.resolve", {
+          id: await pendingApprovalId(),
+          kind: "exec",
+          decision,
+          note: "Use a copy instead.",
+        });
+        expect(resolved).toMatchObject({ applied: true, approval: { decision, reason: "user" } });
+      };
       const approved = tool.execute("dynamic-predicate-approved", {
         command,
         workdir: workspaceDir,
       });
-      const approvedId = await pendingApprovalId();
-      await operator.request("exec.approval.resolve", {
-        id: approvedId,
-        decision: "allow-once",
-      });
-      expect((await approved).details).toMatchObject({
+      await resolveFromOlderClient("allow-once");
+      const result = await approved;
+      expect(result.content).toMatchObject([
+        { type: "text", text: expect.stringContaining("approved") },
+      ]);
+      expect(result.details).not.toHaveProperty("approvalNote");
+      expect(result.details).toMatchObject({
         status: "completed",
         exitCode: 0,
         aggregated: "approved\n",
+      });
+
+      const denied = tool.execute("dynamic-predicate-declined", { command, workdir: workspaceDir });
+      await resolveFromOlderClient("deny");
+      const declined = await denied;
+      expect(declined.details).toMatchObject({ code: "SYSTEM_RUN_DENIED" });
+      expect(declined.content).not.toContainEqual({
+        type: "text",
+        text: expect.stringContaining("Use a copy instead."),
       });
 
       const revoked = tool.execute("dynamic-predicate-revoked", {
         command,
         workdir: workspaceDir,
       });
-      // Policy updates can reject execution before their driver RPC returns.
       const rejected = expect(revoked).rejects.toThrow("Exec approval changed before execution");
       const revokedId = await pendingApprovalId();
       await setPolicy("deny", "off");
@@ -458,8 +472,6 @@ describe("gateway-hosted exec approvals", () => {
         },
         { extraEnvKeys: [oldName, newName], configReload: true },
       );
-      // An empty wake text fails validation after authentication (400) while a rejected
-      // bearer stops at 401, so the probe checks ingress auth without enqueueing a wake.
       const wake = async (bearer: string) =>
         (
           await fetch(`http://127.0.0.1:${port}/hooks/wake`, {
@@ -499,7 +511,6 @@ describe("gateway-hosted exec approvals", () => {
         return [oldName, newName].filter((name) => inherited.has(name));
       };
 
-      // Startup: hook ingress accepts the referenced value; exec children never see it.
       await vi.waitFor(async () => expect(await wake(oldValue)).toBe(400), {
         timeout: 15_000,
         interval: 500,
@@ -507,7 +518,6 @@ describe("gateway-hosted exec approvals", () => {
       expect(await wake(newValue)).toBe(401);
       expect(await approve(await queue("hook-token-startup"))).toEqual([newName]);
 
-      // An approval still pending when hooks.token is reloaded to another env name.
       const queued = await queue("hook-token-queued");
       const before = await operator.request<{ hash: string }>("config.get", {});
       await operator.request("config.patch", {
@@ -518,12 +528,8 @@ describe("gateway-hosted exec approvals", () => {
         timeout: 15_000,
         interval: 500,
       });
-      // The started exec still launches. Its env was prepared at startup without the old
-      // name, and launch drops the newly referenced one. Awaiting it keeps its follow-up
-      // from settling the next probe's outcome.
       expect(await approve(queued)).toEqual([]);
 
-      // After reload: ingress follows the new name and only that name is withheld.
       expect(await approve(await queue("hook-token-after-reload"))).toEqual([oldName]);
       expect(await wake(newValue)).toBe(400);
       expect(await wake(oldValue)).toBe(401);

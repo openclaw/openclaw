@@ -15,6 +15,7 @@ import {
   bindCronSelfRemovalCommitGuard,
   resetCronActiveJobs,
 } from "../active-jobs.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { createCronExecutionId } from "../run-id.js";
@@ -31,7 +32,9 @@ import { createCronServiceState } from "../service/state.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch, CronStoredJob, CronToolsAllowProvenance } from "../types.js";
 import { cronStoreKey } from "./key.js";
+import { countOneShotFailedAttemptsInDatabase } from "./run-finalization.worker.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
+import { settleCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import {
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
@@ -256,7 +259,6 @@ it("recovers a legacy one-shot end only for its completed scheduled run", async 
   expect(await recoverEnd()).toBe(true);
   expect(announcedEnd).toBe(true);
 
-  // A same-name edit before scheduler startup must publish and retain the same fact.
   db.prepare(
     "UPDATE cron_jobs SET state_json = json_remove(state_json, '$.oneShotEnded') WHERE job_id = ?",
   ).run(job.id);
@@ -286,6 +288,46 @@ it("allocates portable cursors inside the claim and reuses a deleted maximum", a
       { receipt_id: first.receiptId, cursor_id: 1 },
       { receipt_id: third.receiptId, cursor_id: 2 },
     ]);
+  });
+});
+
+it("counts a one-shot's failed attempts from its own store's receipts since its scheduled time", async () => {
+  await withOpenClawTestState({ label: "cron-receipt-one-shot-attempts" }, async (fixture) => {
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const otherStorePath = fixture.statePath("cron", "other-jobs.json");
+    const job = makeCronReceiptJob("dentist-reminder");
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    await saveCronStore(otherStorePath, { version: 1, jobs: [job] });
+    const scheduledAtMs = 10_000;
+    const attempt = async (path: string, startedAtMs: number, status: "error" | "interrupted") => {
+      const handle = claimCronRunReceiptForTest(path, job, startedAtMs);
+      await finishCronRunReceiptAsync({ handle, status, finishedAtMs: startedAtMs + 1 });
+      return handle;
+    };
+    const count = (receiptId?: string, consecutiveErrors?: number) =>
+      runOpenClawStateWriteTransaction(({ db }) =>
+        countOneShotFailedAttemptsInDatabase({
+          database: db,
+          storeKey: cronStoreKey(storePath),
+          job: {
+            ...job,
+            schedule: { kind: "at", at: new Date(scheduledAtMs).toISOString() },
+            state: { ...job.state, consecutiveErrors },
+          },
+          receiptId,
+        }),
+      );
+    await attempt(storePath, scheduledAtMs - 1_000, "error");
+    await attempt(storePath, scheduledAtMs, "error");
+    await attempt(storePath, scheduledAtMs + 100, "interrupted");
+    await attempt(otherStorePath, scheduledAtMs + 200, "error");
+    const current = await attempt(storePath, scheduledAtMs + 300, "error");
+    expect(count(current.receiptId, 2)).toBe(1);
+    expect(count(current.receiptId, 3)).toBeUndefined();
+    for (let index = 0; index < 62; index += 1) {
+      await attempt(storePath, scheduledAtMs + 400 + index * 2, "error");
+    }
+    expect(count()).toBeUndefined();
   });
 });
 
@@ -420,7 +462,6 @@ it.each([
       await edit(patch, authorization);
     }
     if (native) {
-      // Reverted edits keep the current stored definition and this occurrence's captured grant.
       const restored = (await loadCronStore(storePath)).jobs[0]!;
       expect(restored.toolsAllowProvenance).toEqual(grant);
       expect(restored.name).toBe(job.name);
@@ -505,10 +546,8 @@ it.each(["present", "absent"] as const)(
       if (storage === "present") {
         retire();
         await finishOk(editedReceipt, startedAtMs + 1);
-        // An earlier retirement must not transfer to a same-timestamp successor.
         editedReceipt = claimCronRunReceiptForTest(storePath, editedJob, startedAtMs);
       } else {
-        // Preserve the receipt rows while restoring the pre-feature database shape.
         database.db.exec("DROP TABLE IF EXISTS cron_run_trigger_state_retirements");
       }
       await reopen();
@@ -682,7 +721,6 @@ it("keeps the pending terminal receipt within 64 rows until reconciliation relea
     payload: { kind: "command", argv: ["true"] },
   });
   const history: string[] = [];
-  // Clock-skewed history must not evict the pending receipt.
   for (let index = 0; index < 64; index += 1) {
     const receipt = claimCronRunReceiptForTest(storePath, job, now + 100 + index * 2);
     history.push(receipt.receiptId);
@@ -724,7 +762,6 @@ it("keeps the pending terminal receipt within 64 rows until reconciliation relea
     expect(inspectActiveCronRunReceipt({ storePath, jobId: job.id })).toMatchObject({
       receiptId: pending!.receiptId,
     });
-    // A late result prunes while preserving the unreconciled run marker after an owner edit.
     runOpenClawStateWriteTransaction(({ db }) =>
       finishCronRunReceiptInDatabase({
         database: db,
@@ -754,7 +791,6 @@ it("keeps the pending terminal receipt within 64 rows until reconciliation relea
     expect(runCommandJob).toHaveBeenCalledTimes(2);
     expect(terminalIds()).toHaveLength(64);
     expect(terminalIds()).not.toContain(pending!.receiptId);
-    // Query directly: a receipt join would hide a dangling retirement after pruning.
     expect(retirement()).toBeUndefined();
   } finally {
     database.exec("DROP TRIGGER IF EXISTS reject_pending_receipt_completion");
@@ -764,4 +800,54 @@ it("keeps the pending terminal receipt within 64 rows until reconciliation relea
     editor.stop();
     reconciler.stop();
   }
+});
+
+it("corrects only matching runtime delivery while preserving definition and unrelated state", async () => {
+  const { storePath, job } = await storeJob(
+    makeCronJob({
+      state: {
+        lastRunAtMs: 1000,
+        lastRunStatus: "ok",
+        lastDurationMs: 10,
+        nextRunAtMs: 4000,
+        lastDelivered: false,
+        lastDeliveryStatus: "unknown",
+        lastDeliveryError: "Reply lost",
+      },
+    }),
+  );
+  const storeKey = cronStoreKey(storePath);
+  const db = openOpenClawStateDatabase().db;
+  const row = () =>
+    db.prepare("SELECT * FROM cron_jobs WHERE store_key = ? AND job_id = ?").get(storeKey, job.id);
+  const before = row();
+  const state = JSON.parse(String(before?.state_json));
+  const settle = () =>
+    runOpenClawStateWriteTransaction(({ db: writer }) =>
+      settleCronDeliveryInDatabase(writer, {
+        storeKey,
+        jobId: job.id,
+        startedAtMs: 1000,
+        receiptId: "delivery-receipt",
+        configRevision: resolveCronJobConfigRevision(job),
+      }),
+    );
+  expect(settle()).toBe(storeKey);
+  const { lastDeliveryError: _previousDeliveryError, ...retained } = state;
+  expect(row()).toEqual({
+    ...before,
+    state_json: JSON.stringify({
+      ...retained,
+      lastDelivered: true,
+      lastDeliveryStatus: "delivered",
+    }),
+  });
+  db.prepare("UPDATE cron_jobs SET state_json = ? WHERE store_key = ? AND job_id = ?").run(
+    "invalid runtime",
+    storeKey,
+    job.id,
+  );
+  const invalid = row();
+  expect(settle()).toBeUndefined();
+  expect(row()).toEqual(invalid);
 });

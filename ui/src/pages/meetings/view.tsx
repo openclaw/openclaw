@@ -25,7 +25,7 @@ import { formatDurationCompact } from "../../lib/format-duration.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isArchiveAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
-import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { getLocale, t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../config/settings-targets.ts";
@@ -43,7 +43,6 @@ import type { TranscriptsViewProps } from "./view-types.ts";
 registerEnglishCatalog(registerTranscriptsEnglish);
 registerEnglishCatalog(registerMeetingsEnglish);
 
-// Matches the phone breakpoint of the shared page header and meetings.css.
 const PHONE_LAYOUT_QUERY =
   "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
 
@@ -55,14 +54,16 @@ function createPhoneLayout() {
 }
 
 function transcriptTime(value: string | null | undefined) {
-  return value ? new Date(value).toLocaleString() : t("transcripts.unknown");
+  return value ? new Date(value).toLocaleString(getLocale()) : t("transcripts.unknown");
 }
 
 function SourceTime(props: { value: string | undefined }) {
   const label = () => t("transcripts.sourceTime", { time: transcriptTime(props.value) });
   return (
     <time datetime={props.value} title={label()} aria-label={label()}>
-      {props.value ? new Date(props.value).toLocaleTimeString() : t("transcripts.unknown")}
+      {props.value
+        ? new Date(props.value).toLocaleTimeString(getLocale())
+        : t("transcripts.unknown")}
     </time>
   );
 }
@@ -120,7 +121,7 @@ function ReadBoundary(props: {
 }) {
   return (
     <Show when={props.scope} keyed>
-      {/* A value-taking child lets keyed Show replace the error scope. */}
+      {}
       {(_scope) => (
         <Errored
           fallback={(error, reset) =>
@@ -188,7 +189,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
           <span class="meetings-row__when">
             {props.entry.providerName || props.entry.providerId} ·{" "}
             <time datetime={props.entry.startedAt}>
-              {new Date(props.entry.startedAt).toLocaleTimeString(undefined, {
+              {new Date(props.entry.startedAt).toLocaleTimeString(getLocale(), {
                 hour: "2-digit",
                 minute: "2-digit",
               })}
@@ -226,13 +227,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
   const days = createMemo(() =>
-    Map.groupBy(sessions, (entry) =>
-      new Date(entry.startedAt).toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-      }),
-    ),
+    Map.groupBy(sessions, (entry) => new Date(entry.startedAt).setHours(0, 0, 0, 0)),
   );
   return (
     <>
@@ -251,11 +246,16 @@ function Library(props: TranscriptsViewProps) {
             <>
               {days().size ? (
                 <section class="meetings-timeline" aria-label={t("meetings.listLabel")}>
-                  <p class="transcripts-caption">{t("meetings.newestFirst")}</p>
                   <For each={[...days().keys()]}>
                     {(day) => (
                       <section class="meetings-day">
-                        <h2>{day}</h2>
+                        <h2>
+                          {new Date(day).toLocaleDateString(getLocale(), {
+                            year: "numeric",
+                            month: "long",
+                            day: "numeric",
+                          })}
+                        </h2>
                         <ol class="transcripts-list">
                           <For each={days().get(day)} keyed={(entry) => entry.selector}>
                             {(entry) => <MeetingRow {...props} entry={entry()} />}
@@ -403,7 +403,9 @@ function Reader(props: TranscriptsViewProps) {
                     scope={readScope()}
                     error={<p>{t("meetings.liveRetrying")}</p>}
                   >
-                    <p>{t(props.reader.error ? "meetings.liveRetrying" : "meetings.liveHint")}</p>
+                    <Show when={props.reader.error}>
+                      <p>{t("meetings.liveRetrying")}</p>
+                    </Show>
                   </ReadBoundary>
                 </div>
               ) : null}

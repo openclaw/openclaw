@@ -10,16 +10,15 @@ import { readGatewayServiceState, resolveGatewayService } from "../daemon/servic
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { openSystemdPrivatePeer } from "../daemon/systemd-peer-native.js";
 import { defaultRuntime } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 
-// This fixture owns a user unit only; the runner's system units are unrelated.
 vi.mock("../daemon/systemd-unit-load-paths.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/systemd-unit-load-paths.js")>()),
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS: [],
 }));
 
-// These diagnostics model unavailable transports, not the runner's real user manager.
 vi.mock("../daemon/systemd-peer-native.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/systemd-peer-native.js")>()),
   openSystemdBroker: vi
@@ -49,10 +48,7 @@ vi.mock("./doctor-service-repair-policy.js", async (importOriginal) => ({
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   {

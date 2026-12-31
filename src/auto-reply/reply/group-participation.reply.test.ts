@@ -5,6 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../agents/tool-catalog.js";
 import { readRecentUserAssistantTextForSession } from "../../config/sessions/transcript.js";
+import type { DecisionProviderV1 } from "../../decisions/provider-types.js";
+import { requireActivePluginChannelRegistry } from "../../plugins/runtime.js";
+import { activateTestChannelRegistry } from "../../test-utils/channel-plugins.js";
 import {
   createGroupReplyFixture,
   decision,
@@ -141,6 +144,57 @@ it.each([
     expect(decision).toHaveBeenCalledOnce();
     expect(fixture.sent).toEqual([text]);
   }
+});
+
+it("delivers the ordinary group reply after a chat-only profile rejection", async () => {
+  fixture.config.agents!.entries!.main!.modelProfile = "openclaw/gpt-5";
+  await fixture.syncConfig();
+  const channels = requireActivePluginChannelRegistry();
+  const { registered } = await import("../../decisions/runtime.test-support.js");
+  const dispatch = vi.fn<DecisionProviderV1["evaluate"]>();
+  const { registry } = registered(dispatch);
+  await activateTestChannelRegistry(channels);
+  const profiles = await import("../../agents/model-profiles/built-in.js");
+  using resolve = vi.spyOn(profiles, "resolveBuiltInModelProfile");
+  const runtime = await import("../../decisions/runtime.js");
+  using assessment = vi
+    .spyOn(runtime, "evaluateDecision")
+    .mockImplementation((batch, options, preparation) =>
+      runtime.evaluateDecisionInRegistry(
+        batch,
+        options,
+        registry,
+        fixture.config,
+        undefined,
+        undefined,
+        undefined,
+        preparation,
+      ),
+    );
+  const text = "The TLS port is 443.";
+  fixture.respond(answer(text));
+  await fixture.dispatch("Which TLS port?", "chat-profile", "-10005", {
+    sourceReplyDeliveryMode: "automatic",
+  });
+
+  expect(assessment).toHaveBeenCalledOnce();
+  expect(resolve.mock.results).toContainEqual({
+    type: "throw",
+    value: expect.objectContaining({
+      name: "AgentProfilesError",
+      issues: ["openclaw/gpt-5:mismatch:task"],
+    }),
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(registry.decisionProviders[0]?.host.inspect(fixture.config)).toMatchObject({
+    activeRequests: 0,
+    reasons: { "unsupported-input": 1 },
+  });
+  expect(fixture.requests).toHaveLength(1);
+  const prompt = JSON.stringify(fixture.requests[0]);
+  expect(prompt).toContain("NO_REPLY");
+  expect(prompt).toContain("mostly lurk");
+  expect(fixture.sent).toEqual([text]);
 });
 
 it.each(["off", "command", "audio", "internal", "unavailable"] as const)(

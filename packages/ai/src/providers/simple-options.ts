@@ -1,4 +1,9 @@
-import { providerToolResultObserver, reasoningTagTextPolicy } from "../provider-options.js";
+import {
+  providerRequestObservation,
+  providerSnapshotText,
+  providerToolResultObserver,
+  reasoningTagTextPolicy,
+} from "../provider-options.js";
 import {
   PROVIDER_CONTEXT_HANDOFF,
   PROVIDER_DEFERRED_TOOL_NAMES,
@@ -10,7 +15,6 @@ import {
 import { modelRequestBodyState } from "../transports/model-request-body.js";
 import { responsesServiceTierObserver } from "../transports/openai-responses-contracts.js";
 import { copyProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
-// Simple provider option helpers normalize lightweight provider configuration.
 import type { Model, SimpleStreamOptions, ThinkingBudgets, ThinkingLevel } from "../types.js";
 
 type FirstEventStreamOptions = {
@@ -40,6 +44,9 @@ export function buildBaseOptions(
     apiKey: apiKey || options?.apiKey,
     transport: options?.transport,
     cacheRetention: options?.cacheRetention,
+    ...(options?.cacheRetentionDefault !== undefined
+      ? { cacheRetentionDefault: options.cacheRetentionDefault }
+      : {}),
     ...(options?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     promptCacheTtl: options?.promptCacheTtl,
     sessionId: options?.sessionId,
@@ -55,6 +62,8 @@ export function buildBaseOptions(
     metadata: options?.metadata,
   };
   providerToolResultObserver.copy(options, baseOptions);
+  providerSnapshotText.copy(options, baseOptions);
+  providerRequestObservation.attach(baseOptions, providerRequestObservation.get(options));
   reasoningTagTextPolicy.copy(options, baseOptions);
   responsesServiceTierObserver.copy(options, baseOptions);
   modelRequestBodyState(baseOptions, options);
@@ -86,7 +95,6 @@ export function clampReasoning(
 }
 
 export function adjustMaxTokensForThinking(
-  // Undefined means no explicit caller cap. Use the model cap and fit thinking inside it.
   baseMaxTokens: number | undefined,
   modelMaxTokens: number,
   reasoningLevel: ThinkingLevel,

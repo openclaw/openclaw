@@ -22,8 +22,13 @@ const acceptedSubmit = (runId: string, draftText: string | null = "pending"): Tu
 function abortHarness({
   aborted = true,
   local = false,
+  isLocalRunId = () => true,
   ...overrides
-}: Parameters<typeof createBaseState>[0] & { aborted?: boolean; local?: boolean }) {
+}: Parameters<typeof createBaseState>[0] & {
+  aborted?: boolean;
+  local?: boolean;
+  isLocalRunId?: (id: string) => boolean;
+}) {
   const backend = {
     abortChat: vi.fn<TuiBackend["abortChat"]>().mockResolvedValue({ ok: true, aborted }),
     loadHistory: vi
@@ -32,7 +37,6 @@ function abortHarness({
     listSessions: vi
       .fn<TuiBackend["listSessions"]>()
       .mockResolvedValue({ ts: 0, path: "", count: 0, sessions: [] }),
-    // The embedded (--local) backend has no whole-session Stop.
     abortSession: local
       ? undefined
       : vi
@@ -51,6 +55,7 @@ function abortHarness({
     chatLog: makeChatLog(chatLog),
     tui: makeTui(tui),
     opts: { local },
+    isLocalRunId,
     state,
     ...effects,
     resolveSessionSelection: (raw = state.currentSessionKey, agentId = state.currentAgentId) => ({
@@ -162,16 +167,18 @@ it("counts background subagents across every page of the child list", async () =
 it.each([
   ["/stop", { wholeSession: true }, "whole session"],
   ["Esc", undefined, "turn"],
-] as const)("%s stops the %s", async (_key, params, scope) => {
+] as const)("%s stops the requested scope", async (_key, params, scope) => {
   const h = abortHarness({ activeChatRunId: "run-active" });
   await h.abortActive(params);
 
   const [used, unused] =
     scope === "whole session" ? [h.abortSession, h.abortChat] : [h.abortChat, h.abortSession];
-  expect(used).toHaveBeenCalledWith({ sessionKey: "agent:main:main" });
+  expect(used).toHaveBeenCalledWith({
+    sessionKey: "agent:main:main",
+    ...(scope === "turn" ? { runId: "run-active" } : {}),
+  });
   expect(unused).not.toHaveBeenCalled();
   expect(h.setActivityStatus).toHaveBeenCalledWith("aborted");
-  // Nothing of the session is left to report after a whole-session Stop.
   expect(h.listSessions).toHaveBeenCalledTimes(scope === "turn" ? 1 : 0);
 });
 
@@ -192,11 +199,10 @@ it.each([
   ["registered pending run", null, null, false, true],
   ["optimistic pending run", "hello", null, false, true],
   ["selected global run", null, null, true, true],
-  ["queued gateway run", null, "run-active", false, true],
   ["missing backend run", "hello", null, false, false],
   ["completed active run", null, "run-active", false, false],
 ] as const)(
-  "reconciles %s after a session-scoped abort",
+  "reconciles %s after stopping from the terminal",
   async (_name, draft, active, global, aborted) => {
     const sessionKey = global ? "global" : "agent:main:main";
     const h = abortHarness({
@@ -209,6 +215,7 @@ it.each([
     expect(h.abortChat).toHaveBeenCalledWith({
       sessionKey,
       ...(global ? { agentId: "work" } : {}),
+      ...(active ? { runId: active } : {}),
     });
     expect(h.state.pendingSubmit).toBeNull();
     expect(h.setActivityStatus).toHaveBeenCalledWith(aborted ? "aborted" : "idle");
@@ -222,6 +229,30 @@ it.each([
     } else {
       expect(h.dropPendingUser).not.toHaveBeenCalled();
     }
+  },
+);
+
+it("lets the Gateway preserve a recovered side run when stopping the session's turn", async () => {
+  const h = abortHarness({
+    activeChatRunId: "side",
+    isLocalRunId: (id) => id === "main",
+  });
+  await h.abortActive();
+  expect(h.abortChat).toHaveBeenCalledWith({ sessionKey: h.state.currentSessionKey });
+});
+
+it.each([null, "queued"])(
+  "keeps another submission with draft %j when Esc stops the active turn",
+  async (draft) => {
+    const pendingSubmit = acceptedSubmit("run-queued", draft);
+    const h = abortHarness({ activeChatRunId: "run-active", pendingSubmit });
+    await h.abortActive();
+    expect(h.abortChat).toHaveBeenCalledWith({
+      sessionKey: h.state.currentSessionKey,
+      runId: "run-active",
+    });
+    expect(h.state.pendingSubmit).toEqual(pendingSubmit);
+    expect(h.dropPendingUser).not.toHaveBeenCalled();
   },
 );
 
@@ -245,9 +276,7 @@ it("drops a queued row that terminalizes while a whole-session Stop is pending",
   });
   h.abortSession?.mockImplementation(() => result.promise);
   const pending = h.abortActive({ wholeSession: true });
-  // The queued run's aborted event clears it before the RPC answers.
   h.state.pendingSubmit = null;
-  // sessions.abort reports only the first stopped run.
   result.resolve({ ok: true, aborted: true, runIds: ["run-active"] });
   await pending;
 
@@ -362,6 +391,7 @@ it.each([
   });
   expect(h.abortChat).toHaveBeenCalledWith({
     sessionKey: initialKey,
+    runId: "first-active-run",
     ...(initialKey === "global" ? { agentId: "main" } : {}),
   });
   if (initialKey === nextKey && initialKey !== "global") {

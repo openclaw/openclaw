@@ -249,7 +249,6 @@ describe("selected CLI backend Gateway startup", () => {
     const observedRegistries: unknown[] = [];
     const onRegistration = (id: string) => {
       events.push(id);
-      // This event-loop turn is the behavior under test, not an elapsed-time assertion.
       void nextTurn().then(() => {
         events.push("io");
         observedRegistries.push(getActivePluginRegistry());

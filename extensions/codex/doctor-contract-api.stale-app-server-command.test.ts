@@ -12,7 +12,6 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// Historical on-disk fixture, independent of the current install-name generator.
 const generation = "openclaw-codex-8902d781d4__openclaw-generation__g-0123456789abcdef";
 let root: string;
 let project: string;
@@ -111,13 +110,13 @@ it.each([
   "~operator/codex",
   17,
   null,
-  "/operator/codex", // Missing custom command, not a managed generation.
-  "npm/projects/openclaw-codex-8902d781d4/bin/codex", // Flat managed install.
-  `other/projects/${generation}/bin/codex`, // Correct shape, wrong root.
-  `npm/projects/${generation}`, // The generation itself is not an executable within it.
-  `npm/projects/${generation}-extra/bin/codex`, // Not an exact generation name.
+  "/operator/codex",
+  "npm/projects/openclaw-codex-8902d781d4/bin/codex",
+  `other/projects/${generation}/bin/codex`,
+  `npm/projects/${generation}`,
+  `npm/projects/${generation}-extra/bin/codex`,
   `npm/projects/${generation.replace("codex", "other")}/bin/tool`,
-  `npm/projects/${generation}/../../../outside/codex`, // Normalizes outside the root.
+  `npm/projects/${generation}/../../../outside/codex`,
 ])("preserves unrelated command %s", (value) => {
   const command =
     typeof value === "string" && /^(npm|other)\//u.test(value) ? path.join(root, value) : value;

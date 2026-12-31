@@ -1,4 +1,3 @@
-// HTTP cookie handoff and lifetime belong to the Gateway auth owner.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -62,22 +61,13 @@ function readControlUiPluginCookieRequest(
 ) {
   const ingress = getRemoteControlUiIngressContext(req);
   assertRemoteControlUiIngressCurrent(ingress);
-  // Tunnel requests already have a device principal. Cookie handoffs must not
-  // replace its current membership/role with a previously signed browser grant.
   if (readGatewayIngressTransport(req)?.kind === "openclaw-id-tunnel") {
     return null;
   }
-  // WebSocket upgrades bypass this HTTP-only handoff and use
-  // checkGatewayHttpRequestAuth directly in attachGatewayUpgradeHandler.
-  // Explicit owner/staff credentials retain their own authority even when an
-  // unrelated visitor cookie remains in the browser.
   const selected = selectGatewayHttpAuthorization(req);
   if (!selected.ok || selected.token || (req.method !== "GET" && req.method !== "HEAD")) {
     return null;
   }
-  // Native plugins and the UI they serve share the Gateway's trusted in-process
-  // boundary. Cross-site sandbox descendants need an ambient cookie, so this
-  // handoff is read-only; mutations stay on explicit Gateway auth surfaces.
   const cfg = getRuntimeConfig();
   if (hasGatewayDelegationClaim(req, params.auth.trustedProxy?.userHeader)) {
     return null;
@@ -289,8 +279,6 @@ export function authorizeControlUiPluginCookieRequest(
       controlUiPluginGrants: grants,
       ...authenticatedProfile,
     },
-    // Route dispatch selects the candidate that owns the first matched gateway
-    // route. Do not union scopes before that owner boundary is known.
     operatorScopes: [],
   };
 }

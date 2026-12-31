@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import type * as Cli from "./cli-output-contracts.js";
 import { transformCliResultText } from "./cli-output-results.js";
 import { parseCliOutput } from "./cli-output.js";
@@ -10,7 +10,7 @@ import {
   claudeTextDelta,
   localCliBackend,
 } from "./cli-output.test-helpers.js";
-import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 
 type ParserOptions = Cli.CliJsonlStreamingParserOptions;
 type ExpectedOutput = Pick<Cli.CliOutput, "text"> & Partial<Cli.CliOutput>;
@@ -115,7 +115,7 @@ it.each(
     parser.finish();
     expect(parser.hasTerminalResult()).toBe(true);
     const expected = current ?? total;
-    const diagnostic = current ? expect.objectContaining(total) : undefined;
+    const diagnostic = expect.objectContaining(total);
     expect(parser.getOutput()?.usage).toMatchObject(expected);
     expect(parser.getOutput()?.diagnosticUsage).toEqual(diagnostic);
     const buffered = parseCliOutput({
@@ -147,9 +147,22 @@ it("refines only the current parent call when Claude reports partial usage", () 
   );
   expect(observed).toEqual([1001, 1040, 1041, 142]);
   expect(parser.getOutput()).toMatchObject({
-    usage: { input: 100, output: 42, cacheRead: undefined },
+    usage: { input: 100, output: 42, cacheRead: 0 },
     diagnosticUsage: { input: 1100, output: 51 },
   });
+});
+
+it.each([{}, { cacheRead: 0, cacheWrite: 0 }])("keeps plugin cache counters %j", (cache) => {
+  const usage = { input: 12, output: 5, ...cache };
+  const parser = createPluginParser({
+    parseJsonlEvent: () => ({ kind: "result", text: "Done", usage }),
+  });
+  finishFrames(parser, { type: "summary" });
+  const parsed = parser.getOutput();
+  expect(parsed?.usage).toEqual(usage);
+  expect(parsed?.diagnosticUsage).toMatchObject(usage);
+  expect(parsed?.diagnosticUsage?.cacheRead).toBe(parsed?.usage?.cacheRead);
+  expect(parsed?.diagnosticUsage?.cacheWrite).toBe(parsed?.usage?.cacheWrite);
 });
 
 it("keeps terminal-only usage available without publishing live context", () => {
@@ -456,44 +469,63 @@ it.each<
   },
 );
 
-it("preserves indentation and narration positions after a held reply and a discarded draft", () => {
-  const answer = "    The file names two colors.";
-  const chunks: string[] = [];
-  const native: string[] = [];
-  const parser = createClaudeParser({
-    onAssistantDelta: ({ delta }) => chunks.push(delta),
-    onNativeReply: ({ text }) => native.push(text),
-  });
-  finishFrames(
-    parser,
-    init("indented-reply"),
-    ...message("Interim."),
-    { ...assistant([{ type: "text", text: "Interim." }]), uuid: "saved-interim" },
-    toolStart("first-read", 1),
-    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
-    messageStop,
-    result("Interim.", { openclaw_interim_result: true }),
-    ...draftMessage,
-    ...message("First.\n\n"),
-    { ...assistant([{ type: "text", text: "First.\n\n" }]), uuid: "saved-prefix" },
-    claudeTextDelta("Reading the file."),
-    toolStart("read", 1),
-    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
-    messageStop,
-    ...message(answer),
-    { ...assistant([{ type: "text", text: answer }]), uuid: "native-answer" },
-    result(answer),
-  );
-  expect(chunks.join("")).toBe(
-    "Interim.\n\nDraft.\n\nFirst.\n\nReading the file.\n\n    The file names two colors.",
-  );
-  expect(parser.getOutput()).toMatchObject({
-    text: "Interim.\nFirst.\n\nReading the file.\n\n    The file names two colors.",
-    rawFinalText: answer,
-    preToolText: [{ offset: "Interim.\n\nFirst.\n\n".length, text: "Reading the file." }],
-  });
-  expect(native).toEqual(["Interim.", "First.", answer]);
-});
+it.each([false, true])(
+  "preserves narration positions after a held reply and a discarded draft (omit: %s)",
+  (omitPreToolText) => {
+    const answer = "    The file names two colors.";
+    const chunks: string[] = [];
+    const native: string[] = [];
+    const parser = createClaudeParser({
+      omitPreToolText,
+      onAssistantDelta: ({ delta }) => chunks.push(delta),
+      onNativeReply: ({ text }) => native.push(text),
+    });
+    finishFrames(
+      parser,
+      init("indented-reply"),
+      ...message("Interim."),
+      { ...assistant([{ type: "text", text: "Interim." }]), uuid: "saved-interim" },
+      toolStart("first-read", 1),
+      claudeStreamEvent({ type: "content_block_stop", index: 1 }),
+      messageStop,
+      result("Interim.", { openclaw_interim_result: true }),
+      ...draftMessage,
+      ...message("First.\n\n"),
+      { ...assistant([{ type: "text", text: "First.\n\n" }]), uuid: "saved-prefix" },
+      claudeTextDelta("Reading the file."),
+      toolStart("read", 1),
+      claudeStreamEvent({ type: "content_block_stop", index: 1 }),
+      messageStop,
+      ...message(answer),
+      { ...assistant([{ type: "text", text: answer }]), uuid: "native-answer" },
+      result(answer),
+    );
+    expect(chunks.join("")).toBe(
+      "Interim.\n\nDraft.\n\nFirst.\n\nReading the file.\n\n    The file names two colors.",
+    );
+    const streamed = "First.\n\nReading the file.\n\n    The file names two colors.";
+    const output = parser.getOutput();
+    assert(output);
+    expect(output).toMatchObject({
+      text: `Interim.\n${omitPreToolText ? answer.trim() : streamed}`,
+      ...(omitPreToolText ? { streamedTextParts: ["Interim.", streamed] } : {}),
+      rawFinalText: answer,
+      preToolText: [{ offset: "Interim.\n\nFirst.\n\n".length, text: "Reading the file." }],
+    });
+    expect(native).toEqual(["Interim.", "First.", answer]);
+    const mapped = transformCliResultText(output, [{ from: "file", to: "document" }]);
+    expect(
+      resolveCliAssistantRows({
+        output: mapped,
+        deliveryText: (mapped.streamedTextParts ?? mapped.textParts)?.join("\n\n"),
+        finalMessageText: answer,
+        cliSessionId: "indented-reply",
+        sourceReplyWasDelivered: false,
+        nativeReplies: [],
+      }).nativeReplies,
+    ).toMatchObject([{ text: "Reading the document." }]);
+  },
+);
 
 it("maps a narration span through the same non-global replacement as the delivered reply", () => {
   const source = "red two, red three.\n\n";
@@ -623,6 +655,32 @@ it("delivers completed shared-prefix results before settlement and retains retry
   expect(parser.getOutput()).toMatchObject({ text: results.join("\n"), textParts: results });
 });
 
+it.each(["Checking.\n\n", "MEDIA:/tmp/chart.png\n\n"])(
+  "does not redeliver a bare repeat of an answer that followed %j",
+  (note) => {
+    const completed: string[] = [];
+    const parser = createClaudeParser({
+      omitPreToolText: true,
+      onCompletedReply: (text) => completed.push(text),
+    });
+    const held = result("Tests pass.", { openclaw_interim_result: true });
+    finishFrames(
+      parser,
+      init("bare-repeat"),
+      ...message(note),
+      toolStart("run", 1),
+      messageStop,
+      ...message("Tests pass."),
+      messageStop,
+      held,
+      held,
+      result("Tests pass."),
+    );
+    expect(completed).toHaveLength(1);
+    expect(parser.getOutput()?.textParts).toEqual(completed);
+  },
+);
+
 it("does not redeliver repeated or empty held result acknowledgments", () => {
   const completed: string[] = [];
   const parser = createClaudeParser({ onCompletedReply: (text) => completed.push(text) });
@@ -664,4 +722,45 @@ it.each([
   finishFrames(parser, { type: "result", ...fields, openclaw_interim_result: true });
   expect(completed).toEqual([]);
   expect(parser.getOutput()?.errorText).toBeTruthy();
+});
+
+it.each<[name: string, frames: unknown[], expected: unknown[]]>([
+  [
+    "initialization and assistant frames forward their raw model field",
+    [
+      nativeInit(["Read"], { model: "claude-opus-5-5-20261101" }),
+      assistant([{ type: "text", text: "Working" }], "claude-opus-5-5-20261101"),
+      result("done"),
+    ],
+    ["claude-opus-5-5-20261101", "claude-opus-5-5-20261101"],
+  ],
+  [
+    "frames without a named model forward the raw value",
+    [nativeInit(["Read"]), assistant([{ type: "text", text: "Working" }], ""), result("done")],
+    [undefined, ""],
+  ],
+  [
+    "subagent frames never forward",
+    [
+      { ...nativeInit(["Read"], { model: "sub-init" }), parent_tool_use_id: "child-call" },
+      {
+        ...assistant([{ type: "text", text: "Child work" }], "sub-model"),
+        parent_tool_use_id: "child-call",
+      },
+      assistant([{ type: "text", text: "Parent work" }], "claude-haiku-4-5-20251001"),
+      result("done"),
+    ],
+    ["claude-haiku-4-5-20251001"],
+  ],
+  [
+    "the synthetic marker forwards raw for downstream filtering",
+    [nativeInit(["Read"]), syntheticNoResponse(), result("done")],
+    [undefined, "<synthetic>"],
+  ],
+])("forwards parent serving model fields: %s", (_name, frames, expected) => {
+  const observed: unknown[] = [];
+  const parser = createClaudeParser({ onObservedModel: (model) => observed.push(model) });
+  parser.push(joinJsonlFrames(...frames, ""));
+  parser.finish();
+  expect(observed).toEqual(expected);
 });

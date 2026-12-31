@@ -5,8 +5,6 @@ import { frozenStableBaseline, validateStableCarry } from "./lib/release-stable-
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
 import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
 
-// The caller has authenticated the publication manifest for this target. Recovery after
-// promotion has no selector to move; never substitute the candidate as its own predecessor.
 export function checkPublishedStableCarry(
   manifest: unknown,
   tag: string,

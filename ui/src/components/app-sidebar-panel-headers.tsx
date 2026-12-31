@@ -10,8 +10,6 @@ import { SidebarCollapseToggle } from "./sidebar-collapse-toggle.tsx";
 import type { SidebarFilterMenu, SidebarMenus } from "./sidebar-menus.tsx";
 import { Icon } from "./solid/icon.tsx";
 
-/** Every panel header renders above the list scroller with one geometry, so it stays pinned
-    and clears the scrollbar gutter on Sessions, Pages, and Users alike. */
 export function SidebarPanelHeader(props: { host: AppSidebarRenderHost; toolbar: JSX.Element }) {
   const panel = createMemo<{
     title?: string;

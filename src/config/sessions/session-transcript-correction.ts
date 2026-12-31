@@ -58,7 +58,6 @@ function selectCorrectionRows(
   });
 }
 
-/** Pure display preparation retains its source until exact-row commit and cleanup settle. */
 export async function withPreparedTranscriptCorrection<T>(
   requested: SessionTranscriptWriteScope,
   run: (context: TranscriptCorrectionContext) => Promise<T>,

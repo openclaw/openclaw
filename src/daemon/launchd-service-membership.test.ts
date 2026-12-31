@@ -22,6 +22,7 @@ import {
   setLegacyGatewayLaunchAgentPlist,
   setLaunchAgentPlist,
   setGatewayPlist,
+  setRemovalLaunchAgent,
   expectServiceCalls,
 } from "./launchd-ancestry.test-support.js";
 import {
@@ -390,7 +391,11 @@ describe("launchd process ancestry guards", () => {
   it.each(["install", "uninstall"] as const)(
     "allows external %s with inherited service markers",
     async (action) => {
-      setGatewayPlist();
+      if (action === "uninstall") {
+        setRemovalLaunchAgent();
+      } else {
+        setGatewayPlist();
+      }
       markService("ai.openclaw.gateway", "ai.openclaw.gateway");
       await expect(installOrUninstall(action)).resolves.not.toThrow();
     },
@@ -416,7 +421,6 @@ describe("launchd process ancestry guards", () => {
         mode: "kickstart",
         waitForPid: process.pid,
       });
-      // The second print compares the loaded command with the plist before choosing kickstart.
       expectServiceCalls("print", "print");
       expect(cleanStaleGatewayProcessesSync).not.toHaveBeenCalled();
     } else {

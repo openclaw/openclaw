@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cliNativeReplyKey } from "../agents/cli-runner/assistant-identity.js";
 import type { TranscriptPreambleSource } from "../config/sessions/transcript-tool-preamble.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import type { RpcSourceAdapter, RpcSourceRef } from "../sessions/session-controller.rpc-sources.js";
@@ -11,6 +12,7 @@ import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-s
 import { boundInFlightRunSnapshotForChatHistory } from "./chat-history-budget.js";
 import { projectInFlightRunSnapshot, type InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import { selectInFlightRun } from "./chat-inflight-snapshot.runtime.js";
+import { nativeReplySource } from "./chat-native-reply.js";
 import { SerializedJsonArray } from "./serialized-json.js";
 import {
   readChatRunProgressEvents,
@@ -61,6 +63,76 @@ it.each([2, 50])("keeps the newest %i progress events with bounded serialization
   expect(2 + Buffer.byteLength(JSON.stringify(result))).toBe(maxBytes);
   expect(JSON.stringify(snapshot)).toBe(original);
   expect(serializedBytes).toBeLessThan(inputBytes * 3);
+});
+
+it("does not ask for a smaller page when only a native reply receipt is left out", () => {
+  const native = { cliSessionId: "cli", externalId: "reply" };
+  const messages = [
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "Amber marks the first swatch." }],
+      __openclaw: { importedFrom: "claude-cli", ...native },
+    },
+  ];
+  const text = "Amber marks the first swatch.";
+  const snapshot: InFlightRunSnapshot = {
+    runId: "run-native",
+    text,
+    events: [],
+    [nativeReplySource]: new Map([
+      [native.externalId, { key: cliNativeReplyKey(native), end: text.length }],
+    ]),
+  };
+  const budget = (extra: number, onBudgetMiss = vi.fn()) => ({
+    result: boundInFlightRunSnapshotForChatHistory({
+      snapshot,
+      messages,
+      maxBytes: jsonUtf8Bytes(messages) + extra,
+      onBudgetMiss,
+    }),
+    onBudgetMiss,
+  });
+  expect(budget(4096).result).toMatchObject({ text: "", textFromMessage: 0 });
+  const minimum = { runId: "run-native", text: "", events: [] };
+  const packed = budget(jsonUtf8Bytes(minimum));
+  expect(packed.result).toEqual(minimum);
+  expect(packed.onBudgetMiss).not.toHaveBeenCalled();
+});
+
+it("keeps one background wake marker when a reload drops older progress", () => {
+  const event = (seq: number, stream: string, data: Record<string, unknown>) => ({
+    runId: "run-wake",
+    seq,
+    stream,
+    ts: seq,
+    data,
+  });
+  const wake = { phase: "start", continuation: { source: "restart" } };
+  let progress: ReturnType<typeof updateChatRunProgressSnapshot>;
+  for (const seq of [1, 2]) {
+    progress = updateChatRunProgressSnapshot(progress, event(seq, "lifecycle", wake));
+  }
+  for (let seq = 3; seq <= 63; seq++) {
+    progress = updateChatRunProgressSnapshot(
+      progress,
+      event(seq, "tool", {
+        phase: "result",
+        name: "read",
+        toolCallId: `tool-${seq}`,
+        result: "ok",
+      }),
+    );
+  }
+  const events = readChatRunProgressEvents(progress) ?? [];
+  expect(events).toHaveLength(50);
+  expect(events.slice(0, 2)).toMatchObject([{ seq: 2, data: wake }, { seq: 15 }]);
+
+  const snapshot = { runId: "run-wake", text: "x".repeat(200_000), events };
+  const expected = { ...snapshot, text: "", events: [events[0], ...events.slice(-2)] };
+  const maxBytes = 2 + jsonUtf8Bytes(expected);
+  expect(boundInFlightRunSnapshotForChatHistory({ snapshot, messages: [], maxBytes })).toEqual(
+    expected,
+  );
 });
 
 it.each(["", " The tool returned amber."])(
@@ -121,9 +193,9 @@ it.each(["", " The tool returned amber."])(
       snapshot,
       messages: full,
       maxBytes: jsonUtf8Bytes(full) + jsonUtf8Bytes(minimum),
-      onPreambleBudgetMiss(bytes, proof) {
+      onBudgetMiss(bytes, proof) {
         expect(bytes).toBe(jsonUtf8Bytes({ ...minimum, textFromMessage: 1 }));
-        source = proof;
+        source = proof === "wake" ? undefined : proof;
       },
     });
     expect(packed).toEqual(minimum);
@@ -228,8 +300,6 @@ describe("in-flight run selection and snapshot", async () => {
     return source;
   };
 
-  // Most cases request with requestedKey === canonicalKey; default canonical to
-  // the requested key unless a case exercises the requested/canonical split.
   const resolveSnap = (p: {
     sources: Map<string, RpcSourceRef>;
     buffers?: Record<string, string>;

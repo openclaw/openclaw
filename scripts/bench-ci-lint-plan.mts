@@ -1,6 +1,3 @@
-// Run on baseline and candidate in five interleaved fresh processes.
-// node --import ./scripts/tsx.mjs scripts/bench-ci-lint-plan.mts
-// Full plugin workload for one hosted row: append --extension-row=1 (through 5).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

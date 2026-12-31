@@ -24,10 +24,6 @@ type PairingChallengeParams = {
   onReplyError?: (err: unknown) => void;
 };
 
-/**
- * Shared pairing challenge issuance for DM pairing policy pathways.
- * Ensures every channel follows the same create-if-missing + reply flow.
- */
 export async function issuePairingChallenge(
   params: PairingChallengeParams,
 ): Promise<{ created: boolean; code?: string }> {
@@ -75,7 +71,6 @@ export async function issuePairingChallenge(
       },
     );
   }
-  // Notification/audit hooks must not delay the pairing-code reply.
   void runPairingRequestedHook().catch(() => undefined);
   const replyText =
     params.buildReplyText?.({ code, senderIdLine: params.senderIdLine }) ??

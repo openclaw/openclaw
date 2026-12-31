@@ -23,10 +23,7 @@ import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
 } from "../../sessions/transcript-display-position.js";
-import type {
-  TranscriptReadWindow,
-  TranscriptReadWindowOptions,
-} from "../../sessions/transcript-read-window.js";
+import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import type {
   SessionTranscriptRawDeltaLimits,
@@ -50,6 +47,7 @@ import {
   parseRawTranscriptCursor,
 } from "./session-transcript-raw-cursor.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
+import { readInheritedThrough } from "./transcript-header.js";
 import { readRecentTranscriptConversationText } from "./transcript-recent-text.js";
 
 export type SessionActorMemoryHistoryScope = {
@@ -126,7 +124,6 @@ export function readSessionActorMemoryRawDelta(
   };
 }
 
-/** History readers borrow rows and materialize only the selected response. */
 export function readSessionActorMemoryProjection(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
@@ -139,16 +136,20 @@ export function readSessionActorMemoryProjection(
   const displaySource = generation
     ? createTranscriptDisplaySource(["memory", scope.path, scope.agentId, sessionId, generation])
     : undefined;
+  const entrySeq = (id: string) => {
+    const node = tree.byId.get(id);
+    return node ? window.events[node.index]?.rawSeq : undefined;
+  };
+  const [through] = readInheritedThrough(window.events[0]?.event);
+  const inheritedThrough = through ? entrySeq(through) : undefined;
   const position = (row: { event: unknown; rawSeq: number }) =>
     displaySource
       ? createTranscriptDisplayPositionFromActivity(
           displaySource,
           row.rawSeq,
           readNestedToolActivity(isRecord(row.event) ? row.event.message : undefined)?.details,
-          (id) => {
-            const node = tree.byId.get(id);
-            return node ? window.events[node.index]?.rawSeq : undefined;
-          },
+          entrySeq,
+          inheritedThrough,
         )
       : undefined;
   const message = (
@@ -202,16 +203,12 @@ export function readSessionActorMemoryProjection(
       : { anchorSeq: seq };
   };
   const recent = (
-    options: {
-      maxMessages: number;
-      maxBytes?: number;
-      maxLines?: number;
-    } & TranscriptReadWindowOptions,
+    options: Extract<SessionTranscriptProjectionSelection, { kind: "recent" }>["options"],
   ) => {
     const maxMessages = resolveIntegerOption(options.maxMessages, 0, { min: 0, max: 10_000 });
     const maxLines = resolveIntegerOption(options.maxLines, maxMessages * 20 + 20, { min: 0 });
     const changed = change(options.expectedReadWindow);
-    const start =
+    let start =
       !maxMessages || !maxLines
         ? history.length
         : resolveSessionActorMemoryHistoryStart(
@@ -225,6 +222,16 @@ export function readSessionActorMemoryProjection(
             maxMessages,
             true,
           );
+    if (options.sinceUsageBoundary) {
+      // These controls remain in actor history even when older messages are kept.
+      for (let index = history.length - 1; index >= start; index--) {
+        const event = history[index]?.event;
+        if (isRecord(event) && (event.type === "reset" || event.type === "compaction")) {
+          start = index + 1;
+          break;
+        }
+      }
+    }
     const rows = history.slice(start);
     return {
       messages: messages(rows, start, SOURCE_PAGE_MAX_BYTES),
@@ -416,7 +423,7 @@ export function readSessionActorMemoryProjection(
     case "around-id": {
       const options = selection.options;
       const row = find(options.messageId);
-      const changed = change(options.expectedReadWindow);
+      const changed = options.historical ? undefined : change(options.expectedReadWindow);
       if (changed && (!row || !history.includes(row))) {
         return {
           ...readPage({
@@ -445,7 +452,8 @@ export function readSessionActorMemoryProjection(
         options.direction === "older" &&
         isRecord(row.event) &&
         row.event.type === "reset";
-      let rows = closed || !history.includes(row) ? closedHistory(row) : history;
+      let rows =
+        options.historical || closed || !history.includes(row) ? closedHistory(row) : history;
       if (!rows) {
         return {
           found: false,
@@ -469,7 +477,6 @@ export function readSessionActorMemoryProjection(
         Math.max(1024, Math.floor(limit)),
         (index, remainingBytes) => {
           const candidate = rows[index]!;
-          // Projection tests the raw row, not its larger response envelope.
           return candidate.serializedBytes > standInAboveBytes ||
             options.maxBytes === undefined ||
             candidate.serializedBytes > remainingBytes
@@ -486,6 +493,7 @@ export function readSessionActorMemoryProjection(
       return {
         found: true,
         messages: messages(selected, start, standInAboveBytes),
+        ...(rows !== history ? { historical: true as const } : {}),
         totalMessages: rows.length,
         hasOverreadContext: range.hasOverreadContext && start === range.readStart,
         offset: rows.length - endExclusive,

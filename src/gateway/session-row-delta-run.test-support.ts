@@ -2,7 +2,6 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
 
-/** Provider-free execution fixture, retaining real run/lineage projection owners. */
 export async function startSessionRowDeltaSubagents(keys: readonly string[]) {
   const runIds: string[] = [];
   for (const [depth, childSessionKey] of keys.entries()) {

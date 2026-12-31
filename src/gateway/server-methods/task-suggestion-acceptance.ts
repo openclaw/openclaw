@@ -120,8 +120,6 @@ export function restoreSuggestedTaskClaim(params: {
   options: GatewayRequestHandlerOptions;
   error: NonNullable<Parameters<RespondFn>[2]>;
 }): TaskSuggestionAcceptanceResult {
-  // Before session creation or after source-session delivery fails, only the
-  // suggestion claim can be rolled back; never delete the source session.
   const restored = cancelTaskSuggestionAcceptance(params.taskId);
   if (restored) {
     params.options.context.broadcast(

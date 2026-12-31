@@ -1,5 +1,3 @@
-/* Embedded Dashboard pages map apps/ios/Sources/Design/OpenClawBrand.swift
-   into the shared semantic tokens. Device appearance, not the web profile, owns them. */
 :root.openclaw-native-ios[data-theme] {
   background: var(--bg);
 

@@ -8,7 +8,6 @@ type CommandQueueStateShape = {
   laneGroupByLane?: Map<unknown, unknown>;
 };
 
-/** Hard-reset the process-global command queue between isolated tests. */
 export function resetCommandQueueStateForTest(): void {
   resetGatewayWorkAdmission();
   const key = Symbol.for("openclaw.commandQueueState");

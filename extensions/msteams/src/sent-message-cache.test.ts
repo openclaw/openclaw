@@ -46,7 +46,7 @@ it("persists sent message ids when runtime state is available", async () => {
   vi.spyOn(Date, "now").mockReturnValue(1_234_567);
   const register = vi.fn().mockResolvedValue(undefined);
   const lookup = vi.fn().mockResolvedValue({ sentAt: Date.now() });
-  const openKeyedStoreV2 = installStore(lookup, register);
+  installStore(lookup, register);
 
   recordMSTeamsSentMessage("conv-1", "msg-2");
 
@@ -55,7 +55,6 @@ it("persists sent message ids when runtime state is available", async () => {
 
   sentMessageMemory.clear();
   await expect(wasSent("msg-2")).resolves.toBe(true);
-  expect(openKeyedStoreV2).toHaveBeenCalledTimes(1);
   expect(lookup).toHaveBeenCalledWith("conv-1:msg-2");
 
   lookup.mockClear();

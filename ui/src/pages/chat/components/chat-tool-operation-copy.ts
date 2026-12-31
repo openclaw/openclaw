@@ -10,13 +10,122 @@ import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automatio
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
 import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
+import { PATCH_TOOL_NAMES } from "../../../lib/chat/tool-call-input.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { toolOperationLabel } from "./chat-tool-row-presentation.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { byOutcome, toolOperationLabel } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
 
-export const resolveToolOperationLabel = toolOperationLabel.bind(null, catalogToolOperation);
+export const resolveToolOperationLabel = toolOperationLabel.bind(null, secondaryToolOperationLabel);
+
+export function secondaryToolOperationLabel(
+  card: ToolCard,
+  outcome: ToolCardOutcome,
+  addressed: { name?: string; names?: string[] } | undefined,
+  detail: string | undefined,
+  toolName: string,
+  args: Record<string, unknown> | null,
+) {
+  const name = toolName.trim().toLowerCase();
+  if (name === "get_goal") {
+    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
+  }
+  if (name === "sessions_send") {
+    const result = {
+      ...asNullableRecord(card.details),
+      ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
+    };
+    let action = outcome === "running" ? "sending" : "send";
+    if (
+      (outcome === "failed" || outcome === "succeeded") &&
+      result.sentBeforeError === true &&
+      (result.status === "timeout" || result.status === "error")
+    ) {
+      action = result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
+    } else if (outcome === "succeeded") {
+      action = "unconfirmed";
+      if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
+        action = "sent";
+      } else if (result.status === "queued") {
+        action = "queued";
+      } else if (
+        result.status === "started" &&
+        asNullableRecord(result.retained)?.acceptance === "not_accepted"
+      ) {
+        action = "deferred";
+      }
+    }
+    const targetName =
+      addressed?.name ?? (typeof args?.label === "string" ? args.label.trim() : undefined);
+    return t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
+      name: targetName ?? "",
+    });
+  }
+  if (PATCH_TOOL_NAMES.has(name)) {
+    return t(
+      `chat.toolCards.${byOutcome(outcome, "changingFiles", "changedFiles", "fileChanges")}`,
+    );
+  }
+  if (name === "view_image") {
+    const key = byOutcome(outcome, "viewingImage", "viewedImage", "viewImage");
+    return t(`chat.toolCards.${key}`);
+  }
+  if (name === "ask_user") {
+    const key = byOutcome(outcome, "askingQuestion", "askedQuestion", "questionRequest");
+    return t(
+      `chat.toolCards.${key}${Array.isArray(args?.questions) && args.questions.length > 1 && key !== "questionRequest" ? "s" : ""}`,
+    );
+  }
+  if (name === "agents_wait") {
+    if (outcome === "running") {
+      return t("chat.toolCards.waitingForAgents");
+    }
+    const action = outcome === "succeeded" ? "waitedFor" : "waitFor";
+    return addressed?.names?.length
+      ? t(`chat.toolCards.${action}NamedAgents`, {
+          names: new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(addressed.names),
+        })
+      : t(`chat.toolCards.${action}Agents`);
+  }
+  if (name === "skills_search" || name === "skills_read") {
+    const action =
+      name === "skills_search"
+        ? byOutcome(outcome, "searchingSkills", "searchedSkills", "skillSearch")
+        : byOutcome(outcome, "readingSkill", "readSkill", "readSkill");
+    const skillTarget = name === "skills_search" ? args?.query : args?.name;
+    return [
+      t(`chat.toolCards.${action}`),
+      typeof skillTarget === "string" ? skillTarget.trim() : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (name === "subagents" && args?.action === "list") {
+    return t(
+      `chat.toolCards.${byOutcome(outcome, "listingSubagents", "listedSubagents", "listSubagents")}`,
+    );
+  }
+  const sessionLabel =
+    name === "sessions_history"
+      ? byOutcome(outcome, "readingChat", "readChat", "chatRead")
+      : name === "sessions_search"
+        ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
+        : undefined;
+  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+  const action = !sessionLabel ? catalogToolOperation(card, outcome, addressed) : undefined;
+  if (action) {
+    return context && !action.hasTarget
+      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
+      : action.label;
+  }
+  return [
+    sessionLabel ? t(`chat.toolCards.${sessionLabel}`) : resolveToolDisplayIdentity(toolName).label,
+    context,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
@@ -27,12 +136,13 @@ export function defaultAutomationLabel() {
 
 function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
   const details = asNullableRecord(card.details);
-  // History projects only a few fields from details; the channel receipt stays in the JSON output.
   const receipt = {
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
     ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
   };
-  // Telegram can echo the attempted change in a refusal. None of those fields confirms an effect.
+  if (receipt.status === "review_pending" && receipt.delivered === false) {
+    return receipt;
+  }
   if (receipt.ok === false) {
     return { ok: false };
   }
@@ -56,7 +166,6 @@ function describedNodeName(selector: unknown, details: unknown): string | undefi
   if (!/^\p{L}[\p{L}\p{M}\p{N} '’-]*$/u.test(node)) {
     return undefined;
   }
-  // IDs, their prefixes and IPs cannot contain spaces. A single token needs a recorded name.
   if (node.includes(" ")) {
     return node;
   }
@@ -77,7 +186,6 @@ function completedMediaGenerationPhase(card: ToolCard, kind: string) {
   if (Array.isArray(receipt?.attachments)) {
     return receipt.async !== true && receipt.attachments.length > 0 ? "done" : "action";
   }
-  // History may keep only the producer's opening sentence (after an optional review notice).
   const output = unwrapToolResultTextForDisplay(card.outputText ?? "");
   const startedKind =
     /^(?:Review-before-delivery is enabled\.[^\n]*\n)?Background task started for (image|music|video) generation \([^\s()]+\)\./u.exec(
@@ -104,7 +212,6 @@ function completedCrabboxPhase(card: ToolCard, operation: "create" | "stop") {
   if (operation === "stop" && receipt?.stopped === true && asNullableRecord(receipt.environment)) {
     return "done";
   }
-  // History can omit structured details but retain the tool's result sentence.
   const output = unwrapToolResultTextForDisplay(card.outputText ?? "");
   if (operation === "create") {
     if (/^Reusing Crabbox \S+\.(?:\r?\n|$)/u.test(output)) {
@@ -121,7 +228,6 @@ function completedCrabboxPhase(card: ToolCard, operation: "create" | "stop") {
     : "action";
 }
 
-// These labels describe the publication, not merely a successful tool call.
 const knowledgePublicationTools = new Set([
   "knowledge_annotate",
   "knowledge_correct",
@@ -150,7 +256,6 @@ function knowledgePublicationQualifier(receipt: Record<string, unknown> | null |
     case "rejected":
       return "operationNotApplied";
     case undefined:
-      // Only a published agent receipt omits state and carries the new revision and full hash.
       if (
         typeof receipt?.id === "string" &&
         /^\S{1,96}$/u.test(receipt.id) &&
@@ -170,7 +275,7 @@ export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string },
-): { label: string; hasTarget?: boolean; showOutcome?: true } | undefined {
+): { label: string; hasTarget?: boolean; showOutcome?: true; reviewId?: string } | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
   const args = asNullableRecord(
@@ -207,7 +312,6 @@ export function catalogToolOperation(
   }
   const model = name === "session_status" ? normalizeOptionalString(args?.model) : undefined;
   if (model) {
-    // This overload can set an override. A status label would imply a read-only call.
     return {
       label: t("chat.toolCards.namedOperation", {
         action: resolveToolDisplayIdentity(call.name).label,
@@ -217,7 +321,6 @@ export function catalogToolOperation(
       showOutcome: true,
     };
   }
-  // A completed tool call is not a delivery receipt. A turn can also finish without a reply.
   if (outcome === "succeeded" && (name === "conversations_send" || name === "conversations_turn")) {
     const status =
       asNullableRecord(card.details)?.status ??
@@ -326,7 +429,6 @@ export function catalogToolOperation(
         ? "done"
         : "action";
   if (name === "session_project" && operation === "move" && phase === "done") {
-    // The call yields before checkout preparation. Only the move result confirms the change.
     const status =
       asNullableRecord(card.details)?.status ?? safeParseJsonRecord(card.outputText ?? "")?.status;
     phase = status === "started" ? "requested" : status === "moved" ? "done" : "action";
@@ -337,10 +439,18 @@ export function catalogToolOperation(
   if (name === "crabbox" && phase === "done" && (operation === "create" || operation === "stop")) {
     phase = completedCrabboxPhase(card, operation);
   }
+  if (name === "message" && phase === "done" && (operation === "send" || operation === "reply")) {
+    const receipt = readMessageReceipt(card);
+    if (receipt?.status === "review_pending") {
+      return {
+        label: t("chat.toolCards.waitingForReview"),
+        reviewId: normalizeOptionalString(receipt.reviewId),
+      };
+    }
+  }
   if (name === "message" && operation === "reply" && phase === "done") {
     const receipt = readMessageReceipt(card);
     const messageId = normalizeOptionalString(receipt?.messageId);
-    // repliedTo is the parent. The iMessage bridge can return "ok" or "unknown" without a new ID.
     if (
       !normalizeOptionalString(receipt?.repliedTo) ||
       !messageId ||
@@ -353,7 +463,6 @@ export function catalogToolOperation(
   }
   const remember = name === "knowledge_remember";
   if (phase === "done" && (remember || knowledgePublicationTools.has(name))) {
-    // The dispatcher retains the called tool's structured result even when history omits its text.
     const details = asNullableRecord(card.details);
     const structured = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
     const result =
@@ -362,7 +471,6 @@ export function catalogToolOperation(
         ? structured
         : safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""));
     const receipt = remember ? asNullableRecord(result?.receipt) : result;
-    // All duplicates need no publication. An "inserted" item alone does not prove a save.
     const allDuplicates =
       remember &&
       result?.receipt === null &&
@@ -401,7 +509,6 @@ export function catalogToolOperation(
           : "checked";
     }
   }
-  // Searches and page reads stay distinguishable by what they looked for.
   const queryBatch =
     name === "web_search" && Array.isArray(args?.queries) && args.queries.length > 1;
   const input =
@@ -432,7 +539,6 @@ export function catalogToolOperation(
     ? t("chat.toolCards.namedOperation", { action: label, name: target })
     : label;
   const hasTarget = Boolean(query || target);
-  // A publication receipt qualifies a completed call; the row's outcome slot covers the rest.
   return qualifier
     ? { label: t(`chat.toolCards.${qualifier}`, { action: named }), hasTarget }
     : { label: named, hasTarget, showOutcome: true };

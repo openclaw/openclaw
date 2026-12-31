@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { SessionRowFactsPending, withReadySessionRows } from "./session-row-prepared-read.js";
 import { writeRow } from "./session-row-projection-read-fixtures.test-support.js";
@@ -16,7 +18,6 @@ import { listProjectedSessions } from "./session-utils-list.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
 const fixtureLifetime = createFixtureLifetime();
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(async () => {
   try {
@@ -39,8 +40,8 @@ function invalidateCategories(queries: readonly { key: string }[]) {
   );
 }
 
-it.for(["search", "full", "overflow"] as const)(
-  "prepares evicted category facts through %s reads",
+it.for(["search", "full", "overflow", "metadata"] as const)(
+  "prepares evicted session facts through %s reads",
   async (mode) => {
     await withCategoryState(async () => {
       const overflow = mode === "overflow";
@@ -50,13 +51,25 @@ it.for(["search", "full", "overflow"] as const)(
         key: `agent:main:cold-category-${index}`,
       }));
       const oldest = queries[0]!;
-      for (const query of queries) {
-        writeRow(query.key, {
-          archivedAt: 1,
-          category: "Work",
-          ...(!overflow && query === oldest ? { label: "Cold category target" } : {}),
-        });
-      }
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          for (const query of queries) {
+            writeSessionEntry(
+              database,
+              query.key,
+              {
+                sessionId: query.key,
+                updatedAt: 1,
+                archivedAt: 1,
+                category: "Work",
+                ...(!overflow && query === oldest ? { label: "Cold category target" } : {}),
+              },
+              { canonicalPreviousEntry: null, previousEntry: null },
+            );
+          }
+        },
+        { agentId: "main" },
+      );
       using _ = holdForeground();
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
       let sql: ReturnType<typeof observeHostDataSql> | undefined;
@@ -65,11 +78,14 @@ it.for(["search", "full", "overflow"] as const)(
           projection,
           () => queries.slice(0, 101),
           (read) => {
-            // Invalidate while pinned; release must preserve unresolved facts when demoting.
             for (const query of queries.slice(0, 101)) {
               expect(read.describe(query)?.entry.category).toBe("Work");
             }
-            invalidateCategories(overflow ? queries : [oldest]);
+            if (mode === "metadata") {
+              sessionChanges.emit({ sessionKey: oldest.key, factsInvalidated: true });
+            } else {
+              invalidateCategories(overflow ? queries : [oldest]);
+            }
           },
         );
         const materialized = projection.materializedCount;
@@ -82,6 +98,11 @@ it.for(["search", "full", "overflow"] as const)(
         });
         sql = observeHostDataSql();
         const prepare = async () => {
+          if (mode === "metadata") {
+            await projection.prepareSelection({ metadataOnly: true });
+            expect(projection.sharingTargetState(oldest)).toMatchObject({ status: "ready" });
+            return;
+          }
           expect(projection.sharingTargetState(oldest)).toEqual({ status: "pending" });
           if (overflow) {
             for (const metadataPrepared of [false, true]) {
@@ -115,7 +136,7 @@ it.for(["search", "full", "overflow"] as const)(
             expect(projection.materializedCount - materialized).toBe(mode === "search" ? 1 : 0);
           }
         };
-        if (mode === "search") {
+        if (mode === "search" || mode === "metadata") {
           await projection.withSelectionPreparation(prepare);
         } else {
           await prepare();
@@ -178,7 +199,6 @@ it("keeps failed category facts pending and reenters selection through exact pre
       expect(reads).toEqual([[query.key]]);
       expect(projection.sharingTargetState(query)).toEqual({ status: "pending" });
       expect(projection.needsMembershipPreparation()).toBe(true);
-      // A new caller may retry; the failed request itself never reschedules.
       await projection.prepareMembership();
       expect(reads).toHaveLength(2);
       publishCategory = true;

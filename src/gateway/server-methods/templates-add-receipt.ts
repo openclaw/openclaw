@@ -12,7 +12,6 @@ function receiptKey(scope: string, requestId: string, agentId: string) {
   return "templates.add:" + JSON.stringify([scope, requestId, agentId]);
 }
 
-/** Observation borrows the original response. It never joins, retries, or owns the write. */
 export function captureTemplateAddReceipt({ client, context, req }: GatewayRequestHandlerOptions) {
   const scope = client?.recoveryScope;
   if (!scope) {
@@ -31,8 +30,6 @@ export function captureTemplateAddReceipt({ client, context, req }: GatewayReque
       return;
     }
     key = receiptKey(scope, req.id, agentId);
-    // Request IDs are transport correlations, not global operation IDs. If two
-    // writes would share a receipt, neither result can be attributed safely.
     dedupe.set(
       key,
       dedupe.has(key) ? { ts: Date.now(), ok: true, payload: { status: "unknown" } } : running,

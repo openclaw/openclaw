@@ -20,11 +20,9 @@ type ProviderReplayRuntimeLookup = Pick<
 
 function detachReplayHookContext<T extends { messages: AgentMessage[] }>(context: T): T {
   context.messages = cloneTranscriptView(context.messages, { shareImmutablePayloads: false });
-  // Retain in-place edits on nullish returns, but not reassignment of the hook's context field.
   return { ...context };
 }
 
-/** Prefer worker-backed hooks; retain the legacy hook solely for third-party providers. */
 export async function sanitizeProviderReplayHistoryWithPluginAsync(
   params: ProviderReplayRuntimeLookup & { context: ProviderSanitizeReplayHistoryContextV2 },
 ) {

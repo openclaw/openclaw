@@ -14,7 +14,6 @@ import {
 } from "./decision-tool-contract.js";
 import { DecisionEvaluateInput, DecisionEvaluateOutput } from "./decision-tool-schema.js";
 
-/** Bind a conditional core tool to its trusted agent; provider health never changes eligibility. */
 export function createDecisionTool(
   agentId: string,
   options?: Pick<OpenClawToolsOptions, "config" | "preparedModelRuntime">,
@@ -24,7 +23,6 @@ export function createDecisionTool(
   if (!agentId.trim() || !selected) {
     return null;
   }
-  // Prepared declarations follow the existing tool/context refresh lifecycle.
   const snapshot =
     options?.preparedModelRuntime?.metadataSnapshot ?? getGatewayPluginMetadataSnapshot();
   const models =
@@ -75,10 +73,8 @@ export function createDecisionTool(
       operationSignal.throwIfAborted();
       const batch = parseDecisionEvaluateInput(params);
       if (!batch) {
-        // Host bounds are independent of the provider selected after this definition was built.
         return decisionToolResult({ status: "unavailable", reason: "unsupported-input" });
       }
-      // Load execution only on invocation; the runtime rereads selection and checks live authority.
       const [{ evaluateDecisionV2Operation }, { completeDecisionEvaluation }] = await Promise.all([
         import("../../decisions/runtime.js"),
         import("../../decisions/completion.js"),

@@ -11,7 +11,7 @@ import type { MSTeamsTurnContext } from "../sdk-types.js";
 import type { MSTeamsApp } from "../sdk.js";
 import { recordMSTeamsSentMessage } from "../sent-message-cache.js";
 import * as sentMessages from "../sent-message-cache.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { getRuntimeApiMockState } from "./message-handler-mock-support.test-support.js";
 import { createMSTeamsMessageHandler } from "./message-handler.js";

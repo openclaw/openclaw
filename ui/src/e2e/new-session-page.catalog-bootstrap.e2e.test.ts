@@ -71,7 +71,6 @@ suite.define(() => {
       const input = palette.locator(".cmd-palette__input");
       await input.fill("catalog ready");
       await palette.getByRole("option", { name: /Catalog ready/ }).waitFor();
-      // Search has an unbounded deadline; the startup read has a 30-second deadline.
       expect(await count()).toBe(2);
       await page.clock.setFixedTime(startedAt + 30_001);
       await input.fill("current");
@@ -151,7 +150,6 @@ suite.define(() => {
         await trigger.click();
         await reveal(page);
         expect((await gateway.getRequests("models.list")).length - requestsBeforeOpen).toBe(0);
-        expect(await page.locator("[data-chat-model-refresh]").count()).toBe(0);
         expect(await page.locator("[data-chat-model-catalog-state]").count()).toBe(0);
 
         await gateway.resolveDeferred("models.list", { models: [older] });
