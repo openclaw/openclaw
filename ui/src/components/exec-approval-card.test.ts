@@ -477,9 +477,9 @@ describe("exec approval card", () => {
         true,
       );
       const client = { request: vi.fn(async () => ({})) };
-      const onDecision = vi.fn((id: string, decision: ExecApprovalDecision) => {
+      const onDecision = vi.fn(async (id: string, decision: ExecApprovalDecision) => {
         expect(id).toBe(request.id);
-        return resolveApprovalRequest(client, request, decision);
+        await resolveApprovalRequest(client, request, decision);
       });
       renderSurface(request, variant, onDecision);
       const actions = buttons();

@@ -5,8 +5,8 @@ import {
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
   enqueueExecApprovalPrompt,
-  isStaleApprovalResolutionError,
   parseApprovalRequestedEvent,
+  readApprovalOutcome,
   refreshPendingApprovalQueue,
   type ExecApprovalPromptState,
   type ExecApprovalRequest,
@@ -286,14 +286,19 @@ describe("parseExecApprovalRequested command spans", () => {
   });
 });
 
-describe("isStaleApprovalResolutionError", () => {
+describe("readApprovalOutcome", () => {
   it.each([
     ["approval already resolved", { reason: "APPROVAL_ALREADY_RESOLVED" }, true],
     ["unknown or expired approval id", undefined, true],
     ["approval not found", { reason: "APPROVAL_NOT_FOUND" }, true],
     ["gateway unavailable", undefined, false],
-  ])("classifies %j as stale=%s", (message, details, expected) => {
-    expect(isStaleApprovalResolutionError(createGatewayError(message, details))).toBe(expected);
+  ])("reports %j as gone=%s", async (message, details, expected) => {
+    const error = createGatewayError(message, details);
+    const request = vi.fn(async () => {
+      throw error;
+    });
+    const outcome = readApprovalOutcome({ request }, "approval-1");
+    await (expected ? expect(outcome).resolves.toBe("gone") : expect(outcome).rejects.toBe(error));
   });
 });
 

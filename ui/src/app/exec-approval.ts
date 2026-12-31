@@ -397,7 +397,7 @@ function pruneExecApprovalQueue(queue: ExecApprovalRequest[]): ExecApprovalReque
   return queue.filter((entry) => entry.expiresAtMs > now);
 }
 
-export function isStaleApprovalResolutionError(err: unknown): boolean {
+function isStaleApprovalResolutionError(err: unknown): boolean {
   if (!(err instanceof Error)) {
     return false;
   }
