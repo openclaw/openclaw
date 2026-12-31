@@ -81,6 +81,76 @@ defineDiscordVoiceTests((harness) => {
   );
 
   const controlText = "Cancelled the active OpenClaw run.";
+  it.each(["duplicate", "mixed", "cancelled", "timeout"] as const)(
+    "defers only a possible xAI repeat: %s",
+    async (outcome) => {
+      resolveConfiguredRealtimeVoiceProviderMock.mockReturnValue({
+        provider: { id: "xai" },
+        capabilities: { supportsActivationNameGating: false },
+        providerConfig: { model: "fixture" },
+      });
+      harness.controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
+        ok: true,
+        mode: "cancel",
+        sessionKey: "discord:g1:c1",
+        sessionId: "embedded-active",
+        active: true,
+        queued: false,
+        target: "embedded_run",
+        message: controlText,
+        speak: true,
+        show: true,
+        suppress: false,
+      });
+      const { f, batch, provider, rows } = await askWithPendingBatch(false);
+      batch.resolve();
+      await f.entry.processingQueue;
+      await harness.emitFinalRealtimeUserTranscript(provider, "cancel");
+      await vi.waitFor(() => expect(harness.controlRealtimeVoiceAgentRunMock).toHaveBeenCalled());
+      const before = harness.realtimeSessionMock.handleBargeIn.mock.calls.length;
+      provider.onTranscript?.("assistant", controlText, true);
+      provider.onResponseDone?.({ status: "completed" });
+      provider.onEvent?.({ direction: "server", type: "response.created" });
+      const player = harness.getLastAudioPlayer();
+      const plays = player.play.mock.calls.length;
+      provider.audioSink.sendAudio(Buffer.alloc(96000, 1));
+      if (outcome === "timeout") {
+        await vi.waitFor(() => expect(player.play.mock.calls.length).toBeGreaterThan(plays));
+      } else {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 40);
+        });
+        expect(player.play.mock.calls.length).toBe(plays);
+      }
+      if (outcome !== "cancelled") {
+        provider.onTranscript?.(
+          "assistant",
+          outcome === "mixed" ? controlText + " Thursday at two." : controlText,
+          true,
+        );
+      }
+      provider.onResponseDone?.({ status: outcome === "cancelled" ? "cancelled" : "completed" });
+      if (outcome === "mixed") {
+        await vi.waitFor(() => expect(player.play.mock.calls.length).toBeGreaterThan(plays));
+      } else if (outcome !== "timeout") {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 240);
+        });
+        expect(player.play.mock.calls.length).toBe(plays);
+      }
+      expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(
+        before + (outcome === "duplicate" || outcome === "timeout" ? 1 : 0),
+      );
+      await stopTranscripts();
+      expect(
+        rows()
+          .filter(([who]) => who === "Assistant")
+          .map(([, text]) => text),
+      ).toEqual(
+        outcome === "mixed" ? [controlText, controlText + " Thursday at two."] : [controlText],
+      );
+    },
+  );
   it.each([
     `Thursday at two. ${controlText}`,
     `${controlText} Thursday at two.`,
@@ -771,6 +841,109 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([utterance]) => utterance.text)).toEqual(spoken);
   });
 
+  it.each(["stop", "leave", "reset-stop", "batch-first"])(
+    "keeps one ordered question and answer when capture ends: %s",
+    async (mode) => {
+      const { f, batch, provider, rows } = await askWithPendingBatch();
+      const stored = createDeferred<void>();
+      const question = mode === "batch-first" ? "When is the review?" : "Review time?";
+      const expected = [
+        ["Owner", question],
+        ["Assistant", "Thursday at two."],
+      ];
+      try {
+        provider.onTranscript?.("user", "Review time?", true);
+        provider.onTranscript?.("assistant", "Thursday at two.", true);
+        if (mode === "reset-stop") {
+          provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+        }
+        if (mode === "batch-first") {
+          f.sink.mockImplementationOnce(() => stored.promise);
+          batch.resolve();
+          await vi.waitFor(() => expect(rows()).toEqual([expected[0]]));
+        }
+        const ending = mode === "leave" ? f.manager.leave({ guildId: "g1" }) : stopTranscripts();
+        stored.resolve();
+        await ending;
+        expect.soft(rows()).toEqual(expected);
+      } finally {
+        stored.resolve();
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+      expect(rows()).toEqual(expected);
+    },
+  );
+  it.each([false, true])(
+    "reconnect before first final, response acknowledged: %s",
+    async (acknowledged) => {
+      const { DiscordRealtimeSpeakerSession } = await import("./realtime-speaker-session.js");
+      const observed = vi.spyOn(DiscordRealtimeSpeakerSession.prototype, "beginSpeakerTurn");
+      try {
+        const { f, batch, provider, rows } = await askWithPendingBatch();
+        batch.resolve();
+        await f.entry.processingQueue;
+        const lane = observed.mock.contexts.at(-1)!;
+        expect(lane).toBeDefined();
+        const bridge = lastRealtimeBridge().session;
+        const sent = () =>
+          sentUserMessages(bridge).filter((s) => s.includes("Thursday at two.")).length;
+        if (!(lane instanceof DiscordRealtimeSpeakerSession)) {
+          throw new Error("Expected the active Discord speaker session");
+        }
+        lane.notify("Thursday at two.");
+        await vi.waitFor(() => expect(sent()).toBe(1));
+        if (acknowledged) {
+          provider.onEvent?.({
+            direction: "server",
+            type: "response.created",
+            responseId: "first",
+          });
+        }
+        provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+        provider.onEvent?.({ direction: "client", type: "session.reconnect.ready" });
+        await vi.waitFor(() => expect(sent()).toBe(2));
+        provider.onEvent?.({ direction: "server", type: "response.created", responseId: "second" });
+        provider.onTranscript?.("assistant", "Thursday at two.", true);
+        await stopTranscripts();
+        expect(rows()).toEqual([
+          ["Owner", "When is the review?"],
+          ["Assistant", "Thursday at two."],
+        ]);
+      } finally {
+        observed.mockRestore();
+      }
+    },
+  );
+  it("queued origin cannot borrow speech after reset", async () => {
+    const { DiscordRealtimeSpeakerSession } = await import("./realtime-speaker-session.js");
+    const observed = vi.spyOn(DiscordRealtimeSpeakerSession.prototype, "beginSpeakerTurn");
+    try {
+      const { f, batch, provider, rows } = await askWithPendingBatch();
+      batch.resolve();
+      await f.entry.processingQueue;
+      const lane = observed.mock.contexts.at(-1);
+      if (!(lane instanceof DiscordRealtimeSpeakerSession)) {
+        throw new Error("No speaker session");
+      }
+      provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+      provider.onEvent?.({ direction: "client", type: "session.reconnect.ready" });
+      lane.notify("Old notice.");
+      await vi.waitFor(() =>
+        expect(
+          sentUserMessages(lastRealtimeBridge().session).some((s) => s.includes("Old notice.")),
+        ).toBe(true),
+      );
+      await f.audio(OWNER, 2);
+      await f.entry.processingQueue;
+      provider.onEvent?.({ direction: "server", type: "response.created", responseId: "notice" });
+      provider.onTranscript?.("assistant", "Old notice.", true);
+      await stopTranscripts();
+      expect(rows().map((row) => row[1])).not.toContain("Old notice.");
+    } finally {
+      observed.mockRestore();
+    }
+  });
   it("drops a reply to speech that a provider reset interrupted", async () => {
     const { f, batch, provider, rows } = await askWithPendingBatch();
     provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });

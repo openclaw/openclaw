@@ -598,6 +598,27 @@ it.each([
     expected: "Hi",
   },
   {
+    name: "extended anonymous final",
+    events: [{ type: "response.output_text.done", text: "Notice." }],
+    output: [["a", "Notice. Thursday at two."]],
+    expected: "Notice. Thursday at two.",
+  },
+  {
+    name: "corrected anonymous delta",
+    events: [{ type: "response.output_text.delta", delta: "Hello their" }],
+    output: [["a", "Hello there"]],
+    expected: "Hello there",
+  },
+  {
+    name: "combined anonymous and keyed items",
+    events: [
+      { type: "response.output_text.done", text: "Hello " },
+      { type: "response.output_text.done", item_id: "b", text: "World" },
+    ],
+    output: [["c", "Hello World"]],
+    expected: "Hello World",
+  },
+  {
     name: "extended delta",
     events: [{ type: "response.output_text.delta", delta: "Hi" }],
     output: [["a", "Hi there"]],
@@ -691,3 +712,14 @@ it.each([true, false])(
     ]);
   },
 );
+it("uses the keyed correction of a provisional delta", async () => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.delta", delta: "Hello their" },
+      { type: "response.output_text.done", item_id: "a", text: "Hello there" },
+      terminal("completed"),
+    ],
+    { onIncompleteTranscript: vi.fn() },
+  );
+  expect(result.transcripts.filter((t) => t.final).map((t) => t.text)).toEqual(["Hello there"]);
+});

@@ -45,8 +45,16 @@ function reconcileTranscript(
 ) {
   const pending = new Map(buffer);
   const buffered = Array.from(pending.values()).join("");
-  if (terminal.length === 1 && !terminal[0]?.id && terminal[0]?.text.startsWith(buffered)) {
-    return terminal[0].text;
+  const only = terminal.length === 1 ? terminal[0] : undefined;
+  if (only?.text) {
+    // A lone anonymous delta is provisional. A completed item needs a matching prefix.
+    const anonymous = Array.from(pending.keys()).some((key) => !key || typeof key === "symbol");
+    if (
+      (pending.size === 1 && pending.has("")) ||
+      ((!only.id || anonymous) && only.text.startsWith(buffered))
+    ) {
+      return only.text;
+    }
   }
   // Reserve exact IDs before pairing anonymous entries, each at most once.
   const matches = terminal.map<string | symbol | undefined>(({ id }) =>
@@ -471,10 +479,7 @@ export class XaiRealtimeVoiceBridge
           anonymous;
         if (this.config.onIncompleteTranscript) {
           if (itemText) {
-            if (
-              !itemId ||
-              (anonymous && !this.assistantTranscript.has(itemId) && itemText.startsWith(anonymous))
-            ) {
+            if (!itemId || (anonymous && !this.assistantTranscript.has(itemId))) {
               this.assistantTranscript.delete("");
             }
             this.assistantTranscript.set(itemId || Symbol("completed item"), itemText);

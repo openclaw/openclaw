@@ -633,3 +633,210 @@ it.each([true, false])("first input across reset (batch success: %s)", async (su
   await stop();
   expect(saved).toEqual([success ? "Batch?" : "Realtime?", "Answer."]);
 });
+it.each(["normal", "reset", "late", "reset-late"])("blocked writer boundary %s", async (mode) => {
+  const { saved, session, speak, capture, storage, stop } = meeting();
+  const r = session();
+  speak(r);
+  r.transcript("Earlier.");
+  await vi.waitFor(() => expect(storage.attempts).toBe(1));
+  const late = mode.includes("late");
+  const input = new DiscordRealtimeRecordingInput(!late);
+  r.attach(input, { id: "owner", label: "Owner" });
+  input.submit({ capture, recordingEpoch: 1n, startedAt: 2 });
+  const batch = createDeferred<void>();
+  if (late) {
+    input.observeBatch(
+      batch.promise.then(() => ({
+        status: "empty" as const,
+        conversationAuthorized: Promise.resolve(true),
+      })),
+    );
+  }
+  r.transcript("Question?");
+  r.reply("Answer.");
+  input.seal("audio");
+  input.seal("batch");
+  if (!late) {
+    await input.settled.promise;
+  }
+  if (mode.includes("reset")) {
+    r.resetContinuity();
+  }
+  if (late) {
+    const drains = [...capture.recordingDrains].map((drain) => drain());
+    batch.resolve();
+    await input.settled.promise;
+    await Promise.resolve();
+    await stop();
+    await Promise.all(drains);
+  } else {
+    await stop();
+  }
+  expect(saved).toEqual(["Earlier.", "Question?", "Answer."]);
+});
+it("keeps distinct finals from one spoken request", async () => {
+  const { saved, session, speak, stop } = meeting();
+  const recording = session();
+  speak(recording);
+  const speech: RetainedSpeech = { text: "Thursday at two." };
+  recording.reply("Sure, checking.", speech);
+  recording.reply("Thursday at two.", speech);
+  await stop();
+  expect(saved).toEqual(["Sure, checking.", "Thursday at two."]);
+});
+
+it("keeps a separate request but not a replay-only addition", async () => {
+  const { saved, session, speak, stop, capture } = meeting();
+  const original = session();
+  speak(original);
+  const speech: RetainedSpeech = { text: "Thursday at two." };
+  original.reply(speech.text, speech);
+  const next = session();
+  const carried = { ...speech, recordable: true, capture, recording: original };
+  next.reply("The review is at 2 PM.", carried);
+  next.reply("In the main room.", carried);
+  speak(next);
+  next.reply("In the main room.", { text: "In the main room." });
+  await stop();
+  expect(saved).toEqual([speech.text, "In the main room."]);
+});
+
+it.each([
+  {
+    name: "paraphrase",
+    initial: ["Thursday at two."],
+    replay: ["The review starts at 2 PM on Thursday."],
+  },
+  {
+    name: "reworded split",
+    initial: ["The review", "starts at two."],
+    replay: ["Thursday", "at two."],
+  },
+  { name: "punctuation", initial: ["Thursday at two"], replay: ["Thursday, at two."] },
+  { name: "two finals", initial: ["Thursday", "at two."], replay: ["Thursday", "at two."] },
+  { name: "combined", initial: ["Thursday", "at two."], replay: ["Thursday at two."] },
+])("replays a spoken request once: $name", async ({ initial, replay }) => {
+  const { saved, session, speak, stop, capture } = meeting();
+  const original = session();
+  speak(original);
+  const speech: RetainedSpeech = { text: "Thursday at two." };
+  for (const text of initial) {
+    original.reply(text, speech);
+  }
+  const next = session();
+  const carried = { ...speech, recordable: true, capture, recording: original };
+  for (const text of replay) {
+    next.reply(text, carried);
+  }
+  await stop();
+  expect(saved).toEqual(initial);
+});
+
+it.each([true, false])(
+  "keeps the original recording across reconnect (already saved: %s)",
+  async (seen) => {
+    const { saved, session, speak, stop } = meeting();
+    const r = session();
+    speak(r);
+    const speech: RetainedSpeech = { text: "Thursday at two." };
+    r.beginReply(speech);
+    if (seen) {
+      r.reply(speech.text, speech);
+    }
+    r.resetContinuity();
+    if (seen) {
+      speak(r);
+    }
+    r.beginReply(speech);
+    r.reply(speech.text, speech);
+    await stop();
+    expect(saved).toEqual([speech.text]);
+  },
+);
+
+it("keeps independent identical spoken requests", async () => {
+  const { saved, session, speak, stop } = meeting();
+  const r = session();
+  speak(r);
+  r.reply("Yes.", { text: "Yes." });
+  r.reply("Yes.", { text: "Yes." });
+  await stop();
+  expect(saved).toEqual(["Yes.", "Yes."]);
+});
+it("keeps only the first attempt through the playback lane", async () => {
+  const { createRealtimePlaybackFixture } =
+    await import("./realtime-playback.integration.test-support.js");
+  const fixture = createRealtimePlaybackFixture();
+  const { saved, session, speak, stop, capture } = meeting();
+  const first = session();
+  const next = session();
+  const replacement = fixture.createLane().playback;
+  try {
+    speak(first);
+    fixture.playback.deliverRetainedSpeech("Thursday at two.", undefined, capture, first);
+    const original = fixture.playback.activeExactSpeech()!;
+    expect(original.text).toBe("Thursday at two.");
+    first.reply("Thursday", original);
+    fixture.playback.close(true);
+    fixture.playback.transferPendingSpeechTo(replacement);
+    const carried = replacement.activeExactSpeech()!;
+    expect(carried.text).toBe(original.text);
+    next.reply("Thursday", carried);
+    next.reply("at two.", carried);
+    await stop();
+    expect(saved).toEqual(["Thursday"]);
+  } finally {
+    fixture.close();
+  }
+});
+
+it.each([false, true])("preserves repeated words within a request (replay: %s)", async (replay) => {
+  const { saved, session, speak, stop, capture } = meeting();
+  const first = session();
+  speak(first);
+  const speech: RetainedSpeech = { text: "Go, go!" };
+  first.reply("Go", speech);
+  first.reply("go!", speech);
+  if (replay) {
+    const next = session();
+    const carried = { ...speech, recordable: true, capture, recording: first };
+    next.reply("Go, go!", carried);
+  }
+  await stop();
+  expect(saved).toEqual(["Go", "go!"]);
+});
+
+it.each([false, true])(
+  "queued origin follows its own input (reject original: %s)",
+  async (rejectOriginal) => {
+    const { saved, session, capture, stop } = meeting();
+    const first = session();
+    const next = session();
+    const attach = () => {
+      const input = new DiscordRealtimeRecordingInput(true);
+      const receipt = { capture, recordingEpoch: 1n, startedAt: 1 };
+      input.noteReceipt(receipt);
+      first.attach(input, { id: "owner", label: "Owner" });
+      input.submit(receipt);
+      return input;
+    };
+    const source = attach();
+    const speech: RetainedSpeech = {
+      text: "Original.",
+      input: source,
+      recordable: true,
+      capture,
+      recording: first,
+    };
+    const later = attach();
+    first.beginReply();
+    next.reply(speech.text, speech);
+    (rejectOriginal ? source : later).reject();
+    for (const input of [source, later]) {
+      input.seal("audio");
+      input.seal("batch");
+    }
+    await stop();
+    expect(saved).toEqual(rejectOriginal ? [] : ["Original."]);
+  },
+);

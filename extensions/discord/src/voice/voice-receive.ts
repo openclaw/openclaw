@@ -311,6 +311,7 @@ export class DiscordVoiceReceive {
       readConfig: this.params.readConfig,
       userId,
       isInputComplete: () => !failed,
+      claimBatch: () => realtimeRecording?.claimWriter("batch") ?? true,
       minimumSeconds: () => (aborted ? 0.2 : MIN_SEGMENT_SECONDS),
       canConverse: () => !realtime && conversation?.ingress != null,
       resolveIngressContext: async () => {

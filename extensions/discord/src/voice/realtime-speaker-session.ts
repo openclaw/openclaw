@@ -148,6 +148,7 @@ export class DiscordRealtimeSpeakerSession {
     };
     this.playback = new DiscordRealtimePlayback({
       ...context,
+      replyInput: () => this.recording.replyInput(),
       bridgeReady: () => this.isReady(),
       buildSpeakExactMessage: (text) =>
         buildRealtimeVoiceSpeakExactMessage({
@@ -518,8 +519,13 @@ export class DiscordRealtimeSpeakerSession {
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
     const original = this.recording.replyCapture() ?? null;
     this.playback.transferPendingSpeechTo({
-      deliverRetainedSpeech: (text, saved, capture = original, recording = this.recording) =>
-        replacement.playback.deliverRetainedSpeech(text, saved, capture, recording),
+      deliverRetainedSpeech: (text, retained, capture = original, recording = this.recording) =>
+        replacement.playback.deliverRetainedSpeech(
+          text,
+          retained,
+          retained?.input ? (retained.input.replyCapture ?? null) : capture,
+          recording,
+        ),
     });
   }
 

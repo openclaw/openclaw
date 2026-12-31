@@ -44,6 +44,7 @@ type DiscordRealtimeVoiceConfig = NonNullable<DiscordAccountConfig["voice"]>["re
 export type RetainedSpeech = {
   text: string;
   saved?: Promise<boolean>;
+  input?: import("./realtime-recording.js").DiscordRealtimeRecordingInput;
   recordable?: boolean;
   capture?: VoiceSessionEntry["transcripts"];
   recording?: import("./realtime-recording.js").DiscordRealtimeRecording;
@@ -93,12 +94,13 @@ export class DiscordRealtimePlayback<TState> {
   private pendingDirectCompletion: number | undefined;
   private wakeNameAckIndex = 0;
   private lastControlSpeech:
-    | { normalizedText: string; sentAt: number; assistantTranscriptCount: number }
+    | { normalizedText: string; sentAt: number; assistantTranscriptCount: number; deferred?: true }
     | undefined;
   constructor(
     private readonly params: {
       bridge: () => RealtimeVoiceBridgeSession | null;
       bridgeReady: () => boolean;
+      replyInput?: () => RetainedSpeech["input"];
       buildSpeakExactMessage: (text: string) => string;
       entry: VoiceSessionEntry;
       player: DiscordRealtimePlayer;
@@ -209,16 +211,10 @@ export class DiscordRealtimePlayback<TState> {
     const pending = this.queuedExactSpeechMessages;
     this.queuedExactSpeechMessages = [];
     for (const speech of pending) {
-      const { text, saved, recordable, capture } = speech;
-      if (saved || recordable !== undefined) {
-        target.deliverRetainedSpeech(
-          text,
-          saved,
-          recordable === undefined ? undefined : (capture ?? null),
-          speech.recording,
-        );
+      if (speech.saved || speech.input || speech.recordable !== undefined) {
+        target.deliverRetainedSpeech(speech.text, speech);
       } else {
-        target.deliverRetainedSpeech(text);
+        target.deliverRetainedSpeech(speech.text);
       }
     }
   }
@@ -420,7 +416,7 @@ export class DiscordRealtimePlayback<TState> {
 
   deliverRetainedSpeech(
     text: string,
-    saved?: Promise<boolean>,
+    request?: RetainedSpeech,
     capture?: RetainedSpeech["capture"] | null,
     recording?: RetainedSpeech["recording"],
   ): void {
@@ -428,15 +424,15 @@ export class DiscordRealtimePlayback<TState> {
       return;
     }
     if (this.speechSuccessor) {
-      this.speechSuccessor.deliverRetainedSpeech(text, saved, capture, recording);
-    } else if (this.retainExactSpeechMessage(text, saved, capture, recording)) {
+      this.speechSuccessor.deliverRetainedSpeech(text, request, capture, recording);
+    } else if (this.retainExactSpeechMessage(text, request, capture, recording)) {
       this.drainQueuedExactSpeechMessages();
     }
   }
 
   private retainExactSpeechMessage(
     text: string,
-    saved?: Promise<boolean>,
+    request?: RetainedSpeech,
     capture?: RetainedSpeech["capture"] | null,
     recording?: RetainedSpeech["recording"],
   ): boolean {
@@ -462,13 +458,20 @@ export class DiscordRealtimePlayback<TState> {
       );
       return false;
     }
-    this.queuedExactSpeechMessages.push({
-      text,
-      saved,
-      recordable: capture === undefined ? undefined : capture !== null,
-      capture: capture ?? undefined,
-      recording,
-    });
+    // A reconnect can precede response.created. Keep the original input on the queued request.
+    const message: RetainedSpeech = request ?? { text };
+    if (!request && capture === undefined && this.params.replyInput) {
+      message.input = this.params.replyInput();
+      if (!message.input) {
+        message.recordable = false;
+      }
+    }
+    if (capture !== undefined && message.recordable === undefined) {
+      message.recordable = capture !== null;
+      message.capture = capture ?? undefined;
+      message.recording = recording;
+    }
+    this.queuedExactSpeechMessages.push(message);
     return true;
   }
 
@@ -632,7 +635,17 @@ export class DiscordRealtimePlayback<TState> {
   }
 
   private createOutput(): DiscordRealtimeOutput {
+    const recent = this.lastControlSpeech;
+    const deferStart =
+      this.params.providerId() === "xai" &&
+      recent?.assistantTranscriptCount === 1 &&
+      !recent.deferred &&
+      Date.now() - recent.sentAt <= DISCORD_REALTIME_CONTROL_SPEECH_DEDUPE_MS;
+    if (deferStart) {
+      recent.deferred = true;
+    }
     const output = new DiscordRealtimeOutput({
+      deferStart,
       player: this.params.player,
       continuous: this.isContinuousOutput(),
       onStart: () => {

@@ -217,6 +217,7 @@ export class DiscordAudioWorker {
           clock: new BigInt64Array(command.clock),
           logContext: "guild=" + this.options.guildId + " channel=" + this.options.channelId,
           continuous: command.continuous,
+          deferStart: command.deferStart,
           onStart: () => this.post({ type: "output-start", id: command.id }),
           onClose: (_output, reason) => {
             this.outputs.delete(command.id);

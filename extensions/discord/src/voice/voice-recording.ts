@@ -51,6 +51,7 @@ export class DiscordVoiceRecording {
       readConfig: () => OpenClawConfig;
       userId: string;
       isInputComplete: () => boolean;
+      claimBatch?: () => boolean;
       minimumSeconds: () => number;
       canConverse: () => boolean;
       resolveIngressContext: () => Promise<DiscordVoiceIngressContext | null>;

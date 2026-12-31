@@ -18,6 +18,13 @@ export class DiscordRealtimeRecordingInput {
   startedAt: number | undefined;
   hasAudio = false;
   eligible = true;
+  private writer?: "batch" | "realtime";
+
+  claimWriter(writer: "batch" | "realtime"): boolean {
+    this.writer ??= writer;
+    return this.writer === writer;
+  }
+
   replyCapture: Capture;
   readonly settled = createDeferred<void>();
   onAudioClosed?: () => void;
@@ -121,7 +128,7 @@ type QueuedRow = {
   speaker: { id: string; label: string };
   reply: boolean;
   ready: boolean;
-  fallbackAfterReset?: "pending" | "known";
+  fallbackAfterReset?: boolean;
   waitThrough?: number;
   saved: ReturnType<typeof createDeferred<boolean>>;
   replayOf?: Promise<boolean>;
@@ -140,6 +147,7 @@ export class DiscordRealtimeRecording {
   private readonly unsettled = new Set<number>();
   private readonly sequences = new WeakMap<DiscordRealtimeRecordingInput, number>();
   private inputSequence = 0;
+  private previousWrites = new WeakMap<RetainedSpeech, Promise<boolean> | undefined>();
   private draining = false;
   private detached = false;
   private readonly registeredWith = new Set<RecordingDrains>();
@@ -170,7 +178,7 @@ export class DiscordRealtimeRecording {
     void input.settled.promise.then(() => {
       this.unsettled.delete(sequence);
       if (!input.eligible || !input.unavailable) {
-        this.keep((row) => row.input !== input || !row.fallbackAfterReset);
+        this.keep((row) => row.ready || row.input !== input || !row.fallbackAfterReset);
       }
       const first = this.unsettled.values().next().value ?? Infinity;
       for (const row of this.rows) {
@@ -249,12 +257,25 @@ export class DiscordRealtimeRecording {
   }
 
   /** Capture that owns the question, even when another voice speaks the answer. */
+  replyInput(): DiscordRealtimeRecordingInput | undefined {
+    return this.latestInputs.find((input) => input.hasAudio);
+  }
+
   replyCapture(): Capture {
-    return this.latestInputs.find((input) => input.hasAudio)?.replyCapture;
+    return this.replyInput()?.replyCapture;
   }
 
   beginReply(speech?: RetainedSpeech): void {
-    this.responding ??= { input: this.latestInputs.find((input) => input.hasAudio), speech };
+    if (speech && speech.recordable !== false && !speech.input) {
+      const input = this.replyInput();
+      if (
+        speech.recordable === undefined ||
+        (speech.recording === this && input?.replyCapture === speech.capture)
+      ) {
+        speech.input = input;
+      }
+    }
+    this.responding ??= { input: speech ? speech.input : this.replyInput(), speech };
   }
 
   endReply(): void {
@@ -268,18 +289,20 @@ export class DiscordRealtimeRecording {
     this.endReply();
     const speech = response?.speech ?? activeSpeech;
     const owner = speech?.recording ?? this;
+    // Only earlier attempts count as replays. Every final in this attempt shares the same snapshot.
+    if (speech && !this.previousWrites.has(speech)) {
+      this.previousWrites.set(speech, speech.saved);
+    }
     owner.enqueueReply(
+      speech && this.previousWrites.get(speech),
       text,
       speech,
-      speech?.recordable === undefined
-        ? response?.input
-        : owner !== this && owner.responding?.input?.replyCapture === speech.capture
-          ? owner.responding?.input
-          : undefined,
+      speech ? speech.input : response?.input,
     );
   }
 
   private enqueueReply(
+    replayOf: Promise<boolean> | undefined,
     text: string,
     speech?: RetainedSpeech,
     input?: DiscordRealtimeRecordingInput,
@@ -306,11 +329,14 @@ export class DiscordRealtimeRecording {
       ready: (this.unsettled.values().next().value ?? Infinity) > waitThrough,
       waitThrough,
       saved: createDeferred(),
-      replayOf: speech?.saved,
+      replayOf,
       input,
     };
     if (speech) {
-      speech.saved = row.saved.promise;
+      const prior = speech.saved;
+      speech.saved = prior
+        ? prior.then((written) => written || row.saved.promise)
+        : row.saved.promise;
     }
     this.accept(row);
   }
@@ -356,7 +382,7 @@ export class DiscordRealtimeRecording {
     });
   }
 
-  private settleRows(boundary?: "stop"): void {
+  private settleRows(): void {
     if (this.stopped) {
       return;
     }
@@ -368,11 +394,9 @@ export class DiscordRealtimeRecording {
       if (input?.eligible && input.replyCapture === row.capture) {
         row.ready =
           (input.complete && input.unavailable) ||
-          (boundary === "stop" &&
-            (row.fallbackAfterReset
-              ? row.fallbackAfterReset === "known"
-              : this.unavailable || input.batchDisabled) &&
-            (input.receiving || input.audioClosed));
+          (this.draining &&
+            (input.receiving || input.audioClosed) &&
+            input.claimWriter("realtime"));
       } else if (!input && !this.inputs.size) {
         row.ready = this.unavailable;
       }
@@ -381,7 +405,7 @@ export class DiscordRealtimeRecording {
 
   private readonly drain = (boundary?: "stop"): Promise<void> | undefined => {
     this.draining = true;
-    this.settleRows(boundary);
+    this.settleRows();
     if (boundary === "stop") {
       for (const row of this.rows) {
         if (row.input?.receiving) {
@@ -415,11 +439,12 @@ export class DiscordRealtimeRecording {
   }
 
   resetContinuity(): void {
-    // Publication waits for ordering, but reset only invalidates unfinished source speech.
+    this.previousWrites = new WeakMap();
+    // A blocked write can delay publication after the next input already settled.
+    this.settleRows();
     for (const row of this.rows) {
       if (!row.reply && row.input?.audioClosed && row.input.eligible && !row.input.complete) {
-        row.fallbackAfterReset ??=
-          this.unavailable || row.input.batchDisabled ? "known" : "pending";
+        row.fallbackAfterReset = true;
       }
     }
     this.keep((row) => !row.reply || (row.input?.audioClosed ?? true));
