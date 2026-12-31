@@ -95,12 +95,6 @@ export function readSqliteImageSizeBytes(database: DatabaseSync): number {
   );
 }
 
-export function finalizeSqliteTemporaryImage(database: DatabaseSync): number {
-  // sqlite-allow-raw -- Release build pages and bound the private page cache for subsequent reads.
-  database.exec("PRAGMA cache_size = -256; PRAGMA shrink_memory");
-  return readSqliteImageSizeBytes(database);
-}
-
 export function createSqliteTableContractReader(
   database: DatabaseSync,
   viewNames: readonly string[] = [],

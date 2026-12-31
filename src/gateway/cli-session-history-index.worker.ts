@@ -10,7 +10,8 @@ import {
   prepareSqliteQueryTakeFirstSync,
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { finalizeSqliteTemporaryImage } from "../infra/sqlite-schema-catalog.js";
+import { readSqliteImageSizeBytes } from "../infra/sqlite-schema-catalog.js";
+import { configureSqliteTemporarySnapshotReadCache } from "../infra/sqlite-snapshot.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
@@ -529,7 +530,8 @@ export class CliSessionHistoryIndex {
       });
     }
     this.count = order.length;
-    this.fileBytes = finalizeSqliteTemporaryImage(this.database);
+    configureSqliteTemporarySnapshotReadCache(this.database);
+    this.fileBytes = readSqliteImageSizeBytes(this.database);
   }
 
   get importedCount(): number {
