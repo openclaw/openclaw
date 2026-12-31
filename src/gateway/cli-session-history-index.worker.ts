@@ -16,6 +16,7 @@ import { ChatTurnVisibility } from "./chat-turn-visibility.js";
 import {
   orderCliHistoryRows,
   createCliHistoryRow,
+  cliPayloadHash,
   DEDUPE_TIMESTAMP_WINDOW_MS,
   RESERVED_FOR_MEDIA_MATCH,
   mergeCliHistoryRow,
@@ -73,6 +74,7 @@ export class CliSessionHistoryIndex {
   private readonly localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   private nextImport = 0;
+  private readonly importHashes: (string | null)[] = [];
   private expanded = false;
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
@@ -209,6 +211,7 @@ export class CliSessionHistoryIndex {
     this.importedTextChecksums.clear();
     this.pendingImports.length = 0;
     this.nativeToolResultImports.length = 0;
+    this.importHashes.length = 0;
     this.database.close();
   }
 
@@ -253,6 +256,7 @@ export class CliSessionHistoryIndex {
   appendImported(message: unknown): void {
     this.nativeTurns.observeNative(message);
     const row = createCliHistoryRow(message, this.nextImport++);
+    this.importHashes[row.id] = cliPayloadHash(row.payload);
     for (const text of [row.text, row.drift_text]) {
       if (text !== null) {
         this.importedTextChecksums.add(crc32(text));
@@ -546,16 +550,22 @@ export class CliSessionHistoryIndex {
     ).rows;
   }
 
-  prefixRows(count: number) {
-    return iterateSqliteQuerySync(
+  *prefixRows(count: number) {
+    const rows = iterateSqliteQuerySync(
       this.database,
       this.db
         .selectFrom("messages")
-        .leftJoin("imports", "imports.id", "messages.import_ref")
-        .select(["messages.local_seq", "messages.metadata", "imports.payload"])
+        .select(["local_seq", "metadata", "import_ref"])
         .where("messages.ordinal", "<", count)
         .orderBy("messages.ordinal"),
     );
+    for (const { local_seq, metadata, import_ref } of rows) {
+      yield {
+        local_seq,
+        metadata,
+        payloadHash: import_ref === null ? null : this.importHashes[import_ref]!,
+      };
+    }
   }
 
   message(id: number): unknown {

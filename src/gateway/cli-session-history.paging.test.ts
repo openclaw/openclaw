@@ -430,7 +430,8 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-it.each(["append", "long tail"])("reads each original indexed CLI turn once (%s)", async (mode) => {
+const modes = ["append", "late", "long tail", "oversized"];
+it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) => {
   await withPagingHistory("cli-knowledge", async (fixture) => {
     const { scope, entry, readers, filePath } = fixture;
     const key = scope.sessionKey;
@@ -440,7 +441,9 @@ it.each(["append", "long tail"])("reads each original indexed CLI turn once (%s)
     ]);
     const imported = (n: number) =>
       native(
-        mode === "long tail" && n === 7 ? "界".repeat(600) : `row-${n}`,
+        (mode === "long tail" || mode === "oversized") && n === 7
+          ? "界".repeat(mode === "oversized" ? 700 : 600)
+          : `row-${n}`,
         `Row ${n}`,
         n,
         "user",
@@ -463,18 +466,21 @@ it.each(["append", "long tail"])("reads each original indexed CLI turn once (%s)
         withCliReader(options, readers, async (cli) => {
           const page = await readPreparedPage(options, cli);
           cli.applyPagination(page);
-          return prepareChatHistoryResponsePage(page, options);
+          return { ...prepareChatHistoryResponsePage(page, options), offset: page.responseOffset };
         }),
       );
     });
-    const pages = [["Row 6", "Row 7"], ["Row 4", "Row 5"], ["Second", "Row 3"], ["First"]];
-    for (const [i, page] of pages.entries()) {
-      if (i > 0 && mode === "append") {
-        await fs.appendFile(filePath, `\n${imported(7 + i)}`);
+    const size = mode === "oversized" ? 1 : 2;
+    const turns = ["First", "Second", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7"];
+    for (let offset = 0; offset < turns.length; offset += size) {
+      const end = turns.length - offset;
+      const page = turns.slice(Math.max(0, end - size), end);
+      if ((offset > 0 && mode === "append") || (offset === 4 && mode === "late")) {
+        await fs.appendFile(filePath, `\n${imported(7 + offset / size)}`);
       }
-      expect(await read(i * 2, 2)).toMatchObject({
+      expect(await read(offset, size)).toMatchObject({
         messages: page.map((content) => ({ content })),
-        ...(i === pages.length - 1 ? { hasMore: false } : { nextOffset: (i + 1) * 2 }),
+        ...(end <= size ? { hasMore: false } : { nextOffset: offset + size }),
       });
     }
     expect(work.publicationWindow(key, 7)).toBe(7);

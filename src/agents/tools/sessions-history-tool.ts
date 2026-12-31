@@ -238,7 +238,7 @@ async function continueConversationPage(
   ) {
     return reset;
   }
-  if (!history.olderCursor) {
+  if (!history.olderCursor || !history.tailCursor) {
     if (
       !history.readWindow ||
       page.readWindow !== history.readWindow ||
@@ -248,9 +248,6 @@ async function continueConversationPage(
       return reset;
     }
     return { ...page, olderCursor: undefined, newerCursor: undefined };
-  }
-  if (!history.tailCursor) {
-    return reset;
   }
   const anchored =
     page.totalMessages === history.total ? undefined : await readOlder(history.olderCursor);
@@ -271,7 +268,11 @@ async function continueConversationPage(
     return reset;
   }
   if (!anchored) {
-    return page;
+    const older = decodeChatHistoryPageCursor(page.olderCursor);
+    const tailId = decodeChatHistoryPageCursor(history.tailCursor)?.messageId;
+    return older && tailId
+      ? { ...page, olderCursor: encodeChatHistoryPageCursor({ ...older, tailId }) }
+      : page;
   }
   const seq = decodeChatHistoryPageCursor(anchored.olderCursor)?.seq;
   const nextOffset = seq === undefined ? history.total : history.total - seq + 1;

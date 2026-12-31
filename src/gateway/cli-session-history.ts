@@ -75,7 +75,7 @@ const MAX_INDEXES = 8;
 function mergedPrefix(index: CliHistoryIndex, count: number) {
   const hash = createHash("sha256");
   for (const row of index.prefixRows(count)) {
-    hash.update(JSON.stringify([row.local_seq, row.metadata])).update(row.payload ?? "null");
+    hash.update(JSON.stringify([row.local_seq, row.metadata])).update(row.payloadHash ?? "null");
   }
   return hash.digest("base64url");
 }
@@ -400,7 +400,18 @@ export async function prepareCliSessionHistoryReader(
   let windowCount = index.count;
   let { cursorKey } = cached;
   let indexCursorSource = createTranscriptDisplaySource([cursorKey]);
-  if (cached.database && params.pageCursor && params.pageCursor.source !== indexCursorSource) {
+  if (
+    params.pageCursor &&
+    params.pageCursor.source !== indexCursorSource &&
+    params.pageCursor.source === createTranscriptDisplaySource([key])
+  ) {
+    cursorKey = key;
+    indexCursorSource = params.pageCursor.source;
+  } else if (
+    cached.database &&
+    params.pageCursor &&
+    params.pageCursor.source !== indexCursorSource
+  ) {
     const end = index.ordinal(params.pageCursor.tailId ?? params.pageCursor.messageId);
     if (end !== undefined && end + 1 < index.count) {
       const count = end + 1;
@@ -414,14 +425,6 @@ export async function prepareCliSessionHistoryReader(
         windowCount = count;
       }
     }
-  }
-  if (
-    params.pageCursor &&
-    params.pageCursor.source !== indexCursorSource &&
-    params.pageCursor.source === createTranscriptDisplaySource([key])
-  ) {
-    cursorKey = key;
-    indexCursorSource = params.pageCursor.source;
   }
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
