@@ -3,7 +3,7 @@ import {
   normalizeDeviceAuthRole,
   normalizeDeviceAuthScopes,
 } from "../shared/device-auth.js";
-import type { ClientTokenRecord } from "./client-credential-store.js";
+import type { ClientTokenRecord } from "./client-credential-schema.js";
 
 export type DeviceAuthTokenObservation = {
   entry: DeviceAuthEntry | null;
