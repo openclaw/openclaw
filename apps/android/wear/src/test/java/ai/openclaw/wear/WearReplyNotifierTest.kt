@@ -44,6 +44,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.nativeruntime.DefaultNativeRuntimeLoader
 import org.robolectric.shadows.ShadowNotificationManager
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -341,6 +342,55 @@ class WearReplyNotifierTest {
             SettlementNotifications.boundary = null
           }
         }
+
+        val beforeDelayed = requests.size
+        val acknowledgmentsBeforeDelayed = successfulAcknowledgments.size
+        val delayedPayload = JsonObject(payload.jsonObject + ("message" to Json.parseToJsonElement("""{"id":"delayed-cancellation","role":"assistant","content":"Reply"}""")))
+        notifier.show(inbound.copy(payload = delayedPayload))
+        val delayedTag = checkNotNull(manager.activeNotifications.single { it.tag != otherChat }.tag)
+        tap(delayedTag, "gateway_changed", typedReply = text)
+        val delayedId = lastId()
+        val delayedRequest = requests.last()
+        val deferred = shadowOf(manager) as SettlementNotifications
+        deferred.delayedTag = delayedTag
+        try {
+          tap(delayedTag)
+          assertEquals(delayedRequest.params, requests.last().params)
+          assertTrue(
+            "Successful cancellation has returned while its old notification is still observable",
+            manager.activeNotifications.any { it.tag == delayedTag },
+          )
+          val delayedFreshText = "A reply after cancellation returned"
+          tap(delayedTag, "gateway_changed", typedReply = delayedFreshText)
+          val delayedFreshId = lastId()
+          val delayedFreshRequest = requests.last()
+          assertNotEquals(delayedId, delayedFreshId)
+          val delayedFresh = checkNotNull(app.notificationReplies.resolveDraft(delayedFreshId, "phone", "agent:main:main", route, remove = false))
+          assertEquals(delayedFreshText, delayedFresh.text)
+          assertNotEquals(delayedTag, delayedFresh.tag)
+          deferred.drainEffects()
+          tap(delayedFresh.tag)
+          assertEquals(delayedFreshId, lastId())
+          assertEquals(delayedFreshRequest.params, requests.last().params)
+          assertEquals(listOf(delayedId, delayedFreshId), successfulAcknowledgments.drop(acknowledgmentsBeforeDelayed))
+          assertEquals(4, requests.size - beforeDelayed)
+          for (request in requests.drop(beforeDelayed)) {
+            assertEquals(JsonPrimitive("agent:main:main"), request.params["sessionKey"])
+            assertEquals(JsonPrimitive(route), request.params["gatewayRoute"])
+          }
+          for (id in listOf(delayedId, delayedFreshId)) {
+            assertNull(app.notificationReplies.resolve(id, "phone", "agent:main:main", route, remove = false))
+            assertNull(app.notificationReplies.resolveDraft(id, "phone", "agent:main:main", route, remove = false))
+          }
+          assertTrue("Independent fresh recovery leaves no card", manager.activeNotifications.none { it.tag == delayedFresh.tag })
+          assertTrue(
+            "Settled retry card must stay dismissed after queued native cancellation",
+            manager.activeNotifications.none { it.tag == delayedTag },
+          )
+          assertEquals(otherChat, manager.activeNotifications.single().tag)
+        } finally {
+          deferred.drainEffects()
+        }
       } finally {
         field.set(app, previous)
       }
@@ -527,13 +577,21 @@ class WearReplyNotifierTest {
       @Volatile var boundary: ((String?, String) -> Unit)? = null
     }
 
+    @Volatile var delayedTag: String? = null
+    private val delayedEffects = ConcurrentLinkedQueue<() -> Unit>()
+
+    fun drainEffects() {
+      delayedTag = null
+      while (true) (delayedEffects.poll() ?: return).invoke()
+    }
+
     @Implementation
     protected override fun cancel(
       tag: String?,
       id: Int,
     ) {
       boundary?.invoke(tag, "cancel-entered")
-      super.cancel(tag, id)
+      if (tag == delayedTag) delayedEffects.add { super.cancel(tag, id) } else super.cancel(tag, id)
       boundary?.invoke(tag, "cancel-completed")
     }
 
@@ -544,7 +602,7 @@ class WearReplyNotifierTest {
       notification: Notification,
     ) {
       boundary?.invoke(tag, "renewal-entered")
-      super.notify(tag, id, notification)
+      if (tag == delayedTag) delayedEffects.add { super.notify(tag, id, notification) } else super.notify(tag, id, notification)
       boundary?.invoke(tag, "renewal-completed")
     }
   }
