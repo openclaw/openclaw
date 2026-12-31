@@ -178,29 +178,6 @@ describe("withExtractedArchiveRoot", () => {
     });
   });
 
-  it("ignores the macOS __MACOSX metadata folder when selecting a wrapped package root", async () => {
-    await withTestDir({ prefix: "openclaw-install-flow-" }, async (fixtureRoot) => {
-      const archivePath = path.join(fixtureRoot, "review-kit.zip");
-      const zip = new JSZip();
-      zip.file("review-kit/.claude-plugin/plugin.json", '{"name":"review-kit"}');
-      zip.file("review-kit/commands/triage.md", "Triage the issue.");
-      zip.file("__MACOSX/review-kit/commands/._triage.md", "resource fork");
-      await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
-      const result = await withExtractedArchiveRoot({
-        archivePath,
-        tempDirPrefix: "openclaw-plugin-",
-        timeoutMs: 1000,
-        rootMarkers: [".claude-plugin/plugin.json"],
-        onExtracted: async (rootDir) => ({
-          ok: true as const,
-          rootName: path.basename(rootDir),
-          extracted: (await fs.readdir(path.dirname(rootDir))).toSorted(),
-        }),
-      });
-      expect(result).toEqual({ ok: true, rootName: "review-kit", extracted: ["review-kit"] });
-    });
-  });
-
   it("returns extract failure when extraction throws", async () => {
     await withTestDir({ prefix: "openclaw-install-flow-" }, async (fixtureRoot) => {
       const archivePath = path.join(fixtureRoot, "plugin.txt");
@@ -227,7 +204,6 @@ describe("withExtractedArchiveRoot", () => {
       const zip = new JSZip();
       zip.file("package/package.json", '{"name":"example-plugin"}');
       zip.file("unexpected.txt", "outside the selected package");
-      zip.file("__MACOSX/package/._package.json", "resource fork");
       await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
       const failure = { ok: false as const, error: "unexpected archive file", code: "integrity" };
       const onExtracted = vi.fn(async () => ({ ok: true as const }));
@@ -245,9 +221,6 @@ describe("withExtractedArchiveRoot", () => {
             expect(await fs.readFile(path.join(extractDir, "unexpected.txt"), "utf8")).toBe(
               "outside the selected package",
             );
-            expect(
-              await fs.readFile(path.join(extractDir, "__MACOSX/package/._package.json"), "utf8"),
-            ).toBe("resource fork");
             return failure;
           },
         },

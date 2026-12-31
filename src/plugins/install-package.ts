@@ -44,6 +44,8 @@ const PLUGIN_ARCHIVE_ROOT_MARKERS = [
   "plugin.json",
 ];
 
+const MACOS_ARCHIVE_METADATA_DIR = "__MACOSX";
+
 const PLUGIN_ARCHIVE_SUFFIX =
   /\.(?:zip|tgz|tar\.gz|tar|tbz2|tbz|tar\.bz2|tzst|tar\.zst|tar\.zstd)$/iu;
 
@@ -61,6 +63,7 @@ async function resolvePluginArchiveRootDir(params: {
     });
   } catch (err) {
     layoutError = err;
+    packedRootDir = await resolveWrapperBesideMacOSMetadata(extractDir);
   }
   if (packedRootDir === extractDir) {
     return packedRootDir;
@@ -75,6 +78,16 @@ async function resolvePluginArchiveRootDir(params: {
     return packedRootDir;
   }
   throw layoutError;
+}
+
+async function resolveWrapperBesideMacOSMetadata(extractDir: string): Promise<string | undefined> {
+  const entries = await fs.readdir(extractDir, { withFileTypes: true });
+  const dirs = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  const wrapper = dirs.find((name) => name !== MACOS_ARCHIVE_METADATA_DIR);
+  if (dirs.length !== 2 || !wrapper || !dirs.includes(MACOS_ARCHIVE_METADATA_DIR)) {
+    return undefined;
+  }
+  return path.join(extractDir, wrapper);
 }
 
 async function claimsPluginArchiveRoot(

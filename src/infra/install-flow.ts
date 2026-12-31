@@ -41,11 +41,6 @@ export type ExtractedArchiveVerification<TFailure extends { ok: false; error: st
   onExtractionError: (error: unknown) => TFailure;
 };
 
-const MACOS_ARCHIVE_METADATA_DIR = "__MACOSX";
-
-const skipMacOSArchiveMetadata: NonNullable<ExtractArchiveOptions["entryFilter"]> = (entry) =>
-  entry.path.split("/", 1)[0] === MACOS_ARCHIVE_METADATA_DIR ? "skip" : "extract";
-
 export async function withExtractedArchiveRoot<
   TResult extends { ok: boolean },
   TFailure extends { ok: false; error: string } = never,
@@ -75,9 +70,7 @@ export async function withExtractedArchiveRoot<
           timeoutMs: resolveInstallWorkTimeoutMs(params.workTimeoutMs, params.timeoutMs) ?? 0,
           logger: params.logger,
           limits: params.verification?.limits ?? params.limits,
-          ...(params.verification
-            ? { entryFilter: params.verification.entryFilter }
-            : { entryFilter: skipMacOSArchiveMetadata, onFiltered: "skip-entry" }),
+          entryFilter: params.verification?.entryFilter,
           durable: false,
         }),
       );
