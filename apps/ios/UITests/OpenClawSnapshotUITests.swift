@@ -711,10 +711,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
 
     func testSidebarAgentSelectorShowsAllAgentsAndKeepsFooterVisible() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
-        self.launchApp(for: ScreenshotTarget(
-            initialTab: "chat",
-            initialDestination: "chat",
-            name: "sidebar-agent-selector"))
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "sidebar-agent-selector"),
+            additionalArguments: ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
 
         let app = try XCTUnwrap(self.app)
         let showSidebar = app.buttons["RootTabs.Sidebar.Show"]
@@ -734,16 +733,23 @@ final class OpenClawSnapshotUITests: XCTestCase {
 
         let settings = app.buttons["RootTabs.Sidebar.Destination.settings"]
         let search = app.buttons["RootTabs.Sidebar.Search"]
-        let newChat = app.buttons["New Chat"]
+        let railNewChat = app.buttons["RootTabs.Rail.newChat"]
+        let usesSideRail = railNewChat.exists
+        let newChat = usesSideRail ? railNewChat : app.buttons["New Chat"]
         for button in [settings, search, newChat] {
             XCTAssertTrue(button.isHittable)
             XCTAssertGreaterThanOrEqual(button.frame.height, 44)
         }
-        XCTAssertGreaterThan(newChat.frame.minY, agentSelector.frame.maxY)
-        XCTAssertLessThanOrEqual(settings.frame.maxX, search.frame.minX)
-        XCTAssertLessThanOrEqual(search.frame.maxX, newChat.frame.minX)
-        XCTAssertEqual(settings.frame.midY, newChat.frame.midY, accuracy: 2)
-        XCTAssertEqual(search.frame.midY, newChat.frame.midY, accuracy: 2)
+        if usesSideRail {
+            XCTAssertLessThanOrEqual(settings.frame.maxY, search.frame.minY)
+            XCTAssertEqual(settings.frame.midX, search.frame.midX, accuracy: 2)
+        } else {
+            XCTAssertGreaterThan(newChat.frame.minY, agentSelector.frame.maxY)
+            XCTAssertLessThanOrEqual(settings.frame.maxX, search.frame.minX)
+            XCTAssertLessThanOrEqual(search.frame.maxX, newChat.frame.minX)
+            XCTAssertEqual(settings.frame.midY, newChat.frame.midY, accuracy: 2)
+            XCTAssertEqual(search.frame.midY, newChat.frame.midY, accuracy: 2)
+        }
         self.attachScreenshot(named: "sidebar-agent-selector")
 
         func openAgentPicker() {
