@@ -17,7 +17,10 @@ import {
   type BrowserProxyEnvelope,
   type BrowserProxyRoute,
 } from "./browser-proxy-envelope.js";
-import { resolveBrowserProxyTimeouts } from "./browser-proxy-timeouts.js";
+import {
+  type BrowserRequestTimeoutSource,
+  resolveBrowserProxyTimeouts,
+} from "./browser-proxy-timeouts.js";
 import {
   isBrowserProxyUploadRequest,
   prepareBrowserProxyUploadRequest,
@@ -71,6 +74,7 @@ async function callLocalBrowserControl(params: Parameters<BrowserProxyRequest>[0
 
 export function createBrowserNodeProxyRequest(params: {
   nodeTarget: BrowserNodeTarget;
+  timeoutSource?: BrowserRequestTimeoutSource;
   cfg?: Parameters<typeof resolveBrowserProxyTimeouts>[1];
   allowAutomaticHostFallback: boolean;
   signal?: AbortSignal;
@@ -97,6 +101,7 @@ export function createBrowserNodeProxyRequest(params: {
       const { proxyTimeoutMs, nodeInvokeTimeoutMs, gatewayTimeoutMs } = resolveBrowserProxyTimeouts(
         proxyParams.timeoutMs,
         params.cfg,
+        params.timeoutSource,
       );
       if (
         isBrowserProxyUploadRequest(proxyParams) &&

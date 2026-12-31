@@ -14,15 +14,23 @@ export function resolveBrowserProxyTimeoutMs(timeoutMs?: number, cfg?: TimeoutCo
   );
 }
 
-export function resolveBrowserProxyTimeouts(timeoutMs?: number, cfg?: TimeoutConfig) {
+export type BrowserRequestTimeoutSource = "explicit" | "inferred";
+
+export function resolveBrowserProxyTimeouts(
+  timeoutMs?: number,
+  cfg?: TimeoutConfig,
+  source: BrowserRequestTimeoutSource = "explicit",
+) {
   const startupMs = resolveBrowserStartupTimeoutMs(cfg);
   const slackMs = resolveTimeoutMs(
     "plugin.browser.proxy.transport-grace",
     BROWSER_PROXY_GATEWAY_TIMEOUT_SLACK_MS,
     cfg,
   );
+  const configuredMs =
+    source === "inferred" ? resolveTimeoutMs("plugin.browser.proxy.request", 0, cfg) : 0;
   const proxyTimeoutMs = Math.min(
-    resolveBrowserProxyTimeoutMs(timeoutMs, cfg),
+    configuredMs || resolveBrowserProxyTimeoutMs(timeoutMs, cfg),
     Math.max(1, MAX_TIMER_TIMEOUT_MS - startupMs - 2 * slackMs),
   );
   const nodeInvokeTimeoutMs = Math.min(MAX_TIMER_TIMEOUT_MS, proxyTimeoutMs + startupMs + slackMs);

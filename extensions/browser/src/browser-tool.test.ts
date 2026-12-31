@@ -296,6 +296,16 @@ it.each<{
     exactBody: { url: "https://example.com/slow", muted: true },
   },
   {
+    name: "a separate proxy limit with an explicit navigation wait",
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
+    input: { action: "open", url: "https://example.test/slow", timeoutMs: 60_000 },
+    replies: [{ targetId: "tab-1", url: "https://example.test/slow" }],
+    gatewayTimeout: 160_000,
+    nodeTimeout: 155_000,
+    params: { path: "/tabs/open", timeoutMs: 30_000 },
+    exactBody: { url: "https://example.test/slow", muted: true, timeoutMs: 60_000 },
+  },
+  {
     name: "requested download wait",
     input: { action: "waitfordownload", path: "export.csv", targetId: "tab-1", timeoutMs: 30_000 },
     replies: [
@@ -352,25 +362,31 @@ it.each<{
     exactBody: { url: "https://example.com/slow", targetId: "tab-1", timeoutMs: 120_000 },
   },
   {
-    name: "node-owned evaluation with an extended action budget",
-    timeouts: { "plugin.browser.evaluate": 90_000 },
-    input: { action: "act", request: { kind: "evaluate", fn: "() => true" } },
-    gatewayTimeout: 316_250,
-    nodeTimeout: 311_250,
-    params: { path: "/act", timeoutMs: 186_250 },
-    exactBody: { kind: "evaluate", fn: "() => true" },
-  },
-  {
-    name: "explicit caller ceiling above a nested action",
+    name: "a configured batch limit independent of its action",
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
     input: {
       action: "act",
-      timeoutMs: 4_000,
-      request: { kind: "evaluate", fn: "() => true", timeoutMs: 90_000 },
+      request: {
+        kind: "batch",
+        actions: [{ kind: "evaluate", fn: "() => true", timeoutMs: 90_000 }],
+      },
     },
-    gatewayTimeout: 134_000,
-    nodeTimeout: 129_000,
-    params: { path: "/act", timeoutMs: 4_000 },
-    exactBody: { kind: "evaluate", fn: "() => true", timeoutMs: 90_000 },
+    gatewayTimeout: 160_000,
+    nodeTimeout: 155_000,
+    params: { path: "/act", timeoutMs: 30_000 },
+    exactBody: {
+      kind: "batch",
+      actions: [{ kind: "evaluate", fn: "() => true", timeoutMs: 90_000 }],
+    },
+  },
+  {
+    name: "configured proxy across a download wait",
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
+    input: { action: "download", ref: "e12", path: "report.pdf" },
+    replies: [{ ok: true, targetId: "tab-1", download: { path: "report.pdf" } }],
+    gatewayTimeout: 160_000,
+    nodeTimeout: 155_000,
+    params: { path: "/download", timeoutMs: 30_000 },
   },
   {
     name: "string act wait timeout",
@@ -415,7 +431,10 @@ it.each<{
     gateway.callGatewayTool.mockResolvedValueOnce(nodeReply(reply));
   }
   if (scenario.timeouts) {
-    const configWithTimeouts = { browser: {}, timeouts: scenario.timeouts };
+    const configWithTimeouts = {
+      browser: {},
+      timeouts: scenario.timeouts,
+    } satisfies OpenClawConfig;
     config.loadConfig.mockReturnValue(configWithTimeouts);
   }
   await execute({ ...scenario.input, target: "node" });
@@ -434,6 +453,48 @@ it.each<{
     expect(client.browserDoctor).not.toHaveBeenCalled();
   }
 });
+
+it.each([
+  ["inferred", undefined, undefined, undefined, 186_250],
+  ["configured", 30_000, undefined, undefined, 30_000],
+  ["long configured", 220_000, undefined, undefined, 220_000],
+  ["flat action timeout", 30_000, 55_000, undefined, 30_000],
+  ["shorter transport override", 30_000, 4_000, 90_000, 4_000],
+  ["separate transport override", 30_000, 75_000, 90_000, 75_000],
+] as const)(
+  "returns the evaluation result with the %s node proxy deadline",
+  async (_label, configured, topLevel, nested, expected) => {
+    mockSingleBrowserProxyNode();
+    const configWithTimeouts = {
+      browser: {},
+      timeouts: {
+        "plugin.browser.evaluate": 90_000,
+        ...(configured === undefined ? {} : { "plugin.browser.proxy.request": configured }),
+      },
+    };
+    config.loadConfig.mockReturnValue(configWithTimeouts);
+    const action = { kind: "evaluate", fn: "() => 42" };
+    const reply = { ok: true, result: 42 };
+    gateway.callGatewayTool.mockResolvedValueOnce(nodeReply(reply));
+    const result = await execute({
+      action: "act",
+      target: "node",
+      ...(topLevel === undefined ? {} : { timeoutMs: topLevel }),
+      ...(nested === undefined ? action : { request: { ...action, timeoutMs: nested } }),
+    });
+    const { options, request } = nodeInvokeCall(0);
+    expect(request.command).toBe("browser.proxy");
+    expect(request.params).toMatchObject({ method: "POST", path: "/act", timeoutMs: expected });
+    const actionTimeout = nested ?? topLevel;
+    expect(request.params?.body).toEqual({
+      ...action,
+      ...(actionTimeout === undefined ? {} : { timeoutMs: actionTimeout }),
+    });
+    expect(request.timeoutMs).toBe(expected + 125_000);
+    expect(options.timeoutMs).toBe(expected + 130_000);
+    expect(result.details).toMatchObject(reply);
+  },
+);
 
 it.each(["available", "sandbox policy"] as const)(
   "lists browser profiles when host discovery is %s",

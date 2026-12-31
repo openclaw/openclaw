@@ -375,6 +375,20 @@ it("selects browser nodes by their catalog names and preserves exact ids", async
 
 it.each([
   { timeouts: {}, expected: 20_000 },
+  { timeouts: {}, timeoutMs: 126_250, timeoutSource: "inferred", expected: 126_250 },
+  {
+    timeouts: { "plugin.browser.proxy.request": 30_000 },
+    timeoutMs: 186_250,
+    timeoutSource: "inferred",
+    expected: 30_000,
+  },
+  {
+    timeouts: { "plugin.browser.proxy.request": 220_000 },
+    timeoutMs: 186_250,
+    timeoutSource: "inferred",
+    expected: 220_000,
+  },
+  { timeouts: { "plugin.browser.proxy.request": 30_000 }, timeoutMs: 90_000, expected: 90_000 },
   { timeouts: { "plugin.browser.evaluate": 180_000 }, expected: 20_000 },
   {
     timeouts: {
@@ -400,10 +414,15 @@ it.each([
   },
 ])(
   "keeps explicit node request limits separate from action defaults: %j",
-  async ({ timeouts, timeoutMs, expected }) => {
+  async ({ timeouts, timeoutMs, timeoutSource, expected }) => {
     m.config.mockReturnValue({ timeouts });
     const body = { kind: "wait", text: "Ready" };
-    const { respond, nodeRegistry } = await runRequest("/act", { ...click, body, timeoutMs });
+    const { respond, nodeRegistry } = await runRequest("/act", {
+      ...click,
+      body,
+      timeoutMs,
+      timeoutSource,
+    });
     expect(reply(respond)[0]).toBe(true);
     expect(nodeInvocation(nodeRegistry)).toMatchObject({
       timeoutMs: expected + 125_000,

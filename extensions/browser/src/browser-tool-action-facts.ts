@@ -4,6 +4,7 @@ type BrowserToolActionMetadata = {
   tabBoundOrder?: number;
   capability?: keyof BrowserProfileCapabilities;
   lifecycle?: true;
+  operationTimeout?: true;
   path?: true;
 };
 
@@ -15,12 +16,12 @@ const definitions = {
   profiles: { lifecycle: true },
   importprofile: { lifecycle: true },
   tabs: { tabBoundOrder: 14 },
-  open: {},
+  open: { operationTimeout: true },
   focus: { tabBoundOrder: 9 },
   close: { tabBoundOrder: 1 },
   snapshot: { tabBoundOrder: 13 },
   screenshot: { tabBoundOrder: 12, capability: "supportsScreenshots", path: true },
-  navigate: { tabBoundOrder: 10 },
+  navigate: { tabBoundOrder: 10, operationTimeout: true },
   requestLogin: {},
   console: { tabBoundOrder: 2, capability: "supportsConsole" },
   requests: { tabBoundOrder: 3, capability: "supportsRequests" },
@@ -29,9 +30,19 @@ const definitions = {
   judge: { tabBoundOrder: 17, capability: "supportsPageText" },
   emulate: { tabBoundOrder: 6, capability: "supportsEmulation" },
   pdf: { tabBoundOrder: 11, capability: "supportsPdf", path: true },
-  download: { tabBoundOrder: 8, capability: "supportsDownloads", path: true },
-  waitfordownload: { tabBoundOrder: 16, capability: "supportsDownloads", path: true },
-  upload: { tabBoundOrder: 15, capability: "supportsUploads" },
+  download: {
+    tabBoundOrder: 8,
+    capability: "supportsDownloads",
+    path: true,
+    operationTimeout: true,
+  },
+  waitfordownload: {
+    tabBoundOrder: 16,
+    capability: "supportsDownloads",
+    path: true,
+    operationTimeout: true,
+  },
+  upload: { tabBoundOrder: 15, capability: "supportsUploads", operationTimeout: true },
   dialog: { tabBoundOrder: 7, capability: "supportsDialogs" },
   act: { tabBoundOrder: 0 },
 } as const satisfies Record<string, BrowserToolActionMetadata>;

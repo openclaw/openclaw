@@ -18,7 +18,6 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
 import { browserLoginForm } from "../browser-login-form.js";
@@ -42,7 +41,10 @@ import {
   parseBrowserProxyRoute,
   type BrowserProxyEnvelope,
 } from "../browser-proxy-envelope.js";
-import { resolveBrowserProxyTimeouts } from "../browser-proxy-timeouts.js";
+import {
+  type BrowserRequestTimeoutSource,
+  resolveBrowserProxyTimeouts,
+} from "../browser-proxy-timeouts.js";
 import {
   isBrowserProxyUploadRequest,
   prepareBrowserProxyUploadRequest,
@@ -117,6 +119,7 @@ type BrowserRequestParams = {
   query?: Record<string, unknown>;
   body?: unknown;
   timeoutMs?: number;
+  timeoutSource?: BrowserRequestTimeoutSource;
   dashboard?: unknown;
   tabScope?: unknown;
 };
@@ -713,12 +716,7 @@ export async function handleBrowserGatewayRequest({
     }
 
     let requestTimeoutMs = timeoutMs;
-    if (
-      requestTimeoutMs === undefined &&
-      methodRaw === "POST" &&
-      path === "/act" &&
-      !resolveTimeoutMs("plugin.browser.proxy.request", 0, cfg)
-    ) {
+    if (requestTimeoutMs === undefined && methodRaw === "POST" && path === "/act") {
       try {
         const action = normalizeActRequest(asNullableRecord(body) ?? {});
         requestTimeoutMs = resolveOptionalBrowserActRequestTimeoutMs(action, cfg);
@@ -729,6 +727,7 @@ export async function handleBrowserGatewayRequest({
     const { proxyTimeoutMs, nodeInvokeTimeoutMs } = resolveBrowserProxyTimeouts(
       requestTimeoutMs,
       cfg,
+      timeoutMs === undefined ? "inferred" : typed.timeoutSource,
     );
     const invokeProxy = async (
       proxyRequest: Record<string, unknown>,

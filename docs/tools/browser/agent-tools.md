@@ -55,8 +55,11 @@ tool actions use 60 seconds. Direct Playwright actions and batch steps use 8 sec
 for element interactions and 20 seconds for evaluation, scrolling, and each condition.
 Playwright normally reserves 500 ms of the evaluation allowance for returning the result.
 
-The request also needs time for sequential steps and navigation checks. An explicit CLI
-`--timeout` limits the request separately. Driver limits and shorter transport limits
+The request also needs time for sequential steps and navigation checks. On a browser
+node, `plugin.browser.proxy.request` replaces that estimate. For example, a 30-second
+proxy limit can stop a 90-second evaluation before it finishes. An explicit CLI
+`--timeout` overrides the proxy setting. For a tool action, set `request.timeoutMs`
+for the action and a separate top-level `timeoutMs` for the request. Driver limits
 such as `plugin.browser.mcp.request` still apply.
 
 ## Choose where the browser runs

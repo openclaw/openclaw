@@ -260,14 +260,15 @@ async function runBrowserDoctor(
         | { ok: true; format: "aria"; nodes?: unknown[] }
         | { ok: true; format: "ai"; snapshot?: string }
       >(
-        parent,
+        {
+          ...parent,
+          timeout: String(resolveTimeoutMs("plugin.browser.cli.doctor-snapshot", 10_000)),
+          timeoutSource: "explicit",
+        },
         {
           method: "GET",
           path: "/snapshot",
           query: resolveProfileQuery(profile, { format: "aria", limit: 25 }),
-        },
-        {
-          timeoutMs: resolveTimeoutMs("plugin.browser.cli.doctor-snapshot", 10_000),
         },
       );
       const count =

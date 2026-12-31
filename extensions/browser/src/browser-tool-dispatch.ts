@@ -386,7 +386,6 @@ export async function executeBrowserTabAction(context: {
       cfg: context.runtimeConfig,
       driver: proxyRequest ? "proxy" : isUserBrowserProfile ? "existing-session" : "playwright",
       requestedTimeoutMs,
-      hasNestedTimeout: asNullableRecord(params.request)?.timeoutMs !== undefined,
     });
     const finishActResult = async (
       result: BrowserActResponse,

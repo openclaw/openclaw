@@ -13,7 +13,10 @@ import {
   BROWSER_REQUEST_GATEWAY_METHOD,
   BROWSER_REQUEST_GATEWAY_SCOPES,
 } from "../browser-gateway-contract.js";
-import { resolveBrowserProxyTimeouts } from "../browser-proxy-timeouts.js";
+import {
+  type BrowserRequestTimeoutSource,
+  resolveBrowserProxyTimeouts,
+} from "../browser-proxy-timeouts.js";
 import { BROWSER_ACTION_TRANSPORT_SLACK_MS } from "../browser/act-policy.js";
 import { normalizeBrowserRequestPath } from "../browser/request-policy.js";
 import { normalizeBrowserTimerDelayMs } from "../browser/timer-delay.js";
@@ -21,6 +24,7 @@ import { normalizeBrowserTimerDelayMs } from "../browser/timer-delay.js";
 export type BrowserParentOpts = GatewayRpcOpts & {
   json?: boolean;
   browserProfile?: string;
+  timeoutSource?: BrowserRequestTimeoutSource;
 };
 
 export const BROWSER_TAB_REFERENCE_HELP =
@@ -196,23 +200,36 @@ export async function callBrowserRequest<T>(
       ? getAsyncWorkSignal()
       : undefined;
   signal?.throwIfAborted();
+  const { timeoutSource, ...gatewayOptions } = opts;
   const resolvedTimeout =
-    typeof extra?.timeoutMs === "number" && Number.isFinite(extra.timeoutMs)
-      ? normalizeBrowserTimerDelayMs(extra.timeoutMs)
-      : typeof opts.timeout === "string"
-        ? normalizeBrowserTimerDelayMs(parseBrowserPositiveIntegerOption(opts.timeout, "--timeout"))
-        : undefined;
+    timeoutSource === "explicit" && opts.timeout !== undefined
+      ? parseBrowserPositiveIntegerOption(opts.timeout, "--timeout")
+      : typeof extra?.timeoutMs === "number" && Number.isFinite(extra.timeoutMs)
+        ? normalizeBrowserTimerDelayMs(extra.timeoutMs)
+        : typeof opts.timeout === "string"
+          ? normalizeBrowserTimerDelayMs(
+              parseBrowserPositiveIntegerOption(opts.timeout, "--timeout"),
+            )
+          : undefined;
   const budgets =
     resolvedTimeout === undefined ? undefined : resolveBrowserProxyTimeouts(resolvedTimeout);
+  const gatewayTimeoutMs =
+    budgets && timeoutSource === "inferred"
+      ? Math.max(
+          budgets.gatewayTimeoutMs,
+          resolveBrowserProxyTimeouts(resolvedTimeout, undefined, timeoutSource).gatewayTimeoutMs,
+        )
+      : budgets?.gatewayTimeoutMs;
   const payload = await callGatewayFromCli(
     BROWSER_REQUEST_GATEWAY_METHOD,
-    { ...opts, timeout: budgets ? String(budgets.gatewayTimeoutMs) : opts.timeout },
+    { ...gatewayOptions, timeout: gatewayTimeoutMs ? String(gatewayTimeoutMs) : opts.timeout },
     {
       method: params.method,
       path: params.path,
       query,
       body: params.body,
       timeoutMs: budgets?.proxyTimeoutMs,
+      timeoutSource,
     },
     { scopes: [...BROWSER_REQUEST_GATEWAY_SCOPES], ...(signal ? { signal } : {}) },
   ).catch((error: unknown) => {

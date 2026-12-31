@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({
   ),
   googleAuthCtor: vi.fn(),
   gaxiosCtor: vi.fn(),
-  getAccessToken: vi.fn().mockResolvedValue({ token: "access-token" }),
+  getAccessToken: vi.fn(async () => ({ token: "access-token" })),
   oauthCtor: vi.fn(),
   verifySignedJwtWithCertsAsync: vi.fn(),
   verifyIdToken: vi.fn(),
@@ -55,7 +55,11 @@ vi.mock("google-auth-library", () => ({
       mocks.googleAuthCtor(options);
     }
 
-    getClient = vi.fn().mockResolvedValue({ getAccessToken: mocks.getAccessToken });
+    private access?: Promise<{ token: string }>;
+
+    async getClient() {
+      return { getAccessToken: () => (this.access ??= mocks.getAccessToken()) };
+    }
   },
   OAuth2Client: class {
     constructor(options?: unknown) {
@@ -372,20 +376,78 @@ it.each([
   await vi.advanceTimersByTimeAsync(1);
   await result;
 });
-it("ends a stalled token lookup at the probe deadline without a late Chat request", async () => {
-  vi.useFakeTimers();
-  const token = Promise.withResolvers<string>();
-  mocks.getGoogleChatAccessToken.mockReturnValueOnce(token.promise);
-  const completed = vi.fn();
-  const result = probeGoogleChat(account, 700).then(completed);
-  await vi.advanceTimersByTimeAsync(699);
-  expect(completed).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  token.resolve("token");
-  await result;
-  expect(completed).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
-  expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
-});
+it.each(["same identity", "rotated credential", "different account"] as const)(
+  "probes within 700 ms after a send: %s",
+  async (scenario) => {
+    vi.useFakeTimers();
+    const warm = {
+      ...account,
+      credentials: {
+        client_email: "bot@example.test",
+        private_key: "fixture-key",
+        token_uri: "https://oauth2.googleapis.com/token",
+      },
+    };
+    const target =
+      scenario === "different account"
+        ? { ...warm, accountId: `${warm.accountId}-other` }
+        : scenario === "rotated credential"
+          ? { ...warm, credentials: { ...warm.credentials, private_key: "fixture-replacement" } }
+          : warm;
+    const late = Promise.withResolvers<{ token: string }>();
+    mocks.getAccessToken.mockClear().mockResolvedValueOnce({ token: "fixture-warm" });
+    const routes: string[] = [];
+    let expectedToken = "fixture-warm";
+    vi.stubGlobal("fetch", (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      routes.push(`${init.method} ${url.pathname}${url.search}`);
+      if (new Headers(init.headers).get("authorization") !== `Bearer ${expectedToken}`) {
+        return new Response(null, { status: 401 });
+      }
+      return jsonResponse(
+        init.method === "POST" ? { name: "spaces/AAA/messages/1" } : { spaces: [] },
+      );
+    });
+    const post = "POST /v1/spaces/AAA/messages";
+    const get = "GET /v1/spaces?pageSize=1";
+    const receipt = { messageName: "spaces/AAA/messages/1" };
+    mocks.getGoogleChatAccessToken.mockImplementation(getGoogleChatAccessToken);
+    try {
+      await expect(send({ account: warm })).resolves.toMatchObject(receipt);
+      mocks.getAccessToken.mockReturnValue(late.promise);
+      const completed = vi.fn();
+      const probe = probeGoogleChat(target, 700).then(completed);
+      await vi.advanceTimersByTimeAsync(699);
+      if (scenario === "same identity") {
+        expect(completed).toHaveBeenCalledWith({ ok: true });
+        expect(routes).toEqual([post, get]);
+        expect(mocks.getAccessToken).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(completed).not.toHaveBeenCalled();
+      expectedToken = "fixture-replacement-token";
+      const delivery = send({ account: target }).catch(() => null);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(completed).toHaveBeenCalledWith({
+        ok: false,
+        error: expect.stringMatching(/timed out|timeout/i),
+      });
+      expect(routes).toEqual([post]);
+      late.resolve({ token: expectedToken });
+      await probe;
+      await expect(delivery).resolves.toMatchObject(receipt);
+      expect(routes).toEqual([post, post]);
+      expect(mocks.getAccessToken).toHaveBeenCalledTimes(2);
+    } finally {
+      late.resolve({ token: "fixture-replacement-token" });
+      await vi.advanceTimersByTimeAsync(0);
+      mocks.gaxiosCtor.mockClear();
+      mocks.googleAuthCtor.mockClear();
+      mocks.getAccessToken.mockReset().mockResolvedValue({ token: "access-token" });
+      mocks.getGoogleChatAccessToken.mockResolvedValue("token");
+    }
+  },
+);
 it.each([0, 250])("includes %i ms of authentication in the status probe budget", async (spent) => {
   using clock = vi.spyOn(performance, "now").mockReturnValue(0);
   mocks.getGoogleChatAccessToken.mockImplementationOnce(async () => {
@@ -400,7 +462,6 @@ it.each([0, 250])("includes %i ms of authentication in the status probe budget",
     ),
   ).resolves.toEqual({ ok: true });
   expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(700 - spent);
-  expect(mocks.getGoogleChatAccessToken).toHaveBeenCalledWith(expect.anything(), 700);
 });
 describe("sendGoogleChatMessage", () => {
   it("adds messageReplyOption when sending to an existing thread", async () => {
@@ -488,27 +549,22 @@ describe("verifyGoogleChatRequest", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps the ordinary GoogleAuth client across short probes and invalidates it on identity changes", async () => {
+  it("shares concurrent initialization, but replaces the client when the auth budget changes", async () => {
     const configured = {
       ...account,
       credentials: {
-        client_email: "chat@example.test",
+        client_email: "bot@example.test",
         private_key: "fixture-key",
         token_uri: "https://oauth2.googleapis.com/token",
       },
     };
-    await getGoogleChatAccessToken(configured);
-    await getGoogleChatAccessToken(configured, 700);
-    await getGoogleChatAccessToken(configured);
-    await getGoogleChatAccessToken(configured, 700);
-    expect(mocks.googleAuthCtor).toHaveBeenCalledTimes(2);
-    const rotated = {
+    await Promise.all([getGoogleChatAccessToken(configured), getGoogleChatAccessToken(configured)]);
+    expect(mocks.googleAuthCtor).toHaveBeenCalledTimes(1);
+    await getGoogleChatAccessToken({
       ...configured,
-      credentials: { ...configured.credentials, private_key: "replacement-fixture" },
-    };
-    await getGoogleChatAccessToken(rotated, 700);
-    await getGoogleChatAccessToken(rotated);
-    expect(mocks.googleAuthCtor).toHaveBeenCalledTimes(4);
+      timeoutConfig: { timeouts: { "plugin.googlechat.auth-request": 2_000 } },
+    });
+    expect(mocks.googleAuthCtor).toHaveBeenCalledTimes(2);
   });
 
   it("injects a scoped transporter into GoogleAuth access-token clients", async () => {

@@ -27,7 +27,10 @@ import {
   type BrowserProxyRequest,
 } from "./browser-node-proxy.js";
 import { createBrowserTabObservation } from "./browser-runtime-state.js";
-import { isBrowserLifecycleAction } from "./browser-tool-action-facts.js";
+import {
+  BROWSER_TOOL_ACTION_FACTS,
+  isBrowserLifecycleAction,
+} from "./browser-tool-action-facts.js";
 import { applyBrowserTabToolBinding } from "./browser-tool-binding.js";
 import { createBrowserToolDefinition } from "./browser-tool-description.js";
 import { executeBrowserTabAction, isTabNotFoundError } from "./browser-tool-dispatch.js";
@@ -40,6 +43,7 @@ import {
 } from "./browser-tool.routing.js";
 import { BROWSER_ACT_REQUEST_KEYS, type BrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserScreenshotOptions } from "./browser-tool.screenshot.js";
+import { BROWSER_ACT_KIND_FACTS, isActKind } from "./browser/act-kinds.js";
 import type { browserAct } from "./browser/client-actions.js";
 import {
   browserDoctor,
@@ -215,6 +219,22 @@ function readActRequestParam(params: Record<string, unknown>) {
   return request as Parameters<typeof browserAct>[1];
 }
 
+function readRequestTimeoutMs(action: string, params: Record<string, unknown>) {
+  const timeoutMs = readToolTimeoutMs(params);
+  if (action === "act" && timeoutMs !== undefined) {
+    const nested = asNullableRecord(params.request);
+    const kind = nested?.kind ?? params.kind;
+    if (
+      isActKind(kind) &&
+      BROWSER_ACT_KIND_FACTS[kind].timeout &&
+      nested?.timeoutMs === undefined
+    ) {
+      return undefined;
+    }
+  }
+  return timeoutMs;
+}
+
 function readToolTimeoutMs(params: Record<string, unknown>) {
   return readPositiveIntegerParam(params, "timeoutMs", {
     message: "timeoutMs must be a positive integer.",
@@ -249,10 +269,11 @@ export function createBrowserTool(
       let params = binding
         ? applyBrowserTabToolBinding(args as Record<string, unknown>, binding)
         : (args as Record<string, unknown>);
-      const action = readStringParam(params, "action", { required: true });
-      if (!capabilities.actions.some((candidate) => candidate === action)) {
+      const requestedAction = readStringParam(params, "action", { required: true });
+      const action = capabilities.actions.find((candidate) => candidate === requestedAction);
+      if (!action) {
         throw new Error(
-          `browser action ${JSON.stringify(action)} is unavailable for this run; use an available action such as snapshot, or select a managed browser profile in an unbound run.`,
+          `browser action ${JSON.stringify(requestedAction)} is unavailable for this run; use an available action such as snapshot, or select a managed browser profile in an unbound run.`,
         );
       }
       const dashboardName = readStringParam(params, "dashboard");
@@ -383,7 +404,7 @@ export function createBrowserTool(
             capabilities,
             isUserBrowserProfile: false,
             boundTargetId: dashboard.browserTab.targetId,
-            requestedTimeoutMs: readToolTimeoutMs(params),
+            requestedTimeoutMs: readRequestTimeoutMs(action, params),
             signal,
             opts,
             sessionTabs: {
@@ -403,7 +424,7 @@ export function createBrowserTool(
       }
       const requestedProfile = readStringParam(params, "profile");
       const requestedNode = readStringParam(params, "node");
-      const requestedTimeoutMs = readToolTimeoutMs(params);
+      const requestedTimeoutMs = readRequestTimeoutMs(action, params);
       let target = readStringParam(params, "target") as "sandbox" | "host" | "node" | undefined;
       const runtimeConfig = getConfig();
       const resolvedBrowser = resolveBrowserConfig(runtimeConfig.browser, runtimeConfig);
@@ -488,6 +509,10 @@ export function createBrowserTool(
       const proxyRequest = nodeTarget
         ? createBrowserNodeProxyRequest({
             nodeTarget,
+            timeoutSource:
+              requestedTimeoutMs === undefined || BROWSER_TOOL_ACTION_FACTS[action].operationTimeout
+                ? "inferred"
+                : "explicit",
             allowAutomaticHostFallback,
             signal,
             cfg: runtimeConfig,

@@ -28,6 +28,7 @@ describe("registerBrowserCli lazy browser subcommands", () => {
     vi.unstubAllEnvs();
     gateway.mockReset().mockResolvedValue({ ok: true });
     capture.resetRuntimeCapture();
+    runtime.writeJson.mockClear();
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -48,8 +49,13 @@ describe("registerBrowserCli lazy browser subcommands", () => {
     gateway.mockResolvedValueOnce({ profiles: [] });
     gateway.mockResolvedValueOnce({ tabs: [] });
     gateway.mockResolvedValueOnce({ format: "ai", snapshot: "ok" });
-    const call = await run("browser --json doctor --deep", false);
-    expect(call?.[2]).toMatchObject({ path: "/snapshot", query: { format: "aria", limit: "25" } });
+    const call = await run("browser --json --timeout 60000 doctor --deep", false);
+    expect(call?.[2]).toMatchObject({
+      path: "/snapshot",
+      query: { format: "aria", limit: "25" },
+      timeoutMs: 10_000,
+      timeoutSource: "explicit",
+    });
   });
 
   it("keeps explicit Gateway and wait URLs under their separate owners", async () => {
@@ -57,6 +63,55 @@ describe("registerBrowserCli lazy browser subcommands", () => {
     expect(call?.[1]).toMatchObject({ url: "ws://127.0.0.1:18789" });
     expect(call?.[2]).toMatchObject({ path: "/act", body: { kind: "wait", url: "**/done" } });
   });
+
+  it.each([
+    ["default parent", undefined, undefined],
+    ["action override only", undefined, 120_000],
+    ["explicit parent equal to Commander default", 30_000, 90_000],
+    ["explicit parent above saved proxy", 75_000, 90_000],
+  ] as const)(
+    "prints the evaluation result and keeps the %s deadline in its own field",
+    async (_label, parent, action) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.evaluate": 90_000,
+          "plugin.browser.proxy.request": 30_000,
+        }),
+      );
+      const reply = { ok: true, result: 42 };
+      gateway.mockResolvedValueOnce(reply);
+      const call = await run(
+        [
+          "browser --json",
+          ...(parent === undefined ? [] : [`--timeout ${parent}`]),
+          "evaluate --fn 41+1",
+          ...(action === undefined ? [] : [`--timeout-ms ${action}`]),
+        ].join(" "),
+      );
+      expect(call?.[2]).toMatchObject({ method: "POST", path: "/act", body: { kind: "evaluate" } });
+      expect(call?.[2].body?.timeoutMs).toBe(action);
+      expect(call?.[2].timeoutMs).toBe(parent ?? (action ?? 90_000) * 2 + 6_250);
+      expect(call?.[2]).toHaveProperty(
+        "timeoutSource",
+        parent === undefined ? "inferred" : "explicit",
+      );
+      if (parent !== undefined) {
+        expect(call?.[1].timeout).toBe(String(parent + 130_000));
+      } else {
+        expect(Number(call?.[1].timeout)).toBeGreaterThanOrEqual((action ?? 90_000) * 2 + 6_250);
+      }
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(reply);
+    },
+  );
+
+  it.each(["resize 800 600", "set viewport 800 600", "navigate https://example.test"])(
+    "does not promote the default request timeout for %s",
+    async (command) => {
+      const call = await run("browser --json " + command);
+      expect(call?.[2]).toMatchObject({ timeoutMs: 30_000, timeoutSource: "inferred" });
+    },
+  );
 
   it("accepts trailing profile and timeout options after lazy loading", async () => {
     gateway.mockResolvedValueOnce({ tabs: [] });

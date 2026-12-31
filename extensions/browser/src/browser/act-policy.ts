@@ -359,7 +359,6 @@ export function resolveBrowserToolActOptions(
     cfg?: TimeoutConfig;
     driver: "existing-session" | "playwright" | "proxy";
     requestedTimeoutMs?: number;
-    hasNestedTimeout: boolean;
   },
 ) {
   const { cfg, driver, requestedTimeoutMs } = options;
@@ -372,7 +371,7 @@ export function resolveBrowserToolActOptions(
     !("timeoutMs" in request && request.timeoutMs !== undefined)
       ? resolveActDefaultMs(request.kind, driver, cfg)
       : undefined;
-  if ((!facts?.timeout || options.hasNestedTimeout) && requestedTimeoutMs !== undefined) {
+  if (requestedTimeoutMs !== undefined) {
     return { timeoutMs: requestedTimeoutMs };
   }
   if (!cfg?.timeouts && defaultTimeoutMs === undefined) {

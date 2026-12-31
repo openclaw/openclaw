@@ -82,10 +82,7 @@ async function withGoogleChatResponse<T>(
   assertDirectAdapterHandoff?.();
   const deadline =
     params.signal && params.timeoutMs ? performance.now() + params.timeoutMs : undefined;
-  const token = await getGoogleChatAccessToken(
-    account,
-    deadline === undefined ? undefined : params.timeoutMs,
-  );
+  const token = await getGoogleChatAccessToken(account);
   params.signal?.throwIfAborted();
   if (onPlatformSendDispatch) {
     assertDirectAdapterHandoff?.();
