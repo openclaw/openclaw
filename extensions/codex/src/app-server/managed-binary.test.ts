@@ -385,19 +385,36 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     expect(probeHandshake).not.toHaveBeenCalled();
   });
 
+  function updateRequiredMessage(start: StartOptions) {
+    const client = { getServerVersion: () => VERSION } as unknown as CodexAppServerClient;
+    getSharedCodexAppServerClientState().startMetadata.set(client, {
+      requestedStartOptions: start,
+      startOptions: start,
+    });
+    const error = resolveCodexPromptError(
+      {
+        message:
+          "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
+        codexErrorInfo: "modelNotFound",
+      },
+      { model: "gpt-6.2-sol", ...readCodexRuntimeUpdateFacts(client) },
+    );
+    expect(error).toMatchObject({ code: "harness_update_required" });
+    return error instanceof Error ? error.message : undefined;
+  }
+  const bundledNeedsNewer = `gpt-6.2-sol needs a newer Codex than ${VERSION}, the version that ships with OpenClaw.`;
+  const whenNewerIsOut = `Once a stable Codex newer than ${VERSION} is out, install it with "npm i -g @openai/codex" and restart the Gateway.`;
+
   it.each([
     {
       installed: `${NEWER}-alpha.9`,
-      instruction: `OpenClaw skipped your installed Codex ${NEWER}-alpha.9 at {path} because it’s a prerelease, and OpenClaw switches automatically only to stable releases. To use it anyway, set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to that path, then restart the Gateway.`,
+      instruction: `OpenClaw skipped your installed Codex ${NEWER}-alpha.9 because it’s a prerelease, and OpenClaw switches automatically only to stable releases. To use it anyway, set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to its path, which the Gateway log shows, then restart the Gateway.`,
     },
     {
       installed: VERSION,
-      instruction: `OpenClaw skipped your installed Codex ${VERSION} at {path} because it isn’t newer. Update it with "npm i -g @openai/codex", then restart the Gateway.`,
+      instruction: `OpenClaw skipped your installed Codex ${VERSION} because it isn’t newer. ${whenNewerIsOut}`,
     },
-    {
-      installed: undefined,
-      instruction: 'Install a newer Codex with "npm i -g @openai/codex", then restart the Gateway.',
-    },
+    { installed: undefined, instruction: whenNewerIsOut },
   ])(
     "explains why the bundled Codex ran when installed is $installed",
     async ({ installed, instruction }) => {
@@ -406,28 +423,22 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       }
       vi.stubEnv("PATH", bin);
       await writePackageLauncher(root);
-      const start = await resolveStart();
-      const client = { getServerVersion: () => VERSION } as unknown as CodexAppServerClient;
-      getSharedCodexAppServerClientState().startMetadata.set(client, {
-        requestedStartOptions: start,
-        startOptions: start,
-      });
 
-      expect(
-        resolveCodexPromptError(
-          {
-            message:
-              "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
-            codexErrorInfo: "modelNotFound",
-          },
-          { model: "gpt-6.2-sol", ...readCodexRuntimeUpdateFacts(client) },
-        ),
-      ).toMatchObject({
-        message: `gpt-6.2-sol needs a newer Codex than ${VERSION}, the version that ships with OpenClaw. ${instruction.replace("{path}", path.join(bin, "codex"))} Or choose another model.`,
-        code: "harness_update_required",
-      });
+      expect(updateRequiredMessage(await resolveStart())).toBe(
+        `${bundledNeedsNewer} ${instruction} Or choose another model.`,
+      );
     },
   );
+
+  it("keeps calling a running installed Codex installed after another start rejects it", async () => {
+    const { command } = selectInstalled();
+    const start: StartOptions = { ...startOptions(), command, commandSource: "resolved-managed" };
+    rejectInstalled(command, new Error("spawn failed"));
+
+    expect(updateRequiredMessage(start)).toBe(
+      `gpt-6.2-sol needs a newer Codex than ${VERSION}. Update your global Codex with "npm i -g @openai/codex", then restart the Gateway. Or choose another model.`,
+    );
+  });
 
   it("keeps the bundled package without a codex on PATH", async () => {
     await expectBundled();
@@ -480,6 +491,9 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       await expect(selected).resolves.toBeUndefined();
       completed.resolve(NEWER);
       await expectBundled();
+      expect(updateRequiredMessage(await resolveStart())).toBe(
+        `${bundledNeedsNewer} OpenClaw didn’t finish checking your installed Codex during startup. Restart the Gateway to check it again. Or choose another model.`,
+      );
     } finally {
       completed.resolve(NEWER);
     }

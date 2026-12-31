@@ -57,7 +57,7 @@ export function readCodexRuntimeUpdateFacts(client: CodexAppServerClient): Codex
   }
   if (
     start?.commandSource === "resolved-managed" &&
-    readInstalledCodexAppServerStatus(start.command) !== "selected"
+    readInstalledCodexAppServerStatus(start.command) === undefined
   ) {
     const skippedInstalled = readSkippedInstalledCodexAppServer();
     return { serverVersion, source: "bundled", ...(skippedInstalled ? { skippedInstalled } : {}) };
@@ -76,30 +76,31 @@ function formatCodexUpdateInstruction(facts: CodexRuntimeUpdateFacts): string {
     case "env":
       return `Update the Codex at ${facts.command} (set by OPENCLAW_CODEX_APP_SERVER_BIN), then restart the Gateway.`;
     case "bundled":
-      return formatBundledCodexUpdateInstruction(facts.skippedInstalled);
+      return formatBundledCodexUpdateInstruction(facts);
     default:
       return 'Update your global Codex with "npm i -g @openai/codex", then restart the Gateway.';
   }
 }
 
-function formatBundledCodexUpdateInstruction(
-  skipped: SkippedInstalledCodexAppServer | undefined,
-): string {
-  if (!skipped) {
-    return 'Install a newer Codex with "npm i -g @openai/codex", then restart the Gateway.';
-  }
-  const installed = `your installed Codex${skipped.version ? ` ${skipped.version}` : ""} at ${skipped.path}`;
-  const useAnyway =
-    "To use it anyway, set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to that path, then restart the Gateway.";
-  switch (skipped.reason) {
+function formatBundledCodexUpdateInstruction(facts: CodexRuntimeUpdateFacts): string {
+  const skipped = facts.skippedInstalled;
+  const installed = `your installed Codex${skipped?.version ? ` ${skipped.version}` : ""}`;
+  const override =
+    "set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to its path, which the Gateway log shows, then restart the Gateway.";
+  const whenNewerIsOut = `Once a stable Codex newer than ${facts.serverVersion ?? "the bundled one"} is out, install it with "npm i -g @openai/codex" and restart the Gateway.`;
+  switch (skipped?.reason) {
+    case undefined:
+      return whenNewerIsOut;
     case "not-newer":
-      return `OpenClaw skipped ${installed} because it isn’t newer. Update it with "npm i -g @openai/codex", then restart the Gateway.`;
+      return `OpenClaw skipped ${installed} because it isn’t newer. ${whenNewerIsOut}`;
     case "prerelease":
-      return `OpenClaw skipped ${installed} because it’s a prerelease, and OpenClaw switches automatically only to stable releases. ${useAnyway}`;
+      return `OpenClaw skipped ${installed} because it’s a prerelease, and OpenClaw switches automatically only to stable releases. To use it anyway, ${override}`;
     case "different-major":
-      return `OpenClaw skipped ${installed} because it’s a new major version, which OpenClaw doesn’t switch to automatically. ${useAnyway}`;
+      return `OpenClaw skipped ${installed} because it’s a new major version, which OpenClaw doesn’t switch to automatically. To use it anyway, ${override}`;
+    case "timed-out":
+      return `OpenClaw didn’t finish checking ${installed} during startup. Restart the Gateway to check it again.`;
     default:
-      return `OpenClaw couldn’t use ${installed}, and the Gateway log says why. To run a specific Codex, set plugins.entries.codex.config.appServer.command or OPENCLAW_CODEX_APP_SERVER_BIN to its path, then restart the Gateway.`;
+      return `OpenClaw couldn’t use ${installed}, and the Gateway log says why. To run a specific Codex, ${override}`;
   }
 }
 
