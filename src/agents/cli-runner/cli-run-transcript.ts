@@ -277,6 +277,7 @@ export async function persistCliAssistantTranscript(params: {
   text: string;
   narrationOffset?: number;
   restart?: true;
+  coverageOnly?: true;
   restartPosition?: string;
   modelId: string;
   usage?: Usage;
@@ -305,9 +306,28 @@ export async function persistCliAssistantTranscript(params: {
     expectedLifecycleRevision: runParams.expectedLifecycleRevision,
     expectedWriterRunId: runParams.expectedWriterRunId,
   };
+  const persistRestartCoverage = async () => {
+    const identity = params.nativeIdentity;
+    if (!params.restart || !identity?.cliCoveredExternalIds) {
+      return;
+    }
+    for (const externalId of identity.cliCoveredExternalIds) {
+      await persistCliAssistantTranscript({
+        runParams,
+        modelId: params.modelId,
+        text: "",
+        stopReason: params.stopReason,
+        coverageOnly: true,
+        interim: true,
+        nativeIdentity: { cliSessionId: identity.cliSessionId, externalId },
+        timestamp: params.timestamp,
+        tainted: params.tainted,
+      });
+    }
+  };
   let committedCheckpointId: string | undefined;
   const roomEvent = runParams.currentInboundEventKind === "room_event";
-  const usageOnly = roomEvent || !params.text;
+  const usageOnly = roomEvent || (!params.text && !params.coverageOnly);
   const nativeMetadata = !usageOnly &&
     params.nativeIdentity && {
       importedFrom: "claude-cli",
@@ -324,6 +344,7 @@ export async function persistCliAssistantTranscript(params: {
         );
         if (bound) {
           committedCheckpointId = params.nativeIdentity.externalId;
+          await persistRestartCoverage();
         }
       } catch (error) {
         log.warn(`CLI source reply checkpoint persistence failed: ${formatErrorMessage(error)}`);
@@ -396,7 +417,7 @@ export async function persistCliAssistantTranscript(params: {
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
-  const hidden = usageOnly || runParams.privateCompletion === true;
+  const hidden = usageOnly || params.coverageOnly === true || runParams.privateCompletion === true;
   let committed = false;
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
@@ -455,28 +476,30 @@ export async function persistCliAssistantTranscript(params: {
             }
           : {}),
         ...narration,
+        ...(params.coverageOnly && { display: false, excludeFromContext: true, endTurn: false }),
         ...buildAssistantMessage({
           model: {
             api: "cli",
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: usageOnly
-            ? []
-            : [
-                {
-                  type: "text",
-                  text: params.text,
-                  ...((narration || params.phase) &&
-                    (params.stopReason === "stop" || params.stopReason === "aborted") && {
-                      textSignature: JSON.stringify({
-                        v: 1,
-                        id: idempotencyKey,
-                        phase: "commentary",
+          content:
+            usageOnly || params.coverageOnly
+              ? []
+              : [
+                  {
+                    type: "text",
+                    text: params.text,
+                    ...((narration || params.phase) &&
+                      (params.stopReason === "stop" || params.stopReason === "aborted") && {
+                        textSignature: JSON.stringify({
+                          v: 1,
+                          id: idempotencyKey,
+                          phase: "commentary",
+                        }),
                       }),
-                    }),
-                },
-              ],
+                  },
+                ],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
@@ -500,6 +523,9 @@ export async function persistCliAssistantTranscript(params: {
       return usageOnly
         ? noReply
         : { owned: result.code === "blocked" || result.code === "session-rebound" };
+    }
+    if (result.anchor && !usageOnly) {
+      await persistRestartCoverage();
     }
     return {
       ...receipt,

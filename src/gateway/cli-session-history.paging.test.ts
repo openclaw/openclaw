@@ -19,6 +19,7 @@ import {
 } from "../agents/cli-runner/cli-run-transcript.js";
 import {
   appendTranscriptMessage,
+  loadTranscriptEvents,
   replaceSessionEntry,
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
@@ -216,7 +217,8 @@ it.each(["legacy", "recorded"] as const)(
   },
 );
 
-it("keeps clipped native markup out of reopened history", async () => {
+it.each(["clipped", "mixed"] as const)("reconciles native restart content: %s", async (kind) => {
+  const mixed = kind === "mixed";
   await withPagingHistory("cli-clipped", async (fixture) => {
     const frame = {
       type: "assistant",
@@ -227,7 +229,12 @@ it("keeps clipped native markup out of reopened history", async () => {
         role: "assistant",
         id: "draft",
         stop_reason: null,
-        content: [{ type: "text", text: 'Safe.\n<invoke name="Read">' }],
+        content: mixed
+          ? [
+              { type: "text", text: "Reading the file." },
+              { type: "tool_use", id: "read-1", name: "Read", input: { file_path: "notes.txt" } },
+            ]
+          : [{ type: "text", text: 'Safe.\n<invoke name="Read">' }],
       },
     };
     await fs.writeFile(fixture.filePath, JSON.stringify(frame) + "\n");
@@ -256,9 +263,21 @@ it("keeps clipped native markup out of reopened history", async () => {
     const page = await fixture.owner.run(fixture.target.database, () =>
       readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
     );
-    expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
-      "Safe.",
-    ]);
+    if (mixed) {
+      expect(page.activity?.flatMap((entry) => entry.items)).toMatchObject([
+        { toolCallId: "read-1", name: "Read" },
+      ]);
+      expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual(
+        ["Reading the file.", undefined],
+      );
+      expect(page.messages[1]).toMatchObject({
+        content: [expect.objectContaining({ id: "read-1", name: "Read" })],
+      });
+    } else {
+      expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual(
+        ["Safe."],
+      );
+    }
   });
 });
 
@@ -350,6 +369,26 @@ it.each([1, 2, "mirror", "mixed", "plain tail", "unheld", "unheld tail"] as cons
         ...resolveCliRestartRows(output, collector.replies),
       });
       await waitForSessionTranscriptProjection(fixture.scope);
+      if (count === 2 || count === "mirror") {
+        const stored = (await loadTranscriptEvents(fixture.scope)).flatMap((event) =>
+          typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+        );
+        expect(stored).toMatchObject([
+          ...(mirrored ? [{ model: "delivery-mirror", content: [{ text: result }] }] : []),
+          {
+            content: mirrored ? [] : [{ text: result }],
+            __openclaw: { externalId: "label-0" },
+            ...(mirrored && { display: false, excludeFromContext: true, endTurn: false }),
+          },
+          {
+            content: [],
+            display: false,
+            endTurn: false,
+            excludeFromContext: true,
+            __openclaw: { externalId: "label-1", cliSessionId: fixture.nativeId },
+          },
+        ]);
+      }
       const page = await fixture.owner.run(fixture.target.database, () =>
         readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
       );

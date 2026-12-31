@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
+import { isToolCallContentType } from "../chat/tool-content.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -59,6 +60,7 @@ export type CliHistoryReaders = SessionTranscriptPageReader & {
 };
 type Readers = CliHistoryReaders;
 type CachedIndex = {
+  nativeTools: Map<number, unknown[]>;
   mirrorBytes: Map<number, number>;
   database?: EngineConnection;
   key: string;
@@ -82,7 +84,22 @@ function retire(identity: string): void {
   cached.index.close();
 }
 
+function appendNativeTools(message: unknown, tools: unknown[]) {
+  const row = asOptionalRecord(message);
+  return row && Array.isArray(row.content)
+    ? { ...row, content: [...row.content, ...tools] }
+    : message;
+}
+
+function toolBlocks(content: unknown): unknown[] {
+  return Array.isArray(content)
+    ? content.filter((block) => isToolCallContentType(asOptionalRecord(block)?.type))
+    : [];
+}
+
 function nativeAnswerCoverage() {
+  const mixed = new Map<string, unknown[]>();
+  const nativeTools = new Map<number, unknown[]>();
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
   const textRecords = new Map<string, number>();
@@ -111,6 +128,7 @@ function nativeAnswerCoverage() {
   };
   return {
     covered,
+    nativeTools,
     flush,
     observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
       const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
@@ -121,6 +139,12 @@ function nativeAnswerCoverage() {
       const { text, thinking, supported } = readClaudeReplyContent(message.content);
       if (text && supported && !thinking) {
         textRecords.set(key, index);
+      }
+      if (text && !supported) {
+        const tools = toolBlocks(message.content);
+        if (tools.length) {
+          mixed.set(key, tools);
+        }
       }
       if (!responseId) {
         flush(index - 1);
@@ -156,6 +180,10 @@ function nativeAnswerCoverage() {
       }
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
+      const tools = key && row.stopReason === "aborted" && mixed.get(key);
+      if (tools && !toolBlocks(row.content).length) {
+        nativeTools.set(localId + 1, tools);
+      }
       if (
         key &&
         meta?.importedFrom === "claude-cli" &&
@@ -298,6 +326,10 @@ export async function prepareCliSessionHistoryReader(
       let leafEventId = revision?.leafEventId ?? null;
       let boundaryMessage: unknown;
       const mirrorBytes = new Map<number, number>();
+      const withTools = (message: unknown, seq: number) => {
+        const tools = coverage.nativeTools.get(seq);
+        return tools ? appendNativeTools(message, tools) : message;
+      };
       const localRow = (message: unknown) => {
         const seq = readChatHistoryMessageSeq(message);
         if (seq === undefined) {
@@ -308,7 +340,7 @@ export async function prepareCliSessionHistoryReader(
           mirrorBytes.set(seq, Buffer.byteLength(JSON.stringify(mirror)));
           return { message: { ...mirror, content: undefined, text: undefined }, seq };
         }
-        return { message, seq };
+        return { message: withTools(message, seq), seq };
       };
       for (;;) {
         const page = await readers.readSessionMessagesPageWithStatsAsync(scope, {
@@ -362,6 +394,7 @@ export async function prepareCliSessionHistoryReader(
       index.finish(coverage.covered);
       if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
+          nativeTools: coverage.nativeTools,
           mirrorBytes,
           database: revision?.database,
           key,
@@ -381,6 +414,7 @@ export async function prepareCliSessionHistoryReader(
         cached = {
           key,
           index,
+          nativeTools: coverage.nativeTools,
           mirrorBytes,
           readWindow,
           displaySource,
@@ -468,7 +502,8 @@ export async function prepareCliSessionHistoryReader(
       for (const message of localPage.messages) {
         const seq = readChatHistoryMessageSeq(message);
         if (seq !== undefined) {
-          localMessages.set(seq, message);
+          const tools = cached.nativeTools.get(seq);
+          localMessages.set(seq, tools ? appendNativeTools(message, tools) : message);
         }
       }
     }

@@ -211,8 +211,8 @@ export function resolveCliRestartRows(
       }
       if (text.trim()) {
         const ids = range.coveredExternalIds;
-        const last = ids?.at(-1);
-        const native = last && replies.get(last);
+        const first = ids?.[0];
+        const native = first && replies.get(first);
         rows.push({
           text,
           position: `${index}:${start}`,
@@ -221,7 +221,7 @@ export function resolveCliRestartRows(
               nativeIdentity: {
                 cliSessionId: native.cliSessionId,
                 externalId: native.externalId,
-                ...(ids.length > 1 && { cliCoveredExternalIds: ids.slice(0, -1) }),
+                ...(ids.length > 1 && { cliCoveredExternalIds: ids.slice(1) }),
               },
             }),
           phase: range.kind === "commentary" ? "commentary" : undefined,

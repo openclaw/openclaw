@@ -551,7 +551,8 @@ export async function executeCliProcess(params: {
           if (!partialOutput.text.trim() || partialOutput.errorText) {
             const cause = runParams.abortSignal?.reason;
             if (
-              partialOutput.errorText !== CLI_STREAM_JSON_MISSING_RESULT_ERROR ||
+              (partialOutput.errorText &&
+                partialOutput.errorText !== CLI_STREAM_JSON_MISSING_RESULT_ERROR) ||
               !partialOutput.restartSegments?.length ||
               isAgentRunDirectAbortReason(cause) ||
               readAgentRunAbortCause(cause) !== "restart"

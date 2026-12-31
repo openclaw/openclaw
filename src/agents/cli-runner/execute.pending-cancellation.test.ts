@@ -189,7 +189,7 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each([false, true])(
+  it.each([false, true, "terminal"] as const)(
     "does not save output suppressed by a final source send on restart (note: %s)",
     async (note) => {
       const reason = createAgentRunRestartAbortError();
@@ -273,8 +273,18 @@ describe("CLI execution cancellation", () => {
               content: [{ type: "tool_result", tool_use_id: "send-1", ...result }],
             },
           };
-          yield claudeMessageStart("extra");
-          yield claudeTextDelta("Unwanted extra output.");
+          if (note === "terminal") {
+            yield {
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              result: "",
+              openclaw_source_reply: true,
+            };
+          } else {
+            yield claudeMessageStart("extra");
+            yield claudeTextDelta("Unwanted extra output.");
+          }
           controller.abort(reason);
           throw new Error("Interrupted fixture");
         },

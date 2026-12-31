@@ -883,7 +883,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         claudeStreamJson,
         finalStreamedMessageText,
       });
-      if (!parsed || !restart || terminalResultCount || parseErrorText) {
+      if (!parsed || !restart || (terminalResultCount && !beforeSuppression) || parseErrorText) {
         return parsed;
       }
       return {
