@@ -54,11 +54,6 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import {
-  isImageMediaFact,
-  readPersistedMediaFacts,
-  readRuntimePromptMediaFacts,
-} from "../../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import {
@@ -73,6 +68,7 @@ import { isMutatingToolCall } from "../../tool-mutation.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { isBilledUsage, type UsageLike } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
+import { withoutImages } from "../image-omission.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
@@ -95,6 +91,7 @@ export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for t
 const CHECKPOINT_HEADINGS = CHECKPOINT_SECTIONS.map((section) => `## ${section}`).join("\n");
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 const FILE_OPERATIONS_HEADING = "## Recorded file operations";
+const MAX_UNSEEN_IMAGE_MESSAGES = 10;
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 
@@ -145,6 +142,7 @@ export type CheckpointSource = {
   messages: CheckpointMessage[];
   previousSummary?: string;
   historyDropped?: boolean;
+  unseenImageMessages?: readonly string[];
 };
 
 export type CheckpointReply = Pick<
@@ -483,6 +481,7 @@ type CheckpointSummaryParams = {
   index: readonly CheckpointMessage[];
   historyTools: boolean;
   fileOperations: string;
+  unseenImages: string;
   summaryContentBudget?: number;
 };
 
@@ -583,6 +582,9 @@ function renderWithQuotes(
   ];
   if (params.fileOperations) {
     sections.push(params.fileOperations);
+  }
+  if (params.unseenImages) {
+    sections.push(params.unseenImages);
   }
   if (historyTools) {
     sections.push(RECOVERY_FOOTER);
@@ -791,32 +793,6 @@ export function fitColdHistory(
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
   return { messages: fitted, dropped };
-}
-
-function withoutImages(message: AgentMessage, id?: string): AgentMessage {
-  if (
-    (message.role !== "user" && message.role !== "toolResult") ||
-    typeof message.content === "string" ||
-    !message.content.some((block) => block.type === "image")
-  ) {
-    return message;
-  }
-  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
-  const suppressedFactIndexes = media?.flatMap((fact, index) =>
-    isImageMediaFact(fact) ? [index] : [],
-  );
-  return {
-    ...message,
-    ...(suppressedFactIndexes
-      ? { __openclaw: { ...metadata, mediaImageLayout: { slots: [], suppressedFactIndexes } } }
-      : {}),
-    content: message.content.map((block) =>
-      block.type === "image"
-        ? { type: "text" as const, text: `[image omitted${id ? `, message ${id}` : ""}]` }
-        : block,
-    ),
-  };
 }
 
 type HistoryEntry = { id: string; message: AgentMessage };
@@ -1210,6 +1186,19 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
   return text || undefined;
 }
 
+function renderUnseenImages(ids: readonly string[]): string {
+  if (ids.length === 0) {
+    return "";
+  }
+  const listed = ids.slice(-MAX_UNSEEN_IMAGE_MESSAGES);
+  const more = ids.length - listed.length;
+  return [
+    "The images in these messages left the history before a reply to them was completed. Do not guess what they show; say so if the request depends on them:",
+    ...(more > 0 ? [`[images omitted, ${more} earlier messages]`] : []),
+    ...listed.map((id) => `[image omitted, message ${id}]`),
+  ].join("\n");
+}
+
 export async function runCheckpointCompaction(params: {
   preparation: CompactionPreparation;
   source: CheckpointSource;
@@ -1217,6 +1206,8 @@ export async function runCheckpointCompaction(params: {
   additionalInstructions?: string;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
+  /** Skips the second cold attempt, for a caller that can go on without a summary. */
+  optional?: boolean;
   signal: AbortSignal;
   recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
@@ -1252,10 +1243,13 @@ export async function runCheckpointCompaction(params: {
   const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
   const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
   const fileSectionTokens = fileSection ? estimateTokens("\n\n" + fileSection) : 0;
+  const unseenImages = renderUnseenImages(source.unseenImageMessages ?? []);
   const contentRoom =
     preparation.summaryTokenBudget === undefined
       ? undefined
-      : preparation.summaryTokenBudget - renderOverheadTokens(historyTools);
+      : preparation.summaryTokenBudget -
+        renderOverheadTokens(historyTools) -
+        (unseenImages ? estimateTokens("\n\n" + unseenImages) : 0);
   const includeFiles = contentRoom === undefined || fileSectionTokens <= contentRoom / 4;
   const summaryContentBudget =
     contentRoom === undefined ? undefined : contentRoom - (includeFiles ? fileSectionTokens : 0);
@@ -1285,6 +1279,7 @@ export async function runCheckpointCompaction(params: {
         index,
         historyTools,
         fileOperations: includeFiles ? fileSection : "",
+        unseenImages,
         summaryContentBudget,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
@@ -1294,6 +1289,9 @@ export async function runCheckpointCompaction(params: {
         modifiedFiles,
         ...(preparation.latestUnresolvedUserRequest
           ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
+          : {}),
+        ...(source.unseenImageMessages?.length
+          ? { unseenImageMessages: source.unseenImageMessages }
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
         ...(source.historyDropped ? { historyDropped: true } : {}),
@@ -1311,7 +1309,7 @@ export async function runCheckpointCompaction(params: {
       ] as const)
     : ([
         ["cold", params.cold],
-        ["second cold", params.cold],
+        ["second cold", params.optional ? undefined : params.cold],
       ] as const);
   for (const [variant, summarize] of attempts) {
     if (!summarize) {
