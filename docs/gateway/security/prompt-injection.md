@@ -49,7 +49,7 @@ If you must use one, sandbox every session, allow read-only tools only, and turn
 
 <a id="external-content-and-untrusted-input-wrapping" />
 
-OpenClaw removes chat-template tokens such as `<|im_start|>` from external content, because some self-hosted model servers would treat them as real role markers. If your model server has a setting to escape special tokens, turn it on.
+OpenClaw removes chat-template tokens such as `<|im_start|>` from web fetch, web search and browser results and from network tool errors, because some self-hosted model servers would treat them as real role markers. If your model server has a setting to escape special tokens, turn it on.
 
 This helps the model but does not replace access control, approvals, or sandboxing.
 
