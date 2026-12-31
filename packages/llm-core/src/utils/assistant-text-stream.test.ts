@@ -1,19 +1,227 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { collect } from "../../../../test/helpers/async-iterable.js";
 import type { AssistantMessageEvent } from "../types.js";
+import {
+  copyAssistantEventTimes,
+  getAssistantEventTimes,
+  getEventStreamCompletion,
+  setStreamTimingInterest,
+} from "./event-stream.js";
 import { assistantStream } from "./stream.test-support.js";
+
+function textDelta(delta: string) {
+  return { type: "text_delta", contentIndex: 0, delta } as const;
+}
+
+async function onlyEvent(stream: AsyncIterable<AssistantMessageEvent>) {
+  const events = await collect(stream);
+  expect(events).toHaveLength(1);
+  const [event] = events;
+  assert.isDefined(event);
+  return event;
+}
 
 function fixture() {
   const { message, stream } = assistantStream([{ type: "text", text: "Hello world" }]);
-  const append = (delta: string) => {
-    const event = { type: "text_delta", contentIndex: 0, delta } as const;
-    stream.push(event);
+  const append = (delta: string, at?: number) => {
+    const event = textDelta(delta);
+    stream.push(event, at);
     return event;
   };
   return { message, stream, append };
 }
 
 describe("queued assistant text appends", () => {
+  it("retains completion and producer times across runtime module copies", async () => {
+    const duplicate: typeof import("./event-stream.js") = await import(
+      /* @vite-ignore */ new URL("./event-stream.ts?provider-instance", import.meta.url).href
+    );
+    const { message } = fixture();
+    const provider = duplicate.createAssistantMessageEventStream();
+    expect(duplicate.getEventStreamCompletion).not.toBe(getEventStreamCompletion);
+    const event = textDelta("Hello world");
+    provider.push(event, 60);
+    provider.push({ type: "done", reason: "stop", message }, 100);
+    expect.soft(getEventStreamCompletion(provider)).toBe(provider.result());
+    expect.soft(getAssistantEventTimes(event)?.first).toBe(60);
+    const off = duplicate.createAssistantMessageEventStream();
+    setStreamTimingInterest(off, false);
+    const copy = { ...event };
+    off.push(copy, 60);
+    off.end(message);
+    expect(duplicate.getAssistantEventTimes(copy)).toBeUndefined();
+  });
+  it.each([1, 1000])(
+    "bounds passive ranges after leading whitespace across %i appends",
+    async (count) => {
+      const { stream, message, append } = fixture();
+      append("\n", 10);
+      for (let i = 0; i < count; i++) {
+        append(" ", 20);
+      }
+      append("Hello", 60);
+      for (let i = 0; i < count; i++) {
+        append("!", 90);
+      }
+      const text = "\n" + " ".repeat(count) + "Hello" + "!".repeat(count);
+      message.content = [{ type: "text", text }];
+      stream.end(message);
+      expect(await stream.result()).toBe(message);
+      const queued = await onlyEvent(stream);
+      expect(queued).toEqual({ type: "text_delta", contentIndex: 0, delta: text });
+      const timing = getAssistantEventTimes(queued);
+      expect(timing).toMatchObject({ first: 60, last: 90 });
+      let ranges = 0;
+      for (let part = timing?.textAppends; part; part = part.previous) {
+        ranges++;
+      }
+      expect(ranges).toBeLessThanOrEqual(3);
+    },
+  );
+  it.each([true, false])(
+    "keeps mixed delivery after spaces without timing: buffered=%s",
+    async (buffered) => {
+      const { stream, message } = fixture();
+      setStreamTimingInterest(stream, false);
+      for (const [delta, held] of [
+        ["  ", !buffered],
+        ["\n", buffered],
+        ["Hello", buffered],
+        [" world", !buffered],
+      ] as const) {
+        stream.push({ ...textDelta(delta), ...(held ? { buffered: true } : {}) });
+      }
+      stream.end(message);
+      const queued = await onlyEvent(stream);
+      expect(queued).toEqual({ type: "text_delta", contentIndex: 0, delta: "  \nHello world" });
+      expect(Boolean(Object.getOwnPropertyDescriptor(queued, "buffered")?.value)).toBe(buffered);
+    },
+  );
+  it.each(["live", "buffered", "empty last"])(
+    "keeps the latest plugin payload and first private timing: %s",
+    async (mode) => {
+      const { message, stream } = fixture();
+      const part = { type: "text_delta" as const, contentIndex: 0 };
+      const first = {
+        ...part,
+        delta: "Hello",
+        sequence: 1,
+        old: true,
+        ...(mode === "buffered" ? { buffered: true as const } : {}),
+      };
+      const last = { ...part, delta: mode === "empty last" ? "" : " world", sequence: 2 };
+      stream.push(first, 20);
+      stream.push(last, 90);
+      stream.end(message);
+      const queued = await onlyEvent(stream);
+      expect(queued).toEqual({ ...last, delta: mode === "empty last" ? "Hello" : "Hello world" });
+      expect(getAssistantEventTimes(queued)).toMatchObject({ first: 20, last: 90 });
+      expect(Object.getOwnPropertyDescriptor(queued, "buffered")?.value).toBe(
+        mode === "buffered" ? true : undefined,
+      );
+      expect(first.delta).toBe("Hello");
+      expect(last.sequence).toBe(2);
+    },
+  );
+
+  it.each([false, true])(
+    "isolates tool identities copied from one terminal timestamp (first observed: %s)",
+    async (observed) => {
+      const { stream: source, message } = fixture();
+      const done = { type: "done" as const, reason: "stop" as const, message };
+      source.push(done, 100);
+      const copies = ["read", "write"].map((name, contentIndex) => {
+        const toolCall = { type: "toolCall" as const, name, id: "call-" + name, arguments: {} };
+        const event = { type: "toolcall_end" as const, toolCall, contentIndex, partial: message };
+        copyAssistantEventTimes(done, event, true);
+        return event;
+      });
+      for (const [i, event] of copies.entries()) {
+        const { stream } = fixture();
+        if (observed || i > 0) {
+          setStreamTimingInterest(stream, true);
+        }
+        stream.push(event);
+        stream.end(message);
+        expect(await collect(stream)).toEqual([event]);
+      }
+      expect(copies.map((event) => getAssistantEventTimes(event))).toMatchObject([
+        { first: 100, toolPreview: observed ? { id: "call-read" } : null },
+        { first: 100, toolPreview: { id: "call-write" } },
+      ]);
+      expect(getAssistantEventTimes(done)?.toolPreview).toBeUndefined();
+    },
+  );
+
+  it("delivers replay events to an exact-shape consumer without exposing timing keys", async () => {
+    const { message, stream } = fixture();
+    const strict = (event: AssistantMessageEvent, keys: string[]) => {
+      expect(Object.keys(event).toSorted()).toEqual(keys);
+      expect(Object.keys({ ...event }).toSorted()).toEqual(keys);
+      expect(JSON.stringify(event)).not.toContain('"buffered"');
+    };
+    stream.push({ type: "text_delta", contentIndex: 0, delta: "Hello", buffered: true });
+    stream.push({ type: "text_delta", contentIndex: 0, delta: " world" });
+    stream.push({
+      type: "thinking_delta",
+      contentIndex: 0,
+      delta: "plan",
+      partial: message,
+      buffered: true,
+    });
+    stream.push({ type: "toolcall_start", contentIndex: 0, partial: message, buffered: true });
+    stream.push({
+      type: "toolcall_delta",
+      contentIndex: 0,
+      delta: "{}",
+      partial: message,
+      buffered: true,
+    });
+    stream.end(message);
+    const seen = [];
+    for await (const event of stream) {
+      const keys = [
+        "contentIndex",
+        ...("delta" in event ? ["delta"] : []),
+        ...(event.type === "text_delta" ? [] : ["partial"]),
+        "type",
+      ];
+      strict(event, keys);
+      const copy = { ...event };
+      copyAssistantEventTimes(event, copy);
+      strict(copy, keys);
+      expect(copy).toHaveProperty("buffered", true);
+      const restored = Object.defineProperty({ ...event }, "buffered", { value: true });
+      copyAssistantEventTimes(event, restored);
+      strict(restored, keys);
+      expect(getAssistantEventTimes(restored)).toEqual(getAssistantEventTimes(event));
+      const frozen = Object.freeze({ ...event, buffered: true });
+      copyAssistantEventTimes(event, frozen);
+      expect(getAssistantEventTimes(frozen)).toEqual(getAssistantEventTimes(event));
+      seen.push("delta" in copy ? copy.delta : copy.type);
+    }
+    expect(seen).toEqual(["Hello world", "plan", "toolcall_start", "{}"]);
+    expect(await stream.result()).toBe(message);
+  });
+
+  it("bounds an unknown replayed slice at the last contributing append", async () => {
+    const { stream, append, message } = fixture();
+    {
+      using clock = vi.spyOn(Date, "now").mockReturnValue(20);
+      append("prefix");
+      clock.mockReturnValue(90);
+      append("answer");
+      stream.end(message);
+    }
+    const queued = await onlyEvent(stream);
+    expect(queued).toMatchObject({ delta: "prefixanswer" });
+    const replay = { type: "text_delta", delta: "answer" };
+    copyAssistantEventTimes(queued, replay, true);
+    expect(replay).toMatchObject({ buffered: true });
+    expect(getAssistantEventTimes(replay)?.first).toBe(90);
+    expect(getAssistantEventTimes(queued)?.first).toBe(20);
+  });
+
   it("coalesces unread text without mutation and freezes it at each terminal state", async () => {
     for (const terminal of ["done", "end", "error"] as const) {
       const { message, stream, append } = fixture();

@@ -68,6 +68,7 @@ describe("toPublicCronJob", () => {
     const fields: Partial<CronStoredJob> = {
       runtimeAuthority: { version: 1, runtimeId: "test", namespace: "test", payload: {} },
       runtimeAuthorityRecoveryRequired: true,
+      useTransferredOwnerAccount: true,
       scopeLimit: ["operator.cron"],
       toolsAllowProvenance: { version: 1, source: "final-executable-surface" },
       toolsAllowExecTarget: target,

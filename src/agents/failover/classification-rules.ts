@@ -76,6 +76,7 @@ const BILLING_402_HINTS = [
   "insufficient quota",
   "credit balance",
   "insufficient balance",
+  "prepayment credits are depleted",
   "plans & billing",
   "add more credits",
   "top up",

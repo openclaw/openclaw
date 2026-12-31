@@ -25,6 +25,7 @@ export type TranscriptInsertRow = {
 };
 
 export type TranscriptAppendOptions = {
+  transcriptStorage?: "v1" | "v2";
   eventJson?: string;
   preparedPayload?: PreparedTranscriptPayload;
   allowStoredAlias?: boolean;
