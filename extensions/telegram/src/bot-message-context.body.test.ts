@@ -633,13 +633,18 @@ it.each<[string, boolean, string, string]>([
     );
   }
 });
-it("sends DM voice ack reaction once before preflight transcription resolves", async () => {
+async function runDmVoicePreflightAckTest(params: {
+  messageId: number;
+  messages: OpenClawConfig["messages"];
+  transcript: string;
+  expectedEmoji: string;
+}) {
   const cfg = audioConfig();
-  cfg.messages = { ackReaction: "👀", ackReactionScope: "direct" };
+  cfg.messages = params.messages;
   const transcriptionStarted = createDeferred<void>();
   const finishTranscription = createDeferred<string>();
   const ackSent = createDeferred<void>();
-  const message = { ...voiceMessage(false), message_id: 910, message_thread_id: 77 };
+  const message = { ...voiceMessage(false), message_id: params.messageId, message_thread_id: 77 };
   apiCalls.mockImplementation((method, payload) => {
     if (
       method === "setMessageReaction" &&
@@ -653,25 +658,53 @@ it("sends DM voice ack reaction once before preflight transcription resolves", a
     return await finishTranscription.promise;
   });
   const pending = receive(await inputBot(cfg, true), message);
-  await transcriptionStarted.promise;
-  await ackSent.promise;
-  expect(apiCalls.mock.calls.filter(([method]) => method === "setMessageReaction")).toEqual([
-    [
-      "setMessageReaction",
-      expect.objectContaining({
-        chat_id: chat.id,
-        message_id: message.message_id,
-        reaction: [{ type: "emoji", emoji: "👀" }],
-      }),
-    ],
-  ]);
-  finishTranscription.resolve("voice note before ack");
-  await pending;
+  try {
+    await transcriptionStarted.promise;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        ackSent.promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("Timed out waiting for DM voice ack before transcription")),
+            2_000,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+    expect(apiCalls.mock.calls.filter(([method]) => method === "setMessageReaction")).toEqual([
+      [
+        "setMessageReaction",
+        expect.objectContaining({
+          chat_id: chat.id,
+          message_id: message.message_id,
+          reaction: [{ type: "emoji", emoji: params.expectedEmoji }],
+        }),
+      ],
+    ]);
+  } finally {
+    finishTranscription.resolve(params.transcript);
+    await pending;
+  }
+  return message;
+}
+
+it("sends DM voice ack reaction once before preflight transcription resolves", async () => {
+  const message = await runDmVoicePreflightAckTest({
+    messageId: 910,
+    messages: { ackReaction: "👀", ackReactionScope: "direct" },
+    transcript: "voice note before ack",
+    expectedEmoji: "👀",
+  });
   expect(apiCalls.mock.calls.filter(([method]) => method === "setMessageReaction")).toHaveLength(1);
   expectVoiceInput(
     {
       OriginatingTo: "telegram:42001",
-      MessageSid: "910",
+      MessageSid: String(message.message_id),
       ChatType: "direct",
       MessageThreadId: 77,
     },
@@ -680,41 +713,16 @@ it("sends DM voice ack reaction once before preflight transcription resolves", a
 });
 
 it("sends status-reaction queued fallback for DM voice notes before transcription resolves", async () => {
-  const cfg = audioConfig();
-  cfg.messages = {
-    ackReaction: "👂",
-    ackReactionScope: "direct",
-    statusReactions: { enabled: true },
-  };
-  const transcriptionStarted = createDeferred<void>();
-  const finishTranscription = createDeferred<string>();
-  const ackSent = createDeferred<void>();
-  const message = { ...voiceMessage(false), message_id: 911, message_thread_id: 77 };
-  apiCalls.mockImplementation((method, payload) => {
-    if (
-      method === "setMessageReaction" &&
-      expect.objectContaining({ message_id: message.message_id }).asymmetricMatch(payload)
-    ) {
-      ackSent.resolve();
-    }
+  const message = await runDmVoicePreflightAckTest({
+    messageId: 911,
+    messages: {
+      ackReaction: "👂",
+      ackReactionScope: "direct",
+      statusReactions: { enabled: true },
+    },
+    transcript: "status fallback voice note",
+    expectedEmoji: "👀",
   });
-  transcribe.mockImplementation(async () => {
-    transcriptionStarted.resolve();
-    return await finishTranscription.promise;
-  });
-  const pending = receive(await inputBot(cfg, true), message);
-  await transcriptionStarted.promise;
-  await ackSent.promise;
-  expect(apiCalls).toHaveBeenCalledWith(
-    "setMessageReaction",
-    expect.objectContaining({
-      chat_id: chat.id,
-      message_id: message.message_id,
-      reaction: [{ type: "emoji", emoji: "👀" }],
-    }),
-  );
-  finishTranscription.resolve("status fallback voice note");
-  await pending;
   expect(
     apiCalls.mock.calls.filter(
       ([method, payload]) =>
@@ -727,6 +735,50 @@ it("sends status-reaction queued fallback for DM voice notes before transcriptio
           .asymmetricMatch(payload),
     ),
   ).toHaveLength(1);
+});
+
+it("does not arm status stall timers during cancelled DM voice preflight transcription", async () => {
+  const { buildTelegramMessageContextForTest } =
+    await import("./bot-message-context.test-harness.js");
+  const cfg = audioConfig();
+  cfg.messages = {
+    ackReaction: "👂",
+    ackReactionScope: "direct",
+    statusReactions: { enabled: true },
+  };
+  const transcriptionStarted = createDeferred<void>();
+  const finishTranscription = createDeferred<string>();
+  const setMessageReaction = vi.fn(async () => true);
+  const controller = new AbortController();
+  transcribe.mockImplementation(async () => {
+    transcriptionStarted.resolve();
+    return await finishTranscription.promise;
+  });
+  const pending = buildTelegramMessageContextForTest({
+    message: { ...voiceMessage(false), chat, from, message_id: 914, message_thread_id: 77 },
+    allMedia: [{ kind: "audio", path: "/tmp/cancelled-voice.ogg", contentType: "audio/ogg" }],
+    cfg: cfg as never,
+    botApi: { setMessageReaction, getChat: vi.fn(async () => ({})) },
+    ackReactionScope: "direct",
+    abortSignal: controller.signal,
+  });
+  try {
+    await transcriptionStarted.promise;
+    await vi.waitFor(
+      () => {
+        expect(setMessageReaction).toHaveBeenCalledWith(chat.id, 914, [
+          { type: "emoji", emoji: "👀" },
+        ]);
+      },
+      { timeout: 2_000 },
+    );
+    controller.abort(new Error("watchdog cancelled"));
+  } finally {
+    finishTranscription.resolve("cancelled transcript");
+  }
+  const result = await pending;
+  expect(result).toBeNull();
+  expect(setMessageReaction).toHaveBeenCalledTimes(1);
 });
 
 it("does not send group voice ack reaction before or after unmentioned transcription", async () => {

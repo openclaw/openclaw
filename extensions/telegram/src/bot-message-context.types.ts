@@ -112,4 +112,5 @@ export type BuildTelegramMessageContextParams = {
   sessionRuntime: TelegramMessageContextSessionRuntime;
   upsertPairingRequest?: typeof import("openclaw/plugin-sdk/conversation-runtime").upsertChannelPairingRequest;
   sendChatActionHandler: TelegramSendChatActionHandler;
+  abortSignal?: AbortSignal;
 };

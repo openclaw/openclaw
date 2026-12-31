@@ -128,6 +128,7 @@ export const buildTelegramMessageContext = async ({
   sessionRuntime,
   upsertPairingRequest,
   sendChatActionHandler,
+  abortSignal,
 }: BuildTelegramMessageContextParams): Promise<TelegramMessageContext | null> => {
   const msg = primaryCtx.message;
   const chatId = msg.chat.id;
@@ -377,169 +378,59 @@ export const buildTelegramMessageContext = async ({
     topicConfig,
     options,
   };
-  let configuredBindingReadyPromise: Promise<boolean> | null = null;
-  const ensureConfiguredBindingReady = () => {
-    if (!configuredBindingReadyPromise) {
-      configuredBindingReadyPromise = (async () => {
-        if (bindingMode.kind !== "configured") {
-          return true;
-        }
-        const ensureConfiguredBindingRouteReady =
-          runtime?.ensureConfiguredBindingRouteReady ??
-          (await loadTelegramMessageContextRuntime()).ensureConfiguredBindingRouteReady;
-        const ensured = await ensureConfiguredBindingRouteReady({
-          cfg,
-          bindingResolution: bindingMode.binding,
-        });
-        if (!ensured.ok) {
-          logVerbose(
-            `telegram: configured ACP binding unavailable for ${bindingMode.binding.record.conversation.conversationId}: ${ensured.error}`,
-          );
-          logInboundDrop({
-            log: logVerbose,
-            channel: "telegram",
-            reason: "configured ACP binding unavailable",
-            target: bindingMode.binding.record.conversation.conversationId,
-          });
-          return false;
-        }
-        return true;
-      })();
-    }
-    return configuredBindingReadyPromise;
-  };
-  let ackReactionStatePromise: Promise<{
-    ackReactionPromise: Promise<boolean> | null;
-    statusReactionController: TelegramStatusReactionController | null;
-  }> | null = null;
-  const startAckReaction = (params: {
-    inboundEventKind: "user_request" | "room_event";
-    canDetectMention: boolean;
-    effectiveWasMentioned: boolean;
-    shouldBypassMention?: boolean;
-  }) => {
-    if (!ackReactionStatePromise) {
-      ackReactionStatePromise = (async () => {
-        const ackReaction = resolveAckReaction(cfg, route.agentId, {
-          channel: "telegram",
-          accountId: account.accountId,
-        });
-        const ackReactionEmoji = ackReaction
-          ? resolveTelegramReactionEmoji(ackReaction)
-          : undefined;
-        const shouldSendAckReaction = Boolean(
-          ackReaction &&
-          shouldAckReactionGate({
-            scope: ackReactionScope,
-            inboundEventKind: params.inboundEventKind,
-            isDirect: !isGroup,
-            isGroup,
-            isMentionableGroup: isGroup,
-            canDetectMention: params.canDetectMention,
-            effectiveWasMentioned: params.effectiveWasMentioned,
-            shouldBypassMention: params.shouldBypassMention,
-          }),
-        );
-        const statusReactionsConfig = cfg.messages?.statusReactions;
-        const statusReactionsEnabled =
-          params.inboundEventKind !== "room_event" &&
-          statusReactionsConfig?.enabled === true &&
-          shouldSendAckReaction;
-        const resolvedStatusReactionEmojis = statusReactionsEnabled
-          ? resolveTelegramStatusReactionEmojis(ackReaction)
-          : null;
-        const statusReactionVariantsByEmoji = resolvedStatusReactionEmojis
-          ? buildTelegramStatusReactionVariants(resolvedStatusReactionEmojis)
-          : new Map<string, string[]>();
-        let allowedStatusReactionEmojisPromise: Promise<Set<TelegramReactionEmoji> | null> | null =
-          null;
-        const statusReactionController: TelegramStatusReactionController | null =
-          statusReactionsEnabled && resolvedStatusReactionEmojis && msg.message_id
-            ? (
-                runtime?.createStatusReactionController ??
-                (await loadTelegramMessageContextRuntime()).createStatusReactionController
-              )({
-                enabled: true,
-                adapter: {
-                  setReaction: async (emoji: string) => {
-                    if (!allowedStatusReactionEmojisPromise) {
-                      allowedStatusReactionEmojisPromise = resolveTelegramAllowedReactions({
-                        chat: msg.chat,
-                        chatId,
-                        getChat: (id) => bot.api.getChat(id),
-                      })
-                        .then((reactions) =>
-                          reactions
-                            ? new Set(
-                                reactions.flatMap((reaction) =>
-                                  reaction.type === "emoji" ? [reaction.emoji] : [],
-                                ),
-                              )
-                            : null,
-                        )
-                        .catch((err: unknown) => {
-                          logVerbose(
-                            `telegram status-reaction available_reactions lookup failed for chat ${chatId}: ${String(err)}`,
-                          );
-                          return null;
-                        });
-                    }
-                    const allowedStatusReactionEmojis = await allowedStatusReactionEmojisPromise;
-                    const resolvedEmoji = resolveTelegramReactionVariant({
-                      requestedEmoji: emoji,
-                      variantsByRequestedEmoji: statusReactionVariantsByEmoji,
-                      allowedEmojiReactions: allowedStatusReactionEmojis,
-                    });
-                    if (!resolvedEmoji) {
-                      return;
-                    }
-                    await bot.api.setMessageReaction(chatId, msg.message_id, [
-                      { type: "emoji", emoji: resolvedEmoji },
-                    ]);
-                  },
-                },
-                initialEmoji: ackReaction,
-                emojis: resolvedStatusReactionEmojis,
-                onError: (err) => {
-                  logVerbose(`telegram status-reaction error for chat ${chatId}: ${String(err)}`);
-                },
-              })
-            : null;
-        if (
-          !statusReactionController &&
-          shouldSendAckReaction &&
-          msg.message_id &&
-          !ackReactionEmoji
-        ) {
-          logVerbose(
-            `telegram ack reaction skipped for chat ${chatId}: unsupported reaction emoji "${ackReaction}"`,
-          );
-        }
-        const ackReactionPromise: Promise<boolean> | null = statusReactionController
-          ? Promise.resolve(statusReactionController.setQueued()).then(
-              () => true,
-              () => false,
-            )
-          : shouldSendAckReaction && msg.message_id && ackReactionEmoji
-            ? withTelegramApiErrorLogging({
-                operation: "setMessageReaction",
-                fn: () =>
-                  bot.api.setMessageReaction(chatId, msg.message_id, [
-                    { type: "emoji", emoji: ackReactionEmoji },
-                  ]),
-              }).then(
-                () => true,
-                (err: unknown) => {
-                  logVerbose(`telegram react failed for chat ${chatId}: ${String(err)}`);
-                  return false;
-                },
+  const ackReaction = resolveAckReaction(cfg, route.agentId, {
+    channel: "telegram",
+    accountId: account.accountId,
+  });
+  const ackReactionEmoji = ackReaction ? resolveTelegramReactionEmoji(ackReaction) : undefined;
+  const statusReactionsConfig = cfg.messages?.statusReactions;
+  const resolvedStatusReactionEmojis =
+    ackReaction && statusReactionsConfig?.enabled === true
+      ? resolveTelegramStatusReactionEmojis(ackReaction)
+      : null;
+  const statusReactionVariantsByEmoji = resolvedStatusReactionEmojis
+    ? buildTelegramStatusReactionVariants(resolvedStatusReactionEmojis)
+    : new Map<string, string[]>();
+  let allowedStatusReactionEmojisPromise: Promise<Set<TelegramReactionEmoji> | null> | null = null;
+  const setStatusReaction = async (emoji: string) => {
+    if (!allowedStatusReactionEmojisPromise) {
+      allowedStatusReactionEmojisPromise = resolveTelegramAllowedReactions({
+        chat: msg.chat,
+        chatId,
+        getChat: (id) => bot.api.getChat(id),
+      })
+        .then((reactions) =>
+          reactions
+            ? new Set(
+                reactions.flatMap((reaction) =>
+                  reaction.type === "emoji" ? [reaction.emoji] : [],
+                ),
               )
-            : null;
-        return { ackReactionPromise, statusReactionController };
-      })();
+            : null,
+        )
+        .catch((err: unknown) => {
+          logVerbose(
+            `telegram status-reaction available_reactions lookup failed for chat ${chatId}: ${String(err)}`,
+          );
+          return null;
+        });
     }
-    return ackReactionStatePromise;
+    const allowedStatusReactionEmojis = await allowedStatusReactionEmojisPromise;
+    const resolvedEmoji = resolveTelegramReactionVariant({
+      requestedEmoji: emoji,
+      variantsByRequestedEmoji: statusReactionVariantsByEmoji,
+      allowedEmojiReactions: allowedStatusReactionEmojis,
+    });
+    if (!resolvedEmoji) {
+      return;
+    }
+    await bot.api.setMessageReaction(chatId, msg.message_id, [
+      { type: "emoji", emoji: resolvedEmoji },
+    ]);
   };
+  let earlyStatusAckPromise: Promise<boolean> | null = null;
+  let earlyPlainAckPromise: Promise<boolean> | null = null;
+  let loggedUnsupportedPlainAck = false;
   const bodyResult = await resolveTelegramInboundBody({
     ...inboundContext,
     nativeCommandNames,
@@ -553,26 +444,84 @@ export const buildTelegramMessageContext = async ({
     isBotOwnedThread,
     requireMentionInBotThreads,
     onBeforePreflightTranscription: !isGroup
-      ? async () => {
-          if (!(await ensureConfiguredBindingReady())) {
+      ? () => {
+          if (abortSignal?.aborted || !msg.message_id) {
             return;
           }
-          await startAckReaction({
-            inboundEventKind: "user_request",
-            canDetectMention: false,
-            effectiveWasMentioned: false,
-            shouldBypassMention: false,
-          });
+          const shouldSendEarlyAck = Boolean(
+            ackReaction &&
+            shouldAckReactionGate({
+              scope: ackReactionScope,
+              inboundEventKind: "user_request",
+              isDirect: true,
+              isGroup: false,
+              isMentionableGroup: false,
+              canDetectMention: false,
+              effectiveWasMentioned: false,
+              shouldBypassMention: false,
+            }),
+          );
+          if (!shouldSendEarlyAck) {
+            return;
+          }
+          if (resolvedStatusReactionEmojis) {
+            earlyStatusAckPromise = setStatusReaction(resolvedStatusReactionEmojis.queued).then(
+              () => true,
+              (err: unknown) => {
+                logVerbose(`telegram status-reaction error for chat ${chatId}: ${String(err)}`);
+                return false;
+              },
+            );
+            return;
+          }
+          if (ackReactionEmoji) {
+            earlyPlainAckPromise = withTelegramApiErrorLogging({
+              operation: "setMessageReaction",
+              fn: () =>
+                bot.api.setMessageReaction(chatId, msg.message_id, [
+                  { type: "emoji", emoji: ackReactionEmoji },
+                ]),
+            }).then(
+              () => true,
+              (err: unknown) => {
+                logVerbose(`telegram react failed for chat ${chatId}: ${String(err)}`);
+                return false;
+              },
+            );
+            return;
+          }
+          loggedUnsupportedPlainAck = true;
+          logVerbose(
+            `telegram ack reaction skipped for chat ${chatId}: unsupported reaction emoji "${ackReaction}"`,
+          );
         }
       : undefined,
     logger,
   });
-  if (!bodyResult) {
+  if (!bodyResult || abortSignal?.aborted) {
     return null;
   }
 
-  if (!(await ensureConfiguredBindingReady())) {
-    return null;
+  if (bindingMode.kind === "configured") {
+    const ensureConfiguredBindingRouteReady =
+      runtime?.ensureConfiguredBindingRouteReady ??
+      (await loadTelegramMessageContextRuntime()).ensureConfiguredBindingRouteReady;
+    const ensured = await ensureConfiguredBindingRouteReady({
+      cfg,
+      bindingResolution: bindingMode.binding,
+    });
+    if (!ensured.ok) {
+      logVerbose(
+        `telegram: configured ACP binding unavailable for ${bindingMode.binding.record.conversation.conversationId}: ${ensured.error}`,
+      );
+      logInboundDrop({
+        log: logVerbose,
+        channel: "telegram",
+        reason: "configured ACP binding unavailable",
+        target: bindingMode.binding.record.conversation.conversationId,
+      });
+      return null;
+    }
   }
 
   const senderMedia =
@@ -611,12 +560,79 @@ export const buildTelegramMessageContext = async ({
       await import("openclaw/plugin-sdk/session-transcript-runtime");
     markDirectChannelUserMessage(ctxPayload);
   }
-  const { ackReactionPromise, statusReactionController } = await startAckReaction({
-    inboundEventKind: ctxPayload.InboundEventKind,
-    canDetectMention: bodyResult.canDetectMention,
-    effectiveWasMentioned: bodyResult.effectiveWasMentioned,
-    shouldBypassMention: bodyResult.shouldBypassMention,
-  });
+  if (abortSignal?.aborted) {
+    return null;
+  }
+  const shouldSendAckReaction = Boolean(
+    ackReaction &&
+    shouldAckReactionGate({
+      scope: ackReactionScope,
+      inboundEventKind: ctxPayload.InboundEventKind,
+      isDirect: !isGroup,
+      isGroup,
+      isMentionableGroup: isGroup,
+      canDetectMention: bodyResult.canDetectMention,
+      effectiveWasMentioned: bodyResult.effectiveWasMentioned,
+      shouldBypassMention: bodyResult.shouldBypassMention,
+    }),
+  );
+  const statusReactionsEnabled =
+    ctxPayload.InboundEventKind !== "room_event" &&
+    statusReactionsConfig?.enabled === true &&
+    shouldSendAckReaction;
+  const statusReactionController:
+    | (TelegramStatusReactionController & { adoptInitial?: () => void })
+    | null =
+    statusReactionsEnabled && resolvedStatusReactionEmojis && msg.message_id
+      ? (
+          runtime?.createStatusReactionController ??
+          (await loadTelegramMessageContextRuntime()).createStatusReactionController
+        )({
+          enabled: true,
+          adapter: {
+            setReaction: setStatusReaction,
+          },
+          initialEmoji: ackReaction,
+          emojis: resolvedStatusReactionEmojis,
+          onError: (err) => {
+            logVerbose(`telegram status-reaction error for chat ${chatId}: ${String(err)}`);
+          },
+        })
+      : null;
+  let ackReactionPromise: Promise<boolean> | null = null;
+  if (statusReactionController) {
+    if (earlyStatusAckPromise) {
+      statusReactionController.adoptInitial?.();
+      ackReactionPromise = earlyStatusAckPromise;
+    } else {
+      ackReactionPromise = Promise.resolve(statusReactionController.setQueued()).then(
+        () => true,
+        () => false,
+      );
+    }
+  } else if (earlyPlainAckPromise) {
+    ackReactionPromise = earlyPlainAckPromise;
+  } else if (shouldSendAckReaction && msg.message_id && !ackReactionEmoji) {
+    if (!loggedUnsupportedPlainAck) {
+      logVerbose(
+        `telegram ack reaction skipped for chat ${chatId}: unsupported reaction emoji "${ackReaction}"`,
+      );
+    }
+  } else if (shouldSendAckReaction && msg.message_id && ackReactionEmoji) {
+    ackReactionPromise = withTelegramApiErrorLogging({
+      operation: "setMessageReaction",
+      fn: () =>
+        bot.api.setMessageReaction(chatId, msg.message_id, [
+          { type: "emoji", emoji: ackReactionEmoji },
+        ]),
+    }).then(
+      () => true,
+      (err: unknown) => {
+        logVerbose(`telegram react failed for chat ${chatId}: ${String(err)}`);
+        return false;
+      },
+    );
+  }
 
   return {
     cfg,
