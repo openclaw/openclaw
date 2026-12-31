@@ -89,8 +89,6 @@ function markdownTokens(text: string): Token[] {
   return parser.parse(normalizeMarkdownLineBreaks(text), {});
 }
 
-const FULL_OUTPUT_NOTICE =
-  /(?:^|\n\n)\[(?:Showing truncated web_fetch content\. )?Full output[^\n]*\]$/u;
 const SOURCE_FRAME =
   /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: ([^\r\n]+)\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u;
 
@@ -106,7 +104,7 @@ function sourceProse(value: unknown, name: WebToolName): string | undefined {
       : undefined
     : value.includes("<<<EXTERNAL_UNTRUSTED_CONTENT")
       ? undefined
-      : value.replace(FULL_OUTPUT_NOTICE, "");
+      : value;
   return truncateUtf16Safe(text?.trim() ?? "", MAX_TEXT_CHARS) || undefined;
 }
 
@@ -175,13 +173,17 @@ function readSourceCandidates(
     if (!keys.some((key) => cited.has(key))) {
       return [];
     }
+    const excerpt = excerptField ? row[excerptField] : undefined;
     return [
       {
         candidate: {
           url,
           name,
           title: row.title,
-          excerpt: excerptField ? row[excerptField] : undefined,
+          excerpt:
+            payload.spill === undefined || typeof excerpt !== "string"
+              ? excerpt
+              : excerpt.slice(0, Math.max(0, excerpt.lastIndexOf("\n\n["))),
         },
         keys,
       },
