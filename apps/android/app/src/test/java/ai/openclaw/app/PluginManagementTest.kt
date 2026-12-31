@@ -169,7 +169,10 @@ class PluginManagementTest {
 
       runtime.installPlugin("ch_github")
       val saved = GatewayPluginInstall.Stage.Installed(restartRequired = false, warnings = listOf("GitHub could not start."))
-      gateway.await { runtime.pluginsState.value.installs["ch_github"]?.stage == saved }
+      gateway.await {
+        runtime.pluginsState.value.installs["ch_github"]
+          ?.stage == saved
+      }
       runtime.installPlugin("ch_github")
       assertEquals(1, gateway.requests.count { it.method == "plugins.install" })
     }
