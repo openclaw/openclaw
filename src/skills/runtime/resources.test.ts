@@ -466,7 +466,9 @@ it("delivers admitted instructions without a folder and bounds optional metadata
   expect(initial.skills.map((skill) => skill.name)).toEqual(names);
   await expect(
     prepare(snapshot, [{ name: "oversized-file", path: oversizedFile }]),
-  ).rejects.toMatchObject(invalidBundle(/skill="oversized-file".*file exceeds limit/s));
+  ).rejects.toMatchObject(
+    invalidBundle(/skill="oversized-file".*Skill bundle exceeds file (1 MiB)/s),
+  );
   for (const skill of initial.skills) {
     expect(skill.sourcePath).toBeUndefined();
     expect(skill.description).toBe("x".repeat(1023));

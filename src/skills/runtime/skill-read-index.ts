@@ -20,7 +20,7 @@ const skillReadFacts = new WeakMap<SkillSnapshot, SkillReadFacts>();
 function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly SkillReadRoot[] = []) {
   const roots = new Map(previous.map((root) => [root.directoryPath, root]));
   for (const skill of skills) {
-    if (!skill.baseDir && skill.readContent !== undefined) {
+    if (!skill.baseDir) {
       continue;
     }
     if (resolveSkillFileHost(skill) === "workspace") {

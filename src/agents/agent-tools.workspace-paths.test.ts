@@ -227,16 +227,16 @@ it("allows workspaceOnly reads for resolved skill roots without allowing other f
 
 it("reads selected flat instructions without admitting their shared siblings", async () => {
   const baseDir = path.join(rootDir, "plugin", "agents");
-  const resolvedSkills = ["review", "plan"].map((name) =>
-    createCanonicalFixtureSkill({
+  const resolvedSkills = ["review", "plan"].map((name) => ({
+    ...createCanonicalFixtureSkill({
       name,
       description: name,
       filePath: path.join(baseDir, `${name}.md`),
       baseDir: "",
-      readContent: `Selected ${name} instruction.\n`,
       source: "plugin",
     }),
-  );
+    readContent: `Selected ${name} instruction.\n`,
+  }));
   for (const skill of resolvedSkills) {
     await putFile(skill.filePath, `Selected ${skill.name} instruction.\n`);
   }
