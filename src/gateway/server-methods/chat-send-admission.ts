@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   createAgentRunDirectAbortError,
@@ -49,9 +50,11 @@ import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
+import type { ClaimedChatImage } from "../chat-image-upload.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
@@ -207,6 +210,40 @@ export async function admitChatSend(
   }
   let retryComparison = reserved.retryComparison;
   const uploadAdmission = reserved.uploadAdmission;
+  const reference = request.normalizedAttachments[0];
+  let claimedImage: ClaimedChatImage | undefined;
+  if (reference?.imageUploadId !== undefined) {
+    try {
+      const { claimChatImage } = await import("../chat-image-upload.js");
+      claimedImage = await claimChatImage(
+        client,
+        p,
+        reference,
+        cfg,
+        () => {
+          params.assertCurrent?.();
+          uploadAdmission.assertClientUploadAllowed?.();
+        },
+        entry?.sessionId,
+      );
+    } catch (error) {
+      reservation.clear();
+      if (error instanceof SessionMutationAuthorizationChangedError) {
+        respond(false, undefined, error.error);
+        return { ok: false as const };
+      }
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Check the confirmed photo offset and resume the original upload before sending.",
+          { details: { code: "PHOTO_UPLOAD_REQUIRED" } },
+        ),
+      );
+      return { ok: false as const };
+    }
+  }
   const { retrying } = reserved;
   const preparedGoalEntry =
     request.goalStart && !entry && !requestedSessionId
@@ -679,10 +716,17 @@ export async function admitChatSend(
       handler?.takeSessionInterventionDecision?.()?.();
     }
   } catch (err) {
+    const retryAdopted =
+      (await params.adoptConcurrentSession?.(err)) === true &&
+      !admittedRunAbort.controller.signal.aborted &&
+      isPendingReservationCurrent();
     const pendingReservationAtFailure = reservation.clear();
     admittedRunAbort.cleanup();
     gatewayWorkAdmission?.release();
     releaseCapturedOperator();
+    if (retryAdopted) {
+      throw err;
+    }
     respondChatSendWorkAdmissionFailure(
       params,
       err,
@@ -827,6 +871,7 @@ export async function admitChatSend(
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
+      claimedImage,
       remotePlacement,
       operatorAuthority: capturedOperator.authority,
       armOperatorRunCancellation: capturedOperator.armCancellation,

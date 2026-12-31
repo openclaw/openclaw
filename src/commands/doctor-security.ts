@@ -215,7 +215,9 @@ async function collectSecretFileWarnings(cfg: OpenClawConfig): Promise<SecurityA
     severity: "warn",
     title: readable ? "Credential file" : "Unavailable credential",
     detail: `${uses.flatMap((u) => (u.provider === provider ? [u.path] : [])).join(", ")}: ${message}`,
-    remediation: readable ? undefined : `Then run ${formatCliCommand("openclaw secrets reload")}.`,
+    remediation: readable
+      ? undefined
+      : `Then run ${formatCliCommand("openclaw secrets reload")}, or ${formatCliCommand("openclaw gateway start")} if the Gateway is stopped.`,
   }));
 }
 

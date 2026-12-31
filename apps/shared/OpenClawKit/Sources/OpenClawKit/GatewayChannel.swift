@@ -306,7 +306,10 @@ public actor GatewayChannelActor {
                 if self.networkPathProbeGeneration == generation { self.networkPathProbeGeneration = nil }
             }
             do {
-                try await task.sendPing(timeout: self.networkPathProbeTimeout)
+                let before = self.inboundFrameCount
+                try await task.sendPing(timeout: self.networkPathProbeTimeout) {
+                    await self.inboundFrameCount != before
+                }
             } catch {
                 guard self.shouldReconnect, !self.reconnectPausedForAuthFailure,
                       self.isConnected(connectionGeneration: generation)
@@ -600,9 +603,9 @@ public actor GatewayChannelActor {
             }
         }
         let ping = Task {
-            try await task.sendPing(timeout: WebSocketTaskBox.pingTimeout) { [weak self] in
+            try await task.sendPing(timeout: WebSocketTaskBox.pingTimeout, onLatePong: { [weak self] in
                 Task { await self?.recordPong(generation: generation) }
-            }
+            })
         }
         self.activePing = (generation, self.inboundFrameCount, ping)
         defer {
@@ -1347,7 +1350,8 @@ extension GatewayChannelActor {
             }
             if evt.event == "tick" { self.lastTick = Date() }
             guard let text = self.liveTextProjection.project(evt),
-                  let projected = self.presenceProjection.project(text)
+                  let presence = self.presenceProjection.project(text),
+                  let projected = Self.restoreSessionFields(presence, caps: self.connectOptions?.caps ?? [])
             else {
                 let error = Self.failure(8, "gateway event baseline missing")
                 await self.transitionToDisconnected(
@@ -1361,6 +1365,31 @@ extension GatewayChannelActor {
         default:
             break
         }
+    }
+
+    static func restoreSessionFields(_ event: EventFrame, caps: [String]) -> EventFrame? {
+        guard event.event == "sessions.changed" || event.event == "session.message",
+              caps.contains(OpenClawGatewayClientCapability.sessionEventFieldRefs),
+              !caps.contains("session-row-deltas"),
+              var payload = event.payload?.dictionaryValue,
+              let refs = payload["sessionFieldRefs"]
+        else { return event }
+        guard let indices = refs.arrayValue, let row = payload["session"]?.dictionaryValue else { return nil }
+        let fields = row.keys.sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }
+        for ref in indices {
+            guard let index = ref.intValue, fields.indices.contains(index),
+                  payload[fields[index]] == nil
+            else { return nil }
+            payload[fields[index]] = row[fields[index]]
+        }
+        payload.removeValue(forKey: "sessionFieldRefs")
+        return EventFrame(
+            type: event.type,
+            event: event.event,
+            payload: ProtoAnyCodable(payload),
+            seq: event.seq,
+            stateversion: event.stateversion,
+            recipientprofileid: event.recipientprofileid)
     }
 
     private func connectHandshake(task: WebSocketTaskBox, connectionGeneration: UInt64) async throws -> HelloOk {

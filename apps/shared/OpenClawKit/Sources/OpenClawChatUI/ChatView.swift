@@ -71,7 +71,7 @@ public struct OpenClawChatView: View {
     @Environment(\.openClawChatWindowCommands) private var windowCommands
     #endif
     @State private var fullMessageRequest: ChatFullMessageReaderRequest?
-    @State private var reactionPickerMessage: OpenClawChatMessage?
+    @State private var reactionPicker: ChatReactionPickerRequest?
     #if os(iOS)
     @Environment(\.openClawChatArtifactStage) private var artifactStage
     @State private var completedMarkdown = ChatCompletedMarkdownCache()
@@ -218,6 +218,9 @@ public struct OpenClawChatView: View {
             speech: self.speech))
         .modifier(ChatTranscriptRoom.Provider())
         #if os(iOS)
+        .modifier(ChatMessageMenuPresenter(viewModel: self.viewModel) { message in
+            self.reactionPicker = ChatReactionPickerRequest(message: message, custom: true)
+        })
         .modifier(ChatBlockReaderPresenter(
             stage: self.artifactStage,
             viewModel: self.viewModel,
@@ -228,8 +231,8 @@ public struct OpenClawChatView: View {
             if let observation { self.updateTurnRecap(observation) }
         }
         #endif
-        .sheet(item: self.$reactionPickerMessage) {
-            ChatMessageReactionPicker(viewModel: self.viewModel, message: $0)
+        .sheet(item: self.$reactionPicker) {
+            ChatMessageReactionPicker(viewModel: self.viewModel, message: $0.message, showsCustom: $0.custom)
         }
         .sheet(item: self.$fullMessageRequest) { request in
             ChatFullMessageReader(
@@ -886,6 +889,7 @@ extension OpenClawChatView {
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
         self.scroll.releaseHistory()
+        self.scroll.highlightedReplyOriginal = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false
         self.scroll.readingPosition.reset()
@@ -1508,7 +1512,7 @@ extension OpenClawChatView {
             #if os(iOS)
             if msg.presentationOwnsFooter, !isUser {
                 ChatReactionPill(viewModel: self.viewModel, message: msg, alignsWithReply: isAssistant) {
-                    self.reactionPickerMessage = actionMessage
+                    self.reactionPicker = ChatReactionPickerRequest(message: actionMessage)
                 }
             }
             #else
@@ -1563,7 +1567,7 @@ extension OpenClawChatView {
         if isUser {
             row.modifier(ChatPeerRow(placement: inputs.peers[msg.presentationID]))
         } else if isAssistant {
-            row.chatAgentReplyMenu(previewText: ChatMessageVisibleText.visibleText(in: actionMessage)) {
+            ChatMessageMenuSource(source: row.contentShape(Rectangle()), message: actionMessage) {
                 ChatDeferredContent { self.messageMenuActions(for: actionMessage) }
             }
         } else {
@@ -1586,6 +1590,7 @@ extension OpenClawChatView {
         var bubble = bubble
         let session = self.viewModel.currentSessionSnapshot()
         bubble.userBubbleAccessories = ChatUserBubbleAccessories(
+            message: actionMessage,
             confirmRewind: {
                 Task {
                     guard self.viewModel.isCurrentSession(session) else { return }
@@ -1600,7 +1605,7 @@ extension OpenClawChatView {
             reactions: {
                 guard msg.presentationOwnsFooter else { return nil }
                 let pill = ChatReactionPill(viewModel: self.viewModel, message: msg) {
-                    self.reactionPickerMessage = actionMessage
+                    self.reactionPicker = ChatReactionPickerRequest(message: actionMessage)
                 }
                 return pill.content.map { AnyView($0) }
             }, send: ChatUserSendPresentation(message: msg, viewModel: self.viewModel) {
@@ -1627,9 +1632,11 @@ extension OpenClawChatView {
         for message: OpenClawChatMessage,
         rewindConfirmation: Binding<Bool>? = nil) -> some View
     {
+        #if os(macOS)
         ChatMessageReactionAction(viewModel: self.viewModel, message: message) {
-            self.reactionPickerMessage = message
+            self.reactionPicker = ChatReactionPickerRequest(message: message)
         }
+        #endif
         let content = ChatMessageActionText(message)
         ChatCopyMessageMenuButton(text: content.text)
         #if os(iOS)
@@ -1676,7 +1683,9 @@ extension OpenClawChatView {
         #if os(iOS)
         if let snapshot = self.scroll.pinnedHistory {
             return snapshot.presentation(
-                current: current, deletionRevision: self.viewModel.readerHistoryDeletionRevision)
+                current: current,
+                deletionRevision: self.viewModel.readerHistoryDeletionRevision,
+                previous: self.projectedHistory.previousMessages(for: self.viewModel))
         }
         #endif
         return current

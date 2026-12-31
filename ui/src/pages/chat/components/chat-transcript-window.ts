@@ -5,9 +5,9 @@ const TAIL_ROWS = 40;
 const TAIL_SPARE_ROWS = 8;
 const UNKNOWN_ROW_PX = 24;
 const STEP_ROWS = 3;
-const KEEP_SCREENS = 2;
-const LOAD_SCREENS = 3;
-const LOAD_PX = 4400;
+const KEEP_SCREENS = 1;
+const LOAD_SCREENS = 1.5;
+const LOAD_PX = 1600;
 
 type WindowView = {
   viewport: HTMLElement;
@@ -23,6 +23,10 @@ export type WindowStep = {
 
 export function transcriptGap(content: HTMLElement): Element | undefined {
   return [...content.children].find((child) => child.hasAttribute("data-transcript-gap"));
+}
+
+function nearPx(screen: number): number {
+  return Math.max(LOAD_SCREENS * screen, LOAD_PX);
 }
 
 export class TranscriptRowWindow {
@@ -170,7 +174,7 @@ export class TranscriptRowWindow {
     const screen = viewport.clientHeight;
     const view = viewport.getBoundingClientRect();
     const gap = transcriptGap(content)?.getBoundingClientRect();
-    const near = Math.max(LOAD_SCREENS * screen, LOAD_PX);
+    const near = nearPx(screen);
     const keep = near + KEEP_SCREENS * screen;
     const from = { ...this.current };
     let { start, end, tail } = from;
@@ -249,6 +253,24 @@ export class TranscriptRowWindow {
     } else {
       this.#set(start, Math.min(tail, end + STEP_ROWS), tail);
     }
+    return true;
+  }
+
+  cover(skipped: number, screen: number): boolean {
+    const { start, end, tail } = this.current;
+    let next = start;
+    for (let height = 0; next > 0 && (height < skipped || start - next < STEP_ROWS);) {
+      height += this.#size(this.rows[--next]!);
+    }
+    if (next === start) {
+      return false;
+    }
+    const keep = nearPx(screen) + (KEEP_SCREENS + 1) * screen;
+    let last = start;
+    for (let height = 0; last < end && height < keep; last++) {
+      height += this.#size(this.rows[last]!);
+    }
+    this.#set(next, last, tail);
     return true;
   }
 

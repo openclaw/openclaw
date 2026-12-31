@@ -737,7 +737,7 @@ extension OpenClawChatViewModel {
             guard self.pendingRuns.isEmpty || self.pendingRuns.contains(runID) else { return nil }
             self.invalidateRunSnapshots()
             let text = OpenClawChatEventText.assistantText(from: chat) ?? ""
-            self.adoptRun(runId: runID, bufferedText: text)
+            self.adoptRun(runId: runID, bufferedText: text, replacing: chat.replace == true)
             if !text.isEmpty {
                 self.reconcileRunStartup(ChatRunStartup(runID: runID, state: .answering, seq: nil))
             }
@@ -1682,17 +1682,24 @@ extension OpenClawChatViewModel {
                 : nil
             do {
                 if let visibleRequest {
-                    // Confirmation needs a canonical page from this captured socket, so it
-                    // queues behind the owner without sharing a different history source.
+                    // Confirmation reads through this captured socket, so it queues behind
+                    // the owner without sharing a different history source.
                     let result = await self.refreshHistory(
                         request: visibleRequest,
                         policy: HistoryRefreshPolicy(canonicalReadID: UUID()),
-                        canonicalRead: {
+                        canonicalRead: { cursor in
                             let payload = try await routeLease.requestHistory(
                                 sessionKey: target.deliverySessionKey,
                                 agentID: target.agentID,
+                                cursor: cursor,
                                 inputRunIDs: inputRunIDs)
-                            let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+                            if payload.kind == "reset" { return (payload, nil) }
+                            let decoded = if payload.kind == "delta" {
+                                await Self.decodeHistoryDelta(payload)
+                            } else {
+                                await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+                            }
+                            guard let incoming = decoded else { return (payload, nil) }
                             try Task.checkCancellation()
                             self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                             await self.confirmOutboxCommandsNow(

@@ -717,7 +717,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
       return;
     }
     if (skipped <= ADJACENT_SCREENS * viewport.clientHeight) {
-      if (this.#window.extend("up")) {
+      if (this.#window.cover(skipped, viewport.clientHeight)) {
         this.#repaint();
       }
       return;
