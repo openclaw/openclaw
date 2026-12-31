@@ -266,6 +266,7 @@ internal fun ChatBubble(
                     textColor = ClawTheme.colors.text,
                     isStreaming = live,
                     bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
+                    linkColor = if (isUser) ClawTheme.colors.selectedAccent else ClawTheme.colors.accent,
                   )
                 }
               }
@@ -460,6 +461,7 @@ private fun ChatUserMessageText(
           textColor = ClawTheme.colors.text,
           isStreaming = false,
           bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
+          linkColor = ClawTheme.colors.selectedAccent,
         )
       }
     }
