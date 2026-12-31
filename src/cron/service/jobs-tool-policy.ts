@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { intersectParticipationCeilings } from "../../agents/participation-ceiling.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import { AUTOMATION_HANDOVER_REFUSED } from "../../gateway/operator-refusal.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
@@ -75,7 +76,12 @@ export function cronJobMessageActionAuthorityInputsEqual(
 }
 
 export function resolveCronJobRunRevision(job: CronStoredJob): string {
-  const { description: _description, displayName: _displayName, ...definition } = job;
+  const {
+    description: _description,
+    lifetime: _lifetime,
+    displayName: _displayName,
+    ...definition
+  } = job;
   return resolveCronJobConfigRevision(definition);
 }
 
@@ -94,7 +100,7 @@ export function resolveCronRequesterExecutionRevision(job: CronStoredJob): strin
   return resolveCronJobRunRevision(executableJob);
 }
 
-export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string {
+function resolveCronOperatorExecutionRevision(job: CronStoredJob): string {
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
 }
 
@@ -125,11 +131,12 @@ export function applyCronSaver(params: {
 }): void {
   const { job, previousJob, saver } = params;
   const transferred = previousJob && previousJob.ownerProfileId !== job.ownerProfileId;
-  if (transferred && job.ownerProfileId && job.ownerProfileId !== saver?.profileId) {
-    job.ownerTransferPending = true;
+  if (transferred && job.ownerProfileId !== saver?.profileId) {
+    throw new TypeError(AUTOMATION_HANDOVER_REFUSED);
   }
   if (!previousJob || transferred) {
     job.accessSource = { kind: "gateway", unsigned: true };
+    delete job.useTransferredOwnerAccount;
     delete job.guestLimit;
   }
   if (!saver) {
@@ -169,6 +176,12 @@ export function applyCronSaver(params: {
   } else {
     const { unsigned: _unsigned, ...signed } = job.accessSource ?? { kind: "gateway" };
     job.accessSource = signed;
+    if (
+      (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent") &&
+      (transferred || previousJob?.ownerTransferPending)
+    ) {
+      job.useTransferredOwnerAccount = true;
+    }
   }
   if (saver.scopeLimit) {
     job.scopeLimit = saver.scopeLimit;

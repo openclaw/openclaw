@@ -29,10 +29,7 @@ import {
 } from "./cloud-worker-stop.runtime.ts";
 import { showConfirmDialog, type ConfirmDialogSkipPreference } from "./confirm-dialog.ts";
 import { showInputDialog } from "./input-dialog.tsx";
-import {
-  confirmWithBoundAutomations,
-  withBoundAutomationNotice,
-} from "./session-automation-confirm.tsx";
+import { confirmAutomationDelete } from "./session-automation-delete.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
@@ -83,30 +80,6 @@ function sessionDeleteSkipPreference(
   };
 }
 
-function confirmSessionDelete(
-  sessions: readonly SessionActionRow[],
-  options: { title: string; message: string; skipPreference?: ConfirmDialogSkipPreference },
-  scope: SidebarSessionMutationScope,
-): Promise<boolean> {
-  const dialog = {
-    ...options,
-    confirmLabel: t("common.delete"),
-    danger: true,
-    signal: scope.signal,
-  };
-  return confirmWithBoundAutomations(
-    {
-      action: "delete",
-      sessions,
-      gateway: scope.gateway,
-      selectedAgentId: scope.selectedAgentId,
-      signal: scope.signal,
-    },
-    (notice) => showConfirmDialog(notice ? withBoundAutomationNotice(dialog, notice) : dialog),
-    Boolean,
-  );
-}
-
 export async function deleteSessionsBatch(
   deps: SessionOrganizerDependencies,
   rows: readonly SidebarRecentSession[],
@@ -115,14 +88,15 @@ export async function deleteSessionsBatch(
   if (rows.length === 0) {
     return;
   }
-  const confirmed = await confirmSessionDelete(
+  const confirmed = await confirmAutomationDelete(
+    scope,
     rows,
     {
       title: t("sessionsView.deleteSessionsTitle", { count: String(rows.length) }),
       message: sessionDeleteConfirmationMessage(rows),
       skipPreference: sessionDeleteSkipPreference(scope),
     },
-    scope,
+    () => deps.sessionData.isSessionMutationScopeCurrent(scope),
   );
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
@@ -588,14 +562,15 @@ export async function deleteSession(
   scope: SidebarSessionMutationScope,
   options: { offerSkip?: boolean } = {},
 ) {
-  const confirmed = await confirmSessionDelete(
+  const confirmed = await confirmAutomationDelete(
+    scope,
     [session],
     {
       title: t("sessionsView.deleteSessionTitle", { session: session.label }),
       message: sessionDeleteConfirmationMessage([session]),
       ...(options.offerSkip ? { skipPreference: sessionDeleteSkipPreference(scope) } : {}),
     },
-    scope,
+    () => deps.sessionData.isSessionMutationScopeCurrent(scope),
   );
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({

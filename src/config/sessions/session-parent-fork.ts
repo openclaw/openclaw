@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
@@ -25,11 +26,15 @@ import { captureSessionActorStorageOwner } from "./session-actor-storage-binding
 import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionForkOperation } from "./session-fork-domain.js";
+import { readSessionForkPlan } from "./session-fork-plan.js";
 import type {
   ParentForkCandidate,
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPatch,
+  PreparedSharedFork,
+  SharedParentForkLimit,
+  SharedParentForkRequest,
   ParentForkTailOptions,
   SessionForkOperations,
 } from "./session-parent-fork.types.js";
@@ -42,6 +47,8 @@ import {
   isSessionTranscriptIndexReconcileRunning,
   waitForPreparedSessionTranscriptProjection,
 } from "./session-transcript-reconcile.js";
+import { normalizeStoreSessionKey } from "./store-entry.js";
+import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import type { SessionEntry } from "./types.js";
 
@@ -50,7 +57,14 @@ const PROJECTION_WAIT_TIMEOUT_MS = 10_000;
 type ForkStoreScope = { agentId?: string; sessionKey: string; storePath: string };
 type ForkOwner = Pick<
   Awaited<ReturnType<typeof captureForkWorker>>,
-  "scope" | "database" | "assertCurrent" | "prepareEntry" | "readSource" | "restore" | "commit"
+  | "scope"
+  | "database"
+  | "assertCurrent"
+  | "prepareEntry"
+  | "readSource"
+  | "prepareShared"
+  | "restore"
+  | "commit"
 >;
 type ForkDiscoveryOwner = Parameters<Parameters<typeof withSessionStoreTarget>[1]>[1];
 
@@ -240,6 +254,13 @@ async function captureForkWorker(
           }),
         );
       }),
+    async prepareShared(input: SharedParentForkRequest) {
+      assertCurrent();
+      const { parent } = await readSessionForkPlan(database, { parent: input });
+      await discovery.revalidateTarget();
+      assertCurrent();
+      return parent;
+    },
     restore: (sessionId: string) =>
       restoreSessionColdTranscript(
         { ...scope, storePath: database.path, sessionId },
@@ -274,6 +295,39 @@ async function captureForkWorker(
   };
 }
 
+export async function prepareSharedParentForkInWorker(
+  params: ForkStoreScope & {
+    sessionId: string;
+    targetSessionId: string;
+    forkFrom?: "last-completed";
+    limit?: SharedParentForkLimit;
+    commitGuard?: () => void;
+  },
+) {
+  return withForkWorkers(
+    {
+      source: {
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      },
+    },
+    params.commitGuard,
+    (owner) =>
+      owner.prepareShared({
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+        targetSessionId: params.targetSessionId,
+        forkFrom: params.forkFrom,
+        ...(params.limit ? { limit: params.limit } : {}),
+        parentSessionFile: formatLegacySqliteSessionMarkerForScope({
+          ...owner.scope,
+          sessionId: params.sessionId,
+        }),
+      }),
+  );
+}
+
 /** Undefined when the end of the parent is not enough and the whole chat has to be read. */
 export async function decideParentForkFromTail(
   params: Omit<ForkStoreScope, "sessionKey"> &
@@ -300,6 +354,28 @@ export async function decideParentForkFromTail(
     }),
   );
   return result && "status" in result ? result : undefined;
+}
+
+async function prepareSharedCommit(
+  owner: ForkOwner,
+  parent: {
+    sessionKey: string;
+    sessionId: string;
+    targetSessionId?: string;
+    forkFrom?: "last-completed";
+  },
+): Promise<PreparedSharedFork | undefined> {
+  if (newTranscriptStorage() !== "v2") {
+    return undefined;
+  }
+  const { targetSessionId = randomUUID(), ...source } = parent;
+  const shared = await owner.prepareShared({
+    ...source,
+    targetSessionId,
+    parentSessionFile: formatLegacySqliteSessionMarkerForScope({ ...owner.scope, ...source }),
+  });
+  owner.assertCurrent();
+  return shared && "sharedFork" in shared ? { ...shared, targetSessionId } : undefined;
 }
 
 export async function forkParentEntryInWorker(
@@ -329,6 +405,7 @@ export async function forkParentEntryInWorker(
       }
       const skipExisting = plannedPatch?.skipExisting && prepared.base.sessionId?.trim();
       let cliForkProviders: string[] | undefined;
+      let shared: PreparedSharedFork | undefined;
       if (!skipExisting) {
         const { sessionId } = prepared.parentEntry;
         await owner.restore(sessionId);
@@ -354,6 +431,10 @@ export async function forkParentEntryInWorker(
         cliForkProviders = Object.keys(
           forkCliSessionBindings(prepared.parentEntry, cliBackendSupportsSessionFork) ?? {},
         );
+        shared = await prepareSharedCommit(owner, {
+          sessionKey: normalizeStoreSessionKey(planned.parentTarget.canonicalKey),
+          sessionId,
+        });
       }
       const result = await owner.commit({
         kind: "entry",
@@ -361,6 +442,7 @@ export async function forkParentEntryInWorker(
         params: planned,
         patch: plannedPatch,
         cliForkProviders,
+        shared,
       });
       if (result.status === "created" || result.status === "too-large") {
         throw new Error("Parent entry fork returned a transcript-only result");
@@ -404,10 +486,19 @@ export async function forkParentTranscriptInWorker(params: ForkSessionFromParent
           })
         : undefined;
       source.assertCurrent();
+      const shared = crossDatabase
+        ? undefined
+        : await prepareSharedCommit(source, {
+            sessionKey: normalizeStoreSessionKey(planned.parentSessionKey),
+            sessionId: planned.parentEntry.sessionId,
+            targetSessionId: planned.targetSessionId,
+            forkFrom: planned.forkFrom,
+          });
       const result = await destination.commit({
         kind: "transcript",
         agentId: destination.scope.agentId,
         params: planned,
+        shared,
         source:
           snapshot && "branchEntries" in snapshot ? snapshot : crossDatabase ? null : undefined,
         parentSessionFile: formatLegacySqliteSessionMarkerForScope({

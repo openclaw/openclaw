@@ -54,6 +54,7 @@ export type NativeMessageGroupOptions = Omit<RenderMessageGroupOptions, "frameCo
   frameOutcome?: JSX.Element;
   frameHeader?: boolean;
   frameFooter?: boolean;
+  frameGap?: "none" | "block" | "activity" | "opening" | null;
 };
 
 export function resolveFileLinkOwnerOptions(

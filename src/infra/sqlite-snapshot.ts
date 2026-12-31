@@ -12,9 +12,11 @@ import {
   syncDirectory,
 } from "./directory-durability.js";
 import { formatErrorMessage } from "./errors.js";
+import { readProcessMemory } from "./host-memory.js";
 import { openNodeSqliteDatabase, resolveSqliteFilesystemPath } from "./node-sqlite.js";
 import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { copySqliteFile } from "./sqlite-file-copy.js";
+import { resolveSqliteRowidAlias, sqliteIndexHintSql } from "./sqlite-index-access.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
 import { captureSqliteMaintenanceIntegrity } from "./sqlite-maintenance-integrity.js";
@@ -26,6 +28,7 @@ import {
   prepareSqliteReadOnlyLocationInProcess,
   prepareSqliteReadOnlyCopyInProcess,
 } from "./sqlite-readonly-location.js";
+import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
 import { copyFileExclusive } from "./sqlite-snapshot-exclusive-copy.js";
 import {
   assertExpectedContent,
@@ -53,15 +56,134 @@ import type {
   CreateVerifiedSqliteSnapshotOptions,
   PublishedSqliteFileGuard,
   PublishVerifiedSqliteFileOptions,
+  SqliteSnapshotSourceIndex,
   VerifiedSqliteSnapshot,
 } from "./sqlite-snapshot.types.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { configureSqliteSnapshotPragmas } from "./sqlite-wal.js";
+import { readThreadDiskReadBytes } from "./thread-disk-io.js";
 
 export type { SqliteSnapshotValidator } from "./sqlite-snapshot.types.js";
 
-export function configureSqliteSnapshotReadCache(database: DatabaseSync): void {
-  database.exec("PRAGMA cache_size = -16384; PRAGMA mmap_size = 268435456;");
+const SNAPSHOT_MMAP_BYTES = 256 * 1024 ** 2;
+
+function hasSnapshotCacheHeadroom(unmeasuredSourceBytes = 0): boolean {
+  const { availableBytes, limitBytes } = readProcessMemory();
+  return (
+    limitBytes > Number.MAX_SAFE_INTEGER &&
+    (availableBytes ?? 0) >= Math.max(1024 ** 3, unmeasuredSourceBytes)
+  );
+}
+
+const SNAPSHOT_CACHE_KIB = 16 * 1024;
+const SNAPSHOT_INDEX_CACHE_KIB = 64 * 1024;
+const INDEX_SAMPLE_STEPS = 512;
+const MIN_INDEX_BACKTRACK = 256 * 1024;
+
+function sampleInterleavedSpans(
+  rows: Record<string, unknown>[],
+  direction: "ASC" | "DESC",
+  minRows: number,
+  maxRows: number,
+): [number, number][] {
+  const spans: [number, number][] = [];
+  let previous: number | undefined;
+  let backtrack = false;
+  for (const { id } of rows) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id)) {
+      return [];
+    }
+    if (previous !== undefined) {
+      const gap = direction === "ASC" ? id - previous : previous - id;
+      backtrack ||= gap <= -MIN_INDEX_BACKTRACK;
+      if (gap >= minRows && gap <= maxRows) {
+        spans.push([Math.min(id, previous), Math.max(id, previous)]);
+      }
+    }
+    previous = id;
+  }
+  return rows.length === INDEX_SAMPLE_STEPS + 1 &&
+    backtrack &&
+    spans.length >= INDEX_SAMPLE_STEPS * 0.75
+    ? spans
+    : [];
+}
+
+function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSourceIndex): boolean {
+  const table = quoteSqliteIdentifier(index.table);
+  const name = quoteSqliteIdentifier(index.name);
+  try {
+    if (database.prepare("PRAGMA page_size").get()?.page_size !== 4096) {
+      return false;
+    }
+    const terms = database.prepare(`PRAGMA main.index_xinfo(${name})`).all();
+    if (
+      terms.length !== 3 ||
+      terms[2]?.cid !== -1 ||
+      index.columns.some(
+        (column, i) =>
+          terms[i]?.name !== column || terms[i]?.desc !== 0 || terms[i]?.coll !== "BINARY",
+      )
+    ) {
+      return false;
+    }
+    const fullIndexes = database
+      .prepare(`PRAGMA main.index_list(${table})`)
+      .all()
+      .filter((row) => row.partial === 0);
+    const alias = resolveSqliteRowidAlias(
+      database.prepare(`PRAGMA main.table_xinfo(${table})`).all(),
+    );
+    if (!alias || !fullIndexes.some((row) => row.name === index.name)) {
+      return false;
+    }
+    const row = quoteSqliteIdentifier(alias);
+    const hint = sqliteIndexHintSql(name);
+    const pageKiBPerRow = fullIndexes.length * 4;
+    const minRows = Math.ceil((SNAPSHOT_CACHE_KIB * 1.5) / pageKiBPerRow);
+    const maxRows = Math.floor(SNAPSHOT_INDEX_CACHE_KIB / pageKiBPerRow);
+    const keys = index.columns.map((column) => `${table}.${quoteSqliteIdentifier(column)}`);
+    return (["ASC", "DESC"] as const).every((direction) => {
+      const order = keys.map((key) => `${key} COLLATE BINARY ${direction}`).join(", ");
+      const rows = database
+        .prepare(
+          `SELECT ${row} AS id FROM main.${table} ${hint} ORDER BY ${order} LIMIT ${INDEX_SAMPLE_STEPS + 1}`,
+        )
+        .all();
+      const spans = sampleInterleavedSpans(rows, direction, minRows, maxRows);
+      if (spans.length === 0) {
+        return false;
+      }
+      const live = database.prepare(
+        `SELECT 1 FROM main.${table} NOT INDEXED WHERE ${row} >= ? AND ${row} < ? LIMIT 1 OFFSET ?`,
+      );
+      return [spans[0], spans[Math.floor(spans.length / 2)], spans.at(-1)].every(
+        (span) => span && live.get(...span, minRows - 1),
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function configureSqliteSnapshotReadCache(
+  database: DatabaseSync,
+  sample?:
+    | { sourceBytes: number; index: SqliteSnapshotSourceIndex }
+    | { sourceBytes: number; sourceDiskReadBytes: number; publishedBytes: number },
+): void {
+  const reserveIndexPages =
+    sample &&
+    sample.sourceBytes > SNAPSHOT_MMAP_BYTES &&
+    ("index" in sample
+      ? hasSnapshotCacheHeadroom(sample.sourceBytes) &&
+        hasScatteredIndexReads(database, sample.index)
+      : sample.publishedBytes > SNAPSHOT_MMAP_BYTES &&
+        sample.sourceDiskReadBytes >= 2 * sample.sourceBytes &&
+        hasSnapshotCacheHeadroom());
+  const cacheKiB = reserveIndexPages ? SNAPSHOT_INDEX_CACHE_KIB : SNAPSHOT_CACHE_KIB;
+  const mmapBytes = reserveIndexPages ? 192 * 1024 ** 2 : SNAPSHOT_MMAP_BYTES;
+  database.exec(`PRAGMA cache_size = -${cacheKiB}; PRAGMA mmap_size = ${mmapBytes};`);
 }
 
 export type SqliteReplacementReceipt = SqliteFileContent & {
@@ -593,19 +715,24 @@ async function verifyAndPublishSqliteSnapshot(
   const stagedPath = privateSourcePath;
   let outputPath = stagedPath;
   let sourceBytes = 0;
+  const measureReads =
+    process.platform === "linux" &&
+    !process.versions.bun &&
+    !options.preserveRowIds &&
+    options.integrity?.check !== "quick";
+  let sourceDiskReadBytes = 0;
   let stagedIdentity: BigIntStats | undefined;
   try {
     await withSqliteSnapshotSource(
       privateSourcePath,
       async (snapshotSourcePath) => {
-        if (options.onStage) {
+        if (options.onStage || measureReads) {
           sourceBytes = (await fs.stat(snapshotSourcePath)).size;
         }
         const source = openNodeSqliteDatabase(snapshotSourcePath, {
           readOnly: true,
         });
         try {
-          configureSqliteSnapshotReadCache(source);
           source.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
           try {
             const autoVacuum =
@@ -614,11 +741,25 @@ async function verifyAndPublishSqliteSnapshot(
                 : undefined;
             if (autoVacuum !== 0 && autoVacuum !== 2) {
               options.onStage?.("source-integrity", "start", sourceBytes);
+              const measureSource = measureReads && sourceBytes > SNAPSHOT_MMAP_BYTES;
+              const index =
+                measureSource &&
+                options.sourceIndex &&
+                !options.sourceAcquisition &&
+                snapshotSourcePath === stagedPath &&
+                readThreadDiskReadBytes() !== undefined
+                  ? options.sourceIndex
+                  : undefined;
+              configureSqliteSnapshotReadCache(source, index && { sourceBytes, index });
+              const before = measureSource ? readThreadDiskReadBytes() : undefined;
               const { staleFts } = assertSqliteIntegrity(
                 source,
                 options.sourcePath,
                 options.integrity,
               );
+              if (before !== undefined) {
+                sourceDiskReadBytes = (readThreadDiskReadBytes() ?? before) - before;
+              }
               options.onStage?.("source-integrity", "done", sourceBytes);
               if (!staleFts) {
                 recordSourceIntegrity?.();
@@ -678,7 +819,11 @@ async function verifyAndPublishSqliteSnapshot(
               readOnly: true,
             });
             try {
-              configureSqliteSnapshotReadCache(published);
+              configureSqliteSnapshotReadCache(published, {
+                sourceBytes,
+                sourceDiskReadBytes,
+                publishedBytes,
+              });
               published.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF;");
               options.onStage?.("published-integrity", "start", publishedBytes);
               assertSqliteIntegrity(published, options.targetPath, options.integrity);

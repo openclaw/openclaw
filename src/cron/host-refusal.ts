@@ -13,7 +13,6 @@ export class CronHostRefusalError extends Error {
   }
 }
 
-// Preserve the old hash preimage for both plain refusals and a refusal in this exact envelope.
 export function cronRefusalHashInput(error: string | undefined): string | undefined {
   const text = error?.trim();
   if (!text?.startsWith(CRON_OPERATOR_SOURCE_REFUSAL_PREFIX)) {

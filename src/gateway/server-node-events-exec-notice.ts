@@ -3,6 +3,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
+import { runWithChildDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   resolveEventSessionKeyForPolicy,
@@ -137,7 +138,7 @@ export async function handleNodeExecEvent(
     text = withNodeExecPathPrependWarning(text, cfg, agentId);
   }
 
-  const notify = async () => {
+  const deliver = async () => {
     let releaseOnExit = release;
     try {
       const expectedTarget =
@@ -206,6 +207,7 @@ export async function handleNodeExecEvent(
       releaseOnExit?.();
     }
   };
+  const notify = () => runWithChildDiagnosticTraceContext(authorization?.diagnosticTrace, deliver);
   if (authorization?.holdNotice) {
     authorization.holdNotice(() => {
       void notify().catch((error: unknown) => {

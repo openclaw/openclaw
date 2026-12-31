@@ -289,6 +289,29 @@ describe("PostgreSQL conformance selection", () => {
     },
   );
 
+  it.each([
+    ["the mirror", 0, "mirror.gcr.io/pgvector/pgvector:pg17@sha256:abc"],
+    ["Docker Hub when the mirror pull fails", 1, "pgvector/pgvector:pg17@sha256:abc"],
+  ])("starts PostgreSQL from %s", (_source, pullStatus, image) => {
+    const action = parse(readFileSync(".github/actions/postgres-conformance/action.yml", "utf8"));
+    const step = requiredWorkflowStep(action.runs.steps, "Start PostgreSQL service");
+    const stubs = `timeout() { shift; "$@"; }
+docker() {
+  printf '<%s>\\n' "$@"
+  if [[ "$3" == pull ]]; then return "$PULL_STATUS"; fi
+}`;
+    const result = runWorkflowShellScript(`${stubs}\n${step.run}`, {
+      env: {
+        ...process.env,
+        POSTGRES_IMAGE: "pgvector/pgvector:pg17@sha256:abc",
+        PULL_STATUS: String(pullStatus),
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("<mirror.gcr.io/pgvector/pgvector:pg17@sha256:abc>\n");
+    expect(result.stdout).toContain(`<--user>\n<postgres>\n<${image}>\n<bash>\n`);
+  });
+
   it("qualifies pg17 daily and pg16/pg18/pg19 weekly in four shards each on main", () => {
     const workflow = parse(
       readFileSync(".github/workflows/postgres-conformance-weekly.yml", "utf8"),
