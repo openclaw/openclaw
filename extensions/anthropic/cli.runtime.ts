@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
-import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
+import {
+  CLI_RESUME_WATCHDOG_DEFAULTS,
+  CliBackendWorktreeRefusalError,
+} from "openclaw/plugin-sdk/cli-backend";
 import type {
   CliBackendExecuteContextV2,
   CliBackendMessageInjection,
@@ -676,9 +679,11 @@ async function hasConnectedOpenClawMcp(
     return true;
   }
   const statusTimeoutMs = resolveTimeoutMs("plugin.anthropic.cli-mcp-status", 5_000);
-  const deadline = AbortSignal.timeout(
-    Math.min(statusTimeoutMs, resolvePositiveTimerTimeoutMs(timeoutMs / 4, statusTimeoutMs)),
+  const hostTimeoutMs = Math.min(
+    resolvePositiveTimerTimeoutMs(timeoutMs, CLI_RESUME_WATCHDOG_DEFAULTS.minMs),
+    CLI_RESUME_WATCHDOG_DEFAULTS.minMs,
   );
+  const deadline = AbortSignal.timeout(Math.min(statusTimeoutMs, Math.ceil(hostTimeoutMs / 4)));
   const status = await session.transport
     .request("mcp_status", abortSignal ? AbortSignal.any([abortSignal, deadline]) : deadline)
     .catch(() => undefined);

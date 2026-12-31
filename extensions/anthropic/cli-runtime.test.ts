@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import type {
-  CliBackendExecuteContextV2,
-  CliBackendMessageInjection,
-  CliBackendToolPermissionResult,
-  CliBackendTurnStatus,
+import {
+  CLI_RESUME_WATCHDOG_DEFAULTS,
+  type CliBackendExecuteContextV2,
+  type CliBackendMessageInjection,
+  type CliBackendToolPermissionResult,
+  type CliBackendTurnStatus,
 } from "openclaw/plugin-sdk/cli-backend";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as stdio from "openclaw/plugin-sdk/process-runtime";
@@ -322,6 +323,31 @@ describe("Claude native stdio boundary", () => {
       useResume: true,
       abortSignal: AbortSignal.timeout(context.timeoutMs),
     });
+    expect(next).toMatchObject({ turn: 2, pid: first.pid });
+  });
+
+  it("ends a long configured MCP status wait before the host sees a silent turn", async () => {
+    const context = await createContext("normal", { sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const first = await runDetail(context);
+    await writeFile(fixtureFile(context, "mcp.status"), "silent");
+    context.timeoutMs = 48 * 60 * 60 * 1_000;
+    vi.stubEnv("OPENCLAW_TIMEOUTS", '{"plugin.anthropic.cli-mcp-status":240000}');
+    const createTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((delayMs) => createTimeout(Math.ceil(delayMs / 50)));
+    onTestFinished(() => {
+      timeout.mockRestore();
+      vi.unstubAllEnvs();
+    });
+    const watchdog = new AbortController();
+    const timer = setTimeout(
+      () => watchdog.abort(new Error("no output")),
+      CLI_RESUME_WATCHDOG_DEFAULTS.minMs / 50,
+    );
+    onTestFinished(() => clearTimeout(timer));
+    const next = await runDetail(context, { useResume: true, abortSignal: watchdog.signal });
     expect(next).toMatchObject({ turn: 2, pid: first.pid });
   });
 
