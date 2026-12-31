@@ -6,7 +6,10 @@ import * as sqliteWorkerIdentity from "../infra/sqlite-worker-identity.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { ControlUiSessionPrTarget } from "./control-ui-session-pr-read.js";
-import { withControlUiSessionPrSource } from "./control-ui-session-pr-source.js";
+import {
+  withControlUiSessionPrSource,
+  withControlUiSessionPrSourceBatch,
+} from "./control-ui-session-pr-source.js";
 import { createTestControlUiSessionPrSubscriptions } from "./control-ui-session-pr-subscriptions.test-support.js";
 
 const tempDirs: string[] = [];
@@ -27,7 +30,7 @@ afterEach(() => {
 });
 
 describe("control-ui-session-pr-source", () => {
-  it("shares one physical identity check across concurrent subscribed sessions and rechecks after release", async () => {
+  it("shares one physical identity check within a subscription batch and rechecks on the next batch", async () => {
     const { file } = createTempStoreFile();
     const readSource = { agentId: "main", path: fs.realpathSync(file) };
     const identitySpy = vi.spyOn(sqliteWorkerIdentity, "readDatabasePathIdentitySync");
@@ -58,20 +61,42 @@ describe("control-ui-session-pr-source", () => {
     }
   });
 
-  it("revokes every concurrent caller sharing a symlink alias when the canonical path closes", async () => {
+  it("retires each overlapping caller guard on exit and detects out-of-band file replacement on independent reads", async () => {
     const { dir, file } = createTempStoreFile();
     const alias = path.join(dir, "alias.sqlite");
     fs.symlinkSync(file, alias);
     const canonical = fs.realpathSync(file);
 
-    await withControlUiSessionPrSource({ agentId: "main", path: alias }, async (outerAssert) => {
-      await withControlUiSessionPrSource({ agentId: "main", path: alias }, async (innerAssert) => {
-        outerAssert();
-        innerAssert();
-        await closeOpenClawAgentDatabaseByPathAsync(canonical);
-        expect(outerAssert).toThrow("Session PR source changed or closed");
-        expect(innerAssert).toThrow("Session PR source changed or closed");
-      });
+    await withControlUiSessionPrSourceBatch(async () => {
+      await withControlUiSessionPrSource(
+        { agentId: "main", path: alias },
+        async (outerAssert, id1) => {
+          const innerAssert = await withControlUiSessionPrSource(
+            { agentId: "main", path: alias },
+            async (guard, id2) => {
+              expect(id2).toBe(id1);
+              guard();
+              return guard;
+            },
+          );
+          expect(innerAssert).toThrow("Session PR source changed or closed");
+          outerAssert();
+
+          const replacement = path.join(dir, "replacement.sqlite");
+          fs.writeFileSync(replacement, "new");
+          fs.renameSync(replacement, canonical);
+          const independentId = await withControlUiSessionPrSourceBatch(() =>
+            withControlUiSessionPrSource(
+              { agentId: "main", path: alias },
+              async (_guard, id) => id,
+            ),
+          );
+          expect(independentId).not.toBe(id1);
+
+          await closeOpenClawAgentDatabaseByPathAsync(canonical);
+          expect(outerAssert).toThrow("Session PR source changed or closed");
+        },
+      );
     });
   });
 });

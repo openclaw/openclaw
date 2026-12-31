@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import {
   captureSessionActorStorageOwner,
@@ -18,33 +19,46 @@ type ActivePhysicalSource = {
   readonly unregister: Array<() => void>;
 };
 
-const activePhysicalSources = resolveGlobalSingleton(
-  Symbol.for("openclaw.controlUiSessionPrActiveSources"),
-  () => new Map<string, ActivePhysicalSource>(),
+const batchPhysicalSources = resolveGlobalSingleton(
+  Symbol.for("openclaw.controlUiSessionPrSourceBatch"),
+  () => new AsyncLocalStorage<Map<string, ActivePhysicalSource>>(),
 );
 
-function retirePhysicalSource(lease: ActivePhysicalSource): void {
+export function withControlUiSessionPrSourceBatch<T>(operation: () => T): T {
+  return batchPhysicalSources.run(new Map<string, ActivePhysicalSource>(), operation);
+}
+
+function retirePhysicalSource(
+  batch: Map<string, ActivePhysicalSource> | undefined,
+  lease: ActivePhysicalSource,
+): void {
   lease.active = false;
-  if (activePhysicalSources.get(lease.key) === lease) {
-    activePhysicalSources.delete(lease.key);
+  if (batch?.get(lease.key) === lease) {
+    batch.delete(lease.key);
   }
 }
 
-function releasePhysicalSource(lease: ActivePhysicalSource): void {
+function releasePhysicalSource(
+  batch: Map<string, ActivePhysicalSource> | undefined,
+  lease: ActivePhysicalSource,
+): void {
   lease.refCount -= 1;
   if (lease.refCount > 0 || lease.released) {
     return;
   }
   lease.released = true;
-  retirePhysicalSource(lease);
+  retirePhysicalSource(batch, lease);
   for (const release of lease.unregister.toReversed()) {
     release();
   }
 }
 
-function acquirePhysicalSource(target: { agentId: string; path: string }): ActivePhysicalSource {
+function acquirePhysicalSource(
+  batch: Map<string, ActivePhysicalSource> | undefined,
+  target: { agentId: string; path: string },
+): ActivePhysicalSource {
   const key = JSON.stringify([target.agentId, target.path]);
-  const existing = activePhysicalSources.get(key);
+  const existing = batch?.get(key);
   if (existing?.active) {
     existing.refCount += 1;
     return existing;
@@ -69,19 +83,19 @@ function acquirePhysicalSource(target: { agentId: string; path: string }): Activ
           agentId: target.agentId,
           path: pathname,
           revoke: () => {
-            retirePhysicalSource(lease);
+            retirePhysicalSource(batch, lease);
           },
           close: () => {
-            retirePhysicalSource(lease);
+            retirePhysicalSource(batch, lease);
           },
         }),
       );
     }
   } catch (error) {
-    releasePhysicalSource(lease);
+    releasePhysicalSource(batch, lease);
     throw error;
   }
-  activePhysicalSources.set(key, lease);
+  batch?.set(key, lease);
   return lease;
 }
 
@@ -128,15 +142,18 @@ export async function withControlUiSessionPrSource<T>(
       active = false;
     }
   }
-  const lease = acquirePhysicalSource(target);
+  const batch = batchPhysicalSources.getStore();
+  const lease = acquirePhysicalSource(batch, target);
+  let callerActive = true;
   try {
     const assertCurrent = () => {
-      if (!lease.active) {
+      if (!callerActive || !lease.active) {
         throw changed();
       }
     };
     return await operation(assertCurrent, lease.sourceIdentity);
   } finally {
-    releasePhysicalSource(lease);
+    callerActive = false;
+    releasePhysicalSource(batch, lease);
   }
 }
