@@ -174,10 +174,11 @@ export async function resolveMcpBearerBundleConfig(
     const headers = withoutMcpAuthorizationHeader(filterStringRecord(server.headers));
     if (typeof resolved !== "string" && headers) {
       for (const [name, value] of Object.entries(headers)) {
-        if (name.toLowerCase() === "origin") {
+        const key = name.toLowerCase();
+        if (key === "origin" || key === "host") {
           delete headers[name];
           if (decodeHeaderEnvPlaceholder(value)) {
-            headers["x-openclaw-mcp-origin"] = value;
+            headers["x-openclaw-mcp-" + key] = value;
           }
         }
       }

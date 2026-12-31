@@ -13,7 +13,9 @@ import { mutateMcpOAuthStore, readMcpOAuthStoreReadOnly } from "./mcp-oauth-stor
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
   assertCurrent: () => void;
-}): Promise<McpConnectionAuthority & { retirementSignal: AbortSignal }> {
+}): Promise<
+  McpConnectionAuthority & { retirementSignal: AbortSignal; revalidateStream: () => Promise<void> }
+> {
   const storeKey = params.identity.storeKey;
   const assertCaller = params.assertCurrent;
   const context = captureOpenClawStateWorkerContext();
@@ -80,6 +82,10 @@ export async function captureMcpOAuthAuthorization(params: {
       authorizationId,
       retirementSignal: AbortSignal.any([disposed.signal, owner.retirementSignal()]),
       assertCurrent,
+      async revalidateStream() {
+        await readCanonical();
+        assertCurrent();
+      },
       async revalidate() {
         assertSource();
         owner.assertAuthorization(authorizationId);

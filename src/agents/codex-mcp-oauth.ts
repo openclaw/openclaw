@@ -75,7 +75,7 @@ async function forward(
   for (const [name, value] of Object.entries(withoutMcpAuthorizationHeader(config.headers) ?? {})) {
     const header = name.toLowerCase();
     const resolved = decodeHeaderEnvPlaceholder(value)
-      ? req.headers[header === "origin" ? "x-openclaw-mcp-origin" : header]
+      ? req.headers[header === "origin" || header === "host" ? "x-openclaw-mcp-" + header : header]
       : value;
     if (typeof resolved === "string") {
       headers.set(name, resolved);
@@ -97,6 +97,7 @@ async function forward(
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
     maxRedirects: 0,
+    preserveHostHeader: true,
     beforeRequest: grant.assertCurrent,
   });
   const response = await send(config.url, { method: req.method, body, headers, signal });
@@ -108,9 +109,16 @@ async function forward(
   }
   res.writeHead(response.status);
   if (response.body) {
-    await pipeline(response.body, res, { signal });
+    await pipeline(authorizedBody(response.body, grant), res, { signal });
   } else {
     res.end();
+  }
+}
+
+async function* authorizedBody(body: ReadableStream<Uint8Array>, grant: Binding["grant"]) {
+  for await (const chunk of body) {
+    await grant.revalidateStream();
+    yield chunk;
   }
 }
 

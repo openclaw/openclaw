@@ -16,6 +16,7 @@ import { clearMcpOAuthCredentials, resolveMcpOAuthAccessToken } from "./mcp-oaut
 import { withMcpOAuthTempHome as withTempHome } from "./mcp-oauth.test-harness.js";
 import {
   saveMcpOAuthAccessTokenForTest,
+  seedMcpOAuthStoreForTest,
   withMcpOAuthProviderForTest,
   withMcpOAuthTestLease,
 } from "./mcp-oauth.test-support.js";
@@ -45,12 +46,15 @@ describe("MCP OAuth provider", () => {
       using httpFetch = vi.spyOn(mcpHttp, "buildMcpOAuthHttpFetch");
       const calls: Array<[string | undefined, string | undefined, string | undefined]> = [];
       let status = 200;
+      const streams: http.ServerResponse[] = [];
       const listener = await reserveTestPortListener({
         offsets: [0],
         createListener: () =>
           http.createServer((req, res) => {
             expect(req.headers.origin).toBe("https://app.example.test");
+            expect(req.headers.host).toBe("virtual.example.test");
             if (req.method === "GET") {
+              streams.push(res);
               res.writeHead(200, { "Content-Type": "text/event-stream" });
               res.write("data: ready\n\n");
               return;
@@ -71,7 +75,7 @@ describe("MCP OAuth provider", () => {
       try {
         const url = "http://127.0.0.1:" + listener.claim.port + "/resource";
         const identity = operatorMcpOAuthIdentity("docs", url);
-        const project = async (sessionId = "fixture") => {
+        const project = async (sessionId = "fixture", host = "virtual.example.test") => {
           const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
             {
               mcp: {
@@ -80,7 +84,7 @@ describe("MCP OAuth provider", () => {
                     url,
                     auth: "oauth",
                     sslVerify: false,
-                    headers: { oRiGiN: "https://app.example.test" },
+                    headers: { oRiGiN: "https://app.example.test", hOsT: host },
                   },
                 },
               },
@@ -93,6 +97,9 @@ describe("MCP OAuth provider", () => {
           assert(headers && typeof headers === "object" && !Array.isArray(headers));
           assert(typeof entry.url === "string" && typeof headers.Authorization === "string");
           expect(Object.keys(headers)).toEqual(["Authorization"]);
+          if (host.startsWith("$")) {
+            expect(entry.env_http_headers).toEqual({ "x-openclaw-mcp-host": "FIXTURE_HOST" });
+          }
           return { endpoint: entry.url, authorization: headers.Authorization };
         };
         const openStream = async (route: Awaited<ReturnType<typeof project>>) => {
@@ -116,6 +123,7 @@ describe("MCP OAuth provider", () => {
               "content-type": "application/json",
               cookie: "not-upstream",
               "mcp-param-tenant": "fixture-tenant",
+              "x-openclaw-mcp-host": "virtual.example.test",
             },
             body: JSON.stringify({
               jsonrpc: "2.0",
@@ -186,14 +194,28 @@ describe("MCP OAuth provider", () => {
         expect((await send(next.endpoint, next.authorization)).ok).toBe(false);
         const restored = await project();
         expect(restored.authorization).not.toBe(next.authorization);
+        const readers = await Promise.all([openStream(restored), openStream(restored)]);
+        const ended = readers.map(async (reader) => {
+          await expect(reader.read()).rejects.toThrow();
+        });
+        seedMcpOAuthStoreForTest(identity.storeKey, {
+          ...(await readMcpOAuthStore(identity.storeKey)),
+          authorizationId: "foreign-grant",
+        });
+        for (const stream of streams.slice(-2)) {
+          stream.write("data: must-not-arrive\n\n");
+        }
+        await Promise.all(ended);
+        const current = await project("fixture", "${FIXTURE_HOST}");
+        expect((await send(current.endpoint, current.authorization)).status).toBe(200);
         client.abort();
         expect(
-          await send(restored.endpoint, restored.authorization).then(
+          await send(current.endpoint, current.authorization).then(
             (response) => response.ok,
             () => false,
           ),
         ).toBe(false);
-        expect(calls).toHaveLength(6);
+        expect(calls).toHaveLength(7);
       } finally {
         client.abort();
         listener.listener.closeAllConnections();
