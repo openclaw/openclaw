@@ -323,6 +323,39 @@ it("retains model context navigation snapshots across interleaved sessions on on
     }
   }));
 
+it("stops reading omitted images at four times the byte limit", () =>
+  withOpenClawTestState({ label: "omitted-image-read" }, async (state) => {
+    const scope = await seedScope(state, "omitted-image-read");
+    const photos = Array.from({ length: 12 }, (_, index) => ({
+      type: "message",
+      id: `photo-${index}`,
+      parentId: index === 0 ? null : `photo-${index - 1}`,
+      message: {
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(2000), mimeType: "image/png" }],
+        timestamp: index + 1,
+      },
+    }));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: "omitted-image-read", version: 3 },
+      ...photos,
+      {
+        type: "custom",
+        id: "marker",
+        parentId: "photo-11",
+        customType: IMAGE_OMISSION_CUSTOM_TYPE,
+        data: { omissions: photos.map(({ id }) => ({ id, savedBytes: 2000 })) },
+      },
+    ]);
+    const context = readSessionTranscriptModelContext(scope, undefined, {
+      maxBytes: 4096,
+      maxEvents: 30,
+    });
+    const read = context.events.filter((event) => (event as { type?: string }).type === "message");
+    expect(read.length).toBeGreaterThan(1);
+    expect(read.length * 2000).toBeLessThanOrEqual(4096 * 4);
+  }));
+
 it("counts the notice for a tool result whose images were already omitted", () =>
   withOpenClawTestState({ label: "omitted-image-notice" }, async (state) => {
     const scope = await seedScope(state, "omitted-image-notice");

@@ -9,6 +9,7 @@ import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/h
 import { retireRuntimeContextPromptUpdate } from "../../../packages/agent-core/src/operator-messages.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
+import { MAX_LOADED_HISTORY_RATIO } from "./session-bounded-context-selection.js";
 import type {
   SessionModelContextLimits,
   SessionTranscriptModelContext,
@@ -82,11 +83,21 @@ export function projectSessionModelContext(
 ): SessionTranscriptModelContext {
   const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
   const pending = collectSessionPendingBackgroundResultRequests(entries);
+  const omittedImageBytes = new Map<ContextEntry, number>();
+  let omittedBytesLeft = limits ? limits.maxBytes * (MAX_LOADED_HISTORY_RATIO - 1) : 0;
+  for (const { entry, imageOmission } of limits ? requests.toReversed() : []) {
+    omittedBytesLeft -= imageOmission?.savedBytes ?? 0;
+    if (omittedBytesLeft < 0) {
+      break;
+    }
+    omittedImageBytes.set(entry, imageOmission?.savedBytes ?? 0);
+  }
   const readSizes = (sized: readonly ModelContextRequest[]) => {
     const sizes = readModelEntrySizes(sized);
-    for (const { entry, imageOmission, toolResultOmission } of sized) {
-      if (imageOmission && toolResultOmission === undefined) {
-        sizes.set(entry, Math.max(0, sizes.get(entry)! - imageOmission.savedBytes));
+    for (const { entry, toolResultOmission } of sized) {
+      const savedBytes = omittedImageBytes.get(entry);
+      if (savedBytes && toolResultOmission === undefined) {
+        sizes.set(entry, Math.max(0, sizes.get(entry)! - savedBytes));
       }
     }
     return sizes;

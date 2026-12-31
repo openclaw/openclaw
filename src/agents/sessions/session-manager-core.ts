@@ -749,8 +749,13 @@ export class SessionManagerCore extends SessionManagerNavigation {
       leafId: branch.at(-1)?.id,
       boundaryId: boundary?.id,
     };
+    const loadedBytes = bytes + this.countOmittedImageBytes(branch);
     return {
-      shouldCompact: truncated || bytes >= maxBytes * 0.8 || events >= maxEvents * 0.8,
+      shouldCompact:
+        truncated ||
+        bytes >= maxBytes * 0.8 ||
+        loadedBytes >= maxBytes * MAX_LOADED_HISTORY_RATIO * 0.8 ||
+        events >= maxEvents * 0.8,
       historyDropped,
     };
   }
@@ -822,15 +827,21 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
     const branch = this[sessionManagerReadTranscriptBranch]();
     const live = branch.slice(this.resolveLiveHistoryStart(branch));
-    const omitted = collectImageOmissions(branch);
-    const omittedBytes = live.reduce(
-      (total, { id }) => total + (omitted.get(id)?.savedBytes ?? 0),
-      0,
-    );
-    if (stored.bytes + omittedBytes > maxBytes * MAX_LOADED_HISTORY_RATIO) {
+    const loadedBytes = stored.bytes + this.countOmittedImageBytes(branch);
+    if (loadedBytes >= maxBytes * MAX_LOADED_HISTORY_RATIO * 0.8) {
       return undefined;
     }
-    return planImageOmissions(live, new Set(omitted.keys()), stored.bytes - maxBytes * 0.4);
+    const omitted = new Set(collectImageOmissions(branch).keys());
+    return planImageOmissions(live, omitted, stored.bytes - maxBytes * 0.4);
+  }
+
+  private countOmittedImageBytes(branch: readonly SessionEntry[]): number {
+    const omitted = collectImageOmissions(branch);
+    return omitted.size === 0
+      ? 0
+      : branch
+          .slice(this.resolveLiveHistoryStart(branch))
+          .reduce((total, { id }) => total + (omitted.get(id)?.savedBytes ?? 0), 0);
   }
 
   /**

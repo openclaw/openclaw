@@ -1087,14 +1087,15 @@ describe("history guard compaction at the request boundary", () => {
   });
 
   it.each([
-    ["leaves more photos out while the loaded history stays small", 20, false],
-    ["summarizes when the omitted photos make the loaded history too large", 60, true],
-  ] as const)("%s", async (_name, omittedPhotos, summarizes) => {
+    ["leaves more photos out while the loaded history stays small", 20, 11, false],
+    ["summarizes when the omitted photos make the loaded history too large", 60, 11, true],
+    ["summarizes when the photos left out earlier alone fill the loaded history", 60, 0, true],
+  ] as const)("%s", async (_name, omittedPhotos, otherPhotos, summarizes) => {
     const limits = { maxBytes: 524_288, maxEvents: 1_000 };
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
     const { scope, writer } = await stored();
     const omissions: Array<{ id: string; savedBytes: number }> = [];
-    for (let turn = 0; turn < omittedPhotos + 11; turn++) {
+    for (let turn = 0; turn < omittedPhotos + otherPhotos; turn++) {
       const id = await writer.appendMessageAsync({
         role: "user",
         content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
