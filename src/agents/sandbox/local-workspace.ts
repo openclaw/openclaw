@@ -369,8 +369,6 @@ export function bindLocalSandboxWorkspace(
         ...(probe
           ? {
               [sandboxSurvivors]: {
-                // Container state remains observable after the projection expires.
-                confirmStopped: survivors?.confirmStopped,
                 probe: async () => {
                   const running =
                     !groupFinished &&

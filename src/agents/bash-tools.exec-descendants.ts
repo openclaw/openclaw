@@ -8,7 +8,6 @@ import { adoptExecSurvivors, adoptSandboxGroup } from "./bash-process-adopted.js
 import { appendOutput, type ProcessSession } from "./bash-process-registry.js";
 import { joinExecFailureOutput, type ExecProcessOutcome } from "./bash-tools.exec-output.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
-import { SandboxScanUnavailableError } from "./sandbox/process-cleanup.js";
 
 const UNCONFIRMED_DESCENDANT_CLEANUP_NOTE =
   "OpenClaw could not confirm that every process started by this command stopped; a detached process (such as a daemon or tmux server) may still be running. Use background: true for long-running services.";
@@ -38,7 +37,6 @@ export async function settleSandboxDescendants(
   handOff: () => (() => void) | undefined,
   onSettled: (result: "stopped" | (() => Promise<StopOutcome>)) => void,
   processToolAvailable: boolean,
-  onScanUnavailable: () => void,
 ): Promise<ExecProcessOutcome> {
   let uncertain = earlyStopFailed;
   try {
@@ -47,18 +45,7 @@ export async function settleSandboxDescendants(
       onSettled("stopped");
       return outcome;
     }
-  } catch (error) {
-    if (error instanceof SandboxScanUnavailableError) {
-      // A permanent capability gap cannot be resolved by polling the same backend.
-      // Do not acknowledge any failed Stop: its result remains with the launcher.
-      onScanUnavailable();
-      return withNote(
-        session,
-        outcome,
-        warnings,
-        "Sandbox child tracking unavailable: the image needs tr and grep. Inspect the sandbox manually for remaining processes.",
-      );
-    }
+  } catch {
     uncertain = true;
   }
   if (!earlyStopFailed && (session.requestCancelled || session.cancellationRequested)) {
@@ -70,6 +57,7 @@ export async function settleSandboxDescendants(
   }
   const group = adoptSandboxGroup(session, probe, terminate, handOff());
   group.cleanupUncertain = uncertain;
+  session.survivorGroup = group;
   onSettled(group.adopted!.stop);
   const note = uncertain
     ? "Sandbox processes may still be running"

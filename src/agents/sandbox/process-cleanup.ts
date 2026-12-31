@@ -5,27 +5,6 @@ import { sandboxSurvivors, type SandboxSurvivors } from "./process-survivors.js"
 const SANDBOX_PROCESS_REAP_TIMEOUT_MS = 4_500;
 const SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE = 75;
 const SANDBOX_EXEC_MARKER = "CODEX_SANDBOX_EXEC_ID";
-const SCAN_UNAVAILABLE_EXIT_CODE = 69;
-const SCAN_UNAVAILABLE_MESSAGE = "Sandbox process scan requires tr and grep";
-
-export class SandboxScanUnavailableError extends Error {
-  constructor() {
-    super(
-      `${SCAN_UNAVAILABLE_MESSAGE}. Cleanup is unconfirmed. Inspect remaining processes manually, then install tr and grep in the image and recreate the sandbox.`,
-    );
-    this.name = "SandboxScanUnavailableError";
-  }
-}
-
-export function checkScanCapability(result: { code: number | null; stderr: Buffer }) {
-  // A backend exit code alone does not prove the image lacks scanner tools.
-  if (
-    result.code === SCAN_UNAVAILABLE_EXIT_CODE &&
-    result.stderr.toString("utf8").trim() === SCAN_UNAVAILABLE_MESSAGE
-  ) {
-    throw new SandboxScanUnavailableError();
-  }
-}
 
 export function prepareSandboxProcessCleanup(
   backend: SandboxBackendHandle,
@@ -41,7 +20,6 @@ export function createSandboxProcessCleanup(
   runShellCommand: SandboxBackendHandle["runShellCommand"],
   env: Record<string, string>,
   runTermination: SandboxBackendHandle["runShellCommand"] = runShellCommand,
-  confirmStopped?: (signal: AbortSignal) => Promise<boolean>,
 ): {
   env: Record<string, string>;
   [sandboxSurvivors]?: SandboxSurvivors;
@@ -52,12 +30,6 @@ export function createSandboxProcessCleanup(
   return {
     ...createShellCleanup(runShellCommand, env, { marker, runTermination }),
     [sandboxSurvivors]: {
-      ...(confirmStopped
-        ? {
-            confirmStopped: () =>
-              confirmStopped(AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS)),
-          }
-        : {}),
       probe: async () => {
         const result = await runTermination({
           // Nonzero exits trigger the container adapter's stopped-container fallback.
@@ -66,7 +38,6 @@ export function createSandboxProcessCleanup(
           allowFailure: true,
           signal: AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS),
         });
-        checkScanCapability(result);
         if (result.code !== 0) {
           throw new Error("Could not check sandbox process completion");
         }
@@ -98,9 +69,6 @@ function createShellCleanup(
         allowFailure: true,
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (container) {
-        checkScanCapability(result);
-      }
       if (result.code === SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE) {
         return false;
       }
@@ -126,9 +94,6 @@ function createShellCleanup(
         }
         throw error;
       }
-      if (container) {
-        checkScanCapability(result);
-      }
       if (result.code !== 0) {
         const detail =
           result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim();
@@ -143,26 +108,33 @@ function createShellCleanup(
 
 // Open each environment on the brace group: an unrelated UID may deny the
 // open even when test -r succeeds. Once open, a failed tr is a scanner error.
-const SANDBOX_REMOTE_SCAN = `
-if ! command -v tr >/dev/null || ! command -v grep >/dev/null; then
-  echo "${SCAN_UNAVAILABLE_MESSAGE}" >&2
-  exit ${SCAN_UNAVAILABLE_EXIT_CODE}
-fi
+// Images without tr or grep use shell builtins. read drops NULs, so match the
+// unique marker as a substring; builtins alone are too slow for large environments.
+const SANDBOX_REMOTE_SCAN = String.raw`
+has_marker() {
+  if command -v tr >/dev/null && command -v grep >/dev/null; then
+    entries="$(tr '\0' '\n')" || return 2
+    printf '%s\n' "$entries" | grep -Fqx "$1"
+    return
+  fi
+  while IFS= read -r entry || [ -n "$entry" ]; do
+    case "$entry" in *"$1"*) return 0 ;; esac
+  done
+  return 1
+}
 find_owned_pids() {
   for pid_dir in /proc/[0-9]*; do
     [ "$pid_dir" != '/proc/[0-9]*' ] || return 1
     env_file="$pid_dir/environ"
     {
-      entries="$(tr '\\0' '\\n')" || {
-        [ ! -e "$env_file" ] && continue
-        return 1
-      }
+      has_marker "$1"
+      found=$?
     } 2>/dev/null < "$env_file" || continue
-    if printf '%s\\n' "$entries" | grep -Fqx "$1"; then
-      printf '%s\\n' "\${pid_dir##*/}"
-    else
-      [ "$?" -eq 1 ] || return 1
-    fi
+    case "$found" in
+      0) printf '%s\n' "${"$"}{pid_dir##*/}" ;;
+      1) ;;
+      *) [ ! -e "$env_file" ] || return 1 ;;
+    esac
   done
   return 0
 }

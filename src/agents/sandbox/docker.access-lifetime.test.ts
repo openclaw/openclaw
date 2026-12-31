@@ -10,7 +10,6 @@ import {
 } from "./container-lifecycle.js";
 import { createDockerSandboxBackend } from "./docker-backend.js";
 import { DOCKER_SANDBOX_ENGINE, ensureSandboxContainer } from "./docker.js";
-import { SandboxScanUnavailableError } from "./process-cleanup.js";
 import { getSandboxSurvivors } from "./process-survivors.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
 
@@ -509,25 +508,6 @@ it("discards stopped custody when the generation was restarted outside its owner
   expectProtected(containerName, 1);
 });
 
-it("preserves a missing scanner diagnostic when inspection is unavailable", async () => {
-  const owner = source();
-  const backend = await createDockerSandboxBackend(provision(owner), owner.authority);
-  const cleanup = backend.prepareProcessCleanup!({});
-  const priorInspections = calls("inspect").length;
-  fixture.inspectState = async () => {
-    throw new Error("engine connection refused");
-  };
-  const missing = {
-    code: 69,
-    stdout: Buffer.alloc(0),
-    stderr: Buffer.from("Sandbox process scan requires tr and grep\n"),
-  };
-  vi.mocked(execContainerRaw).mockResolvedValueOnce(missing).mockResolvedValueOnce(missing);
-  await expect(getSandboxSurvivors(cleanup)!.probe()).rejects.toThrow(SandboxScanUnavailableError);
-  await expect(cleanup.terminate()).rejects.toThrow(SandboxScanUnavailableError);
-  expect(calls("inspect")).toHaveLength(priorInspections);
-});
-
 it("returns running then empty survivor probes without inspecting the container", async () => {
   const owner = source();
   const backend = await createDockerSandboxBackend(provision(owner), owner.authority);
@@ -544,21 +524,6 @@ it("returns running then empty survivor probes without inspecting the container"
   await expect(survivors.probe()).resolves.toBe(false);
   expect(execContainerRaw).toHaveBeenCalledTimes(2);
   expect(calls("inspect")).toHaveLength(priorInspections);
-});
-
-it("confirms only a verified stop of the bound container without executing a scan", async () => {
-  const owner = source();
-  const backend = await createDockerSandboxBackend(provision(owner), owner.authority);
-  const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
-  const container = fixture.containers.get(backend.runtimeId)!;
-  await expect(survivors.confirmStopped!()).resolves.toBe(false);
-  container.running = false;
-  fixture.terminalState = "unreachable";
-  await expect(survivors.confirmStopped!()).resolves.toBe(false);
-  fixture.terminalState = "stopped";
-  await expect(survivors.confirmStopped!()).resolves.toBe(true);
-  expect(calls("inspect").at(-1)?.at(-1)).toBe(container.id);
-  expect(execContainerRaw).not.toHaveBeenCalled();
 });
 
 it("settles old targeted cleanup from its own termination receipt after same-ID restart", async () => {
@@ -592,7 +557,6 @@ it("settles old targeted cleanup from its own termination receipt after same-ID 
     const restarted = await createBackend(source());
     expect(restarted.runtimeId).toBe(backend.runtimeId);
     expect(fixture.containers.get(restarted.runtimeId)?.running).toBe(true);
-    await expect(getSandboxSurvivors(cleanup)!.confirmStopped!()).resolves.toBe(true);
     inspection.release();
     await expect(pending).resolves.toBeUndefined();
     await expect(restarted.prepareProcessCleanup!({}).terminate()).rejects.toThrow("exec failed");

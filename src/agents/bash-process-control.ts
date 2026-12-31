@@ -133,7 +133,7 @@ export function isConfirmedRequestedStop(session: ProcessSession): boolean {
   return (
     session.cancellationRequested === true &&
     session.exitReason === "manual-cancel" &&
-    session.cleanupUncertain !== true &&
+    session.survivorGroup?.exited !== false &&
     session.finalizationFailed !== true
   );
 }

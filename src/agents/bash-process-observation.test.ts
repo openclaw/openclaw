@@ -15,7 +15,6 @@ import {
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
-import { createProcessTool } from "./bash-tools.process.js";
 
 const { cancel } = vi.hoisted(() => ({ cancel: vi.fn(() => true) }));
 vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => ({ cancel }) }));
@@ -106,35 +105,6 @@ it("bounds encoded output and rows without consuming agent output or crossing gl
   global.agentId = undefined;
   expect(readBackgroundProcesses({ ...readGlobal, agentId: "main" }).processes).toEqual([]);
   expect(readBackgroundProcessActivity({ ...readGlobal, agentId: "main" }).count).toBe(0);
-});
-
-it("reports an uncertain launcher stop until cleanup is confirmed", async () => {
-  const session = seed("launcher");
-  session.cancellationRequested = true;
-  session.cleanupUncertain = true;
-  appendOutput(session, "stdout", "Retry process kill recovery-id");
-  markExited(session, 0, null, "completed", "manual-cancel");
-  const tool = createProcessTool({ scopeKey: session.scopeKey });
-  const poll = () => tool.execute("poll", { action: "poll", sessionId: session.id, timeout: 0 });
-  const list = () => tool.execute("list", { action: "list" });
-
-  expect(readBackgroundProcesses(scope).processes[0]).toMatchObject({
-    status: "failed",
-    canStop: false,
-    tail: expect.stringContaining("recovery-id"),
-  });
-  const result = await poll();
-  expect(result.details).toMatchObject({ status: "failed" });
-  expect(result.details).not.toHaveProperty("finalizationFailed");
-  expect(JSON.stringify(result.content)).toContain("Stop not confirmed");
-  const listing = await list();
-  expect(listing.details).toMatchObject({ sessions: [{ status: "failed" }] });
-  expect(JSON.stringify(listing.content)).toContain("retry instructions");
-
-  session.cleanupUncertain = false;
-  expect(readBackgroundProcesses(scope).processes[0]?.status).toBe("killed");
-  expect(JSON.stringify((await poll()).content)).toContain("stopped by request");
-  expect(JSON.stringify((await list()).content)).toContain("stopped by request");
 });
 
 it.each([

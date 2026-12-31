@@ -211,42 +211,6 @@ function sandboxStopFailure(error: unknown): string {
   return "sandbox backend could not confirm cleanup";
 }
 
-// A missing scanner cannot identify a worker. Keep only a read-only recovery
-// handle in the same registry as other unsettled groups, never on launcher output.
-export function adoptUnconfirmedSandbox(parent: ProcessSession, confirm: () => Promise<boolean>) {
-  const launcher = new WeakRef(parent);
-  const group = adoptSurvivor(parent, { command: "Unconfirmed sandbox cleanup" }, (onExit) => {
-    let done = false;
-    return {
-      async stop(): Promise<StopOutcome> {
-        if (!done) {
-          if (!(await confirm().catch(() => false))) {
-            return {
-              status: "uncertain",
-              reason: "Stop the original sandbox manually, then retry Stop on this cleanup session",
-            };
-          }
-          done = true;
-          unregister();
-          const owner = launcher.deref();
-          if (owner) {
-            owner.cleanupUncertain = false;
-          }
-          onExit();
-        }
-        return { status: "stopped" };
-      },
-    };
-  })!;
-  const unregister = registerSandboxStop(group.adopted!.stop);
-  parent.cleanupUncertain = true;
-  group.cleanupUncertain = true;
-  const note = `\nSandbox cleanup unconfirmed. Stop the original sandbox manually, then retry Stop on cleanup session ${group.id}.\n`;
-  appendOutput(parent, "stderr", note);
-  appendOutput(group, "stderr", note);
-  return group.adopted!.stop;
-}
-
 export function adoptSandboxGroup(
   parent: ProcessSession,
   probe: () => Promise<boolean>,

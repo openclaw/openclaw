@@ -16,17 +16,6 @@ If you upgrade from the older Bookworm images, build the trixie images before yo
 sandboxes. Custom image settings do not change. To switch a custom image, update the setting
 and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
 
-For custom Docker and Podman images, include `tr` and `grep` on the sandbox user's `PATH`.
-Container cleanup uses both to identify children of a command. Without them,
-exec can warn that child tracking is unavailable. SDK callers using
-`prepareSandboxProcessCleanup` should treat a rejected `interrupt` or `terminate`
-as unconfirmed cleanup, not proof that the command has stopped. Backends without a cleanup
-hook retain best-effort shell cleanup and do not provide container child tracking.
-
-If the scan reports missing tools, inspect the running sandbox and stop any
-remaining workers manually. Save needed files before rebuilding the image with
-both tools and [recreating the sandbox](/cli/sandbox#openclaw-sandbox-recreate).
-
 <Steps>
   <Step title="Build the default image">
     From an npm install, set `agents.defaults.sandbox.mode` to `non-main` or `all`, then run:

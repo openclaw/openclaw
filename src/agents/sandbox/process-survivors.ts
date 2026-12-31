@@ -4,7 +4,6 @@ export const sandboxSurvivors = Symbol("sandboxSurvivors");
 
 export type SandboxSurvivors = {
   probe: () => Promise<boolean>;
-  confirmStopped?: () => Promise<boolean>;
   retain?: () => () => void;
 };
 

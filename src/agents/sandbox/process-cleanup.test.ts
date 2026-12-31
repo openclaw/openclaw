@@ -3,11 +3,7 @@ import { chownSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import {
-  createSandboxProcessCleanup,
-  prepareSandboxProcessCleanup,
-  SandboxScanUnavailableError,
-} from "./process-cleanup.js";
+import { createSandboxProcessCleanup, prepareSandboxProcessCleanup } from "./process-cleanup.js";
 import { sandboxSurvivors } from "./process-survivors.js";
 
 it("keeps internal survivor metadata out of SDK cleanup key maps", () => {
@@ -43,7 +39,7 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     await expect(cleanup.terminate()).resolves.toBeUndefined();
   });
 
-  function fixture(preamble = "") {
+  function fixture(preamble = "", neighbor = (marker: string) => `${marker}-extra`) {
     const signals: string[] = [];
     const cleanup = createSandboxProcessCleanup(async ({ script, args = [] }) => {
       const cwd = mkdtempSync(join(tmpdir(), "sandbox-scan-"));
@@ -53,7 +49,7 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
         mkdirSync(join(cwd, "proc/123"), { recursive: true });
         writeFileSync(join(cwd, "proc/123/environ"), `OTHER=value\0${args[0]}\0`);
         mkdirSync(join(cwd, "proc/456"));
-        writeFileSync(join(cwd, "proc/456/environ"), `${args[0]}-extra\0`);
+        writeFileSync(join(cwd, "proc/456/environ"), `${neighbor(args[0]!)}\0`);
         // Root bypasses mode 000. Run the shell as an unprivileged fixture owner.
         const uid = process.getuid?.() === 0 ? 65534 : undefined;
         if (uid !== undefined) {
@@ -102,22 +98,22 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
   });
 
   it.each([
-    ["tr", "grep() { return 0; }"],
-    ["grep", "tr() { return 0; }"],
-  ])("reports missing %s without confirming an empty group", async (_, available) => {
-    const { cleanup, signals } = fixture(`PATH=/nonexistent\n${available}`);
-    await expect(cleanup[sandboxSurvivors]!.probe()).rejects.toThrow(SandboxScanUnavailableError);
-    for (const attempt of [() => cleanup.interrupt(1_000), () => cleanup.terminate()]) {
-      await expect(attempt()).rejects.toThrow(
-        /requires tr and grep.*unconfirmed.*recreate the sandbox/,
-      );
-    }
-    expect(signals).toEqual([]);
-  });
-
-  it("keeps unrelated backend failures retryable even with the unavailable exit code", async () => {
-    const { cleanup } = fixture("exit 69");
-    await expect(cleanup[sandboxSurvivors]!.probe()).rejects.toThrow("Could not check");
+    ["tr", "grep() { return 2; }"],
+    ["grep", "tr() { return 2; }"],
+    ["both tools", ""],
+  ])("finds and stops only marked processes without %s", async (_, available) => {
+    const { cleanup, signals } = fixture(
+      `PATH=/nonexistent\n${available}`,
+      // Builtins match the unique marker as a substring, so use another command's marker.
+      (marker) => `${marker.slice(0, -1)}_`,
+    );
+    await expect(cleanup[sandboxSurvivors]!.probe()).resolves.toBe(true);
+    await expect(cleanup.interrupt(1_000)).resolves.toBe(true);
+    await expect(cleanup.terminate()).resolves.toBeUndefined();
+    expect(signals).toEqual(["running", "-INT 123", "-TERM 123", "-KILL 123"]);
+    const missing = fixture('PATH=/nonexistent\nset -- "$1-missing"');
+    await expect(missing.cleanup[sandboxSurvivors]!.probe()).resolves.toBe(false);
+    expect(missing.signals).toEqual([]);
   });
 
   it.each([

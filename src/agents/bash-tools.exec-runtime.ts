@@ -45,7 +45,6 @@ import {
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
-import { adoptUnconfirmedSandbox } from "./bash-process-adopted.js";
 import { createProcessSessionId } from "./bash-process-id.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -87,7 +86,6 @@ import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
-import { SandboxScanUnavailableError } from "./sandbox/process-cleanup.js";
 import { getSandboxSurvivors } from "./sandbox/process-survivors.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
@@ -453,8 +451,6 @@ export async function runExecProcess({
   let prepareSandboxCurrent: (() => Promise<void>) | undefined;
   let sandboxPrepared = false;
   let retainSandboxGroup: (() => () => void) | undefined;
-  let scanUnavailable = false;
-  let confirmSandboxStopped: (() => Promise<boolean>) | undefined;
   let probeSandboxProcess: (() => Promise<boolean>) | undefined;
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
@@ -553,9 +549,6 @@ export async function runExecProcess({
             releasePendingStop = undefined;
           },
           opts.processContinuationAvailable !== false,
-          () => {
-            scanUnavailable = true;
-          },
         );
       }
       await sandboxTermination;
@@ -568,20 +561,11 @@ export async function runExecProcess({
       ]);
       const termination = sandboxTermination ? await sandboxTermination : undefined;
       const failedStop = termination && !sandboxTerminationHandled ? termination : undefined;
-      const missingScanner = failedStop?.error instanceof SandboxScanUnavailableError;
-      // Only a failed Stop or waiting drain needs a recovery owner. A successful
-      // Stop supersedes the scan warning; artifact failures remain independent.
-      const recovery =
-        missingScanner ||
-        (scanUnavailable && (failedStop || (session.requestCancelled && !sandboxTermination)))
-          ? confirmSandboxStopped
-          : undefined;
-      const retryCleanup = recovery ? adoptUnconfirmedSandbox(session, recovery) : undefined;
-      releasePendingStop?.(retryCleanup);
+      releasePendingStop?.();
       releasePendingStop = undefined;
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
-        ...(failedStop && !recovery ? [failedStop.error] : []),
+        ...(failedStop ? [failedStop.error] : []),
       ];
       if (artifacts.status === "rejected") {
         errors.push(artifacts.reason);
@@ -641,7 +625,6 @@ export async function runExecProcess({
       const survivors = getSandboxSurvivors(cleanup);
       retainSandboxGroup = survivors?.retain;
       probeSandboxProcess = survivors?.probe;
-      confirmSandboxStopped = survivors?.confirmStopped;
       const backendExecSpec = await opts.sandbox.buildExecSpec({
         command: execCommand,
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,
