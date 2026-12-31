@@ -611,8 +611,52 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
+    name: "keep a URL-less webhook's existing chat fallback on an unrelated edit",
+    initial: { delivery: primary },
+    config: { failureAlert: { mode: "webhook", channel: "telegram", threadId: 41 } },
+    patch: { description: "Unrelated edit" },
+    expected: { to: a, threadId: 41 },
+  },
+  {
+    name: "keep a higher-priority job chat when its nested webhook switches without a report recipient",
+    initial: {
+      sessionKey: "agent:main:telegram:direct:123",
+      delivery: {
+        mode: "announce",
+        channel: "last",
+        failureDestination: nestedWebhook.failureDestination,
+      },
+      failureAlert: { channel: "telegram", to: b, threadId: 55 },
+    },
+    config: { failureAlert: { mode: "webhook", to: notify } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: b, threadId: 55 },
+  },
+  {
+    name: "keep a higher-priority job webhook when its nested route switches without a report recipient",
+    initial: {
+      sessionKey: "agent:main:telegram:direct:123",
+      delivery: {
+        mode: "announce",
+        channel: "last",
+        failureDestination: nestedWebhook.failureDestination,
+      },
+      failureAlert: { mode: "webhook", to: "https://example.test/job" },
+    },
+    config: { failureAlert: { mode: "webhook", to: notify } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: "https://example.test/job" },
+  },
+  {
     name: "discard an unroutable webhook channel after switching the only URL to chat",
     initial: { delivery: nestedWebhook },
+    config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+  },
+  {
+    name: "discard unusable webhook selectors beneath a mode-only job alert",
+    initial: { delivery: nestedWebhook, failureAlert: { mode: "announce" } },
     config: { failureAlert: { mode: "webhook", channel: "slack", threadId: 41 } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: primary,
@@ -827,7 +871,7 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
   }
 });
 
-it.each([{ channel: "last" }, { mode: "announce" }] as const)(
+it.each([undefined, { channel: "last" }, { mode: "announce" }] as const)(
   "keeps the stored webhook for %j until explicitly selecting and saving the report chat",
   async (failureDestination) => {
     const { storePath } = await makeStorePath();

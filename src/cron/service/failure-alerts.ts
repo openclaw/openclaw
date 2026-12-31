@@ -17,7 +17,6 @@ import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins
 import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
-import type { CronFailureDestinationConfig } from "../../config/types.cron.js";
 import {
   operatorRefusalGuidance,
   readOperatorRefusalCause,
@@ -221,7 +220,7 @@ function hasFailureRepairOwner(
   );
 }
 
-function withoutUnroutableWebhook<T extends CronFailureDestinationConfig>(
+function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accountId?: string }>(
   route: T | undefined,
   hasWebhookUrl: boolean,
 ): T | undefined {
@@ -230,10 +229,8 @@ function withoutUnroutableWebhook<T extends CronFailureDestinationConfig>(
   }
   const routable = { ...route };
   delete routable.mode;
-  delete routable.channel;
   delete routable.to;
   delete routable.accountId;
-  delete routable.threadId;
   return routable;
 }
 
@@ -563,11 +560,10 @@ export function retargetFailureDelivery(
       patch = { ...patch, failureAlert };
     }
   }
-  const prior = previous.delivery?.failureDestination;
   const nestedMode = (job: CronStoredJob) =>
     resolveFailureAlertRoute(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
       ?.mode;
-  if ((nested || "agentId" in requested || "sessionKey" in requested) && prior && destination) {
+  if ((nested || "agentId" in requested || "sessionKey" in requested) && destination) {
     const before = nestedMode(previous);
     const after = destination.mode ?? nestedMode(next);
     if (before !== after) {
@@ -589,25 +585,42 @@ export function retargetFailureDelivery(
         }
       }
     }
-    if (before === "webhook" && nested?.mode === "announce" && nestedMode(next) === "webhook") {
+    const jobOwnsTransport =
+      next.failureAlert &&
+      (next.failureAlert.channel !== undefined ||
+        next.failureAlert.to !== undefined ||
+        (next.failureAlert.mode === "webhook" &&
+          resolveFailureAlertRoute(state, next, undefined, false)?.mode === "webhook"));
+    if (before === "webhook" && nested?.mode === "announce" && !jobOwnsTransport) {
       const defaults = resolveCronDeliveryDefaultsScope(
         state.deps.cronConfig,
         next,
         state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
       );
-      const report = resolveCronDeliveryPlan(next, defaults);
-      if (report.mode !== "announce" || !report.to) {
-        throw new Error(
-          "cron failure destination requires a report recipient or an explicit chat destination when switching from webhook to announce",
-        );
-      }
-      for (const field of ["channel", "to", "accountId"] as const) {
-        if (!Object.hasOwn(destination, field)) {
-          destination[field] = report[field];
+      const inherited = resolveCronFailureAlertDefaults(defaults);
+      const unroutableWebhook =
+        inherited?.mode === "webhook" &&
+        ![inherited.to, destination.to].some((to) => normalizeHttpWebhookUrl(to));
+      const needsReport =
+        nestedMode(next) === "webhook" ||
+        (unroutableWebhook &&
+          !destination.to &&
+          (!destination.channel || destination.channel === "last"));
+      if (needsReport) {
+        const report = resolveCronDeliveryPlan(next, defaults);
+        if (report.mode !== "announce" || !report.to) {
+          throw new Error(
+            "cron failure destination requires a report recipient or an explicit chat destination when switching from webhook to announce",
+          );
         }
-      }
-      if (!Object.hasOwn(destination, "threadId") && destination.accountId === report.accountId) {
-        destination.threadId = report.threadId;
+        for (const field of ["channel", "to", "accountId"] as const) {
+          if (!Object.hasOwn(destination, field)) {
+            destination[field] = report[field];
+          }
+        }
+        if (!Object.hasOwn(destination, "threadId") && destination.accountId === report.accountId) {
+          destination.threadId = report.threadId;
+        }
       }
     }
   }
