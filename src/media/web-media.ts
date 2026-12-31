@@ -428,6 +428,16 @@ function resolveImageCompressionGrid(policy?: ImageCompressionPolicy): {
   };
 }
 
+export function passthroughImageType(
+  buffer: Buffer,
+  contentType?: string,
+): "image/gif" | "image/webp" | undefined {
+  if (isAnimatedWebpBuffer(buffer)) {
+    return "image/webp";
+  }
+  return contentType === "image/gif" ? contentType : undefined;
+}
+
 export async function optimizeImageBufferForWebMedia(params: {
   buffer: Buffer;
   contentType?: string;
@@ -438,11 +448,11 @@ export async function optimizeImageBufferForWebMedia(params: {
 }): Promise<WebMediaResult> {
   const baseCap = params.maxBytes ?? maxBytesForKind("image");
   const cap = effectiveImageBytesCap(baseCap, params.imageCompression) ?? baseCap;
-  const isAnimatedWebp = isAnimatedWebpBuffer(params.buffer);
-  let originalContentType = isAnimatedWebp ? "image/webp" : (params.contentType ?? null);
-  if (originalContentType === "image/gif" || isAnimatedWebp) {
+  const passthrough = passthroughImageType(params.buffer, params.contentType);
+  let originalContentType: string | null = passthrough ?? null;
+  if (passthrough) {
     if (params.buffer.length > cap) {
-      const format = isAnimatedWebp ? "Animated WebP" : "GIF";
+      const format = passthrough === "image/webp" ? "Animated WebP" : "GIF";
       throw new ImageOptimizationLimitError(formatCapLimit(format, cap, params.buffer.length), cap);
     }
     assertImageSatisfiesHardDimensionPolicy(params.buffer, params.imageCompression);

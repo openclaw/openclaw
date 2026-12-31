@@ -22,6 +22,7 @@ import {
 import type { ImageCompressionPolicy, WebMediaResult } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
+import { bindLocalImageCheck } from "../agent-tool-availability.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
@@ -298,7 +299,10 @@ export function createImageTool(options?: {
       ? "Inspect image(s) in private model context with the configured model: path accepts one local image path or permitted URL; paths accepts up to maxImages entries (20 by default). Does not display, attach, or send files to the user."
       : "Inspect image(s) in private model context with available vision: path accepts one local image path or permitted URL; paths accepts up to maxImages entries (20 by default). Does not display, attach, or send files to the user.";
 
-  return {
+  const mediaMaxMb = asPositiveFiniteNumber(options?.config?.agents?.defaults?.mediaMaxMb);
+  const byteLimit = (mb = mediaMaxMb) =>
+    mb === undefined ? undefined : Math.floor(mb * 1024 * 1024);
+  const tool: AnyAgentTool = {
     label: "View Image",
     name: "view_image",
     description,
@@ -347,10 +351,7 @@ export function createImageTool(options?: {
           modelOverride,
           maxBytesMb,
         } = resolveMediaAnalysisParams(record, DEFAULT_PROMPT);
-        const maxBytesMbLimit =
-          maxBytesMb ?? asPositiveFiniteNumber(options?.config?.agents?.defaults?.mediaMaxMb);
-        const maxBytes =
-          maxBytesMbLimit === undefined ? undefined : Math.floor(maxBytesMbLimit * 1024 * 1024);
+        const maxBytes = byteLimit(maxBytesMb);
         let imageRoute:
           | { kind: "native" }
           | {
@@ -607,4 +608,27 @@ export function createImageTool(options?: {
         return output;
       }),
   };
+  return bindLocalImageCheck(tool, async (buffer, contentType) => {
+    const media = await import("../../media/web-media.js");
+    const maxBytes = byteLimit();
+    if (buffer.length > media.resolveWebMediaSourceReadCap(maxBytes)) {
+      return false;
+    }
+    // The viewer can shrink static images. Do not encode a second copy just for a hint.
+    if (!media.passthroughImageType(buffer, contentType)) {
+      return true;
+    }
+    const imageCompression = modelHasVision
+      ? undefined
+      : await prepareImageCompressionPolicy({
+          cfg: options?.config,
+          imageModelConfig: explicitImageModelConfig,
+          imageCount: 1,
+          agentDir,
+          workspaceDir: options?.workspaceDir,
+          preparedModelRuntime: options?.preparedModelRuntime,
+        });
+    await media.optimizeImageBufferForWebMedia({ buffer, contentType, maxBytes, imageCompression });
+    return true;
+  });
 }

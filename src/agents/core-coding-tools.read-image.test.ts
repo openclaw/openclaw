@@ -24,8 +24,34 @@ function imageTools(
   root: string,
   bridge?: ReturnType<typeof createHostSandboxFsBridge>,
   mediaMaxMb?: number,
+  modelBytes?: number,
 ) {
-  const config = { agents: { defaults: { imageModel: { primary: "openai/gpt-4o" }, mediaMaxMb } } };
+  const config: import("../config/config.js").OpenClawConfig = {
+    agents: { defaults: { imageModel: { primary: "openai/gpt-4o" }, mediaMaxMb } },
+    models:
+      modelBytes === undefined
+        ? undefined
+        : {
+            providers: {
+              openai: {
+                baseUrl: "https://example.invalid",
+                api: "openai-completions",
+                models: [
+                  {
+                    id: "gpt-4o",
+                    name: "Test vision",
+                    reasoning: false,
+                    input: ["text", "image"],
+                    contextWindow: 128000,
+                    maxTokens: 4096,
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                    mediaInput: { image: { maxBytes: modelBytes } },
+                  },
+                ],
+              },
+            },
+          },
+  };
   const tools = createCoreCodingTools({
     ...prepareCoreToolPolicy({ config }),
     codingRoot: root,
@@ -114,11 +140,23 @@ it("keeps the default source cap for a PNG the viewer can shrink", async () => {
   const root = tempDirs.make("openclaw-read-image-");
   const file = path.join(root, "padded.png");
   await fs.writeFile(file, png);
-  // Leave the decoded image tiny while exceeding four times the 6 MiB output budget.
   await fs.truncate(file, 25 * 1024 * 1024);
   const { withViewer, notice } = imageTools(root);
   finalizeAgentToolAvailability(withViewer);
   expect(await notice("padded.png")).toContain('view_image with {"path":"./padded.png"}');
+});
+
+it("checks the image model byte limit even when there is no media override", async () => {
+  const root = tempDirs.make("openclaw-read-image-");
+  const file = path.join(root, "model.gif");
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  await fs.writeFile(file, gif);
+  const limited = imageTools(root, undefined, undefined, gif.length - 1);
+  finalizeAgentToolAvailability(limited.withViewer);
+  expect(await limited.notice("model.gif")).not.toContain("view_image");
+  const allowed = imageTools(root, undefined, undefined, gif.length);
+  finalizeAgentToolAvailability(allowed.withViewer);
+  expect(await allowed.notice("model.gif")).toContain('view_image with {"path":"./model.gif"}');
 });
 
 it("only suggests a GIF within the viewer's configured byte limit", async () => {

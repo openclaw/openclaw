@@ -63,9 +63,6 @@ export function prepareCoreToolPolicy(
       workspaceOnly || (sessionPolicy?.applyPatchWorkspaceOnly ?? patch?.workspaceOnly === true),
     applyPatchContainmentSource,
     imageSanitization: resolveImageSanitizationLimits(options.config),
-    ...(options.config?.agents?.defaults?.mediaMaxMb !== undefined
-      ? { mediaMaxMb: options.config.agents.defaults.mediaMaxMb }
-      : {}),
     modelContextWindowTokens: options.modelContextWindowTokens,
     modelHasVision: options.modelHasVision,
     ...(isAgentToolRepeatGuardEnabled(options.config, options.agentId)

@@ -1,6 +1,4 @@
 import path from "node:path";
-import { maxBytesForKind } from "@openclaw/media-core/constants";
-import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
 import { createSkillReadPathResolver } from "../skills/runtime/resource-root.js";
@@ -14,7 +12,7 @@ import {
   resolveSkillReadPath,
   resolveWorkspaceSkillSourcePath,
 } from "../skills/workspace-skill-read-path.js";
-import { bindAgentToolAvailability } from "./agent-tool-availability.js";
+import { bindAgentToolAvailability, getLocalImageCheck } from "./agent-tool-availability.js";
 import {
   bindAgentToolActionDescriptor,
   type AgentToolActionDescriptor,
@@ -191,7 +189,6 @@ type CoreCodingToolsOptions = {
   skillInstructionDeliveryCache?: SkillInstructionDeliveryCache;
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
-  mediaMaxMb?: number;
   modelHasVision?: boolean;
   onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
   prepareHostFileMutation?: HostFileMutationPreparer;
@@ -333,28 +330,18 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         ),
       );
     }
-    let viewerAvailable = false;
+    let checkImage: ReturnType<typeof getLocalImageCheck>;
     const resolveImageViewerPath = async (
       filePath: string,
       buffer: Buffer,
       contentType: string,
     ) => {
-      if (!viewerAvailable) {
-        return undefined;
-      }
-      const mb = asPositiveFiniteNumber(options.mediaMaxMb);
-      const override = mb === undefined ? undefined : Math.floor(mb * 1024 * 1024);
-      const maxBytes = override ?? maxBytesForKind("image");
-      if (buffer.length > maxBytes) {
-        try {
-          const media = await import("../media/web-media.js");
-          if (buffer.length > media.resolveWebMediaSourceReadCap(override)) {
-            return undefined;
-          }
-          await media.optimizeImageBufferForWebMedia({ buffer, contentType, maxBytes });
-        } catch {
+      try {
+        if (!(await checkImage?.(buffer, contentType))) {
           return undefined;
         }
+      } catch {
+        return undefined;
       }
       if (sandbox && sandboxFsBridge) {
         try {
@@ -460,7 +447,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     base.push(
       bindAgentToolAvailability(bindAgentToolReplaySafety(readWithSkills, "bounded-read"), {
         prepare(_tool, callableTools) {
-          viewerAvailable = callableTools.has("view_image");
+          checkImage = getLocalImageCheck(callableTools.get("view_image"));
         },
       }),
     );
