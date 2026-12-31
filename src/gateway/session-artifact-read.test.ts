@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   appendTranscriptEvent,
@@ -21,9 +21,26 @@ import {
   applyArtifactSummaryWorkerSync,
   prepareArtifactSummaryWorkerSeed,
   readArtifactSummariesSyncFromProjection,
+  selectSessionArtifacts,
   type SessionArtifactReadQuery,
 } from "./session-artifact-read.js";
 import { sessionFileAttachmentMessage } from "./session-file-attachment-message.js";
+import { messageEvent } from "./session-history-events.test-support.js";
+import {
+  readSessionMessagesPageWithStatsAsync,
+  visitSessionMessagesAsync,
+} from "./session-transcript-native.test-support.js";
+
+function fullScan(
+  scope: Parameters<typeof selectSessionArtifacts>[0] & { sessionKey: string },
+  options: { includeAttachments?: boolean; messageRole?: "assistant"; runId?: string } = {},
+) {
+  return selectSessionArtifacts(
+    scope,
+    { kind: "list", sessionKey: scope.sessionKey, includeDownloadData: false, ...options },
+    { visitSessionMessagesAsync, readSessionMessagesPageWithStatsAsync },
+  );
+}
 
 function readSummariesForKey(
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
@@ -32,17 +49,15 @@ function readSummariesForKey(
     messageRole?: "assistant";
     includeAttachments?: boolean;
     runId?: string;
-    provideAttachmentProjector?: boolean;
   } = {},
 ) {
   let eventRows = 0;
-  const { provideAttachmentProjector, ...queryOptions } = options;
   const databaseOptions = toDatabaseOptions(resolved);
   const query: Extract<SessionArtifactReadQuery, { kind: "list" }> = {
     kind: "list",
     sessionKey,
     includeDownloadData: false,
-    ...queryOptions,
+    ...options,
   };
   const cacheScope = {
     databasePath: resolveOpenClawAgentSqlitePath(databaseOptions),
@@ -64,9 +79,7 @@ function readSummariesForKey(
         return readArtifactSummariesSyncFromProjection(
           projection,
           preparedSeed.workerQuery,
-          preparedSeed.workerQuery.includeAttachments || provideAttachmentProjector
-            ? sessionFileAttachmentMessage
-            : undefined,
+          preparedSeed.workerQuery.includeAttachments ? sessionFileAttachmentMessage : undefined,
           preparedSeed.seed,
           preparedSeed.derivedFromFiles,
         );
@@ -94,6 +107,149 @@ function readSummariesForKey(
     : result.value.result;
   return { value, eventRows };
 }
+
+it("hydrates only sparse candidates on a cold Files scan and none on an unchanged read", () =>
+  withOpenClawTestState({ scenario: "minimal", label: "sparse-summary" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "sparse",
+      sessionKey: "agent:main:sparse",
+      storePath: state.statePath("artifacts.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const messages = Array.from({ length: 2000 }, (_, index) =>
+      messageEvent(
+        `sparse-${index}`,
+        {
+          role: "assistant",
+          content: [
+            index % 400 === 200
+              ? { type: "image", url: `https://example.org/${index}.png` }
+              : { type: "text", text: `plain message ${index}` },
+          ],
+        },
+        index ? `sparse-${index - 1}` : null,
+      ),
+    );
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: scope.sessionId },
+      ...messages,
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    const resolved = resolveSqliteTranscriptReadScope(scope);
+    const options = { includeAttachments: true };
+    const parse = vi.spyOn(JSON, "parse");
+    const count = () =>
+      parse.mock.calls.filter(([text]) => text.includes('"sparse-') && text.includes('"content"'))
+        .length;
+    try {
+      const reference = await fullScan(scope, options);
+      const baseline = count();
+      expect(baseline).toBeGreaterThanOrEqual(messages.length);
+      parse.mockClear();
+      const cold = readSummariesForKey(resolved, scope.sessionKey, options).value;
+      const coldCount = count();
+      expect(cold.artifacts.map((row) => row.messageSeq)).toEqual([201, 601, 1001, 1401, 1801]);
+      expect(JSON.stringify(cold)).toBe(JSON.stringify(reference));
+      expect(coldCount).toBeGreaterThanOrEqual(5);
+      expect(coldCount).toBeLessThan(messages.length / 50);
+      parse.mockClear();
+      const warm = readSummariesForKey(resolved, scope.sessionKey, options).value;
+      expect(count()).toBe(0);
+      expect(JSON.stringify(warm)).toBe(JSON.stringify(reference));
+    } finally {
+      parse.mockRestore();
+    }
+  }));
+
+it("matches a full scan for attachment syntax, block payloads, filtered runs and compaction", () =>
+  withOpenClawTestState({ scenario: "minimal", label: "summary-parity" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "parity",
+      sessionKey: "agent:main:parity",
+      storePath: state.statePath("artifacts.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const url = "https://example.org/a.png";
+    const blocks = [
+      { type: "\tFiLe\n" },
+      { type: "INPUT_VIDEO" },
+      { type: "input_audio" },
+      { data: "YQ==" },
+      { source: { data: "YQ==" } },
+      { openUrl: url },
+      { audio_url: url },
+      { image_url: { url } },
+      { url: "data:image/png;base64,YQ==" },
+      { type: "attachment", attachment: { kind: "file", label: "doc", url } },
+      { type: "attachment_error", attachment: { kind: "file", label: "missing" } },
+    ];
+    const messages = [
+      { role: "user", content: `![alt](${url})` },
+      { role: "assistant", content: [{ type: "text", text: `MEDIA:${url}` }] },
+      { role: "user", content: [], __openclaw: { media: [{ url, kind: "image" }] } },
+      { role: "toolResult", content: [{ type: "image", data: "YQ==" }], runId: "r" },
+      ...blocks.map((block) => ({ role: "assistant", content: [block], runId: "r" })),
+      {
+        role: "assistant",
+        content: "plain",
+        openclawDisplayContent: [
+          {
+            type: "image",
+            artifactId: "artifact_managed_image_12345678-1234-4234-8234-123456789abc",
+          },
+        ],
+      },
+      { role: "assistant", content: [{ type: "file", data: "YWFh".repeat(4096) }] },
+      { role: "user", content: "plain" },
+    ];
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: scope.sessionId },
+      ...messages.map((message, i) => messageEvent(`m${i}`, message, i ? `m${i - 1}` : null)),
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    const resolved = resolveSqliteTranscriptReadScope(scope);
+    const compressed = withOpenClawAgentDatabaseReadOnly(
+      (database) =>
+        database.db
+          .prepare(
+            "SELECT seq FROM transcript_events WHERE session_id = ? AND event_zstd IS NOT NULL",
+          )
+          .get(scope.sessionId),
+      toDatabaseOptions(resolved),
+    );
+    expect(compressed.found && compressed.value).toBeTruthy();
+    const compare = async () => {
+      for (const options of [
+        { includeAttachments: true },
+        { messageRole: "assistant" },
+        { messageRole: "assistant", runId: "r", includeAttachments: true },
+        { runId: "r" },
+      ] as const) {
+        const expected = await fullScan(scope, options);
+        const actual = readSummariesForKey(resolved, scope.sessionKey, options).value;
+        expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
+      }
+    };
+    await compare();
+    await appendTranscriptEvent(scope, {
+      type: "compaction",
+      id: "boundary",
+      parentId: `m${messages.length - 1}`,
+      timestamp: new Date(1).toISOString(),
+      summary: "summary",
+      firstKeptEntryId: "m3",
+      tokensBefore: 100,
+    });
+    await appendTranscriptMessage(scope, {
+      eventId: "after",
+      parentId: "boundary",
+      message: { role: "assistant", content: [{ type: "file" }], runId: "r" },
+    });
+    await waitForSessionTranscriptProjection(scope);
+    await compare();
+  }));
 
 it("incrementally scans appended messages and invalidates on branch switch or reset", () =>
   withOpenClawTestState(
@@ -212,6 +368,10 @@ it("incrementally scans appended messages and invalidates on branch switch or re
       });
       reconcileProjection();
       const afterReset = readSummaries();
+      const files = readSummariesForKey(resolved, scope.sessionKey, { includeAttachments: true });
+      expect(JSON.stringify(files.value)).toBe(
+        JSON.stringify(await fullScan(scope, { includeAttachments: true })),
+      );
       expect(afterReset.value.artifacts.map((artifact) => artifact.title)).toEqual([
         "after-reset.txt",
       ]);
@@ -357,7 +517,6 @@ it("populates the file list in one pass when assistant outputs run first and ret
 
       const outputs = readSummariesForKey(resolved, scope.sessionKey, {
         messageRole: "assistant",
-        provideAttachmentProjector: true,
       });
       expect(outputs.eventRows).toBeGreaterThan(0);
       expect(outputs.value.artifacts.map((row) => row.title)).toEqual(["image 2"]);
@@ -408,7 +567,6 @@ it("scans once for oversized assistant-first lists and preserves the full summar
 
       const firstOutputs = readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
         messageRole: "assistant",
-        provideAttachmentProjector: true,
       });
       expect(firstOutputs.value.artifacts).toHaveLength(10);
       expect(firstOutputs.eventRows).toBe(10);
@@ -421,7 +579,6 @@ it("scans once for oversized assistant-first lists and preserves the full summar
 
       const repeatOutputs = readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
         messageRole: "assistant",
-        provideAttachmentProjector: true,
       });
       expect(repeatOutputs.value).toEqual(firstOutputs.value);
       expect(repeatOutputs.value).not.toBe(firstOutputs.value);
@@ -438,10 +595,15 @@ it("scans once for oversized assistant-first lists and preserves the full summar
       await waitForSessionTranscriptProjection(sharedScope);
       const extendedOutputs = readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
         messageRole: "assistant",
-        provideAttachmentProjector: true,
       });
       expect(extendedOutputs.value.artifacts).toHaveLength(11);
       expect(extendedOutputs.eventRows).toBe(2);
+      const extendedFiles = readSummariesForKey(sharedResolved, sharedScope.sessionKey, {
+        includeAttachments: true,
+      });
+      expect(extendedFiles.value.artifacts).toHaveLength(11);
+      expect(extendedFiles.value.artifacts.at(-1)?.title).toBe("small.txt");
+      expect(extendedFiles.eventRows).toBe(0);
 
       // >8 MiB full list cannot be retained; assistant-first still traverses only once.
       const oversizedScope = {
@@ -468,7 +630,6 @@ it("scans once for oversized assistant-first lists and preserves the full summar
       const oversizedResolved = resolveSqliteTranscriptReadScope(oversizedScope);
       const oversizedOutputs = readSummariesForKey(oversizedResolved, oversizedScope.sessionKey, {
         messageRole: "assistant",
-        provideAttachmentProjector: true,
       });
       expect(oversizedOutputs.value.artifacts).toHaveLength(19);
       expect(oversizedOutputs.eventRows).toBe(19);
@@ -582,8 +743,6 @@ it("reuses main-process summary cache across cold worker connections for exact h
         };
       };
 
-      // Cold worker 1: assistant-first full scan populates the shared main-process files entry
-      // without exposing user uploads, so cold worker 2 serves the unfiltered files view in 0 rows.
       const coldAssistantFirst = readOnFreshWorker({ messageRole: "assistant" });
       expect(coldAssistantFirst.sync?.sync).toBe("full");
       expect(coldAssistantFirst.eventRows).toBeGreaterThanOrEqual(40);
@@ -601,10 +760,10 @@ it("reuses main-process summary cache across cold worker connections for exact h
       const afterUnchangedMutation = readOnFreshWorker({ messageRole: "assistant" });
       expect(afterUnchangedMutation.value.artifacts.map((a) => a.title)).toEqual(["image 2"]);
 
-      // Cold worker 2: unfiltered files view hits the shared entry populated by assistant-first in 0 rows.
       const first = readOnFreshWorker({ includeAttachments: true });
       expect(first.sync?.sync).toBe("unchanged");
       expect(first.eventRows).toBe(0);
+      expect(first.value.attachments?.messages.length).toBeGreaterThan(0);
       expect(first.value.artifacts.map((a) => a.title)).toEqual(["image 1", "image 2"]);
 
       // Cold worker 3 (brand new DB handle): unchanged hit reads 0 transcript_events rows.
@@ -661,8 +820,6 @@ it("reuses main-process summary cache across cold worker connections for exact h
         "image 3",
       ]);
 
-      // Reverse order after append: assistant first scans only the appended suffix once and updates
-      // the shared files entry, so the follow-up files query reads 0 rows and preserves attachments.
       await appendTranscriptMessage(scope, {
         eventId: "cw-41b",
         parentId: "cw-41",
@@ -693,6 +850,9 @@ it("reuses main-process summary cache across cold worker connections for exact h
       const filesAfterAssistantDelta = readOnFreshWorker({ includeAttachments: true });
       expect(filesAfterAssistantDelta.sync?.sync).toBe("unchanged");
       expect(filesAfterAssistantDelta.eventRows).toBe(0);
+      expect(JSON.stringify(filesAfterAssistantDelta.value)).toBe(
+        JSON.stringify(await fullScan(scope, { includeAttachments: true })),
+      );
       expect(filesAfterAssistantDelta.value.artifacts.map((a) => a.title)).toEqual([
         "image 1",
         "image 2",
@@ -737,8 +897,6 @@ it("reuses main-process summary cache across cold worker connections for exact h
         "padded.txt",
       ]);
 
-      // Non-cacheable reads (e.g. uncommitted writes) with assistantFallback must still return
-      // assistant-only results without leaking user uploads or attachments.
       const nonCacheableAssistant = runOpenClawAgentWriteTransaction((database) => {
         database.db
           .prepare("UPDATE transcript_events SET seq = seq WHERE session_id = ? AND seq = 1")
