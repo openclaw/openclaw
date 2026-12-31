@@ -1489,15 +1489,41 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([
-    ["report OK", "work"],
-    ["/bin/cat note.txt", "work"],
-    ["ls", "bin\nnote.txt\nreports"],
-    ["echo *", "bin note.txt reports"],
-    ["ls reports", "note.txt"],
-    ["touch output", ""],
-    ["ln", ""],
-  ] as const)(
+  it.skipIf(process.platform === "win32")(
+    "keeps a changed search path through absolute launchers",
+    async () => {
+      const cwd = fixtureDir("nested-env-");
+      executable(cwd, "report");
+      vi.stubEnv("PATH", cwd + ":/usr/bin:/bin");
+      const prepare = (child: string) =>
+        prepareCwd(["/bin/sh", "-c", `env PATH=/bin /usr/bin/env ${child}`], cwd);
+      for (const child of [
+        "report",
+        "env /bin/echo OK",
+        "/usr/bin/env LANG=C report",
+        "LANG=C command /bin/echo OK",
+      ]) {
+        expect(await prepare(child)).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("shell launcher"),
+        });
+      }
+      requireApprovalPlan(await prepare("/usr/bin/env /bin/echo OK"));
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      ["report OK", "work"],
+      ["/bin/cat note.txt", "work"],
+      ["ls", "bin\nnote.txt\nreports"],
+      ["echo *", "bin note.txt reports"],
+      ["ls reports", "note.txt"],
+      ["touch output", ""],
+      ["ln", ""],
+      ...(process.platform === "linux" ? [["flock output /bin/echo OK", "OK"] as const] : []),
+    ] as const)(
     "keeps directory-dependent %s in the selected directory after login",
     async (operation, expected) => {
       let payload: string = operation;
@@ -1538,7 +1564,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const stable = await invoke();
       expect(stable.success).toBe(true);
       expect(stable.stdout.trim()).toBe(expected);
-      if (operation === "touch output" || operation === "ln") {
+      if (operation === "touch output" || operation === "ln" || operation.startsWith("flock ")) {
         expect(fs.existsSync(path.join(cwd, "output"))).toBe(true);
         fs.unlinkSync(path.join(cwd, "output"));
       }
@@ -1552,20 +1578,30 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     "checks the owning login boundary inside a non-login shell",
     async () => {
       const cwd = fixtureDir("nested-login-");
-      const invoke = (payload: string) =>
+      const invoke = (payload: string, prefix = "") =>
         runLocal({
-          command: ["/bin/sh", "-c", `/bin/sh -lc '${payload}'`],
+          command: ["/bin/sh", "-c", `${prefix}/bin/sh -lc '${payload}'`],
           cwd,
           approved: true,
         });
-      for (const payload of ["cat /dev/null", "ln /dev/null"]) {
-        const prepared = await prepareCwd(["/bin/sh", "-c", `/bin/sh -lc '${payload}'`], cwd);
+      for (const [prefix, name] of [
+        ["", "cat"],
+        ["", "ln"],
+        ["command ", "cat"],
+        ["exec ", "cat"],
+      ] as const) {
+        const prepared = await prepareCwd(
+          ["/bin/sh", "-c", `${prefix}/bin/sh -lc '${name} /dev/null'`],
+          cwd,
+        );
         expect(prepared).toMatchObject({
           ok: false,
           message: expect.stringContaining("login can change the selected program"),
         });
+        expect((await invoke("/bin/cat note.txt", prefix)).runCommand).not.toHaveBeenCalled();
+        expect((await invoke("/bin/cat /dev/null", prefix)).runCommand).toHaveBeenCalledOnce();
       }
-      for (const payload of ["/bin/cat note.txt", "/bin/ls", "echo *", "/bin/ln /dev/null"]) {
+      for (const payload of ["/bin/ls", "echo *", "/bin/ln /dev/null"]) {
         expect((await invoke(payload)).runCommand).not.toHaveBeenCalled();
       }
       const pattern = fs.realpathSync("/bin/sh");
@@ -1591,9 +1627,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         security: "allowlist",
       });
       expect(siblings.runCommand).toHaveBeenCalledOnce();
-      for (const payload of ["/bin/cat /dev/null", "/usr/bin/printf OK"]) {
-        expect((await invoke(payload)).runCommand).toHaveBeenCalledOnce();
-      }
+      expect((await invoke("/usr/bin/printf OK")).runCommand).toHaveBeenCalledOnce();
     },
   );
 
@@ -1647,6 +1681,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect(await invoke("/bin/bash", "/usr/bin/env help cd")).toBe(`/usr/bin/env ${help} cd`);
       if (process.platform === "darwin") {
         expect(await invoke("/bin/bash", "/bin/zsh -c 'help cd'")).toBe(`/bin/zsh -c '${help} cd'`);
+        const bash = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash"].find(fs.existsSync);
+        for (const name of ["mapfile", "readarray", "compopt"]) {
+          const external = executable(path.dirname(help), name);
+          expect(await invoke("/bin/bash", name)).toBe(external);
+          if (bash) {
+            expect(await invoke(bash, name)).toBe(name);
+            expect(await invoke(bash, `exec ${name}`)).toBe(`exec ${external}`);
+          }
+        }
       }
     },
   );

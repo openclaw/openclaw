@@ -287,14 +287,24 @@ function shellSteps(plan: ExecAuthorizationPlan) {
   return steps;
 }
 
+type ShellScope = {
+  shell: string;
+  target?: string;
+  changedLookup?: boolean;
+  loginPath?: SystemRunReceiver["loginPath"];
+  changedDirectory: boolean;
+  scoped: boolean;
+};
+
 async function resolvePayloadInvocation(
   argv: string[],
   lookup: { cwd?: string; env?: NodeJS.ProcessEnv; shellCommand: boolean },
-  shell: string,
-  mac: boolean,
+  owner: ShellScope,
+  delegated: boolean,
 ) {
   let plan = resolveExecWrapperTrustPlan(argv);
   const { launchers } = await resolveExternalLaunchers({ ...lookup, argv, directPlan: plan });
+  let changedAt = owner.changedLookup ? 0 : undefined;
   while (plan.blockedWrapper === "env") {
     const { prelude, changesLookup, uncertainCwd } = inspectEnvInvocation(plan.argv);
     if (uncertainCwd || prelude?.splitArgv) {
@@ -304,18 +314,36 @@ async function resolvePayloadInvocation(
       break;
     }
     const child = plan.argv.slice(prelude.commandIndex);
-    if (changesLookup && !path.isAbsolute(child[0] ?? "")) {
-      return { launchers, unbound: true };
+    if (changesLookup) {
+      changedAt ??= launchers.length;
     }
     plan = resolveExecWrapperTrustPlan(child);
-    const inner = await resolveExternalLaunchers({ ...lookup, argv: child, directPlan: plan });
+    const inner = await resolveExternalLaunchers({
+      ...lookup,
+      argv: child,
+      directPlan: plan,
+      shellCommand: false,
+    });
     launchers.push(...inner.launchers);
   }
   const token = plan.argv[0] ?? "";
   const builtin =
     !launchers.length &&
     !plan.wrapperChain.includes("exec") &&
-    isSystemRunShellBuiltin(token, shell, mac);
+    isSystemRunShellBuiltin(
+      token,
+      owner.shell,
+      delegated || process.platform === "darwin",
+      owner.target,
+    );
+  if (
+    (delegated && builtin === null) ||
+    (changedAt !== undefined &&
+      ((!builtin && !path.isAbsolute(token)) ||
+        launchers.slice(changedAt).some(({ rawExecutable }) => !path.isAbsolute(rawExecutable))))
+  ) {
+    return { launchers, unbound: true };
+  }
   if (plan.blockedWrapper && !builtin && launchers.at(-1)?.argv.length !== plan.argv.length) {
     launchers.push(await resolveExternalLauncher(plan.argv, lookup));
   } else if (!plan.blockedWrapper && !builtin) {
@@ -324,6 +352,7 @@ async function resolvePayloadInvocation(
       return { launchers, primary };
     }
     launchers.push(primary);
+    return { launchers, inner: primary, changedLookup: changedAt !== undefined };
   }
   return { launchers, builtin };
 }
@@ -401,10 +430,8 @@ export async function resolveSystemRunFiles(params: {
     launches.push({ execution: await resolveExternalLauncher(argv, lookup), argvIndex: index });
     index += argv.length - prefix.argv.length;
   }
-  launches.push({
-    execution: await resolveExternalLauncher(params.argv.slice(argvIndex), lookup),
-    argvIndex,
-  });
+  const outerLauncher = await resolveExternalLauncher(params.argv.slice(argvIndex), lookup);
+  launches.push({ execution: outerLauncher, argvIndex });
   let delegatedArgv: string[] | undefined;
   let lookupName: string | undefined;
   let unguardedLogin = false;
@@ -421,19 +448,18 @@ export async function resolveSystemRunFiles(params: {
     });
     const payload = { ...lookup, shellCommand: true };
     const candidates = plan.groups.flatMap((group) => group.candidates);
-    type Scope = {
-      shell: string;
-      loginPath?: SystemRunReceiver["loginPath"];
-      changedDirectory: boolean;
-      scoped: boolean;
+    const outer: ShellScope = {
+      shell: name,
+      target: outerLauncher.resolvedRealPath,
+      changedDirectory: false,
+      scoped: false,
     };
-    const outer: Scope = { shell: name, changedDirectory: false, scoped: false };
     if (hasPosixShellStartupBeforeInlineCommand(shell)) {
       outer.loginPath =
         !params.delegated && carriesLoginPath(params.argv, params.env) ? "carried" : "unbound";
       unguardedLogin = outer.loginPath === "unbound";
     }
-    const scopes = new Map<string, Scope>();
+    const scopes = new Map<string, ShellScope>();
     for (const { step, segment } of shellSteps(plan)) {
       const owner = (step?.parentCommandId && scopes.get(step.parentCommandId)) || outer;
       const { changedDirectory, loginPath } = owner;
@@ -444,22 +470,24 @@ export async function resolveSystemRunFiles(params: {
         loginPath,
         dynamicArguments: !hasLiteralShellWords(segment),
       };
-      const { launchers, primary, builtin, unbound } = await resolvePayloadInvocation(
-        segment.sourceArgv ?? segment.argv,
-        payload,
-        owner.shell,
-        Boolean(params.delegated) || process.platform === "darwin",
-      );
+      const { launchers, primary, builtin, unbound, inner, changedLookup } =
+        await resolvePayloadInvocation(
+          segment.sourceArgv ?? segment.argv,
+          payload,
+          owner,
+          Boolean(params.delegated),
+        );
       if (unbound || (params.delegated && primary && !primary.resolvedPath)) {
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
       delegatedBuiltin ||= Boolean(params.delegated && builtin);
-      const inner = resolveShellWrapperTransportArgv(segment.argv);
-      const startup = inner && hasPosixShellStartupBeforeInlineCommand(inner);
+      const startup = inner && hasPosixShellStartupBeforeInlineCommand(inner.argv);
       unguardedLogin ||= Boolean(startup);
       if (step?.id) {
         scopes.set(step.id, {
-          shell: inner?.[0] ?? owner.shell,
+          shell: inner?.rawExecutable ?? owner.shell,
+          target: inner ? inner.resolvedRealPath : owner.target,
+          changedLookup: changedLookup ?? owner.changedLookup,
           loginPath: startup ? "unbound" : loginPath,
           changedDirectory,
           scoped,
@@ -475,6 +503,13 @@ export async function resolveSystemRunFiles(params: {
           !context.dynamicArguments &&
           ((builtin && (program === "echo" || program === "printf")) ||
             (primary?.resolvedPath &&
+              launchers.every(({ argv, resolvedPath }, index) => {
+                if (!resolvedPath || !/^\/(?:usr\/)?bin\/flock$/u.test(resolvedPath)) {
+                  return resolvedPath === "/usr/bin/env" || resolvedPath === "/bin/env";
+                }
+                const child = launchers[index + 1] ?? primary;
+                return path.isAbsolute(argv.at(-child.argv.length - 1) ?? "");
+              }) &&
               (/^\/(?:usr\/)?bin\/(?:echo|printf)$/u.test(primary.resolvedPath) ||
                 (/^\/(?:usr\/)?bin\/cat$/u.test(primary.resolvedPath) &&
                   args.length > 0 &&

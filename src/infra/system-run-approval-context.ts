@@ -32,11 +32,28 @@ const ZSH_BUILTINS = new Set(
   ),
 );
 
-export function isSystemRunShellBuiltin(token: string, shell: string, mac: boolean): boolean {
+export function isSystemRunShellBuiltin(
+  token: string,
+  shell: string,
+  mac: boolean,
+  resolvedShell?: string,
+): boolean | null {
   if (SHELL_BUILTINS.has(token)) {
     return true;
   }
   const name = normalizeExecutableToken(shell);
+  if (mac && name === "bash" && ["mapfile", "readarray", "compopt"].includes(token)) {
+    if (resolvedShell === "/bin/bash") {
+      return false;
+    }
+    if (!resolvedShell) {
+      return shell !== "/bin/bash";
+    }
+    const version = /^\/(?:opt\/homebrew|usr\/local)\/Cellar\/bash\/(\d+)\.[^/]+\/bin\/bash$/u.exec(
+      resolvedShell,
+    );
+    return version ? Number(version[1]) >= 4 : null;
+  }
   if (name === "bash" || (mac && name === "sh")) {
     return BASH_BUILTINS.has(token);
   }
