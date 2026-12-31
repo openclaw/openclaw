@@ -792,6 +792,15 @@ class ChatComposerLayoutTest {
       assertReaderMessageVisible("OpenClaw", "Reader answer 24")
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
 
+      transcript.performTouchInput {
+        down(center)
+        moveBy(Offset(0f, viewConfiguration.touchSlop + 40.dp.toPx()))
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
+      transcript.performTouchInput { moveBy(Offset(0f, 40.dp.toPx())) }
+      composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertExists()
+      transcript.performTouchInput { up() }
+
       transcript.performTouchInput { swipeDown() }
       composeRule.waitForIdle()
       assertTrue(
@@ -7399,7 +7408,7 @@ class ChatComposerLayoutTest {
     )
     if (label == "Jump to latest") {
       assertEquals((transcript.left.value + transcript.right.value) / 2, (bounds.left.value + bounds.right.value) / 2, 1f)
-      assertEquals(transcript.bottom.value - 10f, bounds.bottom.value, 1f)
+      assertEquals(transcript.bottom.value + 8f - 12f, bounds.bottom.value, 1f)
       assertTrue(bounds.top >= transcript.top)
     } else {
       assertTrue("The $label target stays outside transcript content: $bounds versus $transcript", bounds.bottom <= transcript.top)
