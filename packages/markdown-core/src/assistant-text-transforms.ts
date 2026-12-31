@@ -395,6 +395,23 @@ export function stripRelevantMemoriesTags(
 
 const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
 
+export function structuredResultEnd(input: string, headerEnd: number): number | null {
+  const payload = input.slice(headerEnd).trimStart();
+  if (!/^[{["]/.test(payload)) {
+    return null;
+  }
+  const end = consumeJsonish(input, headerEnd);
+  if (end === null) {
+    return null;
+  }
+  try {
+    JSON.parse(input.slice(headerEnd, end));
+    return end;
+  } catch {
+    return null;
+  }
+}
+
 function unfinishedTraceEnd(text: string, start: number): number {
   let end = text.indexOf("\n", start);
   while (end !== -1) {
@@ -449,7 +466,7 @@ function stripStructuredTracePayloads(
     ) {
       continue;
     }
-    const end = consumeJsonish(text, start);
+    const end = structuredResultEnd(text, start);
     skipped?.(match.index, from, end ?? text.length);
     result += text.slice(cursor, from);
     cursor = end ?? unfinishedTraceEnd(text, start);

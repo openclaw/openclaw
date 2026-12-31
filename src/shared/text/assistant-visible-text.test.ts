@@ -219,6 +219,12 @@ describe("sanitizeAssistantVisibleText", () => {
 
 it.each([
   ["Tool call: read {\nThe total is 42.", "The total is 42."],
+  [
+    "Tool call: read {\nThe total is 42.\nUse `}` to close the example.",
+    "The total is 42.\nUse `}` to close the example.",
+  ],
+  ["Tool result: [1,\n[Guide](https://example.test/)", "[Guide](https://example.test/)"],
+  ['Tool call: read {\n  "items": [1,\n2]\n}\nConfirmed.', "Confirmed."],
   ["Tool call: read {\n42", "42"],
   ['Tool call: read {\n"Confirmed."', '"Confirmed."'],
   ["Tool call: read {\n[Guide](https://example.test/)", "[Guide](https://example.test/)"],

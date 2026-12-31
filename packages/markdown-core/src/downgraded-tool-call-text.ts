@@ -1,5 +1,5 @@
 import {
-  consumeJsonish,
+  structuredResultEnd,
   protectClosedReasoning,
   type DowngradedToolCallScan,
   scanDowngradedToolCalls,
@@ -48,23 +48,6 @@ function scanHistoricalContext(
 
 const TOOL_RESULT_HEADER = /\[Tool Result for ID[^\x5b\x5d\r\n]*(?:\]|(?=\r?\n\[|$))/gi;
 const NEXT_TOOL_HEADER = /\r?\n(?=\[Tool (?:Call:|Result for ID)[^\]]*\])/gi;
-
-function structuredResultEnd(input: string, headerEnd: number): number | null {
-  const payload = input.slice(headerEnd).trimStart();
-  if (!/^[{["]/.test(payload)) {
-    return null;
-  }
-  const end = consumeJsonish(input, headerEnd);
-  if (end === null) {
-    return null;
-  }
-  try {
-    JSON.parse(input.slice(headerEnd, end));
-    return end;
-  } catch {
-    return null;
-  }
-}
 
 function resultEnd(
   input: string,
