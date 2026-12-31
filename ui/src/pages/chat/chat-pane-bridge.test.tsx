@@ -10,6 +10,7 @@ import { loadSettings } from "../../app/settings.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { adoptBootComposer as adoptRouteComposer } from "./chat-pane-boot-composer.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import type { ChatPaneProps } from "./chat-pane.tsx";
 import "./chat-pane.tsx";
@@ -51,22 +52,94 @@ function mountPane(context: ApplicationContext, props: Partial<ChatPaneProps>) {
 }
 
 const composerSelector = ".agent-chat__composer-combobox textarea";
+
+function mountBootInput(value = "") {
+  const input = document.createElement("textarea");
+  input.id = "openclaw-boot-composer";
+  input.value = value;
+  document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+  document.body.append(input);
+  adoptBootComposer(true);
+  onTestFinished(() => {
+    retireBootComposer();
+    document.documentElement.removeAttribute("data-openclaw-boot-chat");
+    document.documentElement.removeAttribute("data-openclaw-warm-frame");
+  });
+  return input;
+}
+
+async function mountedHandoff(typed: boolean) {
+  const fixture = mountedFixture("handoff");
+  const container = document.body.appendChild(createApplicationContextProvider(fixture.context));
+  onTestFinished(() => container.remove());
+  const pane = fixture.mount(fixture.sessionKey);
+  container.appendChild(pane.element);
+  await pane.updateComplete;
+  const input = expectDefined(
+    pane.querySelector<HTMLTextAreaElement>(composerSelector),
+    "composer",
+  );
+  const send = vi.spyOn(pane.state, "handleSendChat").mockResolvedValue(undefined);
+  const change = vi.spyOn(pane.state, "handleChatDraftChange");
+  const boot = mountBootInput("Startup note");
+  boot.toggleAttribute("data-typed", typed);
+  boot.setAttribute("data-submit-queued", "");
+  const handoff = async (account: ApplicationContext["bootDraftAccount"]) => {
+    Object.assign(pane.context, { bootDraftAccount: account });
+    pane.ownsRouteComposer = true;
+    adoptRouteComposer(pane);
+    await pane.updateComplete;
+  };
+  return { handoff, input, send, change, state: pane.state };
+}
+
+it.each([false, true])(
+  "only hands off new typing for an unknown writer (typed: %s)",
+  async (typed) => {
+    const { handoff, input, send, change, state } = await mountedHandoff(typed);
+    await handoff("unknown");
+    expect(input.value).toBe(typed ? "Startup note" : "");
+    expect(state.chatMessage).toBe(input.value);
+    expect(change).toHaveBeenCalledTimes(typed ? 1 : 0);
+    await handoff("matched");
+    expect(input.value).toBe("Startup note");
+    expect(change).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["held", "matched"],
+  ["held", "changed"],
+  ["pending", "matched"],
+  ["pending", "changed"],
+] as const)(
+  "recovers held startup text alongside a mounted edit only for the writer (%s to %s)",
+  async (waiting, account) => {
+    const { handoff, input, send, change, state } = await mountedHandoff(waiting === "held");
+    await handoff(waiting);
+    expect(input.value).toBe("");
+    expect(change).not.toHaveBeenCalled();
+    input.value = "Later note";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await handoff(waiting);
+    expect(state.chatMessage).toBe("Later note");
+    await handoff(account);
+    expect(input.value).toBe(account === "matched" ? "Later note\nStartup note" : "Later note");
+    expect(state.chatMessage).toBe(input.value);
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
 it.each([false, true])(
   "holds DOM completion until the yielded pane mounts or retires (retire: %s)",
   async (retire) => {
-    const bootComposer = document.createElement("textarea");
-    bootComposer.id = "openclaw-boot-composer";
-    document.documentElement.setAttribute("data-openclaw-boot-chat", "");
-    document.body.append(bootComposer);
-    adoptBootComposer(true);
+    mountBootInput();
     const yielding = createDeferred();
     vi.stubGlobal("chrome", {});
     vi.stubGlobal("scheduler", { yield: () => yielding.promise });
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
     onTestFinished(() => {
-      retireBootComposer();
-      document.documentElement.removeAttribute("data-openclaw-boot-chat");
-      document.documentElement.removeAttribute("data-openclaw-warm-frame");
       yielding.resolve();
       hidden.mockRestore();
       vi.unstubAllGlobals();
@@ -246,20 +319,10 @@ it.each([
       yielding.resolve();
       vi.unstubAllGlobals();
     });
-    const bootComposer = document.createElement("textarea");
-    bootComposer.id = "openclaw-boot-composer";
-    bootComposer.value = "Keep the pending draft";
+    const bootComposer = mountBootInput("Keep the pending draft");
     bootComposer.setAttribute("data-focused", "");
-    document.documentElement.setAttribute("data-openclaw-boot-chat", "");
-    document.body.append(bootComposer);
     bootComposer.focus();
     bootComposer.setSelectionRange(5, 8, "backward");
-    adoptBootComposer(true);
-    onTestFinished(() => {
-      retireBootComposer();
-      document.documentElement.removeAttribute("data-openclaw-boot-chat");
-      document.documentElement.removeAttribute("data-openclaw-warm-frame");
-    });
     const fixture = mountedFixture("snapshot-admission");
     const details = outcome === "dashboard-link" ? createDeferred<never>() : undefined;
     using load = details

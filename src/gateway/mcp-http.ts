@@ -554,6 +554,21 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             }
             if (
               message.method === "tools/call" &&
+              boundClientGrant?.toolCallsAllowed?.() === false
+            ) {
+              if (shouldSendJsonRpcResponse(message)) {
+                responses.push(
+                  jsonRpcError(
+                    readJsonRpcRequestId(message),
+                    -32000,
+                    "Native session setup is still in progress.",
+                  ),
+                );
+              }
+              continue;
+            }
+            if (
+              message.method === "tools/call" &&
               requestContext.nativeCronCreatorToolAllowlist === null
             ) {
               if (shouldSendJsonRpcResponse(message)) {

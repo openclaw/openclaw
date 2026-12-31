@@ -1929,6 +1929,8 @@ class MainViewModel internal constructor(
     runtimeRef.value?.stopMessageSpeech()
   }
 
+  internal fun homeSessionKey(): String? = runtimeRef.value?.chat?.homeSessionKey()
+
   fun switchChatSession(
     sessionKey: String,
     ownerAgentId: String? = null,
@@ -2113,6 +2115,15 @@ class MainViewModel internal constructor(
   ): List<ChatSessionEntry>? = ensureRuntime().chat.fetchSessionList(search = search, archived = archived)
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
+
+  internal fun cancelNewChatFocus() {
+    runtimeRef.value?.chat?.cancelNewChatFocus()
+  }
+
+  internal fun takeNewChatFocus(
+    owner: ChatComposerOwner,
+    generation: Long,
+  ): Boolean = isCurrentChatSelection(owner, generation) && runtimeRef.value?.chat?.takeNewChatFocus(generation) == true
 
   fun startNewChat(worktree: Boolean = false): Unit = ensureRuntime().startNewChat(worktree = worktree)
 

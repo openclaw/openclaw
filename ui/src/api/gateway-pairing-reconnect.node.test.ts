@@ -2,7 +2,7 @@
 import { webcrypto } from "node:crypto";
 import { gatewayCredentialScope, PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { beforeEach, expect, it, vi } from "vitest";
-import { readBootRecord } from "../app/boot-record.ts";
+import { readBootRecord, readOfflineStorageScope } from "../app/boot-record.ts";
 import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import {
   createGatewayCredentials,
@@ -11,6 +11,7 @@ import {
 import * as nodes from "../lib/nodes/index.ts";
 import { challengeConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { wsInstances } from "./gateway-socket.test-support.ts";
+import type { GatewayHelloOk } from "./gateway.ts";
 
 const createClient = useHandshakeHarness(webcrypto);
 
@@ -90,7 +91,7 @@ it.each([
   ["proxy authentication", "trusted-proxy", undefined, undefined, true],
   ["tailscale authentication", "tailscale", "token", undefined, true],
 ] as const)(
-  "retains existing grant and boot data on %s reconnect",
+  "reuses a stored v1 grant and v2 boot record across upgrade and %s reconnect",
   async (_name, method, authMode, migrationAllowed, confirmOnBoot, protectedGrant?: boolean) => {
     const url = `ws://${new URL(window.location.href).host}`;
     const scope = gatewayCredentialScope(url);
@@ -104,7 +105,8 @@ it.each([
     };
     const sibling = { token: "node-token", role: "node", scopes: [], updatedAtMs: 1 };
     const tokens = { operator: grant, node: sibling };
-    localStorage.setItem(key, JSON.stringify({ version: 1, deviceId: "device-1", tokens }));
+    const grantJson = JSON.stringify({ version: 1, deviceId: "device-1", tokens });
+    localStorage.setItem(key, grantJson);
     const saved = makeBootRecord(scope, {
       authMethod: "device-token",
       recoveryScope: "account-a",
@@ -127,9 +129,13 @@ it.each([
     expect(readCredentialBootRecord(settings, true)).toEqual({ ...saved, confirmOnBoot: true });
     expect(localStorage.getItem(bootKey)).toBe(bootJson);
 
-    const prepared = createGatewayCredentials(true).prepare(settings, false, null);
+    const credentials = createGatewayCredentials(true);
+    const prepared = credentials.prepare(settings, false, null);
     expect(prepared.offlineRecoveryScope).toBeUndefined();
-    const onHello = vi.fn();
+    expect(localStorage.getItem(key)).toBe(grantJson);
+    const onHello = vi.fn((hello: GatewayHelloOk) => {
+      credentials.acceptHello(hello.auth, settings.token);
+    });
     const client = createClient({ ...prepared, onHello });
     client.start();
     const first = await challengeConnect(client, "legacy-grant-reconnect");
@@ -153,6 +159,11 @@ it.each([
     expect(onHello).toHaveBeenCalledOnce();
     expect(client.recoveryScopeReady).toBe(true);
     expect(client.recoveryScope).toBe("account-a");
+    const retry = createClient(credentials.prepare(settings, false, client, client.hello));
+    expect(readOfflineStorageScope({ client: retry })).toBe("account-a");
+    expect(
+      createGatewayCredentials(true).prepare(settings, false, null).offlineRecoveryScope,
+    ).toBeUndefined();
     expect(nodes.loadDeviceAuthToken(device)).toEqual({
       ...grant,
       confirmOnBoot,

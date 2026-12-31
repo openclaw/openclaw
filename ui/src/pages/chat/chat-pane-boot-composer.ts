@@ -34,10 +34,10 @@ export function adoptBootComposer(
   };
   const boot = takeBootComposer(
     state.sessionKey,
-    pending || account === "held" || account === "waiting",
+    account,
     pending && !composer.editRevision ? { textarea, release: releasePreview } : undefined,
   );
-  if (!boot || account === "changed" || (composer.editRevision && !preview)) {
+  if (!boot || account === "changed" || (composer.editRevision && !preview && !boot.held)) {
     return;
   }
   const text = preview?.value ?? boot.text;
@@ -66,7 +66,7 @@ export function adoptBootComposer(
       );
     }
   }
-  if (preview || !boot.focused) {
+  if (preview || composer.editRevision || !boot.focused) {
     return;
   }
   if (!textarea?.isConnected) {

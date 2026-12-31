@@ -7,6 +7,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
+import { chatConnectionPendingReason } from "../pages/chat/chat-send-support.ts";
 import * as errors from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
@@ -71,11 +72,14 @@ function storageChange(key: string | null, oldRecord: BootRecord | null, next: B
     }),
   );
 }
-function hello(source: ReturnType<ReturnType<typeof createGatewayStoreTestStore>["current"]>) {
+function hello(
+  source: ReturnType<ReturnType<typeof createGatewayStoreTestStore>["current"]>,
+  method: "trusted-proxy" | "token" | "password" = "trusted-proxy",
+) {
   source.testOptions.onHello?.({
     type: "hello-ok",
     protocol: 1,
-    auth: { role: "operator", scopes: [], method: "trusted-proxy", recoveryScope: "account-a" },
+    auth: { role: "operator", scopes: [], method, recoveryScope: "account-a" },
     snapshot: { presence: [{ ts: 0, instanceId: source.instanceId, user: { id: "profile-a" } }] },
   });
 }
@@ -115,6 +119,80 @@ describe("Control UI boot record", () => {
     } finally {
       root.removeAttribute(attr);
     }
+  });
+
+  it.each([
+    ["trusted-proxy", "unchanged"],
+    ["password", "unchanged"],
+    ["password", "new credential"],
+    ["trusted-proxy", "access lost"],
+    ["trusted-proxy", "different account"],
+    ["trusted-proxy", "retired"],
+    ["trusted-proxy", "new credential"],
+  ] as const)(
+    "keeps offline queueing only for a confirmed protected tab on retry (%s, %s)",
+    async (method, state) => {
+      const { gateway, current, scope } = createConnection();
+      const password = method === "password";
+      if (!password) {
+        await write(accountRecord(scope));
+      }
+      gateway.connect(password ? { password: "test-password" } : {});
+      const first = current();
+      const pending = () => chatConnectionPendingReason({ client: current(), connected: false });
+      expect(first.offlineRecoveryScope).toBeUndefined();
+      expect(pending()).not.toBeNull();
+      first.testOptions.offlineRecoveryScope = "account-a";
+      hello(first, method);
+      expect(gateway.snapshot.selfUser?.id).toBe("profile-a");
+      first.testOptions.onClose?.({
+        code: state === "access lost" ? 4001 : 1006,
+        reason: "disconnected",
+        willRetry: false,
+      });
+      if (state === "different account") {
+        await write(accountRecord(scope, "account-b"));
+      } else if (state === "retired") {
+        first.retireOfflineRecoveryScope();
+      }
+      const changed = password ? { password: "changed" } : { token: "replacement" };
+      gateway.connect(state === "new credential" ? changed : {});
+      expect(current()).not.toBe(first);
+      if (state === "unchanged") {
+        expect(current().offlineRecoveryScope).toBe("account-a");
+        expect(pending()).toBeNull();
+        const retry = current();
+        gateway.connect({ sessionKey: gateway.snapshot.sessionKey });
+        expect(current()).not.toBe(retry);
+        expect(pending()).toBeNull();
+      } else {
+        expect(current().offlineRecoveryScope).toBeUndefined();
+        expect(pending()).not.toBeNull();
+      }
+    },
+  );
+
+  it("keeps a reusable token gated across retries after access loss until a new hello", async () => {
+    const { gateway, current, scope } = createConnection();
+    gateway.connect({ token: credential() });
+    const confirm = () => {
+      current().testOptions.offlineRecoveryScope = "account-a";
+      hello(current(), "token");
+    };
+    confirm();
+    await write(makeBootRecord(scope, { recoveryScope: "account-a" }));
+    current().testOptions.onClose?.({ code: 4001, reason: "access lost", willRetry: true });
+    expect(gateway.snapshot.accessLost).toBe(true);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const old = current();
+      gateway.connect({ sessionKey: gateway.snapshot.sessionKey });
+      expect(current()).not.toBe(old);
+      expect(readBootRecord(scope, credential)?.recoveryScope).toBe("account-a");
+      expect(current().offlineRecoveryScope).toBeUndefined();
+    }
+    confirm();
+    gateway.connect({ sessionKey: gateway.snapshot.sessionKey });
+    expect(current().offlineRecoveryScope).toBe("account-a");
   });
 
   it.each(["protected", "expired", "missing"])(

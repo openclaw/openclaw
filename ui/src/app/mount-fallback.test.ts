@@ -228,14 +228,24 @@ describe("Control UI document shell", () => {
     expect(link.media).toBe("all");
   });
 
-  it("recognizes only a completed full replacement of restored startup text", ({
-    onTestFinished,
-  }) => {
+  function startupInput(onTestFinished: (dispose: () => void) => void) {
     const win = createIsolatedWindow();
     onTestFinished(() => win.frameElement?.remove());
     win.document.documentElement.setAttribute("data-openclaw-boot-chat", "");
     installShell(win, "data-submit-queued");
     const input = win.document.querySelector("textarea")!;
+    const edit = (inputType: string, value: string) => {
+      input.dispatchEvent(new win.InputEvent("beforeinput", { inputType }));
+      input.value = value;
+      input.dispatchEvent(new win.InputEvent("input", { inputType }));
+    };
+    return { win, input, edit };
+  }
+
+  it("recognizes only a completed full replacement of restored startup text", ({
+    onTestFinished,
+  }) => {
+    const { win, input, edit } = startupInput(onTestFinished);
     input.value = "Restored draft";
     expect(input.hasAttribute("data-typed")).toBe(false);
     const replace = (start: number) => {
@@ -247,10 +257,57 @@ describe("Control UI document shell", () => {
     };
     replace(3);
     expect(input.hasAttribute("data-typed")).toBe(false);
+    replace(2);
+    expect(input.hasAttribute("data-typed")).toBe(false);
     replace(0);
     expect(input.value).toBe("New text");
     expect(input.hasAttribute("data-typed")).toBe(true);
     expect(input.autocomplete).toBe("off");
+    edit("insertFromPaste", "New text and more");
+    edit("historyUndo", "New text");
+    expect(input.hasAttribute("data-typed")).toBe(true);
+    edit("historyUndo", "ReNew text");
+    expect(input.hasAttribute("data-typed")).toBe(false);
+    input.select();
+    edit("historyUndo", "ResNew text");
+    expect(input.hasAttribute("data-typed")).toBe(false);
+    edit("historyUndo", "Restored draft");
+    expect(input.hasAttribute("data-typed")).toBe(false);
+    input.select();
+    edit("historyRedo", "ResNew text");
+    expect(input.hasAttribute("data-typed")).toBe(false);
+  });
+
+  it("keeps grouped Undo and Redo tied to the text actually typed on this page", ({
+    onTestFinished,
+  }) => {
+    const { input, edit } = startupInput(onTestFinished);
+    input.value = "Old";
+    for (const value of ["Ol", "O", ""]) {
+      edit("deleteContentBackward", value);
+    }
+    edit("insertText", "New");
+    expect(input.hasAttribute("data-typed")).toBe(true);
+    edit("historyUndo", "Old");
+    expect(input.hasAttribute("data-typed")).toBe(false);
+    edit("historyRedo", "New");
+    expect(input.hasAttribute("data-typed")).toBe(true);
+  });
+
+  it("keeps fresh typing after Undo but does not queue Enter at composition end", ({
+    onTestFinished,
+  }) => {
+    const { win, input, edit } = startupInput(onTestFinished);
+    const enter = () => input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter" }));
+    edit("insertText", "Fresh note");
+    enter();
+    expect(input.hasAttribute("data-submit-queued")).toBe(true);
+    edit("historyUndo", "Fresh");
+    expect(input.hasAttribute("data-typed")).toBe(true);
+    expect(input.hasAttribute("data-submit-queued")).toBe(false);
+    input.dispatchEvent(new win.CompositionEvent("compositionend"));
+    enter();
+    expect(input.hasAttribute("data-submit-queued")).toBe(false);
   });
 
   it("requests the web app manifest with credentials", async () => {

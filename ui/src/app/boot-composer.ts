@@ -1,5 +1,6 @@
 import { listen } from "../lib/reactive/listener.ts";
 import type { BootRecord } from "./boot-record.ts";
+import type { ApplicationContext } from "./context.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 
@@ -38,6 +39,7 @@ export function bootDraftAccount(
 
 type BootComposerDraft = {
   text: string;
+  held: boolean;
   submit: boolean;
   focused: boolean;
   selection: readonly [start: number, end: number, direction: "forward" | "backward" | "none"];
@@ -48,6 +50,7 @@ const bootInput = () => globalThis.document?.getElementById?.("openclaw-boot-com
 
 let element: HTMLTextAreaElement | null = null;
 let pendingSession: string | undefined;
+let held = false;
 let preview: { textarea: HTMLTextAreaElement | null; release: () => void } | undefined;
 let scroll: readonly [left: number, top: number] = [0, 0];
 let stopReloadGuard: (() => void) | undefined;
@@ -75,6 +78,18 @@ export function adoptBootComposer(applicationRoute: boolean): void {
   }
   element = candidate;
   scroll = [candidate.scrollLeft, candidate.scrollTop];
+  const focus = () => candidate.setAttribute("data-focused", "");
+  if (document.activeElement === candidate) {
+    focus();
+  }
+  const stopFocus = listen(candidate, "focus", focus);
+  const stopBlur = listen(candidate, "blur", () => {
+    setTimeout(() => {
+      if (candidate.isConnected && document.activeElement !== candidate) {
+        candidate.removeAttribute("data-focused");
+      }
+    }, 0);
+  });
   const current = () => preview?.textarea ?? candidate;
   const releaseGuard = registerControlUiReloadGuard(
     () => current().value.length === 0,
@@ -88,6 +103,8 @@ export function adoptBootComposer(applicationRoute: boolean): void {
   });
   const stopHistory = listen(globalThis, "popstate", retireBootComposer);
   stopReloadGuard = () => {
+    stopFocus();
+    stopBlur();
     releaseGuard();
     stopBeforeUnload();
     stopHistory();
@@ -118,7 +135,7 @@ export function settleBootComposer(): void {
 
 export function takeBootComposer(
   sessionKey?: string,
-  pending = false,
+  account?: ApplicationContext["bootDraftAccount"],
   pendingPreview?: typeof preview,
 ): BootComposerDraft | null {
   const textarea = element;
@@ -129,9 +146,14 @@ export function takeBootComposer(
     retireBootComposer();
     return null;
   }
-  if (pending) {
+  const typed = textarea.hasAttribute("data-typed");
+  const pending = account === "pending" || account === "waiting";
+  if (account === "held" || ((pending || account === "unknown") && !typed && textarea.value)) {
+    held = true;
+  }
+  if (pending || (held && account !== "matched" && account !== "changed")) {
     pendingSession = sessionKey;
-    if (preview || !pendingPreview || !textarea.hasAttribute("data-typed")) {
+    if (held || preview || !pendingPreview || !typed) {
       return null;
     }
     preview = pendingPreview;
@@ -141,7 +163,8 @@ export function takeBootComposer(
   }
   const draft: BootComposerDraft = {
     text: textarea.value,
-    submit: textarea.hasAttribute("data-submit-queued"),
+    held,
+    submit: typed && textarea.hasAttribute("data-submit-queued"),
     focused: textarea.hasAttribute("data-focused"),
     selection: [textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection],
     scroll: textarea.isConnected ? [textarea.scrollLeft, textarea.scrollTop] : scroll,
@@ -161,5 +184,6 @@ export function retireBootComposer(): void {
   (element ?? bootInput())?.remove();
   element = null;
   pendingSession = undefined;
+  held = false;
   scroll = [0, 0];
 }

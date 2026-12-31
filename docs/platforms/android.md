@@ -155,7 +155,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-Open **Home** from the sidebar's **Pages** menu, or select a session in the sidebar. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
+**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. **Delete** does not undo a message the Gateway already accepted.
@@ -194,7 +194,7 @@ This uses the Gateway's Browser panel and `operator.admin` browser permission. T
 
 ### Sessions
 
-- Cron and system-created sessions are hidden from ordinary lists. Open **Threads → Automations** to find them. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
+- **Threads → Automations** lists cron and system-created sessions, except the main chat, which stays in **Recent**. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
 - Long-press a thread and choose **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake session** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
 - The sidebar marks sessions waiting for an answer or approval.
 

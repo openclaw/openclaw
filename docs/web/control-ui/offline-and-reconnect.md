@@ -98,10 +98,10 @@ later offline reload. Online chat still works and saved data is retained.
   send the previous account's input.
 - A rejected sign-in or pairing, **Forget this browser**, and a credential change
   end cached access.
-- While a chat is open and visible, the Control UI refreshes its saved copies of up
-  to 20 recent conversations, including ones you haven't opened in this browser. It
-  skips archived conversations and waits for running ones to finish. Incognito
-  conversations are never cached.
+- While a chat is open and visible, the Control UI refreshes its saved copies of the
+  five other conversations you opened last in this browser. It skips archived
+  conversations and waits for running ones to finish. Incognito conversations are
+  never cached.
 - Anyone with access to the browser profile can read its cached data. Clearing
   site data removes it, including drafts and sign-in state.
 

@@ -106,6 +106,15 @@ describe("createApplicationGateway stored device credential", () => {
     });
     expect(current()).not.toBe(previous);
     expect(current().offlineRecoveryScope).toBe(expected);
+    if (state === "unchanged") {
+      const firstRetry = current();
+      gateway.connect({ sessionKey: gateway.snapshot.sessionKey });
+      expect(current()).not.toBe(firstRetry);
+      expect(current().offlineRecoveryScope).toBe("account-a");
+      seedToken(gatewayUrl, "synthetic-replacement");
+      gateway.connect({ sessionKey: gateway.snapshot.sessionKey });
+      expect(current().offlineRecoveryScope).toBeUndefined();
+    }
     gateway.stop();
   });
 

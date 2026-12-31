@@ -56,20 +56,21 @@ export function readCredentialBootRecord(
   return record;
 }
 
+type RetryIdentity = Pick<GatewayHelloOk["auth"], "method" | "deviceToken" | "recoveryScope"> & {
+  freshGrant?: boolean;
+};
+
 function confirmedReplacementScope(
   connection: ApplicationGatewayConnection,
   previousScope: string | undefined,
-  hello: GatewayHelloOk | null | undefined,
-  freshGrant: boolean | undefined,
+  auth: RetryIdentity | undefined,
 ) {
-  const auth = hello?.auth;
   if (
     !previousScope ||
     previousScope !== auth?.recoveryScope ||
     connection.bootstrapToken ||
     connection.password ||
-    requiresBootConfirmation(auth.method) ||
-    requiresBootConfirmation(hello?.snapshot?.authMode, connection.gatewayUrl)
+    requiresBootConfirmation(auth.method, connection.gatewayUrl)
   ) {
     return undefined;
   }
@@ -81,7 +82,7 @@ function confirmedReplacementScope(
   }
   const grant = loadCurrentDeviceAuthToken(connection.gatewayUrl);
   return grant?.token === auth.deviceToken &&
-    (grant.confirmOnBoot === false || (grant.confirmOnBoot === undefined && freshGrant))
+    (grant.confirmOnBoot === false || (grant.confirmOnBoot === undefined && auth.freshGrant))
     ? previousScope
     : undefined;
 }
@@ -91,6 +92,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
   let scope: string | undefined;
   let capturedOwner: BootRecordOwner | undefined;
   let liveOwner: BootRecordOwner | undefined;
+  let retryIdentity: RetryIdentity | undefined;
   let hasReceivedHello = false;
   return {
     get hasWarmBoot() {
@@ -110,20 +112,33 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       const canRecover = canOwnWarmBoot && !accessChanged;
       const boot = canRecover ? readCredentialBootRecord(connection, true) : null;
       const previousScope = previousClient?.offlineRecoveryScope;
+      const admitted = canRecover && previousScope && previousScope === liveOwner?.recoveryScope;
       let offlineRecoveryScope: string | undefined;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
-        if (!boot.confirmOnBoot && (!previousScope || previousScope === boot.recoveryScope)) {
+        if (
+          (!boot.confirmOnBoot || admitted) &&
+          (!previousClient || previousScope === boot.recoveryScope)
+        ) {
           offlineRecoveryScope = boot.recoveryScope;
         }
-      } else if (canRecover) {
-        offlineRecoveryScope = confirmedReplacementScope(
-          connection,
-          previousScope,
-          previousHello,
-          previousClient?.receivedFreshGrant,
-        );
+      } else if (admitted && connection.password && !connection.bootstrapToken) {
+        offlineRecoveryScope = previousScope;
+      } else if (canRecover && !requiresBootConfirmation(previousHello?.snapshot?.authMode)) {
+        if (previousHello) {
+          const { method, deviceToken, recoveryScope } = previousHello.auth ?? {};
+          retryIdentity = {
+            method,
+            deviceToken,
+            recoveryScope,
+            freshGrant: previousClient?.receivedFreshGrant,
+          };
+        }
+        offlineRecoveryScope = confirmedReplacementScope(connection, previousScope, retryIdentity);
+      }
+      if (!offlineRecoveryScope || boot) {
+        retryIdentity = undefined;
       }
       return {
         offlineRecoveryScope,
@@ -142,6 +157,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (!canOwnWarmBoot) {
         return;
       }
+      retryIdentity = undefined;
       selectBootRecordSignIn(auth?.method);
       liveOwner = auth?.recoveryScope
         ? { recoveryScope: auth.recoveryScope }
@@ -169,6 +185,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       }
       capturedOwner = undefined;
       liveOwner = undefined;
+      retryIdentity = undefined;
       if (!gatewayScope) {
         return;
       }

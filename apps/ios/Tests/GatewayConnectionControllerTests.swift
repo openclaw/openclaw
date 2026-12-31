@@ -375,16 +375,27 @@ private func pendingHandoffDiagnostic(
 
     @Test(arguments: LocalNetworkUserAction.allCases)
     @MainActor func `deferred discovery starts only from user actions`(action: LocalNetworkUserAction) async {
-        await withUserDefaults(["gateway.discovery.debugLogs": true, "gateway.autoconnect": false]) {
+        await withUserDefaults([
+            "gateway.discovery.debugLogs": true,
+            "gateway.autoconnect": false,
+            "node.instanceId": UUID().uuidString,
+        ]) {
             let discovery = GatewayDiscoveryModel()
             defer { discovery.stop() }
             let appModel = NodeAppModel()
             defer { appModel.disconnectGateway() }
+            let stableID = "test|\(UUID().uuidString)"
             let controller = GatewayConnectionController(
                 appModel: appModel,
                 discovery: discovery,
                 deferDiscoveryUntilLocalNetworkRequest: true,
-                serviceEndpointResolver: { _ in nil },
+                serviceEndpointResolver: { _ in
+                    await appModel.apply(.failed(nil), to: .operator, route: nil)
+                    let status = await GatewayStatusBuilder.reconnectSource(
+                        appModel: appModel, stableID: stableID, pendingID: stableID)
+                    #expect(status.displayState == .connecting)
+                    return nil
+                },
                 ingress: makeOrdinaryIngress())
 
             controller.setScenePhase(.active)
@@ -400,7 +411,7 @@ private func pendingHandoffDiagnostic(
                 let gateway = GatewayDiscoveryModel.DiscoveredGateway(
                     name: "Nearby",
                     endpoint: .service(name: "Nearby", type: "_openclaw-gw._tcp", domain: "local.", interface: nil),
-                    stableID: "test|\(UUID().uuidString)",
+                    stableID: stableID,
                     debugID: "nearby",
                     lanHost: nil,
                     tailnetDns: nil,
@@ -409,7 +420,19 @@ private func pendingHandoffDiagnostic(
                     tlsFingerprintSha256: nil,
                     cliPath: nil)
                 // The endpoint resolver returns nil, so the attempt ends before any network work.
-                #expect(await controller.connectWithDiagnostics(gateway) != nil)
+                let result = await controller.connectWithDiagnostics(gateway)
+                #expect(result == "Failed to resolve the discovered gateway endpoint.")
+                #expect(!appModel.isManualGatewayConnectPending)
+                #expect(appModel.lastGatewayProblem == nil)
+                #expect(!appModel.hasGatewayPreconnectProblem(for: stableID))
+                #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
+                appModel.connectedGatewayID = stableID
+                appModel.apply(.connected(GatewaySessionInfo()), to: .node, route: nil)
+                let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+                #expect(status.displayState == .error)
+                #expect(SettingsProTab.gatewayActionFailure(result ?? "", for: stableID, appModel: appModel) == nil)
+                appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+                #expect(appModel.lookupFailure(for: stableID) == nil)
             }
 
             #expect(discovery.debugLog.contains { $0.message == "start()" })
@@ -628,6 +651,7 @@ private func pendingHandoffDiagnostic(
         #expect(withoutApprovalScope.scopes.contains("operator.talk.secrets"))
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
+            OpenClawGatewayClientCapability.chatHistoryUnclippedRun,
             OpenClawGatewayClientCapability.chatVideoUpload,
             "ui-desktop-commands",
             OpenClawGatewayClientCapability.agentKind,
@@ -895,6 +919,8 @@ private func pendingHandoffDiagnostic(
             appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
             appModel.clearGatewayConnectionProblem()
             #expect(appModel.lastGatewayProblem == nil)
+            #expect(GatewayStatusBuilder.reconnectSource(
+                appModel: appModel, stableID: replacement.stableID) == .problem(preconnectTimeoutProblem))
         } else {
             #expect(appModel.lastGatewayProblem == pairingScopeUpgradeProblem)
         }
@@ -2064,6 +2090,7 @@ private func pendingHandoffDiagnostic(
         probe.results.continuation.finish()
         await connectTask.value
         await controller.acceptPendingTrustPrompt(controller.pendingTrustPrompt)
+        #expect(appModel.isManualGatewayConnectPending)
         appModel.applyGatewayConnectConfig(
             duringResolutionConfig,
             expectedGeneration: duringResolutionGeneration)
@@ -3525,10 +3552,14 @@ private func pendingHandoffDiagnostic(
             startDiscovery: false,
             ingress: makeOrdinaryIngress())
 
+        let generation = appModel.beginGatewayConnectAttempt(userInitiated: true)
+        appModel.failGatewayLookup(stableID: discoveredID, expectedGeneration: generation)
+        #expect(appModel.lookupFailure(for: discoveredID) != nil)
         let result = await controller.connectActiveGateway()
 
         #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == discoveredID)
+        #expect(appModel.lookupFailure(for: discoveredID) == nil)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
 

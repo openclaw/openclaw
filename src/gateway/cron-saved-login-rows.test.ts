@@ -319,7 +319,7 @@ it.each([
           const refused = await editFromTelegram(telegramProfileId);
           expect(refused.mock.calls[0]?.[0]).toBe(false);
           expect(refused.mock.calls[0]?.[2]).toMatchObject({
-            message: expect.stringContaining("take ownership of it on the Automations page first"),
+            message: expect.stringContaining("take it over on the Automations page first"),
           });
           expect((cron.getJob(id) as CronStoredJob).payload).toEqual(row.payload);
 

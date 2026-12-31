@@ -9,9 +9,11 @@ import {
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
+import { sessionActivityAt } from "./chat-transcript-metadata.ts";
 import { observeChatCache, type ChatMessageCache } from "./session-message-cache.ts";
 import { createSessionPrefetch } from "./session-prefetch.ts";
 import { clearStoredChatSnapshots } from "./session-snapshot-invalidation.ts";
+import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 export const PREFETCH_TEST_NOW = 1_000_000;
@@ -28,6 +30,8 @@ export type SessionPrefetchUpdate = {
   openSessionKeys: readonly string[];
   loadingSessionKeys?: readonly string[];
   hiddenConversationSessionKeys?: readonly string[];
+  pagePresented?: boolean;
+  lastOpenedSessionKeys?: readonly string[];
   rows: readonly GatewaySessionRow[] | null;
 };
 
@@ -50,6 +54,7 @@ export function prefetchHistoryRequest() {
 
 export async function advanceSessionPrefetch(milliseconds = 1_000) {
   await vi.advanceTimersByTimeAsync(milliseconds);
+  await settleSessionPrefetch();
   await vi.dynamicImportSettled();
   await settleSessionPrefetch();
 }
@@ -102,6 +107,18 @@ export function createSessionPrefetchFixture() {
     openSessionKeys: [],
     rows: null,
   };
+  const readSavedAt = store.readSavedAt.bind(store);
+  vi.spyOn(store, "readSavedAt").mockImplementation((snapshotKey) => {
+    const isRow = (key: string) =>
+      resolveChatSnapshotKey(prefetchSnapshotHost, { sessionKey: key }) === snapshotKey;
+    const opened = current.lastOpenedSessionKeys;
+    if (opened) {
+      const index = opened.findIndex(isRow);
+      return index < 0 ? null : PREFETCH_TEST_NOW - index;
+    }
+    const listed = current.rows?.find(({ key }) => isRow(key));
+    return readSavedAt(snapshotKey) ?? (listed ? sessionActivityAt(listed) : null);
+  });
   const connection = createGatewayConnectionLifecycle({ client: null, phase: "stopped" });
   const context = {
     agents: { state: { agentsList: null } },
@@ -130,7 +147,13 @@ export function createSessionPrefetchFixture() {
   let unmountPrefetch: () => void;
   function mountPrefetch(): void {
     unmountPrefetch = createRoot((dispose) => {
-      syncPrefetch = createSessionPrefetch(host, cache, store, () => context).sync;
+      syncPrefetch = createSessionPrefetch(
+        host,
+        cache,
+        store,
+        () => context,
+        () => current.pagePresented !== false,
+      ).sync;
       return dispose;
     });
   }

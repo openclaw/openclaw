@@ -116,7 +116,7 @@ export function createMattermostPostHandler(
     if (!eventPlan) {
       return;
     }
-    const { channelDisplay, kind, roomLabel, route, thread } = eventPlan;
+    const { cfg: routingCfg, channelDisplay, kind, roomLabel, route, thread } = eventPlan;
     const isBotPost = post.props?.from_bot === "true";
     const channelBotConfig = kind === "direct" ? undefined : account.config.groups?.[channelId];
     const wildcardBotConfig = kind === "direct" ? undefined : account.config.groups?.["*"];
@@ -138,7 +138,7 @@ export function createMattermostPostHandler(
     const commandBody = normalizeMention(rawText, botUsername).trim();
     const { effectiveReplyToId, sessionKey } = thread;
     const { envelopeOptions, previousTimestamp } = await resolveInboundSessionEnvelopeContextAsync({
-      cfg,
+      cfg: routingCfg,
       agentId: route.agentId,
       sessionKey,
     });
@@ -229,7 +229,7 @@ export function createMattermostPostHandler(
                   idLine: `Your Mattermost user id: ${senderId}`,
                   code,
                 }),
-                { cfg, accountId: account.accountId },
+                { cfg: routingCfg, accountId: account.accountId },
               );
               monitor.statusSink?.({ lastOutboundAt: Date.now() });
             } catch (err) {
@@ -289,7 +289,7 @@ export function createMattermostPostHandler(
       return;
     }
 
-    const mentionRegexes = core.channel.mentions.buildMentionRegexes(cfg, route.agentId);
+    const mentionRegexes = core.channel.mentions.buildMentionRegexes(routingCfg, route.agentId);
     const wasMentioned =
       kind !== "direct" &&
       (matchesMattermostBotMention(rawText, botUsername) ||
@@ -553,7 +553,7 @@ export function createMattermostPostHandler(
     const pinnedMainDmOwner =
       kind === "direct"
         ? resolvePinnedMainDmOwnerFromAllowlist({
-            dmScope: cfg.session?.dmScope,
+            dmScope: route.dmScope,
             allowFrom: account.config.allowFrom,
             normalizeEntry: normalizeMattermostAllowEntry,
           })

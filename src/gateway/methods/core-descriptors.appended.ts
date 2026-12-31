@@ -61,6 +61,7 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["templates.add.status", "templates-add", "operator.admin", "2026.11", OBSERVATION],
   ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
   ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
+  ["chat.imageUpload", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
   ["chat.videoUpload", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
   ["systems.history", "system", "operator.read", "2026.12"],
   ["talk.dictation.recovery", "talk", "operator.talk", "2026.12"],

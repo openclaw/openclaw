@@ -84,8 +84,8 @@ describe("boot composer", () => {
   it("carries the static composer through a frame swap and hands it to one pane", () => {
     const textarea = bootDocument();
     textarea.value = "Ship it";
+    textarea.setAttribute("data-typed", "");
     textarea.setAttribute("data-submit-queued", "");
-    textarea.setAttribute("data-focused", "");
     textarea.focus();
     adoptBootComposer(true);
     expect(canReloadControlUiDocument()).toBe(false);
@@ -99,6 +99,7 @@ describe("boot composer", () => {
     textarea.setSelectionRange(2, 4, "backward");
     expect(takeBootComposer()).toEqual({
       text: "Ship it",
+      held: false,
       submit: true,
       focused: true,
       selection: [2, 4, "backward"],
@@ -114,7 +115,7 @@ describe("boot composer", () => {
     textarea.value = "Previously saved draft";
     adoptBootComposer(true);
     const preview = { textarea: document.createElement("textarea"), release: () => {} };
-    expect(takeBootComposer("chat", true, preview)).toBeNull();
+    expect(takeBootComposer("chat", "pending", preview)).toBeNull();
     expect(bootComposerElement()?.value).toBe("Previously saved draft");
     expect(preview.textarea.value).toBe("");
   });
