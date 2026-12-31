@@ -252,7 +252,7 @@ internal fun ChatYouTubeCard(
             role = Role.Button,
             onLongClickLabel = nativeString("Copy link"),
             onLongClick = { context.copyTextWithConfirmation("OpenClaw link", video.watchUrl, nativeString("Link copied")) },
-            onClick = ::open,
+            onClick = { open() },
           ),
       detail = title,
       icon = ImageVector.vectorResource(R.drawable.ic_symbol_movie),
