@@ -70,6 +70,7 @@ import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.voiceGatewayName
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -769,6 +770,7 @@ internal fun ChatScreen(
     }
   }
 
+  val findIcon = ImageVector.vectorResource(R.drawable.ic_symbol_search)
   val newChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_edit_square)
   val sideChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_forum)
   val dashboardIcon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard)
@@ -783,6 +785,7 @@ internal fun ChatScreen(
   val worktreeLabel = stringResource(R.string.new_chat_in_worktree)
   val unsavedChat = activeSession == null && messages.isEmpty()
   val sessionItems = if (activeSession != null && sessionActions != null) sessionMenuItems(sessionActions, viewModel, activeSession) else emptyList()
+  var findQuery by rememberSaveable(composerOwner) { mutableStateOf<String?>(null) }
   val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { jumpMenuAction, dismissDetails ->
     fun item(
       id: String,
@@ -838,6 +841,7 @@ internal fun ChatScreen(
         } else {
           buildList {
             add(item("new-chat", nativeString("New chat"), newChatIcon, enabled = newChatEnabled) { startNewChat(false) })
+            add(item("find", nativeString("Find in chat"), findIcon) { findQuery = "" })
             onOpenSideChat?.let { add(item("side-chat", nativeString("Side Chat"), sideChatIcon, action = it)) }
             add(item("dashboard", nativeString("Dashboard"), dashboardIcon) { onOpenDashboard(sessionKey) })
             if (browserTabs.isNotEmpty() && composerOwnerReady) add(item("browser", nativeString("Browser"), browserIcon) { openBrowserTab = browserTabs.first() })
@@ -996,6 +1000,8 @@ internal fun ChatScreen(
     subagents = subagents,
     onOpenSubagent = { child -> subagentRoute = if (child == null) ChatSubagentRoute(list = true) else ChatSubagentRoute(child = child) },
     origins = origins,
+    findQuery = findQuery,
+    onFindClose = { findQuery = null },
     onReact =
       if (canReact) {
         { messageId, emoji, remove ->
@@ -1092,7 +1098,13 @@ internal fun ChatScreen(
     turnAutomations = turnAutomations,
     automationReceipts = { ids -> ChatAutomationReceipts(viewModel, composerOwner, ids, onOpenAutomation) },
     header = { jumpMenuAction, compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
+      val query = findQuery
+      if (query != null) {
+        BackHandler { findQuery = null }
+        ChatFindHeader(query) { findQuery = it }
+      } else if ((!compactHeight || tabletop) && !detailsExpanded) {
+        headerContent(jumpMenuAction) { detailsExpanded = false }
+      }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     val composerNotices: @Composable () -> Unit = {

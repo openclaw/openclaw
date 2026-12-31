@@ -161,7 +161,8 @@ openclaw gateway call node.list --params "{}"
 - **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. **Delete** does not undo a message the Gateway already accepted.
 - **Long replies**: tap **View all** to load the full reply (up to 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
-- **Chat actions** (⋮): **New chat**, **Dashboard** (the session [dashboard](/web/dashboards)), **Browser**, **Pin**, **Rename**, **Move to folder**, and **Archive**. **More** has **Refresh chat**, **Context** usage, review, branch, and worktree actions when available. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
+- **Chat actions** (⋮): **New chat**, **Find in chat**, **Dashboard** (the session [dashboard](/web/dashboards)), **Browser**, **Pin**, **Rename**, **Move to folder**, and **Archive**. **More** has **Refresh chat**, **Context** usage, review, branch, and worktree actions when available. **Chat not ready** means chat health is unconfirmed; **Refresh chat** checks again.
+- **Chat actions → Find in chat** searches the messages loaded in this chat. Tap a match to go to it, or **Load earlier** to search further back.
 - **New chat** creates an independent chat for the selected agent without stopping the current response.
 - To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete**.
 - Mermaid code blocks render as zoomable diagrams, offline.
