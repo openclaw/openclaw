@@ -221,7 +221,7 @@ function settleSteerFeedback(
       setSteerFeedback(view, runId, describeQueuedSteer(pending.steerOutcome.reason));
       continue;
     }
-    // A request in flight reports "blocked" without tools. Only an accepted steer names them.
+    // "blocked" without tools can also mean that the Gateway is still deciding, so the note stays.
     const joined =
       pending &&
       !pending.queued &&
@@ -557,9 +557,6 @@ export async function mutateChatPendingInput(
     (view.dismissing ??= new Map()).set(action.inputId, current);
     view.error = undefined;
     chatRunPresentation(state).publish();
-  } else if (action.kind === "steer") {
-    setSteerFeedback(view, action.runId);
-    chatRunPresentation(state).publish();
   }
   try {
     const { executePendingInputAction } = await retryControlUiImport(importPendingInputRuntime);
@@ -570,20 +567,13 @@ export async function mutateChatPendingInput(
       );
     }
   } catch (error) {
-    if (
-      action.kind === "steer" &&
-      state.client === client &&
-      getChatPendingInputs(state) === view
-    ) {
-      setSteerFeedback(view, action.runId, describeUnconfirmedSteer(error));
-      void requestPendingInputPage(state, view.before, "after-steer");
-      return;
-    }
     if (!current()) {
       return;
     }
     if (action.kind === "copy") {
       showToast({ severity: "error", message: formatUiError(error) });
+    } else if (action.kind === "steer") {
+      void requestPendingInputPage(state, view.before, "refresh");
     } else {
       view.error = formatUiError(error);
     }

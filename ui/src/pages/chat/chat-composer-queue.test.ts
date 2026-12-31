@@ -464,46 +464,33 @@ describe("chat composer steering queue", () => {
     },
   );
 
-  it.each([
-    ["queued Steer", "reconnects"],
-    ["Send now", "reconnects"],
-    ["queued Steer", "moves to another Gateway"],
-    ["Send now", "moves to another Gateway"],
-  ] as const)("explains a lost %s when the page %s", async (action, change) => {
-    let rejectRequest!: (reason: Error) => void;
-    const pending: ChatPendingInputsPage = {
-      items: [{ ...input, state: "queued", steerNow: { status: "available", tools: ["exec"] } }],
-      total: 1,
-      queuedCount: 0,
-    };
-    const { host, view } = pendingSteerFixture({
-      "chat.steerNow": () =>
-        new Promise((_resolve, reject) => {
-          rejectRequest = reject;
-        }),
-    });
-    if (action === "Send now") {
-      applyChatPendingInputs(host, pending);
-    }
-    const steering =
-      action === "Send now"
-        ? mutateChatPendingInput(host, { kind: "steer", runId: input.runId! })
-        : host.steerQueuedChatMessage(`pending-input:${input.id}`);
-    await vi.waitFor(() => expect(rejectRequest).toBeTypeOf("function"));
-    host.connected = false;
-    host.connectionEpoch += 1;
-    if (change === "moves to another Gateway") {
-      host.client = { request: vi.fn() } as unknown as typeof host.client;
-    }
-    rejectRequest(new Error("Connection closed"));
-    await steering;
-    if (change === "reconnects") {
-      expect(steerNote(view)).toContain(t("chat.pendingInputs.steerUnconfirmed"));
-    } else {
-      expect(steerNote(view)).toBeUndefined();
-    }
-    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
-  });
+  it.each(["reconnects", "moves to another Gateway"] as const)(
+    "explains a lost Steer when the page %s",
+    async (change) => {
+      let rejectRequest!: (reason: Error) => void;
+      const { host, view } = pendingSteerFixture({
+        "chat.steerNow": () =>
+          new Promise((_resolve, reject) => {
+            rejectRequest = reject;
+          }),
+      });
+      const steering = host.steerQueuedChatMessage(`pending-input:${input.id}`);
+      await vi.waitFor(() => expect(rejectRequest).toBeTypeOf("function"));
+      host.connected = false;
+      host.connectionEpoch += 1;
+      if (change === "moves to another Gateway") {
+        host.client = { request: vi.fn() } as unknown as typeof host.client;
+      }
+      rejectRequest(new Error("Connection closed"));
+      await steering;
+      if (change === "reconnects") {
+        expect(steerNote(view)).toContain(t("chat.pendingInputs.steerUnconfirmed"));
+      } else {
+        expect(steerNote(view)).toBeUndefined();
+      }
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
+    },
+  );
 
   it("preserves an independent error when an accepted steer refreshes the queue", async () => {
     const { host, view } = pendingSteerFixture({
@@ -572,49 +559,6 @@ describe("chat composer steering queue", () => {
       expect(host.chatError).toBe("Unrelated error");
     },
   );
-
-  it.each([
-    ["lost reply", "chat.pendingInputs.steerUnconfirmed"],
-    ["unavailable", "chat.pendingInputs.steerQueued"],
-    ["blocked", "chat.pendingInputs.steerQueued"],
-  ] as const)("explains a Send now that did not go through (%s)", async (outcome, notice) => {
-    const pending: ChatPendingInputsPage = {
-      items: [{ ...input, state: "queued", steerNow: { status: "available", tools: ["exec"] } }],
-      total: 1,
-      queuedCount: 0,
-    };
-    const { host, view } = pendingSteerFixture({
-      "chat.steerNow": () =>
-        outcome === "lost reply"
-          ? Promise.reject(
-              new GatewayProtocolRequestTimeoutError({
-                method: "chat.steerNow",
-                timeoutMs: 30_000,
-                requestSent: true,
-              }),
-            )
-          : { status: outcome, tools: ["exec"] },
-      "chat.history": { sessionId, pendingInputs: pending },
-    });
-    applyChatPendingInputs(host, pending);
-    await mutateChatPendingInput(host, { kind: "steer", runId: input.runId! });
-    await vi.waitFor(() => expect(view.request).toBeUndefined());
-    expect(steerNote(view)).toContain(t(notice));
-    expect(host.request.mock.calls.map(([method]) => method)).toEqual([
-      "chat.steerNow",
-      "chat.history",
-    ]);
-    expect(host.request).toHaveBeenLastCalledWith(
-      "chat.history",
-      expect.objectContaining({ inputRunIds: [input.runId] }),
-    );
-    applyChatPendingInputs(
-      host,
-      { items: [], total: 0, queuedCount: 0 },
-      { receipts: [{ state: "consumed", runId: input.runId!, consumedByEventId: "delivered" }] },
-    );
-    expect(steerNote(view)).toBeUndefined();
-  });
 
   it("moves the original input out of the queue when Steer needs its own turn", async () => {
     const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));

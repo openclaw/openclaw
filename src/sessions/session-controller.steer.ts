@@ -213,7 +213,7 @@ async function beginSessionControllerInputSteer(
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
-      params.retryWithdrawnSteer && params.input.steerNow?.target === params.target
+      params.retryWithdrawnSteer
         ? undefined
         : { target: params.target, queueIdentity, retry: params.retry },
     );
@@ -419,19 +419,25 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
   if (!("injection" in resolved)) {
     return undefined;
   }
-  const control = resolved.backend.messageInjectionV2?.steerNow;
+  const control =
+    input.steer?.timing === "after-tool"
+      ? undefined
+      : resolved.backend.messageInjectionV2?.steerNow;
   return { pending, control, queuedFollowup };
 }
 
 export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
+  if (
+    input.steer?.requestedAtSequence !== undefined &&
+    (input.phase === "waiting" || input.phase === "injecting") &&
+    !input.claim
+  ) {
+    return { status: "blocked", tools: [] };
+  }
   const selected = resolvePendingSteerControl(input);
   if (
-    (input.steer?.requestedAtSequence !== undefined &&
-      (!selected || (input.steer.result && !input.injection?.accepted)) &&
-      (input.phase === "waiting" || input.phase === "injecting") &&
-      !input.claim) ||
     (selected?.queuedFollowup && !selected.pending.retry) ||
     (!input.steerNow &&
       input.steer?.result &&

@@ -561,7 +561,6 @@ export type ToolCard = {
   exitCode?: number;
   bridgeDispatchStarted?: boolean;
   isError?: boolean;
-  steeringInterrupted?: true;
   activity?: AgentActivityItem;
   live?: boolean;
   completed?: boolean;
@@ -596,7 +595,6 @@ export type ToolCardOutcome =
   | "failed"
   | "blocked"
   | "skipped"
-  | "interrupted"
   | "unrecorded"
   | "unknown";
 

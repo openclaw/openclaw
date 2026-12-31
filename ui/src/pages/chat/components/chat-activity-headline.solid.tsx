@@ -108,7 +108,6 @@ export function createActivityHeadlinePresentation(props: {
 
 export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
   const shown = () => props.activity;
-  const isShownStatus = (status: ActivityHeadline["status"]) => shown()?.status === status;
   const name = () => (shown()?.compaction ? undefined : shown()?.name);
   return (
     <>
@@ -160,11 +159,11 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
         </Show>
       </span>
       <Show when={shown()?.title}>
-        <For each={(["failed", "skipped", "interrupted"] as const).filter(isShownStatus)}>
-          {(status) => (
-            <span class="chat-activity-group__outcome muted">{t(`chat.toolCards.${status}`)}</span>
-          )}
-        </For>
+        <Show when={shown()?.status === "failed" || shown()?.status === "skipped"}>
+          <span class="chat-activity-group__outcome muted">
+            {t(shown()?.status === "failed" ? "chat.toolCards.failed" : "chat.toolCards.skipped")}
+          </span>
+        </Show>
         <For each={props.outcomes}>
           {(label) => <span class="chat-activity-group__outcome muted">{label}</span>}
         </For>
