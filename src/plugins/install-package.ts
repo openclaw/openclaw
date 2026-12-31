@@ -81,8 +81,10 @@ async function claimsPluginArchiveRoot(
   runtime: PluginInstallRuntime,
   dir: string,
 ): Promise<boolean> {
-  if (await runtime.fileExists(path.join(dir, "openclaw.plugin.json"))) {
-    return true;
+  for (const ownManifest of ["openclaw.plugin.json", "HOOK.md"]) {
+    if (await runtime.fileExists(path.join(dir, ownManifest))) {
+      return true;
+    }
   }
   const packageManifest = await readOptionalPackageManifest({ runtime, packageDir: dir });
   if (!packageManifest.ok || packageManifest.manifest?.openclaw) {

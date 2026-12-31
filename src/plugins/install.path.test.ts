@@ -269,17 +269,32 @@ it("keeps the folder-derived id for a flat archive with an unnamed Claude manife
   expect(result.pluginId).toBe("extract");
 });
 
-it("leaves a hook pack wrapped in a folder named like a Claude component to the hook installer", async () => {
-  const caseDir = suiteTempRootTracker.makeTempDir();
-  const packDir = path.join(caseDir, "agents");
-  writeArtifacts(packDir, {
-    "package.json": { name: "team-hooks", openclaw: { hooks: ["./hooks/one-hook"] } },
-    "hooks/one-hook/HOOK.md": "---\nname: one-hook\n---\n",
-  });
-  const extensionsDir = path.join(caseDir, "state", "extensions");
+it.each<{ kind: string; files: Record<string, string | object> }>([
+  {
+    kind: "hook pack",
+    files: {
+      "package.json": { name: "team-hooks", openclaw: { hooks: ["./hooks/one-hook"] } },
+      "hooks/one-hook/HOOK.md": "---\nname: one-hook\n---\n",
+    },
+  },
+  {
+    kind: "standalone hook",
+    files: {
+      "HOOK.md": "---\nname: team-hooks\n---\n",
+      "handler.js": "export default async () => {};\n",
+    },
+  },
+])(
+  "leaves a $kind wrapped in a folder named like a Claude component to the hook installer",
+  async ({ files }) => {
+    const caseDir = suiteTempRootTracker.makeTempDir();
+    const packDir = path.join(caseDir, "agents");
+    writeArtifacts(packDir, files);
+    const extensionsDir = path.join(caseDir, "state", "extensions");
 
-  const result = await installPluginFromPath({ path: await archive(packDir), extensionsDir });
+    const result = await installPluginFromPath({ path: await archive(packDir), extensionsDir });
 
-  expect(result.ok).toBe(false);
-  expect(exists(extensionsDir, "team-hooks")).toBe(false);
-});
+    expect(result.ok).toBe(false);
+    expect(fs.existsSync(extensionsDir) ? fs.readdirSync(extensionsDir) : []).toEqual([]);
+  },
+);
