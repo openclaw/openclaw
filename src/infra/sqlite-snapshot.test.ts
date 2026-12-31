@@ -965,6 +965,63 @@ describe("createVerifiedSqliteSnapshot", () => {
     }
   });
 
+  it("budgets index pages for a large source only with interleaved rows at both ends", () => {
+    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      availableBytes: 2 ** 30,
+      limitBytes: Infinity,
+    });
+    const index = { table: "events", name: "by_session", columns: ["session_id", "seq"] } as const;
+    const indexes = `
+      CREATE INDEX by_session ON events(session_id, seq);
+      CREATE INDEX by_sequence ON events(seq);
+      CREATE UNIQUE INDEX by_pair ON events(seq, session_id);
+    `;
+    execSource(`
+      PRAGMA page_size = 4096;
+      CREATE TABLE events(session_id INTEGER, seq INTEGER);
+      WITH RECURSIVE sample(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM sample WHERE i < 287999)
+        INSERT INTO events(session_id, seq) SELECT i % 3000, i / 3000 FROM sample;
+      ${indexes}
+    `);
+    const cache = (sourceBytes = 512 * 1024 ** 2) => {
+      using reader = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+      reader.exec("PRAGMA trusted_schema = OFF; BEGIN;");
+      configureSqliteSnapshotReadCache(reader, { sourceBytes, index });
+      return reader.prepare("PRAGMA cache_size").get()?.cache_size;
+    };
+    expect(cache(256 * 1024 ** 2)).toBe(-16384);
+    expect(memory).not.toHaveBeenCalled();
+    memory.mockReturnValueOnce({ availableBytes: 2 ** 30, limitBytes: 2 ** 31 });
+    expect(cache()).toBe(-16384);
+    expect(cache()).toBe(-65536);
+
+    for (const edge of ["session_id < 6", "session_id >= 2994"]) {
+      execSource(`UPDATE events SET rowid = 1000000 + seq + session_id * 96 WHERE ${edge}`);
+      expect(cache()).toBe(-16384);
+      execSource(`UPDATE events SET rowid = 1 + session_id + seq * 3000 WHERE ${edge}`);
+      expect(cache()).toBe(-65536);
+    }
+    execSource("UPDATE events SET rowid = 1000000 + session_id + seq * 7000 WHERE session_id < 6");
+    expect(cache()).toBe(-16384);
+    execSource("UPDATE events SET rowid = 1 + session_id + seq * 3000 WHERE session_id < 6");
+    expect(cache()).toBe(-65536);
+
+    execSource("DELETE FROM events WHERE session_id BETWEEN 6 AND 2993");
+    expect(cache(), "deleted rows still leave large rowid gaps").toBe(-16384);
+    execSource("DROP INDEX by_session; CREATE INDEX by_session ON events(seq, session_id)");
+    expect(cache()).toBe(-16384);
+    execSource("DROP INDEX by_session");
+    expect(cache()).toBe(-16384);
+    execSource(`
+      DROP TABLE events;
+      CREATE TABLE events(session_id INTEGER, seq INTEGER, _RowId_ INTEGER);
+      WITH RECURSIVE sample(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM sample WHERE i < 287999)
+        INSERT INTO events SELECT i / 96, i % 96, 1 + i / 96 + (i % 96) * 3000 FROM sample;
+      ${indexes}
+    `);
+    expect(cache()).toBe(-16384);
+  });
+
   it("validates source and transformed isolated snapshot", async () => {
     const removedValue = `removed-secret-${"x".repeat(256)}`;
     const source = new sqlite.DatabaseSync(sourcePath);

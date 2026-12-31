@@ -27,6 +27,7 @@ import {
   prepareSqliteReadOnlyLocationInProcess,
   prepareSqliteReadOnlyCopyInProcess,
 } from "./sqlite-readonly-location.js";
+import { quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
 import { copyFileExclusive } from "./sqlite-snapshot-exclusive-copy.js";
 import {
   assertExpectedContent,
@@ -54,6 +55,7 @@ import type {
   CreateVerifiedSqliteSnapshotOptions,
   PublishedSqliteFileGuard,
   PublishVerifiedSqliteFileOptions,
+  SqliteSnapshotSourceIndex,
   VerifiedSqliteSnapshot,
 } from "./sqlite-snapshot.types.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
@@ -69,18 +71,113 @@ function hasSnapshotCacheHeadroom(): boolean {
   return limitBytes > Number.MAX_SAFE_INTEGER && (availableBytes ?? 0) >= 1024 ** 3;
 }
 
+const SNAPSHOT_CACHE_KIB = 16 * 1024;
+const SNAPSHOT_INDEX_CACHE_KIB = 64 * 1024;
+const INDEX_SAMPLE_STEPS = 512;
+const MIN_INDEX_BACKTRACK = 256 * 1024;
+
+function sampleInterleavedSpan(
+  rows: Record<string, unknown>[],
+  direction: "ASC" | "DESC",
+  minRows: number,
+  maxRows: number,
+): [number, number] | undefined {
+  let span: [number, number] | undefined;
+  let previous: number | undefined;
+  let backtrack = false;
+  let fitsLargerCache = 0;
+  for (const { id } of rows) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id)) {
+      return undefined;
+    }
+    if (previous !== undefined) {
+      const gap = direction === "ASC" ? id - previous : previous - id;
+      backtrack ||= gap <= -MIN_INDEX_BACKTRACK;
+      if (gap >= minRows && gap <= maxRows) {
+        span ??= [Math.min(id, previous), Math.max(id, previous)];
+        fitsLargerCache++;
+      }
+    }
+    previous = id;
+  }
+  return rows.length === INDEX_SAMPLE_STEPS + 1 &&
+    backtrack &&
+    fitsLargerCache >= INDEX_SAMPLE_STEPS * 0.75
+    ? span
+    : undefined;
+}
+
+function hasScatteredIndexReads(database: DatabaseSync, index: SqliteSnapshotSourceIndex): boolean {
+  const table = quoteSqliteIdentifier(index.table);
+  const name = quoteSqliteIdentifier(index.name);
+  try {
+    if (database.prepare("PRAGMA page_size").get()?.page_size !== 4096) {
+      return false;
+    }
+    const terms = database.prepare(`PRAGMA main.index_xinfo(${name})`).all();
+    if (
+      terms.length !== 3 ||
+      terms[2]?.cid !== -1 ||
+      index.columns.some(
+        (column, i) =>
+          terms[i]?.name !== column || terms[i]?.desc !== 0 || terms[i]?.coll !== "BINARY",
+      ) ||
+      database
+        .prepare(`PRAGMA main.table_xinfo(${table})`)
+        .all()
+        .some((row) => String(row.name).toLowerCase() === "_rowid_")
+    ) {
+      return false;
+    }
+    const fullIndexes = database
+      .prepare(`PRAGMA main.index_list(${table})`)
+      .all()
+      .filter((row) => row.partial === 0);
+    if (!fullIndexes.some((row) => row.name === index.name)) {
+      return false;
+    }
+    const pageKiBPerRow = fullIndexes.length * 4;
+    const minRows = Math.ceil((SNAPSHOT_CACHE_KIB * 1.5) / pageKiBPerRow);
+    const maxRows = Math.floor(SNAPSHOT_INDEX_CACHE_KIB / pageKiBPerRow);
+    const keys = index.columns.map(quoteSqliteIdentifier);
+    return (["ASC", "DESC"] as const).every((direction) => {
+      const order = keys.map((key) => `${key} COLLATE BINARY ${direction}`).join(", ");
+      const rows = database
+        .prepare(
+          `SELECT _rowid_ AS id FROM main.${table} INDEXED BY ${name} ORDER BY ${order} LIMIT ${INDEX_SAMPLE_STEPS + 1}`,
+        )
+        .all();
+      const span = sampleInterleavedSpan(rows, direction, minRows, maxRows);
+      return Boolean(
+        span &&
+        database
+          .prepare(
+            `SELECT 1 FROM main.${table} NOT INDEXED WHERE _rowid_ >= ? AND _rowid_ < ? LIMIT 1 OFFSET ?`,
+          )
+          .get(...span, minRows - 1),
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 export function configureSqliteSnapshotReadCache(
   database: DatabaseSync,
-  publication?: { sourceBytes: number; sourceDiskReadBytes: number; publishedBytes: number },
+  sample?:
+    | { sourceBytes: number; index: SqliteSnapshotSourceIndex }
+    | { sourceBytes: number; sourceDiskReadBytes: number; publishedBytes: number },
 ): void {
-  const repeatedReads =
-    publication &&
-    publication.sourceBytes > SNAPSHOT_MMAP_BYTES &&
-    publication.publishedBytes > SNAPSHOT_MMAP_BYTES &&
-    publication.sourceDiskReadBytes >= 2 * publication.sourceBytes &&
-    hasSnapshotCacheHeadroom();
-  const cacheKiB = repeatedReads ? 65536 : 16384;
-  const mmapBytes = repeatedReads ? 192 * 1024 ** 2 : SNAPSHOT_MMAP_BYTES;
+  const reserveIndexPages =
+    sample &&
+    sample.sourceBytes > SNAPSHOT_MMAP_BYTES &&
+    ("index" in sample
+      ? hasSnapshotCacheHeadroom() && hasScatteredIndexReads(database, sample.index)
+      : sample.publishedBytes > SNAPSHOT_MMAP_BYTES &&
+        sample.sourceDiskReadBytes >= 2 * sample.sourceBytes &&
+        hasSnapshotCacheHeadroom());
+  const cacheKiB = reserveIndexPages ? SNAPSHOT_INDEX_CACHE_KIB : SNAPSHOT_CACHE_KIB;
+  const mmapBytes = reserveIndexPages ? 192 * 1024 ** 2 : SNAPSHOT_MMAP_BYTES;
   database.exec(`PRAGMA cache_size = -${cacheKiB}; PRAGMA mmap_size = ${mmapBytes};`);
 }
 
@@ -631,7 +728,6 @@ async function verifyAndPublishSqliteSnapshot(
           readOnly: true,
         });
         try {
-          configureSqliteSnapshotReadCache(source);
           source.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
           try {
             const autoVacuum =
@@ -644,6 +740,15 @@ async function verifyAndPublishSqliteSnapshot(
                 measureReads && sourceBytes > SNAPSHOT_MMAP_BYTES
                   ? readThreadDiskReadBytes()
                   : undefined;
+              configureSqliteSnapshotReadCache(
+                source,
+                before !== undefined &&
+                  options.sourceIndex &&
+                  !options.sourceAcquisition &&
+                  snapshotSourcePath === stagedPath
+                  ? { sourceBytes, index: options.sourceIndex }
+                  : undefined,
+              );
               const { staleFts } = assertSqliteIntegrity(
                 source,
                 options.sourcePath,
