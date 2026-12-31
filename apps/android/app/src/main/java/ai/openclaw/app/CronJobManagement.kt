@@ -327,7 +327,7 @@ internal fun cronActionFailureNotice(
     action == GatewayCronAction.Create && error !is GatewayRequestDefinitiveFailure -> {
       GatewayCronActionState.Notice(
         id = jobId,
-        message = nativeText("Couldn’t confirm the automation was created. Check the list before trying again."),
+        message = nativeText("Couldn’t confirm the automation was created. Tap Create to try again. It won’t be added twice."),
         kind = GatewayCronNoticeKind.Warning,
       )
     }

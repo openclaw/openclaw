@@ -55,6 +55,7 @@ internal fun CronJobsSettingsScreen(
   var filter by rememberSaveable { mutableStateOf(CronJobsListFilter.All) }
   var schedulerOpen by rememberSaveable { mutableStateOf(false) }
   var creating by rememberSaveable { mutableStateOf(false) }
+  var draftGatewayId by rememberSaveable { mutableStateOf<String?>(null) }
   var example by rememberSaveable { mutableStateOf<CronExample?>(null) }
   links.automationJobId?.let { jobId ->
     CronJobDetailScreen(viewModel = viewModel, jobId = jobId, links = links, onBack = onBack)
@@ -67,6 +68,7 @@ internal fun CronJobsSettingsScreen(
   val errorText by viewModel.cronErrorText.collectAsState()
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val gatewayName by viewModel.serverName.collectAsState()
+  val activeGatewayId by viewModel.activeGatewayStableId.collectAsState()
   val connected = connection.isConnected
 
   SettingsRefreshOnConnect(connected) { viewModel.refreshCronJobs() }
@@ -83,6 +85,7 @@ internal fun CronJobsSettingsScreen(
   fun openEditor(from: CronExample?) {
     viewModel.dismissCronActionNotice(NEW_CRON_JOB_ID)
     example = from
+    draftGatewayId = activeGatewayId
     creating = true
   }
 
@@ -98,12 +101,17 @@ internal fun CronJobsSettingsScreen(
     }
   }
 
-  if (creating && canEdit) {
+  LaunchedEffect(activeGatewayId) {
+    if (creating && draftGatewayId != activeGatewayId) closeEditor()
+  }
+
+  if (creating && draftGatewayId == activeGatewayId) {
     CronCreateScreen(
       initial = example?.newJob() ?: CronNewJob(),
       agentName = agents.firstOrNull { it.id == agentId }?.name ?: agentId ?: nativeString("the agent"),
       actionState = actionState,
       connected = connected,
+      canCreate = canEdit,
       onCreate = { viewModel.createCronJob(it, agentId) },
       onReconnect = viewModel::refreshGatewayConnection,
       onBack = ::closeEditor,

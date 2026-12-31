@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -140,15 +141,20 @@ class CronJobManagementTest {
 
     assertEquals("Review the notes.", weeklyParams.getValue("name").jsonPrimitive.content)
     assertEquals("editor", weeklyParams.getValue("agentId").jsonPrimitive.content)
+    val renamed = objectJson(buildCronAddParams(weekly.copy(name = "Notes"), "editor", zone))
+    assertEquals(weeklyParams["declarationKey"], renamed.getValue("declarationKey"))
+    assertNotEquals(weeklyParams["declarationKey"], objectJson(buildCronAddParams(CronNewJob(instructions = "Other"), "editor", zone))["declarationKey"])
     assertEquals(objectJson("""{"kind":"cron","expr":"0 17 * * 5","tz":"America/Los_Angeles"}"""), weeklyParams.getValue("schedule"))
 
     val once = weekly.copy(repeat = CronRepeat.Once, date = LocalDate.of(2026, 12, 30), time = LocalTime.of(9, 41))
     assertEquals(setOf(CronNewJobField.RunAt), once.invalidFields(now, zone))
     val later = once.copy(time = LocalTime.of(9, 42))
     assertEquals(emptySet<CronNewJobField>(), later.invalidFields(now, zone))
+    val laterParams = objectJson(buildCronAddParams(later, null, zone))
+    assertEquals("true", laterParams.getValue("deleteAfterRun").jsonPrimitive.content)
     assertEquals(
       "2026-12-30T17:42:00Z",
-      objectJson(buildCronAddParams(later, null, zone))
+      laterParams
         .getValue("schedule")
         .jsonObject
         .getValue("at")
