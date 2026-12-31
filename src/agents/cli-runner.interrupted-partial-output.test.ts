@@ -41,43 +41,74 @@ beforeEach(() => {
 });
 
 describe("runPreparedCliAgent interrupted partial output", () => {
-  it("saves streamed replies as aborted when a Gateway restart interrupts the run", async () => {
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:restart",
-      sessionId: "restart",
-      storePath: "store",
-    };
-    const context = buildPreparedCliRunContext({ sessionTarget: target });
-    const stop = new AbortController();
-    const reason = createAgentRunRestartAbortError();
-    context.params.persistAssistantTranscript = true;
-    context.params.abortSignal = stop.signal;
-    context.params.assertCurrent = () => stop.signal.throwIfAborted();
-    using append = vi
-      .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
-      .mockResolvedValue({ ok: true, target, messageId: "reply" });
-    const text = "Streamed before restart.";
-    executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-      options?.onNativeReply?.({
-        text,
-        cliSessionId: sessionId,
-        externalId: "reply",
-        timestamp: 1,
+  const recorded = "Streamed before restart.";
+  const tail = " More text";
+  it.each([
+    { name: "a complete block", reason: createAgentRunRestartAbortError(), expected: [recorded] },
+    {
+      name: "a block followed by a streamed tail",
+      reason: createAgentRunRestartAbortError(),
+      pendingNativeText: tail,
+      expected: [recorded, tail],
+    },
+    {
+      name: "only streamed text",
+      reason: createAgentRunRestartAbortError(),
+      pendingNativeText: tail,
+      noRecord: true,
+      expected: [tail],
+    },
+    {
+      name: "an ordinary Stop handled by the Gateway buffer",
+      reason: createAgentRunDirectAbortError("rpc"),
+      pendingNativeText: tail,
+      expected: [],
+    },
+  ])(
+    "saves only restart output for $name",
+    async ({ reason, pendingNativeText, noRecord, expected }) => {
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:restart",
+        sessionId: "restart",
+        storePath: "store",
+      };
+      const context = buildPreparedCliRunContext({ sessionTarget: target });
+      const stop = new AbortController();
+      context.params.persistAssistantTranscript = true;
+      context.params.abortSignal = stop.signal;
+      context.params.assertCurrent = () => stop.signal.throwIfAborted();
+      using append = vi
+        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+        .mockResolvedValue({ ok: true, target, messageId: "reply" });
+      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+        if (!noRecord) {
+          options?.onNativeReply?.({
+            text: recorded,
+            cliSessionId: sessionId,
+            externalId: "reply",
+            timestamp: 1,
+          });
+        }
+        stop.abort(reason);
+        const text = (noRecord ? "" : recorded) + (pendingNativeText ?? "");
+        return {
+          ...partialOutput("aborted", text),
+          pendingNativeText: noRecord ? undefined : pendingNativeText,
+        };
       });
-      stop.abort(reason);
-      return partialOutput("aborted", text);
-    });
 
-    await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
-    expect(append).toHaveBeenCalledOnce();
-    expect(append.mock.calls[0]?.[0].message).toMatchObject({
-      role: "assistant",
-      stopReason: "aborted",
-      content: [{ type: "text", text }],
-      __openclaw: { externalId: "reply" },
-    });
-  });
+      await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
+      expect(append.mock.calls.map(([{ message }]) => message)).toMatchObject(
+        expected.map((text) => ({
+          role: "assistant",
+          stopReason: "aborted",
+          content: [{ type: "text", text }],
+          ...(text === recorded && { __openclaw: { externalId: "reply" } }),
+        })),
+      );
+    },
+  );
 
   it.each(["aborted", "timeout"] as const)(
     "retains partial text while settling %s as non-success",

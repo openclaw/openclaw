@@ -99,7 +99,7 @@ import {
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
-import { isAgentRunDirectAbortReason } from "./run-termination.js";
+import { isAgentRunDirectAbortReason, readAgentRunAbortCause } from "./run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -532,7 +532,24 @@ async function runPreparedCliAgentOwned(
     try {
       params.assertCurrent?.();
     } catch (error) {
-      await nativeReplies.persistFailed(error);
+      if (
+        !turnSideEffectsDisabled &&
+        output.terminalInterruption &&
+        readAgentRunAbortCause(error) === "restart"
+      ) {
+        await persistCliAssistantTranscript({
+          runParams: params,
+          ...resolveCliAssistantRows({
+            output,
+            nativeReplies: nativeReplies.replies.values(),
+            sourceReplyWasDelivered: prepareCliRunTerminalReply(context, output).sourceReplyMirror
+              .delivered,
+          }),
+          modelId: context.modelId,
+          stopReason: "aborted",
+          tainted: turnTaint.observed,
+        });
+      }
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;
     }
