@@ -388,7 +388,7 @@ it("commits deferred chat recovery only with the approved transcript row", async
   const recorder = createUserTurnTranscriptRecorder({
     target: { ...scope(), config: {}, sessionEntry: undefined },
     message: message(runId, "Original"),
-    beforeMessageWrite: ({ message }) => ({ ...message, content: "Approved" }),
+    beforeMessageWrite: ({ message: input }) => ({ ...input, content: "Approved" }),
   });
   expect(await recorder.stageApproved?.({ runId, recoverySource, assertCurrent: () => {} })).toBe(
     true,
