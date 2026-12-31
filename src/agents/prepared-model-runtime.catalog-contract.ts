@@ -31,6 +31,7 @@ export type PreparedModelRuntimeAgentBaseFacts = {
   authStore: AuthProfileStore;
   templateAuthStorage: AuthStorage;
   credentials: Readonly<AuthStorageData>;
+  selectedProfileIds?: ReadonlyMap<string, string>;
   providerIds: string[];
   configuredModelRefs: readonly ModelCatalogRef[];
 };
@@ -93,6 +94,7 @@ export type PreparedModelRuntimeCatalogAccess = Readonly<{
   ) => Promise<ModelCatalogSnapshot>;
   loadNativeModelCatalog: (
     selection?: PreparedNativeModelSelection,
+    options?: Pick<PreparedModelCatalogRefreshOptions, "wait">,
   ) => Promise<ModelCatalogSnapshot>;
   loadAuth: (scope: PreparedModelRuntimeAuthScope) => Promise<PreparedModelRuntimeAuth>;
 }>;

@@ -16,6 +16,7 @@ import {
   PluginRuntimeApplicationError,
 } from "../plugins/lifecycle.js";
 import { PluginLoadFailureError } from "../plugins/loader-shared.js";
+import type { PluginLoadOptions } from "../plugins/loader-types.js";
 import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
 import type { prepareMemoryRuntimeReload } from "../plugins/memory-runtime.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
@@ -171,7 +172,19 @@ export async function reloadGatewayPlugins(
   };
 
   const cache = createPluginCache();
-  const lifecycle = createPluginReloadLifecycle(params.pluginLifecycle?.operationId);
+  const stagedArtifacts: NonNullable<PluginLoadOptions["stagedArtifacts"]> = {
+    capturing: true,
+    entries: new Map(),
+    sources: new Map(),
+  };
+  const disposeStagedArtifacts = () =>
+    Promise.all(
+      [...stagedArtifacts.entries.values()].map((entry) => entry.artifact.disposeAsync()),
+    );
+  const lifecycle = createPluginReloadLifecycle(
+    params.pluginLifecycle?.operationId,
+    params.pluginLifecycle?.reason,
+  );
   const requestedIds = new Set(params.pluginLifecycle?.pluginIds ?? []);
   const { warnings, recordWarning, recordCleanup, cleanup } = createPluginReloadDiagnostics(log);
   const replacePluginIds = resolvePluginReloadReplacementIds(
@@ -276,6 +289,7 @@ export async function reloadGatewayPlugins(
             config: params.sourceConfig,
             env: params.env,
             allowCurrent: false,
+            resolved: params.pluginLifecycle?.metadata,
           }),
         );
         await checkpoint();
@@ -370,15 +384,28 @@ export async function reloadGatewayPlugins(
             }
           }
         }
+        pluginRuntimeGeneration.assertBuildsRetired(changedPluginIds);
+        const drainPluginIds = new Set(resourceHandoffIds);
+        for (const entry of previousRegistry.runtimeLifecycles) {
+          if (changedPluginIds.has(entry.pluginId) && entry.lifecycle.retireBuild) {
+            drainPluginIds.add(entry.pluginId);
+          }
+        }
         for (const warning of await recovery.capture(changedPluginIds)) {
           log.warn(warning);
           recordWarning(warning);
         }
         await checkpoint();
         if (!overlap) {
+          const capture = await withPluginCache(cache, () =>
+            preparePlugins({ ...loadParams, stagedArtifacts }),
+          );
+          capture.retireGatewayRuntimeBindings();
+          await checkpoint();
           facts.releaseResourceHandoff = assertResourceHandoff(
-            resourceHandoffIds,
+            drainPluginIds,
             !params.pluginLifecycle,
+            params.drainedPluginInstances,
           );
         }
         const configEffects = params.prepareConfigEffects({
@@ -393,7 +420,7 @@ export async function reloadGatewayPlugins(
         });
         if (!overlap) {
           await drainRetainedWork(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
           );
@@ -402,7 +429,7 @@ export async function reloadGatewayPlugins(
           channels.pause();
           quiesceInstances();
           await drainRetainedWork(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
             {
@@ -433,7 +460,7 @@ export async function reloadGatewayPlugins(
             ),
           });
           await drainBeforeReplacement(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
           );
@@ -454,7 +481,7 @@ export async function reloadGatewayPlugins(
             stopOwner,
           );
           previousCleanupFailed = stopErrors.some(isBlockingStopError);
-          await drainInstances(previousRegistry, resourceHandoffIds);
+          await drainInstances(previousRegistry, drainPluginIds);
           rethrowServiceStopTimeout();
           previousHooksStopped = true;
           await stopOwner(resourceHandoffIds.size > 0, "Plugin stop hook failed", () =>
@@ -471,7 +498,11 @@ export async function reloadGatewayPlugins(
         }
         await checkpoint();
         facts.phase = "activate";
-        loaded = await withPluginCache(cache, () => preparePlugins(loadParams));
+        stagedArtifacts.capturing = false;
+        loaded = await withPluginCache(cache, () =>
+          preparePlugins({ ...loadParams, stagedArtifacts }),
+        );
+        await disposeStagedArtifacts();
         nextRegistry = loaded.pluginRegistry;
         const { resolvedConfig } = loaded;
         if (overlap) {
@@ -513,6 +544,7 @@ export async function reloadGatewayPlugins(
         );
         await checkpoint();
         const activationErrors: unknown[] = [];
+        const retirementErrors: unknown[] = [];
         try {
           await params.commitRuntime({
             publish: () => {
@@ -534,7 +566,6 @@ export async function reloadGatewayPlugins(
               pluginRuntimeGeneration.setServices(startedServices);
               publishCapabilities();
               facts.committed = true;
-              log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
               channels.publish();
             },
             afterCommit: () => {
@@ -556,6 +587,21 @@ export async function reloadGatewayPlugins(
         }
         await runAfterPluginLifecycleCommit(async () => {
           if (facts.committed) {
+            if (
+              nextRegistry.runtimeLifecycles.some(
+                (entry) => changedPluginIds.has(entry.pluginId) && entry.lifecycle.retireBuild,
+              )
+            ) {
+              const { retirePluginBuilds } = await import("../plugins/host-hook-cleanup.js");
+              const retired = await retirePluginBuilds({
+                previous: previousRegistry,
+                next: nextRegistry,
+                pluginIds: changedPluginIds,
+              });
+              retirementErrors.push(
+                ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
+              );
+            }
             await attempt(activationErrors, () =>
               services.resumeMemory(memoryReplacement, params.nextConfig),
             );
@@ -579,12 +625,20 @@ export async function reloadGatewayPlugins(
             ),
           );
         });
-        throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
-        facts.phase = "dispose";
-        recordCleanup(
-          await waitForPluginRegistryRetirement(previousRegistry, { deferConsumers: true }),
+        if (!activationErrors.length) {
+          facts.phase = "dispose";
+        }
+        const retired = await waitForPluginRegistryRetirement(previousRegistry, {
+          deferConsumers: true,
+        });
+        recordCleanup(retired);
+        activationErrors.push(
+          ...retirementErrors,
+          ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
         );
+        throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
+        log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
         return {
           activeChannels: new Set(nextRegistry.channels.map((entry) => entry.plugin.id)),
           runtime: createPluginRuntimeApplication({
@@ -601,6 +655,9 @@ export async function reloadGatewayPlugins(
         const onCleanupFailure = (message: string) => (cleanupError: unknown) => {
           failure = new AggregateError([failure, cleanupError], message);
         };
+        await disposeStagedArtifacts().catch(
+          onCleanupFailure("Copied plugin files could not be removed"),
+        );
         if (!facts.committed) {
           const candidateRegistry =
             loaded?.pluginRegistry ??

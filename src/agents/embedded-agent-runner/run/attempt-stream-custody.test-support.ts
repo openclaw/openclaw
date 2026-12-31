@@ -20,6 +20,7 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { SettingsManager } from "../../sessions/settings-manager.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { installEmbeddedAttemptStreamGuards } from "./attempt-stream.js";
 
@@ -99,10 +100,17 @@ export async function createStreamCustodyFixture(
     },
     runAbortController: controller,
     prepared: {
+      providerRetry: SettingsManager.inMemory().getProviderRetrySettings(),
       sessionRuntime: {
         agentSession: { activeSession },
         sessionManager: manager,
-        contextGuards: { observeRequestPressure: async () => 0, recordCacheTouch: () => {} },
+        contextGuards: {
+          observeRequestPressure: async () => ({
+            estimatedPromptTokens: 0,
+            source: "transcript_estimate",
+          }),
+          recordCacheTouch: () => {},
+        },
         isOpenAIResponsesApi: !options.thinkingRecovery,
         state: { systemPromptText: "Synthetic system prompt" },
         transcriptPolicy: options.thinkingRecovery ? { preserveSignatures: true } : {},

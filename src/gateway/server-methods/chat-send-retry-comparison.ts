@@ -95,10 +95,23 @@ export function respondRecordedChatSend(
   respond(true, payload, undefined, meta);
 }
 
+export function matchesChatSendRetryComparison(
+  session: ComparisonSession,
+  comparison: ChatSendRetryComparison,
+) {
+  return (
+    comparison.agentId === session.agentId &&
+    comparison.storePath === session.storePath &&
+    comparison.sessionKey === session.sessionKey &&
+    comparison.sessionId === session.entry?.sessionId &&
+    comparison.lifecycleRevision === session.entry?.lifecycleRevision &&
+    comparison.clientRunId === session.clientRunId
+  );
+}
+
 export function compareChatSendSubmittedInput(
   request: Pick<
     NormalizedChatSendRequest,
-    | "hasDictationAudio"
     | "requestIdentity"
     | "rawMessage"
     | "mentions"
@@ -112,13 +125,7 @@ export function compareChatSendSubmittedInput(
 ) {
   if (
     (!comparison && session.entry?.sessionId) ||
-    (comparison &&
-      (comparison.agentId !== session.agentId ||
-        comparison.storePath !== session.storePath ||
-        comparison.sessionKey !== session.sessionKey ||
-        comparison.sessionId !== session.entry?.sessionId ||
-        comparison.lifecycleRevision !== session.entry?.lifecycleRevision ||
-        comparison.clientRunId !== session.clientRunId))
+    (comparison && !matchesChatSendRetryComparison(session, comparison))
   ) {
     throw new SessionTranscriptProjectionUnavailableError(
       session.entry?.sessionId ?? comparison?.sessionId ?? session.clientRunId,
@@ -126,12 +133,6 @@ export function compareChatSendSubmittedInput(
     );
   }
   const submitted = comparison?.submitted;
-  if (
-    request.hasDictationAudio &&
-    (!request.requestIdentity || !submitted?.["__openclaw"]?.chatRequestIdentity)
-  ) {
-    return true;
-  }
   if (!submitted) {
     return request.activeSteer ||
       request.mentions?.length ||

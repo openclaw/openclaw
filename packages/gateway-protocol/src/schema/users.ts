@@ -139,6 +139,11 @@ export const UsersLinkEmailParamsSchema = closedObject({
 });
 export const UsersLinkEmailResultSchema = closedObject({ profile: UserProfileSchema });
 
+export const UsersCreateParamsSchema = closedObject({
+  displayName: Type.String({ maxLength: 256, pattern: "\\S" }),
+});
+export const UsersCreateResultSchema = closedObject({ profileId: UserProfileIdSchema });
+
 export const UsersMergeParamsSchema = closedObject({
   sourceProfileId: UserProfileIdSchema,
   targetProfileId: UserProfileIdSchema,
@@ -355,6 +360,8 @@ export type UsersSelfResult = Static<typeof UsersSelfResultSchema>;
 export type UsersSelfProfile = UsersSelfResult["profile"];
 export type UsersLinkEmailParams = Static<typeof UsersLinkEmailParamsSchema>;
 export type UsersLinkEmailResult = Static<typeof UsersLinkEmailResultSchema>;
+export type UsersCreateParams = Static<typeof UsersCreateParamsSchema>;
+export type UsersCreateResult = Static<typeof UsersCreateResultSchema>;
 export type UsersMergeParams = Static<typeof UsersMergeParamsSchema>;
 export type UsersMergeResult = Static<typeof UsersMergeResultSchema>;
 export type UsersLinkChannelIdentityParams = Static<typeof UsersLinkChannelIdentityParamsSchema>;
@@ -430,8 +437,12 @@ export const UsersGitHubAuthorizeCancelParamsSchema = closedObject({
 });
 export const UsersGitHubAuthorizeCancelResultSchema = closedObject({ cancelled: Type.Boolean() });
 export const UsersGitHubDisconnectParamsSchema = closedObject({});
+export const UsersGitHubPublishingPreferenceParamsSchema = closedObject({
+  allowConversationalPublishing: Type.Boolean(),
+});
 export const UsersGitHubDisconnectResultSchema = closedObject({ disconnected: Type.Literal(true) });
 export const PersonalGitHubStatusSchema = closedObject({
+  allowConversationalPublishing: Type.Optional(Type.Boolean()),
   stale: Type.Optional(Type.Boolean()),
   state: Type.Union([
     Type.Literal("connected"),
@@ -515,6 +526,7 @@ export const UsersChannelIdentityResultSchema = closedObject({
         accountId: NonEmptyString,
         available: Type.Boolean(),
         senderIds: Type.Array(NonEmptyString),
+        roleDmAccess: Type.Optional(Type.Boolean()),
         unreachable: Type.Optional(
           Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
         ),

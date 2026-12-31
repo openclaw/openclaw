@@ -28,6 +28,7 @@ import {
   commitDaemonRuntimePin,
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
+  readDaemonRuntimePinForUninstall,
 } from "./runtime-pin-state.js";
 import { restartScheduledTask, startScheduledTask, stopScheduledTask } from "./schtasks-control.js";
 import {
@@ -473,15 +474,15 @@ function withGatewayServiceMutationGuards(
     uninstall: guardGatewayServiceMutation(
       kind,
       `uninstall the ${kind} service`,
-      true,
+      false,
       async (args: GatewayServiceManageArgs & { assertCurrent?: () => void }) => {
         const scope = { kind, env: { ...args.env } };
-        const expected = readDaemonRuntimePinForInstall(scope, null, true);
+        const expected = await readDaemonRuntimePinForUninstall(scope);
         const result =
           process.platform === "darwin"
             ? await uninstallLaunchAgent(args, kind)
             : await service.uninstall(args);
-        if (!expected.stored) {
+        if (!expected?.stored) {
           return result;
         }
         const command = await service.readCommand(args.env);

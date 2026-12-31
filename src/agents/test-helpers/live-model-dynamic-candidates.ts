@@ -26,6 +26,8 @@ type LiveProviderScope = Pick<
 type LiveModelPolicyRef = ModelRef & LiveProviderScope;
 
 const HIGH_SIGNAL_LIVE_MODEL_PRIORITY = [
+  "anthropic/claude-opus-5-6",
+  "anthropic/claude-sonnet-5-6",
   "anthropic/claude-opus-5-5",
   "anthropic/claude-opus-5",
   "anthropic/claude-opus-4-8",

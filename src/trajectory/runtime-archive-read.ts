@@ -176,15 +176,14 @@ export async function listTrajectoryArchiveRuns(
     );
   }
   const { status, encoding } = result.value;
-  if (!status.backfillComplete) {
+  const lower = Math.max(after, status.acknowledgedThrough);
+  if (!status.backfillComplete || lower >= status.registeredThrough) {
     return status;
   }
-  const logged = (await scanTrajectoryLogs(resolveOpenClawAgentSqlitePath(input), encoding)).filter(
-    (row) =>
-      row.cursor !== undefined &&
-      row.cursor > Math.max(after, status.acknowledgedThrough) &&
-      row.cursor <= status.registeredThrough,
-  );
+  const logged = await scanTrajectoryLogs(resolveOpenClawAgentSqlitePath(input), encoding, {
+    after: lower,
+    through: status.registeredThrough,
+  });
   if (!logged.length) {
     return status;
   }

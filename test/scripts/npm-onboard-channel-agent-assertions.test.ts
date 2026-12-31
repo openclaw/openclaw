@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { withTempDirSync } from "../../src/test-helpers/temp-dir.js";
 
 const assertionsPath = path.resolve("scripts/e2e/lib/npm-onboard-channel-agent/assertions.mjs");
 const disableExperimentalWarning = "--disable-warning=ExperimentalWarning";
@@ -152,8 +153,7 @@ function runStatusAssert(
   statusText: string,
   env: NodeJS.ProcessEnv = {},
 ) {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-status-assertions-"));
-  try {
+  return withTempDirSync({ prefix: "openclaw-status-assertions-" }, (tempDir) => {
     const channelsStatusPath = path.join(tempDir, "channels-status.json");
     const statusTextPath = path.join(tempDir, "status.txt");
     fs.writeFileSync(channelsStatusPath, JSON.stringify(channelsStatus));
@@ -166,16 +166,12 @@ function runStatusAssert(
         env: { ...process.env, ...env },
       },
     );
-  } finally {
-    fs.rmSync(tempDir, { force: true, recursive: true });
-  }
+  });
 }
 
 describe("npm onboard channel agent assertions", () => {
   it("rejects loose mock OpenAI port args", () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-onboard-assertions-"));
-
-    try {
+    withTempDirSync({ prefix: "openclaw-onboard-assertions-" }, (tempDir) => {
       for (const command of ["configure-mock-model", "assert-mock-model-config"]) {
         const result = runMockModelAssert(tempDir, command, "1e3");
 
@@ -183,9 +179,7 @@ describe("npm onboard channel agent assertions", () => {
         expect(result.stderr).toContain("mock OpenAI port must be a TCP port from 1 to 65535");
         expect(result.stderr).toContain('"1e3"');
       }
-    } finally {
-      fs.rmSync(tempDir, { force: true, recursive: true });
-    }
+    });
   });
 
   it("configures and validates the canonical main agent's mock model", () => {
@@ -294,8 +288,7 @@ describe("npm onboard channel agent assertions", () => {
   });
 
   it("validates OpenAI env refs from a frozen release's primary agent store", () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-onboard-assertions-"));
-    try {
+    withTempDirSync({ prefix: "openclaw-onboard-assertions-" }, (tempDir) => {
       writeOnboardConfig(tempDir);
       writeLegacyPrimaryAuthProfileStoreSqlite(tempDir, {
         version: 1,
@@ -312,9 +305,7 @@ describe("npm onboard channel agent assertions", () => {
 
       expect(result.status).toBe(0);
       expect(result.stderr).toBe("");
-    } finally {
-      fs.rmSync(tempDir, { force: true, recursive: true });
-    }
+    });
   });
 
   it("rejects auth profile stores without a usable OpenAI env ref", () => {
@@ -329,9 +320,7 @@ describe("npm onboard channel agent assertions", () => {
     ];
 
     for (const store of cases) {
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-onboard-assertions-"));
-
-      try {
+      withTempDirSync({ prefix: "openclaw-onboard-assertions-" }, (tempDir) => {
         writeOnboardConfig(tempDir);
         writeSharedAuthProfileStoreSqlite(tempDir, store);
 
@@ -339,15 +328,12 @@ describe("npm onboard channel agent assertions", () => {
 
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("auth profile did not persist OPENAI_API_KEY env ref");
-      } finally {
-        fs.rmSync(tempDir, { force: true, recursive: true });
-      }
+      });
     }
   });
 
   it("rejects inline OpenAI keys in the SQLite auth profile store", () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-onboard-assertions-"));
-    try {
+    withTempDirSync({ prefix: "openclaw-onboard-assertions-" }, (tempDir) => {
       writeOnboardConfig(tempDir);
       writeSharedAuthProfileStoreSqlite(tempDir, {
         version: 1,
@@ -364,9 +350,7 @@ describe("npm onboard channel agent assertions", () => {
 
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("auth profile persisted the raw OpenAI test key");
-    } finally {
-      fs.rmSync(tempDir, { force: true, recursive: true });
-    }
+    });
   });
 
   it("permits an unrelated main-agent database", () => {
@@ -398,8 +382,7 @@ describe("npm onboard channel agent assertions", () => {
   });
 
   it("validates channel tokens in their canonical config fields", () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-channel-assertions-"));
-    try {
+    withTempDirSync({ prefix: "openclaw-channel-assertions-" }, (tempDir) => {
       writeConfig(tempDir, {
         discord: { enabled: true, token: storeRef("A") },
         slack: { enabled: true, appToken: storeRef("B"), botToken: storeRef("C") },
@@ -421,14 +404,11 @@ describe("npm onboard channel agent assertions", () => {
       expect(runAssert(tempDir, "slack", "xapp-token", "xoxb-token").stderr).toContain(
         "did not store the expected token",
       );
-    } finally {
-      fs.rmSync(tempDir, { force: true, recursive: true });
-    }
+    });
   });
 
   it("rejects tokens persisted on the wrong channel config field", () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-channel-assertions-"));
-    try {
+    withTempDirSync({ prefix: "openclaw-channel-assertions-" }, (tempDir) => {
       writeConfig(tempDir, {
         telegram: { enabled: true, token: storeRef("A") },
       });
@@ -437,14 +417,11 @@ describe("npm onboard channel agent assertions", () => {
 
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("telegram config did not persist botToken");
-    } finally {
-      fs.rmSync(tempDir, { force: true, recursive: true });
-    }
+    });
   });
 
   it("rejects plaintext channel tokens in config", () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-channel-assertions-"));
-    try {
+    withTempDirSync({ prefix: "openclaw-channel-assertions-" }, (tempDir) => {
       writeConfig(tempDir, {
         telegram: { enabled: true, botToken: "telegram-token" },
       });
@@ -458,9 +435,7 @@ describe("npm onboard channel agent assertions", () => {
       const leaked = runAssert(tempDir, "telegram", "telegram-token");
       expect(leaked.status).not.toBe(0);
       expect(leaked.stderr).toContain("telegram config persisted the plaintext botToken");
-    } finally {
-      fs.rmSync(tempDir, { force: true, recursive: true });
-    }
+    });
   });
 
   it("validates configured channels in the plain status Channels section", () => {

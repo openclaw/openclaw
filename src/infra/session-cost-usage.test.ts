@@ -9,10 +9,12 @@ import type { OpenClawConfig } from "../config/config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import { latestRunCacheHitRate, promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
 import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
+import { selectUsageCostSources } from "./session-cost-usage-collection.js";
 import { listUsageCountedTranscriptStats } from "./session-cost-usage-collection.test-support.js";
 import {
   loadCostUsageSummary,
@@ -118,10 +120,7 @@ beforeEach(async () => {
   await fs.mkdir(sessionsDir, { recursive: true });
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const readSummary = (
   params: Omit<Parameters<typeof loadSessionCostSummary>[0], "config" | "agentId">,
 ) => loadSessionCostSummary({ config: defaultConfig, agentId: "main", ...params });
@@ -742,15 +741,18 @@ it("initializes persisted latency minima on the first appended assistant sample"
 });
 
 it("resolves the newest archive in the candidate session directory", async () => {
+  const mtime = new Date("2026-02-12T12:00:00.000Z");
   for (const [suffix, text, tokens] of [
     ["reset.2026-02-12T11-00-00.000Z", "older reset archive", 10],
     ["deleted.2026-02-12T12-00-00.000Z", "newer deleted archive", 20],
   ] as const) {
-    await writeEntries(path.join(root, `sess-mixed.jsonl.${suffix}`), [
+    const archiveFile = path.join(root, `sess-mixed.jsonl.${suffix}`);
+    await writeEntries(archiveFile, [
       assistant("2026-02-12T12:00:00.000Z", billed(tokens, 0, tokens, tokens / 1000), {
         content: text,
       }),
     ]);
+    await fs.utimes(archiveFile, mtime, mtime);
   }
   const lookup = {
     config: defaultConfig,
@@ -762,6 +764,23 @@ it("resolves the newest archive in the candidate session directory", async () =>
   expect(summary?.totalTokens).toBe(20);
   expect(summary?.sessionFile).toContain(".jsonl.deleted.");
   expect((await loadSessionLogs(lookup))?.[0]?.content).toContain("newer deleted archive");
+});
+
+it("selects the newest archive at equal mtimes in either discovery order", () => {
+  const older = {
+    sourcePath: "sess-mixed.jsonl.reset.2026-02-12T11-00-00.000Z",
+    mtimeMs: 1,
+  };
+  const newer = {
+    sourcePath: "sess-mixed.jsonl.deleted.2026-02-12T12-00-00.000Z",
+    mtimeMs: 1,
+  };
+  for (const files of [
+    [newer, older],
+    [older, newer],
+  ]) {
+    expect(selectUsageCostSources(files, () => "sess-mixed").get("sess-mixed")).toBe(newer);
+  }
 });
 
 it("strips inbound and untrusted metadata blocks from session usage logs", async () => {
@@ -918,6 +937,71 @@ it("preserves sampled fields, stable ties, and cumulative values with fractional
       cumulativeCost: expect.closeTo(cumulativeWeight * 0.001, 12),
     })),
   );
+});
+
+it("preserves measured tokens, known USD subtotals and missing prices in sampled points", async () => {
+  const costs: (CostBreakdown | undefined)[] = [
+    undefined, // A legacy turn with no price or catalog match is not free.
+    { total: 0.125, input: 0.125, status: "partial" },
+    { total: 0, status: "unavailable" },
+    { total: 0.25, totalOrigin: "provider-billed" },
+    billedZero,
+  ];
+  const sessionFile = await writeMessages(
+    ...costs.map((cost, i) =>
+      assistant(new Date(Date.UTC(2026, 1, 12, 10, i)).toISOString(), {
+        input: 2,
+        cacheWrite: 1,
+        cost,
+      }),
+    ),
+  );
+  const load = async (maxPoints: number) =>
+    (await loadSessionUsageTimeSeries({ agentId: "main", sessionFile, maxPoints }))?.points.map(
+      (p) => [
+        p.totalTokens,
+        p.cost,
+        p.costPartial,
+        p.cumulativeTokens,
+        p.cumulativeCost,
+        p.cumulativeCostPartial,
+      ],
+    );
+  expect(await load(5)).toEqual([
+    [3, 0, true, 3, 0, true],
+    [3, 0.125, true, 6, 0.125, true],
+    [3, 0, true, 9, 0.125, true],
+    [3, 0.25, undefined, 12, 0.375, true],
+    [3, 0, undefined, 15, 0.375, true],
+  ]);
+  expect(await load(3)).toEqual([
+    [6, 0.125, true, 6, 0.125, true],
+    [6, 0.25, true, 12, 0.375, true],
+    [3, 0, undefined, 15, 0.375, true],
+  ]);
+});
+
+it("keeps the known subtotal of a turn priced while reading", async () => {
+  const pricing = { ...breakdown(0.8), unpriced: ["cacheWrite" as const] };
+  const sessionFile = await writeMessages(
+    assistant(
+      "2026-02-12T10:00:00.000Z",
+      { input: 1_000_000, cacheWrite: 500 },
+      { provider: "reporting", model: "partial-model" },
+    ),
+  );
+  const params = {
+    agentId: "main",
+    sessionFile,
+    config: pricingConfig("reporting", "partial-model", pricing),
+  };
+  expect((await loadSessionUsageTimeSeries(params))?.points).toMatchObject([
+    { cost: 0.8, costPartial: true, cumulativeCost: 0.8, cumulativeCostPartial: true },
+  ]);
+  expect(await loadSessionCostSummary(params)).toMatchObject({
+    totalCost: 0.8,
+    missingCostEntries: 1,
+  });
 });
 
 it("returns empty points without reading for invalid maxPoints", async () => {

@@ -8,8 +8,13 @@ import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecy
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import { logVerbose } from "../../globals.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import {
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
+import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
 import {
   type ReplyOperation,
   waitForReplyBarrierSettlement,
@@ -223,7 +228,8 @@ export function createDispatchReplyOperationCoordinator(
       isNativeCommandTurn(commandTurn) ||
       activeRunSafe ||
       (resolveCommandTurnTargetSessionKey(params.ctx) &&
-        resolveCommandTurnTargetSessionKey(params.ctx) !== params.dispatchOperationSessionKey)
+        resolveCommandTurnTargetSessionKey(params.ctx) !==
+          params.operationSessionStoreEntry.routedSessionKey)
     ) {
       assertRequestCurrent();
       if (
@@ -294,7 +300,7 @@ export function createDispatchReplyOperationCoordinator(
             : undefined,
         );
     const explicitQueueCommandTurn =
-      isExplicitSteerCommandTurn(params.ctx) || isExplicitFollowupCommandTurn(params.ctx);
+      isExplicitSteerCommandTurn(commandTurn) || isExplicitFollowupCommandTurn(params.ctx);
     const commandRequiresTurn =
       (isExplicitCommandTurnContext(params.ctx, params.cfg) ||
         isUnauthorizedTextSlashCommand(params.ctx)) &&
@@ -337,6 +343,15 @@ export function createDispatchReplyOperationCoordinator(
       lifecycleOnlyAbortController?.abort();
     };
     if (input && (input.custody.enqueued || input.phase === "consumed" || input.injection)) {
+      return { status: "ready" };
+    }
+    if (
+      input &&
+      !input.claim &&
+      allowQueuePreparation &&
+      !dispatchResetTriggered &&
+      waitsForChatResult(input)
+    ) {
       return { status: "ready" };
     }
     let mailboxClaim = input ? tryClaimSessionControllerTask(input, replyTurnKind) : undefined;
@@ -507,7 +522,7 @@ export function createDispatchReplyOperationCoordinator(
       logVerbose(
         `dispatch-from-config: skipped reply operation admission for ${dispatchOperationSessionKey}; reason=${admission.reason}`,
       );
-      return { status: "busy" };
+      return { status: admission.reason === "aborted" ? "aborted" : "busy" };
     }
     if (
       replyTurnKind === "visible" &&
@@ -565,6 +580,22 @@ export function createDispatchReplyOperationCoordinator(
     dispatchReplyOperation?.abortSignal ??
     params.replyOptions?.abortSignal;
   let observedReplyDelivery = false;
+  let terminalReplyDelivered = false;
+  const turnExecRequestOwners = new Set<ExecRequestOwner>();
+  const markTerminalReplyDelivered = () => {
+    terminalReplyDelivered = true;
+    setExecRequestOwnersUnansweredUserReply([...turnExecRequestOwners], false);
+  };
+  const noteExecRequestOwners = (owners: readonly ExecRequestOwner[]) => {
+    for (const owner of owners) {
+      if (terminalReplyDelivered) {
+        owner.unansweredUserReply = false;
+      } else {
+        turnExecRequestOwners.add(owner);
+      }
+    }
+    params.replyOptions?.onExecRequestOwnersCaptured?.(owners);
+  };
   let agentRunTerminalOutcome: AgentRunTerminalOutcome | undefined;
   const observeDeliveryProgress = (
     deliveryOutcome: Promise<ReplyDispatchDeliveryOutcome> | undefined,
@@ -582,6 +613,7 @@ export function createDispatchReplyOperationCoordinator(
   };
 
   const markObservedReplyDelivery = async () => {
+    markTerminalReplyDelivered();
     if (observedReplyDelivery) {
       return;
     }
@@ -639,13 +671,16 @@ export function createDispatchReplyOperationCoordinator(
     }
     const timeoutPolicy = params.dispatcher.resolveFollowupAdmissionBarrierTimeoutPolicy?.();
     const complete = () => {
-      if (params.replyOptions?.internalEventExecution) {
+      const execution = params.replyOptions?.internalEventExecution;
+      if (execution) {
         const settle = () =>
           operation.completeWithAfterClearBarrier(
             waitForReplyDispatcherSettlement(params.dispatcher),
             timeoutPolicy,
           );
-        void waitForDispatchDelivery().then(settle, settle);
+        void waitForDispatchDelivery()
+          .then(() => execution.onDelivered?.())
+          .then(settle, settle);
       } else {
         operation.completeWithAfterClearBarrier(waitForDispatchSettlement(), timeoutPolicy);
       }
@@ -676,9 +711,12 @@ export function createDispatchReplyOperationCoordinator(
     }
   };
 
-  const turnLedger = createReplyTurnLedger(params.dispatcher);
+  const turnLedger = createReplyTurnLedger(params.dispatcher, {
+    onTerminalDelivered: markTerminalReplyDelivered,
+  });
   return {
     completeDispatchReplyOperation,
+    noteExecRequestOwners,
     dispatchHookDispatcher: createAbortAwareDispatcher({
       dispatcher: {
         ...params.dispatcher,

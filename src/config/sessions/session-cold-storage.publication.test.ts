@@ -4,6 +4,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import type { runSqliteTranscriptArchiveWorkerOperation as ArchiveWorker } from "./session-accessor.sqlite-archive.js";
@@ -157,7 +158,7 @@ function holdWorker() {
 it("cancels restoration queued at writer admission when its host callback expires", async () => {
   const controller = new AbortController();
   const queued = createDeferred();
-  const entered = createDeferred<AbortSignal | undefined>();
+  const entered = createTestCheckpoint<AbortSignal | undefined>();
   observed.admit
     .mockImplementationOnce(() => {})
     .mockImplementationOnce((signal) => {
@@ -179,11 +180,7 @@ it("cancels restoration queued at writer admission when its host callback expire
   const pending = restore(controller.signal);
   const outcome = Promise.allSettled([pending]);
   try {
-    const signal = await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      "Restore did not reach writer admission",
-    );
+    const signal = await entered.waitBefore(pending, "Restore did not reach writer admission");
     expect(signal).toBeDefined();
     const expired = new Error("usage restore callback deadline expired");
     controller.abort(expired);

@@ -5,6 +5,7 @@ import {
 } from "../../agents/agent-runtime-id.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
+import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import {
   prepareProvisionalModelProfile,
@@ -14,7 +15,6 @@ import type { PreparedCandidateModelProfile } from "../../agents/model-profile.t
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import {
   findNormalizedProviderKey,
-  modelKey,
   normalizeModelRef,
   normalizeProviderId,
 } from "../../agents/model-selection.js";
@@ -28,7 +28,9 @@ import {
   isManifestPluginAvailableForControlPlane,
   loadManifestMetadataSnapshot,
 } from "../../plugins/manifest-contract-eligibility.js";
+import { resolveActiveFallbackModel } from "../../status/fallback-notice-state.js";
 import { resolveModelRuntimeDirective } from "./directive-handling.model-runtime.js";
+import type { HandleDirectiveOnlyParams } from "./directive-handling.params.js";
 
 export function normalizeRuntimeChoiceId(runtime: string | undefined): string {
   const normalized = normalizeLowercaseStringOrEmpty(runtime);
@@ -47,21 +49,36 @@ export function resolveRuntimeNormalization(cfg: OpenClawConfig): RuntimeModelNo
   };
 }
 
-export function findSelectedCatalogEntry(params: {
-  catalog?: readonly ModelCatalogEntry[];
-  provider: string;
-  model: string;
-}): ModelCatalogEntry | undefined {
-  const normalizedProvider = normalizeProviderId(params.provider);
-  const selectedKey = modelKey(normalizedProvider, params.model);
-  return (
-    params.catalog?.find(
-      (entry) =>
-        normalizeProviderId(entry.provider) === normalizedProvider &&
-        entry.id.trim() === params.model.trim(),
-    ) ?? params.catalog?.find((entry) => modelKey(entry.provider, entry.id) === selectedKey)
-  );
+export async function resolveFallbackThinkingPolicy(
+  params: Parameters<typeof resolveActiveFallbackModel>[0] & {
+    agentId: string;
+    sessionKey?: string;
+    sessionEntry?: SessionEntry;
+    catalog?: ModelCatalogEntry[];
+    resolveThinkingCatalog?: HandleDirectiveOnlyParams["resolveThinkingCatalog"];
+  },
+) {
+  const fallback = resolveActiveFallbackModel({ ...params, entry: params.sessionEntry });
+  if (!fallback) {
+    return undefined;
+  }
+  const loaded = await params.resolveThinkingCatalog?.(fallback);
+  const catalog = loaded?.length ? [...loaded, ...(params.catalog ?? [])] : params.catalog;
+  const row = findSelectedCatalogEntry({ ...fallback, catalog });
+  const agentRuntime = resolveEffectiveAgentRuntime({
+    cfg: params.config,
+    provider: fallback.provider,
+    modelId: fallback.model,
+    modelApi: row?.api,
+    modelBaseUrl: row?.baseUrl,
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    sessionEntry: params.sessionEntry,
+  });
+  return { ...fallback, catalog, agentRuntime, row };
 }
+
+export { findSelectedCatalogEntry };
 
 // Directive queries can run before turn preparation. Project a named default
 // against the selected row without choosing a profile for a pinned harness.
@@ -124,15 +141,18 @@ export async function prepareModelSelectionRuntime(params: {
   provider: string;
   previousProvider?: string;
   model: string;
+  previousModel?: string;
   catalog: readonly ModelCatalogEntry[];
   rawRuntime?: string;
   hydrateThinkingCatalog?: boolean;
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   thinkingPolicyRequired?: boolean;
   profileOverride?: string;
+  profileSelection?: { accountOnly: boolean; catalogResources: AsyncDisposableStack };
   sessionEntry?: Pick<
     SessionEntry,
     | "agentRuntimeOverride"
+    | "agentRuntimeOverrideSource"
     | "authProfileOverride"
     | "authProfileOverrideSource"
     | "authProfileOverrideCompactionCount"
@@ -147,7 +167,12 @@ export async function prepareModelSelectionRuntime(params: {
       validateRuntimeSelection?: () => string | undefined;
       harness?: AgentHarnessImplementation;
     }
-  | { status: "rejected"; reason: "invalid-runtime" | "unknown-provider"; message: string }
+  | {
+      status: "rejected";
+      reason: "invalid-runtime" | "unknown-provider";
+      message: string;
+      retryable?: true;
+    }
 > {
   const runtimeSelection = resolveModelRuntimeDirective(params);
   if (runtimeSelection.kind === "invalid") {
@@ -164,7 +189,13 @@ export async function prepareModelSelectionRuntime(params: {
       }
     : params.sessionEntry;
   const sessionEntry =
-    runtime.kind === "clear" ? { ...accountEntry, agentRuntimeOverride: undefined } : accountEntry;
+    runtime.kind === "clear"
+      ? {
+          ...accountEntry,
+          agentRuntimeOverride: undefined,
+          agentRuntimeOverrideSource: undefined,
+        }
+      : accountEntry;
   const selected = findSelectedCatalogEntry(params);
   if (!isKnownModelSelectionProvider(params)) {
     return {
@@ -194,21 +225,36 @@ export async function prepareModelSelectionRuntime(params: {
     modelApi: selected?.api,
     modelBaseUrl: selected?.baseUrl,
   };
-  if (!params.rawRuntime) {
+  const effectiveRuntime =
+    runtime.kind === "set"
+      ? runtime.runtime
+      : resolveEffectiveAgentRuntime({ ...runtimeFacts, cfg: params.cfg, sessionEntry });
+  const resettingProfileRuntime = Boolean(
+    params.profileSelection && params.rawRuntime && runtime.kind === "clear",
+  );
+  if (!params.rawRuntime || resettingProfileRuntime) {
     const policy = resolveAgentHarnessPolicy({ ...runtimeFacts, config: params.cfg });
-    const effectiveRuntime = resolveEffectiveAgentRuntime({
-      ...runtimeFacts,
-      cfg: params.cfg,
-      sessionEntry,
-    });
     if (!sessionEntry?.agentRuntimeOverride) {
-      inheritedCliRuntime = resolveCliRuntimeExecutionProvider({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        provider: params.provider,
-        modelId: params.model,
-        authProfileId: sessionEntry?.authProfileOverride,
-      });
+      const cliRuntimeFor = (authProfileId?: string) =>
+        resolveCliRuntimeExecutionProvider({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          provider: params.provider,
+          modelId: params.model,
+          authProfileId,
+        });
+      inheritedCliRuntime = cliRuntimeFor(sessionEntry?.authProfileOverride);
+      if (params.profileSelection?.accountOnly) {
+        const currentRuntime = cliRuntimeFor(params.sessionEntry?.authProfileOverride);
+        if ((currentRuntime ?? effectiveRuntime) !== (inheritedCliRuntime ?? effectiveRuntime)) {
+          return {
+            status: "rejected",
+            reason: "invalid-runtime",
+            message:
+              "Switching accounts would change the runtime. Choose the model, account and runtime together with /model <provider/model>@<profile-id> --runtime <runtime> -s.",
+          };
+        }
+      }
     }
     needsRuntimeChoice ||= Boolean(
       selected?.nativeRuntime ||
@@ -232,37 +278,44 @@ export async function prepareModelSelectionRuntime(params: {
       needsRuntimeChoice = false;
     }
   }
-  if (needsRuntimeChoice) {
+  if (needsRuntimeChoice || params.profileSelection) {
+    const keepRuntime =
+      !needsRuntimeChoice || params.profileSelection?.accountOnly || resettingProfileRuntime;
     const { preparePublishedModelRuntimeChoice } =
       await import("../../agents/model-runtime-choice.js");
     const choice = await preparePublishedModelRuntimeChoice({
       ...params,
       sessionEntry,
-      runtimeId: requestedRuntime,
+      runtimeId: keepRuntime ? (inheritedCliRuntime ?? effectiveRuntime) : requestedRuntime,
+      requiredAuthProfileId: params.profileSelection ? params.profileOverride : undefined,
+      catalogResources: params.profileSelection?.catalogResources,
       preferredRuntimeId: inheritedCliRuntime,
     });
     if (choice.kind === "unavailable") {
-      return { status: "rejected", reason: "invalid-runtime", message: choice.message };
+      return {
+        status: "rejected",
+        reason: "invalid-runtime",
+        message: choice.message,
+        ...(choice.retryable ? { retryable: true } : {}),
+      };
     }
     validateRuntimeSelection = choice.validate;
     harness = choice.harness;
-    runtime = {
-      kind: "set",
-      runtime: choice.runtimeId,
-      ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
-      ...(runtimeSelection.kind === "set" && runtimeSelection.source
-        ? { source: runtimeSelection.source }
-        : {}),
-    };
+    if (!keepRuntime) {
+      runtime = {
+        kind: "set",
+        runtime: choice.runtimeId,
+        ...(runtimeSelection.kind === "clear" && !runtimeSelection.preserveConsent
+          ? { replace: true }
+          : {}),
+        ...(runtimeSelection.kind === "set" && runtimeSelection.source
+          ? { source: runtimeSelection.source }
+          : {}),
+      };
+    }
   }
   const agentRuntime =
-    runtime.kind === "set"
-      ? runtime.runtime
-      : resolveEffectiveAgentRuntime({
-          cfg: params.cfg,
-          ...runtimeFacts,
-          sessionEntry,
-        });
+    runtime.kind === "set" ? runtime.runtime : (inheritedCliRuntime ?? effectiveRuntime);
   let hydratedSelection: ModelCatalogEntry | undefined;
   const needsThinkingObservation =
     params.thinkingPolicyRequired !== false ||

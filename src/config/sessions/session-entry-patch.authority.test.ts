@@ -3,18 +3,18 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import {
   isSessionEntryDataSql,
   observeHostDataSql,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
@@ -72,16 +72,12 @@ it.each([false, true])(
         const stat = vi.spyOn(fs, "statSync");
         syncBuiltinESMExports();
         const admissionStats: number[] = [];
-        const createAdmission = admission.createSqliteWorkerOperationAdmission;
-        vi.spyOn(admission, "createSqliteWorkerOperationAdmission").mockImplementation(
-          (callback, attachment) =>
-            createAdmission((request, grant) => {
-              stat.mockClear();
-              const result = callback(request, grant);
-              admissionStats.push(stat.mock.calls.length);
-              return result;
-            }, attachment),
-        );
+        probe.admission(admission, (request, grant, callback) => {
+          stat.mockClear();
+          const result = callback(request, grant);
+          admissionStats.push(stat.mock.calls.length);
+          return result;
+        });
         const updated = { sessionId: entry.sessionId, label: "updated through read target" };
         await expect(
           patchSessionEntryTarget(target, () => ({ label: updated.label }), {
@@ -124,25 +120,21 @@ it.skipIf(process.platform === "win32").each(["transaction", "commit"] as const)
       const replacement = Buffer.from("synthetic replacement must remain untouched");
       let replaced = false;
       const committed = vi.fn();
-      const createAdmission = admission.createSqliteWorkerOperationAdmission;
-      vi.spyOn(admission, "createSqliteWorkerOperationAdmission").mockImplementation(
-        (callback, attachment) =>
-          createAdmission((request, grant) => {
-            const publication = isRecord(request.facts) ? request.facts.publication : undefined;
-            if (
-              !replaced &&
-              request.stage === replaceAt &&
-              isRecord(publication) &&
-              typeof publication.kind === "string" &&
-              publication.kind.startsWith("session-entry-patch-")
-            ) {
-              fs.renameSync(f.database.path, retiredPath);
-              fs.writeFileSync(f.database.path, replacement);
-              replaced = true;
-            }
-            return callback(request, grant);
-          }, attachment),
-      );
+      probe.admission(admission, (request, grant, callback) => {
+        const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+        if (
+          !replaced &&
+          request.stage === replaceAt &&
+          isRecord(publication) &&
+          typeof publication.kind === "string" &&
+          publication.kind.startsWith("session-entry-patch-")
+        ) {
+          fs.renameSync(f.database.path, retiredPath);
+          fs.writeFileSync(f.database.path, replacement);
+          replaced = true;
+        }
+        return callback(request, grant);
+      });
       try {
         await expect(
           patchInternalSessionEntry(f.scope, () => ({ label: "must not commit" }), {
@@ -169,28 +161,24 @@ it("transfers an ordinary patch candidate with its final authority grant", async
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const f = fixture();
     const transfers: string[] = [];
-    const createAdmission = admission.createSqliteWorkerOperationAdmission;
-    vi.spyOn(admission, "createSqliteWorkerOperationAdmission").mockImplementation(
-      (callback, attachment) =>
-        createAdmission((request, grant) => {
-          const publication = isRecord(request.facts) ? request.facts.publication : undefined;
-          if (
-            isRecord(publication) &&
-            typeof publication.kind === "string" &&
-            publication.kind.startsWith("session-entry-patch-") &&
-            publication.kind !== "session-entry-patch-validated"
-          ) {
-            transfers.push(publication.kind);
-            if (request.stage === "commit") {
-              expect(f.read()).toMatchObject({ label: "initial" });
-              expect(publication.transfer).toMatchObject({
-                frames: [{ recordDone: true }, { done: true }],
-              });
-            }
-          }
-          callback(request, grant);
-        }, attachment),
-    );
+    probe.admission(admission, (request, grant, callback) => {
+      const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+      if (
+        isRecord(publication) &&
+        typeof publication.kind === "string" &&
+        publication.kind.startsWith("session-entry-patch-") &&
+        publication.kind !== "session-entry-patch-validated"
+      ) {
+        transfers.push(publication.kind);
+        if (request.stage === "commit") {
+          expect(f.read()).toMatchObject({ label: "initial" });
+          expect(publication.transfer).toMatchObject({
+            frames: [{ recordDone: true }, { done: true }],
+          });
+        }
+      }
+      callback(request, grant);
+    });
     await expect(
       patchInternalSessionEntry(f.scope, () => ({ label: "committed candidate" }), {
         workerGuard: {},
@@ -212,36 +200,32 @@ it.each(["allowed", "transaction", "commit"] as const)(
       let edge: "transaction" | "commit" | undefined;
       const checks: Array<"transaction" | "commit"> = [];
       const refusal = new Error("peer trust revoked");
-      const createAdmission = admission.createSqliteWorkerOperationAdmission;
-      vi.spyOn(admission, "createSqliteWorkerOperationAdmission").mockImplementation(
-        (callback, attachment) =>
-          createAdmission((request, grant) => {
-            const facts = request.facts;
-            const publication = isRecord(facts) ? facts.publication : undefined;
-            const previous = edge;
-            edge =
-              request.stage === "transaction" &&
-              isRecord(publication) &&
-              publication.kind === "session-entry-patch-validated"
-                ? "transaction"
-                : request.stage === "commit" &&
-                    isRecord(publication) &&
-                    publication.kind === "session-entry-patch-committed"
-                  ? "commit"
-                  : undefined;
-            if (edge === "transaction") {
-              expect(checks).toEqual([]);
-            }
-            if (edge === revokedAt) {
-              current = false;
-            }
-            try {
-              callback(request, grant);
-            } finally {
-              edge = previous;
-            }
-          }, attachment),
-      );
+      probe.admission(admission, (request, grant, callback) => {
+        const facts = request.facts;
+        const publication = isRecord(facts) ? facts.publication : undefined;
+        const previous = edge;
+        edge =
+          request.stage === "transaction" &&
+          isRecord(publication) &&
+          publication.kind === "session-entry-patch-validated"
+            ? "transaction"
+            : request.stage === "commit" &&
+                isRecord(publication) &&
+                publication.kind === "session-entry-patch-committed"
+              ? "commit"
+              : undefined;
+        if (edge === "transaction") {
+          expect(checks).toEqual([]);
+        }
+        if (edge === revokedAt) {
+          current = false;
+        }
+        try {
+          callback(request, grant);
+        } finally {
+          edge = previous;
+        }
+      });
       const result = recordInboundSessionMeta({
         storePath: f.scope.storePath,
         sessionKey: f.scope.sessionKey,
@@ -358,8 +342,7 @@ it("keeps updater context, FIFO and publication ordering while the host executes
       const f = fixture();
       await readSessionEntryInWorker(f.scope);
       const context = new AsyncLocalStorage<string>();
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const updater = createEnteredGate();
       const events: string[] = [];
       const stopRows = sessionChanges.subscribe((change) => {
         if ("sessionKey" in change && change.sessionKey === f.scope.sessionKey) {
@@ -378,8 +361,7 @@ it("keeps updater context, FIFO and publication ordering while the host executes
           f.scope,
           async () => {
             events.push(`update:${context.getStore()}`);
-            entered.resolve();
-            await release.promise;
+            await updater.hold();
             return { sessionId: "first" };
           },
           { workerGuard: {}, onCommitted: () => events.push(`commit:${context.getStore()}`) },
@@ -387,7 +369,7 @@ it("keeps updater context, FIFO and publication ordering while the host executes
       );
       let second: Promise<unknown> | undefined;
       try {
-        await awaitGateBeforeSettlement(entered.promise, first, "Patch ended before its updater");
+        await updater.waitForEntry(first, "Patch ended before its updater");
         second = context.run("second", () =>
           patchInternalSessionEntry(
             f.scope,
@@ -399,7 +381,7 @@ it("keeps updater context, FIFO and publication ordering while the host executes
           ),
         );
         expect(events).toEqual(["update:first"]);
-        release.resolve();
+        updater.release();
         await Promise.all([first, second]);
         expect(filesystem.stacks()).toEqual([]);
         expect(events).toEqual([
@@ -418,7 +400,7 @@ it("keeps updater context, FIFO and publication ordering while the host executes
           ),
         ).toEqual([]);
       } finally {
-        release.resolve();
+        updater.release();
         await Promise.allSettled([first, second]);
         sql.restore();
         stopRows();

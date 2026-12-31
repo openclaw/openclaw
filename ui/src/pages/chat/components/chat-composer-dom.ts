@@ -9,11 +9,6 @@ import {
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeResize } from "../../../lib/reactive/observers.ts";
-import {
-  captureChatSessionScrollPosition,
-  publishTranscriptScroll,
-  writeTranscriptScroll,
-} from "./chat-transcript-scroll-events.ts";
 
 const COMPOSER_CHROME_INTERACTIVE_SELECTOR =
   "a[href],button,input,select,textarea,summary,[popover],[contenteditable='true'],[role='button'],[role='menu'],[role='listbox'],[role='option']";
@@ -23,12 +18,10 @@ type ComposerTextareaResizeObserverState = {
   adjustmentFrame: number | null;
   overflowFrame: number | null;
   height: number;
-  nativeInputPending: boolean;
   hasScrollbarGutter: boolean;
   scrollbarWidth: number | null;
   editing: boolean;
   cappedValue?: string;
-  getTranscriptElement: () => HTMLElement | null;
   getContext: () => HTMLElement | null;
   stopPaneLayout?: () => void;
 };
@@ -106,7 +99,6 @@ function observeComposerPopoverAnchor(el: HTMLElement) {
     stopViewportScroll?.();
   };
   composerPopoverAnchorObservers.set(el, state);
-  updateComposerPopoverAnchor(el);
 }
 
 export function disconnectComposerPopoverAnchorObserver(el: HTMLElement) {
@@ -141,11 +133,6 @@ function invalidateNativeTextareaLayout(
   el: HTMLTextAreaElement,
   state: ComposerTextareaResizeObserverState,
 ) {
-  state.nativeInputPending = true;
-  const thread = state.getTranscriptElement();
-  if (thread) {
-    publishTranscriptScroll(thread, { type: "composer-input" });
-  }
   if (state.hasScrollbarGutter && el.style.overflowY !== "hidden") {
     el.style.overflowY = "hidden";
   }
@@ -224,13 +211,7 @@ function updateTextareaOverflow(
       target.toggleAttribute("data-composer-overflow", scrollable);
     }
     if (state) {
-      const height = editor.element.clientHeight;
-      const changed = state.height !== height;
-      state.height = height;
-      const thread = state.getTranscriptElement();
-      if (thread) {
-        publishTranscriptScroll(thread, { type: "composer-layout", changed });
-      }
+      state.height = editor.element.clientHeight;
     }
     return;
   }
@@ -295,21 +276,13 @@ function updateTextareaOverflow(
         el.offsetWidth - el.clientWidth >
           Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.borderRightWidth);
     }
-    const changed = state.height !== clientHeight;
     state.height = clientHeight;
-    if (state.nativeInputPending) {
-      state.nativeInputPending = false;
-      const thread = state.getTranscriptElement();
-      if (thread) {
-        publishTranscriptScroll(thread, { type: "composer-layout", changed });
-      }
-    }
   }
 }
 
 export function adjustTextareaHeight(
   el: HTMLTextAreaElement,
-  options: { nativeInput?: boolean; getTranscriptElement?: () => HTMLElement | null } = {},
+  options: { nativeInput?: boolean } = {},
 ) {
   const state = composerTextareaResizeObservers.get(el);
   if (state && el.isConnected) {
@@ -331,7 +304,6 @@ export function adjustTextareaHeight(
   if (state) {
     state.cappedValue = undefined;
   }
-  const thread = options.getTranscriptElement?.() ?? state?.getTranscriptElement() ?? null;
   if (options.nativeInput && state && hasNativeTextareaContentSizing(el)) {
     invalidateNativeTextareaLayout(el, state);
     if (el.style.height !== "") {
@@ -340,11 +312,6 @@ export function adjustTextareaHeight(
     scheduleNativeTextareaOverflow(el);
     return;
   }
-  if (thread) {
-    publishTranscriptScroll(thread, { type: "before-resize" });
-  }
-  const threadHeight = thread?.clientHeight;
-  const scrollPosition = thread ? captureChatSessionScrollPosition(thread) : null;
   const style = getComputedStyle(el);
   const computedMaxHeight = style.maxHeight.trim();
   const pixelMaxHeight = /^(\d+(?:\.\d+)?)px$/u.exec(computedMaxHeight);
@@ -380,23 +347,6 @@ export function adjustTextareaHeight(
   updateTextareaOverflow(el);
   if (state && measuredHeight > maxHeight && !hasNativeTextareaContentSizing(el)) {
     state.cappedValue = el.value;
-  }
-  if (thread) {
-    if (scrollPosition?.anchorToEnd) {
-      writeTranscriptScroll(thread, thread.scrollHeight);
-    }
-    const after = thread.scrollTop;
-    const clientHeight = thread.clientHeight;
-    if (clientHeight === threadHeight && after === scrollPosition?.scrollTop) {
-      return;
-    }
-    publishTranscriptScroll(thread, {
-      type: "resize",
-      viewport: { clientHeight, scrollHeight: thread.scrollHeight, scrollTop: after },
-      ...(scrollPosition?.anchorToEnd && scrollPosition.scrollTop !== after
-        ? { scrollCorrection: { before: scrollPosition.scrollTop, after } }
-        : {}),
-    });
   }
 }
 
@@ -457,7 +407,6 @@ function observeComposerPane(el: HTMLTextAreaElement, state: ComposerTextareaRes
 
 export function observeTextareaOverflow(
   el: HTMLTextAreaElement,
-  getTranscriptElement: () => HTMLElement | null = () => null,
   getContext: () => HTMLElement | null = () => null,
 ) {
   if (composerTextareaResizeObservers.has(el)) {
@@ -468,11 +417,9 @@ export function observeTextareaOverflow(
     adjustmentFrame: null,
     overflowFrame: null,
     height: 0,
-    nativeInputPending: false,
     hasScrollbarGutter: false,
     scrollbarWidth: null,
     editing: false,
-    getTranscriptElement,
     getContext,
   };
   let width: number | undefined;

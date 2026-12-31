@@ -20,6 +20,7 @@ import {
   listSessionTranscriptInstances,
 } from "../config/sessions/session-history-read.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { createNonExitingRuntime } from "../runtime.js";
@@ -257,12 +258,7 @@ describe("reset canonical sessions", () => {
         const scopes = [main, sessionScope(state, "retired")];
         const options = { agentId: "main", path: mainStore };
         for (const scope of scopes) {
-          const question = {
-            type: "message",
-            id: "q",
-            parentId: null,
-            message: { role: "user", content: "keep" },
-          };
+          const question = messageEvent("q", null, { role: "user", content: "keep" });
           await seedTranscript(scope, `${scope.agentId}-session`, [question]);
           await waitForSessionTranscriptIndexReconcile({
             agentId: scope.agentId,
@@ -472,6 +468,88 @@ describe("reset canonical sessions", () => {
         expect(await fs.readFile(databasePath)).toEqual(before);
       }),
   );
+
+  async function expectCredentialsConflict(credentials: string, allowPartial = false) {
+    await withEnvAsync({ OPENCLAW_OAUTH_DIR: credentials }, async () => {
+      for (const dryRun of [true, false]) {
+        const { runtime, error, log } = silentRuntime();
+        await expect(reset(runtime, dryRun, allowPartial)).rejects.toMatchObject({
+          name: "ExitError",
+          code: 1,
+        });
+        expect(error).toHaveBeenCalledWith(expect.stringContaining("OPENCLAW_OAUTH_DIR"));
+        expect(log.mock.calls.flat().join("\n")).not.toMatch(/^Next:/m);
+      }
+    });
+  }
+
+  it.each(["workspace", "agent database", "retired agent database"] as const)(
+    "rejects a credentials directory containing the %s before resetting anything",
+    (retained) =>
+      withOpenClawTestState({ layout: "split" }, async (state) => {
+        const note = await state.writeText("project/workspace/handoff.md", "keep this");
+        await state.writeConfig({ agents: { defaults: { workspace: path.dirname(note) } } });
+        const config = await fs.readFile(state.configPath, "utf8");
+        const scope = sessionScope(
+          state,
+          retained === "retired agent database" ? "retired" : "main",
+        );
+        const entry = { sessionId: "work", updatedAt: Date.now() };
+        await replaceSessionEntry(scope, entry);
+        await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+        const credentials =
+          retained === "workspace" ? state.statePath("project") : path.dirname(scope.storePath);
+        await expectCredentialsConflict(credentials);
+        await expectFileText(state.configPath, config);
+        await expectFileText(note, "keep this");
+        expect(loadSessionEntry(scope)).toMatchObject(entry);
+      }),
+  );
+
+  it.each(["missing state", "newer state", "orphan WAL"] as const)(
+    "keeps database files when ownership is unknown (%s)",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const external = kind !== "orphan WAL";
+        const file = external
+          ? state.statePath("external", "retired", "sessions.sqlite")
+          : await state.writeText("agents/retired/agent/openclaw-agent.sqlite-wal", "keep WAL");
+        if (external) {
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          using store = new DatabaseSync(file);
+          store.exec("CREATE TABLE retained (id INTEGER PRIMARY KEY)");
+        }
+        const shared = state.statePath("state", "openclaw.sqlite");
+        if (kind === "newer state") {
+          await fs.mkdir(path.dirname(shared), { recursive: true });
+          using db = new DatabaseSync(shared);
+          db.exec("PRAGMA user_version = 9999");
+        }
+        const before = await fs.readFile(file);
+        const credentials = external ? state.statePath("external") : path.dirname(file);
+        if (kind === "missing state") {
+          await expectMissing(shared);
+        }
+        await expectCredentialsConflict(credentials, kind === "newer state");
+        await fs.access(state.configPath);
+        expect(await fs.readFile(file)).toEqual(before);
+      }),
+  );
+
+  it("removes a credentials symlink without following it into the workspace", () =>
+    withOpenClawTestState({ layout: "split" }, async (state) => {
+      const note = await state.writeText("workspace/handoff.md", "keep this");
+      const workspace = path.dirname(note);
+      await state.writeConfig({ agents: { defaults: { workspace } } });
+      const credentials = state.statePath("credentials");
+      await fs.symlink(workspace, credentials, "junction");
+      const { runtime } = silentRuntime();
+
+      await reset(runtime);
+
+      await expectMissing(credentials, state.configPath);
+      await expectFileText(note, "keep this");
+    }));
 
   it("refuses to remove an OAuth directory that contains the active state lock", () =>
     withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {

@@ -52,6 +52,7 @@ type FishAudioTtsRequest = {
   topP?: number;
   normalize?: boolean;
   timeoutMs: number;
+  signal?: AbortSignal;
   maxBytes: number;
 };
 
@@ -88,6 +89,7 @@ async function requestFishAudioTts(params: FishAudioTtsRequest): Promise<{
       }),
     },
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(params.baseUrl),
     auditContext: "fish-audio.tts",
   });
@@ -309,6 +311,7 @@ async function resolveSynthesisRequest(
     topP: overrides.topP ?? config.topP,
     normalize: overrides.normalize ?? config.normalize,
     timeoutMs: req.timeoutMs,
+    signal: req.signal,
     maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
     ...output,
   };

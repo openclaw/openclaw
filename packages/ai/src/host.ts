@@ -114,10 +114,10 @@ type AnthropicInlineContentNormalizer = (
 ) => Promise<AiInlineContentBlock[]>;
 
 export type ModelFetchOptions = {
-  assertRewrittenBodySize?: (bytes: number) => void;
   sanitizeSse?: boolean;
   onSseComment?: () => void;
   formatJsonSseData?: (data: string) => string;
+  matchesSelectedBearer?: (bearer: string) => boolean;
 };
 
 export interface AiTransportHost {

@@ -25,6 +25,7 @@ type PendingInputStageRead = PendingInputIdentity & {
 export type PendingInputSourceRead = PendingInputIdentity & {
   kind: "source";
   pendingOnly: boolean;
+  requesterSettleOnly?: true;
   includeCompletion?: boolean;
 };
 
@@ -33,6 +34,7 @@ export type PendingInputSourceSnapshot = {
   current: boolean;
   pending?: SessionPendingInputRow;
   committed?: PersistedUserTurnMessage;
+  committedRequesterSettle?: true;
   committedMessageSeq?: number;
   completion?: AgentRunTerminalOutcome;
 };
@@ -56,6 +58,7 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "stage";
       expected: PendingInputSnapshot;
+      recordingLeaf?: string | null;
       trackCompletion: boolean;
       inputId: string;
       messageJson: string;
@@ -69,6 +72,7 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "finish";
       inputId: string;
+      replayGeneration?: string;
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
       legacyOwedOutput?: { expectedLifecycleRevision: string | null };
@@ -92,6 +96,12 @@ export type PendingInputCustodyGrant = {
   receipt: PendingInputMutationReceipt;
   authority?: SessionPendingInputAuthorityFacts;
 };
+
+export type PendingInputMutationGuard = (
+  stage: "transaction" | "commit",
+  facts: PendingInputCustodyGrant,
+  assertSourceCurrent: () => void,
+) => void;
 
 export function readPendingInputMutationReceipt(
   facts: unknown,

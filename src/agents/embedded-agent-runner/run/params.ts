@@ -32,6 +32,7 @@ import type { AgentInternalEvent } from "../../internal-events.js";
 import type { CurrentInboundPromptContext } from "../../internal-runtime-context.js";
 import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup.js";
 import type { ModelFallbackAvailability } from "../../model-fallback.types.js";
+import type { SavedSubscription } from "../../provider-model-route-auth.js";
 import type { ReplyDeliveryObserver } from "../../reply-completion.js";
 import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
@@ -75,6 +76,7 @@ export type RunEmbeddedAgentParams = Pick<
   sandboxSessionKey?: string;
   sandboxAgentId?: string;
   trigger?: EmbeddedRunTrigger;
+  savedSubscription?: SavedSubscription;
   scheduledRuntimeAuthority?: CronRuntimeAuthority;
   scheduledRuntimeAuthorityRecoveryRequired?: boolean;
   memoryFlushWritePath?: string;
@@ -87,12 +89,14 @@ export type RunEmbeddedAgentParams = Pick<
   currentMessagingTarget?: string;
   hasRepliedRef?: { value: boolean };
   disableMessageTool?: boolean;
+  progressCardVisibleInChat?: boolean;
   swarmCollector?: boolean;
   swarmOutputSchema?: Record<string, unknown>;
   codeModeOverride?: boolean | "auto";
   modelRun?: boolean;
   retryConnectionErrors?: boolean;
   retryTransientErrors?: boolean;
+  allowRejectedStepRetry?: boolean;
   disableTrajectory?: boolean;
   promptMode?: PromptMode;
   forceMessageTool?: boolean;
@@ -200,6 +204,7 @@ export type EmbeddedForegroundPromptContext = Pick<
   | "chatId"
   | "currentMessagingTarget"
   | "disableMessageTool"
+  | "progressCardVisibleInChat"
   | "conversationRecall"
   | "toolOverrides"
   | "permissionMode"

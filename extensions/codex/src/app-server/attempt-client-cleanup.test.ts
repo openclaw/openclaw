@@ -95,7 +95,9 @@ it.each([
     expect(before).toBeInstanceOf(CodexAppServerScopedRequestRejectedError);
     expect(before).toMatchObject({ cause });
     expect(matches(before)).toBe(true);
-    expect(shouldRetireCodexStartupClient(before, undefined, signal)).toBe(retireBefore);
+    expect(await shouldRetireCodexStartupClient(harness.client, before, undefined, signal)).toBe(
+      retireBefore,
+    );
     expect(harness.writes).toHaveLength(0);
 
     const after = await request({
@@ -106,7 +108,9 @@ it.each([
     });
     expect(isCodexAppServerIndeterminateTransportError(after)).toBe(true);
     expect(matches(after)).toBe(false);
-    expect(shouldRetireCodexStartupClient(after, undefined, signal)).toBe(true);
+    expect(await shouldRetireCodexStartupClient(harness.client, after, undefined, signal)).toBe(
+      true,
+    );
     expect(harness.writes).toHaveLength(1);
   },
 );

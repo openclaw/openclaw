@@ -44,15 +44,14 @@ title: "Features"
 
 **Agent:**
 
-- Embedded agent runtime with tool streaming
-- Multi-agent routing with isolated sessions per workspace or sender
-- Sessions: direct chats collapse into shared `main`; groups are isolated by default
+- Built-in agent runtime with tool streaming
+- Multi-agent routing with separate sessions per workspace or sender
+- Direct chats share one `main` session; groups have their own by default
 - Streaming and chunking for long responses
 
 **Auth and providers:**
 
-- Many [model providers](/providers) (Anthropic, OpenAI, Google, and more) — the
-  provider directory is the maintained list
+- Many [model providers](/providers), including Anthropic, Google, and OpenAI
 - Subscription auth via OAuth (e.g. OpenAI Codex)
 - Custom and self-hosted provider support (vLLM, SGLang, Ollama, llama.cpp, LM Studio, and
   any OpenAI-compatible or Anthropic-compatible endpoint)
@@ -61,7 +60,7 @@ title: "Features"
 
 - Images, audio, video, and documents in and out
 - [Inline audio and video playback](/nodes/media-playback) across the Control UI, iOS/macOS, Android, and the Linux companion
-- Shared image generation and video generation capability surfaces
+- Image and video generation
 - Voice note transcription
 - Text-to-speech with multiple providers
 

@@ -398,11 +398,15 @@ function createPreparationSession(
                         undefined,
                         undefined,
                         command.bundledReloadSource,
+                        undefined,
                         retained,
                         true,
                       ),
                 );
                 failedCapture = artifact;
+                if (command.hostRoot) {
+                  artifact.linkHost(command.hostRoot);
+                }
                 snapshot?.assertCurrent();
                 if (
                   command.sourceCustodyDigest !== undefined &&

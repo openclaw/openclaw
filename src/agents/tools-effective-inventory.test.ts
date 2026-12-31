@@ -3,6 +3,7 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -85,18 +86,16 @@ function expectNormalizedModel(api: string, model: Record<string, unknown>) {
 }
 
 function expectTransportContext(api: string, baseUrl: string | undefined) {
-  expect(effectiveInventoryState.normalizeTransportMock).toHaveBeenCalledWith(
-    expect.objectContaining({
+  expectPartialCall(effectiveInventoryState.normalizeTransportMock, {
+    workspaceDir: "/tmp/workspace-main",
+    context: expect.objectContaining({
+      config: expect.any(Object),
       workspaceDir: "/tmp/workspace-main",
-      context: expect.objectContaining({
-        config: expect.any(Object),
-        workspaceDir: "/tmp/workspace-main",
-        provider: "openai",
-        api,
-        baseUrl,
-      }),
+      provider: "openai",
+      api,
+      baseUrl,
     }),
-  );
+  });
 }
 
 const effectiveInventoryState = vi.hoisted(() => ({
@@ -215,6 +214,41 @@ it("does not report retained refused tools as effective access", async () => {
   expect(result.groups.flatMap((group) => group.tools.map((tool) => tool.id))).toEqual(["lookup"]);
   expect(result.toolAccess?.tools.find((tool) => tool.id === "lookup")?.status).toBe("available");
   expect(result.toolAccess?.tools.find((tool) => tool.id === "exec")?.status).toBe("unavailable");
+});
+
+it.each([
+  { signal: false, label: "No supported message action was found for this session" },
+  { signal: true, label: "Not included in the session preview" },
+  { signal: undefined, label: "Not included in the session preview" },
+])("explains a missing message tool when discovery reports $signal", async ({ signal, label }) => {
+  effectiveInventoryState.createToolsMock.mockImplementationOnce((options) => {
+    if (signal !== undefined) {
+      options?.onMessageToolAvailability?.(signal);
+    }
+    return [];
+  });
+  const { toolAccess } = await resolveEffectiveToolInventory({ cfg: {} });
+  expect(toolAccess?.tools.find((tool) => tool.id === "message")).toEqual({
+    id: "message",
+    status: "unavailable",
+    reasons: [{ kind: "runtime", label }],
+  });
+  expect(toolAccess?.tools.find((tool) => tool.id === "exec")?.reasons).toEqual([
+    { kind: "runtime", label: "Not included in the session preview" },
+  ]);
+});
+
+it("keeps a listed message tool available even when discovery found no actions", async () => {
+  effectiveInventoryState.createToolsMock.mockImplementationOnce((options) => {
+    options?.onMessageToolAvailability?.(false);
+    return [mockTool({ name: "message", label: "Message", description: "Send a message" })];
+  });
+  const { toolAccess } = await resolveEffectiveToolInventory({ cfg: {} });
+  expect(toolAccess?.tools.find((tool) => tool.id === "message")).toEqual({
+    id: "message",
+    status: "available",
+    reasons: [],
+  });
 });
 
 it("groups core, plugin, and channel tools from the effective runtime set", async () => {
@@ -455,18 +489,16 @@ it("uses prepared model context before quarantining runtime-normalized tools", a
     pluginId: "normalized-plugin",
   });
   expect(result.notices).toBeUndefined();
-  expect(normalizeToolsMock).toHaveBeenCalledWith(
-    expect.objectContaining({
+  expectPartialCall(normalizeToolsMock, {
+    provider: "openai",
+    modelId: "chat-latest",
+    modelApi: "openai-responses",
+    model: expect.objectContaining({
+      id: "chat-latest",
+      api: "openai-responses",
       provider: "openai",
-      modelId: "chat-latest",
-      modelApi: "openai-responses",
-      model: expect.objectContaining({
-        id: "chat-latest",
-        api: "openai-responses",
-        provider: "openai",
-      }),
     }),
-  );
+  });
 });
 
 it("falls back to a sanitized summary for multi-line raw descriptions", async () => {

@@ -78,11 +78,11 @@ export function applyUpdateRunPhase(
 
 export function applyUpdateRunStep(
   record: UpdateRunRecord,
-  { reason, settlePluginConvergence, ...step }: UpdateRunStepInput,
+  { reason, settlePluginConvergence, loadWarningOnly, ...step }: UpdateRunStepInput,
 ): void {
   const settle = () => {
-    if (settlePluginConvergence && step.step === "plugins" && step.status === "completed") {
-      upsertStep(record, updateOwedStepRow("plugin-convergence"));
+    if (settlePluginConvergence && step.step === "plugins") {
+      upsertStep(record, { ...updateOwedStepRow("plugin-convergence"), detail: "" });
     }
   };
   if (
@@ -97,12 +97,20 @@ export function applyUpdateRunStep(
     [
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
+      "warning:release-cleanup",
       "diagnostic:recovery-artifact-cleanup",
+      "finalize:owed:service-definition",
       "plugins",
     ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {
     upsertStep(record, step);
-    if (step.step === "plugins" && step.status === "failed" && updateRunOwesSteps(record)) {
+    if (
+      step.step === "plugins" &&
+      step.status === "failed" &&
+      !settlePluginConvergence &&
+      !loadWarningOnly &&
+      updateRunOwesSteps(record)
+    ) {
       const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
       upsertStep(
         record,

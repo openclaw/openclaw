@@ -17,6 +17,7 @@ import {
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import * as cliProcess from "./cli-process.js";
 import { CLAUDE_PROTOCOL_FIXTURE } from "./cli-runtime.protocol.test-support.js";
 import {
   collectClaudeCli,
@@ -254,6 +255,19 @@ describe("Claude native stdio boundary", () => {
       gate.resolve();
     }
   });
+  it.each(["recover", "down"])("checks MCP before sending the opening input: %s", async (mode) => {
+    const context = await createContext(`startup-mcp-${mode}`);
+    const run = collect(context, { args: [...context.args, "--mcp-config", "fixture.json"] });
+    if (mode === "recover") {
+      expect(resultDetail(await run).user).toBe(INPUT);
+      expect(await readFixture(context, "mcp.inputs")).toBe("2");
+    } else {
+      await expect(run).rejects.toThrow("after two attempts (status failed)");
+      await expect(readFixture(context, "mcp.inputs")).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await readFixture(context, "mcp.starts")).toBe("2");
+  });
+
   it.each(["failed", "pending"])("retires %s OpenClaw MCP startup", async (status) => {
     const context = await createContext();
     context.env.CLAUDE_FIXTURE_MCP_SERVERS = JSON.stringify([{ name: "openclaw", status }]);
@@ -915,6 +929,35 @@ describe("Claude native stdio boundary", () => {
     },
   );
 
+  it("reports written input before Claude settles it", async () => {
+    const { injection } = await startInjection("steer-refused");
+    const onInputWritten = vi.fn();
+    await expect(
+      injection.queueMessage("late input", async (submit) => submit(), { onInputWritten }),
+    ).rejects.toThrow("Claude CLI refused the injected input.");
+    expect(onInputWritten).toHaveBeenCalledOnce();
+  });
+
+  it("does not report input whose native write fails", async () => {
+    const createOwner = cliProcess.createClaudeCliProcessOwner;
+    let child: Awaited<ReturnType<ReturnType<typeof createOwner>["spawn"]>> | undefined;
+    vi.spyOn(cliProcess, "createClaudeCliProcessOwner").mockImplementation((...args) => {
+      const owner = createOwner(...args);
+      const spawn = owner.spawn.bind(owner);
+      vi.spyOn(owner, "spawn").mockImplementation(
+        async (options) => (child = await spawn(options)),
+      );
+      return owner;
+    });
+    const { injection } = await startInjection("steer-refused");
+    expectDefined(child?.stdin, "Claude CLI input pipe").destroy?.();
+    const onInputWritten = vi.fn();
+    await expect(
+      injection.queueMessage("lost input", async (submit) => submit(), { onInputWritten }),
+    ).rejects.toThrow("stdin is not writable");
+    expect(onInputWritten).not.toHaveBeenCalled();
+  });
+
   it("rejects injected input when authority fails at the write", async () => {
     const { context, injection } = await startInjection("steer-merged");
     await expect(
@@ -1005,6 +1048,13 @@ describe("Claude native stdio boundary", () => {
       },
     });
     expect(resultDetail(records).turn).toBe(1);
+  });
+
+  it("keeps the turn when one tool result echoes a large image batch", async () => {
+    const records = await collect(await createContext("large-image-tool-result"));
+    const echo = records.find((record) => record.type === "user");
+    expect(JSON.stringify(echo).length).toBeGreaterThan(12_000_000);
+    expect(records.at(-1)).toMatchObject({ type: "result", result: "inspected" });
   });
 
   it.each([

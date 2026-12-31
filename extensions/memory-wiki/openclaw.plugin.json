@@ -203,9 +203,6 @@
           "readMemoryArtifacts": {
             "type": "boolean"
           },
-          "indexDreamReports": {
-            "type": "boolean"
-          },
           "indexDailyNotes": {
             "type": "boolean"
           },

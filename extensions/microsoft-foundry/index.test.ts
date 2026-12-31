@@ -68,8 +68,11 @@ function registerProvider() {
   return expectDefined(register.mock.calls[0]?.[0], "Microsoft Foundry provider");
 }
 
-function prepareAuth(provider = registerProvider()) {
-  const prepare = expectDefined(provider.prepareRuntimeAuthV2, "Foundry runtime auth hook");
+function prepareAuth() {
+  const prepare = expectDefined(
+    registerProvider().prepareRuntimeAuthV2,
+    "Foundry runtime auth hook",
+  );
   return async (overrides: Partial<ProviderPrepareRuntimeAuthContextV2> = {}) =>
     expectDefined(await prepare(authContext(overrides)), "Foundry runtime auth result");
 }
@@ -126,7 +129,7 @@ function makeConfig({
   baseUrl?: string;
   api?: FoundryProviderApi;
   timeoutSeconds?: number;
-} = {}) {
+}) {
   const profiles = Object.fromEntries(
     profileIds.map((id) => [id, { provider: providerId, mode: "api_key" as const }]),
   );
@@ -238,7 +241,7 @@ function wrapStream(streamFn: StreamFn, model = makeModel()) {
   } as never);
 }
 
-function normalizeAlias(overrides: Partial<ReturnType<typeof makeModel>> = {}) {
+function normalizeAlias(overrides: Partial<ReturnType<typeof makeModel>>) {
   return registerProvider().normalizeResolvedModel?.({
     provider: providerId,
     modelId: "prod-primary",

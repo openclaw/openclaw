@@ -9,6 +9,7 @@ import {
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   handleChatDraftChange,
   handleChatInputHistoryKey,
@@ -37,11 +38,10 @@ it.each(["recall", "edit", "cancel", "retry", "unavailable", "replace transcript
     state.currentSessionId = "saved-session";
     state.chatMessage = "Unsent draft";
     state.chatMessages = [
-      {
-        role: "user",
-        content: [{ type: "text", text: full.slice(0, 8_000) }],
-        __openclaw: { id: "long-prompt", truncated: true },
-      },
+      untimedMessage("user", [{ type: "text", text: full.slice(0, 8_000) }], {
+        id: "long-prompt",
+        truncated: true,
+      }),
     ];
     if (action === "unavailable") {
       state.chatMessages.unshift({ role: "user", content: "Earlier note" });
@@ -138,7 +138,7 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
   expect(state.chatMessage).toBe("message 203");
   await pane.loadOlderMessages();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual(seqs);
-  const pageRequest = { sessionKey: state.sessionKey, limit: 1000, cursor: "older-2" };
+  const pageRequest = { sessionKey: state.sessionKey, limit: 200, cursor: "older-2" };
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "chat.history",
     expect.objectContaining(pageRequest),
@@ -255,7 +255,7 @@ it("bounds recall by users and does not skip prompts prepended during a round", 
   expect(state.chatMessage).toBe("message 203");
   await pane.loadOlderMessages();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual(seqs);
-  const pageRequest = { sessionKey: state.sessionKey, limit: 1000, cursor: "older-2" };
+  const pageRequest = { sessionKey: state.sessionKey, limit: 200, cursor: "older-2" };
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "chat.history",
     expect.objectContaining(pageRequest),
@@ -689,11 +689,7 @@ it.each(["down", "down in text", "modified down", "edit", "replace edge"] as con
 
 it("recovers the complete selected prompt from loaded and unloaded history", async () => {
   const response = Promise.withResolvers<{ ok: boolean; message: unknown }>();
-  const excerpt = {
-    role: "user",
-    content: "Excerpt",
-    __openclaw: { id: "older-id", truncated: true },
-  };
+  const excerpt = untimedMessage("user", "Excerpt", { id: "older-id", truncated: true });
   const prompt = { ...excerpt, __openclaw: { id: "loaded-id", truncated: true } };
   const full = "Complete prompt with final instruction.";
   const request = vi.fn(async (method: string, params: { messageId?: string }) => {

@@ -17,7 +17,7 @@ import {
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
 import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
 
-const MAX_SESSION_LINEAGE_DEPTH = 16;
+export const MAX_SESSION_LINEAGE_DEPTH = 16;
 
 export type RejectedLineageTarget = { key: string; agentId: string | null };
 
@@ -342,27 +342,19 @@ export function applySidebarChildSessionSnapshot(
     return;
   }
   if (!refreshed) {
-    const rows = owner.childSessionRowsByParent[parentKey];
-    if (rows) {
-      const current = sessions.projectRows(rows);
-      if (current.some((row, index) => row !== rows[index])) {
-        owner.childSessionRowsByParent = {
-          ...owner.childSessionRowsByParent,
-          [parentKey]: current,
-        };
-        owner.requestSessionDataUpdate();
+    const update = (field: "childSessionRowsByParent" | "involvedChildRowsByParent") => {
+      const rows = owner[field][parentKey];
+      if (rows) {
+        const current = sessions.projectRows(rows);
+        if (current.some((row, index) => row !== rows[index])) {
+          owner[field] = { ...owner[field], [parentKey]: current };
+          owner.requestSessionDataUpdate();
+        }
       }
-    }
-    const involved = query.scope.involvingMe && owner.involvedChildRowsByParent[parentKey];
-    if (involved) {
-      const current = sessions.projectRows(involved);
-      if (current.some((row, index) => row !== involved[index])) {
-        owner.involvedChildRowsByParent = {
-          ...owner.involvedChildRowsByParent,
-          [parentKey]: current,
-        };
-        owner.requestSessionDataUpdate();
-      }
+    };
+    update("childSessionRowsByParent");
+    if (query.scope.involvingMe) {
+      update("involvedChildRowsByParent");
     }
     return;
   }

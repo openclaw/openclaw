@@ -1,6 +1,7 @@
 import { listen } from "../../../lib/reactive/listener.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { buildCachedChatItems } from "../chat-thread.ts";
+import { steerTargetRunId } from "../stream-causal-boundary.ts";
 
 export class ChatMessageEntryAnimations {
   private input: ReturnType<typeof buildCachedChatItems> | null = null;
@@ -9,7 +10,7 @@ export class ChatMessageEntryAnimations {
   private readonly refs = new Map<string, (element?: Element) => void>();
   private readonly seen = new Set<string>();
   private readonly pending = new Set<string>();
-  private readonly active = new Map<HTMLElement, () => void>();
+  readonly arriving = new Map<HTMLElement, () => void>();
   private enabled = false;
 
   get projectedKeys(): ReadonlyMap<string, string | null> {
@@ -27,7 +28,10 @@ export class ChatMessageEntryAnimations {
         (item.role === "user" || assistantGroupCanOwnActiveRunStatus(item))
       ) {
         for (const source of item.messages) {
-          entries.set(source.key, item.role === "user" ? source.key : null);
+          entries.set(
+            source.key,
+            item.role === "user" && !steerTargetRunId(source.message) ? source.key : null,
+          );
         }
       } else if (item.kind === "stream") {
         entries.set(item.key, null);
@@ -63,21 +67,21 @@ export class ChatMessageEntryAnimations {
         this.refs.set(key, (element) => {
           if (current !== element) {
             if (current) {
-              this.active.get(current)?.();
+              this.arriving.get(current)?.();
             }
             current = element instanceof HTMLElement ? element : undefined;
           }
           if (current && this.pending.delete(identity)) {
             const arriving = current;
-            this.active.get(arriving)?.();
+            this.arriving.get(arriving)?.();
             if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
               return;
             }
             const finish = () => {
-              if (this.active.get(arriving) !== finish) {
+              if (this.arriving.get(arriving) !== finish) {
                 return;
               }
-              this.active.delete(arriving);
+              this.arriving.delete(arriving);
               stopEnd();
               stopCancel();
               arriving.classList.remove("chat-bubble--enter");
@@ -87,7 +91,7 @@ export class ChatMessageEntryAnimations {
                 finish();
               }
             };
-            this.active.set(arriving, finish);
+            this.arriving.set(arriving, finish);
             const stopEnd = listen(arriving, "animationend", settled);
             const stopCancel = listen(arriving, "animationcancel", settled);
             arriving.classList.add("chat-bubble--enter");
@@ -117,7 +121,7 @@ export class ChatMessageEntryAnimations {
   disconnect(): void {
     this.enabled = false;
     this.pending.clear();
-    for (const finish of this.active.values()) {
+    for (const finish of this.arriving.values()) {
       finish();
     }
   }

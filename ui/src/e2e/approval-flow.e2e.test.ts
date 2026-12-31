@@ -1,6 +1,10 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  installMockGateway,
+  pauseVirtualClock,
+} from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -112,15 +116,66 @@ suite.define(() => {
     },
   );
 
+  it("does not approve a request in a chat the previous one still covers", async () => {
+    const key = "agent:main:covered";
+    const { page, gateway, request } = await openChat(
+      {
+        sessionKey: activeSessionKey,
+        sessions: [
+          { key: activeSessionKey, label: "Main", kind: "direct", updatedAt: 1_000 },
+          { key, label: "Covered chat", kind: "direct", updatedAt: 2_000 },
+        ],
+      },
+      true,
+    );
+    await request("covered", "echo covered", Date.now(), key);
+    await gateway.deferNext("chat.startup", { sessionKey: key });
+    await gateway.deferNext("chat.history", { sessionKey: key });
+    await page.getByRole("button", { name: "Expand sidebar" }).tap();
+    await page.evaluate(() => {
+      const now = performance.now();
+      performance.now = () => now;
+    });
+    await page.locator(`.nav-drawer [data-session-key="${key}"] a`).first().tap();
+    await page.locator('.nav-drawer[aria-hidden="true"]').waitFor({ state: "attached" });
+    const covering = page.locator("[data-outgoing]");
+    const allow = page
+      .locator('.agent-chat__mobile-approval [data-approval-id="covered"]')
+      .getByRole("button", { name: "Allow once", exact: true });
+    await allow.waitFor();
+    const opacity = () =>
+      page
+        .locator(".chat-pane-cache__pane--visible")
+        .evaluate((pane) => getComputedStyle(pane).opacity);
+    expect(await covering.count()).toBe(1);
+    expect(await opacity()).toBe("0");
+    await allow.tap({ force: true });
+    await covering.waitFor({ state: "detached" });
+    expect(await opacity()).toBe("1");
+    expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
+  });
+
   it("returns keyboard focus to the Chat composer when the approval opener expires", async () => {
-    const { page, gateway, request } = await openChat();
+    const context = await suite.newBrowserContext({
+      viewport: { height: 800, width: 1200 },
+      hasTouch: false,
+    });
+    const page = await context.newPage();
     await page.clock.install();
+    const gateway = await installMockGateway(page);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, activeSessionKey));
+    await gateway.waitForRequest("sessions.list");
+    await pauseVirtualClock(page);
+    const now = await page.evaluate(() => Date.now());
     const first = approval("first", "Preview first report", 1_000);
     await gateway.emitGatewayEvent("exec.approval.requested", {
       ...first,
-      expiresAtMs: Date.now() + 30_000,
+      expiresAtMs: now + 30_000,
     });
-    await request("second", "Preview second report", 2_000);
+    await gateway.emitGatewayEvent("exec.approval.requested", {
+      ...approval("second", "Preview second report", 2_000),
+      expiresAtMs: now + 60_000,
+    });
     const opener = inlineApproval(page, first.id).getByRole("button", {
       name: "1 more pending",
       exact: true,
@@ -184,7 +239,13 @@ suite.define(() => {
 
     await approvalInboxButton(page).waitFor();
     expect(await page.locator("openclaw-modal-dialog").count()).toBe(0);
-    expect(await page.getByText("echo other", { exact: true }).count()).toBe(0);
+    const command = page.getByText("echo other", { exact: true });
+    const preview = page.locator(
+      'openclaw-app-sidebar [data-session-key="agent:main:other"] .sidebar-session-attention-tooltip__preview',
+    );
+    await expect.poll(() => command.and(preview).count()).toBe(1);
+    expect(await command.count()).toBe(1);
+    expect(await command.isVisible()).toBe(false);
 
     await approvalInboxButton(page).click();
     const inboxPanel = approvalInboxPanel(page);

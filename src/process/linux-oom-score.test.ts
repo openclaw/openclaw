@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   resolveOomScoreWrappedCommand,
   spawnWithInheritedOomScore,
@@ -22,10 +23,7 @@ const linux = { platform: "linux", env: {}, shellAvailable: () => true } as cons
 const bashAvailable = fs.existsSync("/bin/bash");
 const policies = [preparePreservingEnv, prepareSpawn] as const;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function spawnPrepared(prepared: OomScoreAdjustedSpawn, bashAsSh = false) {
   return spawnSync(prepared.wrapped && bashAsSh ? "/bin/bash" : prepared.command, prepared.args, {

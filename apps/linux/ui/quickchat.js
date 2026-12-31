@@ -904,6 +904,7 @@ function applyRecoveredReply(result, messages) {
   const last = messages[messages.length - 1];
   const failure = last.openclawRunError;
   const stopped = last.openclawAbort?.aborted === true;
+  const stoppedSnapshot = stopped && last.quickChatSourceReply !== true;
   const content = [];
   for (const message of messages) {
     if (failure && message === last) {
@@ -911,7 +912,9 @@ function applyRecoveredReply(result, messages) {
     }
     const text = chatMessageText(message);
     // The saved stop is a snapshot of the stream, including its earlier commentary.
-    if (text && (!stopped || message === last)) content.push({ type: "text", text });
+    if (text && (!stoppedSnapshot || message === last || message.quickChatSourceReply === true)) {
+      content.push({ type: "text", text });
+    }
     if (Array.isArray(message.content)) {
       content.push(...message.content.filter((block) => block?.type === "canvas"));
     }
@@ -1382,7 +1385,7 @@ async function send(openDashboard) {
     clearPendingChat();
     updateSendButton();
     if (openDashboard) {
-      void showDashboard();
+      void showDashboard(result.runId);
     }
     acceptedTimer = window.setTimeout(() => {
       accepted = false;
@@ -1406,9 +1409,9 @@ async function send(openDashboard) {
   }
 }
 
-async function showDashboard() {
+async function showDashboard(runId = null) {
   try {
-    await invoke("quickchat_show_dashboard");
+    await invoke("quickchat_show_dashboard", { runId });
   } catch (error) {
     sendError = friendlyError(error, "Could not open OpenClaw.");
     renderStatus();

@@ -3,17 +3,15 @@ import { WORKER_PROTOCOL_FEATURES } from "../../../packages/gateway-protocol/src
 import { assertEngineStoreExecutionAllowed } from "../../infra/database-engine/admission-scope.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
-import { result as workerCommandResult } from "./bootstrap.test-support.js";
-import { WorkerRunnerCapacityError, type WorkerTunnelHandle } from "./tunnel-contract.js";
 import { environmentForTunnel } from "./worker-turn-launcher-flow.test-support.js";
 import {
+  SESSION_ID,
   attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
+  createRemoteExecTunnel,
   createWorkerSessionTurnPlacementProvider,
-  createWorkerTurnTunnel,
   placements,
   seedActivePlacement,
-  reconcileUnchangedLocalWorkspace,
   sessionTarget,
   setupWorkerTurnLauncherTest,
   turn,
@@ -23,20 +21,9 @@ afterAll(closeStateDatabaseForTest);
 beforeEach(setupWorkerTurnLauncherTest);
 afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 
-it("prepares fresh and follow-up worker turns without Gateway-thread database queries", async () => {
+it("runs fresh and follow-up remote-exec turns without Gateway-thread database queries", async () => {
   await seedActivePlacement();
-  const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
-    throw new WorkerRunnerCapacityError();
-  });
-  const tunnel = createWorkerTurnTunnel({
-    launchTurn,
-    runWorkspaceCommand: vi.fn(async (command) => {
-      command.assertCurrent?.();
-      expect(JSON.parse(command.input ?? "null")).toEqual({ op: "discover" });
-      return workerCommandResult();
-    }),
-    reconcileWorkspace: reconcileUnchangedLocalWorkspace,
-  });
+  const tunnel = createRemoteExecTunnel();
   const environment = attachedEnvironment();
   environment.bootstrapReceipt = {
     ...environment.bootstrapReceipt!,
@@ -50,20 +37,26 @@ it("prepares fresh and follow-up worker turns without Gateway-thread database qu
     }),
   });
   const sql = observeMainThreadSql({ onStatement: assertEngineStoreExecutionAllowed });
+  const runLocal = vi.fn(async () => {
+    sql.expectIdle();
+    return { payloads: [{ text: "local reply" }], meta: { durationMs: 1 } };
+  });
   try {
     for (const runId of ["fresh-pg-boundary", "followup-pg-boundary"]) {
       const input = turn(runId);
       try {
         await expect(
-          provider.executeTurn({ ...sessionTarget, runId: input.runId }, input, vi.fn()),
-        ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+          provider.executeTurn({ ...sessionTarget, runId: input.runId }, input, runLocal),
+        ).resolves.toMatchObject({ payloads: [{ text: "local reply" }] });
       } finally {
         input.preparedRunAdmission.close();
       }
       sql.expectIdle();
     }
-    expect(launchTurn).toHaveBeenCalledTimes(2);
+    expect(runLocal).toHaveBeenCalledTimes(2);
+    expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(4);
   } finally {
     sql.restore();
   }
+  expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
 });

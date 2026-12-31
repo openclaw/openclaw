@@ -25,8 +25,11 @@ import {
   resolveMemorySessionSyncPlan,
 } from "./manager-session-sync-state.js";
 import {
+  createUnreadableMemoryRowRetention,
+  describeUnreadableMemoryDirectory,
   resolveMemorySourceFileEntries,
   type MemorySourceFileStateRow,
+  type UnreadableMemoryDirectories,
 } from "./manager-source-state.js";
 import type {
   MemoryIndexWorkItem,
@@ -64,6 +67,7 @@ function createSourceSyncYield(total: number): () => Promise<void> {
 }
 
 export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyncOps {
+  protected reportedUnreadableDirectories: UnreadableMemoryDirectories = new Map();
   protected async deleteIndexedFile(
     pathname: string,
     source: MemorySource,
@@ -97,18 +101,20 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
   }
 
-  private async deleteStaleSourceFiles(
+  protected async deleteStaleSourceFiles(
     source: MemorySource,
     rows: MemorySourceFileStateRow[],
     activePaths: Set<string> | null,
+    retainedBy?: (rowPath: string) => string | undefined,
   ): Promise<void> {
     if (activePaths === null) {
       return;
     }
     const yieldAfterRow = createSourceSyncYield(rows.length);
     for (const row of rows) {
+      this.cliSignal?.throwIfAborted();
       try {
-        if (!activePaths.has(row.path)) {
+        if (!activePaths.has(row.path) && retainedBy?.(row.path) === undefined) {
           await this.deleteIndexedFile(row.path, source, row.hash);
         }
       } finally {
@@ -124,12 +130,39 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
   }): Promise<MemorySourceSyncPlan | undefined> {
     this.clearMemoryRetryState();
 
+    const unreadableDirectories = new Map<string, string | undefined>();
     const fileEntries = await resolveMemorySourceFileEntries({
+      signal: this.cliSignal,
       files: this.memoryFiles,
       workspaceDir: this.workspaceDir,
       settings: this.settings,
       concurrency: this.getIndexConcurrency(),
+      onUnreadableDirectory: (directory, code) => unreadableDirectories.set(directory, code),
     });
+    const listedPaths = new Set(fileEntries.map((entry) => entry.path));
+    const retainedBy = createUnreadableMemoryRowRetention({
+      workspaceDir: this.workspaceDir,
+      settings: this.settings,
+      unreadableDirectories,
+      listedPaths,
+    });
+    if (unreadableDirectories.size && this.database !== this.publishedDatabase) {
+      for (const row of await this.publishedDatabase.readSourceState({ source: "memory" })) {
+        const directory = retainedBy(row.path);
+        if (directory !== undefined) {
+          const code = unreadableDirectories.get(directory);
+          throw new Error(
+            `memory index rebuild stopped: memory folder "${directory || "."}" cannot be read${code ? ` (${code})` : ""} and has indexed notes such as ${row.path}, so rebuilding would remove them. Make the folder readable or remove it from the memory paths, then rebuild.`,
+          );
+        }
+      }
+    }
+    for (const [directory, code] of unreadableDirectories) {
+      if (!this.reportedUnreadableDirectories.has(directory)) {
+        log.warn(`memory sync: ${describeUnreadableMemoryDirectory(directory, code)}`);
+      }
+    }
+    this.reportedUnreadableDirectories = unreadableDirectories;
     log.debug("memory sync: indexing memory files", {
       files: fileEntries.length,
       needsFullReindex: params.needsFullReindex,
@@ -140,8 +173,8 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       source: "memory",
       includeFileQuarantine: true,
     });
+    this.cliSignal?.throwIfAborted();
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
-    const activePaths = new Set(fileEntries.map((entry) => entry.path));
     const isFileQuarantine = (row: MemorySourceFileStateRow) =>
       row.fileQuarantine && normalizeMemoryArtifactRelativePath(row.path) !== undefined;
     const retainedHistory = existingRows.some(isFileQuarantine)
@@ -167,10 +200,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       });
     }
 
-    const deleteStaleRows = () => this.deleteStaleSourceFiles("memory", existingRows, activePaths);
+    const deleteStaleRows = () =>
+      this.deleteStaleSourceFiles("memory", existingRows, listedPaths, retainedBy);
 
     const indexItems: MemoryIndexWorkItem[] = [];
     for (const entry of fileEntries) {
+      this.cliSignal?.throwIfAborted();
       const existing = existingByPath.get(entry.path);
       if (!params.needsFullReindex && existing?.hash === entry.hash) {
         const fileQuarantine = isFileQuarantine(existing);
@@ -201,6 +236,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
         if (restoreProvenance || refreshMetadata) {
           await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+            this.cliSignal?.throwIfAborted();
             const database = this.database;
             const assertCurrent = () => this.assertDatabaseMutationCurrent(database);
             assertCurrent();
@@ -249,6 +285,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       await this.indexQueuedFiles(indexItems, params.progress);
     } else {
       const tasks = indexItems.map(({ entry }) => async () => {
+        this.cliSignal?.throwIfAborted();
         await this.indexFile(entry, "memory");
         this.advanceSyncProgress(params.progress);
       });
@@ -361,7 +398,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
       const activeCorpusPaths = new Set(
         corpusEntries
-          .filter((entry) => entry.artifactKind === "active-session")
+          .filter((entry) => entry.transcriptSource === "sqlite")
           .map((entry) => this.sessionPathForCorpusEntry(entry)),
       );
       const staleLivePaths = Array.from(targetArchiveFiles)
@@ -457,10 +494,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         hash,
         sessionId: corpusEntry.sessionId,
         streamSessionExport: (stream: Parameters<typeof streamSessionEntry>[2]) =>
-          streamSessionEntry(absPath, options, stream),
+          streamSessionEntry(absPath, options, stream, this.cliSignal),
       });
     };
     const syncFiles = async (batch: string[]) => {
+      const signal = this.cliSignal;
+      signal?.throwIfAborted();
       const selected = batch.filter((file) => {
         if (indexAll || this.sessionsDirtyFiles.has(file)) {
           return true;
@@ -473,10 +512,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           absPath,
           options: this.buildSessionEntryOptions(corpusEntryForPath(absPath)),
         })),
+        signal,
       );
       return await runWithConcurrency(
         selected.map((absPath, index) => async () => {
           try {
+            this.cliSignal?.throwIfAborted();
             const entry = await resolveSessionIndexEntry(absPath, entries[index] ?? null);
             if (!entry) {
               rebuild?.completedSessionFiles.add(absPath);

@@ -4,11 +4,20 @@ import {
   buildWorkerProcessTurn,
   parseWorkerProcessMessage,
   parseWorkerProcessRequest,
-  parseWorkerRuntimeResult,
 } from "./worker-process-protocol.js";
 import { createWorkerLaunchDescriptorForTest } from "./worker-process.test-support.js";
 
 type Fields = Record<string, unknown>;
+function parseRuntimeResult(result: unknown) {
+  const message = parseWorkerProcessMessage({
+    type: "result",
+    turnId: "turn-1",
+    result,
+    retainWorker: false,
+  });
+  return message?.type === "result" ? message.result : null;
+}
+
 function inheritedRecord(prototype: Fields, ownFields: Fields): Fields {
   return Object.assign(Object.create(prototype) as Fields, ownFields);
 }
@@ -26,7 +35,7 @@ it.each([
   { status: "fenced", reason: "credential-replaced" },
   { status: "not-started", reason: "admission-deadline", errorText: "admission timed out" },
 ])("only retains workers after started $status results", (result) => {
-  expect(parseWorkerRuntimeResult(result)).toStrictEqual(result);
+  expect(parseRuntimeResult(result)).toStrictEqual(result);
   const canRetain = result.status === "completed" || result.reason === "turn-failed";
   for (const options of [{}, { retention: "background" }, { retention: "idle" }]) {
     for (const retainWorker of [false, true]) {
@@ -58,7 +67,7 @@ it("rejects an inherited discriminator for a fenced result", () => {
     { status: "fenced" },
     { reason: "credential-replaced", unexpected: true },
   );
-  expect(parseWorkerRuntimeResult(result)).toBeNull();
+  expect(parseRuntimeResult(result)).toBeNull();
 });
 
 it("accepts bounded process observation frames and rejects mixed owner operations", () => {
@@ -145,7 +154,7 @@ it("accepts terminal evidence only on the result that presents it", () => {
       missingAnswer: "missing-after-side-effects",
     },
   ]) {
-    expect(parseWorkerRuntimeResult(result)).toStrictEqual(result);
+    expect(parseRuntimeResult(result)).toStrictEqual(result);
   }
   for (const result of [
     { status: "completed", ...transcript, cutoffOutcome: "truncated" },
@@ -166,6 +175,6 @@ it("accepts terminal evidence only on the result that presents it", () => {
       toolFailure: { ...toolFailure, error: "x".repeat(2_001) },
     },
   ]) {
-    expect(parseWorkerRuntimeResult(result)).toBeNull();
+    expect(parseRuntimeResult(result)).toBeNull();
   }
 });

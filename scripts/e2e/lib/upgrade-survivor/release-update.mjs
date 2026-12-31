@@ -8,7 +8,12 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { readDatabase } from "./observations.mjs";
 import { runReaderCommand } from "./reader-fixture.mjs";
-import { mapRegistryHosts, prepareRegistryTls, startRegistryTlsRelay } from "./registry-tls.mjs";
+import {
+  mapRegistryHosts,
+  prepareRegistryTls,
+  releaseAiRegistryArgs,
+  startRegistryTlsRelay,
+} from "./registry-tls.mjs";
 import { startNodeFixture } from "./release-process.mjs";
 
 assert(
@@ -188,7 +193,11 @@ async function reportBackwardRead(previous, previousBuild) {
       snapshot,
       (db) => db.prepare("PRAGMA user_version").get().user_version,
     );
-    assert.equal(receipt.snapshot.beforeSchema, fixture.next.schema, "snapshot is not schema N+1");
+    assert.equal(
+      receipt.snapshot.beforeSchema,
+      fixture.next.schema,
+      "snapshot is not the next schema",
+    );
     gateway = startNodeFixture(args, probeEnv);
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
@@ -319,7 +328,7 @@ try {
   }
   save("fixture.json", fixture);
   assert.notEqual(fixture.previous.buildId, fixture.next.buildId);
-  assert.equal(fixture.next.schema, fixture.previous.schema + 1);
+  assert(fixture.next.schema > fixture.previous.schema);
   const registry = start(
     process.execPath,
     [
@@ -331,6 +340,10 @@ try {
       "openclaw",
       fixture.next.version,
       fixture.next.tarball,
+      ...releaseAiRegistryArgs(
+        process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR,
+        fixture.previous.version,
+      ),
     ],
     "registry.log",
     {

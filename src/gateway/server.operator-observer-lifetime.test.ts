@@ -8,6 +8,7 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveStateDir } from "../config/paths.js";
 import * as devicePairing from "../infra/device-pairing.js";
 import * as questionChannel from "../infra/question-channel-runtime.js";
@@ -145,14 +146,12 @@ async function proveObserverLifetime(
     const { admin, gateway, questionManager: questions, upgrades } = started;
     const entered = createDeferredCore();
     const releaseRead = createDeferredCore();
-    const markerEntered = createDeferredCore();
-    const releaseMarker = createDeferredCore();
+    const markerGate = createEnteredGate();
     if (mode === "queued-wake") {
       const persistMarkers = restartResume.persistRunningSessionsForRestart;
       vi.spyOn(restartResume, "persistRunningSessionsForRestart").mockImplementation(
         async (params) => {
-          markerEntered.resolve();
-          await releaseMarker.promise;
+          await markerGate.hold();
           await persistMarkers(params);
         },
       );
@@ -189,7 +188,7 @@ async function proveObserverLifetime(
       );
     };
     const unblock = () => {
-      releaseMarker.resolve();
+      markerGate.release();
       releaseRead.resolve();
       if (question) {
         questions.close();
@@ -323,7 +322,7 @@ async function proveObserverLifetime(
           releaseRead.resolve();
         });
       if (mode === "queued-wake") {
-        await markerEntered.promise;
+        await markerGate.entered;
         await nextTurn();
         expect(postCloseReads).toBe(0);
         await expect(observed).resolves.toMatchObject({
@@ -331,7 +330,7 @@ async function proveObserverLifetime(
           reason: { name: "AbortError" },
         });
         expect(atClose).toBeUndefined();
-        releaseMarker.resolve();
+        markerGate.release();
       }
       if (expectHeldWork) {
         await expectHeldWork(closing);

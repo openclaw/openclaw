@@ -1,6 +1,5 @@
 import {
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -17,6 +16,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import type { SessionEntrySummary } from "./session-accessor.sqlite-contract.js";
+import { loadSessionEntrySnapshot } from "./session-accessor.sqlite-entry-cache-projection.js";
 import { readSessionEntryCache } from "./session-accessor.sqlite-entry-cache.js";
 import type { SessionEntryCacheSnapshot } from "./session-accessor.sqlite-entry-cache.types.js";
 import { readSelectedSessionEntriesInDatabase } from "./session-accessor.sqlite-entry-selected.read.js";
@@ -29,12 +29,14 @@ import {
 import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import {
+  assertCanonicalSqliteSessionKeysCurrent,
   canonicalSessionKeyMigrationRequiredError,
   readWithCanonicalSessionReaderContinuation,
   type CanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import { resolveDeliveryProvenCanonicalSessionKey } from "./store-entry.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 function captureListingSource(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
@@ -118,7 +120,7 @@ export function listSqliteSessionEntriesFromDatabase(
           const page = scope.cronRetention;
           for (const row of iterateSqliteQuerySync(
             database.db,
-            getNodeSqliteKysely<DB>(database.db)
+            getTranscriptKysely<DB>(database.db)
               .selectFrom("session_nodes")
               .select("session_key")
               .where("session_key", ">", page.afterSessionKey ?? "")
@@ -135,7 +137,7 @@ export function listSqliteSessionEntriesFromDatabase(
         } else {
           for (const row of iterateSqliteQuerySync(
             database.db,
-            getNodeSqliteKysely<DB>(database.db)
+            getTranscriptKysely<DB>(database.db)
               .selectFrom("session_nodes")
               .select("session_key")
               .orderBy("session_key"),
@@ -209,6 +211,17 @@ export function listSqliteSessionEntriesFromDatabase(
   });
   const cloneEntries = projection === "list" && scope.clone !== false && !deferParticipants;
   return Array.from(iterateSessionEntriesForListing(snapshot, cloneEntries));
+}
+
+export function listSqliteSessionEntriesForCleanup(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  forRemoval: boolean,
+): SessionEntrySummary[] {
+  return runSqliteReadOperationSync(database.db, () => {
+    assertCanonicalSqliteSessionKeysCurrent(database);
+    const snapshot = loadSessionEntrySnapshot(database, forRemoval ? "list" : ["skillsSnapshot"]);
+    return Array.from(iterateSessionEntriesForListing(snapshot));
+  });
 }
 
 function* iterateSessionEntriesForListing(

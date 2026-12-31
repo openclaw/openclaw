@@ -33,6 +33,7 @@ import {
   persistPendingFinalDeliveryMarker,
   type PendingFinalDeliverySource,
 } from "../pending-final-delivery-marker.js";
+import { owesIdleSummaryNotes } from "../prompt-cache-idle-summary-store.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import {
   prepareSessionMaintenanceRequest,
@@ -281,6 +282,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
       admittedSource: deliverySource,
+      sourceRunId: runId,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
@@ -341,9 +343,9 @@ export async function finalizeEmbeddedAgentCommand(params: {
       !fallbackExhausted &&
       terminal.outcome.status === "ok" &&
       !resultErrorPayload &&
-      !result.meta.yielded &&
       !result.meta.aborted &&
-      (compactionFact?.count ?? 0) === 0 &&
+      ((compactionFact?.count ?? 0) === 0 ||
+        (sessionKey !== undefined && owesIdleSummaryNotes(sessionAgentId, sessionKey))) &&
       !params.preserveUserFacingSessionModelState &&
       params.opts.modelRun !== true &&
       params.opts.promptMode !== "none";
@@ -365,6 +367,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
               model: agentMeta?.model ?? fallbackModel,
               thinkLevel: effectiveTurnThinkLevel,
               thinkingCatalog: effectiveTurnThinkingCatalog,
+              fastMode: params.opts.fastMode,
               profiles: maintenanceProfiles,
               senderIsOwner: params.opts.senderIsOwner,
             }),
@@ -372,6 +375,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
             lifecycleRevision: sessionEntry.lifecycleRevision,
             lifecycleGeneration,
             startedAt: params.attempt.startedAt,
+            earlySummaryOnly: result.meta.yielded,
             oneShotCliRun: params.opts.oneShotCliRun,
           })
         : undefined;
@@ -436,7 +440,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
               agentDir,
               provider: agentMeta?.provider ?? provider,
               model: agentMeta?.model ?? model,
-              cliBackendId: result.meta.executionTrace?.winnerProvider,
+              cliBackendId: result.meta.executionTrace?.cliBackendId,
               skillsSnapshot,
               messageChannel,
               agentAccountId: runContext.accountId,
@@ -461,7 +465,10 @@ export async function finalizeEmbeddedAgentCommand(params: {
         throwAgentRunRestartAbortReason(params.opts.abortSignal?.reason);
         throwAgentRunRestartAbortReason(error);
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-        if (maintenance.signal.aborted) {
+        if (!maintenance.signal.aborted && !pendingFinalDeliveryMarker.hasSendableFinalPayload) {
+          throw error;
+        }
+        if (maintenance.signal.aborted || params.opts.deliver !== true) {
           params.opts.abortSignal?.throwIfAborted();
           const currentEntry = await resolveFreshSessionEntryForDelivery?.();
           params.opts.abortSignal?.throwIfAborted();
@@ -470,12 +477,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
             throw error;
           }
           sessionEntry = currentEntry;
-        } else if (
-          params.opts.deliver !== true ||
-          !pendingFinalDeliveryMarker.pendingFinalDeliveryMarkerPersisted ||
-          !pendingFinalDeliveryMarker.hasSendableFinalPayload
-        ) {
-          throw error;
         }
         log.warn(
           `Post-turn transcript compaction failed for ${sessionKey ?? sessionId}; continuing final delivery: ${formatErrorMessage(error)}`,
@@ -620,7 +621,14 @@ export async function finalizeEmbeddedAgentCommand(params: {
     !hasResultError &&
     classifyAgentRunTerminalOutcome(outcome) === "success" &&
     (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true);
-  recordGoalCommandSettlement({ runId, sessionKey, result, succeeded });
+  recordGoalCommandSettlement({
+    runId,
+    sessionKey,
+    storePath,
+    agentId: sessionAgentId,
+    result,
+    succeeded,
+  });
   return {
     maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(

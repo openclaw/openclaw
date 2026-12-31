@@ -4,6 +4,8 @@ scenario:
   id: subagent-lineage-inspection
   surface: gateway
   coverage:
+    primary:
+      - observability.execution-lineage
     secondary:
       - gateway.identity-and-presence-apis
   objective: Verify actual worker-hosted and nested-worker sessions_spawn turns record one exact bounded lineage chain that survives Gateway restart and remains inspectable through the audit CLI.
