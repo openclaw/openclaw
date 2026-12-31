@@ -306,6 +306,7 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
         retainedEntries = new Map();
         stagedOutcomes = [];
         const reductions: SessionEntryPatchReduction[] = [];
+        const claimedSessionIds = new Set<string>();
         for (const member of prefix) {
           try {
             const fastPath = tryResolveResidentNoopSessionEntryPatch({
@@ -320,8 +321,16 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
             if (fastPath.resolved) {
               break;
             }
+            const memberSessionIds = [
+              ...(fastPath.retainedEntry?.sessionId ? [fastPath.retainedEntry.sessionId] : []),
+              ...(fastPath.resident?.dependencySessionIds ?? []),
+            ];
+            if (memberSessionIds.some((sessionId) => claimedSessionIds.has(sessionId))) {
+              break;
+            }
             const index = admitted.length;
             admitted.push(member);
+            memberSessionIds.forEach((sessionId) => claimedSessionIds.add(sessionId));
             if (fastPath.retainedEntry && fastPath.resident) {
               retainedEntries.set(index, fastPath.retainedEntry);
               reductions.push({

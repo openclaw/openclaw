@@ -1,6 +1,7 @@
 import "./session-entry-patch-delivery.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
@@ -522,6 +523,80 @@ it("rejects mismatched birthtime or shared-state followers, groups writes after 
       expect(countPatchEntries() - beforeCreated).toBe(2);
     } finally {
       censusHold.gate.resolve();
+    }
+  });
+});
+
+it("falls back individually when queued patches for different keys share a session window", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+    const keyA = "agent:main:shared-win-a";
+    const keyB = "agent:main:shared-win-b";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: keyA, storePath, env: state.env },
+      { sessionId: "shared-window-sid", updatedAt: 1, model: "model-0", totalTokens: 10 },
+    );
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: keyB, storePath, env: state.env },
+      { sessionId: "shared-window-sid", updatedAt: 1, model: "model-0", totalTokens: 10 },
+    );
+    await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+    await applySessionEntryOperation(
+      { agentId: "main", sessionKey: keyA, storePath, env: state.env },
+      { kind: "fields", patch: { totalTokens: 11 } },
+      { preserveActivity: true, skipMaintenance: true, result: "none" },
+    );
+    const delivery = getSessionEntryPatchDelivery();
+    delivery.commands = [];
+
+    const readWindowModel = () => {
+      using reader = new DatabaseSync(storePath, { readOnly: true });
+      const row = reader
+        .prepare("SELECT model FROM session_windows WHERE session_id = ?")
+        .get("shared-window-sid");
+      return typeof row === "object" && row && "model" in row ? row.model : undefined;
+    };
+    const { gate, hold } = await holdWriter(storePath);
+    try {
+      const patchA = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keyA, storePath, env: state.env },
+        { kind: "fields", patch: { model: "model-a" } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      const patchB = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keyB, storePath, env: state.env },
+        { kind: "fields", patch: { model: "model-b" } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      await waitForQueued(2);
+      gate.resolve();
+      await hold;
+      await Promise.all([patchA, patchB]);
+      expect(readWindowModel()).toBe("model-b");
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keyA, storePath, env: state.env })?.model,
+      ).toBe("model-a");
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keyB, storePath, env: state.env })?.model,
+      ).toBe("model-b");
+
+      await applySessionEntryOperation(
+        { agentId: "main", sessionKey: keyA, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 99 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      expect(readWindowModel()).toBe("model-a");
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keyA, storePath, env: state.env }),
+      ).toMatchObject({ model: "model-a", totalTokens: 99 });
+      expect(delivery.commands).toEqual([
+        "session.entry.patch.commitGroup",
+        "session.entry.patch.commit",
+        "session.entry.patch.commit",
+        "session.entry.patch.commit",
+      ]);
+    } finally {
+      gate.resolve();
     }
   });
 });

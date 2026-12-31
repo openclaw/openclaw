@@ -392,6 +392,40 @@ export function commitSessionEntryPatch(
   });
 }
 
+function collectMutationSessionIds(
+  mutation: {
+    entry: { sessionId: string };
+    identity?: {
+      previous?: ReadonlyMap<string, { sessionId: string } | undefined>;
+      current?: ReadonlyMap<string, { sessionId: string } | undefined>;
+    };
+    postimages?: SessionEntryWritePostimages;
+  },
+  previousEntry?: { sessionId: string },
+): string[] {
+  const ids = new Set<string>([mutation.entry.sessionId]);
+  if (previousEntry?.sessionId) {
+    ids.add(previousEntry.sessionId);
+  }
+  for (const entry of mutation.identity?.previous?.values() ?? []) {
+    if (entry?.sessionId) {
+      ids.add(entry.sessionId);
+    }
+  }
+  for (const entry of mutation.identity?.current?.values() ?? []) {
+    if (entry?.sessionId) {
+      ids.add(entry.sessionId);
+    }
+  }
+  for (const postimage of mutation.postimages?.values() ?? []) {
+    ids.add(postimage.entry.sessionId);
+    if (postimage.window?.session_id) {
+      ids.add(postimage.window.session_id);
+    }
+  }
+  return [...ids];
+}
+
 export function commitSessionEntryPatchGroup(
   { patches }: { patches: readonly SessionEntryPatchReduction[] },
   { writeTransaction, admit }: AgentWorkerOperationContext,
@@ -409,6 +443,7 @@ export function commitSessionEntryPatchGroup(
         postimages: SessionEntryWritePostimages;
       }> = [];
       const previousEntries = new Map<number, SessionEntry>();
+      const touchedSessionIds = new Set<string>();
       let validatedCanonicalKeys = false;
       const committedPatches = patches.map(
         (input, index): SessionEntryPatchGroupCommitted["patches"][number] =>
@@ -451,6 +486,14 @@ export function commitSessionEntryPatchGroup(
                 return { kind: "session-entry-patch", entry: null, applied: false };
               }
               const { mutation, lifecycleEffects } = reduced;
+              const patchSessionIds = collectMutationSessionIds(
+                mutation,
+                previousEntries.get(index),
+              );
+              if (patchSessionIds.some((sessionId) => touchedSessionIds.has(sessionId))) {
+                throw new Error("Grouped session entry patches share a session window");
+              }
+              patchSessionIds.forEach((sessionId) => touchedSessionIds.add(sessionId));
               for (const [key, entry] of mutation.identity?.previous ?? []) {
                 if (!previous.has(key)) {
                   previous.set(key, entry);
