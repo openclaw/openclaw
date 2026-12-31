@@ -19,7 +19,6 @@ import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import {
   getCanonicalGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
-  withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -31,7 +30,7 @@ import { sessionStateNoticeText } from "./session-state-notice-text.js";
 const SESSION_STATE_CONTEXT_PREFIX = "session-state:";
 const log = createSubsystemLogger("sessions/state-notices");
 type PendingNotice = {
-  owner?: GatewayContextResolver;
+  owners: readonly GatewayContextResolver[];
   sessionKey: string;
   changedSessionKey: string;
   agentId: string;
@@ -59,8 +58,6 @@ const notices = resolveGlobalSingleton(
       debounceMs: 20_000,
       maxWaitMs: 20_000,
       buildKey: noticeKey,
-      canAppend: ({ owner }, pending) =>
-        !owner || pending.every((item) => !item.owner || item.owner === owner),
       onCancel: (items) => {
         for (const item of items) {
           pendingNotices.delete(item);
@@ -83,12 +80,14 @@ const notices = resolveGlobalSingleton(
             if (selected.length > 0) {
               const target = combineSessionEventTargetsForHost(selected.map((item) => item.target));
               const occurrences = selected.map((item) => item.occurrence);
-              const text = occurrences.map((event) => event.text).join("\n");
-              const send = () =>
-                enqueueSessionEventForHost(text, {
+              const visibleGatewayOwners = new Set(selected.flatMap((item) => item.owners));
+              const receipt = enqueueSessionEventForHost(
+                occurrences.map((event) => event.text).join("\n"),
+                {
                   agentId: latest.agentId,
                   sessionKey: latest.sessionKey,
                   source: "session_state",
+                  visibleGatewayOwners,
                   replyExpectation: "optional",
                   expectedTarget: target,
                   occurrences,
@@ -101,17 +100,16 @@ const notices = resolveGlobalSingleton(
                         targetSessionKey: item.changedSessionKey,
                         watcherStorePath: item.occurrence.sessionStorePath ?? null,
                       })),
-                      enqueueSessionStateNotice,
+                      (notice) =>
+                        enqueueSessionStateNotice({
+                          ...notice,
+                          visibleGatewayOwners: [...visibleGatewayOwners],
+                        }),
                       { assertCurrent: () => assertSessionEventTargetCurrent(target) },
                     );
                   },
-                });
-              const owner = selected.find((item) => item.owner)?.owner;
-              const receipt = owner
-                ? withPluginRuntimeGatewayContextResolver(owner, send, {
-                    inheritRequestScope: false,
-                  })
-                : send();
+                },
+              );
               const outcome = await receipt.settled;
               if (outcome.status === "failed") {
                 throw new Error(outcome.error ?? "Session state notice failed");
@@ -162,6 +160,7 @@ export function enqueueSessionStateNotice(params: {
   targetSessionKey: string;
   lastSeenSequence: number;
   queueOnly?: boolean;
+  visibleGatewayOwners?: readonly GatewayContextResolver[];
 }): void {
   const agentId = parseAgentSessionKey(params.watcherSessionKey)?.agentId;
   if (!agentId || !isSessionStateWatchAddress(params)) {
@@ -203,7 +202,7 @@ export function enqueueSessionStateNotice(params: {
         peekSystemEventEntries(params.watcherSessionKey).some((event) => event.id === occurrence.id)
       ) {
         return notices.enqueue({
-          owner,
+          owners: params.visibleGatewayOwners ?? (owner ? [owner] : []),
           sessionKey: params.watcherSessionKey,
           changedSessionKey: params.targetSessionKey,
           agentId,

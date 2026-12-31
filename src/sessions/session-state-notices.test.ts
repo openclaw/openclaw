@@ -7,11 +7,7 @@ import type {
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { SystemEvent } from "../infra/system-events.js";
-import {
-  bindGatewayContextResolver,
-  getPluginRuntimeGatewayRequestScope,
-  withPluginRuntimeGatewayContextResolver,
-} from "../plugins/runtime/gateway-request-scope.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   decodeSessionStateNoticeContextKey,
@@ -26,7 +22,9 @@ const mocks = vi.hoisted(() => ({
     generation: "current",
   })),
   enqueue: vi.fn<typeof enqueueSessionEventForHost>(() => receipt("notice-turn")),
-  acknowledge: vi.fn(async () => {}),
+  acknowledge: vi.fn<
+    typeof import("./session-state-notice-acknowledgment.js").acknowledgeSessionStateNoticesInWorker
+  >(async () => {}),
 }));
 vi.mock("../shared/global-singleton.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
@@ -116,6 +114,7 @@ it("cancels a newer watcher buffer when an older queued batch starts during clos
     enqueue("agent:main:third");
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.enqueue).toHaveBeenCalledOnce();
+    expect(mocks.enqueue.mock.calls[0]![1].visibleGatewayOwners?.size ?? 0).toBe(0);
     await mocks.enqueue.mock.calls[0]![1].onAdopted?.();
     await secondEnqueued.promise;
     firstSettled.resolve(done);
@@ -152,26 +151,39 @@ it("keeps different captured delivery routes in separate watcher batches", async
   ]);
 });
 
-it("keeps the first deadline and acknowledges coalesced store notices only upon adoption", async () => {
+it("keeps the first notice deadline, FIFO and both Gateways through acknowledgement", async () => {
   const watcherStorePath = "/synthetic/store.sqlite";
   const watcherSessionKey = "agent:main:main";
   const targets = ["agent:main:slack:channel:C01234567", "agent:main:second"] as const;
-  enqueue(targets[0], { watcherStorePath, lastSeenSequence: 42 });
-  await vi.advanceTimersByTimeAsync(10_000);
-  enqueue(targets[1], { watcherStorePath, lastSeenSequence: 2 });
-  await vi.advanceTimersByTimeAsync(9_999);
+  const first = () => undefined;
+  const second = () => undefined;
+  const owners = new Set([first, second]);
+  withPluginRuntimeGatewayContextResolver(first, () =>
+    enqueue(targets[0], { watcherStorePath, lastSeenSequence: 42 }),
+  );
+  await vi.advanceTimersByTimeAsync(1_000);
+  withPluginRuntimeGatewayContextResolver(second, () =>
+    enqueue(targets[1], { watcherStorePath, lastSeenSequence: 2 }),
+  );
+  await vi.advanceTimersByTimeAsync(18_999);
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
-  expect(mocks.enqueue).toHaveBeenCalledTimes(1);
-  const options = mocks.enqueue.mock.calls[0]![1];
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  const [text, options] = mocks.enqueue.mock.calls[0]!;
   expect(options).toMatchObject({
     source: "session_state",
     replyExpectation: "optional",
     expectedTarget: { sessionId: "original", generation: "current" },
-    occurrences: targets.map(() => ({ sessionStorePath: watcherStorePath })),
+    occurrences: targets.map((target, index) => ({
+      id: String(index),
+      text: expect.stringContaining(target),
+      sessionStorePath: watcherStorePath,
+    })),
   });
-  expect(mocks.enqueue.mock.calls[0]![0]).toContain("reply exactly NO_REPLY");
+  expect(options.visibleGatewayOwners).toEqual(owners);
+  expect(text).toBe(mocks.pending.map((event) => event.text).join("\n"));
+  expect(text).toContain("reply exactly NO_REPLY");
   expect(mocks.acknowledge).not.toHaveBeenCalled();
   await options.onAdopted?.();
   expect(mocks.acknowledge).toHaveBeenCalledWith(
@@ -180,6 +192,17 @@ it("keeps the first deadline and acknowledges coalesced store notices only upon 
     expect.any(Function),
     expect.objectContaining({ assertCurrent: expect.any(Function) }),
   );
+  const publish = mocks.acknowledge.mock.calls[0]![2];
+  publish({
+    watcherSessionKey,
+    watcherStorePath,
+    targetSessionKey: targets[0],
+    lastSeenSequence: 43,
+    queueOnly: false,
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(2);
+  expect(mocks.enqueue.mock.calls[1]![1].visibleGatewayOwners).toEqual(owners);
 });
 
 it.each([
@@ -192,34 +215,6 @@ it.each([
   expect(mocks.capture).not.toHaveBeenCalled();
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
-});
-
-it("splits Gateway owners and sends the next batch after a failure", async () => {
-  const first = () => undefined;
-  const alias = () => first();
-  const second = () => undefined;
-  bindGatewayContextResolver(alias, first);
-  const sent = vi.fn();
-  const failed: SessionEventOutcome = { ...done, status: "failed", error: "first failed" };
-  const send: typeof enqueueSessionEventForHost = (_text, { occurrences }) => {
-    const resolver = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-    sent(
-      resolver,
-      occurrences?.map((event) => event.id),
-    );
-    return receipt("turn", Promise.resolve(sent.mock.calls.length === 1 ? failed : done));
-  };
-  await mocks.enqueue.withImplementation(send, async () => {
-    enqueue("agent:main:unbound");
-    withPluginRuntimeGatewayContextResolver(first, () => enqueue("agent:main:first"));
-    withPluginRuntimeGatewayContextResolver(alias, () => enqueue("agent:main:alias"));
-    withPluginRuntimeGatewayContextResolver(second, () => enqueue("agent:main:second"));
-    await vi.advanceTimersByTimeAsync(20_000);
-  });
-  expect(sent.mock.calls).toEqual([
-    [first, ["0", "1", "2"]],
-    [second, ["3"]],
-  ]);
 });
 
 it("does not adopt a notice consumed during coalescing", async () => {

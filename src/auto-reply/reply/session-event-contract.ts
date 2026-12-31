@@ -24,6 +24,7 @@ import type {
   CronRunTelemetry,
   CronStoredJob,
 } from "../../cron/types.js";
+import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type {
@@ -122,6 +123,7 @@ export type ExecExitDelivery = Readonly<{
 }>;
 
 export type SessionEventOptions = {
+  visibleGatewayOwners?: ReadonlySet<GatewayContextResolver>;
   agentId: string;
   sessionKey: string;
   source:
