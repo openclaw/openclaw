@@ -1255,7 +1255,7 @@ for line in sys.stdin:
           await assert.rejects(rpc("sessions.files.list", { sessionKey }), (error) => {
             assert.match(
               String(error),
-              /needs recovery.*Podman account and storage configuration/u,
+              /needs recovery.*Podman account and storage configuration/su,
             );
             assert(String(error).includes(previous.containerName));
             return true;
