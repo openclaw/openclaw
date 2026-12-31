@@ -29,7 +29,8 @@ export type PendingInputRequest = {
   connectionEpoch: number;
 };
 
-export type ChatSteerFeedback = ReadonlyMap<string, { text: string; untilJoined?: true }>;
+export type ChatSteerNote = { kind: "queued" | "refused" | "unconfirmed"; text: string };
+export type ChatSteerFeedback = ReadonlyMap<string, ChatSteerNote>;
 
 export type ChatPendingInputView = {
   sessionKey: string;

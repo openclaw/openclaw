@@ -26,13 +26,14 @@ import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
+import { queuedSteerNoteKey } from "./chat-pending-input-display.ts";
 import {
-  describeQueuedSteer,
-  describeUnconfirmedSteer,
+  describeFailedSteer,
   getChatPendingInputs,
   requestPendingInputPage,
   setSteerFeedback,
 } from "./chat-pending-inputs.ts";
+import type { ChatSteerNote } from "./chat-pending-inputs.types.ts";
 import { isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
@@ -106,10 +107,14 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     if (!current()) {
       return;
     }
-    if (!result) {
-      setSteerFeedback(view, runId, describeUnconfirmedSteer(requestError), true);
-    } else if (result.status === "queued") {
-      setSteerFeedback(view, runId, describeQueuedSteer(result.reason));
+    const note: ChatSteerNote | undefined =
+      result?.status === "queued"
+        ? { kind: "queued", text: t(queuedSteerNoteKey(result.reason)) }
+        : result
+          ? undefined
+          : describeFailedSteer(requestError);
+    setSteerFeedback(view, runId, note);
+    if (note && note.kind !== "unconfirmed") {
       show(steering, input);
     }
     chatRunPresentation(host).publish();

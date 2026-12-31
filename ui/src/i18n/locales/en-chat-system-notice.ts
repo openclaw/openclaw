@@ -33,6 +33,10 @@ const catalog = {
     pendingInputs: {
       stuck: "The last reply is stuck. Start a new session.",
       steerQueued: "The message remains queued and hasn’t joined the current reply.",
+      steerBusy: "OpenClaw is still handling this message. It remains queued for now.",
+      steerIncompatible:
+        "The current reply can’t take this message, so it waits for the next turn.",
+      steerRefused: "Couldn’t steer this message. It remains queued.",
       steerNoActiveRun: "There is no active reply to guide. The message remains queued.",
       steerTargetEnded:
         "The reply ended before the message could join it. The message remains queued.",

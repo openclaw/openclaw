@@ -49,6 +49,23 @@ function describePendingInputMessage(
   );
 }
 
+type QueuedSteerReason = NonNullable<PendingInput["steerOutcome"]>["reason"];
+
+export function queuedSteerNoteKey(reason: QueuedSteerReason) {
+  switch (reason) {
+    case "no_active_run":
+      return "chat.pendingInputs.steerNoActiveRun";
+    case "target_ended":
+      return "chat.pendingInputs.steerTargetEnded";
+    case "incompatible":
+      return "chat.pendingInputs.steerIncompatible";
+    case "busy":
+      return "chat.pendingInputs.steerBusy";
+    default:
+      return "chat.pendingInputs.steerQueued";
+  }
+}
+
 export function preparePendingInputQueueItems(
   inputs: readonly UnreadSteer[],
   preparation: PendingInputPreparation,
@@ -82,7 +99,8 @@ export function preparePendingInputQueueItems(
         sendNow: input.sendNow,
         sendError: input.stuck
           ? preparation.t("chat.pendingInputs.stuck")
-          : steerFeedback?.get(input.runId ?? "")?.text,
+          : (steerFeedback?.get(input.runId ?? "")?.text ??
+            (input.steerOutcome && preparation.t(queuedSteerNoteKey(input.steerOutcome.reason)))),
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,

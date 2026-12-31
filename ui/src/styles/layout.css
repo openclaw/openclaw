@@ -1667,7 +1667,6 @@ div.shell.shell--onboarding {
 .agent-chat__goal-copy,
 .agent-chat__goal-label,
 .agent-chat__goal-objective,
-.chat-queue__error-text,
 .multi-select__chip-label {
   min-width: 0;
   overflow: hidden;

@@ -358,6 +358,12 @@
   line-height: 1.35;
 }
 
+.chat-queue__error-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
 .chat-queue__mention {
   display: inline-block;
   max-width: 100%;

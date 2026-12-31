@@ -1,3 +1,4 @@
+import { ErrorCodes } from "@openclaw/gateway-client/browser";
 import { lazyModule } from "solid-js";
 import {
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
@@ -6,8 +7,8 @@ import {
 import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
-  ChatSteerResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
@@ -23,6 +24,7 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
+  ChatSteerNote,
   CommitOwnInputs,
   PendingInputHistory,
   PendingInputRequest,
@@ -178,34 +180,30 @@ export function getChatPendingInputs(state: ChatState): ChatPendingInputView | u
 export function setSteerFeedback(
   view: ChatPendingInputView,
   runId: string,
-  text?: string,
-  untilJoined?: true,
+  note?: ChatSteerNote,
 ): void {
   const next = new Map(view.steerFeedback);
   next.delete(runId);
-  if (text) {
-    next.set(runId, { text, untilJoined });
+  if (note) {
+    next.set(runId, note);
     view.receiptRunIds = [runId, ...view.receiptRunIds.filter((id) => id !== runId)];
   }
   view.steerFeedback = next;
 }
 
-export function describeUnconfirmedSteer(error?: unknown): string {
+export function describeFailedSteer(error?: unknown): ChatSteerNote {
+  const refused =
+    error instanceof GatewayRequestError &&
+    (error.gatewayCode === ErrorCodes.FORBIDDEN ||
+      error.gatewayCode === ErrorCodes.INVALID_REQUEST);
   const detail = error === undefined ? "" : formatUiError(error);
-  return [t("chat.pendingInputs.steerUnconfirmed"), detail].filter(Boolean).join("\n");
-}
-
-export function describeQueuedSteer(
-  reason: Extract<ChatSteerResult, { status: "queued" }>["reason"],
-): string {
-  if (reason === "no_active_run") {
-    return t("chat.pendingInputs.steerNoActiveRun");
-  }
-  return t(
-    reason === "target_ended"
-      ? "chat.pendingInputs.steerTargetEnded"
-      : "chat.pendingInputs.steerQueued",
-  );
+  const outcome = refused
+    ? t("chat.pendingInputs.steerRefused")
+    : t("chat.pendingInputs.steerUnconfirmed");
+  return {
+    kind: refused ? "refused" : "unconfirmed",
+    text: [outcome, detail].filter(Boolean).join("\n"),
+  };
 }
 
 function settleSteerFeedback(
@@ -214,13 +212,9 @@ function settleSteerFeedback(
   receipts: ChatInputReceipts | undefined,
   queriedRunIds: readonly string[] | undefined,
 ): void {
-  for (const [runId, { untilJoined }] of view.steerFeedback ?? []) {
+  for (const [runId, { kind }] of view.steerFeedback ?? []) {
     const receipt = receipts?.find((item) => item.runId === runId);
     const pending = page?.items.find((item) => item.runId === runId);
-    if (untilJoined && pending?.steerOutcome) {
-      setSteerFeedback(view, runId, describeQueuedSteer(pending.steerOutcome.reason));
-      continue;
-    }
     // "blocked" without tools can also mean that the Gateway is still deciding, so the note stays.
     const joined =
       pending &&
@@ -231,7 +225,8 @@ function settleSteerFeedback(
     if (
       receipt?.state === "consumed" ||
       receipt?.cancelled ||
-      (untilJoined && joined) ||
+      joined ||
+      (kind !== "refused" && pending?.steerOutcome) ||
       (pending ? pending.state !== "queued" : absent)
     ) {
       setSteerFeedback(view, runId);
