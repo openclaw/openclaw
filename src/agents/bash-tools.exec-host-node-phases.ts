@@ -65,6 +65,7 @@ import {
   extractShellCommandFromArgv,
   resolveSystemRunCommandRequest,
 } from "../infra/system-run-command.js";
+import { hasLiteralShellWords } from "../infra/system-run-shell-file-operand.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
 import { matchesDeniedSshNode } from "../shared/ssh-nodes.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
@@ -264,6 +265,34 @@ function resolveNodeDispatch(
     resolved.set(key, selected);
   }
   return { resolved, reusable };
+}
+
+function preparedMacTarget(entry: NodePolicyCommandEval, prepared: PreparedNodeRun) {
+  const coverage = prepared.allowAlwaysCoverage;
+  const target = coverage?.patterns[0];
+  const plan = entry.allowlistEval.authorizationPlan;
+  const candidate =
+    plan?.ok && plan.groups.length === 1 ? plan.groups[0]?.candidates[0] : undefined;
+  const segment = candidate?.sourceSegment;
+  const argv = segment?.resolution?.effectiveArgv;
+  if (
+    prepared.execHost !== "app" ||
+    prepared.unverifiedCompanion ||
+    !entry.cwd ||
+    !target ||
+    !path.posix.isAbsolute(target.pattern) ||
+    candidate?.transport.kind !== "direct" ||
+    entry.allowlistEval.segments.length !== 1 ||
+    !segment ||
+    !argv ||
+    segment.resolution?.policyBlocked ||
+    !hasLiteralShellWords(segment) ||
+    path.posix.basename(target.pattern) !== argv[0] ||
+    target.argPattern !== buildCwdBoundHashedArgPattern(argv, entry.cwd, "darwin")
+  ) {
+    return undefined;
+  }
+  return target;
 }
 
 function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {
@@ -834,6 +863,29 @@ export async function analyzeNodeApprovalRequirement(params: {
             let nodeCommandDurableApprovalSatisfied = false;
             const normalizedCommand = params.prepared.rawCommand.trim();
             const preparedCoverage = params.prepared.allowAlwaysCoverage;
+            const macTarget =
+              allowlistEligible &&
+              isNodeTransport &&
+              !uncertainCwd &&
+              snapshotRules &&
+              params.target.platform === "darwin" &&
+              allowlistEval.analysisOk
+                ? preparedMacTarget(entry, params.prepared)
+                : undefined;
+            const savedMacCommand =
+              macTarget &&
+              preparedCoverage?.complete &&
+              preparedCoverage.patterns.length === 1 &&
+              params.prepared.execPolicy?.security === "allowlist";
+            const grantedMacChild =
+              macTarget &&
+              params.prepared.execPolicy?.launcherSatisfied === true &&
+              allowlist.some(
+                (rule) =>
+                  rule.pattern === macTarget.pattern &&
+                  !rule.argPattern &&
+                  rule.source !== "allow-always",
+              );
             const savedWindowsScript =
               allowlistEligible &&
               isNodeTransport &&
@@ -855,7 +907,8 @@ export async function analyzeNodeApprovalRequirement(params: {
               coversDispatch &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
-              (savedWindowsScript ||
+              (savedMacCommand ||
+                savedWindowsScript ||
                 hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand }))
             ) {
               const matchingEntries = new Set<string>();
@@ -888,6 +941,7 @@ export async function analyzeNodeApprovalRequirement(params: {
             return {
               allowlistEligible,
               remoteMatch,
+              grantedMacChild,
               exactDurableApprovalSatisfied,
               nodeCommandDurableApprovalSatisfied,
               allowlistEval,
@@ -909,7 +963,9 @@ export async function analyzeNodeApprovalRequirement(params: {
             entry.nodeCommandDurableApprovalSatisfied,
         );
         allowlistSatisfied = allowlistEvals.some(
-          (entry) => entry.allowlistEligible && entry.allowlistEval.allowlistSatisfied,
+          (entry) =>
+            entry.allowlistEligible &&
+            (entry.allowlistEval.allowlistSatisfied || entry.grantedMacChild),
         );
         remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);

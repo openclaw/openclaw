@@ -45,6 +45,7 @@ import {
   unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
 } from "../infra/exec-wrapper-resolution.js";
+import { resolveExecWrapperTrustPlan } from "../infra/exec-wrapper-trust-plan.js";
 import {
   inspectHostExecEnvOverrides,
   sanitizeHostExecEnv,
@@ -73,11 +74,16 @@ import {
   type SystemRunBindingFailure,
   unwrapArgvForMutableOperand,
 } from "../infra/system-run-mutable-file-operand.js";
-import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
+import {
+  looksLikePathToken,
+  pathLooksMutableForShellPayload,
+  resolvesToExistingFile,
+} from "../infra/system-run-mutable-file-policy.js";
 import {
   hasLiteralShellWords,
   hasPosixShellCodeLoadingOption,
   isAmbiguousShellScriptPath,
+  isLookupPreservingAssignment,
 } from "../infra/system-run-shell-file-operand.js";
 import { carriesLoginPath } from "./invoke-run-command.js";
 import { replacePosixShellInlineCommand } from "./invoke-system-run-allowlist.js";
@@ -248,6 +254,45 @@ export type SystemRunReceiver = {
   dynamicArguments?: boolean;
 };
 
+const SHELL_BUILTINS = new Set(
+  ": . [ alias bg break builtin cd command continue echo eval exec exit export false fc fg getopts hash jobs kill printf pwd read readonly return set shift test times trap true type ulimit umask unalias unset wait".split(
+    " ",
+  ),
+);
+
+async function resolvePayloadInvocation(
+  argv: string[],
+  lookup: { cwd?: string; env?: NodeJS.ProcessEnv; shellCommand: boolean },
+) {
+  let plan = resolveExecWrapperTrustPlan(argv);
+  const { launchers } = await resolveExternalLaunchers({ ...lookup, argv, directPlan: plan });
+  while (plan.blockedWrapper === "env") {
+    const prefix = plan.argv;
+    const child = unwrapKnownDispatchWrapperInvocation(prefix);
+    if (child.kind !== "unwrapped" || !child.argv.length || child.argv.length >= prefix.length) {
+      break;
+    }
+    const modifiers = prefix.slice(prefix[1] === "--" ? 2 : 1, prefix.length - child.argv.length);
+    if (!modifiers.every(isLookupPreservingAssignment)) {
+      break;
+    }
+    plan = resolveExecWrapperTrustPlan(child.argv);
+    const inner = await resolveExternalLaunchers({ ...lookup, argv: child.argv, directPlan: plan });
+    launchers.push(...inner.launchers);
+  }
+  const token = plan.argv[0] ?? "";
+  const builtin =
+    !launchers.length && !plan.wrapperChain.includes("exec") && SHELL_BUILTINS.has(token);
+  if (!plan.blockedWrapper && !builtin) {
+    const primary = await resolveExternalLauncher(plan.argv, lookup);
+    if (!isPosixScriptShell(token) || !resolveShellWrapperTransportArgv(plan.argv)) {
+      return { launchers, primary };
+    }
+    launchers.push(primary);
+  }
+  return { launchers };
+}
+
 export async function resolveSystemRunFiles(params: {
   argv: string[];
   env?: NodeJS.ProcessEnv;
@@ -263,6 +308,8 @@ export async function resolveSystemRunFiles(params: {
       snapshot: SystemRunApprovalFileOperand | null;
       shellBound?: boolean;
       delegatedArgv?: string[];
+      relativeLookup?: boolean;
+      relativeOperand?: boolean;
       authorizationPlan?: ExecAuthorizationPlan;
       receivers?: SystemRunReceiver[];
     }
@@ -319,6 +366,8 @@ export async function resolveSystemRunFiles(params: {
     argvIndex,
   });
   let delegatedArgv: string[] | undefined;
+  let relativeLookup = false;
+  let relativeOperand = false;
   const pins: Parameters<typeof renderBoundShellLaunchers>[1] = [];
   let plan = params.authorizationPlan;
   if (params.shellCommand && isPosixScriptShell(name)) {
@@ -363,9 +412,6 @@ export async function resolveSystemRunFiles(params: {
       additional && all.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
     const trustedCount = trustedCwdSegmentCount(additionalLogin ? segments : all);
     for (const [index, segment] of all.entries()) {
-      const { resolution } = segment;
-      const argv = resolution?.effectiveArgv ?? segment.argv;
-      const inline = isPosixScriptShell(argv[0] ?? "") && resolveShellWrapperTransportArgv(argv);
       const context: Omit<SystemRunReceiver, "execution"> = {
         argvIndex: null,
         changedDirectory: index >= trustedCount,
@@ -373,33 +419,40 @@ export async function resolveSystemRunFiles(params: {
           nestedLogin || (additionalLogin && index >= segments.length) ? "unbound" : loginPath,
         dynamicArguments: !hasLiteralShellWords(segment),
       };
-      const { launchers } = await resolveExternalLaunchers({
-        ...payload,
-        argv: segment.sourceArgv ?? segment.argv,
-      });
+      const { launchers, primary } = await resolvePayloadInvocation(
+        segment.sourceArgv ?? segment.argv,
+        payload,
+      );
       const step = candidates[index]?.sourceStep ?? additional?.[index - segments.length]?.step;
-      const primary = resolution?.execution;
-      if (inline) {
-        launchers.push(await resolveExternalLauncher(argv, payload));
-      } else if (primary?.resolvedPath) {
-        if (
-          params.bindOperand &&
-          primary.resolvedPath !== operand.snapshot?.path &&
-          !launchers.some((launcher) => launcher.resolvedPath === primary.resolvedPath) &&
-          (await pathLooksMutableForShellPayload(primary.resolvedPath))
-        ) {
-          files.push({ argvIndex, resolvedPath: primary.resolvedPath });
+      if (primary?.resolvedPath) {
+        const { resolvedPath, rawExecutable, argv } = primary;
+        const pin = params.delegated && !path.isAbsolute(rawExecutable);
+        if (context.loginPath && !hasStableExecutableLookup(rawExecutable, primary, params.env)) {
+          relativeLookup = true;
+        }
+        if (context.loginPath && params.bindOperand) {
+          for (const arg of argv.slice(1)) {
+            if (
+              !path.isAbsolute(arg) &&
+              (looksLikePathToken(arg) || (await resolvesToExistingFile(arg, params.cwd)))
+            ) {
+              relativeOperand = true;
+              break;
+            }
+          }
         }
         if (
-          params.delegated &&
-          launchers.length &&
-          !resolution?.blockedWrapper &&
-          !path.isAbsolute(primary.rawExecutable)
+          params.bindOperand &&
+          resolvedPath !== operand.snapshot?.path &&
+          (pin || (await pathLooksMutableForShellPayload(resolvedPath)))
         ) {
+          files.push({ argvIndex, resolvedPath });
+        }
+        if (pin) {
           if (!step) {
             return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
           }
-          pins.push({ step, argv, resolvedPath: primary.resolvedPath });
+          pins.push({ step, argv, resolvedPath });
         }
       }
       for (const execution of launchers) {
@@ -480,6 +533,8 @@ export async function resolveSystemRunFiles(params: {
   return {
     ok: true,
     receivers,
+    relativeLookup,
+    relativeOperand,
     delegatedArgv,
     authorizationPlan: plan,
     snapshot,
@@ -538,6 +593,7 @@ export async function buildSystemRunApprovalPlan(
       plan: SystemRunApprovalPlan;
       env: Record<string, string>;
       receivers?: SystemRunReceiver[];
+      delegatedArgv?: string[];
       authorizationPlan?: ExecAuthorizationPlan;
       shellPayload: string | null;
     }
@@ -664,6 +720,7 @@ export async function buildSystemRunApprovalPlan(
     ok: true,
     env: preparedEnv.env,
     receivers: mutableFileOperand.receivers,
+    delegatedArgv: mutableFileOperand.delegatedArgv,
     authorizationPlan: mutableFileOperand.authorizationPlan,
     shellPayload: command.shellPayload,
     plan: {

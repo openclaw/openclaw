@@ -65,6 +65,7 @@ import {
 } from "../infra/node-commands.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
+import { hasLiteralShellWords } from "../infra/system-run-shell-file-operand.js";
 import { stageTerminalUpload } from "../infra/terminal-file-upload.js";
 import { logWarn } from "../logger.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
@@ -221,16 +222,21 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
         return { complete: false, patterns: [] };
       }
     const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
-    if (
-      preferMacAppExecHost &&
-      candidates.some((candidate) => candidate.sourceSegment.resolution?.wrapperChain?.length)
-    ) {
-      return { complete: false, patterns: [] };
+    if (preferMacAppExecHost) {
+      const [candidate] = candidates;
+      complete =
+        params.argv.length === 3 &&
+        path.basename(params.argv[0] ?? "") === "sh" &&
+        params.argv[1] === "-c" &&
+        candidates.length === 1 &&
+        candidate?.transport.kind === "direct" &&
+        !candidate.sourceSegment.resolution?.wrapperChain?.length &&
+        hasLiteralShellWords(candidate.sourceSegment);
     }
     segments = candidates
       .filter((candidate) => candidate.allowAlways)
       .map((candidate) => candidate.sourceSegment);
-    complete = segments.length === candidates.length;
+    complete &&= segments.length === candidates.length;
     }
   } else {
     const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
@@ -715,7 +721,10 @@ export async function handleInvoke(
           }),
         };
         const coverage =
-          bindApproval && (!preferMacAppExecHost || plan.policySnapshot.security === "allowlist")
+          bindApproval &&
+          (!preferMacAppExecHost ||
+            plan.policySnapshot.security === "allowlist" ||
+            prepared.receivers?.length)
             ? await buildSystemRunAllowAlwaysCoverage({
                 authorizationPlan: prepared.authorizationPlan,
                 argv: prepared.plan.argv,
@@ -732,9 +741,10 @@ export async function handleInvoke(
           prepared.receivers?.length && shellPayload
             ? await prepareLauncherAccess(
                 { argv: plan.argv, cwd: plan.cwd ?? undefined, env: prepared.env, shellPayload },
-                prepared.receivers,
-                execPolicy,
+                prepared,
+                { ...execPolicy, security },
                 skillBins,
+                preferMacAppExecHost,
               )
             : undefined;
         await response.json({

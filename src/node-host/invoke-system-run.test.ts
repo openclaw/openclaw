@@ -1254,6 +1254,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["/bin/sh -c 'env /usr/bin/printf OK'", undefined],
     ["env LANG=C /usr/bin/printf OK", "env"],
     ["env report OK", "report"],
+    ["env LANG=C report OK", "report"],
   ] as const)("keeps the selected executable through review of %s", async (payload, edit) => {
     const cwd = fixtureDir("runtime-arg-");
     const bin = fixtureDir("runtime-bin-");
@@ -1385,6 +1386,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       for (const payload of [
         `/bin/sh -c 'env /usr/bin/printf "two words"'`,
         'env report "two words"',
+        'env LANG=C report "two words"',
+        'report "two words"',
       ]) {
         const run = await runMac({
           command: ["/bin/sh", "-c", payload],
@@ -1395,10 +1398,61 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         });
         const { request } = readMacCall(run.requestExecHost);
         const result = await runLocalProcess(request.command, cwd, { PATH: "/usr/bin:/bin" }, 5000);
-        expect(result.stdout).toBe("prefix:two words");
+        expect(result.stdout).toBe(
+          payload.startsWith("report ") ? "two words" : "prefix:two words",
+        );
       }
     },
   );
+
+  it.skipIf(process.platform === "win32").each([
+    ["report OK", false],
+    ["/bin/cat note.txt", true],
+  ] as const)(
+    "keeps directory-dependent %s in the selected directory after login",
+    async (payload, approved) => {
+      const home = fixtureDir("startup-home-");
+      const cwd = fixtureDir("startup-work-");
+      for (const dir of [home, cwd]) {
+        const bin = path.join(dir, "bin");
+        fs.mkdirSync(bin);
+        fs.writeFileSync(executable(bin, "report"), "#!/bin/sh\n/bin/cat note.txt\n");
+        fs.writeFileSync(path.join(dir, "note.txt"), dir === cwd ? "work" : "home");
+      }
+      vi.stubEnv("PATH", "bin:/usr/bin:/bin");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: { allowlist: [{ pattern: path.join(cwd, "bin/report") }] },
+        }),
+      );
+      const invoke = async () => {
+        const result = await runLocal({
+          command: ["/bin/sh", "-lc", payload],
+          rawCommand: payload,
+          cwd,
+          approved,
+          security: "allowlist",
+          runCommand: (argv, dir, env, ...rest) =>
+            runLocalProcess(argv, dir, { ...env, HOME: home }, ...rest),
+        });
+        return await result.runCommand.mock.results[0]?.value;
+      };
+      expect(await invoke()).toMatchObject({ stdout: "work" });
+      fs.writeFileSync(path.join(home, ".profile"), 'cd "$HOME" || exit 1\n');
+      expect(await invoke()).toMatchObject({ success: false, stdout: "" });
+    },
+  );
+
+  it("distinguishes unavailable approval storage before delegating a Mac command", async () => {
+    using read = vi
+      .spyOn(execApprovals, "readExecApprovalsSnapshotAsync")
+      .mockRejectedValueOnce(new Error("read failed"));
+    const result = await runMac();
+    expect(read).toHaveBeenCalledOnce();
+    expectExecDeniedEvent(result.sendNodeEvent, "approval-store-unavailable");
+    expectError(result.sendInvokeResult, "Retry");
+    expect(result.requestExecHost).not.toHaveBeenCalled();
+  });
 
   it.skipIf(process.platform === "win32")(
     "keeps a relative script in the approved directory after login",

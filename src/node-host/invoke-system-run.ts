@@ -731,10 +731,17 @@ async function revalidateSystemRunApprovedPathBindings(
       phase.approvalSource !== undefined ||
       phase.security === "allowlist");
   if (!bindOperand && phase.security !== "allowlist" && !phase.policy.approvedByAsk) {
-    return { ok: true as const, snapshot: null, receivers: undefined, delegatedArgv: undefined };
+    return {
+      ok: true as const,
+      snapshot: null,
+      receivers: undefined,
+      delegatedArgv: undefined,
+      relativeLookup: false,
+      relativeOperand: false,
+    };
   }
   const files = await resolveSystemRunFiles({
-    delegated: phase.delegated && previous === undefined,
+    delegated: phase.delegated,
     argv: phase.argv,
     cwd: phase.cwd,
     shellCommand: phase.shellPayload,
@@ -765,32 +772,59 @@ async function revalidateSystemRunApprovedPathBindings(
   return files;
 }
 
+type PreparedLaunchers = {
+  receivers?: readonly SystemRunReceiver[];
+  delegatedArgv?: string[];
+};
+
 async function resolveLauncherAccess(
   command: NodeCommand,
-  receivers: readonly SystemRunReceiver[],
+  prepared: PreparedLaunchers,
   execArgv: string[],
   allowlist: NodeExecPolicy["approvals"]["allowlist"],
+  delegated: boolean,
 ) {
-  if (execArgv === command.argv) {
-    return matchSystemRunLaunchers(receivers, allowlist, command.cwd);
+  const check = (argv: string[], pin: boolean) =>
+    resolveSystemRunFiles({
+      argv,
+      shellCommand: extractShellWrapperInlineCommand(argv),
+      cwd: command.cwd,
+      env: command.env,
+      bindOperand: false,
+      delegated: pin,
+    });
+  let files = prepared;
+  const match = Boolean(files.receivers?.length) && command.shellPayload !== null;
+  if (execArgv !== command.argv && (match || delegated)) {
+    const rendered = await check(execArgv, delegated);
+    if (!rendered.ok) {
+      return rendered;
+    }
+    files = rendered;
   }
-  const rendered = await resolveSystemRunFiles({
-    argv: execArgv,
-    shellCommand: extractShellWrapperInlineCommand(execArgv),
-    cwd: command.cwd,
-    env: command.env,
-    bindOperand: false,
-  });
-  return rendered.ok
-    ? matchSystemRunLaunchers(rendered.receivers ?? [], allowlist, command.cwd)
-    : null;
+  const argv = files.delegatedArgv ?? execArgv;
+  if (match && argv !== execArgv) {
+    const pinned = await check(argv, false);
+    if (!pinned.ok) {
+      return pinned;
+    }
+    files = pinned;
+  }
+  return {
+    ok: true as const,
+    argv,
+    launcher: match
+      ? matchSystemRunLaunchers(files.receivers ?? [], allowlist, command.cwd)
+      : undefined,
+  };
 }
 
 export async function prepareLauncherAccess(
   command: NodeCommand,
-  receivers: readonly SystemRunReceiver[],
+  files: PreparedLaunchers,
   policy: NodeExecPolicy,
   skillBins: SkillBinsProvider,
+  delegated: boolean,
 ) {
   const evaluation = await evaluateNodeCommand(command, policy, skillBins, policy.security);
   const execArgv = await resolveSystemRunExecArgv({
@@ -803,10 +837,10 @@ export async function prepareLauncherAccess(
     shellCommand: command.shellPayload,
     authorizationPlan: evaluation.authorizationPlan,
   });
-  return (
+  const access =
     execArgv &&
-    (await resolveLauncherAccess(command, receivers, execArgv, policy.approvals.allowlist))
-  );
+    (await resolveLauncherAccess(command, files, execArgv, policy.approvals.allowlist, delegated));
+  return access?.ok ? access.launcher : null;
 }
 
 async function executeSystemRunPhase(
@@ -817,43 +851,29 @@ async function executeSystemRunPhase(
   if (!files) {
     return;
   }
-  let execArgv = await resolveSystemRunExecArgv({
+  const planned = await resolveSystemRunExecArgv({
     ...phase,
     shellCommand: phase.shellPayload,
   });
-  if (phase.delegated && execArgv) {
-    const rendered =
-      execArgv === phase.argv
-        ? files
-        : await resolveSystemRunFiles({
-            argv: execArgv,
-            cwd: phase.cwd,
-            env: phase.env,
-            shellCommand: extractShellWrapperInlineCommand(execArgv),
-            bindOperand: false,
-            delegated: true,
-          });
-    if (!rendered.ok) {
-      await phase.deny(rendered.message);
-      return;
-    }
-    execArgv = rendered.delegatedArgv ?? execArgv;
-  }
-  if (!execArgv) {
+  if (!planned) {
     await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
     return;
   }
+  const access = await resolveLauncherAccess(
+    phase,
+    files,
+    planned,
+    phase.approvals.allowlist,
+    phase.delegated,
+  );
+  if (!access.ok) {
+    await phase.deny(access.message, "execution-plan-miss");
+    return;
+  }
+  const { argv: execArgv, launcher } = access;
   const requiresLocalAllowlist =
     phase.approvalGrantSource === "auto-review" ||
     (phase.security === "allowlist" && !phase.policy.approvedByAsk);
-  const launcher =
-    files.receivers?.length && phase.shellPayload !== null
-      ? await resolveLauncherAccess(phase, files.receivers, execArgv, phase.approvals.allowlist)
-      : undefined;
-  if (launcher === null) {
-    await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
-    return;
-  }
   if (requiresLocalAllowlist && launcher) {
     if (!launcher.satisfied) {
       await phase.deny(
@@ -868,10 +888,12 @@ async function executeSystemRunPhase(
   const login = hasPosixShellStartupBeforeInlineCommand(execArgv);
   const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
   const requireLoginCwd =
-    requiresLocalAllowlist &&
     login &&
-    (phase.relativeScript ||
-      phase.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern)));
+    (files.relativeLookup ||
+      (phase.policy.approvedByAsk && files.relativeOperand) ||
+      (requiresLocalAllowlist &&
+        (phase.relativeScript ||
+          phase.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern)))));
   if (requireLoginCwd && (!phase.cwd || !canGuardLogin)) {
     await phase.deny(
       "SYSTEM_RUN_DENIED: login can change the approved directory. Run directly in the approved directory.",
@@ -920,16 +942,28 @@ async function executeSystemRunPhase(
     if (!(await revalidateSystemRunApprovedPathBindings(phase, files.snapshot))) {
       return;
     }
+    let current;
+    try {
+      current = await readExecApprovalsSnapshotAsync(undefined, { current: true });
+    } catch {
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: could not read exec approvals. Retry when the approval store is available.",
+        "approval-store-unavailable",
+      );
+      return;
+    }
     try {
       assertCurrentUsageAuthorization({
-        file: (await readExecApprovalsSnapshotAsync(undefined, { current: true })).file,
+        file: current.file,
         agentId: phase.agentId,
         command: phase.commandText,
         matchKeys: new Set(phase.allowlistMatches.map(buildAllowlistEntryMatchKey)),
         authorization,
       });
     } catch {
-      await phase.deny("SYSTEM_RUN_DENIED: exec approval changed before execution");
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: exec approval changed before execution. Review the command again.",
+      );
       return;
     }
     const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;

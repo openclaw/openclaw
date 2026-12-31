@@ -1236,6 +1236,61 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32").each([
+  ["named", "date -u", false],
+  ["changed", "date -u +%Y", true],
+  ["projected", "sh -c 'date -u'", true],
+  ["bound launcher", "env date -u", false],
+  ["different launcher arguments", "env date -u", true],
+] as const)(
+  "uses the actual Mac invocation and saved permissions for %s",
+  async (mode, command, prompt) => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    const date = await fs.realpath("/bin/date");
+    if (command.startsWith("env ")) {
+      const { launcher } = await privateEnvCommand();
+      const argPattern = mode === "bound launcher" ? `^${date} -u$` : "^date -u$";
+      saveRules([{ pattern: date }, { pattern: launcher, argPattern }], {
+        security: "full",
+        ask: "off",
+      });
+    } else {
+      saveRules(
+        mode === "projected"
+          ? []
+          : [
+              {
+                pattern: date,
+                source: "allow-always",
+                argPattern: buildCwdBoundHashedArgPattern([date, "-u"], request.workdir, "darwin"),
+              },
+            ],
+      );
+    }
+    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "active", stderr: "" },
+    });
+    resolveDecision({ decision: "allow-once" });
+    const result = await executeWithApproval({ command });
+    expect(result.details.status).toBe("completed");
+    expect(capability).toHaveBeenCalledOnce();
+    expect(calledRpc("exec.approval.request")).toBe(prompt);
+    if (mode === "projected") {
+      const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+      expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
+    }
+    expect(companion.mock.calls[0]?.[0].request.approvalDecision).toBe(
+      prompt ? "allow-once" : null,
+    );
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "offers only one-time approval for a launcher the delegated host cannot save",
   async () => {
