@@ -252,23 +252,13 @@ async function persistRunningSessions(
               sourceRunId: recoverRetainedRequester
                 ? entry.resumeAfterRestart?.sourceRunId
                 : session.sourceRunId,
+              traceparent: recoverRetainedRequester ? undefined : session.traceparent,
               ...(directChat ? { directChat: true } : {}),
               operatorSource: recoverRetainedRequester
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
               sourcePolicy: recoverRetainedRequester ? undefined : session.sourcePolicy,
             });
-            const sourceRun =
-              marker.sourceRunId && marker.sourceRunId === session.sourceRunId
-                ? getAgentRunContext(marker.sourceRunId)
-                : undefined;
-            if (
-              sourceRun?.harnessTraceparent &&
-              sourceRun.sessionId === entry.sessionId &&
-              sourceRun.sessionKey === sessionKey
-            ) {
-              marker.traceparent = sourceRun.harnessTraceparent;
-            }
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =
               params.collectNotice &&
