@@ -126,6 +126,7 @@ export interface ProcessSession {
   exitNotified?: boolean;
   exitNoticeStored?: boolean;
   terminalPollObserved?: boolean;
+  outputDelivered?: true;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   child?: ChildProcessWithoutNullStreams;
   processActivity?: ProcessRunActivity;
@@ -934,9 +935,13 @@ function matchesProcessOwner(
 export function acknowledgeNotifyOnExitFrom(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
+  completeOutput = true,
 ): void {
   if (!session.mcpTask && matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
+    if (completeOutput) {
+      session.outputDelivered = true;
+    }
     removeNotifyOnExit(session);
   }
 }
@@ -1045,7 +1050,7 @@ function pruneFinishedSessions(): void {
     const candidates = [];
     for (const session of sessions.toReversed()) {
       let rank = sessions.length + 1;
-      if (!hasDeliveredExit(session)) {
+      if (!session.outputDelivered) {
         const owner = `${session.agentId ?? ""}\0${session.scopeKey ?? ""}`;
         rank = (unread.get(owner) ?? 0) + 1;
         unread.set(owner, rank);
@@ -1138,6 +1143,9 @@ const adoptedExitNotices = new WeakSet<ProcessSession>();
 
 export function markExitNoticeAdopted(session: ProcessSession): void {
   adoptedExitNotices.add(session);
+  if (session.tail.length === session.output.length) {
+    session.outputDelivered = true;
+  }
 }
 
 export function hasDeliveredExit(session: ProcessSession): boolean {

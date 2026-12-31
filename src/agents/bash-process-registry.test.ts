@@ -13,6 +13,7 @@ import {
   isProcessSessionIdTaken,
   listFinishedSessions,
   markBackgrounded,
+  markExitNoticeAdopted,
   markExited,
   markProcessAwaitedByYield,
   onBackgroundProcessesChanged,
@@ -314,16 +315,17 @@ it("only persists finished sessions when backgrounded", () => {
 });
 
 it("evicts delivered results and older results from busy sessions before unread ones", () => {
-  finishOutput("quiet", 100, "unread", "quiet");
+  const quiet = finishOutput("quiet", 5_000, "x".repeat(5_000), "quiet");
+  markExitNoticeAdopted(quiet);
   for (let index = 0; index < 53; index += 1) {
     const session = finishOutput(`finished-${index}`, 100, `output-${index}`, "busy");
     if (index === 10) {
-      acknowledgeNotifyOnExitFrom(session, undefined);
+      markExitNoticeAdopted(session);
     }
   }
 
   expect(listFinishedSessions()).toHaveLength(50);
-  expect(getFinishedSession("quiet")?.aggregated).toBe("unread");
+  expect(getFinishedSession("quiet")?.aggregated).toHaveLength(5_000);
   expect(getFinishedSession("finished-10")).toBeUndefined();
   expect(getFinishedSession("finished-0")).toBeUndefined();
   expect(getFinishedSession("finished-2")).toBeUndefined();
@@ -331,14 +333,16 @@ it("evicts delivered results and older results from busy sessions before unread 
   expect(getFinishedSession("finished-52")?.aggregated).toBe("output-52");
 });
 
-it("bounds aggregate finished-session output without truncating retained logs", () => {
-  for (let index = 0; index < 11; index += 1) {
+it("bounds aggregate output without losing a quiet session's log or truncating retained logs", () => {
+  finishOutput("quiet", 250_000, "q".repeat(250_000), "quiet");
+  for (let index = 1; index < 11; index += 1) {
     finishOutput(`large-finished-${index}`, 250_000, String(index).repeat(250_000));
   }
 
   expect(listFinishedSessions()).toHaveLength(8);
-  expect(getFinishedSession("large-finished-2")).toBeUndefined();
-  expect(getFinishedSession("large-finished-3")?.aggregated).toBe("3".repeat(250_000));
+  expect(getFinishedSession("quiet")?.aggregated).toBe("q".repeat(250_000));
+  expect(getFinishedSession("large-finished-3")).toBeUndefined();
+  expect(getFinishedSession("large-finished-4")?.aggregated).toBe("4".repeat(250_000));
   expect(getFinishedSession("large-finished-10")?.aggregated).toBe("10".repeat(125_000));
 });
 

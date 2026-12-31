@@ -60,7 +60,7 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 
 - Each session keeps up to 200,000 characters of output. A [long-running MCP job](/cli/mcp/transports#long-running-jobs) keeps its result on top of that, up to 800,000 characters.
 - Finished commands normally expire after `tools.exec.cleanupMs`. The Gateway targets 50 finished commands and 2,000,000 characters total. It keeps the newest result. Jobs the turn is waiting for stay available until delivery.
-- Under pressure, the Gateway discards delivered results first, then older unread results from sessions with more pending results. If the limits still force a discard, `process` can tell the original session why a recent result is missing.
+- Under pressure, the Gateway discards fully delivered results first, then older unread results from sessions with more pending results. A preview or a partial log page does not count as a full read. If the limits still force a discard, `process` can tell the original session why a recent result is missing.
 
 ### Completion wakes
 

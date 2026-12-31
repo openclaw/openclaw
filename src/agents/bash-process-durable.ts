@@ -708,12 +708,11 @@ function bind(
       record.endedAt = endedAt;
     }
     session.endedAt = record.endedAt;
-    appendOutput(
-      session,
-      "stdout",
-      sanitize(decoder.end()),
-      record.readFlushed === true && record.readOffset === offset,
-    );
+    const fullyRead = record.readFlushed === true && record.readOffset === offset;
+    appendOutput(session, "stdout", sanitize(decoder.end()), fullyRead);
+    if (fullyRead && session.durable?.restoredResult) {
+      session.outputDelivered = true;
+    }
     terminal = true;
     session.cleanupUncertain = false;
     stopMemoryWatch();

@@ -239,7 +239,11 @@ export function collectFinishedProcess(
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
-      acknowledgeNotifyOnExitFrom(finished, reader);
+      acknowledgeNotifyOnExitFrom(
+        finished,
+        reader,
+        !outputDropped && unreadOutput.length === finished.output.length,
+      );
     },
   };
 }
@@ -695,8 +699,11 @@ export function createProcessTool(
           if (!ended) {
             return result;
           }
+          const completeOutput =
+            (window.effectiveOffset ?? 0) <= 0 &&
+            (window.effectiveLimit ?? totalLines) >= totalLines;
           const acknowledged = attachInternalToolResultAcknowledgement(result, () =>
-            acknowledgeNotifyOnExitFrom(record, defaults),
+            acknowledgeNotifyOnExitFrom(record, defaults, completeOutput),
           );
           return record.finalizing
             ? acknowledged
