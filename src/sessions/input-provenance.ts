@@ -52,6 +52,16 @@ export function isExecCompletionInputProvenance(provenance: InputProvenance | un
   return provenance?.kind === "internal_system" && provenance.sourceTool === "exec";
 }
 
+export function isHiddenSessionEventInput(provenance: InputProvenance | undefined): boolean {
+  return (
+    provenance?.kind === "internal_system" &&
+    (provenance.sourceTool === "exec" ||
+      provenance.sourceTool === "restart" ||
+      provenance.sourceTool === "cron_failure_repair" ||
+      provenance.sourceTool === "tool_handoff")
+  );
+}
+
 export function isProgressCardRefreshInputProvenance(
   provenance: InputProvenance | undefined,
 ): boolean {

@@ -15,6 +15,7 @@ import {
   INTER_SESSION_PROMPT_PREFIX_BASE,
   isCompletionReportInputProvenance,
   isCronExecutionInputProvenance,
+  isHiddenSessionEventInput,
   normalizeInputProvenance,
   stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
@@ -473,14 +474,7 @@ export function isHiddenChatMessage(
   ) {
     return true;
   }
-  if (
-    roleContent.role === "user" &&
-    provenance?.kind === "internal_system" &&
-    (provenance.sourceTool === "exec" ||
-      provenance.sourceTool === "restart" ||
-      provenance.sourceTool === "cron_failure_repair" ||
-      provenance.sourceTool === "tool_handoff")
-  ) {
+  if (roleContent.role === "user" && isHiddenSessionEventInput(provenance)) {
     return true;
   }
   if (roleContent.role === "user" && isCronExecutionInputProvenance(provenance)) {
