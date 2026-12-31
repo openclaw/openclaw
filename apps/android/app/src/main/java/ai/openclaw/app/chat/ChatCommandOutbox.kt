@@ -1020,7 +1020,7 @@ class RoomChatCommandOutbox internal constructor(
             branchEpoch = branchEpoch,
             parkedWasAccepted = false,
             hadUnacknowledgedSend = false,
-            mentions = delivery.mentions,
+            mentions = delivery.mentions.afterEdit(target.text, text ?: target.text),
           ),
       )
       1
@@ -1053,9 +1053,11 @@ class RoomChatCommandOutbox internal constructor(
     val database = openDatabase()
     return database.withOutboxTransaction {
       val state = readDeliveryStateLocked(id) ?: return@withOutboxTransaction false
-      if (database.outboxDao().updateQueuedText(id, text, gatedEpoch) == 0) return@withOutboxTransaction false
+      val dao = database.outboxDao()
+      val previous = dao.command(id)?.text ?: return@withOutboxTransaction false
+      if (dao.updateQueuedText(id, text, gatedEpoch) == 0) return@withOutboxTransaction false
       // A dispatcher that loaded the old text still holds the old attempt, so its claim fails.
-      insertDeliveryStateLocked(id, state.copy(attemptVersion = state.attemptVersion + 1))
+      insertDeliveryStateLocked(id, state.copy(attemptVersion = state.attemptVersion + 1, mentions = state.mentions.afterEdit(previous, text)))
       true
     }
   }
@@ -1467,7 +1469,13 @@ class RoomChatCommandOutbox internal constructor(
       statement.bindBoolean(5, state.hadUnacknowledgedSend)
       statement.step()
     }
-    if (state.mentions.isEmpty()) return
+    if (state.mentions.isEmpty()) {
+      usePrepared("DELETE FROM outbox_mentions WHERE commandId = ?") { statement ->
+        statement.bindText(1, commandId)
+        statement.step()
+      }
+      return
+    }
     usePrepared("INSERT OR REPLACE INTO outbox_mentions(commandId, mentions) VALUES (?, ?)") { statement ->
       statement.bindText(1, commandId)
       statement.bindText(2, encodeChatHumanMentions(state.mentions))

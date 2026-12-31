@@ -1115,6 +1115,18 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
+  fun editingAQueuedMessageKeepsNamingTheSamePersonUntilTheNameChanges() =
+    runTest {
+      val queued = store.enqueueQueued(text = "Ask @Sam", nowMs = 1, mentions = listOf(ChatHumanMention("sam-1", 4, 8)))
+
+      assertTrue(store.updateQueuedText(queued.id, "Please ask @Sam", gatedEpoch = null))
+      assertEquals(listOf(ChatHumanMention("sam-1", 11, 15)), store.load("gateway-a").single().mentions)
+
+      assertTrue(store.updateQueuedText(queued.id, "Please ask @Kim", gatedEpoch = null))
+      assertEquals(emptyList<ChatHumanMention>(), store.load("gateway-a").single().mentions)
+    }
+
+  @Test
   fun confirmDeliveredAttemptsRetiresRowsAndTheirAttachmentBytesAtomically() =
     runTest {
       val bytes = byteArrayOf(1, 2, 3)
