@@ -7,6 +7,9 @@ export function renderMarkdownTableBullets<T extends { text: string }>(
   writeCell: (cell: T, rowLabel: boolean) => void,
 ) {
   const headerOnly = rows.length === 0;
+  if (headerOnly && !headers.some((cell) => cell.text)) {
+    return;
+  }
   const labeled = !headerOnly && headers.length > 1;
   for (const row of headerOnly ? [headers] : rows) {
     if (labeled && row[0]?.text) {
