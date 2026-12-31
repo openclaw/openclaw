@@ -24,7 +24,10 @@ public struct OpenClawFontFace: Hashable, Sendable {
     public static let inter = OpenClawFontFace(
         postScriptName: "Inter-Regular", resource: nil, weights: 100...900, opticalSizes: 14...32, defaultWeight: 400)
     public static let redHatDisplay = OpenClawFontFace(
-        postScriptName: "RedHatDisplay-Regular", resource: nil, weights: 300...900, opticalSizes: nil,
+        postScriptName: "RedHatDisplay-Regular",
+        resource: nil,
+        weights: 300...900,
+        opticalSizes: nil,
         defaultWeight: 400)
     public static let jetBrainsMono = OpenClawFontFace(
         postScriptName: "JetBrainsMono-Regular", resource: nil, weights: nil, opticalSizes: nil, defaultWeight: 400)
@@ -123,7 +126,11 @@ public enum OpenClawTypeface: String, CaseIterable, Sendable {
             Self.bundled("AtkinsonHyperlegibleNext-Regular", "AtkinsonHyperlegibleNext[wght]", 200...800)
         case .fraunces:
             Self.bundled(
-                "Fraunces-9ptBlack", "Fraunces[SOFT,WONK,opsz,wght]", 100...900, optical: 9...144, default: 900)
+                "Fraunces-9ptBlack",
+                "Fraunces[SOFT,WONK,opsz,wght]",
+                100...900,
+                optical: 9...144,
+                default: 900)
         case .lora: Self.bundled("Lora-Regular", "Lora[wght]", 400...700)
         case .jetbrainsMono: .jetBrainsMono
         case .system: .system
