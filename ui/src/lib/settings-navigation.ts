@@ -115,9 +115,17 @@ export function settingsSearchTitleRank(titles: readonly string[], query: string
   return candidates.some((title) => matchesNormalizedText(title, normalizedQuery)) ? 2 : 3;
 }
 
-export function createSettingsSearchTextMatcher(query: string): (value: string) => boolean {
+export type SettingsSearchTextMatcher = ((value: string) => boolean) & {
+  matchNormalized?: (normalizedCandidate: string) => boolean;
+};
+
+export function createSettingsSearchTextMatcher(query: string): SettingsSearchTextMatcher {
   const normalizedQuery = normalizeSettingsSearchText(query);
-  return (value) => matchesNormalizedText(normalizeSettingsSearchText(value), normalizedQuery);
+  const matcher: SettingsSearchTextMatcher = (value) =>
+    matchesNormalizedText(normalizeSettingsSearchText(value), normalizedQuery);
+  matcher.matchNormalized = (normalizedCandidate) =>
+    matchesNormalizedText(normalizedCandidate, normalizedQuery);
+  return matcher;
 }
 
 function matchesNormalizedText(candidate: string, query: string): boolean {
