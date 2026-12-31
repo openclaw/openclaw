@@ -14,6 +14,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { stampAgentControls } from "openclaw/plugin-sdk/interactive-runtime";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { discordPlugin } from "../../channel-plugin-api.js";
+import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { clearDiscordComponentEntriesForTest } from "../components-registry.test-support.js";
 import { parseCustomId } from "../internal/components.base.js";
 import type {
@@ -32,6 +33,7 @@ import {
   resolveStorePathMock,
 } from "../test-support/component-runtime.js";
 import type { AgentComponentContext } from "./agent-components.types.js";
+import { clearDiscordChannelInfoCacheForTest } from "./message-channel-info.test-support.js";
 
 type Controls = typeof import("./agent-components.js");
 let controls: Controls;
@@ -63,6 +65,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   clearDiscordComponentEntriesForTest();
+  clearDiscordChannelInfoCacheForTest();
+  setDiscordPolicyBindings("default", []);
   resetDiscordComponentRuntimeMocks();
   lastBody = undefined;
   dispatchReplyMock.mockClear().mockImplementation(async (params) => {
@@ -338,14 +342,12 @@ async function tapInThread(params: {
   guild: object;
   fetchChannel: (id: string) => Promise<unknown>;
   isPolicyCurrent?: () => boolean;
-  value?: string;
+  allowFrom?: string[];
 }) {
   const cfg: OpenClawConfig = {
     channels: { discord: { groupPolicy: "allowlist", guilds: { "145": params.guild } } },
   };
-  const components = sendMarked([
-    { type: "buttons", buttons: [{ label: "A", value: params.value ?? "a" }] },
-  ]);
+  const components = sendMarked([{ type: "buttons", buttons: [{ label: "A", value: "a" }] }]);
   const result = await tap({
     components,
     customId: controlIds(components)[0]!,
@@ -353,7 +355,7 @@ async function tapInThread(params: {
     thread: { id: "357", parentId: params.parentId, guildId: "145", name: "focus" },
     fetchChannel: params.fetchChannel,
     ctx: {
-      ...context(),
+      ...context(params.allowFrom),
       cfg,
       discordConfig: cfg.channels?.discord,
       guildEntries: { "145": params.guild },
@@ -376,127 +378,156 @@ async function tapInThread(params: {
   return { ...result, payload, policy };
 }
 
+const missing = async () => {
+  throw new Error("Unknown Channel");
+};
+const tryAgain = "Could not load this thread's channel. Try this interaction again.";
+const unauthorized = "You are not authorized to use this button.";
+const deny = { tools: { deny: ["exec"] } };
+const allow = { tools: { allow: ["*"] } };
+
 it.each([
   {
     name: "the parent channel's deny",
-    parentId: "9001",
-    guild: { tools: { allow: ["*"] }, channels: { "*": {}, lobby: { tools: { deny: ["exec"] } } } },
-    fetchChannel: lobby,
-    expected: { deny: ["exec"] },
-    requests: 1,
+    guild: { ...allow, channels: { "*": {}, lobby: deny } },
+    expected: deny.tools,
   },
   {
     name: "the parent channel's allow",
-    parentId: "9002",
-    guild: { tools: { deny: ["exec"] }, channels: { "*": {}, lobby: { tools: { allow: ["*"] } } } },
-    fetchChannel: lobby,
-    expected: { allow: ["*"] },
-    requests: 1,
+    guild: { ...deny, channels: { "*": {}, lobby: allow } },
+    expected: allow.tools,
   },
   {
     name: "the deny of a parent channel with an accent in its name",
-    parentId: "9007",
-    guild: {
-      tools: { allow: ["*"] },
-      channels: { "*": {}, café: { tools: { deny: ["exec"] } }, caf: { tools: { allow: ["*"] } } },
-    },
+    guild: { ...allow, channels: { "*": {}, café: deny, caf: allow } },
     fetchChannel: async () => ({ type: ChannelType.GuildText, name: "café" }),
-    expected: { deny: ["exec"] },
-    requests: 1,
+    expected: deny.tools,
   },
   {
-    name: "the server's rules when only a similar channel has an entry",
-    parentId: "9008",
-    guild: { tools: { deny: ["exec"] }, channels: { "*": {}, caf: { tools: { allow: ["*"] } } } },
-    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "café" }),
-    expected: { deny: ["exec"] },
-    requests: 1,
-  },
-  {
-    name: "the server's rules when the parent can't be loaded",
-    parentId: "9003",
-    guild: { tools: { deny: ["exec"] }, channels: { "*": {}, lobby: { tools: { allow: ["*"] } } } },
-    fetchChannel: async () => {
-      throw new Error("Unknown Channel");
-    },
-    expected: { deny: ["exec"] },
-    requests: 1,
-  },
-  {
-    name: "the server's rules when the parent is unknown",
-    parentId: undefined,
-    guild: { tools: { deny: ["exec"] }, channels: { "*": {}, lobby: { tools: { allow: ["*"] } } } },
-    fetchChannel: lobby,
-    expected: { deny: ["exec"] },
+    name: "the server's rules without channel names in the settings",
+    guild: { ...deny, channels: { "*": {}, "9999": allow } },
+    fetchChannel: missing,
+    expected: deny.tools,
     requests: 0,
   },
-])("applies $name to a button in a thread", async (row) => {
-  const fetchChannel = vi.fn(row.fetchChannel);
-  const { payload, policy } = await tapInThread({ ...row, fetchChannel });
+  {
+    name: "the server's rules when every channel name has an ID",
+    guild: { ...deny, channels: { "*": {}, "444": allow, garden: allow } },
+    fetchChannel: missing,
+    expected: deny.tools,
+    requests: 0,
+  },
+  {
+    name: "the parent's entry by ID",
+    guild: { ...allow, channels: { "*": {}, "9001": deny, lobby: allow } },
+    fetchChannel: missing,
+    expected: deny.tools,
+    requests: 0,
+  },
+  {
+    name: "the thread's own entry",
+    guild: { ...allow, channels: { "*": {}, "357": deny, lobby: { enabled: false } } },
+    fetchChannel: missing,
+    expected: deny.tools,
+    requests: 0,
+  },
+])("applies $name to a button in a thread", async ({ requests = 1, ...row }) => {
+  setDiscordPolicyBindings("default", [
+    { guildKey: "145", channelKey: "garden", channelId: "444" },
+  ]);
+  const fetchChannel = vi.fn(row.fetchChannel ?? lobby);
+  const { payload, policy } = await tapInThread({
+    parentId: "9001",
+    guild: row.guild,
+    fetchChannel,
+  });
 
   expect(policy).toEqual(row.expected);
   expect(payload).toMatchObject({ GroupChannel: "#focus", GroupSubject: "#focus" });
-  expect(fetchChannel).toHaveBeenCalledTimes(row.requests);
+  expect(fetchChannel).toHaveBeenCalledTimes(requests);
 });
 
 it.each([
-  { name: "no wildcard entry", channels: { lobby: {} }, accepted: false },
+  { name: "no wildcard entry", channels: { lobby: {} }, requests: 0 },
   {
     name: "a disabled wildcard entry",
     channels: { "*": { enabled: false }, lobby: {} },
-    accepted: false,
+    requests: 0,
   },
   {
     name: "a wildcard entry without the sender",
     channels: { "*": { users: ["1"] }, lobby: { users: ["123456789"] } },
-    accepted: false,
+    requests: 0,
+  },
+  { name: "a disabled parent channel", channels: { "*": {}, lobby: { enabled: false } } },
+  { name: "a parent channel without the sender", channels: { "*": {}, lobby: { users: ["1"] } } },
+  {
+    name: "a parent channel that can't be loaded",
+    channels: { "*": {}, lobby: {} },
+    fetchChannel: missing,
+    notice: tryAgain,
   },
   {
-    name: "an enabled wildcard entry",
-    channels: { "*": {}, lobby: { enabled: false } },
-    accepted: true,
+    name: "an unknown parent channel",
+    parentId: undefined,
+    channels: { "*": {}, lobby: {} },
+    notice: tryAgain,
+    requests: 0,
   },
-])("keeps button access in a thread with $name", async ({ channels, accepted }) => {
-  const fetchChannel = vi.fn(lobby);
-  const { reply } = await tapInThread({ parentId: "9004", guild: { channels }, fetchChannel });
+])("refuses a button in a thread with $name", async (row) => {
+  const fetchChannel = vi.fn(row.fetchChannel ?? lobby);
+  const { reply, update } = await tapInThread({
+    parentId: "parentId" in row ? row.parentId : "9001",
+    guild: { channels: row.channels },
+    fetchChannel,
+  });
 
-  expect(dispatchReplyMock).toHaveBeenCalledTimes(accepted ? 1 : 0);
-  expect(reply).toHaveBeenCalledTimes(accepted ? 0 : 1);
-  if (!accepted) {
-    expect(fetchChannel).not.toHaveBeenCalled();
-  }
+  expect(dispatchReplyMock).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+  expect(reply).toHaveBeenCalledExactlyOnceWith({
+    content: row.notice ?? unauthorized,
+    ephemeral: true,
+  });
+  expect(fetchChannel).toHaveBeenCalledTimes(row.requests ?? 1);
 });
 
-it("starts turns in click order while the parent channel loads", async () => {
+it("keeps the wildcard entry's prompt and command rights for an accepted button", async () => {
+  const { payload } = await tapInThread({
+    parentId: "9001",
+    allowFrom: ["1"],
+    guild: {
+      channels: {
+        "*": { systemPrompt: "Wildcard" },
+        lobby: { systemPrompt: "Parent", users: ["123456789"] },
+      },
+    },
+    fetchChannel: lobby,
+  });
+
+  expect(payload).toMatchObject({ GroupSystemPrompt: "Wildcard", CommandAuthorized: false });
+});
+
+it("accepts the next click after the parent channel loaded too slowly", async () => {
   const load = createDeferred<unknown>();
   const fetchChannel = vi.fn(() => load.promise);
-  const params = { parentId: "9005", guild: { channels: { "*": {} } }, fetchChannel };
-  const first = tapInThread({ ...params, value: "first" });
-  await vi.waitFor(() => expect(fetchChannel).toHaveBeenCalledTimes(1));
-  const second = tapInThread({
-    ...params,
-    value: "second",
-    fetchChannel: vi.fn(lobby),
-  });
-  await new Promise((resolve) => {
-    setTimeout(resolve, 50);
-  });
-  expect(dispatchReplyMock).not.toHaveBeenCalled();
+  const params = { parentId: "9001", guild: { channels: { "*": {}, lobby: deny } }, fetchChannel };
+  const first = await tapInThread(params);
 
+  expect(first.update).not.toHaveBeenCalled();
+  expect(first.reply).toHaveBeenCalledExactlyOnceWith({ content: tryAgain, ephemeral: true });
   load.resolve(await lobby());
-  await Promise.all([first, second]);
-  expect(dispatchReplyMock.mock.calls.map(([call]) => call.ctx.BodyForAgent)).toEqual([
-    "callback_data: first",
-    "callback_data: second",
-  ]);
+  await load.promise;
+  const { policy } = await tapInThread(params);
+
+  expect(policy).toEqual(deny.tools);
   expect(fetchChannel).toHaveBeenCalledTimes(1);
 });
 
-it("does not start a turn when access changes while the parent channel loads", async () => {
+it("keeps the button usable when access changes while the parent channel loads", async () => {
   let current = true;
   const { reply, update } = await tapInThread({
-    parentId: "9006",
-    guild: { channels: { "*": {} } },
+    parentId: "9001",
+    guild: { channels: { "*": {}, lobby: {} } },
     fetchChannel: async () => {
       current = false;
       return await lobby();
@@ -504,10 +535,10 @@ it("does not start a turn when access changes while the parent channel loads", a
     isPolicyCurrent: () => current,
   });
 
-  expect(update).toHaveBeenCalledTimes(1);
+  expect(update).not.toHaveBeenCalled();
   expect(dispatchReplyMock).not.toHaveBeenCalled();
   expect(reply).toHaveBeenCalledExactlyOnceWith({
-    content: "Access policy changed. Send your request again.",
+    content: "Access policy changed. Try this interaction again.",
     ephemeral: true,
   });
 });
