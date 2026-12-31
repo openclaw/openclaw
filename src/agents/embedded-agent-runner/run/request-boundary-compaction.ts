@@ -756,24 +756,23 @@ export function createRequestBoundaryCompaction(params: {
         (promptCacheKeepWarmState.nearHistoryGuard.has(idleKey) ||
           retryInputTokens >= softTriggerTokens - resolveEarlySummaryLead(contextTokens))
       ) {
-        const turn = {
-          promptTokens: retryInputTokens,
-          contextWindow: contextTokens,
-          onStarted: () => {
-            earlySummaryStarted = true;
-          },
-        };
-        const { startEarlySummary } = await import("../../prompt-cache-keep-warm.js");
         const signals = [getGatewayRestartDrainSignal(), params.turnSignal];
         runWithoutOwnedSessionTranscriptWrites(() =>
-          runOutsideAsyncWorkScope(() =>
-            startEarlySummary(
+          runOutsideAsyncWorkScope(async () => {
+            const { startEarlySummary } = await import("../../prompt-cache-keep-warm.js");
+            await startEarlySummary(
               { agentId, sessionKey, storePath },
               AbortSignal.any(signals.filter((signal) => signal !== undefined)),
               undefined,
-              turn,
-            ),
-          ),
+              {
+                promptTokens: retryInputTokens,
+                contextWindow: contextTokens,
+                onStarted: () => {
+                  earlySummaryStarted = true;
+                },
+              },
+            );
+          }),
         ).catch((error: unknown) => {
           log.warn(`Early compaction summary failed: ${formatErrorMessage(error)}`);
         });
