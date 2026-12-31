@@ -77,7 +77,7 @@ async function withGlobalAgentSessionStore(run: (storePath: string) => Promise<v
       agents: {
         ownership: "explicit",
         defaults: { systemAgent: { agentId: "main" } },
-        entries: { main: {}, work: {} },
+        entries: { main: {}, work: {}, "_ops-": {} },
       },
       session: { scope: "global", store: storeTemplate },
     }),
@@ -245,6 +245,7 @@ test("sessions.reset does not begin cleanup after losing lifecycle ownership", a
 test.each([
   { key: "agent:main:main", agentId: "work", message: "session key agent does not match agentId" },
   { key: "agent:typo:main", agentId: undefined, message: "Unknown agent id: typo" },
+  { key: "agent:_ops:main", agentId: "_ops-", message: 'Unknown agent id "_ops-"' },
 ])("sessions.reset rejects invalid global selection: $message", async ({ message, ...target }) => {
   await withGlobalAgentSessionStore(async () => {
     const reset = await performSessionReset({

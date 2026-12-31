@@ -640,7 +640,7 @@ describe("web inbound media saves with extension", () => {
     expect(retryNode?.attrs.from_me).toBe("true");
   });
 
-  it("keeps each photo's WhatsApp album when two albums arrive interleaved", async () => {
+  it("delivers interleaved WhatsApp albums without counts in separate turns", async () => {
     const { onMessage, send } = await startMediaCase();
     const { proto: wire } = await vi.importActual<typeof import("baileys")>("baileys");
     const { MEDIA_ALBUM, HD_IMAGE_DUAL_UPLOAD } = wire.MessageAssociation.AssociationType;
@@ -662,6 +662,12 @@ describe("web inbound media saves with extension", () => {
         },
       });
 
+    send("album-a", {
+      albumMessage: {
+        contextInfo: { stanzaId: "original", quotedMessage: { conversation: "Compare" } },
+      },
+    });
+    send("album-b", { albumMessage: {} });
     for (const [id, message] of [
       ["a-1", albumPhoto("album-a")],
       ["b-1", wrappedAlbumPhoto("album-b")],
@@ -677,14 +683,20 @@ describe("web inbound media saves with extension", () => {
       ["single", wire.Message.fromObject(imageMessage())],
     ] as const) {
       send(id, message);
-      await inboundWork.waitForDrained();
     }
+    await inboundWork.waitForDrained();
+    expect(onMessage).toHaveBeenCalledTimes(3);
     const albums = Object.fromEntries(
       onMessage.mock.calls.map(([inbound]) => [
-        inbound.event.id,
-        inbound.payload.channelStructuredContext?.find(
-          (entry: { type?: string }) => entry.type === "album",
-        ),
+        inbound.payload.albumMedia
+          ?.map((media: { messageId: string }) => media.messageId)
+          .join(",") ?? inbound.event.id,
+        {
+          quote: inbound.quote?.id,
+          album: inbound.payload.channelStructuredContext?.find(
+            (entry: { type?: string }) => entry.type === "album",
+          ),
+        },
       ]),
     );
     const inAlbum = (id: string) => ({
@@ -693,14 +705,12 @@ describe("web inbound media saves with extension", () => {
       type: "album",
       payload: { id },
     });
-    expect(albums).not.toHaveProperty("hd-1");
     expect(albums).toEqual({
-      "a-1": inAlbum("album-a"),
-      "b-1": inAlbum("album-b"),
-      "a-2": inAlbum("album-a"),
-      "b-2": inAlbum("album-b"),
-      single: undefined,
+      "a-1,a-2": { quote: "original", album: inAlbum("album-a") },
+      "b-1,b-2": { album: inAlbum("album-b") },
+      single: {},
     });
+    expect(downloadMediaMessageMock).toHaveBeenCalledTimes(5);
   });
 
   it("delivers incoming video notes as normal video media", async () => {

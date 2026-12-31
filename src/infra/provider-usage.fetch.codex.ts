@@ -1,7 +1,8 @@
 import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
-import { fetchUsageJson } from "./provider-usage.fetch.shared.js";
+import { buildUsageErrorSnapshot, fetchUsageJson } from "./provider-usage.fetch.shared.js";
 import { clampPercent, PROVIDER_LABELS } from "./provider-usage.shared.js";
 import type { ProviderUsageSnapshot, UsageWindow } from "./provider-usage.types.js";
 
@@ -45,6 +46,9 @@ export async function fetchCodexUsage(
   });
   if (!parsed.ok) {
     return parsed.snapshot;
+  }
+  if (!isRecord(parsed.data)) {
+    return buildUsageErrorSnapshot("openai", "Malformed usage response");
   }
   const data = parsed.data as {
     rate_limit?: {

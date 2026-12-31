@@ -1056,7 +1056,10 @@ fn reply_recovery_candidate(
     let mut identities = HashMap::new();
     for (position, message) in &ordered {
         let failed = is_history_failure_notice(message);
-        if !failed && !is_assistant_history_output(message) {
+        if !failed
+            && (!is_assistant_history_output(message)
+                || message["openclawDeliveryMirror"]["kind"] == "model-fallback")
+        {
             continue;
         }
         let keys = history_reply_keys(message);
@@ -3144,6 +3147,16 @@ mod tests {
     #[test]
     fn history_identity_rejects_conflicts_and_preserves_distinct_commentary() {
         let key = "exact-run";
+        let fallback_notice = history_record(
+            json!({
+                "role": "assistant", "content": "Model switched", "stopReason": "stop",
+                "provider": "openclaw", "model": "delivery-mirror", "api": "openclaw-transcript",
+                "idempotencyKey": "model-fallback:notice",
+                "__openclaw": {"runId": key, "idempotencyKey": "model-fallback:notice"},
+                "openclawDeliveryMirror": {"kind": "model-fallback", "runId": key},
+            }),
+            4,
+        );
         for identity in [
             json!({"__openclaw": {"runId": key}}),
             json!({"__openclaw": {"idempotencyKey": key}}),
@@ -3154,9 +3167,17 @@ mod tests {
             message["content"] = json!("answer");
             message["stopReason"] = json!("stop");
             assert!(matches!(
-                reply_recovery_candidate(&[history_anchor(key, 1), history_record(message, 3)], key)
+                reply_recovery_candidate(
+                    &[
+                        history_anchor(key, 1),
+                        history_record(message, 3),
+                        fallback_notice.clone(),
+                    ],
+                    key,
+                )
                     .unwrap(),
-                Some(HistoryRecovery::Complete(recovered)) if recovered.len() == 1
+                Some(HistoryRecovery::Complete(recovered))
+                    if recovered.len() == 1 && recovered[0]["content"] == "answer"
             ));
         }
         for identity in [
@@ -3167,7 +3188,7 @@ mod tests {
             json!({"idempotencyKey": format!(" {key} ")}),
             json!({"idempotencyKey": "opaque-message-key"}),
             json!({"provider":"openclaw", "model":"delivery-mirror", "api":"openclaw-transcript","idempotencyKey":"tool-write","openclawDeliveryMirror":{"kind":"message-tool-source-reply","toolCallId":"unattributed-call"}}),
-            json!({"provider":"openclaw", "model":"delivery-mirror", "idempotencyKey":"outside-write","openclawDeliveryMirror":{"kind":"model-fallback","runId":key}}),
+            fallback_notice,
             json!({"provider":"openclaw", "model":"command", "api":"openclaw-transcript", "idempotencyKey":format!(r#"command-reply:["webchat","","main","{key}"]:single"#)}),
             json!({"provider":"openclaw", "model":"delivery-mirror","openclawDeliveryMirror":{"kind":"channel-final","sourceMessageId":"peer"},"__openclaw":{"runId":"other-run","idempotencyKey":"delivery-a"},"idempotencyKey":"delivery-b"}),
             json!({"senderLabel": "Forwarded agent message"}),
