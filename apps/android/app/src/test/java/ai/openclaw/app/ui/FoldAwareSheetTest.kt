@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -143,6 +142,16 @@ class FoldAwareSheetTest {
   }
 
   @Test
+  fun openSheetFollowsItsContentHeight() {
+    show()
+    val opened = checkNotNull(surfacePixels()).height()
+    for (height in listOf(500, 100)) {
+      composeRule.runOnIdle { contentHeight = height.dp }
+      assertEquals(opened + height - 144, checkNotNull(surfacePixels()).height())
+    }
+  }
+
+  @Test
   fun actionTimeSamplingRejectsDetachedActivityWithoutWaitingForPredraw() {
     show()
     assertTrue(composeRule.runOnIdle { state.refresh() })
@@ -199,10 +208,11 @@ class FoldAwareSheetTest {
       }
       if (publication.value.ready) {
         CompositionLocalProvider(LocalLayoutDirection provides direction) {
-          ModalBottomSheet(
+          AppModalBottomSheet(
             modifier = Modifier.foldAwareSheet(geometry),
             sheetState = native,
             containerColor = Color(SURFACE),
+            contentColor = Color.Black,
             onDismissRequest = { if (geometry.refresh()) actions++ },
           ) {
             Column(Modifier.fillMaxWidth().height(contentHeight)) {
