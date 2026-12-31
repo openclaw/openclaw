@@ -152,6 +152,12 @@ local docs nor a web tool, it can use `read` on `openclaw-docs://index` and then
 listed page. The Gateway serves eight public pages without copying or mounting files.
 If the agent can't check a topic, the prompt tells it to mark its answer as unverified.
 
+The same fallback applies to an unsandboxed agent with `tools.fs.workspaceOnly: true`
+and no `exec`: when the local docs sit outside its effective read root (the session or
+participation root when bound, otherwise the working directory), the prompt gives the
+public URL instead of a path `read` would refuse. Filesystem access is not widened for
+documentation.
+
 ## Related
 
 - [Agent loop](/concepts/agent-loop)
