@@ -127,17 +127,14 @@ still requires reconnecting to its Gateway.
 ## Completed work in Chat
 
 In the app's own conversation, agent main sessions, and dashboard conversations,
-completed tool-only work appears directly in **Tool activity**. Tap it to inspect
-individual outcomes and available output. Work that also includes commentary
-folds into a **Worked** or **Worked for…** row; tap that row to show or hide the
-details. Only this mixed-work row shows a duration and aggregate counts of failed,
-blocked, and unknown tool outcomes. These describe individual tools, not the overall
-answer.
-
-Prompts, final answers, and attachments remain visible. Failures without a later
-answer stay visible, and earlier tool outcomes and available output remain
-inspectable in the details. Active work stays expanded, including a run continued
-by a steering message. Channel conversations retain their full transcript.
+completed commentary and tool activity fold into a **Worked** or **Worked for…**
+row. Tap the row to expand or collapse the details. Prompts, final answers,
+and attachments remain visible. The summary keeps counts of failed, blocked, and
+unknown tool outcomes visible even when work is collapsed; these describe individual
+tools, not the overall answer. Failures without a later answer stay visible;
+earlier tool failure details remain available in expanded work. Active work stays expanded,
+including a run continued by a steering message. Channel conversations retain
+their full transcript.
 
 ## Message information
 

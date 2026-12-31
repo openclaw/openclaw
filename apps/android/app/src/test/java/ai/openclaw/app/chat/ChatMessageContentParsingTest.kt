@@ -96,20 +96,6 @@ class ChatMessageContentParsingTest {
       ),
       parseChatMessageContent(content),
     )
-    val legacy = "[openclaw] missing tool result in session history; inserted synthetic error result for transcript repair."
-    for ((wire, synthetic) in listOf(
-      """{"type":"toolResult","toolCallId":"repair","name":"exec","isError":true,"content":[{"type":"text","text":"aborted"}],"details":{"openclawSyntheticMissingToolResult":true}}""" to true,
-      """{"type":"toolResult","toolCallId":"real","name":"exec","isError":true,"content":[{"type":"text","text":"aborted"}],"details":{"openclawSyntheticMissingToolResult":"true"}}""" to false,
-      """{"type":"toolResult","toolCallId":"legacy","name":"exec","isError":true,"content":[{"type":"text","text":"$legacy"}]}""" to true,
-      """{"type":"toolResult","toolCallId":"text","name":"exec","isError":false,"content":[{"type":"text","text":"$legacy"}]}""" to false,
-      """{"type":"toolResult","toolCallId":"error","name":"exec","isError":true,"content":[{"type":"text","text":"Real failure output."}]}""" to false,
-    )) {
-      val activity = checkNotNull(parseChatMessageContent(Json.parseToJsonElement(wire))?.toolActivity)
-      assertEquals(synthetic, activity.isSyntheticMissingResult)
-      val saved = Json.encodeToJsonElement(ChatToolActivity.serializer(), activity)
-      assertEquals(false, saved.jsonObject.containsKey("isSyntheticMissingResult"))
-      assertEquals(activity.copy(isSyntheticMissingResult = false), Json.decodeFromJsonElement(ChatToolActivity.serializer(), saved))
-    }
   }
 
   @Test
@@ -196,15 +182,6 @@ class ChatMessageContentParsingTest {
     assertEquals(2_001, result?.toolActivity?.result?.length)
     assertEquals("command: ./gradlew test", call?.toolActivity?.detail)
     assertEquals(null, call?.toolActivity?.result)
-    for (key in listOf("input", "code")) {
-      val script = parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolCall","id":"script","name":"exec","arguments":{"$key":"  ${"x".repeat(601)}  ","token":"hidden","scriptInputPresent":false}}"""))?.toolActivity
-      assertEquals(Json.parseToJsonElement("""{"scriptInputPresent":true}"""), script?.arguments)
-      assertNull(script?.detail)
-      for (invalid in listOf("true", "3", "null", "[]", "{}", "\" \"")) {
-        val rejected = parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolCall","id":"script","name":"exec","arguments":{"$key":$invalid,"scriptInputPresent":true}}"""))?.toolActivity
-        assertNull(rejected?.arguments)
-      }
-    }
   }
 
   @Test

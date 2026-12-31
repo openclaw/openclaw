@@ -226,7 +226,6 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
-  @kotlinx.serialization.Transient val isSyntheticMissingResult: Boolean = false,
 )
 
 @Serializable
@@ -240,9 +239,6 @@ data class ChatAgentActivity(
   val status: String? = null,
   val hideFromChannelProgress: Boolean = false,
   val suppressChannelProgress: Boolean = false,
-  val summary: String? = null,
-  val unpairedCall: Boolean = false,
-  val commandBearing: Boolean = false,
 ) {
   val isVisible: Boolean get() = !hideFromChannelProgress && !suppressChannelProgress
 }

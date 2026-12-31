@@ -328,7 +328,7 @@ private fun workedToolOutcomes(
         "failed" -> WorkedToolOutcome.Failed
         "blocked" -> WorkedToolOutcome.Blocked
         "skipped" -> WorkedToolOutcome.Skipped
-        null -> if (activity.unpairedCall == true && activity.summary.isNullOrBlank()) null else WorkedToolOutcome.Unknown
+        null -> WorkedToolOutcome.Unknown
         else -> null
       }
     }.groupingBy { it }

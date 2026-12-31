@@ -12,7 +12,6 @@ import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.R
 import ai.openclaw.app.SessionCatalog
-import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
@@ -50,7 +49,6 @@ import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
-import ai.openclaw.app.chat.normalizedToolName
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -75,7 +73,6 @@ import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
-import ai.openclaw.app.takeUtf16Safe
 import ai.openclaw.app.ui.AppModalBottomSheet
 import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.FoldAwareDropdownMenu
@@ -276,7 +273,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonPrimitive
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.abs
@@ -2028,7 +2024,7 @@ private fun ChatMessageList(
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems, waitingForApproval) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -2040,7 +2036,6 @@ private fun ChatMessageList(
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
-          waitingForApproval = waitingForApproval,
         ).withTurnRecap(turnRecap.takeUnless { subagentRunning })
     }
   val readerScroll =
@@ -2922,14 +2917,20 @@ private fun ToolActivityDisclosure(
   sessionKey: String,
   waitingForApproval: Boolean,
 ) {
-  val summary = toolActivitySummary(item, waitingForApproval)
+  val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
+  if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }
-  val hasError = item.tools.any { it.activity.hasFailedOutcome }
-  val hasBlocked = item.tools.any { it.activity.activity?.status == "blocked" }
+  val labels = (LocalContext.current.applicationContext as NodeApp).toolActivityLabels
+  val summary = completedToolGroupSummary(item, labels, waitingForApproval)
+  val hasError = tools.any { it.hasFailedOutcome }
+  val hasBlocked = tools.any { it.activity?.status == "blocked" }
+  val hasSkipped = tools.any { it.activity?.status == "skipped" }
+  val hasUnknown = tools.any { it.activity?.let { activity -> activity.isVisible && activity.phase == "end" && activity.status == null } == true }
 
-  val running = item.tools.any { item.liveTools[it.identity]?.isRunning(it.activity, waitingForApproval) == true }
+  fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
+  val running = item.liveTools.values.any { it.isRunning() }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   // Remeasure disclosures immediately: nested size springs leave blank space
   // while the reverse-layout transcript readjusts its bottom anchor.
@@ -2964,13 +2965,17 @@ private fun ToolActivityDisclosure(
           tint = if (hasError) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
         )
         Text(text = nativeString("Tool activity"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        if (hasError || hasBlocked || running) {
+        if (hasError || hasBlocked || hasSkipped || hasUnknown || running) {
           Text(
             text =
               if (hasError) {
                 nativeString("Tool error")
               } else if (hasBlocked) {
                 nativeString("Blocked")
+              } else if (hasSkipped) {
+                nativeString("Skipped")
+              } else if (hasUnknown) {
+                nativeString(labels.getValue("unknownSummary"))
               } else {
                 nativeString("OpenClaw is working")
               },
@@ -2983,6 +2988,8 @@ private fun ToolActivityDisclosure(
           modifier = Modifier.weight(1f, fill = false),
           style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Normal),
           color = ClawTheme.colors.textMuted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
         Icon(
           imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -2993,8 +3000,6 @@ private fun ToolActivityDisclosure(
       }
     }
     if (expanded) {
-      val details = toolActivityDetails(item.tools)
-      val visibleDetails = if (showAll) details else primaryToolActivityDetails(item, details)
       val guideColor = ClawTheme.colors.border
       Column(
         modifier =
@@ -3010,24 +3015,22 @@ private fun ToolActivityDisclosure(
             }.padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        val count = if (showAll) visibleDetails.size else minOf(visibleDetails.size, COMPLETED_TOOL_DETAIL_LIMIT)
-        for (index in 0 until count) {
-          val entry = visibleDetails[index]
+        (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
           val tool = entry.activity
           val toolKey = entry.identity
-          val rowKey = tool.toolCallId?.takeIf { id -> item.tools.count { it.activity.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
+          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
           key(rowKey) {
             val live = item.liveTools[toolKey]
             ToolActivityItem(
               tool = tool,
-              running = live?.isRunning(tool, waitingForApproval) == true,
+              running = live?.isRunning() == true,
               liveDiff = live?.liveDiff,
               saveableKey = rowKey,
               parentStableKey = stableKey,
             )
           }
         }
-        if (!showAll && details.size > count) {
+        if (!showAll && tools.size > COMPLETED_TOOL_DETAIL_LIMIT) {
           Surface(
             onClick = { showAll = true },
             modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
@@ -3041,7 +3044,7 @@ private fun ToolActivityDisclosure(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = nativeString("Show all \${count} tools", details.size),
+                text = nativeString("Show all \${count} tools", tools.size),
                 modifier = Modifier.weight(1f, fill = false),
                 style = ClawTheme.type.caption,
               )
@@ -3067,15 +3070,14 @@ private fun ToolActivityItem(
   parentStableKey: String,
 ) {
   val kind = completedToolKind(tool.name)
-  val resultPresentation = completedToolResultPresentation(tool)
-  val routineProgress = tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome
-  if (kind == CompletedToolKind.Progress && ((routineProgress && tool.arguments != null) || !resultPresentation.expandable)) {
+  if (kind == CompletedToolKind.Progress) {
     ProgressToolReceipt(tool)
     return
   }
   val context = LocalContext.current
   val toolDisplayConfig = remember(context) { (context.applicationContext as NodeApp).toolDisplayConfig }
   var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
+  val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
   val outcome = resultPresentation.outcome ?: if (running) nativeString("OpenClaw is working") else null
   val preview =
@@ -3083,41 +3085,9 @@ private fun ToolActivityItem(
       ?.lineSequence()
       ?.firstOrNull { it.isNotBlank() }
       ?.trim()
-  val command = if (kind == CompletedToolKind.Command) completedCommandText(tool, singleLine = false) else null
   val summary =
-    if (kind == CompletedToolKind.Progress) {
-      progressReceiptLabel(tool)
-    } else if (kind == CompletedToolKind.Command) {
-      command?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
-        ?: if (normalizedToolName(tool.name) == "exec") {
-          tool.arguments
-            ?.get("title")
-            .asJsonStringOrNull()
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.takeUtf16Safe(120)
-            ?: if (
-              (tool.arguments?.get("scriptInputPresent") as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true ||
-              tool.arguments
-                ?.get("code")
-                .asJsonStringOrNull()
-                ?.isNotBlank() == true ||
-              tool.arguments
-                ?.get("input")
-                .asJsonStringOrNull()
-                ?.isNotBlank() == true
-            ) {
-              when {
-                running -> nativeString("Running a script")
-                tool.activity?.status == "completed" -> nativeString("Ran a script")
-                else -> nativeString("Script execution")
-              }
-            } else {
-              nativeString("Execution details")
-            }
-        } else {
-          tool.activity?.title ?: completedToolDisplayName(tool.name)
-        }
+    if (kind == CompletedToolKind.Command) {
+      completedCommandText(tool) ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
     } else {
       val name = completedToolDisplayName(tool.name)
       preview?.substringAfter(": ", preview)?.let { "$name · $it" } ?: name
@@ -3164,7 +3134,7 @@ private fun ToolActivityItem(
           modifier = Modifier.weight(1f),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          if (command != null) {
+          if (kind == CompletedToolKind.Command) {
             Text(
               text = nativeString("\$"),
               modifier = Modifier.alignByBaseline().padding(end = 2.dp),
@@ -3192,9 +3162,9 @@ private fun ToolActivityItem(
         }
       }
     }
-    if (expanded && expandable && kind == CompletedToolKind.Command) {
-      CompletedCommandOutput(command, resultPresentation, tool.detail.takeIf { command == null })
-    } else if (expanded && expandable) {
+    if (expanded && kind == CompletedToolKind.Command) {
+      CompletedCommandOutput(tool)
+    } else if (expanded) {
       tool.detail?.let { detail ->
         Text(
           text = detail,
@@ -3236,11 +3206,8 @@ private fun ToolActivityItem(
 }
 
 @Composable
-private fun CompletedCommandOutput(
-  command: String?,
-  resultPresentation: CompletedToolResultPresentation,
-  detail: String?,
-) {
+private fun CompletedCommandOutput(tool: ChatToolActivity) {
+  val resultPresentation = completedToolResultPresentation(tool)
   val shellShape = RoundedCornerShape(14.dp)
   Column(
     modifier =
@@ -3255,26 +3222,17 @@ private fun CompletedCommandOutput(
   ) {
     SelectionContainer {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (command != null) {
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-              text = nativeString("\$"),
-              style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
-              color = ClawTheme.colors.textMuted,
-            )
-            Text(
-              text = command,
-              modifier = Modifier.weight(1f),
-              style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
-              color = ClawTheme.colors.text,
-            )
-          }
-        }
-        detail?.let {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           Text(
-            text = it,
-            style = ClawTheme.type.caption,
+            text = nativeString("\$"),
+            style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
             color = ClawTheme.colors.textMuted,
+          )
+          Text(
+            text = completedCommandText(tool, singleLine = false).orEmpty(),
+            modifier = Modifier.weight(1f),
+            style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
+            color = ClawTheme.colors.text,
           )
         }
         resultPresentation.output?.let { result ->

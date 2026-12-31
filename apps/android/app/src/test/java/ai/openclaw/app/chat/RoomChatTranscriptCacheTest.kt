@@ -1,10 +1,13 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.NodeApp
+import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
-import ai.openclaw.app.ui.chat.hasToolActivityPresentation
+import ai.openclaw.app.ui.chat.completedToolGroupSummary
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.splitChatAttachmentMessage
+import androidx.core.os.LocaleListCompat
 import androidx.room3.Room
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -13,10 +16,6 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -62,6 +61,67 @@ class RoomChatTranscriptCacheTest {
       saveTranscript(listOf(message))
       assertEquals(safe, loadTranscript().single().content)
       assertEquals("synthetic-requester-code", message.content.single().text)
+    }
+
+  @Test
+  fun completedHeadlinesMatchOnlineAndCachedInEachLocale() =
+    runTest {
+      val tools =
+        listOf(
+          ChatToolActivity("read", "read", "path: example.txt", "contents", false),
+          ChatToolActivity("empty", "exec", "command: true", null, false),
+          ChatToolActivity("failure", "exec", "command: false", "Command failed", true),
+          ChatToolActivity("wrapper", "exec", null, "Wrapper output", false),
+          ChatToolActivity("browser", "browser", null, "Opened page", false),
+        )
+      val messages =
+        tools.flatMapIndexed { index, tool ->
+          val activity = ChatAgentActivity("tool-$index", "tool", "end", tool.name, toolCallId = tool.toolCallId, status = if (tool.isError) "failed" else "completed", hideFromChannelProgress = tool.toolCallId == "wrapper")
+          listOf(
+            ChatMessage("call-$index", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = tool.copy(result = null, isError = false))), index * 2L),
+            ChatMessage("result-$index", "toolresult", listOf(ChatMessageContent(type = "toolResult", toolActivity = tool)), index * 2L + 1, activity = listOf(activity)),
+          )
+        }
+      saveTranscript(messages)
+      val cached = loadTranscript()
+      assertTrue(cached.all { it.activity == null })
+      val labels = (RuntimeEnvironment.getApplication() as NodeApp).toolActivityLabels
+      try {
+        for ((locale, expected) in listOf("en" to "Read files, ran commands", "fr" to "Fichiers lus, commandes exécutées")) {
+          NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags(locale))
+          for (history in listOf(messages, cached)) {
+            val group =
+              prepareChatHistory(history, "main", "main")
+                .buildTimeline(0, emptyList(), null)
+                .items
+                .filterIsInstance<ChatTimelineItem.ToolActivity>()
+                .single()
+            assertEquals(expected, completedToolGroupSummary(group, labels))
+            assertEquals(
+              "Command failed",
+              group.tools
+                .single { it.activity.toolCallId == "failure" }
+                .activity.result,
+            )
+          }
+        }
+        NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags("en"))
+        val metadataOnly = ChatMessage("metadata-only", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = tools[1])), 1, activity = listOf(ChatAgentActivity("metadata-only", "tool", "end", "Exec", toolCallId = "empty", status = "completed")))
+        saveTranscript(listOf(metadataOnly))
+        val headlines =
+          listOf(listOf(metadataOnly), loadTranscript()).map { history ->
+            val group =
+              prepareChatHistory(history, "main", "main")
+                .buildTimeline(0, emptyList(), null)
+                .items
+                .filterIsInstance<ChatTimelineItem.ToolActivity>()
+                .single()
+            completedToolGroupSummary(group, labels)
+          }
+        assertEquals("Metadata-only completion must not invent a recorded result", listOf("Commands", "Commands"), headlines)
+      } finally {
+        NativeStringResources.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
+      }
     }
 
   @Test
@@ -183,111 +243,58 @@ class RoomChatTranscriptCacheTest {
   @Test
   fun toolOnlyAssistantKeepsUnknownUsageAfterOfflineReload() =
     runTest {
-      val patchInput = "*** Begin Patch\n*** Add File: example.txt\n+UNNECESSARY_PATCH_INPUT_" + "p".repeat(650) + "\n*** End Patch"
-      val scriptInput = "/* UNNECESSARY_SCRIPT_BODY_" + "s".repeat(650) + " */\nconsole.log('ready')"
-      val cases =
-        listOf(
-          Triple("clear-map", "{}", "{}"),
-          Triple("unknown-absent", null, null),
-          Triple("typed-number", """{"command":42}""", null),
-          Triple("typed-cmd-boolean", """{"cmd":false}""", null),
-          Triple("typed-string", """{"command":"42"}""", """{"command":"42"}"""),
-          Triple("typed-cmd-string", """{"cmd":"false"}""", """{"cmd":"false"}"""),
-          Triple("typed-title", """{"title":"Inspect saved report","description":"Check report"}""", """{"title":"Inspect saved report","description":"Check report"}"""),
-          Triple("typed-patch", JsonObject(mapOf("input" to JsonPrimitive(patchInput))).toString(), null),
-          Triple(
-            "typed-script",
-            JsonObject(mapOf("id" to JsonPrimitive("openclaw:main:exec"), "args" to JsonObject(mapOf("title" to JsonPrimitive("Inspect saved script"), "input" to JsonPrimitive(scriptInput))))).toString(),
-            """{"title":"Inspect saved script","scriptInputPresent":true}""",
-          ),
-        )
-      val rows =
-        cases
-          .flatMap { (id, args, _) ->
-            val name =
-              when (id) {
-                "typed-patch" -> "apply_patch"
-                "typed-script" -> "mcp__openclaw__dispatch_action"
-                else -> if (id.startsWith("typed-")) "exec" else "progress_card"
-              }
-            val output = if (id.startsWith("typed-")) "Retained $id output." else "Progress card cleared"
-            val arguments = args?.let { ""","arguments":$it""" }.orEmpty()
-            listOf(
-              """{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"$name"$arguments}],"__openclaw":{"id":"$id-call"}}""",
-              """{"role":"toolResult","toolCallId":"$id","toolName":"$name","content":"$output","isError":false,"__openclaw":{"id":"$id-result"}}""",
-            )
-          }.joinToString(",")
-      val history = """{"sessionId":"session-1","sessionInfo":{"key":"main"},"messages":[{"role":"assistant","content":"older","usage":{"output":123}},{"role":"assistant","provider":"openai","model":"gpt-5.2","content":[{"type":"toolCall","id":"read-1","name":"mcp__openclaw__dispatch_action","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"__openclaw":{"id":"entry-2"}},$rows]}"""
       val controller =
         createChatController(transcriptCache = store, cacheScope = { ChatCacheScope("gateway-a", 1) }) { method, _ ->
           when (method) {
-            "chat.history" -> history
+            "chat.history" -> """{"sessionId":"session-1","sessionInfo":{"key":"main"},"messages":[{"role":"assistant","content":"older","usage":{"output":123}},{"role":"assistant","provider":"openai","model":"gpt-5.2","content":[{"type":"toolCall","id":"read-1","name":"read","arguments":{}}],"__openclaw":{"id":"entry-2"}}]}"""
             "sessions.list" -> error("list unavailable")
             else -> emptyChatGatewayResponse(method)
           }
         }
       controller.load("main")
       advanceUntilIdle()
-      assertEquals("entry-2", controller.messages.value[1].entryId)
+      assertEquals(2, controller.messages.value.size)
+      assertEquals(
+        "read",
+        controller.messages.value
+          .last()
+          .content
+          .single()
+          .toolActivity
+          ?.name,
+      )
+      assertEquals(
+        "entry-2",
+        controller.messages.value
+          .last()
+          .entryId,
+      )
+      assertEquals(
+        null,
+        controller.messages.value
+          .last()
+          .usage,
+      )
+
       val offline = createChatController(transcriptCache = store, cacheScope = { ChatCacheScope("gateway-a", 2) }) { _, _ -> error("offline") }
       offline.load("main")
       advanceUntilIdle()
       assertTrue(offline.messagesFromCache.value)
-      assertTrue(offline.messages.value.all { it.entryId == null && it.activity == null })
-      val persisted = database.dao().messages("gateway-a", "main", "main")
-      assertEquals(2 + cases.size * 2, persisted.size)
-      assertTrue("Unrelated patch input must not be persisted in Room", persisted.none { it.textPartsJson.contains("UNNECESSARY_PATCH_INPUT_") })
-      assertTrue("Script input bodies must not be persisted in Room", persisted.none { it.textPartsJson.contains("UNNECESSARY_SCRIPT_BODY_") })
-      for (messages in listOf(controller.messages.value, offline.messages.value)) {
-        assertEquals(2 + cases.size * 2, messages.size)
-        assertEquals(null, messages[1].usage)
-        val search = checkNotNull(messages[1].content.single().toolActivity)
-        assertEquals("web_search", search.name)
-        assertEquals("read-1", search.toolCallId)
-        assertEquals(JsonObject(mapOf("query" to JsonPrimitive("Android build notes"))), search.arguments)
-        val tools = messages.flatMap { it.content }.mapNotNull { it.toolActivity }
-        val projected = prepareChatHistory(messages, "main", "main").rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
-        for ((id, _, expected) in cases) {
-          val tool = tools.first { it.toolCallId == id }
-          assertEquals("arguments for $id", expected?.let { Json.parseToJsonElement(it).jsonObject }, tool.arguments)
-          if (id == "typed-script") assertEquals("exec", tool.name)
-          val output = if (id.startsWith("typed-")) "Retained $id output." else "Progress card cleared"
-          assertTrue(tools.any { it.toolCallId == id && it.result == output })
-          if (id.startsWith("typed-")) {
-            val command =
-              when (id) {
-                "typed-string" -> "42"
-                "typed-cmd-string" -> "false"
-                else -> null
-              }
-            assertEquals(
-              "preview for $id",
-              command,
-              ai.openclaw.app.ui.chat
-                .completedCommandText(tool),
-            )
-            assertEquals(
-              "detail for $id",
-              when (id) {
-                "typed-string" -> "command: 42"
-                "typed-cmd-string" -> "cmd: false"
-                "typed-title" -> "description: Check report"
-                else -> null
-              },
-              tool.detail,
-            )
-          } else {
-            val group = projected.single { row -> row.tools.any { it.activity.toolCallId == id } }
-            val entry = group.tools.single { it.activity.toolCallId == id }
-            assertEquals("disclosure availability for $id", id.startsWith("unknown-"), hasToolActivityPresentation(group.copy(tools = listOf(entry))))
-          }
-        }
-      }
-      assertTrue(
+      assertEquals(
+        null,
         offline.messages.value
-          .flatMap { it.content }
-          .mapNotNull { it.toolActivity }
-          .all { it.activity == null && !it.activityPrepared },
+          .last()
+          .usage,
+      )
+      assertEquals(2, offline.messages.value.size)
+      assertEquals(
+        "read",
+        offline.messages.value
+          .last()
+          .content
+          .single()
+          .toolActivity
+          ?.name,
       )
     }
 
@@ -702,7 +709,6 @@ class RoomChatTranscriptCacheTest {
           """[{"type":"text","text":"structured legacy"}]""",
           """{"content":[],"provenance":{"kind":"internal_system","sourceTool":"restart-sentinel"},"__openclaw":{"kind":"compaction","id":"checkpoint-1","tokensBefore":42500.0,"tokensAfter":2000.0}}""",
           """{"content":[],"provenance":{"kind":"internal_system"},"__openclaw":{"kind":"compaction"}}""",
-          """{"content":[{"type":"toolResult","toolActivity":{"toolCallId":"legacy-script","name":"exec","detail":null,"result":"Legacy script output.","isError":false,"arguments":{"input":"1 + 1"}}}]}""",
         )
       database.dao().insertMessages(
         encoded.mapIndexed { index, payload ->
@@ -728,9 +734,6 @@ class RoomChatTranscriptCacheTest {
       assertEquals(ChatTranscriptMarker("compaction", "checkpoint-1", 42_500.0, 2_000.0), loaded[2].transcriptMarker)
       assertEquals(ChatMessageProvenance("internal_system"), loaded[3].provenance)
       assertEquals(ChatTranscriptMarker("compaction"), loaded[3].transcriptMarker)
-      val legacyScript = checkNotNull(loaded[4].content.single().toolActivity)
-      assertEquals(Json.parseToJsonElement("""{"input":"1 + 1"}"""), legacyScript.arguments)
-      assertEquals("Legacy script output.", legacyScript.result)
 
       saveTranscript(messages = loaded)
       assertEquals(

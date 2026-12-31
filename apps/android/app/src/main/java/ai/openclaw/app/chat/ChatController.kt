@@ -9659,7 +9659,6 @@ private fun normalizeChatRunId(value: JsonElement?): String? =
 
 private const val CHAT_TOOL_DETAIL_MAX_CHARS = 600
 private const val CHAT_TOOL_RESULT_MAX_CHARS = 2_000
-private const val LEGACY_MISSING_TOOL_RESULT_TEXT = "[openclaw] missing tool result in session history; inserted synthetic error result for transcript repair."
 
 private fun boundedToolText(
   value: String?,
@@ -9700,27 +9699,16 @@ private fun toolDetail(args: JsonObject?): String? {
   if (args == null) return null
   val keys = listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description")
   return keys.firstNotNullOfOrNull { key ->
-    val value = if (key == "command" || key == "cmd") args[key].asJsonStringOrNull() else args[key].asStringOrNull()
-    boundedToolText(value, CHAT_TOOL_DETAIL_MAX_CHARS)?.let { "$key: $it" }
+    boundedToolText(args[key].asStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { "$key: $it" }
   }
 }
 
-private fun toolPresentationArguments(
-  name: String,
-  args: JsonObject?,
-): JsonObject? {
+private fun toolPresentationArguments(args: JsonObject?): JsonObject? {
   if (args == null) return null
   val projected =
     buildJsonObject {
       listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description", "markdown").forEach { key ->
-        val value = if (key == "command" || key == "cmd") args[key].asJsonStringOrNull() else args[key].asStringOrNull()
-        boundedToolText(value, CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
-      }
-      if (normalizedToolName(name) == "exec") {
-        boundedToolText(args["title"].asJsonStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put("title", JsonPrimitive(it)) }
-        if (args["input"].asJsonStringOrNull()?.isNotBlank() == true || args["code"].asJsonStringOrNull()?.isNotBlank() == true) {
-          put("scriptInputPresent", JsonPrimitive(true))
-        }
+        boundedToolText(args[key].asStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
       }
       (args["plan"] as? JsonArray)?.let { plan ->
         put(
@@ -9741,7 +9729,7 @@ private fun toolPresentationArguments(
         )
       }
     }
-  return projected.takeIf { it.isNotEmpty() || args.isEmpty() || (args.size == 1 && args["markdown"].asJsonStringOrNull()?.isBlank() == true) }
+  return projected.takeIf { it.isNotEmpty() }
 }
 
 private fun parseToolActivityContent(
@@ -9763,16 +9751,6 @@ private fun parseToolActivityContent(
   val args = if (topLevel) null else (obj["arguments"] ?: obj["input"] ?: obj["args"]).asObjectOrNull()
   val displayCall = unwrapToolCallForDisplay(name, args)
   val result = if (resultBlock) boundedToolText(toolResultText(obj["content"] ?: obj["result"] ?: obj["text"]), CHAT_TOOL_RESULT_MAX_CHARS) else null
-  val isError = isChatToolError(obj)
-  val isSyntheticMissingResult =
-    resultBlock && isError &&
-      (
-        obj["details"].asObjectOrNull()?.get("openclawSyntheticMissingToolResult") == JsonPrimitive(true) ||
-          obj["content"].asArrayOrNull()?.any { element ->
-            val block = element.asObjectOrNull() ?: return@any false
-            block["type"].asJsonStringOrNull() == "text" && block["text"].asJsonStringOrNull() == LEGACY_MISSING_TOOL_RESULT_TEXT
-          } == true
-      )
   return ChatMessageContent(
     type = if (resultBlock) "toolResult" else "toolCall",
     toolActivity =
@@ -9781,10 +9759,9 @@ private fun parseToolActivityContent(
         name = displayCall.name.ifEmpty { "tool" },
         detail = toolDetail(displayCall.args),
         result = result,
-        isError = isError,
-        arguments = toolPresentationArguments(displayCall.name, displayCall.args),
-        browserTab = if (resultBlock && name == "browser" && !isError) parseChatBrowserTab(obj["details"]) else null,
-        isSyntheticMissingResult = isSyntheticMissingResult,
+        isError = isChatToolError(obj),
+        arguments = toolPresentationArguments(displayCall.args),
+        browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
       ),
   )
 }
