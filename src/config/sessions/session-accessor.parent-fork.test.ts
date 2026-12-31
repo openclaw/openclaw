@@ -34,6 +34,7 @@ import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcrip
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import * as storeTargetRuntime from "./session-store-target-runtime.js";
+import { waitForSessionTranscriptRebuild } from "./session-transcript-projection-recovery.js";
 import * as reconcile from "./session-transcript-reconcile.js";
 import { messageEvent as createMessageEvent } from "./transcript-message.test-support.js";
 import {
@@ -821,6 +822,7 @@ it.each<{
   name: string;
   forkFrom?: "last-completed";
   unindexed?: boolean;
+  rebuilding?: boolean;
   rewritten?: boolean;
   events: Record<string, unknown>[];
   copied: string[];
@@ -850,6 +852,12 @@ it.each<{
       compaction("cut", "kept-user"),
       ...turn("later"),
     ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "the latest compaction while the transcript index is rebuilding",
+    rebuilding: true,
+    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
     copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
   },
   {
@@ -941,7 +949,7 @@ it.each<{
   },
 ])(
   "copies only the model context for $name",
-  async ({ forkFrom, unindexed, rewritten, events, copied, helperKeeps = [] }) => {
+  async ({ forkFrom, unindexed, rebuilding, rewritten, events, copied, helperKeeps = [] }) => {
     const { root, storePath } = await createStore();
     const sessionId = "parent-context";
     const parent: Record<string, unknown>[] = [header(sessionId, root)];
@@ -968,6 +976,13 @@ it.each<{
         .db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= ?")
         .run(sessionId, beforeWindow.length);
     }
+    if (rebuilding) {
+      openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
+        .db.prepare(
+          "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
+        )
+        .run(sessionId);
+    }
     const side = await prepareContext(storePath, sessionId, true, forkFrom);
     const full = await prepareContext(storePath, sessionId, false, forkFrom);
     expect(side.ids).toEqual([...carried, ...copied]);
@@ -983,30 +998,6 @@ it.each<{
     }
   },
 );
-
-it("copies the whole parent when its transcript index is rebuilding", async () => {
-  const { root, storePath } = await createStore();
-  const sessionId = "parent-rebuilding";
-  const parent: Record<string, unknown>[] = [header(sessionId, root)];
-  let parentId: unknown = null;
-  for (const entry of [
-    ...beforeWindow,
-    ...turn("kept"),
-    compaction("cut", "kept-user"),
-    ...turn("later"),
-  ]) {
-    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
-    parentId = entry.id;
-  }
-  await seedParentTranscript(storePath, sessionId, parent);
-  const full = await prepareContext(storePath, sessionId, false);
-  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
-    .db.prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
-    .run(sessionId);
-  const side = await prepareContext(storePath, sessionId, true);
-  expect(side.ids).toEqual(full.ids);
-  expect(side.context).toEqual(full.context);
-});
 
 it.each<{
   name: string;
@@ -1152,6 +1143,32 @@ it.each(["cancelled", "too large", "without a compaction or reset"] as const)(
     }
   },
 );
+
+it("does not start an index rebuild for a side chat whose access ended", async () => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-access-ended";
+  await seedParentTranscript(storePath, sessionId, [header(sessionId, root), ...turn("only")]);
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
+    .db.prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
+    .run(sessionId);
+  const start = vi.spyOn(reconcile, "startSessionTranscriptIndexReconcile");
+  let checks = 0;
+  try {
+    await expect(
+      waitForSessionTranscriptRebuild(
+        { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
+        () => {
+          if (++checks > 1) {
+            throw new Error("operator access ended");
+          }
+        },
+      ),
+    ).rejects.toThrow("operator access ended");
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    start.mockRestore();
+  }
+});
 
 it.each([undefined, "last-completed"] as const)(
   "keeps the message order of imported history stored before its parents (forkFrom=%s)",

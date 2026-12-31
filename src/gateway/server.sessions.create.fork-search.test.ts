@@ -151,7 +151,11 @@ async function openSideChatWhileParentRebuilds() {
     .mockImplementation(async (id, options, signal) => {
       waiting.resolve();
       await new Promise<void>((resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        signal?.addEventListener(
+          "abort",
+          () => reject(new Error("index wait cancelled", { cause: signal.reason })),
+          { once: true },
+        );
         void rebuilt.promise.then(resolve);
       });
       return await waitForProjection(id, options, signal);
@@ -197,6 +201,7 @@ test("a side chat waits for its parent's index rebuild without holding the paren
     }),
   );
   expect(history).toContain("Launch planned");
+  expect(history).toContain("Pick a venue");
   expect(history).not.toContain("Plan a launch");
 });
 

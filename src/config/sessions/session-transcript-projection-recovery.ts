@@ -36,7 +36,7 @@ async function prepareProjectionRecovery(
 
 export async function recoverSessionTranscriptProjection(
   scope: SessionTranscriptReadScope,
-  abortSignal: AbortSignal,
+  abortSignal: AbortSignal | undefined,
   assertCurrent: () => void,
 ): Promise<void> {
   const recovery = await prepareProjectionRecovery(scope, abortSignal, assertCurrent);
@@ -67,6 +67,7 @@ export async function waitForSessionTranscriptRebuild(
   ) {
     return false;
   }
+  assertCurrent();
   startSessionTranscriptIndexReconcile(recovery.prepared);
   await waitForPreparedSessionTranscriptProjection(
     recovery.sessionId,
