@@ -18,6 +18,7 @@ import {
   GATEWAY_STORE_TEST_HELLO,
   stubGatewayStoreTestGlobals,
 } from "./gateway-store.test-support.ts";
+import { savedOutboxPrefix } from "./plugin-recovery-storage.ts";
 import { loadSettings, persistSessionToken } from "./settings.ts";
 
 const DEVICE_ID = "device-1";
@@ -57,7 +58,7 @@ describe("createApplicationGateway stored device credential", () => {
     { running: false, alias: false },
   ])(
     "forgets only the live credential and its session (running=$running, alias=$alias)",
-    ({ running, alias }) => {
+    async ({ running, alias }) => {
       const { gateway, current, clients } = createStore();
       const firstUrl = gateway.connection.gatewayUrl;
       if (running) {
@@ -75,6 +76,8 @@ describe("createApplicationGateway stored device credential", () => {
       seedIdentity();
       seedToken(gatewayUrl, "current-gateway-token");
       seedToken(otherUrl, "other-gateway-token");
+      const queues = [gatewayUrl, otherUrl].map((url) => `${savedOutboxPrefix(url, "a")}tab`);
+      queues.forEach((queue) => localStorage.setItem(queue, "{}"));
       if (alias) {
         const key = Array.from({ length: localStorage.length }, (_, index) =>
           localStorage.key(index),
@@ -99,6 +102,9 @@ describe("createApplicationGateway stored device credential", () => {
 
       expect(loadDeviceAuthToken(credential(gatewayUrl))).toBeNull();
       expect(loadDeviceAuthToken(credential(otherUrl))?.token).toBe("other-gateway-token");
+      await vi.waitFor(() =>
+        expect(queues.map((queue) => localStorage.getItem(queue))).toEqual([null, "{}"]),
+      );
       expect(localStorage.getItem(IDENTITY_KEY)).not.toBeNull();
       expect(loadSettings().token).toBe("");
       expect(gateway.hasStoredDeviceToken?.()).toBe(false);
