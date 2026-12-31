@@ -97,9 +97,8 @@ export function* scenarioHistory(
               return false;
             }
             const id = readToolOutputCallId(tail);
-            const plan = findPlan?.(id);
-            if (plan) {
-              return plan.plannedToolName === "read";
+            if (findPlan?.(id)?.plannedToolName === "read") {
+              return true;
             }
             const call = findToolCallByCallId(input, id);
             return call !== undefined && input.lastIndexOf(call) < index;

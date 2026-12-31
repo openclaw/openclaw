@@ -5055,6 +5055,26 @@ describe("qa mock openai server", () => {
           expect(outputText(response)).toBe("");
         }
       }
+      const writeSession = { client_metadata: { session_id: "write-before-retry" } };
+      const write = findToolCall(
+        await respondOpenAi(server, compactionPrompt, writeSession),
+        "write",
+      );
+      findToolCall(
+        await respondOpenAi(server, first, { ...writeSession, tools: [READ_TOOL] }),
+        "read",
+      );
+      const written = toolResult(
+        callIdOf(write, "write"),
+        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+      );
+      const sending = { ...options, ...writeSession };
+      const retried = await respondOpenAi(server, [write, ...retry(answer), written], sending);
+      expect(callArgs(findToolCall(retried, "message"))).toEqual({
+        action: "send",
+        message: answer,
+      });
+      expectNoTool(await respondOpenAi(server, [...retry(answer), write, written], sending));
       const earlier = functionCall("read", { path: "QA_MODEL_SWITCH.md" }, "read-before-retry");
       const late = toolResult("read-before-retry", "Read code: bbbbbbbb-2222");
       const delayed = [earlier, ...retry(answer), late];
