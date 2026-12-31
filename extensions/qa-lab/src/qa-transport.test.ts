@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createQaBusState } from "./bus-state.js";
+import { createQaBusWaiterStore } from "./bus-waiters.js";
 import {
   createQaStateBackedTransportAdapter,
   waitForQaTransportAccountReady,
@@ -144,14 +145,30 @@ describe("createQaStateBackedTransportAdapter", () => {
       await result;
     });
 
+    it("uses publication time even when a pending long poll consumes the remaining budget", async () => {
+      const longPoll = state.waitForCursorAdvance(1, 200, () => {
+        vi.setSystemTime(Date.now() + 2);
+        return true;
+      });
+      const pending = createAdapter(state).waitForOutbound(match);
+      await vi.advanceTimersByTimeAsync(69);
+      const reply = outbound(state, "Identity", { accountId: "sut" });
+      await longPoll;
+      await expect(pending).resolves.toEqual(reply);
+    });
+
     it("times out without a publication and stops checking the bus", async () => {
-      const assertTransportHealthy = vi.fn();
-      const pending = createAdapter(state, { assertTransportHealthy }).waitForOutbound(match);
+      const read = vi.fn(state.getSnapshot);
+      const store = createQaBusWaiterStore(read);
+      const pending = createAdapter({ ...state, waitForMatch: store.waitForMatch }).waitForOutbound(
+        match,
+      );
       const result = expect(pending).rejects.toThrow("timed out after 70ms");
       await vi.advanceTimersByTimeAsync(70);
       await result;
-      outbound(state, "Identity", { accountId: "sut" });
-      expect(assertTransportHealthy).toHaveBeenCalledOnce();
+      read.mockClear();
+      store.settle();
+      expect(read).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
     });
 
@@ -170,6 +187,21 @@ describe("createQaStateBackedTransportAdapter", () => {
       outbound(state, "Identity", { accountId: "sut", timestamp: 1 });
       await vi.advanceTimersByTimeAsync(70);
       await result;
+    });
+
+    it("checks health while the bus stays quiet", async () => {
+      const assertTransportHealthy = vi.fn();
+      const pending = createAdapter(state, { assertTransportHealthy }).waitForOutbound({
+        ...match,
+        timeoutMs: 200,
+      });
+      const result = expect(pending).rejects.toThrow("transport stopped");
+      assertTransportHealthy.mockImplementation(() => {
+        throw new Error("transport stopped");
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await result;
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it("propagates transport failure instead of accepting a matching publication", async () => {
