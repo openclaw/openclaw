@@ -9,6 +9,7 @@ import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import type { Reservation } from "./chat-outbox-admissions.ts";
 import type { QueuedChatSendResult } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
@@ -17,15 +18,22 @@ import { chatAttachmentDraftSignature } from "./composer-draft.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 const submissionActionIds = new WeakMap<Event, string>();
-type AttachmentAdmission = {
+type PendingAdmission = {
   key: string;
-  signatures: ReadonlySet<string>;
+  signatures: Set<string>;
   isCurrent(): boolean;
 };
-const pendingAttachmentAdmissions = new WeakMap<ChatHost, Set<AttachmentAdmission>>();
+const pendingAdmissions = new WeakMap<ChatHost, Set<PendingAdmission>>();
+
+type Admission = ReturnType<ReturnType<typeof chatOutboxOwner>["admissions"]["reserve"]>;
+type SubmitReservation = Reservation & {
+  ownsDraft?: (pane: ChatHost) => boolean;
+};
 
 export type ChatSubmitGuard = {
+  reservation?: Exclude<Admission, false> & SubmitReservation;
   releaseAttachments(): void;
+  preserveComposerAttachments(target: ChatHost): void;
   canRetireAttachment(attachment: ChatAttachment): boolean;
 };
 
@@ -51,6 +59,7 @@ export async function withChatSubmitHandoff(
     isCurrent: () => boolean;
     allowActiveRunSend: boolean;
     pendingSettings?: Promise<boolean>;
+    onHandoff?: () => void;
   },
   deliver: (item: ChatQueueItem) => Promise<QueuedChatSendResult>,
 ): Promise<QueuedChatSendResult> {
@@ -96,7 +105,9 @@ export async function withChatSubmitHandoff(
       }
       current = pending;
     }
-    return await deliver(current);
+    const delivery = deliver(current);
+    options.onHandoff?.();
+    return await delivery;
   } finally {
     submission?.release();
   }
@@ -108,6 +119,8 @@ export async function withChatSubmitGuard<T>(
   options: {
     action?: Event;
     attachments?: readonly ChatAttachment[];
+    kind?: "payload" | "text";
+    runId?: string;
     scope: StoredChatOutboxScope;
     isCurrent(): boolean;
   },
@@ -121,17 +134,17 @@ export async function withChatSubmitGuard<T>(
     guardKey = `${key}\0${actionId}`;
   }
   const guards = (host.chatSubmitGuards ??= new Set<string>());
-  let pending = pendingAttachmentAdmissions.get(host);
+  let pending = pendingAdmissions.get(host);
   if (
     guards.has(guardKey) ||
-    (options.attachments?.length &&
+    (options.kind !== "text" &&
+      options.attachments?.length &&
       [...(pending ?? [])].some((claim) => claim.key === key && claim.isCurrent()))
   ) {
     return undefined;
   }
-  guards.add(guardKey);
   const scopeKey = storedChatOutboxScopeKey(scope);
-  const attachments: AttachmentAdmission = {
+  const admission: PendingAdmission = {
     key,
     signatures: new Set(
       options.attachments?.map((attachment) => chatAttachmentDraftSignature("", [attachment])),
@@ -140,34 +153,63 @@ export async function withChatSubmitGuard<T>(
       options.isCurrent() &&
       storedChatOutboxScopeKey(resolveUiConversationIdentity(host, host.sessionKey)) === scopeKey,
   };
-  if (attachments.signatures.size) {
+  const reservation =
+    options.kind && options.runId
+      ? chatOutboxOwner(host).admissions.reserve(
+          scope,
+          options.runId,
+          options.kind,
+          options.kind === "payload" && admission.signatures.size
+            ? (entry: SubmitReservation) => entry.ownsDraft?.(host)
+            : undefined,
+        )
+      : undefined;
+  if (reservation === false) {
+    return undefined;
+  }
+  guards.add(guardKey);
+  if (admission.signatures.size) {
     pending ??= new Set();
-    pending.add(attachments);
-    pendingAttachmentAdmissions.set(host, pending);
+    pending.add(admission);
+    pendingAdmissions.set(host, pending);
   }
   const releaseAttachments = () => {
-    if (!pending?.delete(attachments)) {
+    if (!pending?.delete(admission)) {
       return;
     }
     if (!pending.size) {
-      pendingAttachmentAdmissions.delete(host);
+      pendingAdmissions.delete(host);
     }
   };
+  const guard: ChatSubmitGuard = {
+    reservation,
+    releaseAttachments,
+    preserveComposerAttachments: (target) => {
+      for (const claim of pendingAdmissions.get(target) ?? []) {
+        if (claim !== admission && claim.isCurrent()) {
+          for (const signature of admission.signatures) {
+            claim.signatures.delete(signature);
+          }
+        }
+      }
+    },
+    canRetireAttachment: (attachment) => {
+      const signature = chatAttachmentDraftSignature("", [attachment]);
+      return (
+        admission.isCurrent() &&
+        admission.signatures.has(signature) &&
+        ![...(pendingAdmissions.get(host) ?? [])].some(
+          (claim) => claim.isCurrent() && claim.signatures.has(signature),
+        )
+      );
+    },
+  };
   try {
-    return await run({
-      releaseAttachments,
-      canRetireAttachment: (attachment) => {
-        const signature = chatAttachmentDraftSignature("", [attachment]);
-        return (
-          attachments.isCurrent() &&
-          attachments.signatures.has(signature) &&
-          ![...(pendingAttachmentAdmissions.get(host) ?? [])].some(
-            (claim) => claim.isCurrent() && claim.signatures.has(signature),
-          )
-        );
-      },
-    });
+    return await run(guard);
   } finally {
+    if (!guard.reservation?.verify) {
+      guard.reservation?.release();
+    }
     releaseAttachments();
     guards.delete(guardKey);
   }

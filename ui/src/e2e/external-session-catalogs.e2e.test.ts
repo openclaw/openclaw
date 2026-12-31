@@ -4,7 +4,11 @@ import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import {
   actionOpacity,
   actionPointerEvents,
@@ -206,10 +210,38 @@ suite.define(() => {
         mimeType: "application/pdf",
         digest: "sha256:" + "f".repeat(64),
       };
-      await gateway.setMethodResponse("beam.owned.read", { ...snapshotPage, attachments: [file] });
-      await gateway.emitGatewayEvent("sessions.catalog.routes.changed", { generation: 1 });
+      const cards = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest(
+          "ui/src/pages/chat/components/chat-attachment-preview-strip.tsx",
+        ),
+      );
+      const files = [file, { ...file, name: "second.pdf", digest: "sha256:" + "e".repeat(64) }];
+      const reserved = thread.locator('.chat-thread-inner[aria-busy="true"]');
+      let height: number;
+      let extent: number;
+      try {
+        await gateway.setMethodResponse("beam.owned.read", { ...snapshotPage, attachments: files });
+        await gateway.emitGatewayEvent("sessions.catalog.routes.changed", { generation: 1 });
+        await cards.request;
+        await reserved.waitFor();
+        height = await reserved.evaluate((node) => node.getBoundingClientRect().height);
+        extent = await thread.evaluate((node) => node.scrollHeight);
+        expect(height).toBeGreaterThan(0);
+        expect(await thread.getByRole("button", { name: "Download brief.pdf" }).count()).toBe(0);
+      } finally {
+        cards.release();
+      }
       const downloadPdf = thread.getByRole("button", { name: "Download brief.pdf" });
       await downloadPdf.waitFor();
+      await thread.getByRole("button", { name: "Download second.pdf" }).waitFor();
+      expect(await reserved.count()).toBe(0);
+      const sizes = await thread
+        .locator(".chat-thread-inner > .chat-assistant-attachment-card--compact")
+        .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+      expect(sizes).toHaveLength(files.length);
+      expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(height);
+      expect(await thread.evaluate((node) => node.scrollHeight)).toBe(extent);
       await page.screenshot({ path: ".openclaw/tmp/beam-talk-proof/with-pdf.png" });
       expect(
         (await gateway.getRequests("beam.owned.read")).map((request) => request.params),

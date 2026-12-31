@@ -16,6 +16,34 @@ it("loads config draft recovery wording with the editor, not at startup", async 
   );
 });
 
+it("loads paused queue and failed-input review wording with their controls", async () => {
+  const { en, manager } = await loadI18n({ chat: { queue: { retry: "Erneut versuchen" } } });
+  await manager.setLocale("de");
+  const { registerChatComposerEnglish } = await import("./locales/en-chat-composer.ts");
+  registerChatComposerEnglish();
+  const queue = en.chat.queue;
+  const clear = "chat.queue.clearPausedQueue";
+  const review = "chat.queue.memoryOnlyTitle";
+  const keep = "chat.privateDraftReload.keep";
+  expect(manager.t("chat.queue.waitingReloadBlocked")).toBe(
+    "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
+  );
+  expect(manager.t(clear)).toBe(clear);
+  expect(manager.t(review)).toBe(review);
+  expect(manager.t(keep)).toBe(keep);
+
+  await import("../pages/chat/components/chat-composer-queue.tsx");
+  expect(manager.t(clear)).toBe("Clear paused messages");
+  expect(manager.t(review)).toBe(review);
+  await import("../pages/chat/components/private-composer-recovery-content.tsx");
+  registerChatComposerEnglish();
+  expect(manager.t(keep)).toBe("Keep in this tab");
+  expect(manager.t(review)).toBe("Unsent pending message");
+  expect(manager.t("chat.queue.states.waitingForReconnect")).toBe("Waiting for reconnect");
+  expect(manager.t("chat.queue.retry")).toBe("Erneut versuchen");
+  expect(en.chat.queue).toBe(queue);
+});
+
 it("loads inspector-only context copy with the panel while keeping the breakdown readable", async () => {
   const { en, manager } = await loadI18n({
     common: { health: "Gesundheit" },

@@ -3,9 +3,9 @@ import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { formatUiExternalText } from "../../../lib/format-error.ts";
-import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
   buildAssistantAttachmentUrl,
+  buildChatMediaFetchHeaders,
   isLocalAssistantAttachmentSource,
 } from "./chat-message-local-media.ts";
 import {

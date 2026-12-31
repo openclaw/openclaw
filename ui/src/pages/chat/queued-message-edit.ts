@@ -1,6 +1,6 @@
 import { registerListener } from "../../../../src/shared/listeners.js";
 import { chatQueueOrderKey, isMovableChatQueueItem } from "../../lib/chat/chat-queue-order.ts";
-import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
@@ -14,42 +14,19 @@ import {
   getChatAttachmentDataUrl,
   releaseDisplacedChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import {
-  anyChatOutboxPaneMatches,
-  readQueuedMessageById,
-  locateVisibleQueuedMessage,
-  type ChatQueueScopedSessionHost,
-} from "./chat-queue.ts";
+import type { ChatOutboxHost, QueuedMessageEdit } from "./chat-outbox-owner.projection.ts";
+import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
+import { locateVisibleQueuedMessage, type ChatQueueScopedSessionHost } from "./chat-queue.ts";
 
-export type QueuedMessageEdit = {
-  readonly agentId?: string;
-  readonly gatewayOwner: string;
-  readonly recoveryScope?: string;
-  attachments: readonly ChatAttachment[];
-  draftText: string;
-  mentions?: readonly HumanMention[];
-  id: string;
-  orderKey: number;
-  revision: number;
-  replyToId?: string;
-  readonly sessionKey: string;
-  // An inline edit belongs to the live pane even when its source has only a legacy bucket address.
-  readonly paneSessionKey: string;
-  source: ChatQueueItem;
-  sourceWasDurable: boolean;
-};
+export type { QueuedMessageEdit };
 
 type QueuedMessageEditHost = ChatQueueScopedSessionHost & {
   chatQueuedEdit?: QueuedMessageEdit | null;
 };
 
-const listeners = new WeakMap<QueuedMessageEditHost, Set<() => void>>();
+const listeners = new WeakMap<ChatOutboxHost, Set<() => void>>();
 
-export function subscribeQueuedMessageEdit(
-  host: QueuedMessageEditHost,
-  listener: () => void,
-): () => void {
+export function subscribeQueuedMessageEdit(host: ChatOutboxHost, listener: () => void): () => void {
   let subscribers = listeners.get(host);
   if (!subscribers) {
     subscribers = new Set();
@@ -58,13 +35,13 @@ export function subscribeQueuedMessageEdit(
   return registerListener(subscribers, listener);
 }
 
-export function publishQueuedMessageEdit(host: QueuedMessageEditHost): void {
+export function publishQueuedMessageEdit(host: ChatOutboxHost): void {
   for (const listener of listeners.get(host) ?? []) {
     listener();
   }
 }
 
-function currentQueuedMessageEditOwner(host: QueuedMessageEditHost) {
+function currentQueuedMessageEditOwner(host: ChatOutboxHost) {
   if (host.connected && host.client && !host.client.recoveryScopeReady) {
     return null;
   }
@@ -76,7 +53,7 @@ function currentQueuedMessageEditOwner(host: QueuedMessageEditHost) {
   };
 }
 
-type QueuedMessageEditResult = "started" | "unavailable";
+type QueuedMessageEditResult = "started" | "restored" | "unavailable";
 
 export const QUEUED_MESSAGE_EDIT_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before editing it here.";
@@ -89,37 +66,66 @@ export const QUEUED_MESSAGE_RETRY_CONFLICT_ERROR =
 export const QUEUED_MESSAGE_STEER_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before steering it.";
 
-export function activeQueuedMessageEdit(host: QueuedMessageEditHost): QueuedMessageEdit | null {
-  const edit = host.chatQueuedEdit;
-  const owner = currentQueuedMessageEditOwner(host);
-  if (
-    !edit ||
-    !owner ||
-    edit.gatewayOwner !== owner.gatewayOwner ||
-    edit.recoveryScope !== owner.recoveryScope ||
-    storedChatOutboxScopeKey(edit) !== storedChatOutboxScopeKey(owner) ||
-    !uiConversationMatches(
+export function activeQueuedMessageEdit(host: ChatOutboxHost): QueuedMessageEdit | null {
+  return ownedEdit(host, host.chatQueuedEdit);
+}
+
+function ownedEdit(host: ChatOutboxHost, edit: QueuedMessageEdit | null | undefined) {
+  const owner = edit && currentQueuedMessageEditOwner(host);
+  return edit &&
+    owner &&
+    edit.gatewayOwner === owner.gatewayOwner &&
+    edit.recoveryScope === owner.recoveryScope &&
+    storedChatOutboxScopeKey(edit) === storedChatOutboxScopeKey(owner) &&
+    uiConversationMatches(
       host,
       owner.paneSessionKey,
       edit.paneSessionKey,
       edit.agentId,
       owner.agentId,
     )
-  ) {
-    return null;
-  }
-  return edit;
+    ? edit
+    : null;
 }
 
-export function isQueuedMessageBeingEdited(
-  host: ChatQueueScopedSessionHost & Pick<QueuedMessageEditHost, "chatQueuedEdit">,
-  id: string,
-): boolean {
-  const gatewayOwner = storageTargetForGateway(host.settings?.gatewayUrl).gatewayOwner;
-  return anyChatOutboxPaneMatches(host, (pane) => {
-    const edit = activeQueuedMessageEdit(pane);
-    return edit?.id === id && edit.gatewayOwner === gatewayOwner;
-  });
+export function queuedEditSettlementTarget(
+  host: ChatOutboxHost,
+  edit: QueuedMessageEdit,
+  retain: boolean,
+  target: ChatOutboxHost,
+  findPane: (matches: (pane: ChatOutboxHost) => boolean) => ChatOutboxHost | undefined,
+) {
+  if (!retain) {
+    return target.chatQueuedEdit === edit ? target : host;
+  }
+  const available = (pane: ChatOutboxHost) =>
+    (!pane.chatQueuedEdit || pane.chatQueuedEdit === edit) && ownedEdit(pane, edit) === edit;
+  const next =
+    chatOutboxPaneBinding(target) !== null && available(target) ? target : findPane(available);
+  if (next && next.chatQueuedEdit !== edit) {
+    if (host.chatQueuedEdit === edit) {
+      host.chatQueuedEdit = null;
+    }
+    next.chatQueuedEdit = edit;
+  }
+  return next;
+}
+
+export function isQueuedMessageBeingEdited(host: ChatOutboxHost, id: string): boolean {
+  const owner = chatOutboxOwner(host);
+  const editing = (pane: ChatOutboxHost) => activeQueuedMessageEdit(pane)?.id === id;
+  return Boolean(
+    owner.admissions.pending(id)?.sourceId || editing(host) || owner.findPane(editing),
+  );
+}
+
+function isEditableQueuedItem(item: ChatQueueItem): boolean {
+  return (
+    isMovableChatQueueItem(item) &&
+    !item.localCommandName &&
+    !item.attachmentStorageError &&
+    !item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))
+  );
 }
 
 export function beginQueuedMessageEdit(
@@ -127,30 +133,45 @@ export function beginQueuedMessageEdit(
   id: string,
 ): QueuedMessageEditResult {
   const owner = currentQueuedMessageEditOwner(host);
-  const item = locateVisibleQueuedMessage(host, id)?.item;
+  const outbox = chatOutboxOwner(host);
+  let item = locateVisibleQueuedMessage(host, id)?.item;
   if (
     !owner ||
     !item ||
-    !isMovableChatQueueItem(item) ||
-    Boolean(item.attachmentStorageError) ||
-    Boolean(item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))) ||
-    item.localCommandName ||
+    !isEditableQueuedItem(item) ||
+    host.chatQueuedEdit?.verify ||
     activeQueuedMessageEdit(host) ||
     isQueuedMessageBeingEdited(host, id)
   ) {
     return "unavailable";
   }
+  const save = outbox.admissions.verifyForMutation(id);
+  if (save === "unverified") {
+    return "unavailable";
+  }
+  const draft = outbox.failedDraft(id);
+  if (save === "missing") {
+    if (!draft) {
+      return "restored";
+    }
+    item = locateVisibleQueuedMessage(host, id)?.item;
+    if (!item || !isEditableQueuedItem(item)) {
+      return "unavailable";
+    }
+  }
   host.chatQueuedEdit = {
     ...owner,
-    attachments: item.attachments ?? [],
-    draftText: item.text,
-    mentions: item.mentions,
+    ...(draft ?? {
+      attachments: item.attachments ?? [],
+      draftText: item.text,
+      mentions: item.mentions,
+    }),
     id,
     orderKey: chatQueueOrderKey(item),
     revision: 0,
     ...(item.replyToId ? { replyToId: item.replyToId } : {}),
     source: { ...item },
-    sourceWasDurable: chatOutboxOwner(host).durable(host, id) !== undefined,
+    sourceWasDurable: outbox.durable(host, id) !== undefined,
   };
   publishQueuedMessageEdit(host);
   return "started";
@@ -173,7 +194,8 @@ export function updateQueuedMessageEdit(
 }
 
 export function cancelQueuedMessageEdit(host: QueuedMessageEditHost): boolean {
-  if (!activeQueuedMessageEdit(host)) {
+  const edit = activeQueuedMessageEdit(host);
+  if (!edit || edit.verify?.() === "unverified") {
     return false;
   }
   host.chatQueuedEdit = null;
@@ -182,17 +204,20 @@ export function cancelQueuedMessageEdit(host: QueuedMessageEditHost): boolean {
 }
 
 export function retireEditedQueuedMessageSource(
-  host: QueuedMessageEditHost,
+  host: ChatOutboxHost,
   admittedDurably: boolean,
-  nextAttachments: readonly ChatAttachment[] = [],
-  editOverride?: QueuedMessageEdit,
+  replacement: ChatQueueItem,
+  edit: QueuedMessageEdit,
+  revision: number | undefined,
+  recoveredEditor?: ChatOutboxHost,
 ): void {
-  const edit = editOverride ?? activeQueuedMessageEdit(host);
-  if (!edit || (editOverride && host.chatQueuedEdit !== edit)) {
+  const editor = recoveredEditor ?? host;
+  const unchanged = edit.revision === revision;
+  if (editor.chatQueuedEdit !== edit && !(recoveredEditor && admittedDurably && unchanged)) {
     return;
   }
   if (!admittedDurably) {
-    const source = readQueuedMessageById(host, edit.id);
+    const source = chatOutboxOwner(host).locate(host, edit.id)?.item;
     if (
       edit.sourceWasDurable ||
       chatOutboxOwner(host).durable(host, edit.id) !== undefined ||
@@ -202,8 +227,14 @@ export function retireEditedQueuedMessageSource(
       return;
     }
   }
-  host.chatQueuedEdit = null;
+  if (editor.chatQueuedEdit === edit) {
+    editor.chatQueuedEdit = unchanged
+      ? null
+      : { ...edit, id: replacement.id, source: replacement, sourceWasDurable: admittedDurably };
+  }
   chatOutboxOwner(host).remove(host, edit.id);
-  releaseDisplacedChatAttachmentPayloads(edit.attachments, [nextAttachments]);
-  publishQueuedMessageEdit(host);
+  if (unchanged) {
+    releaseDisplacedChatAttachmentPayloads(edit.attachments, [replacement.attachments ?? []]);
+  }
+  publishQueuedMessageEdit(editor);
 }

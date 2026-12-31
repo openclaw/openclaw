@@ -5,7 +5,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import type { MessageContentItem } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { attachmentContextCopyRef } from "./chat-attachment-context-copy.ts";
-import { AttachmentFileIcon } from "./chat-attachment-file-icon-solid.tsx";
+import { AttachmentFavicon } from "./chat-attachment-favicon.tsx";
 import { omittedMediaReason } from "./chat-message-media-projection.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
@@ -65,10 +65,9 @@ export function AssistantAttachmentStatusCard(
     >
       <div class="chat-assistant-attachment-card__header">
         <div class="chat-assistant-attachment-card__identity">
-          <AttachmentFileIcon
+          <AttachmentFavicon
             filename={props.label}
             mimeType={props.mimeType}
-            mode="preview-with-favicon"
             unavailable={unavailable()}
           />
           <span class="chat-assistant-attachment-card__details">

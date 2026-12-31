@@ -49,6 +49,13 @@ type ComposerOwnerScope = {
   recoveryScope: string;
   scopeKey: string;
 };
+function sameComposerAddress(a: ComposerOwnerScope, b: ComposerOwnerScope) {
+  return (
+    a.gatewayOwner === b.gatewayOwner &&
+    a.recoveryScope === b.recoveryScope &&
+    a.scopeKey === b.scopeKey
+  );
+}
 const composerPresentations = new WeakMap<ApplicationContext, Set<ChatPaneComposerHandoff>>();
 
 export class ChatPaneComposerHandoff {
@@ -140,22 +147,17 @@ export class ChatPaneComposerHandoff {
       return undefined;
     }
     const custody = this.custody;
-    const resolveOwner = () => {
+    const resolveOwner = (includeRestored?: "restored") => {
       const candidates = [this, ...[...this.presentations].toReversed()];
       for (const candidate of candidates) {
         if (
           !this.presentations.has(candidate) ||
           !candidate.ownsComposer ||
-          candidate.custody !== custody
+          (candidate.custody !== custody && !includeRestored)
         ) {
           continue;
         }
-        const current = candidate.currentScope();
-        if (
-          current &&
-          (current.owner === scope.owner || current.owner.recoveryScopeReady) &&
-          candidate.matchesScope({ ...scope, owner: current.owner })
-        ) {
+        if (candidate.matchesScope(scope, true)) {
           return candidate.host.state();
         }
       }
@@ -215,21 +217,17 @@ export class ChatPaneComposerHandoff {
       );
   }
 
-  private matchesScope(scope: ComposerOwnerScope | null): boolean {
+  private matchesScope(scope: ComposerOwnerScope | null, allowReconnect = false): boolean {
     const captured = this.scope;
     const current = this.currentScope();
     return Boolean(
       scope &&
       captured &&
       current &&
-      current.owner === scope.owner &&
-      captured.gatewayOwner === scope.gatewayOwner &&
-      captured.recoveryScope === scope.recoveryScope &&
-      captured.scopeKey === scope.scopeKey &&
+      (current.owner === scope.owner || (allowReconnect && current.owner.recoveryScopeReady)) &&
       (current.owner === captured.owner || current.owner.recoveryScopeReady) &&
-      current.gatewayOwner === captured.gatewayOwner &&
-      current.recoveryScope === captured.recoveryScope &&
-      current.scopeKey === captured.scopeKey,
+      sameComposerAddress(captured, scope) &&
+      sameComposerAddress(current, captured),
     );
   }
 
@@ -299,10 +297,10 @@ export function restorePaneStagedAttachments(
   paneId: string,
   state: ChatPageHost,
   owner: ChatAttachmentGatewayOwner,
-): void {
+): number | undefined {
   const restored = context.chatAttachmentHandoff.consume(handoffKey(paneId, state, owner));
   if (!restored) {
-    return;
+    return undefined;
   }
   const current =
     restored.draftRevision === undefined ||
@@ -340,6 +338,7 @@ export function restorePaneStagedAttachments(
       ...Object.values(state.chatComposerFallbackByScope).map((fallback) => fallback.attachments),
     ],
   );
+  return current ? restored.draftRevision : undefined;
 }
 
 export function preparePaneStagedAttachments(

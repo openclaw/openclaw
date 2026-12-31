@@ -1,5 +1,6 @@
-import { onTestFinished, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   registerChatAttachmentPayload,
@@ -38,6 +39,37 @@ export function createDeliveryAttachmentBatch() {
   });
   onTestFinished(() => releaseChatAttachmentPayloads(attachments));
   return { attachments, dataUrls };
+}
+
+export function interruptQueueReadback(
+  host: Parameters<typeof storageTargetForComposer>[0],
+  text: string,
+  missing = false,
+) {
+  const key = storageTargetForComposer(host).key;
+  const read = sessionStorage.getItem.bind(sessionStorage);
+  const write = sessionStorage.setItem.bind(sessionStorage);
+  let attempted = false;
+  const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+    if (target === key && value.includes('"text":' + JSON.stringify(text))) {
+      attempted = true;
+      if (missing) {
+        return;
+      }
+    }
+    write(target, value);
+  });
+  const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+    if (attempted && target === key) {
+      throw new Error("Queue readback unavailable");
+    }
+    return read(target);
+  });
+  return () => {
+    reader.mockRestore();
+    writer.mockRestore();
+    expect(attempted).toBe(true);
+  };
 }
 
 export function reloadChatDocumentStorage(attachments: readonly ChatAttachment[]): void {

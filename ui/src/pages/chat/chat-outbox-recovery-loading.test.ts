@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
-import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
+import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.runtime.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";

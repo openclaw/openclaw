@@ -8,6 +8,15 @@ import {
   type AssistantMediaContext,
 } from "../../../app/assistant-media.ts";
 
+export function buildChatMediaFetchHeaders(authToken: string | null | undefined): Headers {
+  const headers = new Headers();
+  const token = authToken?.trim();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  return headers;
+}
+
 export function isLocalAssistantAttachmentSource(source: string): boolean {
   const trimmed = source.trim();
   if (/^\/(?:__openclaw__|media|api\/chat\/media\/outgoing)\//.test(trimmed)) {

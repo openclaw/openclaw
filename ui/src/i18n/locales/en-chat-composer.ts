@@ -208,16 +208,24 @@ const catalog = {
         "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
       reviewEdit: "Review edit",
       reloadBlocked: "Save or cancel your queued message edit before reloading.",
+      waitingReloadBlocked:
+        "Keep this tab open while your messages are being saved. If you left the chat, reopen the original conversation.",
+      pausedReloadBlocked:
+        "Reopen the conversation and choose Resume or Clear paused before reloading.",
+      pausedUpdateBlocked: "Review your paused message before reloading OpenClaw.",
+      saveUnverified:
+        "Couldn’t confirm whether your message was saved. Keep this tab open and check the queue before sending again.",
+      editPendingSave:
+        "Your browser hasn’t confirmed this message was saved. Keep this tab open and try Edit again shortly.",
+      editUnverified:
+        "Couldn’t confirm whether your edit was saved. Keep this tab open. Choose Send message in the editor to check again.",
       memoryOnlyReloadBlocked:
         "This pending message is only saved in this tab. Keep it open until the message is sent, or copy it before discarding and reloading.",
+      memoryOnlySwitchBack:
+        "Keep this tab open. Switch back to the original account to review your message. If a save is pending, reopen the original conversation.",
+      memoryOnlyReconnect:
+        "Keep this tab open. Reconnect to the original account to review your message. If a save is pending, reopen the original conversation.",
       memoryOnlyReview: "Review pending input",
-      memoryOnlyTitle: "Unsent pending message",
-      memoryOnlyDescription:
-        "This pending message stays only in this tab. Copy its text or download its attachments before discarding the local copy to refresh. Discarding does not cancel a message already received by the Gateway.",
-      memoryOnlyText: "Message text",
-      memoryOnlyDiscard: "Discard local copy and refresh",
-      memoryOnlyChanged:
-        "This message changed or is being edited. It hasn’t been discarded. Review it again before refreshing.",
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
@@ -234,32 +242,13 @@ const catalog = {
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
+      retryQueuedMessageAt: "{action} {position} of {count}",
       discard: "Discard",
       discardPendingMessage:
         "Discard this local copy. This does not cancel a message already received by the Gateway.",
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
-      resume: "Resume",
-      resumePaused: "Resume paused",
-      clearPaused: "Clear paused",
-      clearPausedQueue: "Clear paused messages",
-      removeQueuedMessage: "Remove queued message",
-      reorderQueuedMessage: "Reorder queued message with the arrow keys",
-      reorderUnavailable: "This message holds its place and cannot be reordered",
-      editQueuedMessage: "Edit queued message",
-      moreActions: "More queued message actions",
-      cancelEdit: "Cancel editing and keep the queued message",
       states: {
-        followup: "Queued",
-        waitingForAutomation: "Waiting for automation to finish",
-        waitingForBackground: "Waiting for background work to finish",
-        blockedByReview:
-          "Queue paused. Review or discard the earlier held message in the conversation.",
-        pausedByStop: "Queue paused",
-        somePausedByStop: "{count} paused",
-        paused: "Paused",
-        pausedByStopReason: "You requested a stop",
-        runningCommand: "Running command",
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
@@ -334,12 +323,7 @@ const catalog = {
       download: "Download",
       expand: "Open {filename} in the side panel",
       open: "Open",
-      chooseLinkedFile: "Browse Files to choose “{path}”. This attachment stays open.",
       previewUnavailable: "Preview unavailable",
-      textPreviewUnavailable:
-        "Could not preview this file. Text previews require UTF-8 files up to 256 KiB. Download it to read the full file.",
-      htmlPreviewUnavailable:
-        "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
       emptyFile: "OpenClaw can’t attach empty files.",
       readFailed: "Couldn’t attach this file. Try adding it again.",
       imagesOnly: "Side chat accepts image attachments only.",
@@ -349,11 +333,6 @@ const catalog = {
       openOriginal: "Open original",
       compressionRequired: "Video is too large to send. Compress a copy or remove it.",
       compressingVideo: "Compressing video…",
-      compressToFit: "Compress to fit",
-      retryCompression: "Retry compression",
-      retryCompressionForAttachment: "{action} for attachment {position} of {count}: {name}",
-      compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
-      compressing: "Compressing · {progress}%",
       compressionUnsupported:
         "This browser can’t compress this video. Attach a smaller video instead.",
       compressionTooLarge: "Video is still too large. Try a smaller file.",
@@ -384,22 +363,8 @@ const catalog = {
       blocked:
         "This page can’t refresh while you have an unsent Incognito draft. Review the draft first.",
       review: "Review private draft",
-      title: "Unsent Incognito draft",
-      description:
-        "This draft stays only in this tab. Copy its text or download its attachments before discarding it to refresh. Keeping this tab open leaves the draft unchanged.",
-      text: "Draft text",
-      copy: "Copy text",
-      goal: "This draft includes an unsent goal change.",
-      reading:
-        "Some attachments are still being read. Keep this tab open, then review the draft again when they finish.",
       changed:
         "The draft changed while you were reviewing it. It has not been discarded; review the current draft before refreshing.",
-      copyFailed: "Couldn’t copy the text. Select it in the text field and copy it manually.",
-      attachmentUnavailable:
-        "This attachment is no longer available to download. Keep the draft open and recover the original file before discarding it.",
-      download: "Download {name}",
-      discard: "Discard this draft and refresh",
-      keep: "Keep in this tab",
       unavailable:
         "The private draft could not be opened. It remains in this tab; try Review private draft again.",
     },

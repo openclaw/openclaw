@@ -28,6 +28,7 @@ import type {
   QueuedChatStorageMode,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { deferResumedChatQueueItem } from "./chat-outbox-resume.ts";
 import {
   chatProviderReviewRow,
   storedChatProviderReviewRow,
@@ -40,6 +41,7 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
+  chatSendActiveRun,
   chatSendHoldReason,
   storedChatSendHoldReason,
   surfaceChatDeliveryFailure,
@@ -65,8 +67,8 @@ export function chatSendJoinsRun(
   if (!canJoinRun || finishing || (!hasDirectSessionRun(host) && !isChatBusy(host))) {
     return undefined;
   }
-  const ids = host.chatRunId ? [host.chatRunId] : chatProviderReviewRow(host)?.activeRunIds;
-  return runId && ids?.includes(runId) ? undefined : true;
+  const { activeRunId, ids } = chatSendActiveRun(host);
+  return runId && (activeRunId === runId || ids?.includes(runId)) ? undefined : true;
 }
 
 export function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
@@ -316,6 +318,9 @@ export function finishChatDeliveryAdmission(
   if (!hasValidQueuedRoutingSessionKey(current, scope)) {
     return setState("held", t("chat.queue.destinationMismatch")) ? "pending" : storageFailed();
   }
+  if (options?.resumeGoal && (!located.durable || !options.resumeGoal(host, located.durable))) {
+    return "reselect";
+  }
   if (
     (options?.retryAbortedAttempt
       ? current.sendState !== "held" ||
@@ -323,7 +328,8 @@ export function finishChatDeliveryAdmission(
         !sameQueuedDeliveryVersion(current, item)
       : current.sendState === "held") ||
     isQueuedMessageBeingEdited(host, current.id) ||
-    parkedChatQueueRows(host, scope)?.has(current.id)
+    parkedChatQueueRows(host, scope)?.has(current.id) ||
+    deferResumedChatQueueItem(host, scope, current, options)
   ) {
     return "pending";
   }
@@ -350,7 +356,7 @@ export function finishChatDeliveryAdmission(
       : storageFailed();
   }
   const sendsDuringActiveRun = Boolean(current.queueMode || options?.allowActiveRunSend);
-  if (
+  const blocked =
     (routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason)(
       host,
       route,
@@ -360,7 +366,9 @@ export function finishChatDeliveryAdmission(
     chatOutboxOwner(host).admissions.has(scope) ||
     (options?.routingSessionKey &&
       !options.verifyBackgroundRetry &&
-      !routeVisible(current.agentId)) ||
+      !routeVisible(current.agentId));
+  if (
+    blocked ||
     (!sendsDuringActiveRun &&
       (!current.sendAttempts || options?.retryAbortedAttempt) &&
       routeVisible(current.agentId) &&
@@ -368,6 +376,9 @@ export function finishChatDeliveryAdmission(
         (options?.idleConfirmed ? hasDirectSessionRun(host) : canSteerSessionTurn(host)) ||
         (refresh && getAcceptedChatHistorySession(host)?.hasActiveRun)))
   ) {
+    if (!blocked) {
+      options?.onTurnBlocked?.();
+    }
     if (
       options?.retryAbortedAttempt ||
       (current.retryLifecycleRevision !== undefined && !current.offlineTarget)
@@ -418,6 +429,8 @@ export async function settleDeliverySettings(
       },
     );
   const consumed = new Set<Promise<boolean>>();
+  const repairIsCurrent = repair && captureChatConnectionOwner(host);
+  const sessions = host.sessions;
   const readPending =
     routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
   let pendingSettings =
@@ -451,10 +464,12 @@ export async function settleDeliverySettings(
     consumed.add(pendingSettings);
     current = readQueuedMessageById(host, item.id);
     if (
-      repair &&
-      (!options?.refreshTarget ||
-        !host.connected ||
-        !matchesChatSendTarget(host, options.refreshTarget.history) ||
+      repairIsCurrent &&
+      (!repairIsCurrent() ||
+        host.sessions !== sessions ||
+        (options?.refreshTarget
+          ? !matchesChatSendTarget(host, options.refreshTarget.history)
+          : !options?.resumeGoal || !routeVisible()) ||
         !current ||
         !sameQueuedDeliveryVersion(current, item) ||
         isQueuedMessageBeingEdited(host, item.id))

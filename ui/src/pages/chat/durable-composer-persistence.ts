@@ -3,9 +3,9 @@ import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { StoredAttachment } from "../../lib/chat/attachment-storage.ts";
 import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
 import type {
+  DurableChatComposerSnapshot,
   DurableComposerDraft,
   DurableComposerDraftScope,
-  writeDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
   loadDurableComposerStore,
@@ -17,15 +17,7 @@ import { draftRecordKey as durableComposerScopeIdentity } from "../../lib/chat/c
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
 import { generateAttachmentId, getChatAttachmentStorageData } from "./attachment-payload-store.ts";
 
-export type DurableChatComposerSnapshot = Omit<
-  DurableComposerDraft,
-  "attachments" | "questionDrafts"
-> &
-  Parameters<typeof writeDurableComposerDraft>[2] & {
-    scope: DurableComposerDraftScope;
-    storedAttachments: StoredAttachment[] | null;
-    storedGoalAttachments?: StoredAttachment[] | null;
-  };
+export type { DurableChatComposerSnapshot } from "../../lib/chat/composer-draft-store.runtime.ts";
 
 type RestoreBaseline = {
   scope: DurableComposerDraftScope;
@@ -115,37 +107,11 @@ export async function hydrateDurableComposerAttachments(
 }
 
 export async function writeDurableComposerSnapshot(snapshot: DurableChatComposerSnapshot) {
-  const payloadUnavailable = snapshot.storedAttachments === null;
   const store = await loadDurableComposerStore().catch(() => undefined);
-  if (!store) {
-    return { result: { status: "storage-failed" as const }, payloadUnavailable };
-  }
-  const preserveText = !payloadUnavailable || snapshot.consumeDictation !== undefined;
-  const result = await store.writeDurableComposerDraft(
-    snapshot.scope,
-    {
-      revision: snapshot.revision,
-      ...(snapshot.attachmentVersion !== undefined
-        ? { attachmentVersion: snapshot.attachmentVersion }
-        : {}),
-      text: preserveText ? snapshot.text : "",
-      ...(snapshot.mentions?.length && preserveText ? { mentions: snapshot.mentions } : {}),
-      ...(snapshot.goalMode ? { goalMode: snapshot.goalMode } : {}),
-      ...(snapshot.replyTarget ? { replyTarget: snapshot.replyTarget } : {}),
-      ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
-      ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
-      attachments: snapshot.storedAttachments ?? [],
-      goalAttachments: snapshot.storedGoalAttachments ?? undefined,
-    },
-    {
-      expectedRevision: snapshot.expectedRevision,
-      ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
-      ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
-      writeId: snapshot.writeId,
-      ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
-    },
-  );
-  return { result, payloadUnavailable };
+  const result = store
+    ? await store.writeDurableComposerDraft(...store.durableComposerWriteArgs(snapshot))
+    : { status: "storage-failed" as const };
+  return { result, payloadUnavailable: snapshot.storedAttachments === null };
 }
 
 export class DurableChatComposerPersistence {

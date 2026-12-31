@@ -1,5 +1,10 @@
 import { chatQueueOrderKey } from "../../lib/chat/chat-queue-order.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatQueueItem,
+  ChatReplyTarget,
+  HumanMention,
+} from "../../lib/chat/chat-types.ts";
 import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
 import {
   outboxPayloadMatchesOwner,
@@ -13,12 +18,31 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
 
+export type QueuedMessageEdit = {
+  readonly agentId?: string;
+  readonly gatewayOwner: string;
+  readonly recoveryScope?: string;
+  attachments: readonly ChatAttachment[];
+  draftText: string;
+  mentions?: readonly HumanMention[];
+  id: string;
+  orderKey: number;
+  revision: number;
+  replyToId?: string;
+  replyTarget?: ChatReplyTarget | null;
+  readonly sessionKey: string;
+  readonly paneSessionKey: string;
+  source: ChatQueueItem;
+  sourceWasDurable: boolean;
+  verify?: () => "admitted" | "missing" | "unverified";
+};
+
 export type ChatOutboxHost = ChatComposerScope & {
   chatQueue: ChatQueueItem[];
   sessionKey: string;
   chatSending?: boolean;
   chatSendingScopeKey?: string | null;
-  chatQueuedEdit?: { id: string } | null;
+  chatQueuedEdit?: QueuedMessageEdit | null;
   outboxRecovery?: ChatOutboxReloadBinding;
 };
 
@@ -79,34 +103,6 @@ export function hasWaitingModelProjection(
       .get(key)
       ?.queue.some((item) => item.id === id && item.sendState === "waiting-model"),
   );
-}
-
-export function retainedOutboxAttachmentIds<Host extends { chatQueue: ChatQueueItem[] }>(
-  hosts: ReadonlyMap<Host, ChatOutboxHostProjection>,
-  live: ReadonlyMap<string, ReadonlyMap<string, { item: ChatQueueItem }>>,
-  volatile: ReadonlyMap<string, { item: ChatQueueItem }>,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  const include = (item: ChatQueueItem) => {
-    for (const attachment of item.attachments ?? []) {
-      ids.add(attachment.id);
-    }
-  };
-  for (const [host, state] of hosts) {
-    host.chatQueue.forEach(include);
-    for (const { queue } of state.byScope.values()) {
-      queue.forEach(include);
-    }
-  }
-  for (const entries of live.values()) {
-    for (const { item } of entries.values()) {
-      include(item);
-    }
-  }
-  for (const { item } of volatile.values()) {
-    include(item);
-  }
-  return ids;
 }
 
 export function reconcileChatOutboxProjection(

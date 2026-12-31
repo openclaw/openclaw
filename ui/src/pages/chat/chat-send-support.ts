@@ -50,6 +50,12 @@ import {
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
+export function chatSendActiveRun(host: ChatHost) {
+  const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
+  const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
+  return { activeRunId, ids };
+}
+
 export function chatOfflineQueueStorageError(): string {
   return t("chat.queue.storageFailed");
 }

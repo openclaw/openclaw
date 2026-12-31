@@ -22,6 +22,7 @@ import {
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
 import { restoreGoalDraft, storeGoalDraft } from "./goal-draft.ts";
+import { nextDraftRevision } from "./outbox-store-draft-state.ts";
 import { parseStoredChatOutboxScope, storedChatOutboxScopeKey } from "./outbox-store.ts";
 
 export type {
@@ -740,4 +741,83 @@ export async function retireDurableComposerDrafts(
     return { status: "completed" };
   });
   return result.status;
+}
+
+export type DurableChatComposerSnapshot = Omit<
+  DurableComposerDraft,
+  "attachments" | "questionDrafts"
+> &
+  Parameters<typeof writeDurableComposerDraft>[2] & {
+    scope: DurableComposerDraftScope;
+    storedAttachments: StoredAttachment[] | null;
+    storedGoalAttachments?: StoredAttachment[] | null;
+  };
+
+export async function retireSubmittedComposerDraft(
+  durable: DurableChatComposerSnapshot,
+  expectedDraftRevision: number,
+  sent: { replyTarget: boolean; keepReferences: boolean; recalled: boolean },
+) {
+  const draftRevision = nextDraftRevision(expectedDraftRevision);
+  const writeId = `admitted:${durable.writeId}`;
+  const attachments = sent.keepReferences
+    ? (durable.storedAttachments?.filter((attachment) => attachment.workContext) ?? [])
+    : [];
+  const attachmentVersion = attachments.length ? writeId : undefined;
+  const remaining: Parameters<typeof writeDurableComposerDraft>[1] = sent.recalled
+    ? durableComposerWriteArgs({
+        ...durable,
+        revision: draftRevision,
+        attachmentVersion,
+        storedAttachments: attachments,
+        replyTarget: sent.replyTarget ? undefined : durable.replyTarget,
+      })[1]
+    : { revision: draftRevision, text: "", attachments, attachmentVersion };
+  const result = await writeDurableComposerDraft(durable.scope, remaining, {
+    writeId,
+    expectedRevision: durable.revision,
+    expectedWriteId: durable.writeId,
+  });
+  return result.status === "persisted"
+    ? {
+        draft: remaining.text,
+        mentions: remaining.mentions,
+        goalMode: remaining.goalMode,
+        replyTarget: remaining.replyTarget,
+        attachmentVersion: remaining.attachmentVersion,
+        draftRevision,
+        expectedDraftRevision,
+      }
+    : undefined;
+}
+
+export function durableComposerWriteArgs(
+  snapshot: DurableChatComposerSnapshot,
+): Parameters<typeof writeDurableComposerDraft> {
+  const payloadUnavailable = snapshot.storedAttachments === null;
+  const preserveText = !payloadUnavailable || snapshot.consumeDictation !== undefined;
+  return [
+    snapshot.scope,
+    {
+      revision: snapshot.revision,
+      ...(snapshot.attachmentVersion !== undefined
+        ? { attachmentVersion: snapshot.attachmentVersion }
+        : {}),
+      text: preserveText ? snapshot.text : "",
+      ...(snapshot.mentions?.length && preserveText ? { mentions: snapshot.mentions } : {}),
+      ...(snapshot.goalMode ? { goalMode: snapshot.goalMode } : {}),
+      ...(snapshot.replyTarget ? { replyTarget: snapshot.replyTarget } : {}),
+      ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
+      ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
+      attachments: snapshot.storedAttachments ?? [],
+      goalAttachments: snapshot.storedGoalAttachments ?? undefined,
+    },
+    {
+      expectedRevision: snapshot.expectedRevision,
+      ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
+      ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
+      writeId: snapshot.writeId,
+      ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
+    },
+  ];
 }

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, merge, Show } from "solid-js";
+import { createMemo, lazy, merge, Show } from "solid-js";
 import {
   readRunFailureNotice,
   type RunFailureNotice,
@@ -7,11 +7,18 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { loadChatPendingInputs } from "./chat-pending-inputs.ts";
 import type { ChatProps, ChatViewFrame } from "./chat-view-frame.ts";
-import { CompactAttachmentCard } from "./components/chat-attachment-card-solid.tsx";
+import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { MessageImages } from "./components/chat-message-deferred.tsx";
 import { ChatNotice } from "./components/chat-notice-view.tsx";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { ChatThread } from "./components/chat-thread-view.tsx";
+
+const CatalogAttachmentCards = lazy(
+  () => import("./components/chat-attachment-preview-strip.tsx"),
+  {
+    export: "CatalogAttachmentCards",
+  },
+);
 
 export type ChatTranscriptInput = {
   props: ChatProps;
@@ -54,6 +61,7 @@ export function ChatTranscriptCompanion(
 }
 
 const SAVED_INPUT_HISTORY_HEIGHT_PX = 44;
+const CATALOG_FILE_CARD_HEIGHT_PX = 44 + 2 * (14 + 1);
 
 export function ChatTranscript(input: ChatTranscriptInput) {
   const filtering = createMemo(() =>
@@ -124,31 +132,24 @@ export function ChatTranscript(input: ChatTranscriptInput) {
             </figure>
           )}
         </Show>
-        <For each={input.props.catalogAttachments}>
-          {(file) => {
-            const [pending, setPending] = createSignal(false);
-            const download = async () => {
-              setPending(true);
-              try {
-                await input.props.onDownloadCatalogAttachment?.(file);
-              } finally {
-                setPending(false);
-              }
-            };
-            return (
-              <div class="chat-thread-inner">
-                <CompactAttachmentCard
-                  kind="document"
-                  label={file.name}
-                  mimeType={file.mimeType}
-                  sizeBytes={file.sizeBytes}
-                  downloadPending={pending()}
-                  onDownload={() => void download()}
+        <Show when={input.props.catalogAttachments?.length}>
+          {(count) => (
+            <ChatLazyBoundary
+              fallback={
+                <div
+                  class="chat-thread-inner"
+                  aria-busy="true"
+                  style={{ height: `${count() * CATALOG_FILE_CARD_HEIGHT_PX}px` }}
                 />
-              </div>
-            );
-          }}
-        </For>
+              }
+            >
+              <CatalogAttachmentCards
+                files={input.props.catalogAttachments}
+                onDownload={input.props.onDownloadCatalogAttachment}
+              />
+            </ChatLazyBoundary>
+          )}
+        </Show>
       </ChatThread>
     </>
   );

@@ -397,6 +397,7 @@ it.each(["before", "after"] as const)(
     }
     expect(host.chatQueue).toHaveLength(2);
     const sourceId = host.chatQueue[0]!.id;
+    const visibleId = host.chatQueue[1]!.id;
     const selection = switchChatModel(host, `openai/${model}`);
     beginQueuedMessageEdit(host, sourceId);
     updateQueuedMessageEdit(host, "Revised meeting notes");
@@ -418,7 +419,7 @@ it.each(["before", "after"] as const)(
       if (timing === "after") {
         await handleAbortChat(host, { scope: "session", preserveDraft: true });
       }
-      clearChatQueue(host);
+      clearChatQueue(host, [visibleId]);
       expect(host.chatQueue, "Clear must preserve the failed edit").toMatchObject([
         { text: "Revised meeting notes", sendState: "failed", sendAttempts: 0 },
       ]);

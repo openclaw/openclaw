@@ -26,6 +26,7 @@ import { removeQueuedMessage } from "./chat-queue.ts";
 import {
   flushChatQueueForEvent,
   moveQueuedChatMessage,
+  resumeChatQueue,
   resumeStoredChatOutboxes,
   retryQueuedChatMessage,
   steerQueuedChatMessage,
@@ -38,6 +39,7 @@ import { splitUnreadSteers } from "./chat-unread-steers.ts";
 import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 
 type TestChatHost = ReturnType<typeof makeChatHost>;
@@ -307,6 +309,41 @@ describe("chat submission handoff", () => {
     }
     return submission;
   }
+
+  it("parks an admitted click stopped during input handoff until explicit Resume", async () => {
+    const send = vi.fn((params: unknown) => ({
+      runId: requireRecord(params, "send").idempotencyKey,
+      status: "ok",
+      messageSeq: 1,
+    }));
+    const host = makeChatHost({
+      chatMessage: "Not yet on the wire",
+      requestHandlers: {
+        "chat.history": idleChatHistory(),
+        "chat.send": send,
+        "sessions.abort": {},
+      },
+    });
+    let runId: string | undefined;
+    await submitAcrossBrowserInput(host, async (queued) => {
+      runId = queued.sendRunId;
+      expect(host.chatQueue[0]?.sendState).toBe("submitting");
+      host.chatMessage = "New draft";
+      await handleAbortChat(host, { scope: "session", preserveDraft: true });
+    });
+    await flushChatQueueForEvent(host);
+    expect(send).not.toHaveBeenCalled();
+    expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+      { text: "Not yet on the wire", sendRunId: runId, sendAttempts: 0 },
+    ]);
+    resumeChatQueue(host);
+    await waitForFast(() => expect(send).toHaveBeenCalledOnce());
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      message: "Not yet on the wire",
+      idempotencyKey: runId,
+    });
+    expect(host.chatMessage).toBe("New draft");
+  });
 
   it("starts normally when history confirms idle during the input yield", async () => {
     const idle = idleChatHistory();

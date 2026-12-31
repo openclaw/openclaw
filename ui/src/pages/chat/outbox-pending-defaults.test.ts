@@ -6,7 +6,7 @@ import {
   discardChatOutboxRecovery,
   restoreChatOutboxRecovery,
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
-import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.ts";
+import { readChatOutboxRecovery } from "../../lib/chat/outbox-recovery.runtime.ts";
 import type { StoredComposerSession } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";

@@ -7,7 +7,7 @@ import {
   captureChatOutboxRecoveryDestination as destinationFor,
   restoreChatOutboxRecovery as restore,
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
-import { readChatOutboxRecovery as recovery } from "../../lib/chat/outbox-recovery.ts";
+import { readChatOutboxRecovery as recovery } from "../../lib/chat/outbox-recovery.runtime.ts";
 import { listStoredChatOutboxes as outboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission as capture,
@@ -138,6 +138,18 @@ it.each(["recovery", "direct"])(
     ]);
   },
 );
+
+it("checks other accounts for transfer claims only when legacy rows exist", () => {
+  const { host } = fixture();
+  const other = seedUnowned(host, "account-b");
+  const read = vi.spyOn(sessionStorage, "getItem");
+  expect(recovery(host)).toEqual({ entries: [], blocked: false });
+  expect(read).not.toHaveBeenCalledWith(other.key);
+
+  seedUnowned(host);
+  expect(recovery(host).entries).toHaveLength(1);
+  expect(read).toHaveBeenCalledWith(other.key);
+});
 
 it("never projects or drains unowned rows from an account-qualified bucket", async () => {
   const { host } = fixture();

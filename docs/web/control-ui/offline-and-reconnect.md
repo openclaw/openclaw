@@ -133,7 +133,7 @@ attachment messages queue in the tab and send automatically after reconnect.
 | ------------------------- | ------------------------------------------------------------------------------------------ |
 | **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+| **Not sent**              | The message was not sent; choose **Retry** or **Discard**                                  |
 
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
@@ -141,6 +141,12 @@ attachment messages queue in the tab and send automatically after reconnect.
 - An automatic resend does not start a second turn.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
+- If the browser can’t confirm a save, keep the tab open. If the editor didn’t
+  open, try **Edit** again shortly. If you already submitted a correction, choose
+  **Send message** in the editor again to check whether it was saved.
+- If **Retry** can’t confirm a save, return to the original account and
+  conversation in the same tab. A message still marked **Not sent** won’t send
+  automatically. Choose **Retry** again to send it.
 - Edit, reorder, or remove queued messages above the composer. Messages the
   Gateway already holds can be removed but not edited.
 - **Stop** can queue a stop for a specific run, but not for the whole session.
@@ -192,6 +198,16 @@ Unsaved work blocks automatic reloads:
   them, or **Keep drafts** to stay protected.
 - **Open queued-message edit**: choose **Review edit**, save or cancel, then
   **Refresh for full capabilities**.
+- **Queue paused** after **Stop**: reopen the conversation and choose **Resume**
+  or **Clear paused**. If an update disables the conversation, choose **Review
+  pending input**. Copy the text or download the files, then keep the message in
+  this tab or discard just that message. A manual browser reload ends the pause
+  and can send saved messages.
+- **Pending chat input**: keep the tab open. Switch back or reconnect to the
+  original account if needed. If you left the chat, reopen the original
+  conversation in that tab so the browser can check whether the message was
+  saved. If **Review pending input** appears, you can copy the message before
+  discarding it.
 - **Side chat comments**: wait while the composer shows **Saving…**.
 
 If the app cannot start, it retries up to three times, then offers **Try again**.

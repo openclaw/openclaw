@@ -30,8 +30,9 @@ import {
   shouldFetchChatAudioWaveform,
   type CachedChatAudioBlob,
 } from "./chat-audio-waveform.ts";
-import { buildChatMediaFetchHeaders, type ChatMediaPlaybackMode } from "./chat-media-playback.ts";
+import type { ChatMediaPlaybackMode } from "./chat-media-playback.ts";
 import { ChatMediaSourceOwner } from "./chat-media-source.ts";
+import { buildChatMediaFetchHeaders } from "./chat-message-local-media.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);

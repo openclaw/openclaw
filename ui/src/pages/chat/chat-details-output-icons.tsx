@@ -1,10 +1,10 @@
 import type { ArtifactSummary } from "../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { Icon } from "../../components/solid/icon.tsx";
-import { AttachmentFileIcon } from "./components/chat-attachment-file-icon-solid.tsx";
+import { AttachmentFavicon } from "./components/chat-attachment-favicon.tsx";
 
 export const detailsOutputsIcons = {
   renderArtifactIcon: (artifact: ArtifactSummary) => (
-    <AttachmentFileIcon filename="" mimeType={artifact.mimeType} mode="preview-with-favicon" />
+    <AttachmentFavicon filename="" mimeType={artifact.mimeType} />
   ),
   renderViewAllIcon: () => <Icon name="folders" />,
 };

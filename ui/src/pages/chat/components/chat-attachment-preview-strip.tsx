@@ -1,14 +1,18 @@
-import { createMemo, For, Show, onSettled } from "solid-js";
+import { createMemo, createSignal, For, Show, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import "../../../components/tooltip.ts";
+import { registerChatAttachmentPreviewEnglish } from "../../../i18n/locales/en-chat-attachment-preview.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
+import { registerSessionNavigationEnglish } from "../../../i18n/locales/en-session-navigation.ts";
 import type { BrowserAnnotationAttachment, ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { payloads } from "../attachment-payload-lifecycle.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
+import type { ChatProps } from "../chat-view-frame.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
+import { CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { removeDraftAttachment } from "./chat-attachment-draft.ts";
 import { AttachmentRemove, CompactAttachmentFile } from "./chat-attachment-file.tsx";
@@ -17,9 +21,13 @@ import type { AttachmentPreviewEntry } from "./chat-attachments.tsx";
 import { ComposerPastedText } from "./chat-composer-pasted-text.tsx";
 import { ChatSelectionAnnotations } from "./chat-selection-annotations.tsx";
 
+registerEnglishCatalog(registerChatAttachmentPreviewEnglish);
+
 registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
+
+registerEnglishCatalog(registerSessionNavigationEnglish);
 
 function AttachmentImage(props: {
   attachment: ChatAttachment;
@@ -356,5 +364,50 @@ export function AttachmentPreviewStrip(props: {
         )}
       </For>
     </div>
+  );
+}
+
+export function CatalogAttachmentCards(props: {
+  files: ChatProps["catalogAttachments"];
+  onDownload?: ChatProps["onDownloadCatalogAttachment"];
+}) {
+  return (
+    <For each={props.files}>
+      {(file) => {
+        const [pending, setPending] = createSignal(false);
+        const download = async () => {
+          setPending(true);
+          try {
+            await props.onDownload?.(file, (payload) => {
+              if (
+                payload?.digest !== file.digest ||
+                payload.data.length !== Math.ceil(file.sizeBytes / 3) * 4
+              ) {
+                throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
+              }
+              const bytes = Uint8Array.from(atob(payload.data), (char) => char.charCodeAt(0));
+              if (bytes.byteLength !== file.sizeBytes) {
+                throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
+              }
+              return new Blob([bytes], { type: file.mimeType });
+            });
+          } finally {
+            setPending(false);
+          }
+        };
+        return (
+          <div class="chat-thread-inner">
+            <CompactAttachmentCard
+              kind="document"
+              label={file.name}
+              mimeType={file.mimeType}
+              sizeBytes={file.sizeBytes}
+              downloadPending={pending()}
+              onDownload={() => void download()}
+            />
+          </div>
+        );
+      }}
+    </For>
   );
 }

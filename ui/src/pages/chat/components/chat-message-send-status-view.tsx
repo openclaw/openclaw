@@ -12,6 +12,7 @@ registerEnglishCatalog(registerChatSessionEnglish);
 export type ChatSendStatusActions = {
   connected?: boolean;
   onRetryQueuedMessage?: (id: string) => void;
+  retryPositions?: ReadonlyMap<string, number>;
   onDiscardQueuedMessage?: (id: string) => void;
   queuedMessageAction?: {
     id: string;
@@ -29,7 +30,20 @@ function SendStatusAction(props: {
   id: string;
   callback?: (id: string) => void;
   label?: string;
+  retryPositions?: ReadonlyMap<string, number>;
 }) {
+  const retryName = () => {
+    const action = props.label ?? t("chat.queue.retryQueuedMessage");
+    const positions = props.retryPositions;
+    const position = positions?.get(props.id);
+    return position && positions && positions.size > 1
+      ? t("chat.queue.retryQueuedMessageAt", {
+          action,
+          position: String(position),
+          count: String(positions.size),
+        })
+      : action;
+  };
   return (
     <Show when={props.callback}>
       <span class="chat-send-status__part">
@@ -37,9 +51,7 @@ function SendStatusAction(props: {
         <button
           class={["chat-send-status__action", `chat-send-status__${props.kind}`]}
           type="button"
-          aria-label={
-            props.kind === "retry" ? (props.label ?? t("chat.queue.retryQueuedMessage")) : undefined
-          }
+          aria-label={props.kind === "retry" ? retryName() : undefined}
           title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
           onClick={(event: MouseEvent) => {
             if (props.kind === "retry" || event.detail <= 1) {
@@ -106,6 +118,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
             kind="retry"
             id={status().id}
             callback={retry()}
+            retryPositions={props.actions.retryPositions}
             label={action()?.label}
           />
           <SendStatusAction kind="discard" id={status().id} callback={discard()} />

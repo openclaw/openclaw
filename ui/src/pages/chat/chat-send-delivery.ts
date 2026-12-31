@@ -2,6 +2,7 @@ import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { loadStreamingMarkdown } from "../../components/markdown-live-loader.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
@@ -17,6 +18,7 @@ import {
   chatHistoryRequests,
   getChatHistoryLoadState,
   matchesChatSendTarget,
+  pendingChatBranchChange,
   resolveChatRefreshSendLeaf,
   reviewedChatRetryMatches,
 } from "./chat-history-state.ts";
@@ -46,6 +48,8 @@ import {
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { hasOpenSessionTurn, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+
+export { settleDeliverySettings };
 
 export async function sendQueuedChatMessage(
   host: ChatHost,
@@ -104,7 +108,14 @@ export async function sendQueuedChatMessage(
         !current ||
         !queued ||
         !sameQueuedDeliveryVersion(current, queued) ||
-        isQueuedMessageBeingEdited(host, id)
+        isQueuedMessageBeingEdited(host, id) ||
+        (refresh.leaf === null &&
+          host.chatRunId &&
+          options?.precedingRunIds?.includes(host.chatRunId) &&
+          host.chatMessages.length === 1 &&
+          userTurnRunId(host.chatMessages[0]) === host.chatRunId &&
+          chatHistoryRequests(host).sendTarget === refresh.history &&
+          !pendingChatBranchChange(host))
       ) {
         preparationFailure = "pending";
         return false;

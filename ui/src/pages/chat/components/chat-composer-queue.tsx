@@ -24,7 +24,7 @@ import { connectedElementRef, elementRef } from "../../../lib/reactive/element-r
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
-import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
+import { isChatQueueShelfItem, isQueuedSendInlineState } from "../chat-progress.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
 import {
   describeChatQueueAttachmentLabels,
@@ -54,7 +54,7 @@ type ChatQueueProps = {
   onQueueMove?: (id: string, targetId: string) => void;
   pausedQueueIds?: ReadonlySet<string>;
   onQueueResume?: () => void;
-  onQueueClear?: () => void;
+  onQueueClear?: ChatComposerProps["onQueueClear"];
   queuedEdit?: ChatComposerProps["queuedEdit"];
   sendShortcut?: ChatComposerProps["sendShortcut"];
   onQueueRemove: (id: string) => void;
@@ -206,12 +206,7 @@ function mountQueueEditInput(
 
 export function renderChatQueueSolid(props: ChatQueueProps) {
   const visibleQueue = createMemo(() => {
-    const items = (props.displayQueue ?? props.queue).filter(
-      (item) =>
-        !shouldRenderQueuedSendInThread(item) &&
-        (item.waitingForInjection ||
-          (item.sendState !== "submitting" && item.sendState !== "sending")),
-    );
+    const items = (props.displayQueue ?? props.queue).filter(isChatQueueShelfItem);
     const edit = props.queuedEdit;
     if (
       edit?.source &&
@@ -235,9 +230,10 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
       offered: visibleQueue().filter(isMovableChatQueueItem).length > 1,
     };
   });
-  const pausedCount = createMemo(
-    () => visibleQueue().filter((item) => props.pausedQueueIds?.has(item.id)).length,
+  const pausedRows = createMemo(() =>
+    visibleQueue().filter((item) => props.pausedQueueIds?.has(item.id)),
   );
+  const pausedCount = () => pausedRows().length;
   const mixedPause = () => pausedCount() > 0 && pausedCount() < visibleQueue().length;
   const globalState = createMemo(() => {
     const head = props.queue.find((item) => item.sendState !== "failed" || item.localCommandName);
@@ -290,7 +286,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
                     class={["chat-queue__action", "chat-queue__clear"]}
                     type="button"
                     aria-label={t("chat.queue.clearPausedQueue")}
-                    onClick={() => props.onQueueClear?.()}
+                    onClick={() => props.onQueueClear?.(pausedRows().map((item) => item.id))}
                   >
                     {t("chat.queue.clearPaused")}
                   </button>

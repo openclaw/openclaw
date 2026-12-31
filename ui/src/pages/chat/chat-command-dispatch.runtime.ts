@@ -12,6 +12,7 @@ import {
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import {
+  areUiSessionKeysEquivalent,
   isUiSelectedGlobalSessionKey,
   resolveStoredUiConversationIdentity,
   resolveUiSelectedGlobalAgentId,
@@ -25,7 +26,6 @@ import {
   currentSessionAccessSnapshot,
   isChatCommandConnectionCurrent,
   isChatCommandTargetCurrent,
-  confirmConversationResetForCurrentSession,
   requireChatSessionAction,
   type ChatCommandAdmission,
   type ChatCommandDispatchResult,
@@ -57,6 +57,32 @@ import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 registerChatCommandResultsEnglish();
+
+async function confirmConversationResetForCurrentSession(
+  host: ChatCommandHost,
+  target?: { sessionKey: string; agentId?: string },
+): Promise<"confirmed" | "cancelled" | "deferred"> {
+  const resetSessionKey = target?.sessionKey ?? host.sessionKey;
+  const targetIsCurrent = target
+    ? () => visibleSessionMatches(host, target.sessionKey, target.agentId)
+    : () =>
+        host.sessionKey === resetSessionKey ||
+        areUiSessionKeysEquivalent(host.sessionKey, resetSessionKey);
+  if (!targetIsCurrent()) {
+    return "deferred";
+  }
+  if (!host.confirmConversationReset) {
+    return "confirmed";
+  }
+  const confirmed = await host.confirmConversationReset();
+  if (!targetIsCurrent()) {
+    return target ? "deferred" : "cancelled";
+  }
+  if (!confirmed) {
+    return "cancelled";
+  }
+  return host.chatRunId ? "deferred" : "confirmed";
+}
 
 function isChatCommandModelCacheOwnerCurrent(
   host: ChatCommandHost,

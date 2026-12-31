@@ -14,6 +14,7 @@ import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
+import { chatQueueRetryPositions } from "../chat-send-presentation.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupReadsHandoffRoster, projectSubagentStatus } from "../chat-subagent-wait.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -357,6 +358,7 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
+  const retryPositions = chatQueueRetryPositions(props.queue);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
@@ -422,6 +424,7 @@ export function projectChatTranscript(
       showOwnSenderName,
       userAvatar: props.userAvatar ?? null,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
+      retryPositions,
       connected: props.connected,
       onDiscardQueuedMessage: actions.onDiscardQueuedMessage,
       queuedMessageAction: props.queuedMessageAction,
@@ -529,6 +532,7 @@ export function projectChatTranscript(
     props.onReact,
     Boolean(props.asyncQuestions?.submit),
     Boolean(props.onRetryQueuedMessage),
+    retryPositions.size > 1 ? JSON.stringify([...retryPositions.keys()]) : undefined,
     props.connected,
     Boolean(props.onDiscardQueuedMessage),
     props.queuedMessageAction?.id,

@@ -52,13 +52,6 @@ export function steerableQueuedMessage(
     .find((item) => !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item));
 }
 
-export function anyChatOutboxPaneMatches<T extends ChatQueueScopedSessionHost>(
-  host: T,
-  matches: (pane: T) => boolean,
-): boolean {
-  return matches(host) || chatOutboxOwner(host).anyPane((pane) => matches(pane as T));
-}
-
 export function keepVolatileQueuedMessage(
   host: ChatQueueScopedSessionHost,
   sessionKey: string,

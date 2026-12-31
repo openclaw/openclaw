@@ -162,10 +162,12 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
   };
 
-  public discardStagedAttachments(): void {
+  public discardStagedAttachments(reason?: "close-pane"): void {
     this.suppressStagedAttachmentHandoffOnDisconnect = true;
     this.chatState.attachmentReads.abortReads();
-    discardStateStagedAttachments(this.state);
+    if (reason !== "close-pane") {
+      discardStateStagedAttachments(this.state);
+    }
   }
 
   public resumeStagedAttachments(): void {
@@ -388,6 +390,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(listen(document, "visibilitychange", refreshPresentedReads));
     pageState.sidebarLayout = this.restorePaneSidebarLayout(pageState.sidebarLayout);
     pageState.getWorkContext = () => this.workContext;
+    pageState.isSubmitPanePresented = () =>
+      this.state === pageState && this.presented && this.isConnected;
     pageState.isRouteSessionPending = () => this.routeResolutionPending;
     pageState.chatIsProgrammaticScroll = () => this.transcript.isProgrammaticScroll;
     pageState.chatIsTranscriptFiltered = () =>
@@ -449,8 +453,13 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
     chatState.composerPersistence.restore({ preserveCurrent: true });
     const sessionHandoff = this.takeSessionHandoff(pageState.sessionKey);
-    restorePaneStagedAttachments(this.context, this.paneId, pageState, mountGatewayOwner);
-    chatState.composerPersistence.start();
+    const stagedRevision = restorePaneStagedAttachments(
+      this.context,
+      this.paneId,
+      pageState,
+      mountGatewayOwner,
+    );
+    chatState.composerPersistence.start(stagedRevision);
     if (sessionHandoff) {
       this.applySessionHandoff(pageState.sessionKey, sessionHandoff);
     }
@@ -737,15 +746,14 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.activeSessionResources.sync(null);
     this.composerPresentation?.dispose();
     this.composerPresentation = undefined;
+    const discarded = this.suppressStagedAttachmentHandoffOnDisconnect ? this.state : undefined;
     if (this.state) {
       disposeChatLiveEvents(this.state);
       cancelChatModelRecovery(this.state);
       retireInitialChatSnapshot(this.state);
       chatAvatars.invalidateChatAvatarCache(this.state);
       retireChatMetadataRequests(this.state);
-      if (this.suppressStagedAttachmentHandoffOnDisconnect) {
-        discardStateStagedAttachments(this.state);
-      } else {
+      if (!discarded) {
         preparePaneStagedAttachments(
           this.context,
           this.paneId,
@@ -793,5 +801,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.connectedClient = null;
     disposeQuestionPromptState(this.questionPromptState);
     super.dispose();
+    discardStateStagedAttachments(discarded);
   }
 }

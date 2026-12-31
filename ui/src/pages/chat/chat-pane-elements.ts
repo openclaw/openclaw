@@ -11,7 +11,7 @@ export type ChatPaneElement = HTMLElement & {
   readonly composerElement?: HTMLTextAreaElement | null;
   readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;
-  discardStagedAttachments?: () => void;
+  discardStagedAttachments?: (reason?: "close-pane") => void;
   paneId?: string;
   prepareForEviction?: () => void;
   hasQueuedMessageEdit?: boolean;

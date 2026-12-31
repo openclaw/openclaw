@@ -20,7 +20,7 @@ import {
   clearChatComposerMemoryFallback,
   retainChatComposerMemoryFallback,
 } from "./chat-composer-memory-fallback.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { excludeComposerAttachments } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -68,6 +68,38 @@ function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAtt
       : retention === "references" && Boolean(attachment.workContext);
 }
 
+export function composerMatchesSubmittedDraft(
+  host: ChatHost,
+  submittedDraft: string,
+  submittedAttachments: ChatAttachment[],
+  submittedMentions: readonly HumanMention[] | undefined,
+  submittedReplyTarget: ChatReplyTarget | null | undefined,
+) {
+  return (
+    chatAttachmentDraftSignature(
+      host.chatMessage,
+      host.chatAttachments,
+      undefined,
+      host.chatMentions,
+      host.chatReplyTarget,
+    ) ===
+      chatAttachmentDraftSignature(
+        submittedDraft,
+        submittedAttachments,
+        undefined,
+        submittedMentions,
+        submittedReplyTarget,
+      ) &&
+    host.chatAttachments.every((attachment, index) => {
+      const submitted = submittedAttachments[index]!;
+      return (
+        attachment.workContext === submitted.workContext &&
+        getChatAttachmentDataUrl(attachment) === getChatAttachmentDataUrl(submitted)
+      );
+    })
+  );
+}
+
 export function clearSubmittedComposerState(
   host: ChatHost,
   submittedDraft: string,
@@ -78,17 +110,10 @@ export function clearSubmittedComposerState(
   sentReplyTarget = false,
 ) {
   if (
-    chatAttachmentDraftSignature(
-      host.chatMessage,
-      host.chatAttachments,
-      undefined,
-      host.chatMentions,
-      host.chatReplyTarget,
-    ) !==
-    chatAttachmentDraftSignature(
+    !composerMatchesSubmittedDraft(
+      host,
       submittedDraft,
       submittedAttachments,
-      undefined,
       submittedMentions,
       submittedReplyTarget,
     )
@@ -344,6 +369,31 @@ function restoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
     host.chatAttachments = snapshot.previousAttachments;
   }
   host.composerDraftChanged?.();
+}
+
+export function isLiveSubmitPane(host: ChatHost) {
+  return (
+    chatOutboxPaneBinding(host) !== null &&
+    host.isSubmitPanePresented?.() !== false &&
+    host.canRestoreComposer?.() !== false
+  );
+}
+
+export function restoreWaitingChatComposer(host: ChatHost, recovery: ChatCommandComposerRecovery) {
+  const { composer } = recovery;
+  const target = recovery.owner ? recovery.owner.resolveOwner() : host;
+  if (
+    !composer ||
+    !target ||
+    !isLiveSubmitPane(target) ||
+    !submittedCommandScopeIsVisible(target, recovery) ||
+    (!composer.previousRecall && Boolean(target.chatMessage || target.chatMentions?.length)) ||
+    !canRestoreComposer(target, composer)
+  ) {
+    return false;
+  }
+  restoreComposer(target, composer);
+  return target;
 }
 
 export function cancelChatDelivery(

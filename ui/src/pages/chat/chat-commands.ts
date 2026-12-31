@@ -7,10 +7,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import {
-  areUiSessionKeysEquivalent,
-  type UiSessionDefaultsHost,
-} from "../../lib/sessions/session-key.ts";
+import type { UiSessionDefaultsHost } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { clearChatHistory } from "./chat-history-clear.runtime.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -137,32 +134,6 @@ export function localSlashCommandKeepsDraftInput(name: string): boolean {
 
 export function shouldQueueLocalSlashCommand(name: string): boolean {
   return !["stop", "export-session", "steer", "redirect", "new", "fork"].includes(name);
-}
-
-export async function confirmConversationResetForCurrentSession(
-  host: ChatCommandHost,
-  target?: { sessionKey: string; agentId?: string },
-): Promise<"confirmed" | "cancelled" | "deferred"> {
-  const resetSessionKey = target?.sessionKey ?? host.sessionKey;
-  const targetIsCurrent = target
-    ? () => visibleSessionMatches(host, target.sessionKey, target.agentId)
-    : () =>
-        host.sessionKey === resetSessionKey ||
-        areUiSessionKeysEquivalent(host.sessionKey, resetSessionKey);
-  if (!targetIsCurrent()) {
-    return "deferred";
-  }
-  if (!host.confirmConversationReset) {
-    return "confirmed";
-  }
-  const confirmed = await host.confirmConversationReset();
-  if (!targetIsCurrent()) {
-    return target ? "deferred" : "cancelled";
-  }
-  if (!confirmed) {
-    return "cancelled";
-  }
-  return host.chatRunId ? "deferred" : "confirmed";
 }
 
 export type ChatCommandAdmission = ReturnType<

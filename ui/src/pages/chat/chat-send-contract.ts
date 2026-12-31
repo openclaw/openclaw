@@ -8,11 +8,12 @@ import type { ControlUiFollowUpMode } from "../../lib/chat/follow-up-mode.ts";
 import type { SessionRefreshTarget } from "../../lib/sessions/index.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
+import type { ChatComposerPersistence } from "./composer-persistence.ts";
 import type { QueuedMessageEdit } from "./queued-message-edit.ts";
 import type { ToolStreamHost } from "./tool-stream-contract.ts";
 
 export type ChatComposerRecoveryOwner = {
-  resolveOwner: () => ChatHost | undefined;
+  resolveOwner: (includeRestored?: "restored") => ChatHost | undefined;
   retainedAttachmentIds: (attachments: readonly ChatAttachment[]) => ReadonlySet<string>;
 };
 
@@ -35,6 +36,8 @@ export type ChatHost = ToolStreamHost &
     onChatSendDispatched?: (client: NonNullable<ChatHost["client"]>, runId: string) => void;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    getComposerPersistence?: () => ChatComposerPersistence | undefined;
+    isSubmitPanePresented?: () => boolean;
     autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;

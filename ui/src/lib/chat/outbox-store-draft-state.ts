@@ -57,14 +57,24 @@ export function captureDraftReplacement(
   observedRevision: number,
 ): () => boolean {
   const highWater = draftHighWater(owner, storageKey, storeSessionKey);
-  const replacement = Symbol("composer-replacement");
-  const revision = Math.max(
-    observedRevision,
-    highWater.committed,
-    highWater.attempted,
-    highWater.edited,
+  highWater.replacement = Symbol("composer-replacement");
+  return unchangedDraft(
+    highWater,
+    Math.max(observedRevision, highWater.committed, highWater.attempted, highWater.edited),
   );
-  highWater.replacement = replacement;
+}
+
+export function captureDraftRevisionFence(
+  owner: object,
+  storageKey: string,
+  storeSessionKey: string,
+  revision: number,
+): () => boolean {
+  return unchangedDraft(draftHighWater(owner, storageKey, storeSessionKey), revision);
+}
+
+function unchangedDraft(highWater: DraftHighWater, revision: number) {
+  const replacement = highWater.replacement;
   return () =>
     highWater.replacement === replacement &&
     Math.max(highWater.committed, highWater.attempted, highWater.edited) <= revision;
