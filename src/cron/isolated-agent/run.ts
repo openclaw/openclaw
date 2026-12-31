@@ -61,6 +61,7 @@ import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
+import { cronSelfExecutionEntry } from "../run-id.js";
 import {
   cronCreatorChannelRefusal,
   MissingCronCreatorChannelError,
@@ -450,6 +451,7 @@ async function runCronIsolatedAgentTurnInTrace(
                     [
                       params.job.id,
                       {
+                        ...cronSelfExecutionEntry(params.job),
                         nextCheckEnabled:
                           params.job.pacing !== undefined ||
                           isCronOneShotContinuationJob(params.job),

@@ -171,6 +171,16 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
             result,
           );
         }
+        case "current_run": {
+          // The occurrence identity is path-free; the receipt it digests never leaves the scheduler.
+          const execution = activeRun ? automationRun?.execution : undefined;
+          if (!execution) {
+            throw new Error(
+              "current_run is only available inside the currently running automation",
+            );
+          }
+          return jsonResult({ ...execution });
+        }
         case "record_result": {
           if (!selfJobId || !recordResult) {
             throw new Error(

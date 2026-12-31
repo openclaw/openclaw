@@ -67,6 +67,7 @@ const CRON_ACTIONS = [
   "scratch_set",
   "record_result",
   "next_check",
+  "current_run",
 ] as const;
 
 const CRON_SELF_ACTIONS = ["status", "list", "get", "remove", "runs"] as const;
@@ -532,6 +533,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
                     "scratch_get",
                     "scratch_set",
                     "record_result",
+                    "current_run",
                     ...(options.nextCheckEnabled ? ["next_check"] : []),
                   ]
                 : []),

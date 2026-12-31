@@ -73,6 +73,8 @@ export type AgentRunContext = {
     {
       nextCheckEnabled: boolean;
       nextCheckMs?: number;
+      /** The path-free identity of this occurrence, readable by the run through its own get. */
+      execution?: Readonly<{ executionId: string; startedAtMs: number }>;
       assertCurrent?: () => void;
       closed?: boolean;
       result?: AutomationResult;

@@ -147,6 +147,7 @@ Clear scratch with `--unset`. Use `--expected-revision <n>` to avoid overwriting
 - `scratch_get` returns content and its revision. For large content, continue with the returned `nextRead` until `nextOffset` is null. If a page is truncated, retry the same offset with a smaller `maxChars`. If the revision changes, start again.
 - `scratch_set` replaces the whole content (or clears it with `null`) and requires `expectedRevision`. On a conflict, read again and reconcile.
 - `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. All except `no_change` need a 1–2000 character summary. It sends no notification. [`stop: true`](/automation/cron-jobs/managing-jobs#when-plans-change) turns it off. Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request or verify repair.
+- `current_run` returns this run's identity as `{ executionId, startedAtMs }`, only while the run is still current. `executionId` is `cron:<jobId>:<startedAtMs>:<digest>`, where the digest is the first 22 base64url characters of the SHA-256 of the run's scheduler receipt. It shares the prefix of the run's history entry, so a reader of the run history can recompute it. The receipt, which names the scheduler's store, is never returned.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence. `blocked` and `needs_attention` stay visible in Automations until a later `progress` or `done`. The last meaningful result is included in the next prompt. `HEARTBEAT.md` is not read.
 

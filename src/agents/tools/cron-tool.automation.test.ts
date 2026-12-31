@@ -436,3 +436,80 @@ describe("automation invocation tools", () => {
     expect(receiptAuthority).toThrow("Automation invocation is no longer active");
   });
 });
+
+describe("automation current run", () => {
+  installCronToolTestFixture();
+  afterEach(() => {
+    releaseAgentRunContext(runId, ownedClaim);
+    clearAgentRunContext(runId);
+    ownedClaim = undefined;
+  });
+
+  const execution = {
+    executionId: `cron:${jobId}:1798649840447:AbCdEfGhIjKlMnOpQrStUv`,
+    startedAtMs: 1_798_649_840_447,
+  };
+
+  it("returns the running occurrence without calling the gateway", async () => {
+    const { invocation, tool } = createInvocation();
+    invocation.execution = execution;
+    const result = await tool.execute("self", { action: "current_run" });
+    expect(result.details).toEqual(execution);
+    expect(JSON.stringify(result.details)).not.toContain("cron-slot");
+    expect(callGatewayMock).not.toHaveBeenCalled();
+  });
+
+  it("is listed only for a run in progress", () => {
+    const active = createInvocation().tool;
+    const inactive = createTestCronTool({ runId: "unregistered-run", selfRemoveOnlyJobId: jobId });
+    expect(JSON.stringify(inactive.parameters)).not.toContain("record_result");
+    expect(JSON.stringify(active.parameters)).toContain("current_run");
+    expect(JSON.stringify(inactive.parameters)).not.toContain("current_run");
+  });
+
+  it("refuses a run with no recorded occurrence", async () => {
+    const { tool } = createInvocation();
+    await expect(tool.execute("none", { action: "current_run" })).rejects.toThrow(
+      "current_run is only available inside the currently running automation",
+    );
+  });
+
+  it("refuses a run that is no longer current", async () => {
+    const { invocation, tool } = createInvocation();
+    invocation.execution = execution;
+    invocation.assertCurrent = () => {
+      throw new Error("Automation run owner is closed");
+    };
+    await expect(tool.execute("stale", { action: "current_run" })).rejects.toThrow();
+  });
+
+  it("refuses a closed run", async () => {
+    const { invocation, tool } = createInvocation();
+    invocation.execution = execution;
+    invocation.closed = true;
+    await expect(tool.execute("closed", { action: "current_run" })).rejects.toThrow();
+  });
+
+  it("refuses another job's occurrence and keeps blocked actions blocked", async () => {
+    const { invocation, tool } = createInvocation();
+    invocation.execution = execution;
+    await expect(
+      tool.execute("other", { action: "current_run", jobId: "another-job" }),
+    ).rejects.toThrow("Automations tool is restricted to the current automation.");
+    for (const action of ["add", "update", "run", "wake"]) {
+      await expect(
+        tool.execute(action, { action, jobId: "another-job", text: "x", job: {}, patch: {} }),
+      ).rejects.toThrow();
+    }
+    expect(callGatewayMock).not.toHaveBeenCalled();
+  });
+
+  it("gives a session without a scheduled invocation no occurrence", async () => {
+    const tool = createTestCronTool({
+      runId,
+      selfRemoveOnlyJobId: jobId,
+      agentSessionKey: sessionKey,
+    });
+    await expect(tool.execute("plain", { action: "current_run" })).rejects.toThrow();
+  });
+});
