@@ -79,6 +79,7 @@ const TRUSTED_LIFECYCLE_PATCH_KEYS: ReadonlySet<string> = new Set([
   "description",
   "deleteAfterRun",
   "lifetime",
+  "outliveConversation",
   "wakeMode",
   "pacing",
   "activeHours",

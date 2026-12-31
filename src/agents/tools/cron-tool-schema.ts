@@ -437,6 +437,12 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
             description: "Human-readable label; null clears it",
           }),
         ),
+        outliveConversation: Type.Optional(
+          Type.Boolean({
+            description:
+              "True keeps the automation running after the conversation that created it is archived or deleted, detached with its own memory; false pauses it then",
+          }),
+        ),
         owner: Type.Optional(
           Type.Object(
             {

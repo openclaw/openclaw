@@ -165,6 +165,7 @@ type BuilderJob = Pick<
   | "scheduledToolPolicy"
   | "payload"
   | "sourceConversation"
+  | "outliveConversation"
   | "ownerProfileId"
   | "createdActor"
   | "scopeLimit"
@@ -283,11 +284,15 @@ function resolveAuthority(
   return withSource(false, "none");
 }
 
-function resolvePlacement(job: BuilderJob, principal: ScheduledPrincipal): ScheduledPlacement {
+function resolvePlacement(
+  job: BuilderJob,
+  principal: ScheduledPrincipal,
+  outlived: boolean,
+): ScheduledPlacement {
   if (job.sessionTarget === "main" || resolveCronSessionTargetSessionKey(job.sessionTarget)) {
     return "in-session";
   }
-  return principal.kind === "parent" ? "child" : "detached";
+  return principal.kind === "parent" && !outlived ? "child" : "detached";
 }
 
 function resolveAutomationsScope(
@@ -295,11 +300,12 @@ function resolveAutomationsScope(
   principal: ScheduledPrincipal,
   authority: ScheduledAuthority,
   allow: ToolGrant<readonly string[]> | undefined,
+  outlived: boolean,
 ): ScheduledAutomationsScope {
   if (!isRuntimeToolAllowed(AUTOMATIONS_TOOL_NAME, allow)) {
     return { scope: "none" };
   }
-  if (principal.kind === "parent" && authority.owner) {
+  if (principal.kind === "parent" && authority.owner && !outlived) {
     return {
       scope: "self-and-parent-wake",
       jobId: job.id,
@@ -319,11 +325,31 @@ function resolveInference(job: BuilderJob): ScheduledInferenceAccount {
   return { kind: "none" };
 }
 
+/**
+ * The incarnation an outliving job's run still names once its creating conversation is
+ * archived or deleted, or undefined when the occurrence pauses as any linked job does.
+ * Occurrence admission and the builder share this decision.
+ */
+export function resolveOutlivedParentSessionId(
+  job: Pick<CronStoredJob, "outliveConversation" | "sourceConversation">,
+  row: ScheduledParentRowFacts,
+): string | undefined {
+  if (job.outliveConversation !== true || typeof classifyScheduledParent(row) !== "string") {
+    return undefined;
+  }
+  return row.missing ? job.sourceConversation?.sessionId : row.sessionId;
+}
+
 function bindScheduledParent(
+  job: BuilderJob,
   resolved: StoredScheduledPrincipal,
   row: ScheduledParentRowFacts | undefined,
 ):
-  | { principal: ScheduledPrincipal; liveRow?: LiveScheduledParentRow }
+  | {
+      principal: ScheduledPrincipal;
+      liveRow?: LiveScheduledParentRow;
+      outlived?: Readonly<{ sandboxRequired: boolean }>;
+    }
   | Extract<ScheduledExecutionContextResult, { status: "fail" | "pause" }> {
   if (resolved.kind !== "parent") {
     return { principal: resolved };
@@ -333,6 +359,13 @@ function bindScheduledParent(
   }
   const live = classifyScheduledParent(row);
   if (typeof live === "string") {
+    const sessionId = resolveOutlivedParentSessionId(job, row);
+    if (sessionId) {
+      return {
+        principal: { ...resolved, parent: { ...resolved.parent, sessionId } },
+        outlived: { sandboxRequired: row.missing === true || row.sandboxRequired },
+      };
+    }
     return { status: "pause", reason: live, parentSessionKey: resolved.parent.sessionKey };
   }
   const parent = {
@@ -351,13 +384,13 @@ export function buildScheduledExecutionContext(
   if ("error" in resolved) {
     return { status: "fail", error: resolved.error };
   }
-  const bound = bindScheduledParent(resolved, facts.parentRow);
+  const bound = bindScheduledParent(job, resolved, facts.parentRow);
   if ("status" in bound) {
     return bound;
   }
-  const { principal, liveRow } = bound;
+  const { principal, liveRow, outlived } = bound;
 
-  const placement = resolvePlacement(job, principal);
+  const placement = resolvePlacement(job, principal, outlived !== undefined);
   const authority = resolveAuthority(job, principal, facts);
   const allow =
     facts.resolvedToolsAllow ??
@@ -381,14 +414,14 @@ export function buildScheduledExecutionContext(
   if (facts.creatorRoleSandbox === "required") {
     sandboxBasis.push("creator-role");
   }
-  if (liveRow?.sandboxRequired) {
+  if (liveRow?.sandboxRequired || outlived?.sandboxRequired) {
     sandboxBasis.push("parent-row");
   }
 
   const channelRequester = job.toolsAllowProvenance?.channelRequester;
   const ownerAccountId = policy?.mode === "account" ? policy.ownerAccountId : undefined;
   let memory: ScheduledResourceScopes["memory"] = { source: "run-session" };
-  if (principal.kind === "parent") {
+  if (principal.kind === "parent" && !outlived) {
     memory = { source: "parent", parent: principal.parent, owner: authority.owner };
   } else if (principal.kind === "unbound-parent" && detached && facts.parentRow) {
     const live = classifyScheduledParent(facts.parentRow);
@@ -427,7 +460,13 @@ export function buildScheduledExecutionContext(
         ...(job.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE
           ? { sessionReadAgentOnly: true }
           : {}),
-        automations: resolveAutomationsScope(job, principal, authority, allow),
+        automations: resolveAutomationsScope(
+          job,
+          principal,
+          authority,
+          allow,
+          outlived !== undefined,
+        ),
       },
       resources: {
         memory,

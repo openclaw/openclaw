@@ -309,6 +309,7 @@ export function createJob(
     description: normalizeOptionalString(input.description),
     enabled,
     ...(input.lifetime ? { lifetime: input.lifetime } : {}),
+    ...(input.outliveConversation === true ? { outliveConversation: true } : {}),
     deleteAfterRun,
     createdAtMs: opts?.createdAtMs ?? now,
     updatedAtMs: now,
@@ -411,6 +412,13 @@ export function applyJobPatch(
   }
   if ("description" in patch) {
     job.description = normalizeOptionalString(patch.description);
+  }
+  if ("outliveConversation" in patch) {
+    if (patch.outliveConversation === true) {
+      job.outliveConversation = true;
+    } else {
+      delete job.outliveConversation;
+    }
   }
   if ("displayName" in patch) {
     const displayName = normalizeDeclarativeLabel(patch.displayName, "displayName", true);
@@ -636,6 +644,11 @@ export function applyDeclarativeJobSpec(
     },
     opts.nowMs,
   );
+  if (input.outliveConversation === true) {
+    job.outliveConversation = true;
+  } else {
+    delete job.outliveConversation;
+  }
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
   const previousToolsAllow = job.payload.toolsAllow;
   const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;

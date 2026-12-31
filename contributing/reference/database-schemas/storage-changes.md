@@ -3571,3 +3571,7 @@ A new fork of a channel group or channel session stores its room as
 Scheduled runs the fork owns read it for the room's tool policy; public entries
 omit it. Older forks have none (no backfill), and older Gateways ignore it. No
 SQL or schema change.
+
+## Automations that outlive their creating conversation
+
+An automation's optional `outliveConversation` flag is saved inside the existing `cron_jobs.job_json` definition, beside `lifetime`. Only `true` is stored; off is absent. Writers are `cron.add`, `cron.update` and declaration convergence; readers are `cron.get`, `cron.list`, the automations tool, the CLI, the session archive step, which then neither pauses nor retires the job, and occurrence admission, which then runs the job detached instead of pausing it once its creating conversation is archived or removed. It is left out of the run revision, like `lifetime`. Existing jobs do not opt in. An older Gateway keeps the field in `job_json` but never acts on it, and refuses it in `cron.add` and `cron.update`. No SQL or schema change.

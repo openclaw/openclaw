@@ -24,6 +24,7 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
   return {
     pluginCommand: job.pluginCommand,
     lifetime: job.lifetime,
+    outliveConversation: job.outliveConversation,
     schedule: job.schedule,
     streamSandbox: job.streamSandbox,
     pacing: job.pacing,

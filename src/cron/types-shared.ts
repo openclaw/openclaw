@@ -35,6 +35,11 @@ export type CronJobBase<TSchedule, TSessionTarget, TWakeMode, TPayload, TDeliver
     description?: string;
     enabled: boolean;
     lifetime?: "temporary" | "lasting";
+    /**
+     * Archiving or deleting the creating conversation neither pauses nor retires the
+     * job; it then runs detached, keeping its recorded requester check.
+     */
+    outliveConversation?: boolean;
     deleteAfterRun?: boolean;
     createdAtMs: number;
     updatedAtMs: number;

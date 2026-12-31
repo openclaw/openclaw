@@ -50,6 +50,7 @@ const CRON_RECOVERABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "name",
   "declarationKey",
   "displayName",
+  "outliveConversation",
   "owner",
   "schedule",
   "pacing",

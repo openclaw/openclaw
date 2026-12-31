@@ -10,10 +10,10 @@ import type { CronStoredJob } from "./types.js";
 
 type CronJobSessionBinding = Pick<
   CronStoredJob,
-  "id" | "agentId" | "sessionKey" | "sessionTarget" | "sourceConversation"
+  "id" | "agentId" | "sessionKey" | "sessionTarget" | "sourceConversation" | "outliveConversation"
 >;
 
-type PreparedBinding = Omit<CronJobSessionBinding, "sourceConversation"> & {
+type PreparedBinding = Omit<CronJobSessionBinding, "sourceConversation" | "outliveConversation"> & {
   sourceSessionKey: string | undefined;
   defaultAgentId: string | undefined;
   mainKey: string | undefined;
@@ -28,7 +28,7 @@ export function resolveCronJobSessionBindings(
 ): ReadonlyMap<string, string> {
   const mainKey = opts.cfg.session?.mainKey;
   const scope = opts.cfg.session?.scope;
-  const sourceSessionKey = job.sourceConversation?.sessionKey;
+  const sourceSessionKey = job.outliveConversation ? undefined : job.sourceConversation?.sessionKey;
   const prepared = preparedBindings.get(job);
   for (const entry of prepared ?? []) {
     if (
@@ -93,7 +93,7 @@ export function resolveCronJobSessionBindings(
       add(resolveCronSessionTargetSessionKey(job.sessionTarget));
     }
     add(job.sessionKey);
-    add(job.sourceConversation?.sessionKey);
+    add(sourceSessionKey);
   } catch {
     bindings.clear();
   }

@@ -14,6 +14,14 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--description <text>", "Job description")
     .option("--lifetime <kind>", "Label as temporary or lasting; keep completed one-shots")
     .option(
+      "--outlive-conversation",
+      "Keep the automation running after the conversation that created it is archived or deleted",
+    )
+    .option(
+      "--no-outlive-conversation",
+      "Pause the automation when the conversation that created it is archived or deleted",
+    )
+    .option(
       "--delete-after-run",
       "Delete one-shot after successful completion (confirmed/no delivery, intentional silence, or best effort); failed/unknown required delivery retains it disabled",
       false,
@@ -129,9 +137,19 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
 export async function resolveCronExecutionPolicyOptions(
   opts: Record<string, unknown>,
   loadExistingJob?: () => Promise<CronJob>,
-): Promise<Pick<CronJobPatch, "activeHours" | "idleOnly" | "cyberAccessProgram" | "lifetime">> {
-  const patch: Pick<CronJobPatch, "activeHours" | "idleOnly" | "cyberAccessProgram" | "lifetime"> =
-    {};
+): Promise<
+  Pick<
+    CronJobPatch,
+    "activeHours" | "idleOnly" | "cyberAccessProgram" | "lifetime" | "outliveConversation"
+  >
+> {
+  const patch: Pick<
+    CronJobPatch,
+    "activeHours" | "idleOnly" | "cyberAccessProgram" | "lifetime" | "outliveConversation"
+  > = {};
+  if (typeof opts.outliveConversation === "boolean") {
+    patch.outliveConversation = opts.outliveConversation;
+  }
   if (opts.lifetime !== undefined) {
     if (opts.lifetime !== "temporary" && opts.lifetime !== "lasting") {
       throw new CronCliError("--lifetime must be temporary or lasting");

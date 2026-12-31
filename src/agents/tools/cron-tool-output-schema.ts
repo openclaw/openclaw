@@ -58,6 +58,7 @@ const CompactCronJobSchema = closedObject({
   lastRunError: nullableString,
   runningAtMs: job.state.properties.runningAtMs,
   lifetime: job.lifetime,
+  outliveConversation: job.outliveConversation,
   retiredAtMs: job.state.properties.retiredAtMs,
   oneShotEnded: job.state.properties.oneShotEnded,
   lastDurationMs: job.state.properties.lastDurationMs,

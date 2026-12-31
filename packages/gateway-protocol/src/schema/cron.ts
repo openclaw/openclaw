@@ -113,6 +113,7 @@ const CronCommonOptionalFields = {
   enabled: Type.Optional(Type.Boolean()),
   lifetime: Type.Optional(CronLifetimeSchema),
   deleteAfterRun: Type.Optional(Type.Boolean()),
+  outliveConversation: Type.Optional(Type.Boolean()),
 };
 
 function cronIdOrJobIdParams<const Fields extends Record<string, TSchema>>(extraFields: Fields) {
@@ -540,6 +541,7 @@ const CronJobResultSchema = closedObject({
   enabled: Type.Boolean(),
   lifetime: Type.Optional(CronLifetimeSchema),
   deleteAfterRun: Type.Optional(Type.Boolean()),
+  outliveConversation: Type.Optional(Type.Boolean()),
   createdAtMs: CronDateTimestampMsSchema,
   updatedAtMs: CronDateTimestampMsSchema,
   configRevision: Type.Optional(CronConfigRevisionSchema),

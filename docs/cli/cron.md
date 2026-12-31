@@ -77,6 +77,8 @@ If a Windows job fails with `spawn sh ENOENT`, save it again with `openclaw cron
 
 `--display-name <name>` sets the label in lists. `edit --clear-display-name` removes it.
 
+`--outlive-conversation` keeps an automation running after the conversation that created it is archived or deleted, and `edit --no-outlive-conversation` pauses it then again. `automations show` prints `outlive conversation: yes` when it is on. See [Delivery](/automation/cron-jobs/delivery).
+
 ## Schedule types
 
 In first position, use a cron expression or `every <duration>`, such as `"every 10m"`. Phrases such as `"every day at 9am"` do not work; use `"0 9 * * *"`.

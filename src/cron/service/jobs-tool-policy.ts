@@ -78,6 +78,7 @@ export function resolveCronJobRunRevision(job: CronStoredJob): string {
   const {
     description: _description,
     lifetime: _lifetime,
+    outliveConversation: _outliveConversation,
     displayName: _displayName,
     ...definition
   } = job;

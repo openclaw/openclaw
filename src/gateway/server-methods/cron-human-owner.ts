@@ -270,6 +270,7 @@ function isPassiveControl([key, value]: [string, unknown]) {
     key === "ownerProfileId" ||
     key === "displayName" ||
     key === "description" ||
+    key === "outliveConversation" ||
     (key === "enabled" && value === false)
   );
 }

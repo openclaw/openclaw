@@ -117,6 +117,7 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus ?? null,
     lastRunError: job.state.lastError ?? null,
     lifetime: job.lifetime,
+    ...(job.outliveConversation ? { outliveConversation: true } : {}),
     retiredAtMs: job.state.retiredAtMs,
     oneShotEnded: job.state.oneShotEnded,
     runningAtMs: job.state.runningAtMs,

@@ -31,6 +31,7 @@ import {
   buildScheduledExecutionContext,
   checksCronOwnerAtStart,
   classifyScheduledParent,
+  resolveOutlivedParentSessionId,
   resolveScheduledPrincipal,
   resolveScheduledRequester,
   type ScheduledAdmissionFacts,
@@ -192,7 +193,7 @@ export async function admitScheduledOccurrence(
       requester ??= principal.requester;
       const live = classifyScheduledParent(parentRow);
       const parentSessionKey = principal.parent.sessionKey;
-      if (typeof live === "string") {
+      if (typeof live === "string" && !resolveOutlivedParentSessionId(job, parentRow)) {
         pause = { reason: live, parentSessionKey };
       }
       if (typeof live !== "string" && ownRunSession && parent.entry) {
