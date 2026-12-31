@@ -170,7 +170,7 @@ openclaw automations edit <jobId> --clear-agent
 
 An automation created from a conversation cannot run in another conversation's workspace or worktree. If its named destination gains one, switch the destination back to the creating conversation or to **Its own session** (`openclaw automations edit <jobId> --session isolated`). To use the other workspace, create the automation there.
 
-Archiving a session (Control UI, or `sessions.patch { key, archived: true, expectedSessionId }` with the ID from `sessions.list`) disables every enabled job bound to it. Restoring does not re-enable them; use `openclaw automations enable <jobId>`. A conversation's [**Details**](/web/control-ui/chat#session-details) lists its bound jobs, and the Control UI names the linked jobs before you archive or delete. An agent's main session cannot be archived.
+A conversation's [**Details**](/web/control-ui/chat#session-details) lists its bound jobs. The Control UI names linked jobs before you archive or delete. Only admins pause them on archive. If warned or `automationPause.status` is `skipped` or `failed` (`sessions.patch`, `sessions.patchMany`), ask an admin to check `openclaw automations list --all`. Restoring never re-enables jobs; use `openclaw automations enable <jobId>`. Main sessions cannot be archived.
 
 ### Run timing and one-shots
 

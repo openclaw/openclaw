@@ -45,12 +45,43 @@ const mocks = vi.hoisted(() => ({ convergence: vi.fn() }));
 vi.mock("../../commands/doctor/shared/post-core-plugin-convergence.js", () => ({
   runPostCorePluginConvergence: mocks.convergence,
 }));
-import { postCoreConvergenceResult } from "./update-cli-config.test-support.js";
+import {
+  mockPostCoreConvergenceOnce,
+  postCoreConvergenceResult,
+} from "./update-cli-config.test-support.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import { updatePluginsAfterCoreUpdate } from "./update-command-plugins.js";
 import { convergePostCoreUpdatePlugins } from "./update-command-resume.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+function readPersistedRecords(state: OpenClawTestState) {
+  return readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env });
+}
+
+function writeManagedNext(state: OpenClawTestState) {
+  const installPath = writeManagedNpmPlugin({
+    stateDir: state.stateDir,
+    packageName: "@example/next",
+    pluginId: "next",
+    version: "1.0.0",
+  });
+  return {
+    next: {
+      source: "npm" as const,
+      spec: "@example/next@1.0.0",
+      version: "1.0.0",
+      installPath,
+    },
+  };
+}
+
+function installedNextArchive() {
+  return {
+    changes: ["Installed fixture next."],
+    installRecords: { next: { source: "archive" as const } },
+  };
+}
 
 function convergenceResult(config: OpenClawConfig) {
   return { ...postCoreConvergenceResult(), config };
@@ -83,28 +114,14 @@ it.each([
       env: { OPENCLAW_UPDATE_POST_CORE: scenario.postCore ? "1" : undefined },
     },
     async (state) => {
-      await prepareUpdate(state, { plugins: { enabled: false } });
+      await prepareUpdate(state);
       const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
-      const installPath = writeManagedNpmPlugin({
-        stateDir: state.stateDir,
-        packageName: "@example/next",
-        pluginId: "next",
-        version: "1.0.0",
-      });
-      const next = {
-        next: {
-          source: "npm" as const,
-          spec: "@example/next@1.0.0",
-          version: "1.0.0",
-          installPath,
-        },
-      };
+      const next = writeManagedNext(state);
       if (!scenario.requiresCohort) {
-        mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
-          ...convergenceResult(cfg),
+        mockPostCoreConvergenceOnce(mocks.convergence, {
           changes: ["Installed managed fixture next."],
           installRecords: next,
-        }));
+        });
       }
       await withUpdateCommandExecutor(runId, async (executor) => {
         const fence = await executor.enter(state.root);
@@ -126,15 +143,11 @@ it.each([
             "The outer updater did not retain the plugin cohort before activation",
           );
           expect(mocks.convergence.mock.calls).toHaveLength(beforeCalls);
-          expect(
-            await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-          ).toEqual({});
+          expect(await readPersistedRecords(state)).toEqual({});
           return;
         }
         await convergence;
-        expect(
-          await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-        ).toEqual(next);
+        expect(await readPersistedRecords(state)).toEqual(next);
         const pair = loadPluginCohortRecovery(runId, { env: state.env });
         if (scenario.retained) {
           expect(pair?.cohort).toMatchObject({ disposition: "pending", settledPublications: 0 });
@@ -159,10 +172,10 @@ it.each([
       env: { OPENCLAW_UPDATE_POST_CORE: "1", OPENCLAW_UPDATE_RUN_ID: runId },
     },
     async (state) => {
-      await prepareUpdate(state, { plugins: { enabled: false } });
+      await prepareUpdate(state);
       const original = await fs.readFile(state.configPath, "utf8");
       if (!runId) {
-        mocks.convergence.mockImplementationOnce(async ({ cfg }) => convergenceResult(cfg));
+        mockPostCoreConvergenceOnce(mocks.convergence);
       }
       const convergence = convergePostCoreUpdatePlugins({
         root: state.root,
@@ -185,7 +198,7 @@ it.each([
 
 it("retains published artifacts when install commit cleanup fails", async () => {
   await withOpenClawTestState({ label: "updater-plugin-commit-cleanup" }, async (state) => {
-    const prepared = await prepareUpdate(state, { plugins: { enabled: false } });
+    const prepared = await prepareUpdate(state);
     const fence = { assertCurrent() {} };
     const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
     await beginTestPluginCohort(state, runId, fence);
@@ -218,7 +231,7 @@ it("retains published artifacts when install commit cleanup fails", async () => 
         cohort: { runId, env: state.env, fence },
       }),
     ).rejects.toThrow("Plugin install transaction commit failed");
-    expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env })).toEqual({
+    expect(await readPersistedRecords(state)).toEqual({
       first: { source: "archive" },
       second: { source: "archive" },
     });
@@ -263,7 +276,7 @@ it.each([
     cohort = true,
   }) => {
     await withOpenClawTestState({ label: "updater-plugin-work-failed" }, async (state) => {
-      const prepared = await prepareUpdate(state, { plugins: { enabled: false } });
+      const prepared = await prepareUpdate(state);
       const originalConfig = await fs.readFile(state.configPath, "utf8");
       const fence = { assertCurrent() {} };
       const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
@@ -381,9 +394,7 @@ it.each([
       }
       expect(replaced).toEqual({ deferred: cohort, version: "2.0.0" });
       expect(await installedVersion()).toBe(rollbackFails || !cohort ? "2.0.0" : "1.0.0");
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual(records);
+      expect(await readPersistedRecords(state)).toEqual(records);
       expect(await fs.readFile(state.configPath, "utf8")).toBe(originalConfig);
     });
   },
@@ -433,20 +444,7 @@ it.each([
       if (cohort) {
         await beginTestPluginCohort(state, runId, fence);
       }
-      const installPath = writeManagedNpmPlugin({
-        stateDir: state.stateDir,
-        packageName: "@example/next",
-        pluginId: "next",
-        version: "1.0.0",
-      });
-      const next = {
-        next: {
-          source: "npm" as const,
-          spec: "@example/next@1.0.0",
-          version: "1.0.0",
-          installPath,
-        },
-      };
+      const next = writeManagedNext(state);
       mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
         ...convergenceResult(cfg),
         changes: ["Installed fixture next."],
@@ -484,9 +482,7 @@ it.each([
           changed: true,
         });
       }
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual(refused ? {} : next);
+      expect(await readPersistedRecords(state)).toEqual(refused ? {} : next);
       const saved = await fs.readFile(state.configPath, "utf8");
       if (change && !refused) {
         expect(JSON.parse(saved).plugins.entries).toEqual({ next: { enabled: false } });
@@ -508,7 +504,7 @@ it.each([false, true])(
   "binds records-only publication to the planned config link (link re-pointed=%s)",
   async (repointed) => {
     await withOpenClawTestState({ label: "updater-records-only-link" }, async (state) => {
-      const prepared = await prepareUpdate(state, { plugins: { enabled: false } });
+      const prepared = await prepareUpdate(state);
       const managed = state.path("managed-config");
       await fs.mkdir(managed);
       await fs.rename(state.configPath, `${managed}/openclaw.json`);
@@ -522,8 +518,7 @@ it.each([false, true])(
         }
         return {
           ...convergenceResult(cfg),
-          changes: ["Installed fixture next."],
-          installRecords: { next: { source: "archive" } },
+          ...installedNextArchive(),
         };
       });
       const update = updatePluginsAfterCoreUpdate({
@@ -537,9 +532,9 @@ it.each([false, true])(
       } else {
         await expect(update).resolves.toMatchObject({ status: "ok", changed: true });
       }
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual(repointed ? {} : { next: { source: "archive" } });
+      expect(await readPersistedRecords(state)).toEqual(
+        repointed ? {} : { next: { source: "archive" } },
+      );
     });
   },
 );
@@ -549,12 +544,8 @@ it.each([
   { edit: "an invalid value", invalid: true },
 ])("publishes records-only around a later config edit with $edit", async ({ invalid }) => {
   await withOpenClawTestState({ label: "updater-unchanged-config-raced" }, async (state) => {
-    const prepared = await prepareUpdate(state, { plugins: { enabled: false } });
-    mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
-      ...convergenceResult(cfg),
-      changes: ["Installed fixture next."],
-      installRecords: { next: { source: "archive" } },
-    }));
+    const prepared = await prepareUpdate(state);
+    mockPostCoreConvergenceOnce(mocks.convergence, installedNextArchive());
     const edited = { plugins: { enabled: false }, gateway: { port: invalid ? "invalid" : 19002 } };
     const result = await updatePluginsAfterCoreUpdate({
       ...prepared,
@@ -571,14 +562,17 @@ it.each([
         expect.objectContaining({ reason: "plugin-config-conflict" }),
       );
     }
-    expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env })).toEqual(
+    expect(await readPersistedRecords(state)).toEqual(
       invalid ? {} : { next: { source: "archive" } },
     );
     expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(edited);
   });
 });
 
-async function prepareUpdate(state: OpenClawTestState, config: OpenClawConfig) {
+async function prepareUpdate(
+  state: OpenClawTestState,
+  config: OpenClawConfig = { plugins: { enabled: false } },
+) {
   const control = state.path("control");
   await fs.mkdir(control, { mode: 0o700 });
   vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
@@ -655,9 +649,9 @@ it.each(["unrelated", "same-value", "conflict", "include"])(
         });
       }
       expect(result.status).toBe(change === "conflict" ? "warning" : "ok");
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual(change === "conflict" ? {} : { fixture: { source: "archive" } });
+      expect(await readPersistedRecords(state)).toEqual(
+        change === "conflict" ? {} : { fixture: { source: "archive" } },
+      );
       if (change === "conflict") {
         expect(result.warnings).toContainEqual(
           expect.objectContaining({
@@ -742,9 +736,9 @@ it.each([1, 5])("bounds publication retries after %s late writes", async (writes
           },
         },
       });
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual(writes === 1 ? { fixture: { source: "archive" } } : {});
+      expect(await readPersistedRecords(state)).toEqual(
+        writes === 1 ? { fixture: { source: "archive" } } : {},
+      );
     },
   );
 });
@@ -753,8 +747,7 @@ it.each(["records only", "records and config", "unchanged"] as const)(
   "runs the original-state copy before plugin records publish, never without a change (%s)",
   async (shape) => {
     await withOpenClawTestState({ label: "updater-plugin-copy-first" }, async (state) => {
-      const config: OpenClawConfig = { plugins: { enabled: false } };
-      const prepared = await prepareUpdate(state, config);
+      const prepared = await prepareUpdate(state);
       const preparedWrite = await readConfigFileSnapshotForWrite();
       const records = { next: { source: "archive" as const } };
       mocks.convergence.mockImplementationOnce(async ({ cfg }) => ({
@@ -775,15 +768,11 @@ it.each(["records only", "records and config", "unchanged"] as const)(
         configChanged: false,
         configWriteOptions: preparedWrite.writeOptions,
         beforeRecordPublication: async () => {
-          indexAtCopy.push(
-            await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-          );
+          indexAtCopy.push(await readPersistedRecords(state));
         },
       });
       expect(indexAtCopy.slice(0, 1)).toEqual(shape === "unchanged" ? [] : [{}]);
-      const persisted = await readPersistedInstalledPluginIndexInstallRecordsAsync({
-        env: state.env,
-      });
+      const persisted = await readPersistedRecords(state);
       expect(persisted).toEqual(shape === "unchanged" ? {} : records);
       expect(result.reloadTargets).toEqual(
         shape === "unchanged"
@@ -800,12 +789,11 @@ it.each(["records only", "records and config", "unchanged"] as const)(
 
 it("prints each skipped plugin and its reason after the update counts", async () => {
   await withOpenClawTestState({ label: "updater-plugin-skip-reasons" }, async (state) => {
-    const prepared = await prepareUpdate(state, { plugins: { enabled: false } });
+    const prepared = await prepareUpdate(state);
     const message = "Package is managed outside OpenClaw.";
-    mocks.convergence.mockImplementationOnce(async ({ cfg: candidate }) => ({
-      ...convergenceResult(candidate),
+    mockPostCoreConvergenceOnce(mocks.convergence, {
       outcomes: [{ pluginId: "cursor-cli", status: "skipped", message }],
-    }));
+    });
     const log = vi.fn();
     await updatePluginsAfterCoreUpdate({
       ...prepared,
@@ -820,15 +808,11 @@ it("prints each skipped plugin and its reason after the update counts", async ()
 
 it("refuses records-only publication when update authority is revoked before the index write", async () => {
   await withOpenClawTestState({ label: "updater-records-only-revoked" }, async (state) => {
-    const prepared = await prepareUpdate(state, { plugins: { enabled: false } });
+    const prepared = await prepareUpdate(state);
     const originalConfig = await fs.readFile(state.configPath, "utf8");
     const controller = new AbortController();
     const assertCurrent = () => controller.signal.throwIfAborted();
-    mocks.convergence.mockImplementationOnce(async ({ cfg: candidate }) => ({
-      ...convergenceResult(candidate),
-      changes: ["Installed fixture next."],
-      installRecords: { next: { source: "archive" } },
-    }));
+    mockPostCoreConvergenceOnce(mocks.convergence, installedNextArchive());
     const refresh = vi.spyOn(registryRefresh, "refreshPluginRegistryAfterConfigMutation");
     await expect(
       withPluginLifecycleLease({ assertCurrent }, () =>
@@ -842,15 +826,13 @@ it("refuses records-only publication when update authority is revoked before the
     ).rejects.toThrow("revoked");
     expect(refresh).not.toHaveBeenCalled();
     expect(await fs.readFile(state.configPath, "utf8")).toBe(originalConfig);
-    expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env })).toEqual(
-      {},
-    );
+    expect(await readPersistedRecords(state)).toEqual({});
   });
 });
 
 it("rolls back the tentative index after a config failure under a live owner", async () => {
   await withOpenClawTestState({ label: "updater-plugin-config-failed" }, async (state) => {
-    const prepared = await prepareUpdate(state, { plugins: { enabled: false } });
+    const prepared = await prepareUpdate(state);
     const originalConfig = await fs.readFile(state.configPath, "utf8");
     const controller = new AbortController();
     const refusal = new Error("updater config refusal");
@@ -877,9 +859,7 @@ it("rolls back the tentative index after a config failure under a live owner", a
     ).rejects.toBe(refusal);
     expect(controller.signal.aborted).toBe(false);
     expect(await fs.readFile(state.configPath, "utf8")).toBe(originalConfig);
-    expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env })).toEqual(
-      {},
-    );
+    expect(await readPersistedRecords(state)).toEqual({});
   });
 });
 it.each([true, false])(
@@ -909,9 +889,7 @@ it.each([true, false])(
         expect(written.browser.executablePath).toBe(
           explicit ? "${BROWSER_BIN}" : "$${BROWSER_BIN}",
         );
-        expect(
-          await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-        ).toEqual({});
+        expect(await readPersistedRecords(state)).toEqual({});
       },
     );
   },
