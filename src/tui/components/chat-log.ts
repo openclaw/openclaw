@@ -523,13 +523,12 @@ export class ChatLog extends Container {
       run.savedPrefix = undefined;
     }
     run.latestText = text;
-    const keepSlot = reserveEmpty || run.committedText === undefined;
-    const segmentText = this.resolveAssistantSegment(run, text, keepSlot);
+    const segmentText = this.resolveAssistantSegment(run, text, reserveEmpty);
     if (run.streaming) {
       run.streaming.setText(segmentText);
       return;
     }
-    if (!keepSlot && !segmentText) {
+    if (!reserveEmpty && !segmentText && run.committedText !== undefined) {
       return;
     }
     run.finalized.clear();

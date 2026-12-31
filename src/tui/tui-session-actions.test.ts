@@ -1523,6 +1523,35 @@ describe("tui session actions", () => {
     },
   );
 
+  it("keeps a live row after a replacement retracts the entire frozen tail", async () => {
+    const { chatLog, events, prefix } = await loadBoundedHistory(1, 17);
+    const handlers = events();
+    const order = () => renderChat(chatLog).match(/NOTE-\d|tool-\d\.txt|provider failed/g);
+    try {
+      handlers.handleChatEvent(
+        assistantEvent("active", mainSession.key, 1, "delta", prefix + "\n\nNOTE-2"),
+      );
+      chatLog.startTool("first", "read_file", { path: "tool-1.txt" }, "active");
+      expect(order()).toEqual(["NOTE-1", "NOTE-2", "tool-1.txt"]);
+      handlers.handleChatEvent({
+        ...assistantEvent("active", mainSession.key, 2, "delta", prefix),
+        replace: true,
+      });
+      expect(order()).toEqual(["NOTE-1", "tool-1.txt"]);
+      chatLog.startTool("second", "read_file", { path: "tool-2.txt" }, "active");
+      handlers.handleChatEvent({
+        runId: "active",
+        sessionKey: mainSession.key,
+        seq: 3,
+        state: "error",
+        errorMessage: "provider failed",
+      });
+      expect(order()).toEqual(["tool-1.txt", "NOTE-1", "tool-2.txt", "provider failed"]);
+    } finally {
+      handlers.dispose();
+    }
+  });
+
   it("keeps the full reply before its tool until a genuine rewrite replaces it", async () => {
     const { chatLog } = await loadBoundedHistory(1, 18);
     chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");
