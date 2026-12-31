@@ -14,7 +14,7 @@ export function respond(
   const item = tool
     ? {
         type: "function_call",
-        id: `fc_${id}`,
+        id: `fc_${callId ?? id}`,
         call_id: callId ?? `call_${id}`,
         name: tool.name,
         arguments: JSON.stringify(tool.args),
