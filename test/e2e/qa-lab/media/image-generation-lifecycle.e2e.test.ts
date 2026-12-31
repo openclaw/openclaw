@@ -7,6 +7,8 @@ import {
   type MockOpenAiRequestSnapshot,
 } from "../../../../extensions/qa-lab/api.js";
 import { resolveRuntimePolicySessionKey } from "../../../../src/auto-reply/reply/runtime-policy-session-key.js";
+import { writeToolCall } from "../../../../src/gateway/gateway-provider-fixture.test-support.js";
+import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
 import { readMockRequests, useMediaGateway } from "./media-gateway.test-support.js";
 import { listen } from "./media-http.test-support.js";
 
@@ -14,6 +16,7 @@ const MODEL_REF = "mock-openai/gpt-5.6-luna";
 const IMAGE_MODEL_REF = "openai/gpt-image-1";
 const REQUEST_TEXT =
   "Image generation check IMAGE_TASK_LIFECYCLE: generate the QA lighthouse image.";
+const COMPLETION_TEXT = "QA-LIGHTHOUSE-COMPLETION-LINE";
 const CONVERSATION = { id: "image-generation-lifecycle", kind: "direct" as const };
 const waitFor = <T>(callback: () => T, timeout = 30_000) =>
   vi.waitFor(callback, { interval: 50, timeout });
@@ -36,9 +39,14 @@ async function startControlledImageProvider() {
   const requests: Record<string, unknown>[] = [];
   const pendingResponses = new Set<ServerResponse>();
   let released = false;
+  let refused = false;
 
   const complete = (response: ServerResponse) => {
     pendingResponses.delete(response);
+    if (refused) {
+      writeJson(response, 400, { error: { message: "The lighthouse could not be drawn." } });
+      return;
+    }
     writeJson(response, 200, {
       data: [
         {
@@ -79,6 +87,10 @@ async function startControlledImageProvider() {
     baseUrl: listener.url,
     requests,
     release,
+    refuse() {
+      refused = true;
+      release();
+    },
     async stop() {
       release();
       await listener.stop();
@@ -99,6 +111,51 @@ function configureImageProvider(
   openAiProvider.baseUrl = `${imageProviderBaseUrl}/v1`;
   (openAiProvider.request ??= {}).allowPrivateNetwork = true;
   return config;
+}
+
+async function startSilentModel(silentCompletion: boolean) {
+  const held = new Set<ServerResponse>();
+  const counts = { silent: 0, abandoned: 0, completions: 0 };
+  const server = createServer((request, response) => {
+    void (async () => {
+      const body = await text(request);
+      const say = (reply: string) =>
+        writeOpenAiResponsesText(response, {
+          text: reply,
+          messageId: `msg_${Date.now()}`,
+          responseId: `resp_${Date.now()}`,
+        });
+      const completion = body.includes("sourceTool=image_generate");
+      if (completion) {
+        counts.completions += 1;
+      }
+      if (!body.includes('"tools"')) {
+        say("Lighthouse");
+      } else if (completion && !silentCompletion) {
+        say(COMPLETION_TEXT);
+      } else if (completion || body.includes("function_call_output")) {
+        counts.silent += 1;
+        held.add(response);
+        response.once("close", () => {
+          held.delete(response);
+          counts.abandoned += 1;
+        });
+      } else {
+        writeToolCall(response, "image_generate", { prompt: "a lighthouse" });
+      }
+    })();
+  });
+  const listener = await listen(server);
+  return {
+    baseUrl: listener.url,
+    counts,
+    async stop() {
+      for (const response of held) {
+        response.destroy();
+      }
+      await listener.stop();
+    },
+  };
 }
 
 async function waitForToolOutput(baseUrl: string, needle: string) {
@@ -238,4 +295,89 @@ describe("image generation task lifecycle through QA-channel", () => {
       );
     expect(completionOutcomes).toHaveLength(1);
   }, 180_000);
+
+  it.each([
+    { name: "picture arrives", refuse: false, silentCompletion: false },
+    { name: "picture fails", refuse: true, silentCompletion: false },
+    { name: "picture arrives, completion silent", refuse: false, silentCompletion: true },
+    { name: "picture fails, completion silent", refuse: true, silentCompletion: true },
+  ])(
+    "tells the chat the truth when the model goes silent after starting a picture: $name",
+    async ({ refuse, silentCompletion }) => {
+      const imageProvider = await startControlledImageProvider();
+      fixture.track(() => imageProvider.stop());
+      const model = await startSilentModel(silentCompletion);
+      fixture.track(() => model.stop());
+      const { state, transport, gateway } = await fixture.start({
+        primaryModel: MODEL_REF,
+        alternateModel: MODEL_REF,
+        mutateConfig: (config) => {
+          configureImageProvider(config, imageProvider.baseUrl);
+          const provider = config.models?.providers?.["mock-openai"];
+          if (!provider) {
+            throw new Error("mock model provider is missing from QA gateway config");
+          }
+          provider.baseUrl = `${model.baseUrl}/v1`;
+          provider.timeoutSeconds = 3;
+          return config;
+        },
+      });
+      const group = { id: "silent-model-picture", kind: "group" as const };
+      const outbound = () =>
+        state
+          .getSnapshot()
+          .messages.filter(
+            (message) => message.direction === "outbound" && message.conversation.id === group.id,
+          )
+          .map((message) => ({
+            text: message.text,
+            isError: message.isError ?? false,
+            pictures: message.attachments?.length ?? 0,
+          }));
+      const logMark = gateway.markLogs();
+      await transport.sendInbound({
+        accountId: "default",
+        conversation: group,
+        senderId: "qa-operator",
+        senderName: "QA Operator",
+        text: "@openclaw draw a lighthouse",
+      });
+      await waitFor(() => expect(imageProvider.requests).toHaveLength(1), 60_000);
+      await waitFor(() => expect(model.counts.abandoned).toBeGreaterThan(0), 60_000);
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      const beforeResult = outbound();
+      if (refuse) {
+        imageProvider.refuse();
+      } else {
+        imageProvider.release();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25_000));
+      const observed = JSON.stringify(
+        { counts: model.counts, beforeResult, outbound: outbound() },
+        null,
+        1,
+      );
+      console.log(`OBSERVED ${observed}`);
+      console.log(
+        gateway
+          .readLogsSince(logMark)
+          .split("\n")
+          .filter((line) => /idle timeout|did not run|abandon|Generated|not confirmed/iu.test(line))
+          .map((line) => line.slice(0, 400))
+          .join("\n"),
+      );
+      const failures = outbound().filter(
+        (message) => message.isError || /⚠️|stopped responding/u.test(message.text),
+      );
+      expect(failures.length, observed).toBe(silentCompletion ? 1 : 0);
+      expect(outbound().filter((message) => message.pictures > 0).length, observed).toBe(
+        refuse ? 0 : 1,
+      );
+      expect(
+        outbound().filter((message) => message.text.includes(COMPLETION_TEXT)).length,
+        observed,
+      ).toBe(silentCompletion ? 0 : 1);
+    },
+    180_000,
+  );
 });
