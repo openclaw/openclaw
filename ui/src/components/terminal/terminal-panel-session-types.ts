@@ -125,9 +125,16 @@ export function terminalFolderName(
 ): string {
   const folder = tab.cwd?.split(/[\\/]/).findLast(Boolean);
   const name = title?.trim() || folder || tab.cwd || shellBasename(tab.shell);
-  return tabs.some((entry) => entry !== tab && entry.folderName === name)
-    ? `${name} · ${tab.sequence}`
-    : name;
+  const taken = (candidate: string) =>
+    tabs.some((entry) => entry !== tab && entry.folderName === candidate);
+  if (!taken(name)) {
+    return name;
+  }
+  let number = tab.sequence;
+  while (taken(`${name} · ${number}`)) {
+    number += 1;
+  }
+  return `${name} · ${number}`;
 }
 
 export function forceTerminalRender(controller: GhosttyTerminalController): void {

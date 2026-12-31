@@ -4,7 +4,6 @@ import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { observeWindowResize } from "../../lib/reactive/window-resize.ts";
 import type { TabFocus } from "../../lib/tabs.ts";
 import { PanelTabStrip } from "../panel-tab-strip-solid.tsx";
 import type { PanelTabStripTab } from "../panel-tab-strip-types.ts";
@@ -15,27 +14,6 @@ import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 import type { TerminalPanelViewState } from "./terminal-panel-view-types.ts";
 
 registerEnglishCatalog(registerTerminalEnglish);
-
-const KEYBOARD_MIN_HEIGHT = 120;
-
-function createKeyboardState() {
-  const [open, setOpen] = createSignal(false);
-  let width = 0;
-  let tallest = 0;
-  const measure = () => {
-    if (window.innerWidth !== width) {
-      width = window.innerWidth;
-      tallest = 0;
-    }
-    tallest = Math.max(tallest, window.innerHeight);
-    setOpen(tallest - window.innerHeight > KEYBOARD_MIN_HEIGHT);
-  };
-  onSettled(() => {
-    measure();
-    return observeWindowResize(window, measure);
-  });
-  return open;
-}
 
 function toolbarStatus(tab: TerminalPanelTab, connected: boolean): string {
   if (tab.status === "exited") {
@@ -86,8 +64,8 @@ export function TerminalToolbar(props: {
   idPrefix: string;
   viewportId: string;
 }) {
-  const keyboardOpen = createKeyboardState();
   const [nativeHost, setNativeHost] = createSignal<NativeTerminalHost>({});
+  const keyboardOpen = () => nativeHost().keyboardVisible === true;
   const gatewayName = () => nativeHost().gatewayName ?? "";
   const [activeOutside, setActiveOutside] = createSignal(false);
   let sheet: PopoverHandle | undefined;

@@ -330,19 +330,31 @@ function createPickerClient(
 
 describe("Native terminal toolbar", () => {
   it("keeps one bar for back, tabs and a confirmed close of the active shell", async () => {
+    localStorage.clear();
     createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
     let sequence = 0;
+    let running: string[] = [];
     const request = vi.fn(async (method: string): Promise<unknown> =>
       method === "terminal.open"
         ? { ...terminalOpenResult(`session-${++sequence}`), title: `Shell ${sequence}` }
-        : method === "terminal.list"
-          ? { sessions: [] }
-          : { ok: true },
+        : method === "terminal.attach"
+          ? { ...terminalOpenResult("session-3"), title: "Shell 3", buffer: "", seq: 0 }
+          : method === "terminal.list"
+            ? {
+                sessions: running.map((id) => ({
+                  ...terminalOpenResult(id),
+                  attached: false,
+                  createdAtMs: 1,
+                })),
+              }
+            : { ok: true },
     );
+    let describeHost = (_host: NativeTerminalHost) => {};
     const toolbar = {
       back: vi.fn(),
       setVisible: vi.fn(),
       onHost: (listener: (host: NativeTerminalHost) => void) => {
+        describeHost = listener;
         listener({ gatewayName: "Studio" });
         return () => {};
       },
@@ -367,6 +379,11 @@ describe("Native terminal toolbar", () => {
     expect(tabs()).toHaveLength(0);
     button(bar(), "Back").click();
     expect(toolbar.back).toHaveBeenCalledOnce();
+    describeHost({ gatewayName: "Studio", keyboardVisible: true });
+    await Promise.resolve();
+    button(bar(), "Back").click();
+    expect(toolbar.back).toHaveBeenCalledOnce();
+    describeHost({ gatewayName: "Studio" });
 
     button(bar(), "New terminal session").click();
     await waitForFast(() => expect(tabs()).toHaveLength(2));
@@ -398,21 +415,51 @@ describe("Native terminal toolbar", () => {
     expect(tabs().map((tab) => tab.getAttribute("aria-selected"))).toEqual(["false", "true"]);
     panel.remove();
     await waitForFast(() => expect(toolbar.setVisible).toHaveBeenLastCalledWith(false));
+
+    sessionStorage.clear();
+    running = ["session-3"];
+    const reopened = mountPanel(
+      tagName,
+      { client, available: true, fullscreen: true, toolbar },
+      false,
+    );
+    await waitForFast(() =>
+      expect(reopened.querySelector(".tp-toolbar__title")?.textContent).toContain("Shell 3"),
+    );
+    expect(request.mock.calls.filter(([method]) => method === "terminal.open")).toHaveLength(3);
+    expect(request.mock.calls.filter(([method]) => method === "terminal.attach")).toHaveLength(1);
+    reopened.remove();
   });
 });
 
 it("keeps folder names stable and marks output until the session is visited", async () => {
+  localStorage.clear();
   createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
   let sequence = 0;
+  let attached = 0;
+  let running: string[] = [];
   const gateway = eventGateway((method) =>
     method === "terminal.open"
       ? { ...terminalOpenResult(`session-${++sequence}`), cwd: "/work/Launch notes" }
       : method === "terminal.list"
-        ? { sessions: [] }
-        : { ok: true },
+        ? {
+            sessions: running.map((id) => ({
+              ...terminalOpenResult(id),
+              attached: false,
+              createdAtMs: 1,
+            })),
+          }
+        : method === "terminal.attach"
+          ? {
+              ...terminalOpenResult(running[attached++]!),
+              cwd: "/work/Launch notes",
+              buffer: "",
+              seq: 0,
+            }
+          : { ok: true },
   );
   const toolbar = { back: vi.fn(), setVisible: vi.fn(), onHost: () => () => {} };
-  const panel = mountPanel(
+  let panel = mountPanel(
     tagName,
     { client: gateway.client, available: true, fullscreen: true, toolbar },
     false,
@@ -440,6 +487,20 @@ it("keeps folder names stable and marks output until the session is visited", as
   );
   bar().querySelector<HTMLElement>('[role="tab"]')!.click();
   await waitForFast(() => expect(tabs()[0]).toEqual(["Launch notes · 2", "Running"]));
+  panel.remove();
+
+  sessionStorage.clear();
+  running = ["session-2", "session-3"];
+  panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar },
+    false,
+  );
+  await waitForFast(() =>
+    expect(tabs().map(([name]) => name)).toEqual(["Launch notes · 2", "Launch notes · 3"]),
+  );
+  button(bar(), "New terminal session").click();
+  await waitForFast(() => expect(tabs()[2]?.[0]).toBe("Launch notes"));
   panel.remove();
 });
 
