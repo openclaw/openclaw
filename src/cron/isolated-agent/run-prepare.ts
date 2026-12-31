@@ -505,7 +505,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             : undefined,
         };
 
-        const { timeLine } = resolveCronStyleNow(runtimeCfg, now);
+        const { formattedTime, timeLine } = resolveCronStyleNow(runtimeCfg, now);
         const assertPreparationCurrent = () => {
           input.assertCurrent?.();
           (input.abortSignal ?? input.signal)?.throwIfAborted();
@@ -528,6 +528,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             signal: input.abortSignal ?? input.signal,
             baseSessionKey,
             hookExternalContentSource,
+            formattedTime,
             timeLine,
           });
 
