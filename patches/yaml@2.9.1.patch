@@ -269,7 +269,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..bb3dbae465f7ffdab67747d3036e5b28
          let i = this.pos;
          let ch = this.buffer[i];
 diff --git a/browser/dist/parse/parser.js b/browser/dist/parse/parser.js
-index 2009ddc2b96bed1b71d02054725f602876a96dc5..a59065084922dafb2e4a20bdd3fed0238730971b 100644
+index 2009ddc2b96bed1b71d02054725f602876a96dc5..fc78b3a22db28f1827aaace70fce8ea0766d1358 100644
 --- a/browser/dist/parse/parser.js
 +++ b/browser/dist/parse/parser.js
 @@ -126,6 +126,15 @@ function fixFlowSeqItems(fc) {
@@ -288,7 +288,7 @@ index 2009ddc2b96bed1b71d02054725f602876a96dc5..a59065084922dafb2e4a20bdd3fed023
      /**
       * @param onNewLine - If defined, called separately with the start position of
       *   each new line (in `parse()`, including the start of input).
-@@ -230,6 +239,19 @@ class Parser {
+@@ -230,6 +239,22 @@ class Parser {
              indent: this.indent,
              source: this.source
          };
@@ -298,10 +298,13 @@ index 2009ddc2b96bed1b71d02054725f602876a96dc5..a59065084922dafb2e4a20bdd3fed023
 +                if (this.source === '!') st.resolvedTag = '!';
 +                else if (this.source.startsWith('!<'))
 +                    st.resolvedTag = decodeURIComponent(this.source.slice(2, -1));
-+                else if (this.lexer.pyYaml.size) {
++                else {
 +                    const end = this.source.indexOf('!', 1) + 1 || 1;
-+                    const prefix = this.lexer.pyYaml.get(this.source.slice(0, end));
-+                    if (prefix !== undefined) st.resolvedTag = prefix + decodeURIComponent(this.source.slice(end));
++                    const handle = this.source.slice(0, end);
++                    const prefix = this.lexer.pyYaml.get(handle) ??
++                        (handle === '!' ? '!' : handle === '!!' ? 'tag:yaml.org,2002:' : undefined);
++                    if (prefix === undefined) throw new SyntaxError('Undefined YAML tag handle');
++                    st.resolvedTag = prefix + decodeURIComponent(this.source.slice(end));
 +                }
 +            }
 +        }
@@ -626,7 +629,7 @@ index b7ab5451171a2fdd3e8743b315c26bd7f63a7e2f..944f62eab023efc9387b1afd7e53217a
       * Parse `source` as a YAML stream.
       * If `incomplete`, a part of the last line may be left as a buffer for the next call.
 diff --git a/dist/parse/parser.js b/dist/parse/parser.js
-index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..e540e7e0f6d078b910732a8c84b5b620273a62aa 100644
+index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..a6b9a2f522ded28325bd0f57ec505e73b1fbcb49 100644
 --- a/dist/parse/parser.js
 +++ b/dist/parse/parser.js
 @@ -129,6 +129,15 @@ function fixFlowSeqItems(fc) {
@@ -645,7 +648,7 @@ index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..e540e7e0f6d078b910732a8c84b5b620
      /**
       * @param onNewLine - If defined, called separately with the start position of
       *   each new line (in `parse()`, including the start of input).
-@@ -235,6 +244,19 @@ class Parser {
+@@ -235,6 +244,22 @@ class Parser {
              indent: this.indent,
              source: this.source
          };
@@ -655,10 +658,13 @@ index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..e540e7e0f6d078b910732a8c84b5b620
 +                if (this.source === '!') st.resolvedTag = '!';
 +                else if (this.source.startsWith('!<'))
 +                    st.resolvedTag = decodeURIComponent(this.source.slice(2, -1));
-+                else if (this.lexer.pyYaml.size) {
++                else {
 +                    const end = this.source.indexOf('!', 1) + 1 || 1;
-+                    const prefix = this.lexer.pyYaml.get(this.source.slice(0, end));
-+                    if (prefix !== undefined) st.resolvedTag = prefix + decodeURIComponent(this.source.slice(end));
++                    const handle = this.source.slice(0, end);
++                    const prefix = this.lexer.pyYaml.get(handle) ??
++                        (handle === '!' ? '!' : handle === '!!' ? 'tag:yaml.org,2002:' : undefined);
++                    if (prefix === undefined) throw new SyntaxError('Undefined YAML tag handle');
++                    st.resolvedTag = prefix + decodeURIComponent(this.source.slice(end));
 +                }
 +            }
 +        }

@@ -87,6 +87,18 @@ describe("detached skill-creator CLI", () => {
   });
 
   const cases: [string, boolean, string][] = [
+    ["<<: !!set {name: valid, description: useful}", true, "valid"],
+    ["name: valid\ndescription: useful\nmetadata: !!set {field: value}", true, "valid"],
+    [
+      "%TAG !t! tag:example.com,\n--- {<<: !t!section!item {name: valid, description: Useful}}",
+      true,
+      "valid",
+    ],
+    [
+      "name: valid\nmetadata: [&a {description: yes}, &b {description: Useful}]\n<<: [*a, *b, *a]",
+      false,
+      "Description must be a string",
+    ],
     [
       "name: valid\ndescription: useful\nmetadata: !!pairs [2026-02-30: note]",
       false,

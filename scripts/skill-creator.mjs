@@ -153,6 +153,9 @@ function resolveTimestamp(value) {
 // exponent-only descriptions as strings.
 function skillYamlTags(tags) {
   const resolved = tags.flatMap((tag) => {
+    // SafeLoader constructs every set entry and retains its key, even when
+    // the entry has a non-null value.
+    if (tag.tag === yamlTag("set")) return { ...tag, resolve: undefined };
     // The library collapses each pairs/omap entry before aliases can see its
     // anchors. SafeLoader keeps the mapping intact until construction.
     if (pairSequenceTags.has(tag.tag)) return { ...tag, nodeClass: undefined, resolve: undefined };
@@ -253,7 +256,7 @@ function isMergeKey(node) {
   return typeof node?.value === "symbol" && !!node.addToJSMap;
 }
 
-function constructedNodes(doc, targets, projected, merges) {
+function constructedNodes(doc, targets, projected) {
   const live = new Set();
   const strings = new Set();
   const pending = [];
@@ -279,8 +282,6 @@ function constructedNodes(doc, targets, projected, merges) {
       view.entries.splice(index, 1);
       live.add(pair.key);
       live.add(key);
-      if (!merges.has(map)) merges.set(map, []);
-      merges.get(map).push({ key: pair.key, value: pair.value, add: key.addToJSMap });
       const operand = targets.get(pair.value) ?? pair.value;
       if (isMap(operand)) merged.push(flattenMapping(operand));
       else if (isSeq(operand)) {
@@ -299,14 +300,20 @@ function constructedNodes(doc, targets, projected, merges) {
       return own;
     }
     const entries = new Set();
+    const output = new Set();
     let arity = 0;
     // Constructors visit a node once. Tuple wrappers still distinguish zero,
     // one and multiple entries, including repeated references to the same pair.
     for (const part of [...merged, own]) {
       arity = Math.min(2, arity + (part.arity ?? part.entries.length));
       for (const entry of part.entries) entries.add(entry);
+      // Repeated aliases construct once, but their last insertion still wins.
+      for (const entry of part.output ?? part.entries) {
+        output.delete(entry);
+        output.add(entry);
+      }
     }
-    const result = { entries: [...entries], arity };
+    const result = { entries: [...entries], output: [...output], arity };
     flattened.set(map, result);
     return result;
   }
@@ -354,7 +361,15 @@ function constructedNodes(doc, targets, projected, merges) {
       continue;
     }
     if (isMap(coll)) {
-      for (const entry of flattenMapping(coll).entries) {
+      const view = flattenMapping(coll);
+      if (view.output) {
+        // The receiving map constructs the merged entries directly. Keep the
+        // original nodes in place so aliases can still resolve in source order.
+        const receiver = Object.create(coll);
+        receiver.items = view.output;
+        coll.toJSON = coll.toJSON.bind(receiver);
+      }
+      for (const entry of view.entries) {
         const key = targets.get(entry.key) ?? entry.key;
         if (isCollection(key) && !projected.has(key)) throw new Error("Unhashable mapping key");
         construct(entry.key);
@@ -377,7 +392,6 @@ function constructFields(doc, source) {
   const targets = new Map();
   const projected = new Set();
   const nodes = [];
-  const merges = new Map();
   visit(doc, {
     Pair(_position, pair, parents) {
       const parent = parents.at(-1);
@@ -413,7 +427,7 @@ function constructFields(doc, source) {
   const problems = [...doc.errors, ...doc.warnings];
   const isTagProblem = ({ code }) =>
     code === "TAG_RESOLVE_FAILED" || code === "BAD_COLLECTION_TYPE";
-  const live = constructedNodes(doc, targets, projected, merges);
+  const live = constructedNodes(doc, targets, projected);
   // Composition validates syntax throughout the document. Merges read mapping
   // entries directly, and scalar-tagged maps construct only their selected value.
   for (const problem of problems) {
@@ -429,16 +443,7 @@ function constructFields(doc, source) {
       }
       const owner = nodes[low];
       const ownTag = owner?.tag || owner?.range[0] === offset;
-      if (ownTag && (!live.has(owner) || projected.has(owner))) {
-        // The scanner validates verbatim tags. Shorthand tags still need
-        // their handles resolved even when construction skips this node.
-        if (source[offset] === "!" && source[offset + 1] !== "<") {
-          doc.directives.tagName(source.slice(offset, problem.pos[1]), (message) => {
-            throw new Error(message);
-          });
-        }
-        continue;
-      }
+      if (ownTag && (!live.has(owner) || projected.has(owner))) continue;
     }
     if (tagProblem || doc.errors.includes(problem)) {
       const before = source.slice(0, problem.pos[0]);
@@ -451,22 +456,9 @@ function constructFields(doc, source) {
       );
     }
   }
-  // Every true merge key now has its own constructor. Disable the library's
-  // second, text-based check so an explicit !!str << key stays ordinary text.
-  doc.schema.tags = doc.schema.tags.filter((tag) => tag.tag !== "tag:yaml.org,2002:merge");
-  for (const group of merges.values()) {
-    // Later merge directives win, while the first map in a merge sequence wins.
-    // Keep AST order intact for aliases and let explicit fields override either.
-    const [last, ...earlier] = group.reverse();
-    if (!earlier.length) {
-      last.key.addToJSMap = last.add;
-      continue;
-    }
-    for (const entry of earlier) entry.key.addToJSMap = () => {};
-    last.key.addToJSMap = (ctx, map) => {
-      for (const source of group) source.add(ctx, map, source.value);
-    };
-  }
+  // Flattening consumed every real merge key. Explicit string keys named
+  // "<<" must survive conversion as ordinary fields.
+  doc.schema.tags = doc.schema.tags.filter((tag) => tag.tag !== yamlTag("merge"));
   return doc.toJS({ mapAsMap: true });
 }
 
