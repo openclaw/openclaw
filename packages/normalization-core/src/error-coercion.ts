@@ -35,12 +35,13 @@ function isProviderAuthPersistenceError(value: Error): value is ProviderAuthPers
   }
 }
 
+function objectTag(value: unknown): string {
+  return Object.prototype.toString.call(value);
+}
+
 function isErrorObject(value: unknown): value is Error {
   try {
-    if (value instanceof Error) {
-      return true;
-    }
-    return Object.prototype.toString.call(value) === "[object Error]";
+    return value instanceof Error || objectTag(value) === "[object Error]";
   } catch {
     return false;
   }
@@ -78,31 +79,7 @@ function stringifyCodeOrStatus(value: unknown): string | undefined {
   return typeof value === "string" || typeof value === "number" ? String(value) : undefined;
 }
 
-function formatStatusAndCode(value: object, omitCode?: string): string | undefined {
-  try {
-    if (Object.keys(value).some((key) => key !== "status" && key !== "code")) {
-      return undefined;
-    }
-  } catch {}
-  const statusValue = readProperty(value, "status");
-  const rawCode = readProperty(value, "code");
-  const codeValue = rawCode === omitCode ? undefined : rawCode;
-  if (statusValue === undefined && codeValue === undefined) {
-    return undefined;
-  }
-  const statusText = stringifyCodeOrStatus(statusValue) ?? "unknown";
-  const codeText = stringifyCodeOrStatus(codeValue) ?? "unknown";
-  return `status=${statusText} code=${codeText}`;
-}
-
-function formatNonError(value: unknown, omitCode?: string): string {
-  if (value === null || (typeof value !== "object" && typeof value !== "function")) {
-    return String(value);
-  }
-  const status = formatStatusAndCode(value, omitCode);
-  if (status !== undefined) {
-    return status;
-  }
+function stringifyObject(value: unknown, omitCode?: string, fallback?: string): string {
   try {
     const json = JSON.stringify(
       value,
@@ -113,12 +90,35 @@ function formatNonError(value: unknown, omitCode?: string): string {
     if (json !== undefined) {
       return json;
     }
-  } catch {}
-  try {
-    return Object.prototype.toString.call(value);
   } catch {
-    return "Unknown error";
+    if (fallback === undefined) {
+      return objectTag(value);
+    }
   }
+  try {
+    return objectTag(value);
+  } catch {
+    return fallback ?? objectTag(value);
+  }
+}
+
+function formatNonError(value: unknown, omitCode?: string): string {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) {
+    return String(value);
+  }
+  let statusRecord = true;
+  try {
+    statusRecord = Object.keys(value).every((key) => key === "status" || key === "code");
+  } catch {}
+  if (statusRecord) {
+    const status = readProperty(value, "status");
+    const rawCode = readProperty(value, "code");
+    const code = rawCode === omitCode ? undefined : rawCode;
+    if (status !== undefined || code !== undefined) {
+      return `status=${stringifyCodeOrStatus(status) ?? "unknown"} code=${stringifyCodeOrStatus(code) ?? "unknown"}`;
+    }
+  }
+  return stringifyObject(value, omitCode, "Unknown error");
 }
 
 export function readErrorCauses(current: Record<string, unknown>): unknown[] {
@@ -178,8 +178,6 @@ export function formatErrorMessage(
           appendCauseMessage(message);
         }
         appendCode(cause);
-      } else if (typeof cause === "string") {
-        appendCauseMessage(cause);
       } else {
         appendCauseMessage(formatNonError(cause, options.omitCode));
       }
@@ -256,20 +254,16 @@ export function coerceErrorMessage(value: unknown): string {
 }
 
 export function stringifyNonErrorCause(value: unknown): string {
-  if (value === null) {
-    return "null";
-  }
-  if (typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  ) {
     return String(value);
   }
-  try {
-    return JSON.stringify(value) ?? Object.prototype.toString.call(value);
-  } catch {
-    return Object.prototype.toString.call(value);
-  }
+  return stringifyObject(value);
 }
 
 export function mapErrorCauseChain(error: Error, renderError: (error: Error) => string): string[] {
