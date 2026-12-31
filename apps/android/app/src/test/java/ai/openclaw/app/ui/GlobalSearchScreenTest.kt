@@ -79,7 +79,7 @@ class GlobalSearchScreenTest {
   @Test
   fun workspacePageRemainsReachableThroughPagesMenuAndSearchWithBackToOrigin() {
     val page = nativeString("Usage")
-    val pageDescription = nativeString("Provider limits and quota health.")
+    val pageDescription = nativeString("Plan limits")
     withShell(HomeDestination.Connect) { backDispatcher, assertRuntimeUnchanged ->
       composeRule.onNodeWithTag("sidebar-open-overview").performClick()
       composeRule.onNodeWithText(nativeString("More")).performClick()

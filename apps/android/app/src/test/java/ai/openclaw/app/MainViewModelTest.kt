@@ -585,7 +585,7 @@ class MainViewModelTest {
         description = "",
         enabled = true,
         deleteAfterRun = false,
-        schedule = GatewayCronScheduleEdit.At("2026-07-10T09:00:00Z"),
+        schedule = GatewayCronScheduleEdit.At(CronClock.from(sourceMs = 0L, fallbackMs = 0L)),
         sessionTarget = "isolated",
         wakeMode = "now",
         payload = GatewayCronPayloadEdit.SystemEvent("Wake up"),

@@ -138,10 +138,20 @@ internal fun ShellDestination(
       }
 
       Tab.Settings -> {
-        val automationJobId = nav.automationJobId
-        if (automationJobId != null) {
-          CronJobDetailSettingsScreen(viewModel = viewModel, jobId = automationJobId, jobName = null, onBack = nav::back)
-        } else {
+        CompositionLocalProvider(
+          LocalShellLinks provides
+            ShellLinks(
+              openMenu = onOpenSidebar.takeIf { showSidebarButton },
+              openGateway = { nav.openSettingsRoute(SettingsRoute.Gateway) },
+              openFiles = { nav.openDetailTab(Tab.Files) },
+              openChat = { sessionKey, agentId ->
+                viewModel.switchChatSession(sessionKey, agentId)
+                nav.selectTab(Tab.Chat)
+              },
+              automationJobId = nav.automationJobId,
+              openAutomationFromList = nav::openAutomationFromList,
+            ),
+        ) {
           SettingsShellScreen(
             viewModel = viewModel,
             route = nav.settingsRoute,
