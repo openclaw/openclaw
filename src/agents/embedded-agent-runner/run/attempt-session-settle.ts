@@ -1,6 +1,7 @@
 import {
   matchTranscriptRun,
   readMessageIdempotencyKey,
+  readTranscriptRunMetadata,
 } from "../../../config/sessions/transcript-message-identity.js";
 import { beginTranscriptWait } from "../../../infra/agent-cleanup-metrics.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
@@ -115,7 +116,13 @@ export function createEmbeddedAttemptSessionResources(
         }
         if (resources.replayedSteers && message.role === "user" && !message.operatorMessage) {
           const key = readMessageIdempotencyKey(message);
-          return (key && resources.replayedSteers.get(key)) || [];
+          const original = key && resources.replayedSteers.get(key);
+          if (original) {
+            const target = readTranscriptRunMetadata(message)?.steerTargetRunId;
+            if (target === undefined || target === original["__openclaw"]?.steerTargetRunId) {
+              return original;
+            }
+          }
         }
         return [];
       });
