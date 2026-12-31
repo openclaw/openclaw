@@ -475,8 +475,12 @@ public final class OpenClawChatViewModel {
     var outboxConfirmationTask: Task<Void, Never>?
 
     public var canReadInactiveChats: Bool {
+        self.canFinishInactiveChatRead && self.outboxFlushTask == nil
+    }
+
+    public var canFinishInactiveChatRead: Bool {
         self.hasLoadedLiveHistory && self.healthOK && !self.isLoading && !self.isLoadingOlderHistory &&
-            !self.hasPendingRunActivity && self.outboxFlushTask == nil && !self.isSending &&
+            !self.hasPendingRunActivity && !self.isSending &&
             !self.isSubmittingDraft && !self.isSendingAttachmentDraft
     }
 

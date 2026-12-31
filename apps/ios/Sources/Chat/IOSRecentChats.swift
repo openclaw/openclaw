@@ -28,8 +28,13 @@ struct IOSRecentChats: View {
             }
             .task(id: ready, priority: .background) {
                 guard let ready else { return }
-                let updates = Observations { (self.drawer.recentChatRefresh, self.app.displayedSidebarPins) }
-                for await _ in updates {
+                let updates = Observations {
+                    (
+                        self.drawer.recentChatRefresh,
+                        self.app.displayedSidebarPins,
+                        self.app.chatPresentation.viewModel?.canReadInactiveChats == true)
+                }
+                for await (_, _, idle) in updates where idle {
                     guard !Task.isCancelled else { return }
                     await self.drawer.prepareRecentChats(ready, app: self.app)
                 }
@@ -75,7 +80,7 @@ extension RootSidebarModel {
         guard app.isOperatorGatewayConnected, let owner = app.sidebarOwner,
               self.hasLiveRoster(for: owner, authority: app.operatorAuthorityGeneration),
               let chat = app.chatPresentation.viewModel, chat.sessionKey == app.chatSessionKey,
-              chat.canReadInactiveChats, !app.isTalkCaptureActive else { return nil }
+              chat.canFinishInactiveChatRead, !app.isTalkCaptureActive else { return nil }
         return RecentChatRead(owner: owner, authority: app.operatorAuthorityGeneration, chat: chat.sessionKey)
     }
 
@@ -116,6 +121,7 @@ extension RootSidebarModel {
     {
         guard !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
               self.recentChatRead(app: app) == read,
+              app.chatPresentation.viewModel?.canReadInactiveChats == true,
               let binding = self.recentCredentialBinding, binding == app.sidebarCredentialBinding,
               let store = app.makeChatOfflineStore(),
               let commands = await store.loadCommandStatusesIfAvailable(),
@@ -132,6 +138,7 @@ extension RootSidebarModel {
             let missing = try await self.pendingRecentPages(read, app: app, store: store)
             for page in missing.prefix(capacity) {
                 guard !Task.isCancelled, self.recentChatRead(app: app) == read,
+                      app.chatPresentation.viewModel?.canReadInactiveChats == true,
                       !ProcessInfo.processInfo.isLowPowerModeEnabled,
                       monitor.currentPath.status == .satisfied, !monitor.currentPath.isConstrained,
                       mobile || !monitor.currentPath.isExpensive else { return }
