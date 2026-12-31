@@ -1016,6 +1016,135 @@ materializing wrapper run pays for those deletions before it continues.
 This command deletes no cache entry. Never edit `lifetime.sqlite` or delete cache
 entries by hand.
 
+## Retire one unused dependency installation
+
+Under disk pressure, an operator can retire one settled, unheld installation by
+its exact 64-character cache key. The ordinary collector still retains four
+reusable installs.
+
+```bash
+scripts/pr dependency-cache-retire --dry-run --key <key> > retirement.json
+scripts/pr dependency-cache-retire retirement.json --plan-sha256 <SHA256> --confirmed-no-running-tools
+```
+
+Run both modes from a current official-main wrapper. A mismatched linked launcher
+refuses before canonical substitution or extraction, including with developer
+opt-in. This command does not fall back to an older wrapper. Matching linked code
+still passes independent Git verification before ledger access, without packages
+or a PR workflow binding.
+
+Retirement accepts the exact base v3 ledger with its four-column hold key, or
+that schema with the complete additive lifetime tables. Partial, unknown and
+obsolete schemas refuse without adding tables. Existing holds always block
+retirement. A journal or unfinished database operation also requires reconciliation.
+
+The dry run seals the physical cache, ledger, exact installation and last-use
+sequence without changing ledger rows or installation files. Compute SHA-256
+over the exact reviewed JSON bytes. Only confirm after checking that no detached
+tools still use that installation. Apply authenticates the official-main
+wrapper, then rechecks the plan, process references, settlement and holds under
+the cache owner mutex. It retires exactly one installation and prints `retired`
+after verifying removal. Both modes skip ordinary collection and dependency
+installation. Apply requires Python with descriptor-relative removal support
+and refuses to cross a mount boundary.
+
+Before detach, the selected operation refuses sockets, FIFOs and other special
+files in the installation. It requires effective write and search access on the
+installation parent and each directory containing children to remove. An
+unsupported access check refuses. Empty read-only directories, read-only regular
+files, hardlinks and external symlink targets remain supported. These checks do
+not change permissions or follow symlink targets. Later permission changes or
+filesystem restrictions can still prevent removal and retain the stage for reconciliation.
+
+Selected removal supports at most 64 directory levels, including the installation
+root. Before detach and again before removal, preflight requires Python recursion
+headroom and simultaneously probes two descriptors per level plus five fixed
+descriptors for the parent and transient procfs reads. It closes every probe and
+never raises resource limits. Insufficient capacity refuses before unlinking.
+Recursive removal also enforces the qualified depth. This is a capacity snapshot,
+not a reservation against later descriptor use or directory changes.
+
+The private `operator-retired-<base64url-SHA256>` stage is derived from the canonical
+plan fields, independently of the reviewed JSON's whitespace and property order.
+Its 60-byte ASCII name preserves the full digest and stays shorter than the
+64-byte installation key, so staging does not lengthen verified descendant paths.
+The reviewed-file and CLI plan seal stays hexadecimal. Stages from another naming
+scheme are not adopted. Retain their plan and stage for reconciliation with the
+creating revision.
+
+If detach is interrupted before the SQLite deletion commits, an ordinary hold or
+collection restores only the identical settled installation with no holds or
+transitions. Collection preserves that restored key for the rest of that sweep
+without changing the four-newest ranking. Restoration alone preserves the exact
+plan preimage. A successful direct or combined hold advances its last-use sequence
+and invalidates the old retirement plan. Dry run does not restore directories.
+
+Once the installation-row deletion commits, ordinary collection neither restores
+nor drains the operator stage. Keep the plan and seal. The same sealed plan can
+resume only while the exact stage remains and no replacement path, registration,
+hold or transition currently exists for the original key. A changed identity or
+ambiguous state retains both paths for reconciliation. A failed fresh removal
+census also retains the committed stage and plan. The command refuses a hot ledger journal
+so normal owner recovery can resolve it first. Device-number adoption still
+requires its complete namespace preimage. An unresolved operator stage blocks
+that recovery and needs separate reviewed reconciliation.
+
+On macOS, this selected operation requires a complete observable census of the
+private cache owner's UID. It checks PID and microsecond birth identity using the
+public `PROC_PIDTBSDINFO` ABI before and after a NUL-framed `lsof` census. Every
+observed process must have complete owned file records, including cwd and mapped
+files. Filesystem records require hexadecimal device and full-width decimal inode
+fields. Their identities are compared during the existing installation walk, so
+external hardlink names cannot hide open descriptors or closed-descriptor mappings.
+Diagnostics, missing or unresolved records, denied access, unknown record
+types, timeouts, census limits and process churn refuse the operation. Disappearance
+alone is not treated as verified exit. The checks run before detach and again
+before removal. Each capture has a 15-second deadline and a 16 MiB stdout limit.
+Any stderr diagnostic refuses immediately. Refusals report a fixed census phase
+and category without subprocess output or process identifiers.
+
+On Linux, selected retirement requires an ordinary unmasked procfs view with
+`hidepid` omitted, `0`, or `off`, in the initial host PID namespace
+(`PID_NS_INIT_INO`, `pid:[4026531836]`). It requires the pinned `self` link to match
+the native PID and checks `self/ns/pid` without keeping a namespace descriptor.
+Missing, mismatched or changing namespace identity refuses. Nested PID namespaces
+are not qualified. It pins `/proc` by directory descriptor and mount
+ID. Census inputs must belong to that view, with identical mount metadata before
+and after observation. Masked PID, `stat`, `self`, or `thread-self` inputs,
+restrictive or unknown policy, replacement, and malformed metadata refuse before
+detach. Unrelated procfs mounts such as `/proc/sys` are permitted.
+
+The operation qualifies complete task membership and every thread's real and
+effective UIDs before excluding a group. Mixed owner/foreign groups refuse.
+Only wholly owner-scoped groups read cwd, descriptors and mappings through
+`/proc/<pid>/task/<tid>`. All groups retain their birth identities, UIDs and task
+membership in both snapshots, including wholly foreign groups. Every task counts
+toward the existing budgets. Foreign-group churn or inaccessible metadata can
+therefore refuse retirement without reading that group's file references.
+Root-owned procfs entries do not hide nondumpable same-user processes.
+Missing, denied, malformed or changed observations refuse with a fixed phase and
+category. Device and inode identities from cwd, descriptors and mappings are also
+checked against the selected installation and its non-followed descendants.
+This catches references through bind mounts or hardlink names, including other
+mount namespaces. The existing installation walk does not follow symlink targets.
+The selected installation must be on ext4. Its opened directory's actual mount
+ID and device must match the qualified view after census. Btrfs, stacked mounts,
+and other filesystems are not qualified for this operation.
+Procfs observation shares a 45-second deadline, 16 MiB read budget, 32,768-task
+limit and 131,072 metadata-operation limit. The installation walk retains the
+outer worker's 60-second bound and does not consume the procfs operation limit.
+Only a single-thread zombie group is considered exited. Ordinary collection
+retains its existing census behavior.
+
+This is a bounded private-user snapshot, not a host-wide or atomic process fence.
+It does not establish the absence of references held by other UIDs or privileged
+processes, or prevent a new consumer after the observation. Confirm quiescence
+for the selected installation, including delegated consumers, before applying the
+plan. The procfs checks rely on ordinary trusted kernel metadata, not protection
+against privileged forgery or concurrent remounts. An unobservable host stays refused.
+No override converts partial evidence
+into retirement authority.
+
 ## Recover a retained dependency projection
 
 When a retained anchor's pinned package directory disappears, changing

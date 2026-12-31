@@ -324,12 +324,23 @@ function transaction(context, operation, initialize = false) {
   }
 }
 
-function openLedger(cache, cacheIdentity, create, readOnly, recovery = false) {
+function openLedger(
+  cache,
+  cacheIdentity,
+  create,
+  readOnly,
+  recovery = false,
+  existingOnly = false,
+) {
   const path = join(cache, ledgerName);
   // Opening a hot journal could repair the database before the sealed preimage
-  // is checked. Explicit identity recovery never adopts unfinished SQL work.
-  if (recovery && readdirSync(cache).some((name) => name.startsWith(`${ledgerName}-`))) {
-    throw new Error("PR dependency recovery requires a journal-free ledger");
+  // is checked. Explicit maintenance never adopts unfinished SQL work.
+  if (
+    (recovery || existingOnly) &&
+    readdirSync(cache).some((name) => name.startsWith(`${ledgerName}-`))
+  ) {
+    const operation = recovery ? "recovery" : "retirement";
+    throw new Error(`PR dependency ${operation} requires a journal-free ledger`);
   }
   const fd = openSync(
     path,
@@ -371,7 +382,7 @@ function openLedger(cache, cacheIdentity, create, readOnly, recovery = false) {
     // It validates the complete preimage inside its synchronous transaction.
     if (!recovery) {
       assertLedgerOwner(context);
-      if (!readOnly) {
+      if (!readOnly && !existingOnly) {
         db.exec(lifetimeSchema);
       }
     }
@@ -564,13 +575,16 @@ function recoverySnapshot(db) {
   };
 }
 
-function assertRecoverySchema(db) {
+function assertRecoverySchema(db, operation = "recovery") {
   const schema = (database) =>
     database.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name").all();
   const expected = new DatabaseSync(":memory:");
   try {
     expected.exec(ledgerSchema);
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'operation_lifetimes'").get()) {
+    const additional = Boolean(
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'operation_lifetimes'").get(),
+    );
+    if (additional) {
       expected.exec(lifetimeSchema);
     }
     const integrity = db.prepare("PRAGMA quick_check").all();
@@ -582,8 +596,9 @@ function assertRecoverySchema(db) {
       integrity[0].quick_check !== "ok" ||
       db.prepare("PRAGMA foreign_key_check").all().length !== 0
     ) {
-      throw new Error("PR dependency recovery ledger schema or integrity differs");
+      throw new Error(`PR dependency ${operation} ledger schema or integrity differs`);
     }
+    return additional;
   } finally {
     expected.close();
   }
@@ -857,7 +872,14 @@ export function recoverDependencyCache(planPath, planSha256) {
   );
 }
 
-function withCacheOwner(cache, operation, initialize, readOnly = false, recovery = false) {
+function withCacheOwner(
+  cache,
+  operation,
+  initialize,
+  readOnly = false,
+  recovery = false,
+  existingOnly = false,
+) {
   let created = false;
   if (initialize) {
     mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
@@ -997,7 +1019,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     if (created && readdirSync(cache).some((name) => name !== ".metadata-lock")) {
       throw new Error("New PR dependency namespace changed before initialization");
     }
-    context = openLedger(cache, cacheIdentity, created, readOnly, recovery);
+    context = openLedger(cache, cacheIdentity, created, readOnly, recovery, existingOnly);
     Object.assign(context, {
       lockPath: path,
       lockIdentity: identity,
@@ -1049,8 +1071,11 @@ export function holdDependencyCache(lock, entry, anchor) {
   if (dirname(entry) !== context.cache || !/^[a-f0-9]{64}$/.test(basename(entry))) {
     throw new Error("PR dependency installation is outside the lifetime namespace");
   }
-  const present = lstatSync(entry, { throwIfNoEntry: false });
   const row = context.db.prepare("SELECT * FROM installations WHERE key = ?").get(basename(entry));
+  if (row) {
+    restoreDependencyRetirement(context, row);
+  }
+  const present = lstatSync(entry, { throwIfNoEntry: false });
   if (!present && !row) {
     return false;
   }
@@ -1343,8 +1368,16 @@ function collectDependencyRetirements(lock, current, retired) {
       AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.entry_key = i.key)
     ORDER BY last_used DESC, key
   `);
-  const eligibleInstallations = () =>
-    eligible.all().filter((row) => join(context.cache, row.key) !== current);
+  const restored = new Set();
+  const eligibleInstallations = () => {
+    const rows = eligible.all().filter((row) => join(context.cache, row.key) !== current);
+    for (const row of rows) {
+      if (restoreDependencyRetirement(context, row)) {
+        restored.add(row.key);
+      }
+    }
+    return rows;
+  };
   const registered = context.db.prepare("SELECT 1 FROM installations WHERE key = ?");
   const transitions = `
     SELECT t.*, l.retired, l.lease_path, l.dev AS lease_dev, l.ino AS lease_ino,
@@ -1674,7 +1707,9 @@ function collectDependencyRetirements(lock, current, retired) {
       const { identity } = installation(context, entry);
       return { row, entry, identity };
     })
-    .slice(4, 4 + budget);
+    .slice(4)
+    .filter(({ row }) => !restored.has(row.key))
+    .slice(0, budget);
   for (const { row, entry, identity } of unused) {
     const detached = join(context.cache, `retired-${randomUUID()}`);
     // Record detach intent in the same commit that removes reuse eligibility.
@@ -1825,6 +1860,205 @@ function settleRetirement(context, anchor, snapshot) {
       .run(anchor.path, String(anchor.dev), String(anchor.ino));
     return { state: "released", settled, retained };
   });
+}
+
+function retirementPlan(context, key, identity, lastUsed) {
+  return {
+    version: 1,
+    kind: "dependency-cache-retirement",
+    cache: context.cache,
+    cacheIdentity: identityRecord(context.cacheIdentity),
+    ledgerIdentity: identityRecord(context.file),
+    key,
+    installation: identityRecord(identity),
+    lastUsed,
+  };
+}
+
+function retirementStage(context, plan) {
+  const canonical = retirementPlan(context, plan.key, plan.installation, plan.lastUsed);
+  // Keep staged paths shorter than the 64-byte installation key.
+  const seal = createHash("sha256").update(JSON.stringify(canonical)).digest("base64url");
+  return join(context.cache, `operator-retired-${seal}`);
+}
+
+function restoreDependencyRetirement(context, row) {
+  const entry = join(context.cache, row.key);
+  if (lstatSync(entry, { throwIfNoEntry: false })) {
+    return false;
+  }
+  const detached = retirementStage(context, retirementPlan(context, row.key, row, row.last_used));
+  if (!lstatSync(detached, { throwIfNoEntry: false })) {
+    return false;
+  }
+  if (
+    !/^[a-f0-9]{64}$/.test(row.key) ||
+    row.settled !== 1 ||
+    context.db
+      .prepare(
+        "SELECT 1 FROM holds WHERE entry_key = ? UNION ALL SELECT 1 FROM dependency_transitions WHERE entry_key = ?",
+      )
+      .get(row.key, row.key) ||
+    !isDeepStrictEqual(
+      context.db.prepare("SELECT * FROM installations WHERE key = ?").get(row.key),
+      row,
+    ) ||
+    !rowMatches(row, "", directory(detached))
+  ) {
+    throw new Error("Interrupted PR dependency retirement changed; retain it for reconciliation");
+  }
+  assertLedgerOwner(context);
+  assertLedgerFiles(context.cache, context.cacheIdentity, context.path, context.file, context.fd);
+  if (lstatSync(entry, { throwIfNoEntry: false })) {
+    throw new Error("PR dependency retirement destination changed; retain both paths");
+  }
+  renameSync(detached, entry);
+  if (!rowMatches(row, "", entryIdentity(context.cache, entry))) {
+    throw new Error("Restored PR dependency retirement identity changed; retain it");
+  }
+  return true;
+}
+
+function dependencyRetirement(lock, key, staged, reviewed, additional) {
+  const context = ledger(lock);
+  if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) {
+    throw new Error("Expected one exact PR dependency installation key");
+  }
+  const entry = join(context.cache, key);
+  const row = context.db.prepare("SELECT * FROM installations WHERE key = ?").get(key);
+  const identity = staged ? directory(staged) : entryIdentity(context.cache, entry);
+  if ((!staged && !row) || (row && !rowMatches(row, "", identity))) {
+    throw new Error(
+      "PR dependency retirement preimage changed; retain paths and plan for reconciliation",
+    );
+  }
+  const held = context.db.prepare("SELECT 1 FROM holds WHERE entry_key = ?").get(key);
+  const transitioning =
+    additional &&
+    context.db.prepare("SELECT 1 FROM dependency_transitions WHERE entry_key = ?").get(key);
+  if ((row && row.settled !== 1) || held || transitioning) {
+    throw new Error(
+      "PR dependency installation is held, unsettled or in transition; retain paths and plan for reconciliation",
+    );
+  }
+  return {
+    entry,
+    row,
+    plan: retirementPlan(context, key, identity, row ? row.last_used : reviewed.lastUsed),
+  };
+}
+
+function withRetirementOwner(operation, readOnly) {
+  // Keep normal owner admission while requiring a current journal-free ledger.
+  return withCacheOwner(
+    dependencyCacheRoot(),
+    (lock) => operation(lock, assertRecoverySchema(ledger(lock).db, "retirement")),
+    false,
+    readOnly,
+    false,
+    true,
+  );
+}
+
+export function planDependencyCacheRetirement(key) {
+  return withRetirementOwner(
+    (lock, additional) => dependencyRetirement(lock, key, undefined, undefined, additional).plan,
+    true,
+  );
+}
+
+export function retireDependencyCache(planPath, planSha256) {
+  const bytes = readFileSync(planPath);
+  if (
+    !/^[a-f0-9]{64}$/.test(planSha256) ||
+    createHash("sha256").update(bytes).digest("hex") !== planSha256
+  ) {
+    throw new Error("PR dependency retirement plan seal differs");
+  }
+  const reviewed = JSON.parse(bytes);
+  return withRetirementOwner((lock, additional) => {
+    const context = ledger(lock);
+    const detached = retirementStage(context, reviewed);
+    const resumed = lstatSync(detached, { throwIfNoEntry: false }) !== undefined;
+    const { entry, row, plan } = dependencyRetirement(
+      lock,
+      reviewed?.key,
+      resumed ? detached : undefined,
+      reviewed,
+      additional,
+    );
+    if (
+      !isDeepStrictEqual(plan, reviewed) ||
+      (resumed && lstatSync(entry, { throwIfNoEntry: false }))
+    ) {
+      throw new Error(
+        "PR dependency retirement preimage changed; retain both paths and the plan for reconciliation",
+      );
+    }
+    let censusFailure = "";
+    const inspect = (path, checkOnly) => {
+      let result;
+      try {
+        result = processLifetime(
+          "retire",
+          {
+            candidates: [
+              {
+                id: plan.key,
+                path,
+                identity: plan.installation,
+                targets: [entry, path],
+                settledInstallation: true,
+                checkOnly,
+              },
+            ],
+            limit: 1,
+          },
+          context.mutexFd,
+        ).results[0];
+      } catch {
+        censusFailure = "capture/worker-unavailable";
+        throw new Error(`PR dependency retirement refused: ${censusFailure}`);
+      }
+      if (result.state !== (checkOnly ? "verified" : "retired")) {
+        censusFailure = result.census ? `${result.census.phase}/${result.census.category}` : "";
+        throw new Error(
+          `PR dependency retirement refused: ${result.reason}${censusFailure ? ` (${censusFailure})` : ""}`,
+        );
+      }
+    };
+    inspect(resumed ? detached : entry, true);
+    transaction(ledger(lock), () => {
+      if (!resumed) {
+        if (!rowMatches(plan.installation, "", entryIdentity(context.cache, entry))) {
+          throw new Error(
+            "PR dependency retirement preimage changed; retain paths and plan for reconciliation",
+          );
+        }
+        renameSync(entry, detached);
+      }
+      if (!rowMatches(plan.installation, "", directory(detached))) {
+        throw new Error("PR dependency retirement stage changed");
+      }
+      if (row) {
+        context.db.prepare("DELETE FROM installations WHERE key = ?").run(plan.key);
+      }
+    });
+    try {
+      inspect(detached, false);
+      if (lstatSync(detached, { throwIfNoEntry: false })) {
+        throw new Error("PR dependency retirement path is still present");
+      }
+    } catch (error) {
+      throw new Error(
+        `Exact PR dependency retirement needs reconciliation with the same sealed plan${censusFailure ? ` (${censusFailure})` : ""}`,
+        {
+          cause: error,
+        },
+      );
+    }
+    return { state: "retired", key: plan.key, planSha256 };
+  }, false);
 }
 
 export function readDependencyHolds() {
@@ -2066,6 +2300,20 @@ export function sweepDependencyCaches() {
   collectAndDrain(cache, "");
 }
 
+function runOperatorRetirement(args) {
+  if (args.length === 3 && args[0] === "--dry-run" && args[1] === "--key") {
+    return planDependencyCacheRetirement(args[2]);
+  }
+  if (
+    args.length === 4 &&
+    args[1] === "--plan-sha256" &&
+    args[3] === "--confirmed-no-running-tools"
+  ) {
+    return retireDependencyCache(args[0], args[2]);
+  }
+  throw new Error("Retirement requires one dry-run key or an exact sealed plan and confirmation");
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === "create-lifetime") {
     const creatorPid = Number(process.argv[4]);
@@ -2084,7 +2332,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } catch (error) {
       warnCollection(error);
     }
+  } else if (process.argv[2] === "operator-retire") {
+    try {
+      process.stdout.write(`${JSON.stringify(runOperatorRetirement(process.argv.slice(3)))}\n`);
+    } catch (error) {
+      console.error(`[pr] ${error.message}`);
+      console.error("[pr] FAILED (exit 1)");
+      process.exitCode = 1;
+    }
   } else {
-    throw new Error("Expected create-lifetime, register-lifetime or collect");
+    throw new Error("Expected create-lifetime, register-lifetime, collect or operator-retire");
   }
 }

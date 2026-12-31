@@ -93,7 +93,7 @@ pr_subcommand_classification() {
     ls | workspace | ci-dispatch)
       printf 'advisory\n'
       ;;
-    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-setup | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
+    gc | lock-recover | dependency-cache-recover | dependency-cache-retire | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-setup | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
       printf 'landing\n'
       ;;
     *) return 1 ;;
@@ -112,7 +112,7 @@ is_locked_pr_command() {
   [ "$classification" = "landing" ] || return 1
   # Cache recovery owns the shared metadata mutex, not any one PR's operation.
   # gc manages per-PR locks itself; lock-recover performs an exact-OID CAS.
-  [ "$1" != "gc" ] && [ "$1" != "lock-recover" ] && [ "$1" != dependency-cache-recover ] && [ "$1" != dependency-hold-release ]
+  [ "$1" != "gc" ] && [ "$1" != "lock-recover" ] && [ "$1" != dependency-cache-recover ] && [ "$1" != dependency-cache-retire ] && [ "$1" != dependency-hold-release ]
 }
 
 dev_wrapper_opt_in=0
@@ -142,7 +142,7 @@ case "$requested_subcommand" in
 esac
 
 is_dependency_recovery_command() {
-  case "$requested_subcommand" in dependency-cache-recover | dependency-hold-release) return 0 ;; esac
+  case "$requested_subcommand" in dependency-cache-recover | dependency-cache-retire | dependency-hold-release) return 0 ;; esac
   return 1
 }
 
@@ -934,7 +934,7 @@ pr_read_workflow_binding() {
   local classification binding tracking_status=0
   classification=$(pr_subcommand_classification "$requested_subcommand" 2>/dev/null || true)
   [ "$classification" = landing ] || return 0
-  case "$requested_subcommand" in gc | lock-recover | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
+  case "$requested_subcommand" in gc | lock-recover | dependency-cache-recover | dependency-cache-retire | dependency-hold-release) return 0 ;; esac
   [[ "${2-}" =~ ^[1-9][0-9]*$ ]] || return 0
   PR_WORKFLOW_PR="$2"
   if [ -n "${OPENCLAW_PR_WORKFLOW_CONTEXT:-}" ]; then
@@ -1179,7 +1179,7 @@ pr_prepare_bootstrap() {
 pr_retire_created_anchor() {
   # Ordinary retirement opens SQLite and can roll back a hot journal even when
   # recovery refused it. Retain this wrapper on every outcome without ledger access.
-  if [ "$requested_subcommand" = dependency-cache-recover ]; then
+  if [ "$requested_subcommand" = dependency-cache-recover ] || [ "$requested_subcommand" = dependency-cache-retire ]; then
     echo "Retaining PR recovery anchor without cache cleanup: $1" >&2
     return 0
   fi
@@ -1199,7 +1199,7 @@ pr_retire_created_anchor() {
 # older anchor still supplies its own package/version policy to this bootstrap.
 pr_start_dependency_lifetime() {
   [ "${pr_existing_review_only:-0}" != 1 ] || return 0
-  case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
+  case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-cache-retire | dependency-hold-release) return 0 ;; esac
   if [ -n "${OPENCLAW_PR_LIFETIME_FILE:-}" ]; then return; fi
   local cleanup=""
   if [ "${1:-}" = "$pr_bootstrap_revision" ]; then cleanup=local-cleanup; fi
@@ -1240,7 +1240,7 @@ pr_collect_dependencies() {
     handoff:present | collect: | materializing:)
       # Recovery must retain its target and lock-recover needs no Node toolchain.
       case "$requested_subcommand:$mode" in
-        workspace:* | *-recover:* | dependency-hold-release:* | worktree-recovery-plan:collect | worktree-recovery-plan:materializing)
+        workspace:* | *-recover:* | dependency-cache-retire:* | dependency-hold-release:* | worktree-recovery-plan:collect | worktree-recovery-plan:materializing)
           export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
           return 0
           ;;
@@ -1295,7 +1295,7 @@ pr_materialize_dependencies() {
   [ "${pr_existing_review_only:-0}" != 1 ] || return 0
   # Discovery and cache recovery use built-ins only. Recovery still authenticates
   # the complete official-main source closure before it can open the ledger.
-  case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
+  case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-cache-retire | dependency-hold-release) return 0 ;; esac
   pr_verify_bootstrap || { echo "Refusing unauthenticated parent dependency helpers." >&2; return 1; }
   pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" materializing || return $?
   pr_dependency_tooling "$1" "$2" "${3:-}" "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" || return $?
@@ -1731,7 +1731,8 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       [ -n "$linked_commit" ] &&
         pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
     ) || linked_wrapper_revision=""
-    if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
+    if [ "$requested_subcommand" != dependency-cache-retire ] &&
+      [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
       canonical_wrapper_revision=$(
         pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
       ) &&
@@ -1773,6 +1774,10 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
     if [ -n "$linked_wrapper_revision" ] &&
       [ "$linked_wrapper_revision" = "$anchor_wrapper_revision" ]; then
       linked_matches_anchor=1
+    fi
+    if [ "$requested_subcommand" = dependency-cache-retire ] && [ "$linked_matches_anchor" != 1 ]; then
+      echo "dependency-cache-retire requires the current authenticated official-main wrapper; no mismatched wrapper handoff or dev-wrapper opt-in is allowed." >&2
+      exit 1
     fi
     # Existing-only setup can change the linked checkout's source. Keep the
     # verified launcher and its helpers outside that checkout throughout setup.
@@ -1956,6 +1961,11 @@ if is_dependency_recovery_command; then
     echo "Cache recovery requires the complete authenticated official-main wrapper." >&2
     exit 1
   }
+  if [ "$requested_subcommand" = dependency-cache-retire ]; then
+    shift
+    node "$script_parent_dir/pr-lib/cache-lifetime.mjs" operator-retire "$@"
+    exit "$?"
+  fi
   if [ "$requested_subcommand" = dependency-hold-release ]; then
     shift
     node "$script_parent_dir/pr-lib/dependency-hold-release.mjs" "$@"
@@ -2059,6 +2069,8 @@ Usage:
   scripts/pr lock-recover <PR> <OWNER_OID> --confirmed-no-running-tools
   scripts/pr tooling-recover <PR> <plan> --plan-sha256 <SHA256> --confirmed-quiescent
   scripts/pr dependency-cache-recover <plan> --plan-sha256 <SHA256> --confirmed-operator-recovery
+  scripts/pr dependency-cache-retire --dry-run --key <key>
+  scripts/pr dependency-cache-retire <plan.json> --plan-sha256 <SHA256> --confirmed-no-running-tools
   scripts/pr dependency-hold-release --dry-run [--anchor <path>]...
   scripts/pr dependency-hold-release <plan.json> --plan-sha256 <SHA256> --confirmed-no-running-tools
   scripts/pr review-transition-recover <PR> <plan> --plan-sha256 <SHA256> --confirmed-operator-recovery
@@ -2159,8 +2171,8 @@ Usage:
   classified advisory. OPENCLAW_PR_DEV_WRAPPER=1 is equivalent.
 
 Required commands: git, gh, jq, rg (ripgrep), pnpm, node.
-workspace, dependency-cache-recover, and dependency-hold-release do not require gh, jq, rg, pnpm, or installed Node packages.
-dependency-hold-release needs ps and lsof.
+workspace, dependency-cache-recover, dependency-cache-retire, and dependency-hold-release do not require gh, jq, rg, pnpm, or installed Node packages.
+dependency-hold-release needs ps and lsof; dependency-cache-retire also needs them on macOS.
 When macOS blocks ps, PR operation locks require Python 3 with ctypes on PATH.
 USAGE
 }

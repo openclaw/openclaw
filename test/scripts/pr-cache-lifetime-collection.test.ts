@@ -1,17 +1,21 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -47,6 +51,561 @@ function fixture() {
   const env = { ...createIndependentPrFixtureEnv(), HOME: home };
   return { home, cache, node, anchor, creatorPid, env };
 }
+
+function operatorRetirement(f: ReturnType<typeof fixture>, ...args: string[]) {
+  return spawnSync(
+    f.node,
+    [resolve("scripts/pr-lib/cache-lifetime.mjs"), "operator-retire", ...args],
+    {
+      env: f.env,
+      encoding: "utf8",
+    },
+  );
+}
+
+describePosix("explicit dependency cache retirement", () => {
+  it("plans and applies a base-only v3 ledger without adding lifetime tables", () => {
+    const f = fixture();
+    const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+    const database = join(f.cache, "lifetime.sqlite");
+    const db = new DatabaseSync(database);
+    db.exec(
+      "DROP TABLE pending_lifetimes; DROP TABLE operation_lifetimes; DROP TABLE dependency_transitions",
+    );
+    db.close();
+    const before = readFileSync(database);
+    const sealed = sealedRetirement(f);
+    expect(readFileSync(database)).toEqual(before);
+    const result = child(
+      f,
+      `
+const cp = await import("node:child_process");
+const original = cp.default.spawnSync;
+let inspections = 0;
+cp.default.spawnSync = (command, args, options) => {
+  const input = options?.input ? JSON.parse(options.input) : null;
+  const candidate = input?.candidates?.[0];
+  if (!candidate?.settledInstallation) return original(command, args, options);
+  inspections++;
+  if (!candidate.checkOnly) fs.rmSync(candidate.path, { recursive: true });
+  return { status: 0, stdout: JSON.stringify({ results: [{ id: candidate.id, state: candidate.checkOnly ? "verified" : "retired" }] }), stderr: "" };
+};
+syncBuiltinESMExports();
+const { retireDependencyCache } = await import(${JSON.stringify(source)});
+retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sha)});
+if (inspections !== 2) throw new Error("missing selected inspection");
+`,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(entry)).toBe(false);
+    const after = new DatabaseSync(database, { readOnly: true });
+    try {
+      expect(
+        after
+          .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+          .all()
+          .map(({ name }) => name),
+      ).toEqual(["holds", "installations", "owner"]);
+      expect(after.prepare("SELECT * FROM installations").all()).toEqual([]);
+    } finally {
+      after.close();
+    }
+  });
+
+  it.each(["held-base", "pending", "operation", "transitions", "unknown", "obsolete", "journal"])(
+    "refuses selected retirement for a %s ledger without changing it",
+    (kind) => {
+      const f = fixture();
+      const key = "a".repeat(64);
+      const entry = createSettledPrCacheEntry(f.cache, key);
+      const sealed = sealedRetirement(f);
+      const database = join(f.cache, "lifetime.sqlite");
+      const db = new DatabaseSync(database);
+      try {
+        if (kind !== "journal") {
+          const tables = db
+            .prepare(
+              "SELECT name, sql FROM sqlite_schema WHERE name IN ('pending_lifetimes', 'operation_lifetimes', 'dependency_transitions')",
+            )
+            .all();
+          db.exec(
+            "DROP TABLE pending_lifetimes; DROP TABLE operation_lifetimes; DROP TABLE dependency_transitions",
+          );
+          const partial = tables.find(
+            ({ name }) =>
+              name === (kind === "transitions" ? "dependency_transitions" : `${kind}_lifetimes`),
+          );
+          if (partial) {
+            db.exec(String(partial.sql));
+          }
+          if (kind === "unknown") {
+            db.exec("CREATE TABLE unknown (value TEXT) STRICT");
+          }
+          if (kind === "obsolete") {
+            db.exec(
+              "DROP TABLE holds; CREATE TABLE holds (entry_key TEXT NOT NULL REFERENCES installations(key), anchor_path TEXT NOT NULL, anchor_dev TEXT NOT NULL, anchor_ino TEXT NOT NULL, anchor_uid TEXT NOT NULL, anchor_mode TEXT NOT NULL, PRIMARY KEY (entry_key, anchor_path, anchor_ino)) STRICT",
+            );
+          }
+          if (kind === "held-base") {
+            const value = lstatSync(f.anchor, { bigint: true });
+            db.prepare("INSERT INTO holds VALUES (?, ?, ?, ?, ?, ?)").run(
+              key,
+              f.anchor,
+              ...[value.dev, value.ino, value.uid, value.mode].map(String),
+            );
+          }
+        }
+      } finally {
+        db.close();
+      }
+      const journal = join(f.cache, "lifetime.sqlite-journal");
+      if (kind === "journal") {
+        writeFileSync(journal, "unfinished fixture", { mode: 0o600 });
+      }
+      const before = readFileSync(database);
+      const reason =
+        kind === "journal"
+          ? "requires a journal-free ledger"
+          : kind === "held-base"
+            ? "held, unsettled or in transition"
+            : kind === "obsolete"
+              ? "hold ledger layout differs"
+              : "retirement ledger schema or integrity differs";
+      const result = child(
+        f,
+        `
+const cp = await import("node:child_process");
+const original = cp.default.spawnSync;
+cp.default.spawnSync = (command, args, options) => {
+  const input = options?.input ? JSON.parse(options.input) : null;
+  if (input?.candidates?.[0]?.settledInstallation) throw new Error("unexpected census");
+  return original(command, args, options);
+};
+syncBuiltinESMExports();
+const { planDependencyCacheRetirement, retireDependencyCache } = await import(${JSON.stringify(source)});
+for (const operation of [() => planDependencyCacheRetirement(${JSON.stringify(key)}), () => retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sha)})]) {
+  let refused = false;
+  try { operation(); } catch (error) { if (!error.message.includes(${JSON.stringify(reason)})) throw error; refused = true; }
+  if (!refused) throw new Error("unexpected retirement admission");
+}
+`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(database)).toEqual(before);
+      expect(existsSync(entry)).toBe(true);
+      expect(existsSync(sealed.path)).toBe(true);
+      if (kind === "journal") {
+        expect(readFileSync(journal, "utf8")).toBe("unfinished fixture");
+      }
+    },
+  );
+
+  it("retires exactly one settled spare and refuses to replay its plan", () => {
+    const f = fixture();
+    const selected = "a".repeat(64);
+    const other = "b".repeat(64);
+    const entry = createSettledPrCacheEntry(f.cache, selected);
+    createSettledPrCacheEntry(f.cache, other);
+    const plan = operatorRetirement(f, "--dry-run", "--key", selected);
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(JSON.parse(plan.stdout)).toMatchObject({
+      key: selected,
+      kind: "dependency-cache-retirement",
+    });
+    expect(prCacheEntries(f.cache).toSorted()).toEqual([selected, other]);
+    const path = join(f.home, "retirement.json");
+    writeFileSync(path, plan.stdout);
+    const sha = createHash("sha256").update(plan.stdout).digest("hex");
+    const args = [path, "--plan-sha256", sha, "--confirmed-no-running-tools"];
+    const result = operatorRetirement(f, ...args);
+    if (result.status !== 0 && result.stderr.includes("process-census-unavailable")) {
+      expect(result.status).not.toBe(0);
+      expect(prCacheEntries(f.cache).toSorted()).toEqual([selected, other]);
+      return;
+    }
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ state: "retired", key: selected, planSha256: sha });
+    expect(existsSync(entry)).toBe(false);
+    expect(prCacheEntries(f.cache)).toEqual([other]);
+    expect(transitions(f.cache)).toEqual([]);
+
+    createSettledPrCacheEntry(f.cache, selected);
+    const replay = operatorRetirement(f, ...args);
+    expect(replay.status).not.toBe(0);
+    expect(replay.stderr).toContain("preimage changed");
+    expect(prCacheEntries(f.cache).toSorted()).toEqual([selected, other]);
+  });
+
+  it("refuses a sealed plan if a hold is acquired afterward", () => {
+    const f = fixture();
+    const key = "a".repeat(64);
+    const entry = createSettledPrCacheEntry(f.cache, key);
+    const plan = operatorRetirement(f, "--dry-run", "--key", key);
+    expect(plan.status, plan.stderr).toBe(0);
+    const path = join(f.home, "retirement.json");
+    writeFileSync(path, plan.stdout);
+    const hold = child(
+      f,
+      "withDependencyCacheLock(cache, lock => holdDependencyCache(lock, entry, anchor));",
+    );
+    expect(hold.status, hold.stderr).toBe(0);
+    const sha = createHash("sha256").update(plan.stdout).digest("hex");
+    const result = operatorRetirement(
+      f,
+      path,
+      "--plan-sha256",
+      sha,
+      "--confirmed-no-running-tools",
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("held, unsettled or in transition");
+    expect(existsSync(entry)).toBe(true);
+    expect(transitions(f.cache)).toEqual([]);
+  });
+
+  it("keeps an interrupted operator stage outside ordinary collection", () => {
+    const f = fixture();
+    const key = "a".repeat(64);
+    const entry = createSettledPrCacheEntry(f.cache, key);
+    const plan = operatorRetirement(f, "--dry-run", "--key", key);
+    expect(plan.status, plan.stderr).toBe(0);
+    const path = join(f.home, "retirement.json");
+    writeFileSync(path, plan.stdout);
+    const sha = createHash("sha256").update(plan.stdout).digest("hex");
+    const canonical = createHash("sha256")
+      .update(JSON.stringify(JSON.parse(plan.stdout)))
+      .digest("base64url");
+    const staged = join(f.cache, `operator-retired-${canonical}`);
+    expect(Buffer.from(canonical, "base64url")).toEqual(
+      createHash("sha256")
+        .update(JSON.stringify(JSON.parse(plan.stdout)))
+        .digest(),
+    );
+    expect(Buffer.byteLength(basename(staged))).toBe(60);
+    const descendant = "/" + "x".repeat(1018 - Buffer.byteLength(entry) - 1);
+    expect(Buffer.byteLength(entry + descendant)).toBe(1018);
+    expect(Buffer.byteLength(staged + descendant)).toBe(1014);
+    renameSync(entry, staged);
+    const db = new DatabaseSync(join(f.cache, "lifetime.sqlite"));
+    try {
+      db.prepare("DELETE FROM installations WHERE key = ?").run(key);
+    } finally {
+      db.close();
+    }
+    sweep(f.cache);
+    expect(existsSync(staged)).toBe(true);
+    expect(transitions(f.cache)).toEqual([]);
+
+    if (completeProcessCensus(f)) {
+      const resumed = operatorRetirement(
+        f,
+        path,
+        "--plan-sha256",
+        sha,
+        "--confirmed-no-running-tools",
+      );
+      if (resumed.status !== 0 && resumed.stderr.includes("process-census-unavailable")) {
+        expect(existsSync(staged)).toBe(true);
+      } else {
+        expect(resumed.status, resumed.stderr).toBe(0);
+        expect(existsSync(staged)).toBe(false);
+      }
+    }
+  });
+});
+
+function sealedRetirement(f: ReturnType<typeof fixture>, key = "a".repeat(64)) {
+  const result = operatorRetirement(f, "--dry-run", "--key", key);
+  expect(result.status, result.stderr).toBe(0);
+  const plan = JSON.parse(result.stdout);
+  const canonical = createHash("sha256").update(JSON.stringify(plan)).digest("base64url");
+  const bytes = JSON.stringify(Object.fromEntries(Object.entries(plan).toReversed()), null, 2);
+  const path = join(f.home, "retirement.json");
+  writeFileSync(path, bytes);
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  return {
+    plan,
+    path,
+    sha,
+    staged: join(f.cache, `operator-retired-${canonical}`),
+    args: [path, "--plan-sha256", sha, "--confirmed-no-running-tools"],
+  };
+}
+
+describePosix("interrupted operator retirement", () => {
+  it("preserves an occupied stage including case aliases on insensitive volumes", () => {
+    const f = fixture();
+    const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+    const sealed = sealedRetirement(f);
+    const occupied = join(f.cache, basename(sealed.staged).toUpperCase());
+    mkdirSync(occupied, { mode: 0o700 });
+    if (!existsSync(sealed.staged)) {
+      mkdirSync(sealed.staged, { mode: 0o700 });
+    } else {
+      expect(lstatSync(occupied).ino).toBe(lstatSync(sealed.staged).ino);
+    }
+    const result = operatorRetirement(f, ...sealed.args);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/Unsafe PR lifetime directory|preimage changed/);
+    expect(existsSync(entry)).toBe(true);
+    expect(existsSync(occupied)).toBe(true);
+    expect(existsSync(sealed.staged)).toBe(true);
+  });
+
+  it.each(["direct", "combined"])(
+    "restores before %s hold and invalidates the old plan",
+    (route) => {
+      const f = fixture();
+      const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+      const sealed = sealedRetirement(f);
+      renameSync(entry, sealed.staged);
+      const result = child(
+        f,
+        `
+const { collectAndHoldDependencyCache } = await import(${JSON.stringify(source)});
+const held = ${route === "direct" ? "withDependencyCacheLock(cache, lock => holdDependencyCache(lock, entry, anchor))" : "collectAndHoldDependencyCache(cache, entry, anchor)"};
+if (!held) throw new Error("missing restored hold");
+retireAnchorDependencies(anchor, () => fs.rmSync(anchor.path, { recursive: true }));
+`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(entry)).toBe(true);
+      expect(existsSync(sealed.staged)).toBe(false);
+      const fresh = operatorRetirement(f, "--dry-run", "--key", "a".repeat(64));
+      expect(fresh.status, fresh.stderr).toBe(0);
+      expect(JSON.parse(fresh.stdout).lastUsed).toBeGreaterThan(sealed.plan.lastUsed);
+      const refused = operatorRetirement(f, ...sealed.args);
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain("preimage changed");
+      expect(existsSync(entry)).toBe(true);
+    },
+  );
+
+  it("restores without evicting that key in the same sweep or changing the four-newest ranking", () => {
+    const f = fixture();
+    const key = "a".repeat(64);
+    const remainingKeys = ["b", "c", "d", "e", "f"].map((letter) => letter.repeat(64));
+    for (const entryKey of [key, ...remainingKeys]) {
+      createSettledPrCacheEntry(f.cache, entryKey);
+    }
+    const sealed = sealedRetirement(f);
+    renameSync(join(f.cache, key), sealed.staged);
+    const dryRun = operatorRetirement(f, "--dry-run", "--key", key);
+    expect(dryRun.status).not.toBe(0);
+    expect(existsSync(sealed.staged)).toBe(true);
+    sweep(f.cache);
+    expect(prCacheEntries(f.cache).toSorted()).toEqual([key, ...remainingKeys.slice(1)]);
+    expect(existsSync(sealed.staged)).toBe(false);
+    const restored = operatorRetirement(f, "--dry-run", "--key", key);
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(JSON.parse(restored.stdout)).toEqual(sealed.plan);
+  });
+
+  it.each(["before", "after"])("survives interruption %s restoration rename", (point) => {
+    const f = fixture();
+    const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+    const sealed = sealedRetirement(f);
+    renameSync(entry, sealed.staged);
+    const interrupted = child(
+      f,
+      `
+const rename = fs.default.renameSync;
+fs.default.renameSync = (from, to) => {
+  if (from === ${JSON.stringify(sealed.staged)} && ${JSON.stringify(point)} === "before") process.kill(process.pid, "SIGKILL");
+  rename(from, to);
+  if (from === ${JSON.stringify(sealed.staged)} && ${JSON.stringify(point)} === "after") process.kill(process.pid, "SIGKILL");
+};
+syncBuiltinESMExports();
+withDependencyCacheLock(cache, lock => holdDependencyCache(lock, entry, anchor));
+`,
+    );
+    expect(interrupted.signal).toBe("SIGKILL");
+    expect(existsSync(entry)).toBe(point === "after");
+    expect(existsSync(sealed.staged)).toBe(point === "before");
+    const recovered = child(
+      f,
+      "if (!withDependencyCacheLock(cache, lock => holdDependencyCache(lock, entry, anchor))) throw new Error('missing hold');",
+    );
+    expect(recovered.status, recovered.stderr).toBe(0);
+    expect(existsSync(entry)).toBe(true);
+    expect(existsSync(sealed.staged)).toBe(false);
+  });
+
+  it.each(["rename", "commit"])(
+    "restores the actual interruption at %s before SQL commit",
+    (point) => {
+      const f = fixture();
+      const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+      const sealed = sealedRetirement(f);
+      const interrupted = child(
+        f,
+        `
+const cp = await import("node:child_process");
+const original = cp.default.spawnSync;
+cp.default.spawnSync = (command, args, options) => {
+  const input = options?.input ? JSON.parse(options.input) : null;
+  if (input?.candidates?.[0]?.settledInstallation) {
+    return { status: 0, stdout: JSON.stringify({ results: [{ id: input.candidates[0].id, state: "verified" }] }), stderr: "" };
+  }
+  return original(command, args, options);
+};
+const rename = fs.default.renameSync;
+fs.default.renameSync = (from, to) => {
+  rename(from, to);
+  if (to === ${JSON.stringify(sealed.staged)} && ${JSON.stringify(point)} === "rename") process.kill(process.pid, "SIGKILL");
+};
+const exec = DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec = function(sql) {
+  if (sql === "COMMIT" && fs.existsSync(${JSON.stringify(sealed.staged)}) && ${JSON.stringify(point)} === "commit") process.kill(process.pid, "SIGKILL");
+  return exec.call(this, sql);
+};
+syncBuiltinESMExports();
+const { retireDependencyCache } = await import(${JSON.stringify(source)});
+retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sha)});
+`,
+      );
+      expect(interrupted.signal).toBe("SIGKILL");
+      expect(existsSync(entry)).toBe(false);
+      expect(existsSync(sealed.staged)).toBe(true);
+      const recovered = child(
+        f,
+        "if (!withDependencyCacheLock(cache, lock => holdDependencyCache(lock, entry, anchor))) throw new Error('missing hold');",
+      );
+      expect(recovered.status, recovered.stderr).toBe(0);
+      expect(existsSync(entry)).toBe(true);
+    },
+  );
+
+  it.each(["unsettled", "hold", "transition", "replacement", "device"])(
+    "retains a %s preimage",
+    (change) => {
+      const f = fixture();
+      const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+      const sealed = sealedRetirement(f);
+      renameSync(entry, sealed.staged);
+      const db = new DatabaseSync(join(f.cache, "lifetime.sqlite"));
+      try {
+        if (change === "unsettled") {
+          db.exec("UPDATE installations SET settled = 0");
+        }
+        if (change === "device") {
+          db.exec("UPDATE owner SET cache_dev = cache_dev + 1, db_dev = db_dev + 1");
+        }
+        if (change === "hold") {
+          const stat = lstatSync(f.anchor, { bigint: true });
+          db.prepare("INSERT INTO holds VALUES (?, ?, ?, ?, ?, ?)").run(
+            "a".repeat(64),
+            f.anchor,
+            ...[stat.dev, stat.ino, stat.uid, stat.mode].map(String),
+          );
+        }
+        if (change === "transition") {
+          db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+          ).run(
+            join(f.cache, "retired-fixture"),
+            "a".repeat(64),
+            sealed.plan.installation.dev,
+            sealed.plan.installation.ino,
+            sealed.plan.installation.uid,
+            sealed.plan.installation.mode,
+          );
+        }
+      } finally {
+        db.close();
+      }
+      if (change === "replacement") {
+        renameSync(sealed.staged, join(f.home, "protected-original"));
+        mkdirSync(sealed.staged, { mode: 0o700 });
+      }
+      const result = child(
+        f,
+        "withDependencyCacheLock(cache, lock => holdDependencyCache(lock, entry, anchor));",
+      );
+      expect(result.status).not.toBe(0);
+      expect(existsSync(entry)).toBe(false);
+      expect(existsSync(sealed.staged)).toBe(true);
+    },
+  );
+
+  it.each(["census", "worker"])(
+    "retains the committed stage after a fresh %s failure",
+    (failure) => {
+      const f = fixture();
+      const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+      const sealed = sealedRetirement(f);
+      const result = child(
+        f,
+        `
+const cp = await import("node:child_process");
+const original = cp.default.spawnSync;
+let inspections = 0;
+cp.default.spawnSync = (command, args, options) => {
+  const input = options?.input ? JSON.parse(options.input) : null;
+  if (input?.candidates?.[0]?.settledInstallation) {
+    inspections++;
+    const candidate = input.candidates[0];
+    if (!candidate.checkOnly && ${JSON.stringify(failure)} === "worker") return { status: 1, stdout: "", stderr: "sensitive diagnostic" };
+    return { status: 0, stdout: JSON.stringify({ results: [{ id: candidate.id, state: candidate.checkOnly ? "verified" : "blocked", reason: "process-census-unavailable", census: { phase: "after", category: "incarnation-changed" } }] }), stderr: "" };
+  }
+  return original(command, args, options);
+};
+syncBuiltinESMExports();
+const { retireDependencyCache } = await import(${JSON.stringify(source)});
+try { retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sha)}); throw new Error("unexpected retirement"); }
+catch (error) { if (inspections !== 2 || !error.message.includes("needs reconciliation") || !error.message.includes(${JSON.stringify(failure === "census" ? "after/incarnation-changed" : "capture/worker-unavailable")}) || error.message.includes("sensitive diagnostic")) throw error; }
+`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(entry)).toBe(false);
+      expect(existsSync(sealed.staged)).toBe(true);
+      expect(existsSync(sealed.path)).toBe(true);
+      const db = new DatabaseSync(join(f.cache, "lifetime.sqlite"), { readOnly: true });
+      try {
+        expect(
+          db.prepare("SELECT * FROM installations WHERE key = ?").get("a".repeat(64)),
+        ).toBeUndefined();
+      } finally {
+        db.close();
+      }
+      sweep(f.cache);
+      expect(existsSync(sealed.staged)).toBe(true);
+    },
+  );
+
+  it.each(["path", "registered", "held"])(
+    "preserves committed stage and a recreated %s",
+    (kind) => {
+      const f = fixture();
+      const key = "a".repeat(64);
+      const entry = createSettledPrCacheEntry(f.cache, key);
+      const sealed = sealedRetirement(f);
+      renameSync(entry, sealed.staged);
+      const db = new DatabaseSync(join(f.cache, "lifetime.sqlite"));
+      db.prepare("DELETE FROM installations WHERE key = ?").run(key);
+      db.close();
+      if (kind === "path") {
+        mkdirSync(entry, { mode: 0o700 });
+      } else {
+        createSettledPrCacheEntry(f.cache, key);
+      }
+      if (kind === "held") {
+        const held = child(
+          f,
+          "withDependencyCacheLock(cache, lock => holdDependencyCache(lock, entry, anchor));",
+        );
+        expect(held.status, held.stderr).toBe(0);
+      }
+      const result = operatorRetirement(f, ...sealed.args);
+      expect(result.status).not.toBe(0);
+      expect(existsSync(entry)).toBe(true);
+      expect(existsSync(sealed.staged)).toBe(true);
+      sweep(f.cache);
+      expect(existsSync(entry)).toBe(true);
+      expect(existsSync(sealed.staged)).toBe(true);
+    },
+  );
+});
 
 function child(f: ReturnType<typeof fixture>, body: string, leased = false) {
   const args = [
