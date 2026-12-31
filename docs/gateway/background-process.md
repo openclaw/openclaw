@@ -59,7 +59,8 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 ### Output retention
 
 - Each session keeps up to 200,000 characters of output. A [long-running MCP job](/cli/mcp/transports#long-running-jobs) keeps its result on top of that, up to 800,000 characters.
-- Finished sessions normally expire after `tools.exec.cleanupMs`. Retention targets are 50 finished sessions and 2,000,000 characters total. Results from jobs the turn is waiting for are kept until delivery; count and output pruning also keeps the newest result.
+- Finished commands normally expire after `tools.exec.cleanupMs`. The Gateway targets 50 finished commands and 2,000,000 characters total. It keeps the newest result. Jobs the turn is waiting for stay available until delivery.
+- When space runs low, the Gateway favors keeping one recent result per session before keeping a second, and so on. It discards the oldest result first on a tie. This applies even after a preview or a partial read. If a recent result was discarded, `process` can tell the original session why.
 
 ### Completion wakes
 

@@ -20,6 +20,7 @@ import {
   type ProcessSession,
   compareProcessSessionStartOrder,
   deleteSession,
+  getEvictedSession,
   getFinishedSession,
   getSession,
   listFinishedSessions,
@@ -523,6 +524,12 @@ export function createProcessTool(
       const selected = session ?? finished;
       if (!selected) {
         resetPollRetrySuggestion(sessionId);
+        const evicted = getEvictedSession(sessionId);
+        if (evicted && isInScope(evicted)) {
+          return failText(
+            `Process ${sessionId} finished, but its output was discarded to stay within the Gateway's retention limits. Check saved output and side effects before repeating work.`,
+          );
+        }
         const matches = await findProcessesByShortId(
           sessionId,
           scope,

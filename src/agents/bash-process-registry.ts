@@ -16,6 +16,7 @@ import {
   readExecRequestOwners,
   type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
+import { LruCache } from "../infra/lru-cache.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -196,6 +197,9 @@ const runningSessions = new Map<string, ProcessSession>();
 const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
+const evictedSessions = new LruCache<
+  Pick<ProcessSession, "scopeKey" | "agentId"> & { expiresAt: number }
+>(MAX_FINISHED_SESSION_COUNT);
 let processSessionStartOrders = new WeakMap<object, number>();
 let nextProcessSessionStartOrder = 0;
 const processInstances = new WeakMap<ProcessSession, { id: string; ownerDigest?: string }>();
@@ -518,10 +522,16 @@ export function retireExecYieldWake(runId: string, sessionKey: string, agentId?:
 }
 
 export function isProcessSessionIdTaken(id: string): boolean {
-  return runningSessions.has(id) || finishedSessions.has(id) || activeExecSessions.has(id);
+  return (
+    runningSessions.has(id) ||
+    finishedSessions.has(id) ||
+    activeExecSessions.has(id) ||
+    getEvictedSession(id) !== undefined
+  );
 }
 
 export function addSession(session: ProcessSession) {
+  evictedSessions.delete(session.id);
   processSessionStartOrders.set(session, nextProcessSessionStartOrder++);
   processInstances.set(session, {
     id: randomUUID(),
@@ -581,6 +591,11 @@ export function getFinishedSession(id: string) {
   return finishedSessions.get(id);
 }
 
+export function getEvictedSession(id: string) {
+  const record = evictedSessions.peek(id);
+  return record && record.expiresAt > Date.now() ? record : undefined;
+}
+
 function deleteFinishedSession(id: string): boolean {
   const session = finishedSessions.get(id);
   if (!session) {
@@ -594,6 +609,7 @@ function deleteFinishedSession(id: string): boolean {
 }
 
 export function deleteSession(id: string) {
+  evictedSessions.delete(id);
   const session = runningSessions.get(id);
   runningSessions.delete(id);
   session?.durable?.remove();
@@ -614,6 +630,12 @@ export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): voi
   }
   if (retiredScopes.size === 0) {
     return;
+  }
+  for (const id of evictedSessions.keys()) {
+    const scope = evictedSessions.peek(id)?.scopeKey;
+    if (scope && retiredScopes.has(scope)) {
+      evictedSessions.delete(id);
+    }
   }
   for (const [id, session] of finishedSessions) {
     if (session.scopeKey && retiredScopes.has(session.scopeKey)) {
@@ -1008,21 +1030,41 @@ function moveToFinished(session: ProcessSession) {
   pruneFinishedSessions();
 }
 
+function overFinishedBudget(): boolean {
+  return (
+    finishedSessions.size > MAX_FINISHED_SESSION_COUNT ||
+    (finishedSessions.size > 1 && finishedSessionOutputChars > MAX_FINISHED_SESSION_OUTPUT_CHARS)
+  );
+}
+
 function pruneFinishedSessions(): void {
-  const newest = [...finishedSessions.keys()].at(-1);
-  for (const [id, retained] of finishedSessions) {
-    if (
-      finishedSessions.size <= MAX_FINISHED_SESSION_COUNT &&
-      (finishedSessions.size <= 1 ||
-        finishedSessionOutputChars <= MAX_FINISHED_SESSION_OUTPUT_CHARS)
-    ) {
-      break;
+  scheduleSweeper();
+  if (overFinishedBudget()) {
+    const scopeDepth = new Map<string, number>();
+    const sessions = [...finishedSessions.values()].toSorted((a, b) => a.endedAt - b.endedAt);
+    const newest = sessions.at(-1);
+    const candidates = [];
+    for (const session of sessions.toReversed()) {
+      const owner = `${session.agentId ?? ""}\0${session.scopeKey ?? ""}`;
+      const rank = (scopeDepth.get(owner) ?? 0) + 1;
+      scopeDepth.set(owner, rank);
+      if (session !== newest && !awaitsRunDelivery(session)) {
+        candidates.push({ session, rank });
+      }
     }
-    if (id !== newest && !awaitsRunDelivery(retained)) {
+    const evictionOrder = candidates.toSorted((a, b) => a.rank - b.rank).toReversed();
+    for (const { session } of evictionOrder) {
+      if (!overFinishedBudget()) {
+        break;
+      }
+      if (finishedSessions.size <= MAX_FINISHED_SESSION_COUNT && session.output.length === 0) {
+        continue;
+      }
+      const { id, scopeKey, agentId, expiresAt } = session;
+      evictedSessions.set(id, { scopeKey, agentId, expiresAt });
       deleteFinishedSession(id);
     }
   }
-  scheduleSweeper();
 }
 
 function owesExitNotice(session: ProcessSession): boolean {
@@ -1126,6 +1168,7 @@ function resetProcessRegistryForTests() {
   pendingChanges.clear();
   runningSessions.clear();
   finishedSessions.clear();
+  evictedSessions.clear();
   processSessionStartOrders = new WeakMap();
   nextProcessSessionStartOrder = 0;
   finishedSessionOutputChars = 0;
