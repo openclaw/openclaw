@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -76,8 +77,10 @@ beforeEach(() => {
 });
 
 function fixture(heartbeat: LegacyHeartbeatConfig = { every: "15m" }) {
-  const root = tempDirs.make("openclaw-heartbeat-cadence-");
-  const env = { ...process.env, HOME: path.join(root, "home"), OPENCLAW_STATE_DIR: root };
+  const home = tempDirs.make("openclaw-heartbeat-cadence-");
+  const root = path.join(home, ".openclaw-work");
+  mkdirSync(root);
+  const env = { ...process.env, HOME: home, OPENCLAW_STATE_DIR: root };
   vi.stubEnv("HOME", env.HOME);
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   const cfg: OpenClawConfigWithLegacyRoster = {
@@ -267,16 +270,22 @@ describe("heartbeat cadence Doctor cutover", () => {
   it("previews without creating state, identity, or changing the input config", async () => {
     const f = fixture();
     const input = structuredClone(f.cfg);
-    for (const [profile, command] of [
-      [undefined, "openclaw doctor --fix"],
-      ["work", "openclaw --profile work doctor --fix"],
-      ["default", "openclaw --profile default doctor --fix"],
-      ["dev", "openclaw doctor --fix"],
-    ]) {
+    const customConfig = path.join(f.env.HOME, "custom.json");
+    for (const [profile, stateDir, configPath, command] of [
+      [undefined, ".openclaw", undefined, "openclaw doctor --fix"],
+      ["work", ".openclaw-work", undefined, "openclaw --profile work doctor --fix"],
+      ["default", ".openclaw", undefined, "openclaw --profile default doctor --fix"],
+      ["dev", ".openclaw-dev", undefined, "openclaw doctor --fix"],
+      ["work", "custom", undefined, "openclaw doctor --fix"],
+      ["work", ".openclaw-work", customConfig, "openclaw --profile work doctor --fix"],
+      ["work", undefined, customConfig, "openclaw doctor --fix"],
+    ] as const) {
       expect(
         await collectHeartbeatCadenceMigrationFindings(f.cfg, {
           ...f.env,
           OPENCLAW_PROFILE: profile,
+          OPENCLAW_STATE_DIR: stateDir && path.join(f.env.HOME, stateDir),
+          OPENCLAW_CONFIG_PATH: configPath,
         }),
       ).toEqual([
         expect.objectContaining({
@@ -293,6 +302,7 @@ describe("heartbeat cadence Doctor cutover", () => {
       code: "ENOENT",
     });
     expect(await fs.readdir(f.root)).toEqual([]);
+    expect(await fs.readdir(f.env.HOME)).toEqual([".openclaw-work"]);
   });
 
   it("keeps unresolved cron partition selection advisory without changing state", async () => {
