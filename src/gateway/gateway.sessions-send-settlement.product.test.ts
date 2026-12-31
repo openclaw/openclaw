@@ -10,6 +10,7 @@ import {
   resolveToolCardOutcome,
 } from "../../ui/src/lib/chat/tool-cards.js";
 import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
+import * as sendTool from "../agents/tools/sessions-send-tool.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as userTurn from "./agent-turn/agent-run-user-turn.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -23,6 +24,7 @@ const receiver = "agent:main:dashboard:receiver";
 const task = "SENDER_TASK";
 const busyTask = "RECEIVER_BUSY_TASK";
 const text = "MESSAGE_BETWEEN_CHATS";
+const otherText = "ANOTHER_MESSAGE_FROM_THE_SAME_TURN";
 
 type Scenario =
   | "slow-12s"
@@ -30,6 +32,7 @@ type Scenario =
   | "answer-lost"
   | "restart"
   | "run-fails"
+  | "call-id-reused"
   | "steer-turn-fails"
   | "steer-turn-yields"
   | "steer-without-sign-in";
@@ -40,6 +43,7 @@ it.for<Scenario>([
   "answer-lost",
   "restart",
   "run-fails",
+  "call-id-reused",
   "steer-turn-fails",
   "steer-turn-yields",
   "steer-without-sign-in",
@@ -59,7 +63,8 @@ it.for<Scenario>([
         release.resolve();
         failBusy.resolve();
       });
-      let sent = false;
+      const reused = scenario === "call-id-reused";
+      const messages = reused ? [text, otherText, text] : [text];
       let busyFailed = false;
       let waiting = false;
       let turnsWithText = 0;
@@ -86,19 +91,24 @@ it.for<Scenario>([
             turnsWithText++;
           }
           if (users.includes(task)) {
-            if (sent) {
+            const message = messages.shift();
+            if (!message) {
               return "SENDER_DONE";
             }
-            sent = true;
-            respond(response, {
-              name: "sessions_send",
-              args: {
-                sessionKey: receiver,
-                message: text,
-                mode: steer ? "steer" : "followup",
-                timeoutSeconds: scenario === "run-fails" ? 30 : 0,
+            respond(
+              response,
+              {
+                name: "sessions_send",
+                args: {
+                  sessionKey: receiver,
+                  message,
+                  mode: steer ? "steer" : "followup",
+                  timeoutSeconds: scenario === "run-fails" ? 30 : 0,
+                },
               },
-            });
+              undefined,
+              reused ? "call_0" : undefined,
+            );
             return undefined;
           }
           if (yields && users.includes(busyTask) && !waiting) {
@@ -170,6 +180,12 @@ it.for<Scenario>([
           };
         });
 
+      const createTool = sendTool.createSessionsSendTool;
+      using tools = vi.spyOn(sendTool, "createSessionsSendTool").mockImplementation((options) => ({
+        ...createTool(options),
+        execute: (...args) => createTool(options).execute(...args),
+      }));
+
       const captureSource = recoverySource.captureOrdinaryOperatorRecoverySource;
       using signIn = vi
         .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
@@ -178,11 +194,11 @@ it.for<Scenario>([
       const history = async (sessionKey: string) =>
         (await fixture.client.request<{ messages?: unknown[] }>("chat.history", { sessionKey }))
           .messages ?? [];
-      const copies = async () =>
+      const copies = async (wanted = text) =>
         (await history(receiver)).filter(
           (message) =>
             (message as { role?: string }).role !== "toolResult" &&
-            JSON.stringify(message).includes(text),
+            JSON.stringify(message).includes(wanted),
         ).length;
       const card = async () => {
         const result = (await history(sender))
@@ -272,6 +288,13 @@ it.for<Scenario>([
             }
             failBusy.resolve();
           }
+          if (reused) {
+            await vi.waitFor(() => expect(messages).toEqual([]), { timeout: 60_000 });
+            await vi.waitFor(async () => expect(await copies(otherText)).toBe(1), {
+              timeout: 60_000,
+            });
+            expect(tools).toHaveBeenCalled();
+          }
           await settled("live");
           if (yields) {
             await new Promise((resolve) => {
@@ -281,6 +304,7 @@ it.for<Scenario>([
           }
           await fixture.restart();
           await settled("after a reload");
+          expect(await copies(otherText)).toBe(reused ? 1 : 0);
           if (!steer) {
             expect(preparation).toHaveBeenCalled();
             expect(binding).toHaveBeenCalled();

@@ -53,7 +53,7 @@ export async function settleInterruptedSends(params: {
         (agentId && !args?.label
           ? buildAgentMainSessionKey({ agentId, mainKey: cfg.session?.mainKey })
           : undefined);
-      const sendRunId = resolveSessionsSendRunId(runId, toolCallId);
+      const sendRunId = resolveSessionsSendRunId(runId, toolCallId, args);
       if (send.name !== "sessions_send" || !key || !sendRunId) {
         continue;
       }
@@ -84,7 +84,10 @@ export async function settleInterruptedSends(params: {
           await readSessionMessagesAsync(receiver, { mode: "recent", maxMessages: 50 }),
           (await listSessionPendingInputs(receiver)).items,
         ]);
-        if (stored.includes(JSON.stringify(args?.message ?? "").slice(1, -1))) {
+        if (
+          stored.includes(sendRunId.split(".")[0]!) ||
+          stored.includes(JSON.stringify(args?.message ?? "").slice(1, -1))
+        ) {
           continue;
         }
       }

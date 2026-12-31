@@ -8,13 +8,14 @@ export function respond(
   response: ServerResponse,
   tool?: { name: string; args: unknown },
   text = "NO_REPLY",
+  callId?: string,
 ) {
   const id = randomUUID();
   const item = tool
     ? {
         type: "function_call",
         id: `fc_${id}`,
-        call_id: `call_${id}`,
+        call_id: callId ?? `call_${id}`,
         name: tool.name,
         arguments: JSON.stringify(tool.args),
         status: "completed",

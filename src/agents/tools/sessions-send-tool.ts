@@ -61,7 +61,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
         : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
     execute: wrapGatewayPersonalToolExecution((toolCallId, args) => {
-      const runId = resolveSessionsSendRunId(opts?.requesterTurnRunId, toolCallId);
+      const runId = resolveSessionsSendRunId(opts?.requesterTurnRunId, toolCallId, args);
       if (!runId || opts?.idempotencyKey || usedRunIds.has(runId)) {
         return executeSessionsSendWithDeadline(opts, toolCallId, args, retain);
       }

@@ -19,11 +19,15 @@ const TEXT = "  Please check the login page.\n- twice";
 const SENDER = "agent:main:dashboard:sender";
 const RECEIVER = "agent:main:dashboard:receiver";
 const CRON_RUN = "agent:main:cron:job:run:one";
-const sendRunId = resolveSessionsSendRunId(RUN, CALL)!;
+const sendRunId = resolveSessionsSendRunId(RUN, CALL, { sessionKey: RECEIVER, message: TEXT })!;
+const changedRunId = resolveSessionsSendRunId(RUN, CALL, {
+  sessionKey: RECEIVER,
+  message: "changed by a plugin",
+})!;
 
 type Case = {
   name: string;
-  arrived?: { runId: string; waiting: boolean };
+  arrived?: { runId: string; waiting: boolean; text?: string };
   args?: Record<string, unknown>;
   owner?: string;
   earlierResult?: true;
@@ -43,6 +47,16 @@ const cases: Case[] = [
   {
     name: "waiting under an older run ID",
     arrived: { runId: "random-run", waiting: true },
+    state: undefined,
+  },
+  {
+    name: "arrived with a text the saved call does not show",
+    arrived: { runId: changedRunId, waiting: false, text: "changed by a plugin" },
+    state: undefined,
+  },
+  {
+    name: "waiting with a text the saved call does not show",
+    arrived: { runId: changedRunId, waiting: true, text: "changed by a plugin" },
     state: undefined,
   },
   { name: "addressed by session ID", args: { sessionKey: "receiver-id" }, state: undefined },
@@ -91,10 +105,10 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
       __openclaw: { runId: RUN },
     });
     if (testCase.arrived) {
-      const { runId, waiting } = testCase.arrived;
+      const { runId, waiting, text = TEXT } = testCase.arrived;
       const message = {
         role: "user" as const,
-        content: TEXT,
+        content: text,
         timestamp: 1,
         idempotencyKey: `${runId}:user`,
       };
