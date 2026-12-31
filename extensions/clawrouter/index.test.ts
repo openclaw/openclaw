@@ -143,7 +143,7 @@ describe("ClawRouter plugin", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it("keeps explicit model policy denials separate from shared-key failures", () => {
+  it("keeps model and upstream denials separate from shared-key failures", () => {
     const denied = JSON.stringify({ error: { code: "model_not_allowed", message: "Denied" } });
     const classify = (
       overrides: Partial<Parameters<NonNullable<typeof provider.classifyFailoverReason>>[0]>,
@@ -154,9 +154,28 @@ describe("ClawRouter plugin", () => {
         errorMessage: "",
         ...overrides,
       });
+    const spend = (reason: string) => ({
+      status: 429,
+      code: "429",
+      errorMessage: `429 ${JSON.stringify({ error: { details: { error_code: reason } } })}; Retry-After: 7 seconds`,
+    });
+    expect(classify(spend("enforced_spend_limit_reached"))).toBe("route_unavailable");
+    expect(
+      classify({
+        status: 429,
+        code: "429",
+        errorMessage: '429 {"error":{"code":"insufficient_quota"}}',
+      }),
+    ).toBe("route_unavailable");
+    expect(classify({ status: 429, code: "project_spend_limit_exceeded" })).toBe(
+      "route_unavailable",
+    );
     expect(classify({ code: "model_not_allowed" })).toBe("route_unavailable");
     expect(classify({ code: "403", errorMessage: `403: ${denied}` })).toBe("route_unavailable");
     for (const overrides of [
+      spend("schema_compilation_rate_limit_exceeded"),
+      { status: 429, code: "rate_limit_exceeded", errorMessage: "credits_required" },
+      { status: 429, code: "insufficient_quota", provider: "openai" },
       { code: "proxy_key_revoked" },
       { code: "403", errorMessage: "403 Forbidden" },
       { code: "403", errorMessage: '403: {"error":{"code":"proxy_key_revoked"}}' },
