@@ -22,6 +22,7 @@ type Binding = {
   upstreamUrl?: string;
   expiredSession?: string;
   calls: Map<string, { controller: AbortController; dispatched: boolean }>;
+  streams: Set<{ session: string; controller: AbortController }>;
   path: string;
   url: string;
   threadId?: string;
@@ -272,7 +273,7 @@ function authorizationFetch(config: ResolvedHttpMcpTransportConfig) {
   });
 }
 
-function allowsStartupRedirects(resource: string, headers: Headers) {
+function allowsMcpRedirects(resource: string, headers: Headers) {
   if (
     headers.has("x-openai-agent-assertion") ||
     headers.get("mcp-protocol-version") === "2026-07-28"
@@ -300,10 +301,14 @@ async function forward(
   let toolSession: string | undefined;
   let call: { controller: AbortController; dispatched: boolean } | undefined;
   let callKey: string | undefined;
+  let stream: { session: string; controller: AbortController } | undefined;
   using _ = {
     [Symbol.dispose]() {
       if (callKey) {
         binding.calls.delete(callKey);
+      }
+      if (stream) {
+        binding.streams.delete(stream);
       }
     },
   };
@@ -354,7 +359,20 @@ async function forward(
         }
       }
     }
-  } else if (req.method !== "GET" && req.method !== "DELETE") {
+  } else if (req.method === "GET") {
+    if (typeof session === "string" && session) {
+      stream = { session, controller: new AbortController() };
+      binding.streams.add(stream);
+      signal = AbortSignal.any([signal, stream.controller.signal]);
+      admission = signal;
+    }
+  } else if (req.method === "DELETE") {
+    for (const active of binding.streams) {
+      if (active.session === session) {
+        active.controller.abort();
+      }
+    }
+  } else {
     res.writeHead(405).end();
     return;
   }
@@ -398,9 +416,9 @@ async function forward(
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
     maxRedirects:
-      initializing &&
+      (initializing || req.method === "GET") &&
       req.headers["x-openai-agent-assertion"] === undefined &&
-      allowsStartupRedirects(config.url, headers)
+      allowsMcpRedirects(config.url, headers)
         ? 10
         : 0,
     onFinalUrl: initializing
@@ -583,6 +601,7 @@ export async function bindCodexMcpOAuth(
     const binding: Binding = {
       path,
       calls: new Map(),
+      streams: new Set(),
       url: origin + path,
       preparing: new Set(scope ? [scope] : []),
       dispose() {

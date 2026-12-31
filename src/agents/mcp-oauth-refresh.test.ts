@@ -95,7 +95,15 @@ describe("MCP OAuth provider", () => {
           http.createServer((req, res) => {
             expect(req.headers.origin).toBe("https://app.example.test");
             expect(req.headers.host).toBe("virtual.example.test");
+            if (req.method === "DELETE") {
+              res.writeHead(405).end();
+              return;
+            }
             if (req.method === "GET") {
+              if (req.headers["mcp-session-id"] === "redirect" && req.url === "/resource") {
+                res.writeHead(307, { location: "/events" }).end();
+                return;
+              }
               streams.push(res);
               res.writeHead(200, { "Content-Type": "text/event-stream" });
               if (streams.length === 1) {
@@ -166,9 +174,14 @@ describe("MCP OAuth provider", () => {
           }
           return { endpoint: entry.url, authorization: headers.Authorization };
         };
-        const openStream = async (route: Awaited<ReturnType<typeof project>>) => {
+        const openStream = async (route: Awaited<ReturnType<typeof project>>, session?: string) => {
           const response = await fetch(route.endpoint, {
-            headers: { authorization: route.authorization, accept: "text/event-stream" },
+            headers: {
+              authorization: route.authorization,
+              accept: "text/event-stream",
+              "x-openclaw-mcp-host": "virtual.example.test",
+              ...(session ? { "mcp-session-id": session } : {}),
+            },
           });
           assert(response.body);
           const reader = response.body.getReader();
@@ -293,6 +306,21 @@ describe("MCP OAuth provider", () => {
         await Promise.all(ended);
         const current = await project("fixture", "${FIXTURE_HOST}");
         expect((await send(current.endpoint, current.authorization)).status).toBe(200);
+        const redirected = await openStream(current, "redirect");
+        const unaffected = await openStream(current, "other");
+        const endedStream = await fetch(current.endpoint, {
+          method: "DELETE",
+          headers: {
+            authorization: current.authorization,
+            "mcp-session-id": "redirect",
+            "x-openclaw-mcp-host": "virtual.example.test",
+          },
+        });
+        expect(endedStream.status).toBe(405);
+        await expect(redirected.read()).rejects.toThrow();
+        streams.at(-1)?.write("data: still-open\n\n");
+        expect((await unaffected.read()).done).toBe(false);
+        await unaffected.cancel();
         const original = createCodexMcpOAuthProjection({
           signal: client.signal,
           bindingKey: "lifecycle",
