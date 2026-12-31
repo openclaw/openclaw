@@ -162,7 +162,7 @@ export function describeSessionsSpawnTool(options?: {
     ? ` \`agentId\` targets: ${options.agentIdGuidance}`
     : "";
   return [
-    "Sidebar sub-thread: set `visible=true`, use `label` for the title and omit `group` and `thread`. In Custom groups, a named `group` puts the child at that group's top level.",
+    "Sidebar sub-thread: `visible=true`, `label` for title; omit `group` and `thread`. Home children appear at the top level. In Custom groups, `group` puts a child at group root.",
     runtimeDescription,
     options?.threadAvailable
       ? '`mode="run"` one-shot; `mode="session"` persistent/thread-bound only on supporting requester channel.'

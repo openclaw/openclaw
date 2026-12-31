@@ -172,6 +172,9 @@ describe("sessions_spawn tool", () => {
         createHeadlessCodeModeHarness,
         resetCodeModeTestState,
       } = await import("../code-mode.test-support.js");
+      const description = expect.stringMatching(
+        /omit `group`.*Home children appear at the top level/,
+      );
       if (route === "dispatch_action") {
         const ctx = createHeadlessCodeModeHarness([tool]);
         onTestFinished(() => clearToolSearchCatalog(ctx));
@@ -180,7 +183,7 @@ describe("sessions_spawn tool", () => {
         const search = controls.find((entry) => entry.name === "tool_search")!;
         const discovery = await search.execute("search", { queries: [{ query: tool.name }] });
         expect(discovery.details).toMatchObject({
-          results: [{ candidates: [{ description: expect.stringContaining("omit `group`") }] }],
+          results: [{ candidates: [{ description }] }],
         });
         await dispatch.execute("review", { id: tool.name, args });
       } else {
@@ -194,7 +197,7 @@ describe("sessions_spawn tool", () => {
         expect(result).toMatchObject({
           status: "completed",
           value: {
-            description: expect.stringContaining("omit `group`"),
+            description,
             child: { status: "accepted" },
           },
         });
