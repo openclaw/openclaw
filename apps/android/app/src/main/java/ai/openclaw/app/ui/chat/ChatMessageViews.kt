@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -65,6 +67,7 @@ internal fun ChatBubbleContainer(
   messageActions: @Composable (Modifier, @Composable () -> Unit) -> Unit = { modifier, body ->
     Box(modifier = modifier) { body() }
   },
+  footer: (@Composable ColumnScope.() -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Row(
@@ -78,11 +81,11 @@ internal fun ChatBubbleContainer(
         .semantics(mergeDescendants = true) { contentDescription = speaker },
     ) {
       if (separateContent) {
-        Column(
-          horizontalAlignment = if (user) Alignment.End else Alignment.Start,
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-          content = content,
-        )
+        val alignment = if (user) Alignment.End else Alignment.Start
+        Column(horizontalAlignment = alignment) {
+          Column(horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+          footer?.let { Column(Modifier.spaceAboveContent(8.dp), horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(4.dp), content = it) }
+        }
       } else {
         ChatMessageTextSurface(user, content)
       }
@@ -98,28 +101,45 @@ internal fun ChatMessageTextSurface(
   Surface(
     modifier =
       Modifier.layout { measurable, constraints ->
-        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * chatBubbleWidthFraction(user)).roundToInt()))
+        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * chatBubbleWidthFraction(user, wide = constraints.maxWidth >= CHAT_WIDE_COLUMN.roundToPx())).roundToInt()))
         layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
       },
-    shape = RoundedCornerShape(if (user) CHAT_BUBBLE_CORNER_RADIUS_DP.dp else 0.dp),
+    shape = if (user) userBubbleShape else RectangleShape,
     color = if (user) ClawTheme.colors.userMessageSurface else Color.Transparent,
-    contentColor = ClawTheme.colors.text,
+    contentColor = if (user) ClawTheme.colors.selectedText else ClawTheme.colors.text,
     tonalElevation = 0.dp,
     shadowElevation = 0.dp,
   ) {
     Column(
-      modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp, vertical = if (user) 8.dp else 4.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
+      modifier = if (user) Modifier.padding(horizontal = 16.dp, vertical = 12.dp) else Modifier,
+      verticalArrangement = Arrangement.spacedBy(if (user) 4.dp else 12.dp),
       content = content,
     )
   }
 }
 
-internal fun chatBubbleWidthFraction(isUser: Boolean): Float = if (isUser) 0.78f else 1f
+/** Leaves a gutter beside a request, so the reading order stays clear without a label. */
+internal fun chatBubbleWidthFraction(
+  isUser: Boolean,
+  wide: Boolean = false,
+): Float =
+  when {
+    !isUser -> 1f
+    wide -> 0.68f
+    else -> 0.82f
+  }
 
-internal const val CHAT_MESSAGE_TEXT_INSET_DP = 12
+private val CHAT_WIDE_COLUMN = 564.dp
 
-internal const val CHAT_BUBBLE_CORNER_RADIUS_DP = 24
+private val userBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 6.dp, bottomStart = 22.dp)
+
+/** An empty footer must not leave a gap under the message. */
+private fun Modifier.spaceAboveContent(space: Dp): Modifier =
+  layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val offset = if (placeable.height > 0) space.roundToPx() else 0
+    layout(placeable.width, placeable.height + offset) { placeable.placeRelative(0, offset) }
+  }
 
 /** Assistant placeholder shown while a run is active but no text has streamed yet. */
 @Composable
@@ -361,7 +381,6 @@ internal fun ChatMessageAttachmentGroup(
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
   Column(
-    modifier = Modifier.padding(horizontal = if (user) 0.dp else CHAT_MESSAGE_TEXT_INSET_DP.dp),
     horizontalAlignment = if (user) Alignment.End else Alignment.Start,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {

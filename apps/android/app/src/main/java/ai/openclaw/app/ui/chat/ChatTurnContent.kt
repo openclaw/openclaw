@@ -38,7 +38,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
@@ -126,7 +125,6 @@ internal fun ChatBubble(
     }
   val caption =
     when {
-      live -> nativeString("OpenClaw · Live")
       normalizedRole == "system" -> nativeString("System")
       peerSenderLabel != null -> peerSenderLabel
       else -> null
@@ -205,6 +203,20 @@ internal fun ChatBubble(
         content = body,
       )
     },
+    footer = {
+      if (onReadFull != null && (folded || truncated)) {
+        ChatMoreButton(nativeString("Show full message"), Modifier, PaddingValues(vertical = 14.dp), onReadFull)
+      }
+      if (interrupted) {
+        Text(text = nativeString("Interrupted"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+      }
+      messageSpeech?.let { speech ->
+        ChatSpeechControl(
+          phase = speech.phase,
+          onToggle = { onToggleListen(checkNotNull(messageId), messageText) },
+        )
+      }
+    },
   ) {
     val orderedContent =
       remember(displayableContent, isUser) {
@@ -217,7 +229,7 @@ internal fun ChatBubble(
     val groups = remember(orderedContent) { chatMessageContentGroups(orderedContent) }
     var transcriptShown = false
     caption?.let {
-      Text(it, modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+      Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
     groups.forEach { parts ->
       if (parts.first().isDetachedChatAttachment()) {
@@ -244,7 +256,7 @@ internal fun ChatBubble(
               part.type == "text" && !collapsibleUserText -> {
                 ChatMarkdown(
                   text = if (folded) chatReplyPreview(part.text.orEmpty()) else part.text.orEmpty(),
-                  textColor = ClawTheme.colors.text,
+                  textColor = if (isUser) ClawTheme.colors.selectedText else ClawTheme.colors.text,
                   isStreaming = live,
                   bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
                 )
@@ -302,20 +314,6 @@ internal fun ChatBubble(
         ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
       }
     }
-    Column(Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      if (onReadFull != null && (folded || truncated)) {
-        ChatMoreButton(nativeString("Show full message"), Modifier, PaddingValues(vertical = 14.dp), onReadFull)
-      }
-      if (interrupted) {
-        Text(text = nativeString("Interrupted"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-      }
-      messageSpeech?.let { speech ->
-        ChatSpeechControl(
-          phase = speech.phase,
-          onToggle = { onToggleListen(checkNotNull(messageId), messageText) },
-        )
-      }
-    }
   }
 }
 
@@ -362,8 +360,8 @@ private fun ChatUserMessageText(
       text = preview,
       modifier = anchor?.modifier ?: Modifier,
       onTextLayout = anchor?.onTextLayout,
-      style = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
-      color = ClawTheme.colors.text,
+      style = ClawTheme.type.body,
+      color = ClawTheme.colors.selectedText,
     )
   } else {
     Column(
@@ -379,9 +377,9 @@ private fun ChatUserMessageText(
       textParts.forEach { text ->
         ChatMarkdown(
           text = text,
-          textColor = ClawTheme.colors.text,
+          textColor = ClawTheme.colors.selectedText,
           isStreaming = false,
-          bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
+          bodyStyle = ClawTheme.type.body,
         )
       }
     }

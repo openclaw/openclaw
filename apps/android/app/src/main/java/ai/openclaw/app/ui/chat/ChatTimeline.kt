@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatConnectorSignInRequest
+import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatNodePermission
@@ -11,6 +12,7 @@ import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 
 internal data class ChatTimelineTool(
@@ -111,6 +113,7 @@ internal enum class SystemDividerKind {
   Compaction,
   Reset,
   ProjectMove,
+  ModelChange,
 }
 
 internal data class ChatTimeline(
@@ -564,7 +567,7 @@ private fun classifyTranscriptMessage(
         ChatTimelineItem.SystemDivider(
           key = "divider:compaction:$keySuffix",
           kind = SystemDividerKind.Compaction,
-          label = nativeString("Compacted history"),
+          label = nativeString("Context compacted"),
           metric = saved?.let { nativeString("saved \$count tokens", formatCompactTokenCount(it)) },
         )
       }
@@ -604,7 +607,7 @@ private fun classifyTranscriptMessage(
         }
 
         "restart-sentinel" -> {
-          nativeString("System · gateway restarted") to rawBody
+          nativeString("Gateway restarted") to rawBody
         }
 
         else -> {
@@ -621,9 +624,12 @@ private fun classifyTranscriptMessage(
   }
 
   if (message.role == "assistant" && message.deliveryMirror?.kind == "model-fallback") {
+    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
+    message.deliveryMirror.modelChangeLabel()?.let {
+      return ChatTimelineItem.SystemDivider(key = "divider:model:$keySuffix", kind = SystemDividerKind.ModelChange, label = it)
+    }
     val body = chatMessagePlainText(message.content)
     if (body.isBlank()) return null
-    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     return ChatTimelineItem.SystemNotice(
       key = "system-notice:model-fallback:$keySuffix",
       label = nativeString("System"),
@@ -632,6 +638,17 @@ private fun classifyTranscriptMessage(
   }
 
   return message.takeIf { it.content.isNotEmpty() }?.let(ChatTimelineItem::Message)
+}
+
+/** Null when the Gateway did not record both models, or recorded a speed or retry notice instead. */
+private fun ChatDeliveryMirror.modelChangeLabel(): String? {
+  val from = fromModel ?: return null
+  val to = toModel ?: return null
+  if (phase != null && phase != "restored") return null
+  // The same model on another provider is a route change, so name the provider.
+  val sameModel = from.substringAfterLast('/') == to.substringAfterLast('/')
+  val name = if (sameModel && '/' in to) providerDisplayName(to.substringBefore('/')) else to.substringAfterLast('/')
+  return if (phase == "restored") nativeString("Back to \$name", name) else nativeString("Switched to \$name", name)
 }
 
 // Results belong to their invocation even when commentary separates the two.

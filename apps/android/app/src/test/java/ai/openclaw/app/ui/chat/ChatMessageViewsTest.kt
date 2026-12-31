@@ -362,7 +362,7 @@ class ChatMessageViewsTest {
     composeRule.onAllNodesWithText("OpenClaw", useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("Spoofed sender", useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("System", useUnmergedTree = true).assertCountEquals(1)
-    composeRule.onAllNodesWithText("OpenClaw · Live", useUnmergedTree = true).assertCountEquals(1)
+    composeRule.onAllNodesWithText("OpenClaw · Live", useUnmergedTree = true).assertCountEquals(0)
 
     userBubble.performSemanticsAction(SemanticsActions.OnLongClick) { action -> action() }
     listOf("Select text", "Reply", "Rewind to here", "Fork from here").forEach { label ->
@@ -571,14 +571,14 @@ class ChatMessageViewsTest {
     val reference = composeRule.onNode(hasContentDescription("You") and hasAnyAncestor(hasTestTag("confirmed-reference")))
     val expectedBounds = reference.fetchSemanticsNode().boundsInRoot
     val rowBounds = composeRule.onNodeWithTag("confirmed-reference").fetchSemanticsNode().boundsInRoot
-    assertTrue("Short text does not force a full-width bubble", expectedBounds.width < rowBounds.width * 0.78f)
+    assertTrue("Short text does not force a full-width bubble", expectedBounds.width < rowBounds.width * 0.82f)
     assertEquals(rowBounds.right, expectedBounds.right, 1f)
     val expectedPixels = reference.captureToImage().toPixelMap()
     val topBand = with(composeRule.density) { 6.dp.roundToPx() }
     assertEquals(userSurface.toArgb(), expectedPixels[expectedPixels.width / 2, topBand / 2].toArgb())
     val cornerX = with(composeRule.density) { 5.dp.roundToPx() }
     val cornerY = with(composeRule.density) { 4.dp.roundToPx() }
-    assertEquals("The 24dp corner leaves this point outside the bubble", canvas.toArgb(), expectedPixels[cornerX, cornerY].toArgb())
+    assertEquals("The 22dp corner leaves this point outside the bubble", canvas.toArgb(), expectedPixels[cornerX, cornerY].toArgb())
 
     val states =
       listOf(
@@ -595,8 +595,8 @@ class ChatMessageViewsTest {
       }
       val actual = composeRule.onNode(hasContentDescription("You") and hasAnyAncestor(hasTestTag("delivery")))
       val bounds = actual.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-      assertTrue("$status: keeps the same maximum text budget", bounds.width <= rowBounds.width * 0.78f + 1f)
-      assertTrue("$status: preserves the leading gutter", bounds.left >= rowBounds.right - rowBounds.width * 0.78f - 1f)
+      assertTrue("$status: keeps the same maximum text budget", bounds.width <= rowBounds.width * 0.82f + 1f)
+      assertTrue("$status: preserves the leading gutter", bounds.left >= rowBounds.right - rowBounds.width * 0.82f - 1f)
       assertEquals("$status: trailing edge", expectedBounds.right, bounds.right, 1f)
       val pixels = actual.captureToImage().toPixelMap()
       // Above the text: compare the painted corners, fill, and top border, not a style helper.
@@ -927,7 +927,7 @@ class ChatMessageViewsTest {
           ChatTimelineItem.SystemDivider(
             key = "divider:compaction:checkpoint-1",
             kind = SystemDividerKind.Compaction,
-            label = "Compacted history",
+            label = "Context compacted",
             metric = "saved 875.3k tokens",
           ),
         )
@@ -938,8 +938,7 @@ class ChatMessageViewsTest {
     composeRule
       .onNodeWithText("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
       .assertIsDisplayed()
-    composeRule.onNodeWithText("Compacted history").assertIsDisplayed()
-    composeRule.onNodeWithText("saved 875.3k tokens").assertIsDisplayed()
+    composeRule.onNodeWithText("Context compacted · saved 875.3k tokens").assertIsDisplayed()
   }
 
   private fun nativeReaders(): List<TextView> {
