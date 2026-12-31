@@ -343,8 +343,9 @@ selection never falls through to another account.
 - V2 providers receive prepared model and auth facts and a required
   `isAdmissible()` predicate. Check it when the request starts, after a queue wait,
   and before a retry. False closes the request.
-- Native usage is recorded once, even for unrepresentable V1 answers. Reported USD
-  costs, including zero, override token rates; unknown pricing stays unknown.
+- Native token and USD observations are recorded once when diagnostics are enabled,
+  even for unrepresentable V1 answers. Explicit USD costs (including zero) override
+  estimates; unknown pricing stays unknown.
 
 The core `decision_evaluate` tool uses V2 execution. Omit `contractVersion` for
 the Boolean/Choice/Score input shape, or set `contractVersion: 2` for the

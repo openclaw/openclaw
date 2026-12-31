@@ -671,10 +671,13 @@ it("preserves V1 choice and fractional score values while dropping V2 extras", a
   expect(result).toHaveProperty("result", expected);
 });
 
-it("records native usage without inventing a V1 probability", async () => {
+it.each([
+  { type: "boolean" as const, answer: true },
+  { type: "boolean" as const, answer: null, probabilityTrue: 0.51 },
+])("records native usage for an unrepresentable V1 Boolean answer (%j)", async (answer) => {
   const host = registered(async () => ({
     status: "ok",
-    result: { ...accepted(0.0123).result, answers: { q: { type: "boolean", answer: true } } },
+    result: { ...accepted(0.0123).result, answers: { q: answer } },
   }));
   await expect(invoke("plugin-v1", host, new AbortController().signal)).resolves.toEqual({
     status: "unavailable",

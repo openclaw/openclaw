@@ -44,6 +44,13 @@ type Batch = DecisionBatch | DecisionBatchV2;
 type Outcome = DecisionOutcome | DecisionOutcomeV2;
 
 function projectV1Result(batch: DecisionBatch, native: DecisionBatchResultV2) {
+  if (
+    Object.values(native.answers).some(
+      (answer) => answer.type === "boolean" && answer.answer === null,
+    )
+  ) {
+    return undefined;
+  }
   const result = {
     model: native.model,
     answers: Object.fromEntries(
