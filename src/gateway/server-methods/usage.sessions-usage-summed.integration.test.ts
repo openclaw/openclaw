@@ -500,21 +500,29 @@ it.each([false, true])(
         config,
       );
       expect(sorted.comparisonRevision).toBe(baseline.comparisonRevision);
+      using detailReads = vi.spyOn(sessionCostUsage, "loadSessionCostSummariesFromCache");
       for (const query of [undefined, "provider:cloud"]) {
         const ordinary = await readUsage({ ...overview, query }, undefined, config);
+        expect(ordinary.aggregates.byModel).toEqual(detail.aggregates.byModel);
+        expect(ordinary.aggregates.modelDaily).toEqual(detail.aggregates.modelDaily);
         expect(ordinary.sessions).toMatchObject([
           { modelProvider: "cloud", model: "unknown", usage: { totalTokens: 190 } },
         ]);
       }
-      for (const [provider, model, tokens] of entries) {
-        const report = await readUsage(
-          { ...params, projection: "overview", creatorModel: { provider, model: model ?? null } },
-          undefined,
-          config,
-        );
-        expect(report.totals.totalTokens).toBe(190);
-        expect(report.overview?.creatorModelUsage?.rows).toEqual([{ key: '["unknown"]', tokens }]);
+      for (const query of [undefined, "provider:cloud"]) {
+        for (const [provider, model, tokens] of entries) {
+          const report = await readUsage(
+            { ...overview, query, creatorModel: { provider, model: model ?? null } },
+            undefined,
+            config,
+          );
+          expect(report.totals.totalTokens).toBe(190);
+          expect(report.overview?.creatorModelUsage?.rows).toEqual([
+            { key: '["unknown"]', tokens },
+          ]);
+        }
       }
+      expect(detailReads).not.toHaveBeenCalled();
       await refreshUsage({ agentId: "main", config, waitForRefresh: true, publish: true });
       expect((await readUsage(overview, undefined, config)).comparisonRevision).not.toBe(
         baseline.comparisonRevision,

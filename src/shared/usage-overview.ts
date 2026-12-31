@@ -6,7 +6,7 @@ import {
 import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
-import { ambiguousUsageId, countCreatorModelTokens } from "./usage-creator-model.js";
+import { countCreatorModelTokens } from "./usage-creator-model.js";
 import { extractQueryTerms } from "./usage-query.js";
 import {
   sessionRowTotals,
@@ -449,7 +449,7 @@ function creatorModelUsage(
   for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, agentId, key } of rows) {
     const entries = days.size ? usage?.dailyModelUsage : usage?.modelUsage;
     const count = countCreatorModelTokens(entries ?? [], pair, days);
-    if (count.calls && (ambiguousUsageId(pair.provider) || ambiguousUsageId(pair.model))) {
+    if (count.needsCheck) {
       checks.push({
         creatorKey,
         agentId,
@@ -457,6 +457,7 @@ function creatorModelUsage(
         possibleTokens: count.possibleTokens,
         calls: count.calls,
       });
+      continue;
     }
     if (count.tokens !== undefined) {
       tokensByCreator.set(creatorKey, (tokensByCreator.get(creatorKey) ?? 0) + count.tokens);

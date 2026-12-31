@@ -34,6 +34,45 @@ const changedExportMessage =
 const sortedKeys = (labels: string[]) =>
   labels.map((label) => `agent:main:${label}`).toSorted((a, b) => a.localeCompare(b));
 
+it("downloads the unchanged JSON report when a missing model precedes literal unknown", async () => {
+  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const combined = { provider: "cloud", model: "unknown", count: 2, totals: usageTotals(100, 2) };
+  const measured = {
+    key: "agent:main:measured",
+    usage: { ...combined.totals, modelUsage: [combined] },
+  };
+  const { page } = await loadUsagePage(async (method: string, params?: { projection?: string }) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    const modelUsage =
+      params?.projection === "overview"
+        ? [
+            { provider: "cloud", count: 1, totals: usageTotals(80, 1) },
+            { provider: "cloud", model: "unknown", count: 1, totals: usageTotals(20, 1) },
+          ]
+        : [combined];
+    const report = buildUsageOverview({
+      rows: [{ ...measured, usage: { ...measured.usage, modelUsage } }],
+      options: {},
+      dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+    });
+    return {
+      ...report,
+      sessions: [measured],
+      updatedAt: 1,
+      startDate: "2026-12-01",
+      endDate: "2026-12-01",
+    };
+  });
+  await selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+  expect(JSON.parse(download.mock.calls[0]![1])).toMatchObject({
+    aggregates: { byModel: [combined] },
+    totals: { totalTokens: 100 },
+  });
+});
+
 it.each<
   [string, string[], string, string[], number, "sessions-csv" | "json" | "daily-csv", boolean?]
 >([

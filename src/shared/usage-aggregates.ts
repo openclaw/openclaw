@@ -122,6 +122,14 @@ function summarizeLatency(value: LatencyAccumulator): Omit<SessionLatencyStats, 
   };
 }
 
+export function mergeUsageModelMetadata(
+  target: Pick<SessionModelUsage, "provider" | "model">,
+  source: Pick<SessionModelUsage, "provider" | "model">,
+) {
+  target.provider ??= source.provider;
+  target.model ??= source.model;
+}
+
 function mergeModelUsage(
   map: Map<string, SessionModelUsage>,
   key: string,
@@ -134,6 +142,7 @@ function mergeModelUsage(
     count: 0,
     totals: createEmptyCostUsageTotals(),
   };
+  mergeUsageModelMetadata(existing, { provider: entry.provider, model });
   existing.count += entry.count;
   addCostUsageTotals(existing.totals, entry.totals);
   map.set(key, existing);
@@ -198,6 +207,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
         cost: 0,
         count: 0,
       };
+      mergeUsageModelMetadata(existing, day);
       existing.tokens += day.tokens;
       existing.cost += day.cost;
       existing.count += day.count;

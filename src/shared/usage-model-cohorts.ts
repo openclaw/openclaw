@@ -175,34 +175,12 @@ export function selectUsageModelCohorts(
   };
 }
 
-function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageModelCohortQuery) {
-  const models = new Map(
-    aggregates.byModel.map((row) => [usageModelGroup(row.provider, row.model), row]),
-  );
-  const providers = new Map(aggregates.byProvider.map((row) => [row.provider ?? "unknown", row]));
+function restoreFirstCreator(aggregates: SessionsUsageAggregates, query: UsageModelCohortQuery) {
   const creators = new Map((aggregates.byCreator ?? []).map((row) => [row.key, row]));
-  const days = new Map(
-    (aggregates.modelDaily ?? []).map((row) => [
-      usageDailyModelGroup(row.date, row.provider, row.model),
-      row,
-    ]),
-  );
   for (const cohort of query.cohorts) {
-    const first = (key: string) => cohort.order.get(key) === query.order.get(key);
-    for (const row of cohort.report.aggregates.byModel) {
-      const key = usageModelGroup(row.provider, row.model);
-      if (first(`model:${key}`)) {
-        Object.assign(models.get(key)!, { provider: row.provider, model: row.model });
-      }
-    }
-    for (const row of cohort.report.aggregates.byProvider) {
-      const key = row.provider ?? "unknown";
-      if (first(`provider:${key}`)) {
-        providers.get(key)!.provider = row.provider;
-      }
-    }
     for (const row of cohort.report.aggregates.byCreator ?? []) {
-      if (!first(`creator:${row.key}`)) {
+      const key = `creator:${row.key}`;
+      if (cohort.order.get(key) !== query.order.get(key)) {
         continue;
       }
       const target = creators.get(row.key)!;
@@ -210,12 +188,6 @@ function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageM
         target.actor = row.actor;
       } else {
         delete target.actor;
-      }
-    }
-    for (const row of cohort.report.aggregates.modelDaily ?? []) {
-      const key = usageDailyModelGroup(row.date, row.provider, row.model);
-      if (first(`day:${key}`)) {
-        Object.assign(days.get(key)!, { provider: row.provider, model: row.model });
       }
     }
   }
@@ -248,7 +220,7 @@ export function buildUsageModelCohortReport(
     }
   }
   const aggregates = accumulator.finish();
-  restoreFirstMetadata(aggregates, query);
+  restoreFirstCreator(aggregates, query);
   const rank = (key: string) => query.order.get(key) ?? 0;
   const modelMetric = (a: { totals: { totalCost: number; totalTokens: number } }, b: typeof a) =>
     b.totals.totalCost - a.totals.totalCost || b.totals.totalTokens - a.totals.totalTokens;

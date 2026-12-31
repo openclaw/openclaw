@@ -1,4 +1,5 @@
 import {
+  mergeUsageModelMetadata,
   usageDailyModelGroup,
   usageDailyModelIdentity,
   usageModelGroup,
@@ -194,8 +195,7 @@ function mergeModels(
       totals: createEmptyCostUsageTotals(),
     };
     if (key === usageModelGroup) {
-      existing.provider ??= model.provider;
-      existing.model ??= model.model;
+      mergeUsageModelMetadata(existing, model);
     }
     existing.count += model.count;
     addCostUsageTotals(existing.totals, model.totals);
@@ -366,6 +366,7 @@ function addQuarterHourTokens(
 }
 
 function addDailyModelUsage(target: SessionDailyModelUsage, source: SessionDailyModelUsage): void {
+  mergeUsageModelMetadata(target, source);
   target.tokens += source.tokens;
   target.cost += source.cost;
   target.count += source.count;

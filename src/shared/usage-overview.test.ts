@@ -386,6 +386,35 @@ it("keeps legacy report grouping while creator selection counts exact model iden
   }
 });
 
+it("keeps conclusive filtered counts and queues only ambiguous sessions for verification", () => {
+  const rows = Array.from({ length: 2001 }, (_, index) => ({
+    key: String(index),
+    agentId: "main",
+    creatorKey: "A",
+    usage: usage({
+      modelUsage: [
+        {
+          provider: "cloud",
+          model: "unknown",
+          count: index === 2000 ? 2 : 1,
+          totals: usage({ totalTokens: 10 }),
+        },
+      ],
+    }),
+  }));
+  const result = overview(rows, {
+    query: "provider:cloud",
+    creatorModel: { provider: "cloud", model: "unknown" },
+  });
+  expect(result.creatorModelChecks).toHaveLength(1);
+  expect(result.creatorModelChecks?.[0]).toMatchObject({
+    key: "2000",
+    calls: 2,
+    possibleTokens: 10,
+  });
+  expect(result.overview.creatorModelUsage?.rows).toEqual([{ key: "A", tokens: 20000 }]);
+});
+
 it("merges models and providers by identity and ranks equal costs by token usage", () => {
   const rows = [
     ["fixture", "bedrock::arn", 10],

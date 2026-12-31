@@ -809,9 +809,7 @@ export const usageHandlers: GatewayRequestHandlers = {
             dayBucket,
             includeUntimestamped,
             read: budget.read,
-            usage: slice.creatorModelChecks
-              ? { ...slice.overview.creatorModelUsage, rows: [] }
-              : slice.overview.creatorModelUsage,
+            usage: slice.overview.creatorModelUsage,
             checks,
             selectedDays: p.selectedDays,
             source: (agentId, key) => sourcesByAgent.get(agentId)?.get(key),

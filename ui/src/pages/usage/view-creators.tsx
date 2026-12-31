@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type {
   SessionUsageCreator,
   SessionsUsageAggregates,
@@ -139,7 +139,9 @@ export function UsageCreatorFilter(props: {
 }
 
 function CreatorModelPicker(
-  props: Pick<UsageCreatorsProps, "models" | "modelScope" | "onModelChange">,
+  props: Pick<UsageCreatorsProps, "models" | "modelScope" | "onModelChange"> & {
+    triggerRef: (button: HTMLElement) => void;
+  },
 ) {
   const key = (scope?: CreatorModel) =>
     scope ? JSON.stringify({ model: scope.model, provider: scope.provider }) : "";
@@ -185,6 +187,7 @@ function CreatorModelPicker(
   return (
     <UsageValuePicker
       id="creator-model"
+      triggerRef={props.triggerRef}
       label={t("usage.creators.selectModel")}
       triggerClass="usage-select usage-creator-trigger"
       multiple={false}
@@ -203,6 +206,8 @@ function CreatorModelPicker(
 }
 
 export function UsageCreators(props: UsageCreatorsProps) {
+  let picker: HTMLElement | undefined;
+  let focusedCreator: { key: string; button: HTMLButtonElement } | undefined;
   const scopedTokens = createMemo(() =>
     props.modelScope ? new Map(props.modelScope.rows?.map((row) => [row.key, row.tokens])) : null,
   );
@@ -255,6 +260,19 @@ export function UsageCreators(props: UsageCreatorsProps) {
                 <button
                   type="button"
                   class="usage-creator-select"
+                  ref={(button) => {
+                    if (focusedCreator?.key === group().key) {
+                      focusedCreator.button = button;
+                    }
+                  }}
+                  onFocus={(event) => {
+                    focusedCreator = { key: group().key, button: event.currentTarget };
+                  }}
+                  onBlur={() => {
+                    if (!refreshing()) {
+                      focusedCreator = undefined;
+                    }
+                  }}
                   aria-pressed={group().key === props.selectedKey ? "true" : "false"}
                   onClick={() => props.onSelect(group().key)}
                 >
@@ -321,6 +339,36 @@ export function UsageCreators(props: UsageCreatorsProps) {
   const refreshing = () =>
     props.modelScope?.refreshing ||
     Boolean(props.modelScope?.loading && !props.modelScope.rows && rankingHeight());
+  function RefreshingRanking() {
+    onSettled(() => {
+      const trigger = picker;
+      if (!trigger || !focusedCreator) {
+        return;
+      }
+      trigger.focus({ preventScroll: true });
+      return () =>
+        queueMicrotask(() => {
+          const target = focusedCreator;
+          focusedCreator = undefined;
+          if (
+            target?.button.isConnected &&
+            trigger.ownerDocument.activeElement === trigger &&
+            trigger.getAttribute("aria-expanded") !== "true"
+          ) {
+            target.button.focus({ preventScroll: true });
+          }
+        });
+    });
+    return (
+      <div
+        class="usage-empty-block"
+        role="status"
+        style={{ "grid-area": "1 / 1", display: "grid", "place-items": "center" }}
+      >
+        {t("usage.loading.badge")}
+      </div>
+    );
+  }
   const showPicker = () =>
     Boolean(props.modelScope) || (props.groups.length > 0 && props.models.length > 0);
   return (
@@ -328,18 +376,21 @@ export function UsageCreators(props: UsageCreatorsProps) {
       <SettingsSection
         title={t("usage.creators.title")}
         description={t("usage.creators.description")}
-        actions={showPicker() ? <CreatorModelPicker {...props} /> : undefined}
+        actions={
+          showPicker() ? (
+            <CreatorModelPicker
+              {...props}
+              triggerRef={(button) => {
+                picker = button;
+              }}
+            />
+          ) : undefined
+        }
       >
         <Show when={showTable()}>
           <div style={{ display: refreshing() ? "grid" : "contents" }}>
             <Show when={refreshing()}>
-              <div
-                class="usage-empty-block"
-                role="status"
-                style={{ "grid-area": "1 / 1", display: "grid", "place-items": "center" }}
-              >
-                {t("usage.loading.badge")}
-              </div>
+              <RefreshingRanking />
             </Show>
             <div
               ref={setPanel}

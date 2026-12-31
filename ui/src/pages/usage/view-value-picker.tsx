@@ -226,6 +226,7 @@ export function UsageValuePicker(
     class?: string;
     placement?: OverlayPlacement;
     ref?: (open: () => void) => void;
+    triggerRef?: (button: HTMLElement) => void;
   },
 ) {
   let menu: MenuHandle | undefined;
@@ -245,6 +246,9 @@ export function UsageValuePicker(
       onSelect={(item) => void picker.select(item)}
       ref={(handle) => {
         menu = handle;
+        if (handle.overlay.trigger) {
+          props.triggerRef?.(handle.overlay.trigger);
+        }
         props.ref?.(() => handle.open());
       }}
       trigger={props.trigger}
