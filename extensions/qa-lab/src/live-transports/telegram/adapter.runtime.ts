@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
 import {
   assertQaGatewayCredentialLeaseQuarantine,
@@ -303,6 +304,7 @@ export async function createTelegramQaTransportAdapter(
     }
   };
 
+  let setupStage = "participant setup";
   try {
     participants = privateProduction
       ? privateDescriptor!.participants.map((participant) => ({
@@ -326,14 +328,18 @@ export async function createTelegramQaTransportAdapter(
         ];
     resetRoutes();
     if (!privateProduction) {
+      setupStage = "credential restoration";
       stateRoot = skillRuntime!.createStateRoot();
       const restored = skillRuntime!.restoreCredential(
         // SAFETY: The leased credential passed the Telegram test-credential parser above.
         credential as TelegramTestCredential,
         stateRoot,
       );
+      setupStage = "proxy startup";
       apiProxy = await skillRuntime!.startApiProxy(leaseHealth);
+      setupStage = "stale-update drain";
       await apiProxy.drainUpdates(credential.sutToken);
+      setupStage = "userbot startup";
       userbot = await TelegramUserbotDriver.start({
         role: "primary",
         chatId: directMessageOnly ? `@${credential.sutUsername}` : restored.groupId,
@@ -349,6 +355,7 @@ export async function createTelegramQaTransportAdapter(
         if (!participant.credential) {
           continue;
         }
+        setupStage = "participant credential restoration";
         const root = skillRuntime!.createStateRoot();
         participantRoots.push(root);
         const restoredParticipant = skillRuntime!.restoreCredential(
@@ -356,6 +363,7 @@ export async function createTelegramQaTransportAdapter(
           participant.credential as TelegramTestCredential,
           root,
         );
+        setupStage = "participant userbot startup";
         drivers.push(
           await TelegramUserbotDriver.start({
             role: "participant",
@@ -399,11 +407,17 @@ export async function createTelegramQaTransportAdapter(
       cleanupErrors.push(cleanupError);
     }
     if (cleanupErrors.length > 0) {
-      throw new AggregateError(cleanupErrors, "Telegram userbot setup and cleanup failed", {
-        cause: error,
-      });
+      throw new AggregateError(
+        cleanupErrors,
+        `Telegram userbot setup and cleanup failed during ${setupStage}`,
+        {
+          cause: error,
+        },
+      );
     }
-    throw error;
+    throw new Error(`Telegram QA ${setupStage} failed: ${formatErrorMessage(error)}`, {
+      cause: error,
+    });
   }
 
   if (!privateProduction && (!userbot || !apiProxy || !stateRoot)) {
