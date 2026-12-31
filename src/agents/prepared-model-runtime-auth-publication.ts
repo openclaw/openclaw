@@ -83,7 +83,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     profileSetChanged = false,
   ): PreparedModelRuntimeAuthTransaction {
     this.#events.push([...invalidatedOwners]);
-    const transaction =
+    const transaction: PreparedModelRuntimeAuthTransaction =
       this.#transaction ??
       (this.#transaction = {
         publishedOwners: new Set(),
@@ -212,8 +212,6 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       return gate && !queuedOwners.has(owner) ? [{ owner, gate }] : [];
     });
     if (transaction.adoptedBy) {
-      // An independent build can finish before startup grace, ahead of a stalled
-      // admission. Keep its gate until grace releases it or a later edit invalidates it.
       const ready = (transaction.readyWhileAdopted ??= new Set());
       for (const { owner } of unsettled) {
         ready.add(owner);
@@ -383,8 +381,6 @@ export class PreparedModelRuntimeAuthPublicationOwner {
           transaction.readyWhileAdopted = undefined;
           this.settleComponent(transaction, ready, params);
         }
-        // One admission can outlive startup grace. Keep its connected owners
-        // together and let the same drain publish unrelated credentials meanwhile.
         const components =
           admission && this.#transaction?.adoptedBy
             ? []
@@ -409,7 +405,6 @@ export class PreparedModelRuntimeAuthPublicationOwner {
             for (const owner of component) {
               held.add(owner);
             }
-            // Repartition any remaining changes with events raised during the build.
             this.#events.unshift(...components.slice(i + 1));
             settled = false;
             admission = this.publishComponent(params, component, true);

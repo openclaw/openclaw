@@ -875,7 +875,6 @@ it.for(["before", "after", "earlier"] as const)(
             ),
           ).toHaveLength(1);
           if (timing === "earlier") {
-            // This build completed under adoption. Grace must release it without a second build.
             expect(snapshot("observer")).toBeDefined();
           }
           await Promise.all([observer, expectDispatch(signal, "observer")]);
