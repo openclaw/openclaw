@@ -20,6 +20,9 @@ import {
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
+  isAgentHarnessThinkLevelClampAllowed,
+  normalizeThinkLevel,
+  selectSupportedThinkingLevel,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
@@ -187,6 +190,8 @@ function stripAgyCompletionMarker(text: string, streaming = false): string {
 }
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
+const AGY_INDIVIDUAL_QUOTA =
+  /^Individual quota reached\.(?: Please upgrade your subscription to increase your limits\.)?(?: Resets in ((?=\d)(?:(\d{1,4})d)?(?:(\d{1,4})h)?(?:(\d{1,4})m)?(?:(\d{1,4})s)?)\.)?$/;
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
 
@@ -580,6 +585,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   logger?: { warn: (message: string) => void };
   promptTextLimitBytes?: number;
+  allowThinkLevelClamp?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   const { agentId, sessionKey } = input;
@@ -1073,21 +1079,33 @@ export async function runAcpHarnessAttempt(params: {
       compat.thinkingLevels.includes(catalogDefault)
         ? catalogDefault
         : undefined;
-    const effort = input.requestedThinkLevel ?? inheritedEffort;
-    if (effort !== undefined) {
+    const requestedEffort = input.requestedThinkLevel ?? inheritedEffort;
+    if (requestedEffort !== undefined) {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
       const levels = selected.models?.currentModelId === nativeModelId ? option?.values : undefined;
-      if ((option || inheritedEffort !== undefined) && !levels?.includes(effort)) {
-        const hint = levels?.length
-          ? `Choose one of: ${levels.join(", ")}.`
-          : "Choose a supported effort.";
-        throw new Error(
-          `${params.label} does not offer thinking level ${effort} for this model. ${hint} Then retry your message.`,
-        );
+      const canClamp =
+        (params.allowThinkLevelClamp ?? isAgentHarnessThinkLevelClampAllowed()) ||
+        input.requestedThinkLevel === undefined;
+      let effort: string | undefined = requestedEffort;
+      if ((option || inheritedEffort !== undefined) && !levels?.includes(requestedEffort)) {
+        if (canClamp) {
+          effort = resolveAcpSupportedThinkingLevel({
+            requested: requestedEffort,
+            offeredLevels: levels,
+            currentValue: option?.currentValue,
+          });
+        } else {
+          const hint = levels?.length
+            ? `Choose one of: ${levels.join(", ")}.`
+            : "Choose a supported effort.";
+          throw new Error(
+            `${params.label} does not offer thinking level ${requestedEffort} for this model. ${hint} Then retry your message.`,
+          );
+        }
       }
-      if (option && option.currentValue !== effort) {
+      if (effort !== undefined && option && option.currentValue !== effort) {
         const accepted = await runtime.setConfigOption({
           handle,
           key: option.id,
@@ -1261,6 +1279,11 @@ export async function runAcpHarnessAttempt(params: {
           })
         : undefined,
       contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      params.agent === "antigravity" &&
+      toolNames.includes("dispatch_action") &&
+      targetToolNames.some((name) => !toolNames.includes(name))
+        ? "On the `openclaw` MCP server, call tools listed by the server directly. Discovering or describing a catalog-only tool does not make it directly callable. For a catalog-only tool, call `dispatch_action` with its exact `id` and `args` matching its input schema."
+        : undefined,
       // Other runtimes get this from the core tool-call style section; ACP agents bring
       // native tools unless contained, so ask for the same pre-tool commentary.
       contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,
@@ -2030,10 +2053,11 @@ export async function runAcpHarnessAttempt(params: {
       const notice = AGY_NOTICE.exec(text);
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
+      const quota = AGY_INDIVIDUAL_QUOTA.exec(body);
       if (
         !notice ||
         (!backend &&
-          (body !== AGY_VERIFICATION_REQUIRED ||
+          ((!quota && body !== AGY_VERIFICATION_REQUIRED) ||
             text.slice(requestTextStart, notice.index).trim() ||
             toolUpdates.size > requestToolStart))
       ) {
@@ -2043,6 +2067,29 @@ export async function runAcpHarnessAttempt(params: {
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
+      }
+      if (quota) {
+        const [, countdown, days, hours, minutes, seconds] = quota;
+        const retryAfterSeconds =
+          Number(days ?? 0) * 86_400 +
+          Number(hours ?? 0) * 3_600 +
+          Number(minutes ?? 0) * 60 +
+          Number(seconds ?? 0);
+        return {
+          retry: false,
+          error: Object.assign(
+            new Error(
+              `429 Antigravity individual quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
+            ),
+            {
+              status: 429,
+              code: "RESOURCE_EXHAUSTED",
+              ...(retryAfterSeconds > 0
+                ? { headers: { "retry-after": String(retryAfterSeconds) } }
+                : {}),
+            },
+          ),
+        };
       }
       if (!backend) {
         return {
@@ -2455,4 +2502,49 @@ export async function runAcpHarnessAttempt(params: {
     await runAgentEndSideEffectsAsync(agentEnd);
   }
   return result;
+}
+
+function resolveAcpSupportedThinkingLevel(params: {
+  requested: string;
+  offeredLevels: readonly string[] | undefined;
+  currentValue?: string;
+}): string | undefined {
+  const { offeredLevels } = params;
+  if (!offeredLevels?.length) {
+    return undefined;
+  }
+  if (offeredLevels.includes(params.requested)) {
+    return params.requested;
+  }
+  const normalizedRequested = normalizeThinkLevel(params.requested);
+  const rawByNormalized = new Map<NonNullable<typeof normalizedRequested>, string>();
+  for (const level of offeredLevels) {
+    const normalized = normalizeThinkLevel(level);
+    if (normalized && !rawByNormalized.has(normalized)) {
+      rawByNormalized.set(normalized, level);
+    }
+  }
+  if (normalizedRequested && rawByNormalized.size > 0) {
+    const exact = rawByNormalized.get(normalizedRequested);
+    if (exact !== undefined) {
+      return exact;
+    }
+    const normalizedCurrent = params.currentValue
+      ? normalizeThinkLevel(params.currentValue)
+      : undefined;
+    const defaultLevel =
+      normalizedCurrent && rawByNormalized.has(normalizedCurrent) ? normalizedCurrent : undefined;
+    const resolved = selectSupportedThinkingLevel({
+      offeredLevels: [...rawByNormalized.keys()],
+      level: normalizedRequested,
+      defaultLevel,
+    });
+    const matched = rawByNormalized.get(resolved);
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  return params.currentValue && offeredLevels.includes(params.currentValue)
+    ? params.currentValue
+    : offeredLevels[0];
 }

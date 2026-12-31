@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "../auth-profiles/path-resolve.native.js";
@@ -285,6 +285,36 @@ describe("native harness auth failover", () => {
       expect(mockedMarkAuthProfileFailure).not.toHaveBeenCalled();
     },
   );
+
+  it("ignores a plugin result's retry window and recovers from an overload", async () => {
+    const runEmbeddedAgent = prepareAuthFailoverRun();
+    mockedResolveAuthProfileOrder.mockReturnValue([failedProfile]);
+    const onAgentEvent = vi.fn();
+    const overload = {
+      ...makeAttemptResult({
+        terminal: { kind: "failed", source: "prompt", error: new Error("503 Service Unavailable") },
+        assistantTexts: [],
+      }),
+      providerRetryMaxWindowMs: 1,
+    };
+    mockedRunEmbeddedAttempt.mockResolvedValueOnce(overload);
+    await expect(
+      runEmbeddedAgent({ ...createCodexAuthRunParams(), onAgentEvent }),
+    ).resolves.toMatchObject({
+      payloads: [{ text: "OK" }],
+    });
+    expect(mockedRunEmbeddedAttempt.mock.calls.map(([attempt]) => attempt.authProfileId)).toEqual([
+      failedProfile,
+      failedProfile,
+    ]);
+    expect(onAgentEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: "run_status",
+        data: expect.objectContaining({ phase: "retrying" }),
+      }),
+    );
+    expect(mockedMarkAuthProfileFailure).not.toHaveBeenCalled();
+  });
 
   it("does not rotate or mark profiles for a preflight harness failure", async () => {
     const runEmbeddedAgent = prepareAuthFailoverRun();

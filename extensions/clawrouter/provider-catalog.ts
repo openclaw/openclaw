@@ -2,6 +2,7 @@ import { ModelInferenceCapabilitiesSchema } from "openclaw/plugin-sdk/decisions"
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   getCachedLiveProviderModelRows,
+  LiveModelCatalogHttpError,
   loadBundledModelIdentityFactsResolver,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
@@ -34,6 +35,7 @@ export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
 );
 
 const PROVIDER_ID = "clawrouter";
+export const CLAWROUTER_CATALOG_UNAVAILABLE_CODE = "clawrouter_catalog_unavailable";
 export const CLAWROUTER_MODEL_NOT_OFFERED_CODE = "clawrouter_model_not_offered";
 export const CLAWROUTER_POOL_UNAVAILABLE_CODE = "upstream_grant_pool_unavailable";
 
@@ -45,6 +47,14 @@ export class ClawRouterCatalogRefusal extends Error {
     super(message);
   }
 }
+
+export function isClawRouterCatalogRefusal(error: unknown): boolean {
+  return (
+    error instanceof ClawRouterCatalogRefusal ||
+    (error instanceof LiveModelCatalogHttpError && (error.status === 401 || error.status === 403))
+  );
+}
+
 const CATALOG_CACHE_TTL_MS = 60 * 60_000;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 const DEFAULT_MAX_TOKENS = 32_768;
@@ -632,7 +642,8 @@ export async function buildClawRouterProviderConfig(params: {
   if (
     requestedModelId &&
     !models.has(requestedModelId) &&
-    (params.requestedModelApi === "anthropic-messages" ||
+    (requestedModelId.startsWith("anthropic/") ||
+      params.requestedModelApi === "anthropic-messages" ||
       rows.some((value) => {
         const provider = asOptionalRecord(asOptionalRecord(value)?.provider);
         if (!provider) {
@@ -657,10 +668,11 @@ export async function buildClawRouterProviderConfig(params: {
       }))
   ) {
     const poolUnavailable = providers.some(
-      ({ declaration, uniqueProvider, models: declaredModels }) =>
+      ({ id, declaration, uniqueProvider, models: declaredModels }) =>
         uniqueProvider &&
         declaration.allowed === true &&
-        declaredModels.some((row) => asOptionalRecord(row)?.id === requestedModelId) &&
+        (requestedModelId.startsWith(`${id}/`) ||
+          declaredModels.some((row) => asOptionalRecord(row)?.id === requestedModelId)) &&
         Array.isArray(declaration.offers) &&
         declaration.offers.some((value) => {
           const offer = asOptionalRecord(value);

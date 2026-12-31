@@ -81,6 +81,7 @@ const snapshotSchema = json.object(
             }),
           ),
           thinkingLevel: json.optionalText,
+          effectiveThinkingLevel: json.optionalText,
           thinkingDefault: json.optionalText,
           thinkingLevels: json.optional(
             json.array(

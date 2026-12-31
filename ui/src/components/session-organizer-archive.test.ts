@@ -348,6 +348,55 @@ function lastToast() {
 }
 
 describe("held archive Undo window", () => {
+  it("warns after a confirmed archive without automation authority", async () => {
+    const harness = createHarness();
+    const row = sessionRow(1);
+    harness.patch.mockImplementationOnce(async (key) => ({
+      ok: true,
+      key,
+      automationPause: { status: "skipped", reason: "requires-admin" },
+    }));
+    await archiveSessionWithUndo(harness.host, row, harness.scope);
+    lastToast().onDismiss?.("timeout");
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledOnce());
+    expect(lastToast()).toMatchObject({
+      severity: "warning",
+      durationMs: null,
+      message: t("sessionsView.archiveAutomationSkipped"),
+    });
+  });
+
+  it("reports the batch pause counts even without an automation hint", async () => {
+    const harness = createHarness();
+    const rows = [sessionRow(1), sessionRow(2)];
+    harness.request.mockResolvedValueOnce({
+      outcomes: rows.map(({ key }) => ({ key, ok: true })),
+      automationPause: {
+        status: "failed",
+        reason: "update",
+        paused: 2,
+        skipped: 1,
+        failures: { enabled: 3, disabled: 0, unknown: 4 },
+      },
+    });
+    archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope);
+    lastToast().onDismiss?.("timeout");
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledTimes(2));
+    expect(lastToast().severity).toBe("warning");
+    expect(lastToast().message).toContain("3 automations are still enabled");
+    expect(lastToast().message).toContain("4 automations");
+  });
+
+  it("ignores an unconfirmed batch from a stale session scope", async () => {
+    const harness = createHarness({ staleAfterRequest: 1 });
+    const rows = [1, 2].map((index) => sessionRow(index, { hasAutomation: true }));
+    archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope);
+    const held = lastToast();
+    held.onDismiss?.("timeout");
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledTimes(2));
+    expect(lastToast()).toBe(held);
+  });
+
   it("hides the session and lets Undo restore it without any Gateway write", async () => {
     const harness = createHarness();
     vi.mocked(showToast).mockClear();

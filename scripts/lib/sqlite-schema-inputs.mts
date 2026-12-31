@@ -65,9 +65,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     inputs.push({ id, store, sql });
   };
   add("state", "state", OPENCLAW_STATE_SCHEMA_SQL);
-  const withoutMaintenance = withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
-  add("state-without-maintenance-protected", "state", withoutMaintenance);
-  for (const version of [43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
+  for (const version of [42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
   const beforeWebPushOpenClawIdGrants = withLegacyWebPushOpenClawIdGrants(
@@ -185,8 +183,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
         }),
       );
       for (const [era, schema] of [
-        ["without-maintenance-protected", withoutMaintenance],
-        ["before-v43", getOpenClawStatePredecessorSchema(42)],
         ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
         [
           "before-subagent-maintenance-protected-with-web-push-grants",
