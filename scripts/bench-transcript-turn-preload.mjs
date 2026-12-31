@@ -5,11 +5,56 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import workerThreads from "node:worker_threads";
 const output = process.env.OPENCLAW_TURN_TRACE;
 if (output) {
+  const traceArtifacts = new URL(import.meta.url).searchParams.get("artifacts") === "1";
   const record = (value) =>
     fs.appendFileSync(
       output,
       JSON.stringify({ ...value, at: performance.timeOrigin + performance.now() }) + "\n",
     );
+  const traceTranscriptRange = (iterator, sql) => {
+    if (
+      !sql.includes('from "session_transcript_active_events" as "active"') ||
+      !sql.includes('"active"."message_position" >=') ||
+      !sql.includes('"event"."event_json"')
+    ) {
+      return;
+    }
+    let payloadRows = 0;
+    let metadataRows = 0;
+    let reported = false;
+    const finish = () => {
+      if (!reported) {
+        reported = true;
+        record({
+          source: "native",
+          transcriptRows: payloadRows,
+          metadataRows,
+          threadId: workerThreads.threadId,
+        });
+      }
+    };
+    const next = iterator.next;
+    const close = iterator.return;
+    iterator.next = function (...args) {
+      const result = Reflect.apply(next, this, args);
+      if (result.done) {
+        finish();
+      } else if (result.value.event_json != null || result.value.event_zstd != null) {
+        payloadRows++;
+      } else {
+        metadataRows++;
+      }
+      return result;
+    };
+    // The cursor check stops after the first metadata row.
+    iterator.return = function (...args) {
+      try {
+        return Reflect.apply(close, this, args);
+      } finally {
+        finish();
+      }
+    };
+  };
   const observeSqlite = (sql, run) => {
     try {
       return run();
@@ -45,6 +90,9 @@ if (output) {
             counted = true;
             return observeSqlite(receiver.sourceSQL, step);
           };
+          if (traceArtifacts) {
+            traceTranscriptRange(iterator, receiver.sourceSQL);
+          }
           return iterator;
         },
       });

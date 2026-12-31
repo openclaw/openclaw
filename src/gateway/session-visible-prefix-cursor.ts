@@ -6,11 +6,18 @@ import {
 import { findOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { VisibleMessageCursorGuard } from "./session-transcript-read.types.js";
 
+export function visiblePrefixScopeToken(
+  identity: string | undefined,
+  generation: string | undefined,
+) {
+  return JSON.stringify([identity, generation]);
+}
+
 export function buildVisiblePrefixScopeToken(projection: CurrentTranscriptProjection): string {
-  return JSON.stringify([
+  return visiblePrefixScopeToken(
     findOpenClawAgentDatabaseIdentity(projection.database)?.identity,
     projection.generation,
-  ]);
+  );
 }
 
 export function matchesVisiblePrefixCursor(

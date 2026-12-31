@@ -40,6 +40,7 @@ const { values } = parseArgs({
     "global-session": { type: "boolean", default: false },
     exec: { type: "boolean", default: false },
     "warm-followup": { type: "boolean", default: false },
+    "artifact-messages": { type: "string" },
     "workspace-write": { type: "boolean", default: false },
     "state-fixture": { type: "string" },
     turns: { type: "string", default: "3" },
@@ -60,7 +61,12 @@ assert(values.root, "--root must name a new synthetic directory");
 assert(values.engine === "sqlite" || values.engine === "postgres");
 assert(values.engine !== "postgres" || values.connection, "PostgreSQL needs --connection");
 const warmFollowup = values["warm-followup"];
-if (warmFollowup) {
+const artifactMessages = Number(values["artifact-messages"] ?? 0);
+if (values["artifact-messages"] !== undefined) {
+  assert(Number.isSafeInteger(artifactMessages) && artifactMessages >= 2);
+  assert(!warmFollowup && !values["global-session"] && !values.sandbox && !values.connection);
+}
+if (warmFollowup || artifactMessages) {
   assert(
     !values.live &&
       !values["state-fixture"] &&
@@ -68,7 +74,7 @@ if (warmFollowup) {
       !values.exec &&
       !values["workspace-write"] &&
       !values["sync-fs"],
-    "Warm follow-up requires a fresh isolated loopback fixture",
+    "Follow-up and file-list probes require a fresh isolated loopback fixture",
   );
 }
 const workspaceWrite = values["workspace-write"];
@@ -112,10 +118,14 @@ assert(Number.isSafeInteger(delayMs) && delayMs >= 0 && delayMs <= 1000);
 const port = await getFreePort();
 const mockPort = await getFreePort();
 const probePort = values["sync-fs"] ? await getFreePort() : undefined;
-const tracePreload = new URL(
+const tracePreloadUrl = new URL(
   probePort ? "./sync-fs-turn-preload.mjs" : "../bench-transcript-turn-preload.mjs",
   import.meta.url,
-).href;
+);
+if (artifactMessages) {
+  tracePreloadUrl.searchParams.set("artifacts", "1");
+}
+const tracePreload = tracePreloadUrl.href;
 const config: OpenClawConfig = {
   ...structuredClone(BASE_GATEWAY_BENCH_CONFIG),
   tools: {
@@ -263,7 +273,14 @@ for (const [signal, code] of [
 ] as const) {
   process.once(signal, () => void cleanup().finally(() => process.exit(code)));
 }
-const turns: Array<{ turn: number; start: number; end: number; elapsedMs: number }> = [];
+const turns: Array<{
+  turn: number;
+  list?: "cold" | "same" | "files" | "assistant";
+  start: number;
+  end: number;
+  elapsedMs: number;
+}> = [];
+let gatewayReadyMs: number | undefined;
 const filesystem: unknown[] = [];
 let history: Array<{ role: string; text: string }> = [];
 let receipt:
@@ -271,6 +288,14 @@ let receipt:
   | undefined;
 let warmWire: Awaited<ReturnType<typeof measureWarmFollowups>> | undefined;
 async function run() {
+  if (artifactMessages) {
+    await import("../tsx.mjs");
+  }
+  const artifacts = artifactMessages
+    ? await (
+        await import("./transcript-turn-artifacts.ts")
+      ).seedArtifactTranscript(env, artifactMessages)
+    : undefined;
   const validation = spawnSync(process.execPath, [...entryArgs, "config", "validate", "--json"], {
     env,
     encoding: "utf8",
@@ -303,6 +328,7 @@ async function run() {
   if (!values.live) {
     await ready(mockPort, "/health");
   }
+  const gatewayStart = performance.now();
   gateway = launch(
     [
       ...(values.profile ? ["--cpu-prof", `--cpu-prof-dir=${root}`] : []),
@@ -336,6 +362,7 @@ async function run() {
     "gateway",
   );
   await ready(port, "/readyz");
+  gatewayReadyMs = performance.now() - gatewayStart;
   const connected = createGatewayWsClient({
     url: `ws://127.0.0.1:${port}`,
     onEvent(event) {
@@ -373,7 +400,12 @@ async function run() {
   });
   const sessionKey = values["global-session"]
     ? "global"
-    : `agent:main:transcript-turn-proof-${path.basename(root)}`;
+    : (artifacts?.sessionKey ?? `agent:main:transcript-turn-proof-${path.basename(root)}`);
+  if (artifacts) {
+    turns.push(await artifacts.list(rpc, 0, "cold"));
+    turns.push(await artifacts.list(rpc, 0, "same"));
+    turns.push(await artifacts.list(rpc, 0, "assistant"));
+  }
   if (warmFollowup) {
     warmWire = await measureWarmFollowups("agent:main:warm-followup-proof", rpc);
     return;
@@ -427,6 +459,7 @@ async function run() {
     const started = await rpc("chat.send", {
       sessionKey,
       message,
+      ...(artifacts ? { attachments: [artifacts.attachment(turn)] } : {}),
       idempotencyKey: randomUUID(),
       originatingChannel: "webchat",
       originatingTo: sessionKey,
@@ -446,7 +479,11 @@ async function run() {
       });
     }
     turns.push({ turn, start, end, elapsedMs: end - start });
-    const result = await rpc("chat.history", { sessionKey, limit: 1_000 });
+    if (artifacts) {
+      turns.push(await artifacts.list(rpc, turn, "files"));
+      turns.push(await artifacts.list(rpc, turn, "assistant"));
+    }
+    const result = await rpc("chat.history", { sessionKey, limit: artifacts ? 2 : 1_000 });
     assert(isRecord(result) && Array.isArray(result.messages));
     const previousHistoryLength = history.length;
     history = result.messages.map((item: unknown) => {
@@ -464,7 +501,9 @@ async function run() {
       return { role: item.role, text };
     });
     expected.push({ role: "user", text: message }, { role: "assistant", text: answer });
-    if (values.live) {
+    if (artifacts) {
+      assert.deepEqual(history.at(-1), { role: "assistant", text: answer });
+    } else if (values.live) {
       assert(
         history
           .slice(previousHistoryLength)
@@ -544,6 +583,8 @@ try {
   failure = error;
 } finally {
   await cleanup();
+  const scans: Array<{ at: number; payloadRows: number; metadataRows: number; threadId: number }> =
+    [];
   const events = readFileSync(trace, "utf8")
     .split("\n")
     .filter(Boolean)
@@ -551,6 +592,16 @@ try {
       const event: unknown = JSON.parse(line);
       assert(isRecord(event));
       if (event.source === "native") {
+        if (artifactMessages && typeof event.transcriptRows === "number") {
+          assert(typeof event.at === "number" && typeof event.threadId === "number");
+          assert(typeof event.metadataRows === "number");
+          scans.push({
+            at: event.at,
+            payloadRows: event.transcriptRows,
+            metadataRows: event.metadataRows,
+            threadId: event.threadId,
+          });
+        }
         return [];
       }
       assert(
@@ -576,6 +627,10 @@ try {
       };
     });
     return {
+      list: turn.list,
+      scans: turn.list
+        ? scans.filter((scan) => scan.at >= turn.start && scan.at <= turn.end)
+        : undefined,
       turn: turn.turn,
       start: turn.start,
       end: turn.end,
@@ -586,13 +641,24 @@ try {
       byThread,
     };
   });
+  if (artifactMessages && !failure) {
+    const observed = counts[0]?.scans?.reduce((total, scan) => total + scan.payloadRows, 0);
+    if (observed !== artifactMessages) {
+      failure = new Error(
+        `Expected ${artifactMessages} message bodies in the first file list, observed ${observed ?? "no scan count"}.`,
+      );
+    }
+  }
   const evidence = {
+    ...(artifactMessages ? { artifactMessages, gatewayReadyMs } : {}),
     ...(warmWire ? { warmWire } : {}),
-    scope: warmFollowup
-      ? "synthetic Chat Completions carrier bytes and WS first-visible delta, no inference"
-      : steadyMs
-        ? "warm fixed windows: chat.send through agent.wait, history and list reads, plus background work"
-        : "wall-window SQL from chat.send through agent.wait; history reads excluded; background work may overlap",
+    scope: artifactMessages
+      ? "wall-window SQL per file list or chat turn, excluding history; background work may overlap"
+      : warmFollowup
+        ? "synthetic Chat Completions carrier bytes and WS first-visible delta, no inference"
+        : steadyMs
+          ? "warm fixed windows: chat.send through agent.wait, history and list reads, plus background work"
+          : "wall-window SQL from chat.send through agent.wait; history reads excluded; background work may overlap",
     workload: { entry: values.entry, steadyMs, windows, steadyTurns, settleMs },
     engine: values.engine,
     runtime: process.version,
