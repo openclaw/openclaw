@@ -22,6 +22,7 @@ import {
   useNodeFakeTimers,
   wsInstances,
 } from "../../api/gateway-socket.test-support.ts";
+import { ShellNavigationOwner } from "../../app/app-shell-navigation.ts";
 import { patchSettings } from "../../app/settings.ts";
 import {
   createGatewayHarness,
@@ -97,9 +98,9 @@ it("refreshes route defaults on hello changes while leaving profile updates with
   expect(render).toHaveBeenCalledTimes(1);
 });
 
-it.each([false, true])(
-  "reconciles unmounted opening history with the first chat layout (split: %s)",
-  async (split) => {
+it.each(["other chat", "split", "settings", "settings after reply"])(
+  "reconciles unmounted opening history on navigation to %s",
+  async (destination) => {
     useNodeFakeTimers();
     const href = location.href;
     const key = "agent:main:opening";
@@ -133,7 +134,16 @@ it.each([false, true])(
     const opening = frames("sessions.messages.subscribe")[0];
     expect(opening.params).toMatchObject({ key, initialHistory });
     expect(boot.adopt(options)).toBe(boot.client);
-    history.replaceState(null, "", "/chat/main/other");
+    const split = destination === "split";
+    const settings = destination.startsWith("settings");
+    const snapshot = { ok: true, payload: { messages: ["opening"] } };
+    const reply = gatewaySuccessFrame(opening.id, { key, initialHistory: snapshot });
+    const answered = destination === "settings after reply";
+    if (answered) {
+      socket.emitMessage(reply);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    history.replaceState(null, "", settings ? "/settings" : "/chat/main/other");
     if (split) {
       patchSettings({
         chatSplitLayout: insertPane(singlePaneLayout("c1", "p1", key), "p1", other, "right"),
@@ -144,17 +154,41 @@ it.each([false, true])(
     const sessions = createTestSessionCapability(gateway);
     Object.assign(navigation.context, { sessions });
     Object.assign(navigation.context.gateway.snapshot, { client: boot.client, sessionKey: other });
-    await mount();
-    expect(page.querySelectorAll("openclaw-chat-pane")).toHaveLength(split ? 2 : 1);
-    const peer = sessions.subscribeMessages(other, { initialHistory });
+    if (settings) {
+      const shell = new ShellNavigationOwner({
+        context: navigation.context,
+        activeSessionKey: key,
+        routeState: {},
+        lastWorkspaceLocation: null,
+        custodianMinimizeRequestId: 0,
+        firstUse: false,
+        lastConcreteRouteId: undefined,
+        didConsiderNativeRouteRestore: true,
+        settingsSearchQuery: "",
+        closeNavDrawer: vi.fn(),
+        ensureAgentsList: vi.fn(),
+      });
+      shell.updateRouteState({ routeId: "settings", committedRouteId: "chat" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(frames("sessions.messages.unsubscribe")).toHaveLength(0);
+      shell.updateRouteState({ routeId: "settings", committedRouteId: "settings" });
+    } else {
+      await mount();
+      expect(page.querySelectorAll("openclaw-chat-pane")).toHaveLength(split ? 2 : 1);
+    }
+    const peer = sessions.subscribeMessages(
+      other,
+      settings ? { mode: "narration" } : { initialHistory },
+    );
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
     const next = frames("sessions.messages.subscribe")[1];
     expect(next.params.key).toBe(other);
     socket.emitMessage(gatewaySuccessFrame(next.id, { key: other }));
     await expect(peer).resolves.toMatchObject({ key: other });
-    const snapshot = { ok: true, payload: { messages: ["opening"] } };
-    socket.emitMessage(gatewaySuccessFrame(opening.id, { key, initialHistory: snapshot }));
+    if (!answered) {
+      socket.emitMessage(reply);
+    }
     await vi.advanceTimersByTimeAsync(0);
     const releases = frames("sessions.messages.unsubscribe");
     if (split) {

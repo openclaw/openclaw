@@ -217,10 +217,10 @@ export class EarlyGateway {
   }
 
   private releaseUnclaimed() {
-    if (this.subscription === null || !boots.has(this.client)) {
+    const pending = this.subscription;
+    if (pending === null || !boots.has(this.client)) {
       return;
     }
-    const pending = this.subscription;
     this.subscription = undefined;
     this.drain();
     void pending?.then((handle) => this.release(handle)).catch(() => {});

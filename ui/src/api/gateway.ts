@@ -808,7 +808,7 @@ export class GatewayBrowserClient {
   #armFirstReplyTimer(): void {
     clearTimeout(this.#firstReplyTimer);
     const sent = this.#awaitingReply.values().next().value;
-    if (sent !== undefined) {
+    if (sent) {
       this.#firstReplyTimer = setTimeout(
         () => {
           this.#firstReplyTimer = undefined;
@@ -856,11 +856,11 @@ export class GatewayBrowserClient {
       }
     }
     if (!this.#firstReplyTimer) {
-      const flowing = elapsedMs(this.#lastPart, now) < 5_000 && this.#replyParts?.receivingId();
       for (const [id, sent] of this.#awaitingReply) {
         if (
-          id !== flowing &&
-          elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, 2 * (sent.historyMs ?? 0))
+          (id !== this.#replyParts?.receivingId() ||
+            (elapsedMs(this.#lastPart, now) >= 5_000 && !sent.window)) &&
+          elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
         ) {
           return this.forceReconnect("gateway first reply timeout");
         }

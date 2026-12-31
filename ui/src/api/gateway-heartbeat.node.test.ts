@@ -667,6 +667,44 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it.each(["complete", "stalled"])(
+    "bounds slow multipart history past 60 seconds (%s)",
+    async (mode) => {
+      const client = createClient(webchat);
+      const ws = await openChat(client, 30, 8_000);
+      const settled = vi.fn();
+      const opening = startChat(client, subscribeMethod).then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      const { id } = JSON.parse(ws.sent.at(-1)!);
+      const initialHistory = { ok: true, payload: { messages: ["x".repeat(17_000)] } };
+      const text = JSON.stringify(gatewaySuccessFrame(id, { key: "main", initialHistory }));
+      const part = (offset: number) =>
+        ws.emitMessage([cap, id, offset, text.length, text.slice(offset, offset + 8192)]);
+      await vi.advanceTimersByTimeAsync(45_000);
+      part(0);
+      await vi.advanceTimersByTimeAsync(8_000);
+      part(8192);
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(ws.lastClose).toBeNull();
+      if (mode === "complete") {
+        part(16_384);
+        await opening;
+        expect(settled).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ initialHistory }),
+        );
+      } else {
+        await advanceWithTicks(ws, 178_999);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await opening;
+        expect(settled).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ ...sentTimeout, timeoutMs: 240_000 }),
+        );
+      }
+      client.stop();
+    },
+  );
+
   const multipart = [
     "confirmation",
     "refocus",
