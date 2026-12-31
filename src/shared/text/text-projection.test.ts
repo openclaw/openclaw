@@ -150,6 +150,10 @@ it.each([
   ["1. Build\n\n   1) Test\n\n1) Test", "1. Build\n\n   1) Test\n\n1) Test"],
   ["- Build\n\n  - Test\n\n- Test", "- Build\n\n  - Test\n\n- Test"],
   ["- Build\n\n  - Test\n\n   - Test", "- Build\n\n  - Test"],
+  [
+    "- Build\n\n  - Test\n    - Child\n\n   - Test\n     - Child",
+    "- Build\n\n  - Test\n    - Child",
+  ],
   ["  - Build\n\n  - Test\n\n  - Test", "  - Build\n\n  - Test"],
   ["- Build\n\n   - Test\n\n  - Test\n\n    - Child", "- Build\n\n  - Test\n\n    - Child"],
   ["- Build\n\n  - Test\n\n   - Test\n\n  - Check", "- Build\n\n  - Test\n\n  - Check"],
@@ -182,6 +186,23 @@ it.each([
   ];
   for (const chunks of partitions) {
     replay(text.duplicateParagraphTextFilter, chunks, expected);
+  }
+});
+
+it.each([
+  "- Build\n\n  - Test\n    - Child\n\n   - Test\n   - Child",
+  "- Build\n\n  - Test\n    - Child\n\n  - Test\n  - Child",
+  "Intro\n\n- Test\n  - Child\n\n- Test - Child",
+  "- Test - A\n- B\n\n- Test\n- A - B",
+  "Steps\n- Test\n  - Child\n\nSteps\n- Test\n- Child",
+  "> - Test\n>   - Child\n\n> - Test\n> - Child",
+])("preserves distinct list items in a matching paragraph %#", (source) => {
+  const filter = text.duplicateParagraphTextFilter;
+  const stream = project(filter);
+  for (const chunk of [source, "\n\nDone."]) {
+    stream.append(chunk);
+    expect(stream.text).toBe(stream.source);
+    expect(filter.transform(stream.source)).toBe(stream.source);
   }
 });
 

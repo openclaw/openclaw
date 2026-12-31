@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import * as markdown from "../../../packages/markdown-core/src/ir.js";
 import type * as CodeRegions from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import type * as MarkdownParser from "../../../packages/markdown-core/src/reasoning-tag-parser.js";
 import { userFacingTextFilters } from "../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
@@ -10,7 +11,7 @@ import {
 import { assistantVisibleTextFilters } from "./assistant-visible-text.js";
 import { canReuseMarkdownOwnership, findCodeOwnership } from "./code-regions.js";
 import { expectPrefixParity, regexWork, streamChunks } from "./streaming.test-support.js";
-import { createTextProjection } from "./text-projection.js";
+import { createTextProjection, duplicateParagraphTextFilter } from "./text-projection.js";
 
 const settledProse =
   "The guard rejects the call when values differ.\nIt keeps the settled prefix.\n".repeat(128);
@@ -159,6 +160,36 @@ vi.mock("../../../packages/markdown-core/src/markdown-code-regions.js", async (i
       return actual.findMarkdownCodeSpans(text);
     },
   };
+});
+
+it.each([16, 64])("skips list parsing for %i pairs of fenced examples", (count) => {
+  using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
+  const examples = Array.from(
+    { length: count },
+    (_, i) => ` - Example ${i}\n\n- Example ${i}`,
+  ).join("\n\n");
+  const filter = duplicateParagraphTextFilter;
+  const fence = `~~~text\n${examples}\n~~~`;
+  for (const prefix of ["", "Ready.\n\nReady.\n\n"]) {
+    const source = prefix + fence + "\n\nDone.\n\nDone.";
+    const expected = (prefix ? "Ready.\n\n" : "") + fence + "\n\nDone.";
+    const before = markdownOwnershipWork.scannedCharacters;
+    expect(filter.transform(source)).toBe(expected);
+    expect(streamChunks(source, 4, createTextProjection([filter])).delivered).toBe(expected);
+    expect(parse).not.toHaveBeenCalled();
+    expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(source.length * 16);
+  }
+});
+
+it("reuses list comparisons after a literal block", () => {
+  using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
+  const sections = Array.from({ length: 32 }, (_, i) => `- Section ${i}\n\n  - Test`);
+  const prefix = "~~~text\nlog\n~~~\n\n";
+  const source = prefix + sections.map((section) => section + "\n\n   - Test").join("\n\n");
+  const stream = createTextProjection([duplicateParagraphTextFilter]);
+  expect(streamChunks(source, 4, stream).delivered).toBe(prefix + sections.join("\n\n"));
+  const parsed = parse.mock.calls.reduce((total, [text]) => total + text.length, 0);
+  expect(parsed).toBeLessThan(source.length * 8);
 });
 
 function projectFinal(chunks: readonly string[]) {

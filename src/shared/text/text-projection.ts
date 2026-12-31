@@ -1,3 +1,7 @@
+import {
+  advanceProtectionScanState,
+  createProtectionScanState,
+} from "../../../packages/tool-call-repair/src/protection-fast-path.js";
 import { escapeRegExp } from "../regexp.js";
 import {
   createCodeOwnershipResolver,
@@ -7,6 +11,7 @@ import {
 import {
   collapseDuplicateParagraphs,
   createDuplicateParagraphProjector,
+  hasDuplicateParagraphCandidate,
 } from "./duplicate-paragraphs.js";
 import { stripLeadingEmptyLines } from "./strip-leading-empty-lines.js";
 import type {
@@ -453,14 +458,14 @@ export const duplicateParagraphTextFilter: TextFilter = {
   transform: collapseDuplicateParagraphs,
   create() {
     let fallback: TextProjector | undefined;
-    let probe: TextProjector | undefined = createDuplicateParagraphProjector(false);
+    let probe: TextProjector | undefined = createDuplicateParagraphProjector("probe");
     let duplicate = false;
     const checkpoint = createConditionalTextProjector(
       collapseDuplicateParagraphs,
       () => true,
       (text, settleBefore, context) => {
         const regions = context.codeRegions();
-        duplicate = collapseDuplicateParagraphs(text, regions) !== text;
+        duplicate = hasDuplicateParagraphCandidate(text, regions);
         let previousStart = context.contentStart;
         let paragraphStart = context.contentStart;
         let retainStart = context.contentStart;
@@ -489,7 +494,7 @@ export const duplicateParagraphTextFilter: TextFilter = {
         };
       },
     );
-    const projector: TextProjector = (input) => {
+    const project: TextProjector = (input) => {
       if (fallback) {
         return fallback(input);
       }
@@ -506,7 +511,47 @@ export const duplicateParagraphTextFilter: TextFilter = {
       }
       return output;
     };
-    projector.canReplaceFrom = (start) => !duplicate && checkpoint.canReplaceFrom?.(start) === true;
+    let protection = createProtectionScanState();
+    let scanned = 0;
+    let visible = "";
+    let deferred = 0;
+    const projector: TextProjector = (input) => {
+      if (input.delta === null) {
+        protection = createProtectionScanState();
+        scanned = 0;
+      }
+      const fence = protection.fenceChar;
+      if ((input.delta ?? input.text).includes("\n")) {
+        const end = input.text.lastIndexOf("\n") + 1;
+        advanceProtectionScanState(protection, input.text.slice(scanned, end));
+        scanned = end;
+      }
+      if (
+        fence &&
+        protection.fenceChar &&
+        !protection.structuralUnknown &&
+        input.delta !== null &&
+        !input.delta.includes(fence) &&
+        !input.text.slice(scanned, scanned + 4).includes(fence)
+      ) {
+        deferred += input.delta.length;
+        visible += input.delta;
+        return { text: visible, delta: input.delta };
+      }
+      const result = project(
+        deferred && input.delta !== null
+          ? { ...input, delta: input.text.slice(-deferred - input.delta.length) }
+          : input,
+      );
+      visible = result.text;
+      if (deferred) {
+        deferred = 0;
+        return { ...result, delta: null };
+      }
+      return result;
+    };
+    projector.canReplaceFrom = (start) =>
+      !deferred && !duplicate && checkpoint.canReplaceFrom?.(start) === true;
     return projector;
   },
 };
