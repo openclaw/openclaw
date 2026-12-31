@@ -23,8 +23,9 @@ export type SystemRunDeniedReason =
   | "cwd-unavailable"
   | "permission:screenRecording";
 
+export const APPROVAL_READ_FAILED_PREFIX = "APPROVAL_READ_FAILED: ";
+
 const transportErrorCodes: Partial<Record<SystemRunDeniedReason, string>> = {
-  "approval-read-failed": "APPROVAL_READ_FAILED",
   "companion-unavailable": "UNAVAILABLE",
   timeout: "TIMEOUT",
   "response-lost": "UNKNOWN",
@@ -77,7 +78,7 @@ export async function sendSystemRunDenied(
       code: permissionDetails
         ? "PERMISSION_MISSING"
         : (transportErrorCodes[reason] ?? "SYSTEM_RUN_DENIED"),
-      message,
+      message: reason === "approval-read-failed" ? APPROVAL_READ_FAILED_PREFIX + message : message,
       ...(permissionDetails ? { details: permissionDetails } : {}),
     },
   });

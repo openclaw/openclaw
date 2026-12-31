@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readString } from "@openclaw/normalization-core/string-coerce";
 import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
+import { APPROVAL_READ_FAILED_PREFIX } from "../node-host/invoke-system-run-denied.js";
 import { renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { runSshMachineCommand } from "./bash-tools.exec-ssh.js";
@@ -21,15 +22,7 @@ type NodeInvokeFailure =
       requestSent?: boolean;
     }
   | {
-      reason: "approval-read-failed";
-      retrySafe: false;
-      code: "APPROVAL_READ_FAILED";
-      message: string;
-      nodeCommandDispatched?: boolean;
-      requestSent?: boolean;
-    }
-  | {
-      reason: "policy-denied";
+      reason: "policy-denied" | "approval-read-failed";
       retrySafe: false;
       code: "SYSTEM_RUN_DENIED";
       message: string;
@@ -79,12 +72,12 @@ function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
     };
   }
 
-  if (code === "APPROVAL_READ_FAILED") {
+  if (code === "SYSTEM_RUN_DENIED" && message.startsWith(APPROVAL_READ_FAILED_PREFIX)) {
     return {
       reason: "approval-read-failed",
       retrySafe: false,
       code,
-      message,
+      message: message.slice(APPROVAL_READ_FAILED_PREFIX.length),
       nodeCommandDispatched,
       requestSent,
     };
@@ -190,10 +183,7 @@ export function formatNodeInvokeFailureToolResult(params: {
       failureKind: params.failure.reason,
       ...(params.failure.code === "SSH_TIMEOUT" ? { timedOut: true } : {}),
       reason: params.failure.reason,
-      ...(params.failure.reason === "policy-denied" ||
-      params.failure.reason === "approval-read-failed"
-        ? { code: params.failure.code }
-        : {}),
+      ...(params.failure.code === "SYSTEM_RUN_DENIED" ? { code: params.failure.code } : {}),
       ...(params.failure.reason === "permission-missing"
         ? { permissionMissing: params.failure.permissionMissing }
         : {}),

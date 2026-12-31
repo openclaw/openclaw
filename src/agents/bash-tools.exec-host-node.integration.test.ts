@@ -1131,8 +1131,9 @@ it("lets a companion finish approval without extending the five-second command",
   const failed = await execute({ timeoutSec: 5 });
   expect(failed.details).toMatchObject({
     status: "failed",
-    code: "APPROVAL_READ_FAILED",
+    code: "SYSTEM_RUN_DENIED",
     reason: "approval-read-failed",
+    nodeInvokeFailure: { message },
     aggregated: expect.stringContaining("The command did not start"),
   });
   expect(failed.content[0]).toMatchObject({ text: expect.stringContaining(message) });
