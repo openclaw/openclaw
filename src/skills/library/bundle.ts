@@ -12,7 +12,7 @@ import {
   type SkillLibraryFile,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { hasErrnoCode, isErrno } from "../../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath, isErrno } from "../../infra/errno.js";
 import { ensureAbsoluteDirectory, root, walkDirectory } from "../../infra/fs-safe.js";
 import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { parseSkillFrontmatter } from "../loading/frontmatter.js";
@@ -270,8 +270,8 @@ async function cleanAbandonedSkillStaging(parent: string): Promise<void> {
       continue;
     }
     const staging = path.join(parent, entry.name);
-    const stat = await fs.lstat(staging);
-    if (Date.now() - stat.mtimeMs < 3_600_000) {
+    const stat = await fs.lstat(staging).catch(ignoreMissingPath);
+    if (!stat || Date.now() - stat.mtimeMs < 3_600_000) {
       continue;
     }
     try {
