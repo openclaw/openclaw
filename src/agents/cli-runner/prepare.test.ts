@@ -4077,12 +4077,15 @@ describe("prepareCliRunContext", () => {
 
       const resumed = await fixture.prepare({ ...child, cliSessionId: "healthy-child" });
       expect(resumed.openClawHistoryPrompt).toBeUndefined();
+      response.output = "Batch number: 784 @native-batch.txt";
+      fs.writeFileSync(nativeFile, records.map((record) => JSON.stringify(record)).join("\n"));
       setRawCliBackendForPrepareTest({
         ...backend,
         config: {
           ...backend.config,
           reseedFromRawTranscriptWhenUncompacted: true,
           freshSessionRecovery: "invalidated-only",
+          imageArg: "@",
         },
       });
       const retry = await fixture.prepare({ ...child, cliSessionId: "expired-child" });
@@ -4096,7 +4099,7 @@ describe("prepareCliRunContext", () => {
             throw new FailoverError("Session expired", { reason: "session_expired" });
           }
           expect(retry.openClawHistoryPrompt).toContain(
-            'Tool result (read_file): {"output":"Batch number: 784","details":{"origin":"native read"}}',
+            String.raw`Tool result (read_file): {"output":"Batch number: 784 \@native-batch.txt","details":{"origin":"native read"}}`,
           );
           expect(retry.openClawHistoryPrompt).not.toContain("PARENT-ONLY");
         },
