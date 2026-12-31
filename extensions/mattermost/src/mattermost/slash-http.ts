@@ -3,7 +3,11 @@ import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
-import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  canonicalizeMainSessionAlias,
+  getSessionEntryAsync,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { ResolvedMattermostAccount } from "../mattermost/accounts.js";
 import { getMattermostRuntime } from "../runtime.js";
@@ -26,7 +30,10 @@ import {
   MATTERMOST_PAIRING_QUEUE_FULL_TEXT,
   normalizeMattermostAllowList,
 } from "./monitor-auth.js";
-import { planMattermostEventRoute } from "./monitor-event-plan.js";
+import {
+  createMattermostRoutingConfigReader,
+  planMattermostEventRoute,
+} from "./monitor-event-plan.js";
 import { deliverMattermostReplyPayload } from "./reply-delivery.js";
 import {
   buildPreparedModelsProviderData,
@@ -53,6 +60,7 @@ import {
 type SlashHttpHandlerParams = {
   account: ResolvedMattermostAccount;
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   runtime: RuntimeEnv;
   registeredCommands: readonly MattermostRegisteredCommand[];
   triggerMap?: ReadonlyMap<string, string>;
@@ -269,7 +277,8 @@ async function fetchCurrentMattermostCommandUncached(params: {
 }
 
 export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
-  const { account, cfg, runtime, registeredCommands, triggerMap, log } = params;
+  const { account, runtime, registeredCommands, triggerMap, log } = params;
+  const readConfig = params.readConfig ?? createMattermostRoutingConfigReader(params.cfg);
 
   return async (
     req: IncomingMessage,
@@ -309,6 +318,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
     });
 
+    const cfg = readConfig();
     const validationAccountId = account.accountId;
     const admittedCommand = registeredCommand;
     const token = payload.token;
@@ -402,10 +412,10 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       }
 
       const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-        cfg,
+        cfg: params.cfg,
         surface: "mattermost",
       });
-      const hasControlCommand = core.channel.text.hasControlCommand(commandText, cfg);
+      const hasControlCommand = core.channel.text.hasControlCommand(commandText, params.cfg);
       const storeAllowFrom = normalizeMattermostAllowList(
         await core.channel.pairing
           .readAllowFromStore({
@@ -426,7 +436,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       );
       const decision = await authorizeMattermostCommandInvocation({
         account,
-        cfg,
+        cfg: params.cfg,
         senderId,
         senderName,
         channelId,
@@ -494,7 +504,11 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
         const sessionEntry = await getSessionEntryAsync({
           agentId: route.agentId,
           storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
-          sessionKey: route.sessionKey,
+          sessionKey: canonicalizeMainSessionAlias({
+            cfg,
+            agentId: route.agentId,
+            sessionKey: route.sessionKey,
+          }),
           readConsistency: "latest",
         });
         const recordModelPickerExchange = (replyText: string) =>

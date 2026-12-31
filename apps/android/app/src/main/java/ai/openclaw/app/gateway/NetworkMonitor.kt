@@ -15,13 +15,22 @@ import android.util.Log
  */
 internal class NetworkMonitor(
   context: Context,
-  private val onNetworkAvailable: () -> Unit,
+  private val onAvailabilityChanged: (Boolean) -> Unit,
 ) {
   private val logTag = "OpenClaw/NetworkMonitor"
 
   private val callback =
     object : ConnectivityManager.NetworkCallback() {
-      override fun onAvailable(network: Network) = notifyAvailable()
+      private val attached = mutableSetOf<Network>()
+
+      override fun onAvailable(network: Network) {
+        attached.add(network)
+        notifyAvailability(true)
+      }
+
+      override fun onLost(network: Network) {
+        if (attached.remove(network) && attached.isEmpty()) notifyAvailability(false)
+      }
     }
 
   private val defaultCallback =
@@ -31,7 +40,7 @@ internal class NetworkMonitor(
       override fun onAvailable(network: Network) {
         val previous = current
         current = network
-        if (previous != null && previous != network) notifyAvailable()
+        if (previous != null && previous != network) notifyAvailability(true)
       }
     }
 
@@ -47,11 +56,11 @@ internal class NetworkMonitor(
     }
   }
 
-  private fun notifyAvailable() {
+  private fun notifyAvailability(available: Boolean) {
     try {
-      onNetworkAvailable()
+      onAvailabilityChanged(available)
     } catch (err: Throwable) {
-      Log.w(logTag, "network restore callback threw: ${err.message ?: err::class.java.simpleName}")
+      Log.w(logTag, "network callback threw: ${err.message ?: err::class.java.simpleName}")
     }
   }
 }

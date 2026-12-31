@@ -406,6 +406,9 @@ if (parentPort) {
       return { ...failure(error), ...(copyDetails ? { copyDetails } : {}) };
     }
   });
+} else if (process.argv[2] === "--workspace-file-probe" && process.send) {
+  const { serveWorkspaceFileProbes } = await import("./workspace-file-observation.js");
+  serveWorkspaceFileProbes();
 } else {
   const controller = new AbortController();
   const abort = () => controller.abort();

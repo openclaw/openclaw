@@ -18,6 +18,7 @@ import { shouldPrintVitestThrottle } from "./vitest.system-load.ts";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "./vitest.timeouts.ts";
 
 if (process.versions.bun) {
+  await import("./vitest.bun-umask.ts");
   await import("./vitest.sqlite-preload.mts");
 }
 

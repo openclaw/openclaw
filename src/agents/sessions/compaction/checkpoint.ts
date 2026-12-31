@@ -54,11 +54,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import {
-  isImageMediaFact,
-  readPersistedMediaFacts,
-  readRuntimePromptMediaFacts,
-} from "../../../media/media-facts.js";
+import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import {
   extractObservedOverflowInputLimit,
@@ -72,6 +68,7 @@ import { isMutatingToolCall } from "../../tool-mutation.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { isBilledUsage, type UsageLike } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
+import { withoutImages } from "../image-omission.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
@@ -656,9 +653,18 @@ export function fitColdHistory(
   const costs = messages.map((message) => estimateMessageTokenPressure(message));
   const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
   let tokens = totalCost();
+  const leadTokens = estimateMessageTokenPressure({
+    role: "user",
+    content: EARLIER_OMITTED,
+    timestamp: 0,
+  });
+  const historyBudget = maxTokens - (messages[0]?.role === "assistant" ? leadTokens : 0);
   const replaceMessage = (index: number, message: AgentMessage) => {
     const cost = estimateMessageTokenPressure(message);
     const delta = cost - costs[index]!;
+    if (delta >= 0) {
+      return 0;
+    }
     costs[index] = cost;
     messages[index] = message;
     return delta;
@@ -674,7 +680,7 @@ export function fitColdHistory(
       }
     }
   };
-  if (tokens > maxTokens) {
+  if (tokens > historyBudget) {
     const openToolCall = findOpenToolCall(messages);
     for (const [index, message] of messages.entries()) {
       if (
@@ -689,7 +695,7 @@ export function fitColdHistory(
       }
     }
   }
-  for (let index = 0; index < messages.length && tokens > maxTokens; index += 1) {
+  for (let index = 0; index < messages.length && tokens > historyBudget; index += 1) {
     const message = messages[index]!;
     if (!keepWhole.has(message)) {
       const stripped = withoutImages(message, history[index]!.id);
@@ -698,8 +704,8 @@ export function fitColdHistory(
       }
     }
   }
-  shortenRole("toolResult", SHORTENED_TOOL_RESULT_CHARS, maxTokens);
-  for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
+  shortenRole("toolResult", SHORTENED_TOOL_RESULT_CHARS, historyBudget);
+  for (let index = 0; index < history.length && tokens > historyBudget; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
       continue;
@@ -715,12 +721,6 @@ export function fitColdHistory(
     };
     tokens += replaceMessage(index, stub);
   }
-  const leadTokens = estimateMessageTokenPressure({
-    role: "user",
-    content: EARLIER_OMITTED,
-    timestamp: 0,
-  });
-  const historyBudget = maxTokens - (messages[0]?.role === "assistant" ? leadTokens : 0);
   for (let index = 0; index < messages.length && tokens > historyBudget; index += 1) {
     const message = messages[index]!;
     if (message.role !== "assistant" || !Array.isArray(message.content)) {
@@ -787,32 +787,6 @@ export function fitColdHistory(
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
   return { messages: fitted, dropped };
-}
-
-function withoutImages(message: AgentMessage, id?: string): AgentMessage {
-  if (
-    (message.role !== "user" && message.role !== "toolResult") ||
-    typeof message.content === "string" ||
-    !message.content.some((block) => block.type === "image")
-  ) {
-    return message;
-  }
-  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
-  const suppressedFactIndexes = media?.flatMap((fact, index) =>
-    isImageMediaFact(fact) ? [index] : [],
-  );
-  return {
-    ...message,
-    ...(suppressedFactIndexes
-      ? { __openclaw: { ...metadata, mediaImageLayout: { slots: [], suppressedFactIndexes } } }
-      : {}),
-    content: message.content.map((block) =>
-      block.type === "image"
-        ? { type: "text" as const, text: `[image omitted${id ? `, message ${id}` : ""}]` }
-        : block,
-    ),
-  };
 }
 
 type HistoryEntry = { id: string; message: AgentMessage };
@@ -971,7 +945,12 @@ export function createColdCheckpointRequest(params: {
     (selected) => {
       const message = projectSessionContextMessage(selected);
       return message && message.role !== "compactionSummary"
-        ? [{ id: selected.entry.id, message: withoutImages(message, selected.entry.id) }]
+        ? [
+            {
+              id: selected.entry.id,
+              message: withoutImages(projectRecordedModelPrompt(message), selected.entry.id),
+            },
+          ]
         : [];
     },
   );
@@ -1208,6 +1187,8 @@ export async function runCheckpointCompaction(params: {
   additionalInstructions?: string;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
+  /** Skips the second cold attempt, for a caller that can go on without a summary. */
+  optional?: boolean;
   signal: AbortSignal;
   recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
@@ -1302,7 +1283,7 @@ export async function runCheckpointCompaction(params: {
       ] as const)
     : ([
         ["cold", params.cold],
-        ["second cold", params.cold],
+        ["second cold", params.optional ? undefined : params.cold],
       ] as const);
   for (const [variant, summarize] of attempts) {
     if (!summarize) {

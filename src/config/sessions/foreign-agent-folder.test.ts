@@ -22,6 +22,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { explainMovedFolder, restoreMovedFolder } from "./foreign-agent-folder.js";
 import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
+import { resolveAllAgentSessionStoreTargetsAsync } from "./targets-runtime.js";
 
 const note = vi.hoisted(() => vi.fn());
 vi.mock("../../../packages/terminal-core/src/note.js", async (original) => ({
@@ -264,6 +265,8 @@ it("does not list an unused folder that belongs to an agent with its own databas
   const { env, stateDir, agentsDir } = await createDatabases({ ext: "ext", formerext: "ext" });
   expect(listFolders(stateDir)).toEqual(["ext"]);
   const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
+  const targets = await resolveAllAgentSessionStoreTargetsAsync(cfg, { env });
+  expect(targets.map((target) => target.agentId)).not.toContain("formerext");
   await runSessionStartupMigration({ cfg, env, log: { info: vi.fn(), warn: vi.fn() } });
   await repairLegacySessionEntryStates({ apply: true, cfg, env });
   expect(note).not.toHaveBeenCalled();

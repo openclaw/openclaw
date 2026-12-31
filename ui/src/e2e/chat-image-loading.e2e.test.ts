@@ -44,7 +44,7 @@ suite.define(() => {
             });
           });
           await installMockGateway(page, {
-            historyMessages: Array.from({ length: 60 }, (_, index) => ({
+            historyMessages: Array.from({ length: 160 }, (_, index) => ({
               role: index % 2 ? "assistant" : "user",
               content: index === 2 ? "Delayed image." : `Image fixture message ${index}.`,
               timestamp: index + 1,
@@ -70,7 +70,7 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}chat`);
           const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-          await page.getByText("Image fixture message 59.", { exact: false }).waitFor();
+          await page.getByText("Image fixture message 159.", { exact: false }).waitFor();
           await thread.hover();
           await page.mouse.wheel(0, -100_000);
           const image = thread.getByRole("img", { name: "Intrinsic size proof" });
@@ -242,7 +242,13 @@ suite.define(() => {
             const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
             await thread.hover();
             await page.mouse.wheel(0, -100_000);
-            await expect.poll(() => frame.count()).toBe(0);
+            await expect
+              .poll(async () => {
+                const box = await frame.boundingBox();
+                const view = (await thread.boundingBox())!;
+                return box !== null && box.y < view.y + view.height;
+              })
+              .toBe(false);
             await page.locator(".chat-scroll-to-bottom").click();
             await image.waitFor({ state: "visible" });
             expect(await image.getAttribute("src")).toBe(loadedSource);
