@@ -22,6 +22,7 @@ import { isSessionRunActive } from "../../../sessions/session-controller.queries
 import {
   assertSessionControllerOperation,
   hasReplyOperationExecutionStarted,
+  markReplyOperationExecutionStarted,
 } from "../../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { expectCollected, expectLiveObjects } from "../../../test-utils/retention.js";
@@ -216,9 +217,12 @@ describe("deferred logical-turn lifecycle", () => {
 
   it("leaves a browser message for followup while switching to the CLI", async () => {
     await withSessionTurn({ sessionId, sessionKey }, async (operation, signal) => {
+      assert(operation);
       const manager = managerFor("cli-handoff", { replyOperation: operation });
       try {
         manager.handoffToCli();
+        markReplyOperationExecutionStarted(operation);
+        operation.setPhase("running");
         const target = captureCurrentReplyMessageInjectionTarget(sessionKey)!;
         const attempt = await beginReplyMessageInjectionTarget(target, "followup", {
           isInboundUserMessage: true,

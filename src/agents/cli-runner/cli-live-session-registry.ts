@@ -1,4 +1,5 @@
 import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { readHostFreeMemoryBytes, readProcessMemory } from "../../infra/host-memory.js";
@@ -29,7 +30,6 @@ import type { PreparedCliRunContext } from "./types.js";
 const BASE_LIVE_SESSIONS = 16;
 const MAX_LIVE_SESSIONS = 64;
 const BYTES_PER_LIVE_SESSION = 2 * 1024 ** 3;
-const INTERNAL_SLOT_WAIT_MS = 10_000;
 const IDLE_RETIREMENT_GRACE_MS = 1_000;
 const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
@@ -297,7 +297,9 @@ async function waitForAdmission(
   if (deadline !== undefined && deadline <= now) {
     throw createSessionLimitError(context, signal);
   }
-  const internalDeadline = foreground ? undefined : (deadline ?? now + INTERNAL_SLOT_WAIT_MS);
+  const internalDeadline = foreground
+    ? undefined
+    : (deadline ?? now + resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config));
   if (internalDeadline !== undefined) {
     slotDeadlines.set(instance, internalDeadline);
   }

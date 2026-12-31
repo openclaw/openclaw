@@ -342,21 +342,31 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(launched).toHaveBeenCalledOnce();
   });
 
-  it("bounds the internal wait while container headroom is low or unknown", async () => {
+  it.each([
+    [10_000, undefined],
+    [4_000, 4_000],
+    [25_000, 25_000],
+  ])("bounds the internal wait to %i ms with a %s ms setting", async (waitMs, setting) => {
     vi.useFakeTimers();
     setCapacity(64, 16);
     const { context: owner } = await createExecution();
     await fillLiveSessions(owner);
-    const { context } = await createExecution();
+    const { context } = await createExecution({
+      timeoutMs: 60_000,
+      ...(setting ? { config: { timeouts: { "agent.cli-session-slot": setting } } } : {}),
+    });
     context.params.trigger = "cron";
     const launched = vi.fn();
     hostMemory.availableBytes.mockReturnValue(LOW_MEMORY);
-    const result = runTurn(context, launched, { liveSession: true }).catch(
-      (error: unknown) => error,
-    );
+    const settled = vi.fn();
+    const result = runTurn(context, launched, { liveSession: true })
+      .catch((error: unknown) => error)
+      .finally(settled);
     await vi.advanceTimersByTimeAsync(1_000);
     hostMemory.availableBytes.mockReturnValue(undefined);
-    await vi.advanceTimersByTimeAsync(9_000);
+    await vi.advanceTimersByTimeAsync(waitMs - 1_001);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(await result).toMatchObject({ code: "cli_live_session_limit" });
     hostMemory.availableBytes.mockReturnValue(3 * 1024 ** 3);
     await vi.advanceTimersByTimeAsync(1_000);

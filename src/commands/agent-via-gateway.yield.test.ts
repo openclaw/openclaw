@@ -491,7 +491,7 @@ it("reports a matching follow-up refusal without a lifecycle start", async () =>
     { refused: { status: "error", error: "No session slot was available", endedAt: 2 } },
   );
   await agentCliCommand({ message: "hi", sessionKey: main, json: true, timeout: "1" }, jsonRuntime);
-  expect(request.mock.calls.map(([, params]) => params.runId)).toEqual(["refused"]);
+  expect(request.mock.calls.map(([, params]) => params.runId)).toEqual(["turn-1", "refused"]);
   const message = "The follow-up reply failed: No session slot was available";
   expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(followUpFailure(message), 2);
   expect(jsonRuntime.error).toHaveBeenCalledExactlyOnceWith(message);
