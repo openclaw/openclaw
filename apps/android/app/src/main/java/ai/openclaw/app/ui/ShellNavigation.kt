@@ -209,7 +209,8 @@ internal class ShellNavigation(
             activeTab = restoreTab(saved[0]),
             settingsRoute = SettingsRoute.valueOf(saved[1]),
             returnTab = saved[2].takeIf { it.isNotEmpty() }?.let(::restoreTab),
-            settingsParents = saved[3].split(",").mapNotNull { name -> SettingsRoute.entries.firstOrNull { it.name == name } },
+            // Earlier versions saved only whether the page was opened from Settings Home.
+            settingsParents = if (saved[3] == "true") listOf(SettingsRoute.Home) else saved[3].split(",").mapNotNull { name -> SettingsRoute.entries.firstOrNull { it.name == name } },
             dashboardSessionKey = saved.getOrNull(4) ?: "main",
             dashboardPage = saved.named("dashboardPage")?.let { DashboardPage(it, saved.named("dashboardPageTitle").orEmpty()) },
             dashboardPageFromIndex = "dashboardPageFromIndex" in saved.drop(5),
