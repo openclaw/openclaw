@@ -20,6 +20,9 @@ export function localWorkspaceProjectionPathIn(root: string, worktreeId: string)
 export async function listLocalWorkspaceProjections(env?: NodeJS.ProcessEnv) {
   try {
     const root = await localWorkspaceProjectionRoot(env);
+    if (!(await fs.lstat(root)).isDirectory()) {
+      return [];
+    }
     const entries = await fs.readdir(root, { withFileTypes: true });
     const candidates: { id: string; workspace: string }[] = [];
     for (const entry of entries) {
