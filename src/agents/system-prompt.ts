@@ -420,15 +420,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       : []),
     ...buildWorkspaceMemoryPromptSection(memoryParams),
   ];
-  // Reference paths arrive pre-resolved for this run's file-tool reachability;
-  // rendering stays free of filesystem work.
-  const docsPath = params.docsPath;
-  const sourcePath = params.sourcePath;
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({
-        docsPath,
-        sourcePath,
+        docsPath: params.docsPath,
+        sourcePath: params.sourcePath,
         readToolName:
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,

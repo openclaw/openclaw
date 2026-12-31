@@ -9,29 +9,36 @@ import type { ResolvedConversationCapabilityProfile } from "./conversation-capab
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { prepareExecDefaults } from "./exec-defaults.js";
 import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
-import { resolveModelExecCeilings } from "./lazy-exec-tool.js";
+import { resolveExecToolConfig, resolveModelExecCeilings } from "./lazy-exec-tool.js";
+import type { ParticipationCeiling } from "./participation-ceiling.js";
 import {
   resolveSandboxRuntimeStatus,
   withSandboxRuntimeStatusInWorker,
 } from "./sandbox/runtime-status.js";
 import { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
+import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.types.js";
 
-export function projectAgentToolsExecPolicy(params: {
-  options?: InternalCodingToolsOptions;
-  execConfig: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
+export function prepareEffectiveExecPolicy(params: {
+  config?: InternalCodingToolsOptions["config"];
+  execConfig?: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
   agentId?: string;
   model: { provider?: string; id?: string };
+  execOverrides?: Parameters<typeof projectEffectiveExecPolicy>[0]["overrides"];
+  sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+  participationCeiling?: ParticipationCeiling;
+  scheduledExecTarget?: Parameters<typeof projectEffectiveExecPolicy>[0]["scheduledExecTarget"];
+  sessionId?: string;
 }) {
-  const { options } = params;
   const policy = projectEffectiveExecPolicy({
-    base: params.execConfig,
-    overrides: options?.exec,
-    permissionPolicy: options?.sessionPermissionPolicy,
-    participationCeiling: options?.pluginExecutionAuthority?.participationCeiling,
-    scheduledExecTarget: options?.scheduledToolPolicy?.execTarget,
+    base:
+      params.execConfig ?? resolveExecToolConfig({ cfg: params.config, agentId: params.agentId }),
+    overrides: params.execOverrides,
+    permissionPolicy: params.sessionPermissionPolicy,
+    participationCeiling: params.participationCeiling,
+    scheduledExecTarget: params.scheduledExecTarget,
     modelExecCeilings: resolveModelExecCeilings({
-      cfg: options?.config,
+      cfg: params.config,
       agentId: params.agentId,
       modelProvider: params.model.provider,
       modelId: params.model.id,
@@ -41,11 +48,31 @@ export function projectAgentToolsExecPolicy(params: {
     policy.security === "full" &&
     policy.ask === "off" &&
     resolveSessionFullAccessConsent({
-      sessionId: options?.sessionId,
-      permissionMode: options?.sessionPermissionPolicy?.mode,
-      fullAccessConsentSessionId: options?.sessionPermissionPolicy?.fullAccessConsentSessionId,
+      sessionId: params.sessionId,
+      permissionMode: params.sessionPermissionPolicy?.mode,
+      fullAccessConsentSessionId: params.sessionPermissionPolicy?.fullAccessConsentSessionId,
     }) !== undefined;
   return { ...policy, sessionFullAccessConsent };
+}
+
+export function projectAgentToolsExecPolicy(params: {
+  options?: InternalCodingToolsOptions;
+  execConfig: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
+  agentId?: string;
+  model: { provider?: string; id?: string };
+}) {
+  const { options } = params;
+  return prepareEffectiveExecPolicy({
+    config: options?.config,
+    execConfig: params.execConfig,
+    agentId: params.agentId,
+    model: params.model,
+    execOverrides: options?.exec,
+    sessionPermissionPolicy: options?.sessionPermissionPolicy,
+    participationCeiling: options?.pluginExecutionAuthority?.participationCeiling,
+    scheduledExecTarget: options?.scheduledToolPolicy?.execTarget,
+    sessionId: options?.sessionId,
+  });
 }
 
 type BrowserLoopbackParams = {

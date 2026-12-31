@@ -1544,6 +1544,9 @@ async function prepareCliRunContextWithinReadFence(
             agentId: sessionAgentId,
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
+            execOverrides: params.execOverrides,
+            provider: params.provider,
+            modelId,
           });
     let systemPrompt = !skipsSystemPromptBuild
       ? (backendResolved.transformSystemPrompt?.({

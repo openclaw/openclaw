@@ -24,6 +24,7 @@ import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { prepareEffectiveExecPolicy } from "../agent-tools.execution-policy.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
@@ -131,6 +132,9 @@ export async function buildCliAgentSystemPrompt(params: {
   sessionKey?: string;
   sessionId?: string;
   participationCeiling?: ParticipationCeiling;
+  execOverrides?: Parameters<typeof prepareEffectiveExecPolicy>[0]["execOverrides"];
+  provider?: string;
+  modelId?: string;
 }) {
   const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
   const defaultModelRef = resolveDefaultModelForAgent({
@@ -172,6 +176,10 @@ export async function buildCliAgentSystemPrompt(params: {
       blind: params.preparedSessionEntry?.blindPrompt,
     },
   });
+  const sessionPermissionPolicy = resolveStoredSessionPermissionPolicy(
+    params.preparedSessionEntry,
+    params.workspaceDir,
+  );
   return buildConfiguredAgentSystemPrompt({
     promptContribution: params.promptContribution,
     config: params.config,
@@ -179,10 +187,7 @@ export async function buildCliAgentSystemPrompt(params: {
     preparedModelRuntime: params.preparedModelRuntime,
     preparedTtsPreferences: params.preparedTtsPreferences,
     agentId: params.agentId,
-    sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(
-      params.preparedSessionEntry,
-      params.workspaceDir,
-    ),
+    sessionPermissionPolicy,
     participationCeiling: params.participationCeiling,
     workspaceDir: params.workspaceDir,
     runtimeCwd,
@@ -194,6 +199,15 @@ export async function buildCliAgentSystemPrompt(params: {
     reasoningTagHint: false,
     docsPath: params.docsPath,
     docsPathCandidates: params.docsPathCandidates,
+    effectiveExecPolicy: prepareEffectiveExecPolicy({
+      config: params.config,
+      agentId: params.agentId,
+      model: { provider: params.provider, id: params.modelId },
+      execOverrides: params.execOverrides,
+      sessionPermissionPolicy,
+      participationCeiling: params.participationCeiling,
+      sessionId: params.sessionId,
+    }),
     sourcePath: params.sourcePath,
     acpEnabled: isAcpRuntimeSpawnAvailable({ config: params.config }),
     promptSurface: "cli_backend",

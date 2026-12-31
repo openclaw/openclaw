@@ -18,6 +18,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { prepareEffectiveExecPolicy } from "../../agent-tools.execution-policy.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
 import {
   buildBootstrapPromptWarningNotice,
@@ -37,6 +38,7 @@ import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
+import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
 import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent-session-instructions.js";
 import {
   callableAgentToolNames,
@@ -102,7 +104,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     recordPrepWait?: EmbeddedAttemptSetup["recordPrepWait"];
     getProviderRuntimeHandle: () => import("../../../plugins/provider-hook-runtime.js").ProviderRuntimePluginHandle;
   };
-  referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
+  referencePaths?: Omit<
+    Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>,
+    "docsCandidates"
+  > & {
+    docsCandidates?: string[];
+  };
   remoteWorkspace?: boolean;
   workerPlacement?: boolean;
   toolSchemaDirectoryPrompt?: () => string | undefined;
@@ -444,6 +451,24 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     buildModelToolsUnavailablePrompt(params.modelToolsEnabled),
   ]);
 
+  const readEffectiveExecPolicy = (
+    sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
+  ) =>
+    prepareEffectiveExecPolicy({
+      config: attempt.config,
+      agentId: params.setup.sessionAgentId,
+      model: { provider: attempt.provider, id: attempt.modelId },
+      execOverrides: {
+        ...attempt.execOverrides,
+        ...(sessionPermissionPolicy
+          ? { mode: resolveSessionPermissionExecMode(sessionPermissionPolicy) }
+          : {}),
+      },
+      sessionPermissionPolicy,
+      participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
+      scheduledExecTarget: attempt.scheduledToolPolicy?.execTarget,
+      sessionId: attempt.sessionId,
+    });
   const promptInputs: Parameters<typeof buildAttemptSystemPrompt>[0] = {
     isRawModelRun: params.isRawModelRun,
     transformSystemPrompt: (systemPrompt) =>
@@ -473,6 +498,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       webSearchUnconfigured: params.webSearchUnconfigured?.(),
       docsPath: openClawReferences.docsPath ?? undefined,
       docsPathCandidates: openClawReferences.docsCandidates,
+      effectiveExecPolicy: readEffectiveExecPolicy(params.setup.sessionPermissionPolicy),
       sourcePath: openClawReferences.sourcePath ?? undefined,
       workspaceNotes: params.bootstrap.workspaceNotes.length
         ? params.bootstrap.workspaceNotes
@@ -698,6 +724,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         const embeddedSystemPrompt = {
           ...promptInputs.embeddedSystemPrompt,
           sessionPermissionPolicy: inputs.sessionPermissionPolicy,
+          effectiveExecPolicy: readEffectiveExecPolicy(inputs.sessionPermissionPolicy),
           tools: directTools,
           webSearchUnconfigured: params.webSearchUnconfigured?.(),
           capabilityToolNames: capabilities,

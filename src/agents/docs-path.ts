@@ -21,7 +21,6 @@ export async function resolveOpenClawReferencePaths(
   params: ResolveOpenClawReferencePathParams,
 ): Promise<{
   docsPath: string | null;
-  /** Existing docs directories, workspace copy first, for reachability-aware selection. */
   docsCandidates: string[];
   sourcePath: string | null;
 }> {

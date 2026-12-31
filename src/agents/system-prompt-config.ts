@@ -5,21 +5,18 @@ import { isRestartEnabled } from "../config/commands.flags.js";
 import { resolveNativeCommandsEnabled } from "../config/commands.js";
 import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeExecTarget } from "../infra/exec-approvals-core.js";
-import { applyExecPolicyLayer } from "../infra/exec-policy.js";
 import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { buildTtsSystemPromptHintAsync } from "../tts/tts-settings.js";
-import { resolveAgentConfig } from "./agent-scope.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
 import type { ParticipationCeiling } from "./participation-ceiling.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { assertSandboxPath } from "./sandbox-paths.js";
-import { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
+import type { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
 import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
 import { resolveOpenClawToolsFsPolicy } from "./tool-fs-policy.js";
 import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.types.js";
@@ -31,8 +28,8 @@ type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPromp
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   participationCeiling?: ParticipationCeiling;
   requireWorkspaceOnly?: boolean;
-  /** Existing docs directories in preference order; the first reachable one wins. */
   docsPathCandidates?: readonly string[];
+  effectiveExecPolicy?: Pick<ReturnType<typeof projectEffectiveExecPolicy>, "host" | "security">;
   prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   preparedTtsPreferences?: PreparedTtsPreferences;
   tools?: { name: string; parameters: unknown }[];
@@ -48,13 +45,6 @@ function buildModelAliasLines(owner: ConfiguredAgentSystemPromptParams["prepared
     .map(({ alias, provider, model }) => `- ${alias}: ${provider}/${model}`);
 }
 
-/**
- * Spelling of a reference path that the host read guard admits, or undefined
- * when this turn's file tools cannot reach it. Canonical containment alone is
- * not enough: the guard rewrites only its known cwd/root prefixes, so an
- * alias spelling must be respelled under the selected root and re-checked
- * through the guard itself.
- */
 async function admittedReferencePath(params: {
   candidate: string;
   probeFile?: string;
@@ -80,8 +70,6 @@ async function admittedReferencePath(params: {
       resolveIdentityPathViaExistingAncestor(selectedRoot),
       resolveIdentityPathViaExistingAncestor(candidate),
     ]);
-    // Prefer the configured root's spelling: a selected root can itself be an
-    // alias the guard admits as a bare directory while refusing child reads.
     const [spellingRoot, canonicalRoot] = isPathInside(canonicalConfiguredRoot, canonicalCandidate)
       ? [params.root, canonicalConfiguredRoot]
       : [selectedRoot, canonicalSelectedRoot];
@@ -101,16 +89,8 @@ async function admittedReferencePath(params: {
   }
 }
 
-/**
- * A listed shell only keeps an out-of-root local reference when execution is
- * actually admitted on the Gateway host. Deny mode still exposes the tool and
- * refuses at call time, and a node/sandbox shell cannot read Gateway paths.
- */
 function shellCanReachGatewayPath(params: {
-  config?: OpenClawConfig;
-  agentId?: string;
-  sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
-  participationCeiling?: ParticipationCeiling;
+  effectiveExecPolicy?: ConfiguredAgentSystemPromptParams["effectiveExecPolicy"];
   toolNames?: readonly string[];
   capabilityToolNames?: readonly string[];
   codeModeActive?: boolean;
@@ -120,24 +100,14 @@ function shellCanReachGatewayPath(params: {
       params.capabilityToolNames?.includes("exec") === true
     : params.toolNames?.includes("exec") === true ||
       params.capabilityToolNames?.includes("exec") === true;
-  if (!listed) {
-    return false;
-  }
-  const globalExec = params.config?.tools?.exec;
-  const agentExec =
-    params.config && params.agentId
-      ? resolveAgentConfig(params.config, params.agentId)?.tools?.exec
-      : undefined;
-  const layered = applyExecPolicyLayer(applyExecPolicyLayer({}, globalExec), agentExec);
-  const policy = projectEffectiveExecPolicy({
-    base: {
-      ...layered,
-      host: normalizeExecTarget(agentExec?.host ?? globalExec?.host) ?? undefined,
-    },
-    permissionPolicy: params.sessionPermissionPolicy,
-    participationCeiling: params.participationCeiling,
-  });
-  return policy.security !== "deny" && policy.host !== "node" && policy.host !== "sandbox";
+  const policy = params.effectiveExecPolicy;
+  return (
+    listed &&
+    policy !== undefined &&
+    policy.security !== "deny" &&
+    policy.host !== "node" &&
+    policy.host !== "sandbox"
+  );
 }
 
 export function callableAgentToolNames(tools: readonly { name: string }[]): string[] {
@@ -154,6 +124,7 @@ async function resolveConfiguredRenderParams(
     participationCeiling,
     requireWorkspaceOnly,
     docsPathCandidates,
+    effectiveExecPolicy,
     agentId: explicitAgentId,
     preparedModelRuntime,
     preparedTtsPreferences,
@@ -182,10 +153,6 @@ async function resolveConfiguredRenderParams(
       instructions,
     }));
   }
-  // The shared workspace banner follows the session's base policy. A prepared
-  // policy may already carry a participant ceiling (sourceMode is the base);
-  // the ceiling limits this turn's reads without changing the stable prefix
-  // when the speaker changes.
   const baseSessionPolicy =
     sessionPermissionPolicy?.sourceMode !== undefined
       ? { ...sessionPermissionPolicy, mode: sessionPermissionPolicy.sourceMode }
@@ -244,8 +211,6 @@ async function resolveConfiguredRenderParams(
     renderParams.promptMode !== "none" &&
     (docsCandidates.length > 0 || renderParams.sourcePath)
   ) {
-    // Reachability is resolved here, during async prompt preparation, so
-    // rendering itself does no filesystem work.
     const root = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root ?? runtimeCwd;
     const strictWorkspaceRoot = participationCeiling !== undefined;
     let admittedDocs: string | undefined;
@@ -272,10 +237,7 @@ async function resolveConfiguredRenderParams(
     const shellRoute =
       (!admittedDocs && docsCandidates.length > 0) || (!admittedSource && renderParams.sourcePath)
         ? shellCanReachGatewayPath({
-            config,
-            agentId,
-            sessionPermissionPolicy,
-            participationCeiling,
+            effectiveExecPolicy,
             toolNames: renderParams.toolNames,
             capabilityToolNames: renderParams.capabilityToolNames,
             codeModeActive: renderParams.codeModeActive,

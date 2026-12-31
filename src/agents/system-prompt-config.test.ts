@@ -14,6 +14,7 @@ import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/c
 import { expectText } from "../test-utils/text-assertions.js";
 import * as ttsSettings from "../tts/tts-settings.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
+import { prepareEffectiveExecPolicy } from "./agent-tools.execution-policy.js";
 import * as resolution from "./embedded-agent-runner/model.registry-resolution.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
@@ -152,7 +153,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     const web = await docsPrompt(local, { toolNames: ["read", "web_fetch"] });
     expect(web).toContain("read the docs mirror first when a web tool exists");
     expect(web).not.toContain(local);
-    const shell = await docsPrompt(local, { toolNames: ["read", "exec"] });
+    const shell = await docsPrompt(local, {
+      toolNames: ["read", "exec"],
+      effectiveExecPolicy: prepareEffectiveExecPolicy({
+        config: { tools: { fs: { workspaceOnly: true } } },
+        model: {},
+      }),
+    });
     expect(shell).toContain(`Docs: ${path.join(local, "docs")}`);
   });
 
@@ -200,9 +207,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     }
     await fs.symlink(root, alias, "junction");
     await fs.writeFile(path.join(root, "docs", "docs.json"), "{}\n");
-    // The alias spelling is canonically inside the root, but the read guard
-    // only rewrites known cwd/root prefixes, so the prompt must advertise the
-    // respelled path the guard actually admits.
     await expect(
       assertSandboxPath({
         filePath: path.join(alias, "docs", "docs.json"),
@@ -268,8 +272,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       config: {},
       sessionPermissionPolicy: { mode: "full", root: "/workspace" },
     });
-    // Prepared policy as the embedded caller supplies it: ceiling already
-    // applied, base mode retained in sourceMode.
     const participant = await docsPrompt("/opt/openclaw", {
       config: {},
       sessionPermissionPolicy: {
@@ -283,29 +285,34 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(owner).not.toContain("tools.fs.workspaceOnly ON");
     expect(participant).not.toContain("tools.fs.workspaceOnly ON");
     expect(participant).not.toContain(participantRoot);
-    // The turn itself stays confined to the participant root for docs.
     expect(participant).toContain("Docs: https://docs.openclaw.ai");
     expect(participant).not.toContain("/opt/openclaw");
   });
 
   it("falls back when a listed shell tool refuses execution", async () => {
-    const denied = await docsPrompt("/opt/openclaw", {
-      config: { tools: { fs: { workspaceOnly: true }, exec: { mode: "deny" } } },
-      toolNames: ["read", "exec"],
-    });
+    const shellPrompt = (
+      exec: NonNullable<OpenClawConfig["tools"]>["exec"],
+      execOverrides?: Parameters<typeof prepareEffectiveExecPolicy>[0]["execOverrides"],
+    ) => {
+      const config = { tools: { fs: { workspaceOnly: true }, exec } };
+      return docsPrompt("/opt/openclaw", {
+        config,
+        toolNames: ["read", "exec"],
+        effectiveExecPolicy: prepareEffectiveExecPolicy({ config, model: {}, execOverrides }),
+      });
+    };
+    const denied = await shellPrompt({ mode: "deny" });
     expect(denied).not.toContain("/opt/openclaw");
     expect(denied).toContain("Docs: https://docs.openclaw.ai");
     expect(denied).toContain("say the docs could not be checked");
-    const nodeHost = await docsPrompt("/opt/openclaw", {
-      config: { tools: { fs: { workspaceOnly: true }, exec: { host: "node", mode: "full" } } },
-      toolNames: ["read", "exec"],
-    });
-    expect(nodeHost).not.toContain("/opt/openclaw");
-    const admitted = await docsPrompt("/opt/openclaw", {
-      config: { tools: { fs: { workspaceOnly: true }, exec: { mode: "full" } } },
-      toolNames: ["read", "exec"],
-    });
-    expect(admitted).toContain("Docs: /opt/openclaw/docs");
+    expect(await shellPrompt({ host: "node", mode: "full" })).not.toContain("/opt/openclaw");
+    expect(await shellPrompt({ mode: "full" })).toContain("Docs: /opt/openclaw/docs");
+    expect(await shellPrompt({ host: "node", mode: "full" }, { host: "gateway" })).toContain(
+      "Docs: /opt/openclaw/docs",
+    );
+    expect(await shellPrompt({ host: "gateway", mode: "full" }, { host: "node" })).not.toContain(
+      "/opt/openclaw",
+    );
   });
 
   it("suggests a project only when this conversation can move to a registered destination", async () => {

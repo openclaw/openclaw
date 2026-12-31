@@ -334,6 +334,36 @@ describe("buildAttemptSystemPrompt", () => {
     expect(confined).not.toContain("Docs: /opt/openclaw/docs");
   });
 
+  it("uses the session exec override for shell reachability in both directions", async () => {
+    const referencePaths = {
+      docsPath: "/opt/openclaw/docs",
+      docsCandidates: ["/opt/openclaw/docs"],
+      sourcePath: "/opt/openclaw",
+    };
+    const sessionPermissionPolicy = { mode: "workspace", root: "/tmp/openclaw" } as const;
+    const gatewayShell = await preparePermissionPrompt({
+      attemptOverrides: {
+        config: { tools: { exec: { host: "node", mode: "full" } } },
+        execOverrides: { host: "gateway" },
+      },
+      sessionPermissionPolicy,
+      referencePaths,
+      suppliedTools: [tool("read"), tool("exec")],
+    });
+    expect(gatewayShell.prepared.systemPromptText).toContain("Docs: /opt/openclaw/docs");
+    const nodeShell = await preparePermissionPrompt({
+      attemptOverrides: {
+        config: { tools: { exec: { host: "gateway", mode: "full" } } },
+        execOverrides: { host: "node" },
+      },
+      sessionPermissionPolicy,
+      referencePaths,
+      suppliedTools: [tool("read"), tool("exec")],
+    });
+    expect(nodeShell.prepared.systemPromptText).toContain("Docs: https://docs.openclaw.ai");
+    expect(nodeShell.prepared.systemPromptText).not.toContain("/opt/openclaw");
+  });
+
   it("prepares current public links without materializing saved prompt snapshots", async () => {
     await withOpenClawTestState({ label: "prompt-link-projection" }, async ({ env }) => {
       const config = { gateway: { publicOrigin: "https://gateway.example" } };
