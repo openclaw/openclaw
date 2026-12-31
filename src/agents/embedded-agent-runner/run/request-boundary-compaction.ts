@@ -1016,7 +1016,7 @@ export function createRequestBoundaryCompaction(params: {
       failed = true;
       return continueWithoutCompaction();
     }
-    const liveHistoryIncomplete = params.projectedHistory;
+    const liveHistoryIncomplete = params.projectedHistory || params.shortenedHistory;
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
     await runBoundaryMemoryCheckpoint();

@@ -141,13 +141,6 @@ function findPreviousTurnStart(
 }
 
 export interface CompactionRetentionConstraints {
-  storedHistory?: {
-    maxBytes: number;
-    targetBytes: number;
-    maxEvents: number;
-    entryBytes: ReadonlyMap<string, number>;
-    emptyTailEntryId: string;
-  };
   requestBoundary?: {
     entryId: string;
     preserve: boolean;
@@ -345,7 +338,6 @@ export function findCutPointFromFacts(
   constraints:
     | {
         requestBoundary?: CompactionRetentionConstraints["requestBoundary"];
-        storedHistory?: CompactionRetentionConstraints["storedHistory"];
         budget?: Pick<
           NonNullable<CompactionRetentionConstraints["budget"]>,
           "maxTokens" | "reserveTokens"
@@ -440,35 +432,6 @@ export function findCutPointFromFacts(
     }
     cutIndex = fittingCut;
   }
-  let storedTailBytes = 0;
-  let storedTailEvents = 0;
-  if (constraints?.storedHistory) {
-    const stored = constraints.storedHistory;
-    let retainedBytes = 0;
-    let retainedEvents = 0;
-    let fittingCut = endIndex;
-    for (let i = endIndex - 1; i >= cutIndex; i--) {
-      const entry = entries[i];
-      retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
-      retainedEvents++;
-      const maxBytes = fittingCut === endIndex ? stored.maxBytes : stored.targetBytes;
-      if (
-        (unseenStart < cutIndex || i < unseenStart) &&
-        (retainedBytes > maxBytes || retainedEvents > stored.maxEvents)
-      ) {
-        break;
-      }
-      if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {
-        fittingCut = i;
-        storedTailBytes = retainedBytes;
-        storedTailEvents = retainedEvents;
-      }
-    }
-    cutIndex = fittingCut;
-    if (cutIndex === endIndex) {
-      return { firstKeptEntryIndex: endIndex, turnStartIndex: -1, isSplitTurn: false };
-    }
-  }
   const cutEntry = entries[cutIndex];
   if (!cutEntry) {
     throw new Error("compaction cut point does not reference a session entry");
@@ -478,15 +441,6 @@ export function findCutPointFromFacts(
     const prevEntry = entries[cutIndex - 1];
     if (!prevEntry || !adjacentMetadata(prevEntry)) {
       break;
-    }
-    if (constraints?.storedHistory) {
-      const stored = constraints.storedHistory;
-      const bytes = storedTailBytes + (stored.entryBytes.get(prevEntry.id) ?? 0);
-      if (bytes > stored.maxBytes || storedTailEvents + 1 > stored.maxEvents) {
-        break;
-      }
-      storedTailBytes = bytes;
-      storedTailEvents++;
     }
     cutIndex--;
   }
