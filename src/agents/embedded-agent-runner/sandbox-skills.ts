@@ -1,7 +1,6 @@
 import path from "node:path";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
-import { escapeRegExp } from "../../shared/regexp.js";
 import {
   MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
   resolveAgentWorkdirSandboxSkillsRoot,
@@ -9,7 +8,10 @@ import {
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { isDirectorySkillInstruction } from "../../skills/loading/skill-root-discovery.js";
-import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
+import {
+  prepareSkillReadIndex,
+  replaceSkillFileReferences,
+} from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type {
   SkillEligibilityContext,
@@ -250,17 +252,7 @@ export function remapSkillReferencePaths(
       rewrite(item.skillFile, physicalTarget.readPath);
     }
   }
-  let result = text;
-  if (replacements.size) {
-    const alternatives = [...replacements.keys()]
-      .toSorted((a, b) => b.length - a.length)
-      .map(escapeRegExp);
-    const pattern = new RegExp(
-      `(?:${alternatives.join("|")})(?=$|[\\s\\x22\\x27\\x60<>()\\[\\]{},;:#?]|\\.(?=$|\\s))`,
-      "g",
-    );
-    result = result.replace(pattern, (source) => replacements.get(source) ?? source);
-  }
+  let result = replaceSkillFileReferences(text, replacements);
   for (const [source, target] of directories) {
     result = result.replaceAll(source, target);
   }

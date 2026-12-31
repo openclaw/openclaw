@@ -58,7 +58,11 @@ import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
-import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
+import {
+  prepareSkillReadIndex,
+  replaceSkillFileReferences,
+  resolveSkillResourceCandidates,
+} from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
 
@@ -304,12 +308,20 @@ export async function prepareSkillResourceDelivery(
   }
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
-  const descriptionSchema =
-    SkillResourceDeliverySchema.properties.skills.items.properties.description;
+  const {
+    name: nameSchema,
+    displayName: displayNameSchema,
+    description: descriptionSchema,
+  } = SkillResourceDeliverySchema.properties.skills.items.properties;
   let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
       break;
+    }
+    const directoryInstruction = isDirectorySkillInstruction(skill.filePath);
+    if (!directoryInstruction && !Value.Check(nameSchema, skill.name)) {
+      log.warn("Skipping flat skill with an unsupported worker name.", { file: skill.filePath });
+      continue;
     }
     const pin = snapshot.librarySelections?.find((selection) => selection.name === skill.name);
     const explicitlySelected = explicitSelections.some((selection) =>
@@ -413,8 +425,20 @@ export async function prepareSkillResourceDelivery(
         (snapshot.resolvedSkills?.some((selected) => selected.filePath === skill.filePath) ??
           false) ||
         explicitlySelected,
-      ...(skill.displayName ? { displayName: skill.displayName } : {}),
-      description: isDirectorySkillInstruction(skill.filePath)
+      ...(skill.displayName
+        ? {
+            displayName: directoryInstruction
+              ? skill.displayName
+              : truncateUtf16Safe(
+                  skill.displayName,
+                  "maxLength" in displayNameSchema &&
+                    typeof displayNameSchema.maxLength === "number"
+                    ? displayNameSchema.maxLength
+                    : skill.displayName.length,
+                ),
+          }
+        : {}),
+      description: directoryInstruction
         ? skill.description
         : truncateUtf16Safe(
             skill.description,
@@ -510,6 +534,7 @@ export async function materializeSkillResources(
       await fs.mkdir(directory, { mode: 0o700 });
     }
     const pathMappings: [source: string, target: string, name?: string][] = [];
+    const flatMappings = new Map<string, string>();
     const resolvedSkills: NonNullable<SkillSnapshot["resolvedSkills"]> = [];
     for (const { skill, bundle } of bundles) {
       const name = normalizeSkillIndexName(skill.name).slice(0, 40) || "skill";
@@ -540,6 +565,8 @@ export async function materializeSkillResources(
             source.slice(0, -path.win32.basename(source).length),
             `${baseDir}${path.sep}`,
           ]);
+        } else if (!flatMappings.has(source)) {
+          flatMappings.set(source, filePath);
         }
       }
       resolvedSkills.push({
@@ -556,11 +583,13 @@ export async function materializeSkillResources(
     }
     scope?.onPhase?.("files-ready");
     assertCurrent();
-    const rewriteMappings = pathMappings.toSorted(([left], [right]) => right.length - left.length);
+    const rewriteMappings = pathMappings
+      .filter(([source]) => !flatMappings.has(source))
+      .toSorted(([left], [right]) => right.length - left.length);
     const rewritePaths = (text: string) =>
       rewriteMappings.reduce(
         (rewritten, [source, target]) => rewritten.replaceAll(source, target),
-        text,
+        replaceSkillFileReferences(text, flatMappings),
       );
     const snapshot = {
       skills: resolvedSkills.map((skill) => ({ name: skill.name, skillKey: skill.name })),
