@@ -24,28 +24,25 @@ struct ChatMessageMenuSource<Source: View, Actions: View>: View {
     @State private var measuring = false
 
     var body: some View {
-        Group {
-            if let selection, self.message.transcriptMessageID != nil {
-                self.source
-                    .onLongPressGesture { self.measuring = true }
-                    .accessibilityAction(named: Text("Message Actions")) { self.measuring = true }
-                    .background {
-                        if self.measuring {
-                            GeometryReader { proxy in
-                                Color.clear.onAppear {
-                                    self.measuring = false
-                                    selection.wrappedValue = self.heldMessage(in: proxy.frame(in: .global))
-                                }
-                            }
-                        }
-                    }
-            } else if let reply = self.reply {
-                self.source.chatActionContextMenu(items: self.actions) { reply }
-            } else {
-                self.source.chatActionContextMenu(items: self.actions)
-            }
+        if let selection, self.message.transcriptMessageID != nil {
+            self.source
+                .contentShape(Rectangle())
+                .gesture(MessageHold { self.measuring = true })
+                .accessibilityAction(named: Text("Message Actions")) { self.measuring = true }
+                .accessibilityActions(self.actions)
+                .onGeometryChange(for: CGRect?.self) { proxy in
+                    self.measuring ? proxy.frame(in: .global) : nil
+                } action: { frame in
+                    guard let frame else { return }
+                    self.measuring = false
+                    selection.wrappedValue = self.heldMessage(in: frame)
+                }
+        } else if let reply = self.reply {
+            self.source.chatActionContextMenu(items: self.actions) { reply }
+                .accessibilityActions(self.actions)
+        } else {
+            self.source.chatActionContextMenu(items: self.actions)
         }
-        .accessibilityActions(self.actions)
     }
 
     private var reply: ChatReplyMenuPreview? {
@@ -70,6 +67,20 @@ struct ChatMessageMenuSource<Source: View, Actions: View>: View {
             trailing: self.message.role.lowercased() == "user" && self.peer == nil,
             preview: preview,
             actions: AnyView(self.actions()))
+    }
+}
+
+private struct MessageHold: UIGestureRecognizerRepresentable {
+    let open: () -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let hold = UILongPressGestureRecognizer()
+        hold.minimumPressDuration = 0.32
+        return hold
+    }
+
+    func handleUIGestureRecognizerAction(_ hold: UILongPressGestureRecognizer, context: Context) {
+        if hold.state == .began { self.open() }
     }
 }
 
