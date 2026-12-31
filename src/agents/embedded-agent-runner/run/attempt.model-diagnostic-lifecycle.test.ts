@@ -1046,6 +1046,35 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it("times the live suffix in a single buffered sanitizer release", async () => {
+    const events = await observeQueuedCall(async (source, stream, advance) => {
+      const reader = stream[Symbol.asyncIterator]();
+      advance(80);
+      const delta = "heldanswer";
+      source.push(
+        { type: "text_delta", contentIndex: 0, delta, buffered: true },
+        {
+          trackTextAppends: {
+            held: 4,
+            length: delta.length,
+            trimmedSuffix: false,
+            deliveryOnly: true,
+          },
+        },
+      );
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text: delta }],
+      });
+      source.push({ type: "done", reason: "stop", message });
+      advance(1000);
+      expect((await reader.next()).value).toMatchObject({ delta, buffered: true });
+      await reader.next();
+      await stream.result();
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTextDeltaMs: 80 });
+  });
+
   it("does not time reasoning separators as output", async () => {
     const events = await observeSource(() => {
       const source = createAssistantMessageEventStream();

@@ -512,7 +512,7 @@ export function getAssistantEventTimes(
     selected.pendingOutput === "text" ? firstVisibleAppend(event, selected, "settled") : undefined;
   const first = settledText ?? selected;
   const liveTextAt =
-    first.buffered || first.unverifiedText
+    first.buffered || first.unverifiedText || ("buffered" in event && event.buffered === true)
       ? firstVisibleAppend(event, selected, "live")?.first
       : undefined;
   const times =
