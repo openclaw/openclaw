@@ -136,6 +136,24 @@ start after the reload use the new setting; a turn already running keeps the
 one it started with. With `gateway.reload.mode: "off"`, the setting does nothing
 until you restart the Gateway.
 
+Plugin versions without this setting have no owner-only protection. If you go
+back to one, guests can recall and delete stored memories again. Remove the
+setting before you install that version, because it will not install while the
+setting is saved, even as `false`:
+
+```bash
+openclaw config unset plugins.entries.memory-lancedb.config.ownerOnly
+```
+
+To keep guests out on the older version, run
+`openclaw plugins disable memory-lancedb` after you install it and before you
+start the Gateway. That turns memory off for you too, and keeps the plugin's
+settings and stored memories.
+
+If the older version is already installed and the Gateway will not start, delete
+`ownerOnly` from `openclaw.json` by hand. Do not use `openclaw doctor --fix` for
+this: it can turn the plugin off and remove all its settings.
+
 ## Embedding config
 
 `embedding` is required and must include at least one field. `provider`
