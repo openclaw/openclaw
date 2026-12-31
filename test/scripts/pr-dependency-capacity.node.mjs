@@ -2439,20 +2439,33 @@ if (!published) api.discardDependencyCacheStage(cache, ${JSON.stringify(path)}, 
       succeeded(nested);
       return nested.stdout;
     };
-    const discard = (targetPath = path) =>
+    const discard = (targetPath = path, fullAt = null) =>
       run(
         `publisher-${suffix}`,
         `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+const target = ${JSON.stringify(targetPath)};
+const lock = cache + "/.metadata-lock";
+const fullAt = ${JSON.stringify(fullAt)};
+for (const method of ["mkdirSync", "openSync"]) {
+  const original = fs[method];
+  fs[method] = (name, ...args) => {
+    if (fullAt !== null && name.startsWith(lock + fullAt) && (fs.existsSync(target) || fs.existsSync(entry))) {
+      process.stderr.write("disk full\\n");
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    }
+    return original(name, ...args);
+  };
+}
 const remove = fs.rmSync;
 fs.rmSync = (name, options) => {
-  if (name === ${JSON.stringify(targetPath)} && fs.existsSync(cache + "/.metadata-lock")) {
+  if (name === target && fs.existsSync(cache + "/.metadata-lock")) {
     throw new Error("recursive stage removal under cache lock");
   }
   return remove(name, options);
 };
 syncBuiltinESMExports();
-process.stdout.write(String(api.discardDependencyCacheStage(cache, ${JSON.stringify(targetPath)}, anchor)));`,
+process.stdout.write(String(api.discardDependencyCacheStage(cache, target, anchor)));`,
         lease,
         fd,
       );
@@ -3458,6 +3471,49 @@ test(
     assert.deepEqual(kinds(), []);
     loser.release();
     winner.release();
+  },
+);
+
+test(
+  "discardDependencyCacheStage frees space before settlement and preserves interrupted publication",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { db, stage, requested, kinds } = await replayFixture(t);
+    const failed = stage("a");
+    writeFileSync(join(failed.path, "partial-artifact"), "partial\n");
+    const retirement = db.prepare("UPDATE operation_lifetimes SET retired = ?");
+    retirement.run(1);
+    const rejected = failed.discard(failed.path, "");
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /operation lifetime changed/);
+    assert.equal(existsSync(failed.path), true);
+    assert.deepEqual(kinds(), ["install"]);
+    retirement.run(0);
+    for (const [suffix, fullAt] of [
+      ["a", ""],
+      ["c", "/owner-"],
+      ["d", "/lifetime"],
+    ]) {
+      const current = suffix === "a" ? failed : stage(suffix);
+      const cleanup = current.discard(current.path, fullAt);
+      succeeded(cleanup);
+      assert.match(cleanup.stderr, /disk full/);
+      assert.equal(cleanup.stdout, "true");
+      assert.equal(existsSync(current.path), false);
+      assert.deepEqual(kinds(), []);
+      current.release();
+    }
+
+    const moved = stage("b");
+    const before = identity(moved.path);
+    renameSync(moved.path, requested);
+    const preserved = moved.discard(moved.path, "");
+    succeeded(preserved);
+    assert.match(preserved.stderr, /disk full/);
+    assert.equal(preserved.stdout, "false");
+    assert.deepEqual(identity(requested), before);
+    assert.deepEqual(kinds(), ["install"]);
+    moved.release();
   },
 );
 

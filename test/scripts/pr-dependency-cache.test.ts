@@ -955,6 +955,7 @@ describePosix("frozen PR dependency identity", () => {
     "shared tooling",
     "capacity uses",
     "a concurrent publication discards only the losing stage and transition",
+    "discardDependencyCacheStage frees space before settlement and preserves interrupted publication",
     "discardDependencyCacheStage removes owned unpublished stages and refuses foreign or tampered stages",
   ])("checks dependency capacity: %s", (name) => {
     const result = spawnSync(

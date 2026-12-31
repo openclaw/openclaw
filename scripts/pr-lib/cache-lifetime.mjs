@@ -992,14 +992,22 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
   assertCache();
   const identity = directory(path);
   const owner = join(path, `owner-${process.pid}-${randomUUID()}`);
-  mkdirSync(owner, { mode: 0o700 });
-  const ownerIdentity = directory(owner);
   const mutexPath = join(path, "lifetime");
-  const mutexFd = openSync(
-    mutexPath,
-    constants.O_CREAT | constants.O_EXCL | constants.O_RDWR,
-    0o600,
-  );
+  let ownerIdentity;
+  let mutexFd;
+  try {
+    mkdirSync(owner, { mode: 0o700 });
+    ownerIdentity = directory(owner);
+    mutexFd = openSync(mutexPath, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
+  } catch (error) {
+    if (error.code === "ENOSPC" && same(directory(path), identity)) {
+      if (ownerIdentity && same(directory(owner), ownerIdentity)) {
+        rmdirSync(owner);
+      }
+      rmdirSync(path);
+    }
+    throw error;
+  }
   const lock = { cache, path, identity, owner };
   let context;
   try {
@@ -1114,38 +1122,69 @@ export function publishDependencyCache(lock, stage, entry, anchor) {
   return true;
 }
 
+const dependencyTransitions = `
+    SELECT t.*, l.retired, l.lease_path, l.dev AS lease_dev, l.ino AS lease_ino,
+      l.uid AS lease_uid, l.mode AS lease_mode FROM dependency_transitions t
+    LEFT JOIN operation_lifetimes l ON l.anchor_path = t.anchor_path
+      AND l.anchor_dev = t.anchor_dev AND l.anchor_ino = t.anchor_ino`;
+
+function unpublishedStage(context, stage, anchor, requireLease) {
+  assertAnchor(anchor);
+  if (dirname(stage) !== context.cache || !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))) {
+    throw new Error("Frozen dependency stage is outside its owned namespace");
+  }
+  const row = context.db
+    .prepare(`${dependencyTransitions} WHERE t.path = ? AND t.kind = 'install'`)
+    .get(stage);
+  if (!row) {
+    return undefined;
+  }
+  if (
+    row.anchor_path !== anchor.path ||
+    row.anchor_dev !== String(anchor.dev) ||
+    row.anchor_ino !== String(anchor.ino)
+  ) {
+    throw new Error("Frozen dependency stage belongs to a different anchor");
+  }
+  if (!lstatSync(stage, { throwIfNoEntry: false })) {
+    return undefined;
+  }
+  if (
+    requireLease &&
+    (row.retired !== 0 ||
+      row.lease_path !== process.env.OPENCLAW_PR_LIFETIME_FILE ||
+      !hasStageLifetime(context.cache, row) ||
+      !rowMatches(row, "lease_", fstatSync(7, { bigint: true })))
+  ) {
+    throw new Error("PR operation lifetime changed");
+  }
+  const current = directory(stage);
+  if (!rowMatches(row, "", current)) {
+    throw new Error("PR dependency stage identity changed");
+  }
+  return current;
+}
+
+function discardableStage(cache, stage, anchor) {
+  try {
+    return withDependencyCacheLock(cache, (lock) =>
+      unpublishedStage(ledger(lock), stage, anchor, false),
+    );
+  } catch (error) {
+    if (error.code !== "ENOSPC") {
+      throw error;
+    }
+    const context = openLedger(cache, directory(cache), false, true);
+    try {
+      return unpublishedStage(context, stage, anchor, true);
+    } finally {
+      closeLedger(context);
+    }
+  }
+}
+
 export function discardDependencyCacheStage(cache, stage, anchor) {
-  const identity = withDependencyCacheLock(cache, (lock) => {
-    const context = ledger(lock);
-    assertAnchor(anchor);
-    if (
-      dirname(stage) !== context.cache ||
-      !/^install-[0-9]+-[A-Za-z0-9]+$/.test(basename(stage))
-    ) {
-      throw new Error("Frozen dependency stage is outside its owned namespace");
-    }
-    const row = context.db
-      .prepare("SELECT * FROM dependency_transitions WHERE path = ? AND kind = 'install'")
-      .get(stage);
-    if (!row) {
-      return undefined;
-    }
-    if (
-      row.anchor_path !== anchor.path ||
-      row.anchor_dev !== String(anchor.dev) ||
-      row.anchor_ino !== String(anchor.ino)
-    ) {
-      throw new Error("Frozen dependency stage belongs to a different anchor");
-    }
-    if (!lstatSync(stage, { throwIfNoEntry: false })) {
-      return undefined;
-    }
-    const current = directory(stage);
-    if (!rowMatches(row, "", current)) {
-      throw new Error("PR dependency stage identity changed");
-    }
-    return current;
-  });
+  const identity = discardableStage(cache, stage, anchor);
   if (!identity) {
     return false;
   }
@@ -1420,12 +1459,7 @@ function collectDependencyRetirements(lock, current, retired) {
   const eligibleInstallations = () =>
     eligible.all().filter((row) => join(context.cache, row.key) !== current);
   const registered = context.db.prepare("SELECT 1 FROM installations WHERE key = ?");
-  const transitions = `
-    SELECT t.*, l.retired, l.lease_path, l.dev AS lease_dev, l.ino AS lease_ino,
-      l.uid AS lease_uid, l.mode AS lease_mode FROM dependency_transitions t
-    LEFT JOIN operation_lifetimes l ON l.anchor_path = t.anchor_path
-      AND l.anchor_dev = t.anchor_dev AND l.anchor_ino = t.anchor_ino`;
-  const related = context.db.prepare(`${transitions} WHERE t.entry_key = ?`);
+  const related = context.db.prepare(`${dependencyTransitions} WHERE t.entry_key = ?`);
   const requestedKey = basename(current);
   const blocking = new Map();
   const publishers = new Set();
@@ -1567,7 +1601,7 @@ function collectDependencyRetirements(lock, current, retired) {
       budget--;
     }
   }
-  const ordered = context.db.prepare(`${transitions} ORDER BY t.path`).all();
+  const ordered = context.db.prepare(`${dependencyTransitions} ORDER BY t.path`).all();
   const removeTransition = context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?");
   const absentCompetitors = new Set();
   if (blocking.size || ordered.some(unrecordedStage)) {
