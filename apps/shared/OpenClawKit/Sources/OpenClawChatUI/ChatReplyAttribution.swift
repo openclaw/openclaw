@@ -116,21 +116,21 @@ enum ChatReplyAttribution {
         original: OpenClawChatMessage?) -> ChatReplyLine?
     {
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
-        let avatar = original.flatMap(ChatReplyAvatarSource.init)
-        let sender = original?.chatSender?.name
-        let name: String? = if case let .agent(id) = avatar {
-            id
-        } else if case .profile = avatar {
-            sender ?? recorded
-        } else {
-            recorded ?? sender
+        if original == nil, let author = message.sourceMetadata?.replyToMessage?.message.metadata,
+           let name = author.profileName
+        {
+            return ChatReplyLine(name: name, targetID: nil, avatar: ChatReplyAvatarSource(author))
         }
+        let name = original?.openingAgentID ?? original?.replyAuthor?.profileName
+            ?? recorded ?? original?.chatSender?.name
         #if os(iOS)
         let line = ChatReplyLine(name: name, original: original)
         guard name != nil || line.targetID != nil || message.role.lowercased() == "user" else { return nil }
         return line
         #else
-        return name.map { ChatReplyLine(name: $0, targetID: original?.presentationID, avatar: avatar) }
+        guard let name else { return nil }
+        return ChatReplyLine(
+            name: name, targetID: original?.presentationID, avatar: original.flatMap(ChatReplyAvatarSource.init))
         #endif
     }
 }
