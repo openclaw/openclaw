@@ -244,6 +244,22 @@ describe("chat image loading geometry", () => {
     },
   );
 
+  it("keeps the next user thumbnail in its cell while an unsized image loads", async () => {
+    const container = mount(500);
+    const url = URL.createObjectURL(await svgResponse(600, 300).blob());
+    try {
+      drawImages(container, { role: "user", images: [{ url }, { url, width: 600, height: 300 }] });
+      const second = container.querySelectorAll(".chat-image-frame")[1]!;
+      const before = rectangle(second);
+      await decodeImages(container);
+      await new Promise(requestAnimationFrame);
+      expect(rectangle(second)).toEqual(before);
+      expect(before.x).toBeGreaterThan(rectangle(frame(container)).x);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  });
+
   it("replaces a legacy immutable thumbnail rendition before loading its preview", async () => {
     const container = mount(500);
     const source = `/api/chat/media/outgoing/agent%3Amain%3Amain/${crypto.randomUUID()}/thumbnail?v=2`;

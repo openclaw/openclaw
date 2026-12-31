@@ -108,11 +108,16 @@ export function ImageFrame(props: {
           "chat-image-frame--compact-actions": compact() && hasFileActions(),
         },
       ]}
-      style={{
-        display: props.model.awaitingSize ? "none" : undefined,
-        "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
-        "--chat-image-ratio": compact() ? "auto" : `${dimensions().width} / ${dimensions().height}`,
-      }}
+      style={
+        props.model.awaitingSize
+          ? { visibility: "hidden" }
+          : {
+              "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
+              "--chat-image-ratio": compact()
+                ? "auto"
+                : `${dimensions().width} / ${dimensions().height}`,
+            }
+      }
       aria-busy={pending() ? "true" : "false"}
       role={pending() ? "status" : undefined}
       aria-label={pending() ? t("common.loading") : undefined}
