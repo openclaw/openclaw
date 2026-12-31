@@ -321,6 +321,30 @@ describe("runMessageAction context isolation", () => {
       await expect(run({ target: `${chat}:topic:5` }, general)).rejects.toThrow(
         /Cross-context messaging denied/,
       );
+      const named = {
+        currentChannelId: "telegram:@forumname:topic:5",
+        currentThreadTs: "5",
+      };
+      for (const params of [
+        { threadId: "7" },
+        { target: "@forumname:topic:5", threadId: "7" },
+        { target: "@forumname:topic:5", messageThreadId: 7 },
+        { target: "@forumname", topLevel: true },
+        { target: "@otherforum:topic:5" },
+      ]) {
+        await expect(run(params, named), JSON.stringify(params)).rejects.toThrow(
+          /Cross-context messaging denied/,
+        );
+      }
+      for (const params of [
+        {},
+        { target: "@ForumName" },
+        { target: "@forumname", threadId: "5" },
+      ]) {
+        await expect(run(params, named), JSON.stringify(params)).resolves.toMatchObject({
+          channel: "telegram",
+        });
+      }
     },
   );
 

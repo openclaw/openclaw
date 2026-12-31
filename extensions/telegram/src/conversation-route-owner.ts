@@ -18,6 +18,7 @@ import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
 import {
   isNumericTelegramChatId,
+  normalizeTelegramLookupTarget,
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
 } from "./targets.js";
@@ -257,7 +258,8 @@ export const prepareTelegramOutboundConversationPermissionKeys: NonNullable<
 > = ({ to: rawTarget, params, toolContext }) => {
   const to = normalizeTelegramOutboundTarget(rawTarget);
   const target = parseTelegramTarget(to);
-  if (!isNumericTelegramChatId(target.chatId)) {
+  const chatId = normalizeTelegramLookupTarget(target.chatId)?.toLowerCase();
+  if (!chatId) {
     return [];
   }
   const override =
@@ -273,17 +275,14 @@ export const prepareTelegramOutboundConversationPermissionKeys: NonNullable<
   });
   let keys =
     target.chatType === "group"
-      ? [`${target.chatId}:topic:${TELEGRAM_GENERAL_TOPIC_ID}`, target.chatId]
-      : [target.chatId];
+      ? [`${chatId}:topic:${TELEGRAM_GENERAL_TOPIC_ID}`, chatId]
+      : [chatId];
   if (thread?.id !== undefined) {
     params.threadId = String(thread.id);
     if (thread.scope !== "forum" || thread.id !== TELEGRAM_GENERAL_TOPIC_ID) {
-      keys = [
-        buildTelegramConversationId({ chatId: target.chatId, thread }),
-        topicDefaultKey(target.chatId),
-      ];
+      keys = [buildTelegramConversationId({ chatId, thread }), topicDefaultKey(chatId)];
     }
   }
   const wildcard = `${target.chatType}:*`;
-  return [...keys, ...keys.map((key) => wildcard + key.slice(target.chatId.length))];
+  return [...keys, ...keys.map((key) => wildcard + key.slice(chatId.length))];
 };
