@@ -302,7 +302,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (gate.status !== "completed" || gate.conclusion !== "success") {
     return no("ci-gate-not-passing");
   }
-  const required = requiredQuotaChecks(snapshot, gate);
+  const required = requiredQuotaChecks(snapshot, gate, baseChangedAt);
   if (required) {
     return required;
   }
@@ -329,6 +329,11 @@ export function quotaCiRun(snapshot) {
     .filter(
       (run) =>
         run.path === ".github/workflows/ci.yml" &&
+        !(
+          run.event === "pull_request" &&
+          run.status === "completed" &&
+          run.conclusion === "skipped"
+        ) &&
         run.head_sha === pr.head.sha &&
         sourceMatches(pr, run) &&
         Number.isSafeInteger(run.id) &&
@@ -353,7 +358,7 @@ export function quotaCiRun(snapshot) {
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
 }
 
-function requiredQuotaChecks(snapshot, gate) {
+function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
   const unknown = (reason) => ({ state: "unknown", reason });
   const pending = (reason) => ({ state: "not-ready", reason });
   if (!Array.isArray(snapshot.requiredChecks)) {
@@ -366,6 +371,8 @@ function requiredQuotaChecks(snapshot, gate) {
   const combined = latestStatus("openclaw/ci-gate");
   if (
     !combined ||
+    !time(combined.created_at) ||
+    time(combined.created_at) < baseChangedAt ||
     combined.creator?.id !== GITHUB_ACTIONS_BOT ||
     !combined.description?.startsWith(`PR #${snapshot.pr.number}:`)
   ) {

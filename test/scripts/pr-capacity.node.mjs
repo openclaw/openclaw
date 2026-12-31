@@ -1022,6 +1022,8 @@ describe("protected contributor capacity", () => {
       actor: author,
       created_at: "2026-12-22T00:00:00Z",
     });
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
+    s.statuses[0].created_at = "2026-12-23T00:00:00Z";
     assert.equal(quotaReadiness(s, NOW).since, Date.parse("2026-12-23T00:00:00Z"));
     assert.deepEqual((await h.read()).protectedNumbers, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
@@ -1041,4 +1043,22 @@ describe("protected contributor capacity", () => {
       assert.equal(quotaReadiness(s, NOW).state, "unknown");
     });
   }
+
+  it("ignores a delayed wholly skipped run but not a newer runnable CI attempt", () => {
+    const s = entry(1, true);
+    const newer = {
+      ...structuredClone(s.workflowRuns[0]),
+      id: 999,
+      created_at: "2026-12-21T00:00:00Z",
+      conclusion: "skipped",
+    };
+    s.workflowRuns.push(newer);
+    assert.equal(quotaReadiness(s, NOW).state, "ready");
+    newer.status = "in_progress";
+    newer.conclusion = null;
+    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+    newer.status = "completed";
+    newer.conclusion = "failure";
+    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+  });
 });
