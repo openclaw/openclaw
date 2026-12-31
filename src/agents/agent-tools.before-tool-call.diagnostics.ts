@@ -34,6 +34,7 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.js";
+import { resolveSkillReadEntry } from "../skills/discovery/skill-index.js";
 import type { Skill } from "../skills/loading/skill-contract.js";
 import {
   resolveSkillTelemetrySource,
@@ -383,10 +384,10 @@ export function findSkillUsageMatch(params: {
     if (typeof name !== "string") {
       return undefined;
     }
-    const normalizedName = name.trim();
     const snapshot = params.ctx?.skillsSnapshot;
-    const skill = (snapshot?.discoverySkills ?? snapshot?.resolvedSkills)?.find(
-      (entry) => entry.name === normalizedName && !entry.disableModelInvocation,
+    const skill = resolveSkillReadEntry(
+      snapshot?.discoverySkills ?? snapshot?.resolvedSkills ?? [],
+      name.trim(),
     );
     if (!skill) {
       return undefined;

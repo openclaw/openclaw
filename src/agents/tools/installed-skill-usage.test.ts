@@ -48,7 +48,7 @@ it("records successful discovered skill reads with the original sandbox provenan
   });
   await expect(tool.execute("invalid", { name: "unknown" })).rejects.toThrow();
   expect(consumeRunSkillUsage(runId)).toEqual([]);
-  await tool.execute("read-guide", { name: "guide" });
+  await tool.execute("read-guide", { name: "GUIDE" });
   expect(consumeRunSkillUsage(runId)).toEqual([
     { name: "guide", source: "workspace", activation: "read", skillFile },
   ]);

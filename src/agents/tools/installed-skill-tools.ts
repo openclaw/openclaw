@@ -142,7 +142,8 @@ export function createInstalledSkillTools(
           if (
             relativePath === undefined &&
             whole &&
-            skills.find((skill) => skill.name === name)?.instructionDelivery !== "forwarded"
+            skills.find((skill) => skill.name === instructions.name)?.instructionDelivery !==
+              "forwarded"
           ) {
             rememberSkillInstructionDelivery(result, instructions.content);
           }
