@@ -279,6 +279,7 @@ async function resolveSlackGroupAllowlist(params: {
           const target = targets.get(input);
           return (
             target &&
+            target.raw !== key &&
             (!target.teamId || target.teamId.toLowerCase() === workspaceId) &&
             targets.get(key)?.id.toLowerCase() === target.id.toLowerCase()
           );

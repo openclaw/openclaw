@@ -36,12 +36,14 @@ async function configureChannels(
   entries: string[],
   accountId = "default",
   credentialValues: { botToken?: string } = {},
+  initialCfg?: OpenClawConfig,
 ) {
   const access = slackSetupWizard.groupAccess!;
   const resolved = await access.resolveAllowlist!({
     cfg,
     accountId,
     credentialValues,
+    initialCfg,
     entries,
     prompter: { note: async () => {} },
   });
@@ -331,13 +333,20 @@ it("uses working bot lookup when optional read access is revoked", async () => {
   };
   const before = structuredClone(cfg);
   createClient.mockImplementation((token: string) => ({
-    auth: { test: authTest },
+    auth: {
+      test: async () => {
+        if (token === "xoxb-revoked") {
+          throw new Error("invalid_auth");
+        }
+        return { team_id: "T11111111" };
+      },
+    },
     conversations: {
       list: async () => {
         if (token === "xoxp-revoked") {
           throw new Error("invalid_auth");
         }
-        return { channels: [channel("CNEW00001", "new-room")] };
+        return { channels: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")] };
       },
     },
   }));
@@ -347,6 +356,10 @@ it("uses working bot lookup when optional read access is revoked", async () => {
     CNEW00001: { enabled: true },
   });
   expect(cfg).toEqual(before);
+  const initial = structuredClone(cfg);
+  initial.channels!.slack!.botToken = "xoxb-revoked";
+  const aliased = await configureChannels(cfg, ["#staff", "#new-room"], "default", {}, initial);
+  expect(aliased.channels?.slack?.channels).toEqual(next.channels?.slack?.channels);
 });
 
 it("returns stable channel ids without listing a workspace", async () => {
