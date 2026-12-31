@@ -83,7 +83,7 @@ class WorkspaceEntryAccessibilityTest {
     model.setForeground(true)
     composeRule.setContent {
       ClawDesignTheme {
-        WorkspaceFilesScreen(viewModel = model, onBack = {})
+        WorkspaceFilesScreen(viewModel = model, onBack = {}, onConnectionSettings = {})
       }
     }
     composeRule.runOnIdle { model.connect(gateway.endpoint) }
@@ -111,7 +111,7 @@ class WorkspaceEntryAccessibilityTest {
     awaitPreview()
     composeRule.onNodeWithText("Nested file body").assertIsDisplayed()
 
-    composeRule.onNodeWithContentDescription("Back").performClick()
+    composeRule.onNodeWithContentDescription("Close").performClick()
     composeRule.waitForIdle()
     awaitEntry("nested")
     composeRule.onNodeWithContentDescription("Back").performClick()

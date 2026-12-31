@@ -6,9 +6,7 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
-import ai.openclaw.app.ui.chat.ChatCodeBlock
 import ai.openclaw.app.ui.chat.rememberBase64ImageState
-import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
@@ -42,16 +40,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
@@ -92,6 +89,7 @@ import java.util.UUID
 internal fun WorkspaceFilesScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onConnectionSettings: () -> Unit,
 ) {
   val mainSessionKey by viewModel.mainSessionKey.collectAsState()
   val gatewayDefaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
@@ -103,87 +101,104 @@ internal fun WorkspaceFilesScreen(
   key(mainSessionKey, gatewayDefaultAgentId) {
     var pathStack by rememberSaveable { mutableStateOf(listOf("")) }
     var previewPath by rememberSaveable { mutableStateOf<String?>(null) }
+    // Open folders keep their rows and scroll position while a file or a subfolder is on screen.
+    val folders = remember { mutableMapOf<String, WorkspaceFolderState>() }
+
+    fun closeFolder() {
+      folders.remove(pathStack.last())
+      pathStack = pathStack.dropLast(1)
+      folders[pathStack.last()]?.stale = true
+    }
 
     BackHandler(enabled = previewPath != null || pathStack.size > 1) {
-      if (previewPath != null) {
-        previewPath = null
-      } else {
-        pathStack = pathStack.dropLast(1)
-      }
+      if (previewPath != null) previewPath = null else closeFolder()
     }
 
     val openPreview = previewPath
-    if (openPreview != null) {
-      WorkspaceFilePreview(
-        viewModel = viewModel,
-        path = openPreview,
-        onBack = { previewPath = null },
-      )
-    } else {
+    val readsAsText = openPreview?.let { workspaceFileIcon(it) == R.drawable.ic_symbol_description } == true
+    if (openPreview == null || readsAsText) {
       WorkspaceDirectoryScreen(
         viewModel = viewModel,
+        state = folders.getOrPut(pathStack.last()) { WorkspaceFolderState() },
         agentName = agents.firstOrNull { it.id == agentId }?.name?.takeIf(String::isNotBlank) ?: agentId,
         path = pathStack.last(),
-        onBack = {
-          if (pathStack.size > 1) pathStack = pathStack.dropLast(1) else onBack()
-        },
+        onBack = { if (pathStack.size > 1) closeFolder() else onBack() },
+        onConnectionSettings = onConnectionSettings,
         onOpenDirectory = { path -> pathStack = pathStack + path },
         onOpenFile = { path -> previewPath = path },
       )
     }
+    if (openPreview != null) {
+      WorkspaceFilePreview(viewModel = viewModel, path = openPreview, inSheet = readsAsText, onBack = { previewPath = null })
+    }
+  }
+}
+
+private class WorkspaceFolderState {
+  val listState = LazyListState()
+  var entries by mutableStateOf<List<GatewayWorkspaceEntry>>(emptyList())
+  var totalEntries by mutableIntStateOf(0)
+  var loaded by mutableStateOf(false)
+  var loading by mutableStateOf(false)
+  var failure by mutableStateOf<DirectoryFailure?>(null)
+
+  // Stays set after a failure, so Retry and a reconnect both ask only for the page that is missing.
+  var appending by mutableStateOf(false)
+  var stale by mutableStateOf(true)
+
+  fun request(append: Boolean) {
+    if (loading) return
+    appending = append
+    stale = true
   }
 }
 
 @Composable
 private fun WorkspaceDirectoryScreen(
   viewModel: MainViewModel,
+  state: WorkspaceFolderState,
   agentName: String,
   path: String,
   onBack: () -> Unit,
+  onConnectionSettings: () -> Unit,
   onOpenDirectory: (String) -> Unit,
   onOpenFile: (String) -> Unit,
 ) {
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val gatewayName by viewModel.serverName.collectAsState()
   val isConnected = connection.isConnected
-  val reconnecting = !isConnected && connection.statusText in setOf("Connecting…", "Reconnecting…")
-  var entries by remember(path) { mutableStateOf<List<GatewayWorkspaceEntry>>(emptyList()) }
-  var totalEntries by remember(path) { mutableIntStateOf(0) }
-  var loaded by remember(path) { mutableStateOf(false) }
-  var loading by remember(path) { mutableStateOf(false) }
-  var failure by remember(path) { mutableStateOf<DirectoryFailure?>(null) }
-  // Stays set after a failure, so Retry and a reconnect both ask only for the page that is missing.
-  var appending by remember(path) { mutableStateOf(false) }
-  var requestId by remember(path) { mutableIntStateOf(0) }
+  val reconnecting = connection.isConnecting
+  val entries = state.entries
 
-  fun request(append: Boolean) {
-    if (loading) return
-    appending = append
-    requestId += 1
-  }
-
-  LaunchedEffect(path, isConnected, requestId) {
-    loading = isConnected
-    if (!isConnected) return@LaunchedEffect
+  LaunchedEffect(state, isConnected, state.stale) {
+    if (!isConnected) {
+      state.loading = false
+      state.stale = true
+      return@LaunchedEffect
+    }
+    if (!state.stale) return@LaunchedEffect
+    state.loading = true
     try {
+      val appending = state.appending
       // A refresh reads back as many rows as are on screen, so later pages do not vanish.
-      val wanted = if (appending) entries.size + 1 else entries.size
-      var fresh = if (appending) entries else emptyList()
+      val wanted = if (appending) state.entries.size + 1 else state.entries.size
+      var fresh = if (appending) state.entries else emptyList()
       do {
         val page = viewModel.listWorkspaceFiles(path = path.ifEmpty { null }, offset = fresh.size.takeIf { it > 0 })
         fresh = (fresh + page.entries).distinctBy { it.path }
-        totalEntries = page.totalEntries
+        state.totalEntries = page.totalEntries
       } while (page.entries.isNotEmpty() && fresh.size < minOf(wanted, page.totalEntries))
-      entries = fresh
-      loaded = true
-      appending = false
-      failure = null
+      state.entries = fresh
+      state.loaded = true
+      state.appending = false
+      state.failure = null
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (_: Exception) {
-      failure = if (appending) DirectoryFailure.Page else DirectoryFailure.Folder
+      state.failure = if (state.appending) DirectoryFailure.Page else DirectoryFailure.Folder
     }
-    loading = false
+    state.loading = false
+    state.stale = false
   }
 
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
@@ -193,50 +208,50 @@ private fun WorkspaceDirectoryScreen(
         onNavigate = onBack,
         titleMaxLines = Int.MAX_VALUE,
       ) {
-        if (loading && loaded) {
+        if (state.loading && state.loaded) {
           Box(modifier = Modifier.size(ClawTheme.spacing.touchTarget), contentAlignment = Alignment.Center) {
             ClawSpinner(contentDescription = nativeString("Refreshing folder"))
           }
-        } else if (isConnected && loaded) {
+        } else if (isConnected && state.loaded) {
           ClawPlainIconButton(
             icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh),
             contentDescription = nativeString("Refresh folder"),
-            onClick = { request(append = false) },
+            onClick = { state.request(append = false) },
           )
         }
       }
       BoxWithConstraints(modifier = Modifier.weight(1f)) {
         val gutter = maxOf(ClawTheme.spacing.pageGutter, (maxWidth - MAX_DIRECTORY_WIDTH) / 2)
         val compact = maxWidth < 360.dp
-        if (loaded && entries.isNotEmpty()) {
+        if (state.loaded && entries.isNotEmpty()) {
           val (folders, files) = entries.partition(GatewayWorkspaceEntry::isDirectory)
-          LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 12.dp)) {
+          LazyColumn(modifier = Modifier.fillMaxSize(), state = state.listState, contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 12.dp)) {
             item(contentType = "path") { WorkspacePath(agentName, path) }
-            if (!isConnected || failure == DirectoryFailure.Folder) {
+            if (!isConnected || state.failure == DirectoryFailure.Folder) {
               item(contentType = "status") {
                 val modifier = Modifier.padding(start = 8.dp, top = 12.dp, end = 8.dp, bottom = 4.dp)
                 when {
                   reconnecting -> ClawStatusStrip(nativeString("Reconnecting"), modifier)
                   !isConnected -> WorkspaceStatus(nativeString("Offline"), R.drawable.ic_symbol_cloud_off, ClawStatus.Neutral, modifier, viewModel::refreshGatewayConnection)
-                  else -> WorkspaceStatus(nativeString("Couldn’t load this folder"), R.drawable.ic_symbol_error, ClawStatus.Danger, modifier) { request(append = false) }
+                  else -> WorkspaceStatus(nativeString("Couldn’t load this folder"), R.drawable.ic_symbol_error, ClawStatus.Danger, modifier) { state.request(append = false) }
                 }
               }
             }
             workspaceSection(nativeString("Folders"), folders, enabled = isConnected, compact = compact) { onOpenDirectory(it.path) }
             workspaceSection(nativeString("Files"), files, enabled = isConnected, compact = compact) { onOpenFile(it.path) }
-            if (entries.size < totalEntries) {
+            if (entries.size < state.totalEntries) {
               item(contentType = "more") {
-                if (failure == DirectoryFailure.Page && isConnected) {
-                  val missing = totalEntries - entries.size
+                if (state.failure == DirectoryFailure.Page && isConnected) {
+                  val missing = state.totalEntries - entries.size
                   WorkspaceStatus(
                     text = if (missing == 1) nativeString("Couldn’t load the last item") else nativeString("Couldn’t load the last \$missing items", missing),
                     icon = R.drawable.ic_symbol_error,
                     status = ClawStatus.Danger,
                     modifier = Modifier.padding(start = 8.dp, top = 10.dp, end = 12.dp, bottom = 4.dp),
-                    onRetry = { request(append = true) },
+                    onRetry = { state.request(append = true) },
                   )
                 } else {
-                  WorkspaceLoadMore(loaded = entries.size, total = totalEntries, enabled = isConnected && !loading) { request(append = true) }
+                  WorkspaceLoadMore(loaded = entries.size, total = state.totalEntries, enabled = isConnected && !state.loading) { state.request(append = true) }
                 }
               }
             }
@@ -246,33 +261,37 @@ private fun WorkspaceDirectoryScreen(
             WorkspacePath(agentName, path)
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
               when {
-                !isConnected && !reconnecting -> {
+                reconnecting -> {
+                  WorkspacePending(gatewayName?.let { nativeString("Reconnecting to \$name", it) } ?: nativeString("Reconnecting"))
+                }
+
+                !isConnected -> {
                   WorkspaceMessage(
                     title = gatewayName?.let { nativeString("\$name is offline", it) } ?: nativeString("Gateway is offline"),
                     icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
                     detail = nativeString("Connect to the Gateway to continue."),
                   ) {
-                    ClawSecondaryButton(nativeString("Retry"), viewModel::refreshGatewayConnection)
+                    ClawSecondaryButton(nativeString("Connection settings"), onConnectionSettings)
                   }
                 }
 
-                loaded && isConnected -> {
+                state.loaded -> {
                   WorkspaceMessage(title = nativeString("Empty folder"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_folder_open), iconSize = 38.dp)
                 }
 
-                failure != null && !loading -> {
+                state.failure != null && !state.loading -> {
                   WorkspaceMessage(
                     title = nativeString("Couldn’t load this folder"),
                     icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
                     iconSize = 38.dp,
                     iconTint = ClawTheme.colors.danger,
                   ) {
-                    ClawSecondaryButton(nativeString("Try again"), onClick = { request(append = false) })
+                    ClawSecondaryButton(nativeString("Try again"), onClick = { state.request(append = false) })
                   }
                 }
 
                 else -> {
-                  ClawSpinner(contentDescription = if (reconnecting) nativeString("Reconnecting") else nativeString("Loading this folder"))
+                  ClawSpinner(contentDescription = nativeString("Loading this folder"))
                 }
               }
             }
@@ -429,115 +448,109 @@ private fun workspaceFileIcon(name: String): Int =
 private fun WorkspaceFilePreview(
   viewModel: MainViewModel,
   path: String,
+  inSheet: Boolean,
   onBack: () -> Unit,
 ) {
   val context = LocalContext.current
-  val isConnected by viewModel.isConnected.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val gatewayName by viewModel.serverName.collectAsState()
+  val isConnected = connection.isConnected
   var file by remember(path) { mutableStateOf<GatewayWorkspaceFile?>(null) }
-  var loading by remember(path) { mutableStateOf(false) }
-  var errorText by remember(path) { mutableStateOf<String?>(null) }
+  var unreadable by remember(path) { mutableStateOf(false) }
 
   LaunchedEffect(path, isConnected) {
     // Retry an unavailable preview on reconnect without replacing an already loaded file.
-    if (file != null) return@LaunchedEffect
-    if (!isConnected) {
-      errorText = nativeString("Connect the gateway to browse workspace files.")
-      return@LaunchedEffect
-    }
-    loading = true
-    errorText = null
+    if (file != null || !isConnected) return@LaunchedEffect
+    unreadable = false
     try {
       file = viewModel.fetchWorkspaceFile(path)
-    } catch (_: Throwable) {
-      errorText = nativeString("This file cannot be previewed. It may be binary or too large.")
-    } finally {
-      loading = false
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      unreadable = true
     }
   }
 
-  ClawScaffold(
-    contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 4.dp),
-  ) {
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        ClawPlainIconButton(icon = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = nativeString("Back"), onClick = onBack)
-        Text(
-          text = path.substringAfterLast('/'),
-          style = ClawTheme.type.display.copy(lineHeight = 24.sp, lineBreak = androidx.compose.ui.text.style.LineBreak.Heading),
-          color = ClawTheme.colors.text,
-          softWrap = true,
-          modifier = Modifier.weight(1f),
-        )
-        file?.let { loaded ->
-          ClawPlainIconButton(
-            icon = Icons.Outlined.Share,
-            contentDescription = nativeString("Share file"),
-            onClick = { shareWorkspaceFile(context, loaded) },
-          )
-        }
-      }
-
-      when {
-        loading -> {
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            CircularProgressIndicator(modifier = Modifier.size(22.dp))
-          }
-        }
-
-        errorText != null -> {
-          ClawEmptyState(title = nativeString("No preview"), body = errorText.orEmpty())
-        }
-
-        file != null -> {
-          WorkspaceFileContent(file = file ?: return@Column)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun WorkspaceFileContent(file: GatewayWorkspaceFile) {
-  if (file.isBase64 && file.mimeType.startsWith("image/")) {
-    val imageState = rememberBase64ImageState(file.content)
+  val loaded = file
+  val share = { loaded?.let { shareWorkspaceFile(context, it) } ?: Unit }
+  val unavailable: @Composable () -> Unit = {
     when {
-      imageState.image != null -> {
-        Image(
-          bitmap = imageState.image,
-          contentDescription = file.name,
-          modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-        )
+      loaded != null -> {
+        WorkspaceMessage(title = nativeString("Empty file"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_description), iconSize = 38.dp, inSheet = inSheet)
       }
 
-      imageState.failed -> {
-        ClawEmptyState(title = nativeString("No preview"), body = nativeString("This image could not be decoded."))
+      !isConnected && !connection.isConnecting -> {
+        WorkspaceMessage(
+          title = gatewayName?.let { nativeString("Lost connection to \$name", it) } ?: nativeString("Lost connection to the Gateway"),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
+          inSheet = inSheet,
+        ) {
+          ClawSecondaryButton(nativeString("Reconnect"), viewModel::refreshGatewayConnection)
+        }
+      }
+
+      unreadable && isConnected -> {
+        WorkspaceMessage(title = nativeString("Can’t preview this file"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_description), inSheet = inSheet) {
+          ClawSecondaryButton(nativeString("Back to folder"), onBack)
+        }
       }
 
       else -> {
-        CircularProgressIndicator(modifier = Modifier.size(22.dp))
+        WorkspacePending(nativeString("Opening file"), inSheet = inSheet)
       }
     }
-  } else {
-    // Reuse the chat renderer's code block so previews highlight and cap
-    // exactly like fenced code in the transcript.
-    Column(
-      modifier =
-        Modifier
-          .fillMaxSize()
-          .verticalScroll(rememberScrollState())
-          .padding(bottom = 12.dp),
-    ) {
-      ChatCodeBlock(code = file.content, language = workspaceLanguageHint(file.name))
+  }
+
+  val name = path.substringAfterLast('/')
+  if (inSheet) {
+    WorkspaceTextReader(name = name, text = loaded?.takeUnless { it.isBase64 }?.content, onShare = share, onDismiss = onBack, content = unavailable)
+    return
+  }
+
+  val image = loaded?.takeIf { it.isBase64 && it.mimeType.startsWith("image/") }?.let { rememberBase64ImageState(it.content) }
+  ClawScaffold(contentPadding = PaddingValues(0.dp)) {
+    Column(modifier = Modifier.fillMaxSize()) {
+      ClawTopBar(title = name, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE) {
+        if (loaded != null && image?.failed != true) {
+          ClawPlainIconButton(icon = ImageVector.vectorResource(R.drawable.ic_symbol_share), contentDescription = nativeString("Share file"), onClick = share)
+        }
+      }
+      Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+        val bitmap = image?.image
+        when {
+          bitmap != null -> {
+            Image(
+              bitmap = bitmap,
+              contentDescription = name,
+              contentScale = ContentScale.FillWidth,
+              modifier =
+                Modifier
+                  .verticalScroll(rememberScrollState())
+                  .padding(8.dp)
+                  .widthIn(max = 744.dp)
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp)),
+            )
+          }
+
+          image?.failed == true -> {
+            WorkspaceMessage(title = nativeString("Can’t display this image"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_broken_image)) {
+              ClawSecondaryButton(nativeString("Share original"), share)
+            }
+          }
+
+          image != null -> {
+            WorkspacePending(nativeString("Opening file"))
+          }
+
+          else -> {
+            unavailable()
+          }
+        }
+      }
     }
   }
 }
-
-/** File extensions double as fence language hints; unknown ones render plain. */
-private fun workspaceLanguageHint(name: String): String? = name.substringAfterLast('.', missingDelimiterValue = "").lowercase().ifEmpty { null }
 
 /** Exports one previewed file through the system share sheet via FileProvider. */
 private fun shareWorkspaceFile(
