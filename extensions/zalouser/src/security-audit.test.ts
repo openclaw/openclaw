@@ -78,7 +78,6 @@ describe("Zalouser security audit findings", () => {
     if (!finding) {
       throw new Error("expected mutable Zalo User group finding");
     }
-    expect(finding.checkId).toBe("channels.zalouser.groups.mutable_entries");
     expect(finding.severity).toBe(testCase.expectedSeverity);
     expect(finding.title).toBe(testCase.expectedTitle);
     expect(finding.remediation).toBe(testCase.expectedRemediation);

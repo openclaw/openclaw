@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -9,13 +9,9 @@ import { loadChatHistory } from "./chat-history.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { offlineDeviceSession } from "./chat-pane.test-support.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 describe("mounted runner placement freshness", () => {
   it.each(["overlapping invalidation", "transient failure"] as const)(

@@ -6,6 +6,7 @@ import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection.js";
 import { buildThinkingCatalog } from "../agents/model-thinking-default-core.js";
 import { getChannelPlugin, getLoadedChannelPlugin } from "../channels/plugins/index.js";
+import { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -392,7 +393,8 @@ export function resolveCommandArgMenu(params: CommandArgMenuParams): ResolvedCom
   });
   const menu = resolveCommandArgMenuChoices(params);
   if (menu && params.command.key === "verbose" && params.cfg && params.session) {
-    const { agentId, sessionKey } = params.session;
+    const { agentId } = params.session;
+    const sessionKey = canonicalizeMainSessionAlias({ cfg: params.cfg, ...params.session });
     const entry = loadSessionEntryReadOnly({
       agentId,
       storePath: resolveSessionStorePathCore(params.cfg.session?.store, { agentId }),
@@ -408,7 +410,8 @@ export async function resolveCommandArgMenuAsync(
 ): Promise<ResolvedCommandArgMenu | null> {
   const menu = resolveCommandArgMenuChoices(params);
   if (menu && params.command.key === "verbose" && params.cfg && params.session) {
-    const { agentId, sessionKey } = params.session;
+    const { agentId } = params.session;
+    const sessionKey = canonicalizeMainSessionAlias({ cfg: params.cfg, ...params.session });
     const entry = await readSessionEntryReadOnlyInWorker({
       agentId,
       storePath: resolveSessionStorePathCore(params.cfg.session?.store, { agentId }),

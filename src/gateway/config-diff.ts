@@ -97,7 +97,15 @@ export function diffGatewayConfigPaths(
   reloadPrefixes: Iterable<string>,
 ) {
   const refinementPrefixes = new Set(reloadPrefixes);
+  const refineChannelModels = [...refinementPrefixes].some((prefix) =>
+    prefix.startsWith("channels.modelByChannel.*."),
+  );
   for (const config of [prevConfig, nextConfig]) {
+    if (refineChannelModels) {
+      for (const channel of Object.keys(config.channels?.modelByChannel ?? {})) {
+        refinementPrefixes.add(`channels.modelByChannel.${channel}.*`);
+      }
+    }
     for (const pluginId of Object.keys(config.plugins?.entries ?? {})) {
       refinementPrefixes.add(`plugins.entries.${pluginId}`);
     }

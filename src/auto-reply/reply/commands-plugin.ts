@@ -107,6 +107,7 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
     ...buildPluginCommandContext(params),
     sessionId: targetSessionEntry?.sessionId,
     sessionTarget,
+    sessionMutationSignal: params.opts?.abortSignal,
     sessionFile: sessionTarget ? formatSqliteSessionFileMarker(sessionTarget) : undefined,
     authProfileId: targetSessionEntry?.authProfileOverride,
     commandBody: originalCommandBody,

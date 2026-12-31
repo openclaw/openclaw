@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ProviderAuthMethod, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 import plugin from "./index.js";
@@ -146,6 +147,19 @@ describe("Ollama unknown-model hints", () => {
     expect(
       cloud.buildUnknownModelHint({ ...hosted, env: { OLLAMA_API_KEY: "fixture-cloud-key" } }),
     ).toBeUndefined();
+  });
+});
+
+describe("Ollama keyless discovery hint", () => {
+  it("keeps the environment value readable after log redaction", () => {
+    const hint = registerProvider().buildUnknownModelHint({
+      provider: "ollama",
+      modelId: "typo",
+      env: {},
+    });
+    expect(redactSensitiveText(hint ?? "")).toContain(
+      "set the OLLAMA_API_KEY environment variable to ollama-local",
+    );
   });
 });
 
@@ -497,6 +511,16 @@ describe("ollama plugin", () => {
     expect(pullMock).not.toHaveBeenCalled();
   });
 
+  it("forwards reset to non-interactive setup", async () => {
+    const ctx = resetContext({ reset: true });
+    await registerProvider().auth[0].runNonInteractive(ctx);
+    expect(nonInteractiveMock).toHaveBeenCalledExactlyOnceWith({
+      nextConfig: ctx.config,
+      opts: { customBaseUrl: undefined, customModelId: undefined, reset: true },
+      runtime: ctx.runtime,
+    });
+  });
+
   it("rejects an ollama.com base URL before destructive reset", async () => {
     modelsMock.mockResolvedValue({ reachable: true, models: [{ name: "kimi-k3" }] });
     const ctx = resetContext({ customBaseUrl: "https://ollama.com", customModelId: "kimi-k3" });
@@ -779,6 +803,7 @@ describe("ollama plugin", () => {
     expect(resolved?.baseUrl).toBe("https://ollama.example.com/v1");
     expect(discoveryMock).toHaveBeenCalledWith("https://ollama.example.com/v1", {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "ollama-live",
     });
   });
@@ -825,10 +850,12 @@ describe("ollama plugin", () => {
     await expect(firstPrepared).resolves.toMatchObject({ id: modelId, name: "First tenant model" });
     expect(discoveryMock).toHaveBeenNthCalledWith(1, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "first-tenant-access",
     });
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "second-tenant-access",
     });
   });
@@ -853,6 +880,7 @@ describe("ollama plugin", () => {
     expect(resolved?.id).toBe("secretref-dynamic-model");
     expect(discoveryMock).toHaveBeenCalledWith(baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: secretValue,
     });
     expect(showMock).toHaveBeenCalledWith(baseUrl, "secretref-dynamic-model", {
@@ -896,6 +924,7 @@ describe("ollama plugin", () => {
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toBeUndefined();
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "rotated-managed-access",
     });
     expect(discoveryMock).toHaveBeenCalledTimes(2);
@@ -1168,6 +1197,31 @@ describe("ollama plugin", () => {
       expect(showMock).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("uses an exact tag ahead of an earlier latest alias", async () => {
+    const provider = registerProvider();
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([
+      { ...buildOllamaModelDefinition("local:latest"), parameterCount: 70_000_000_000 },
+      { ...buildOllamaModelDefinition("local"), parameterCount: 8_000_000_000 },
+    ]);
+    await expect(provider.prepareDynamicModel?.(dynamicContext("local"))).resolves.toMatchObject({
+      id: "local",
+      parameterCount: 8_000_000_000,
+    });
+    expect(showMock).not.toHaveBeenCalled();
+  });
+
+  it("does not use a latest alias as evidence that the requested ID supports chat", async () => {
+    const provider = registerProvider();
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([
+      { ...buildOllamaModelDefinition("local:latest"), parameterCount: 8_000_000_000 },
+    ]);
+    mockShow(["embedding"]);
+    await expect(provider.prepareDynamicModel?.(dynamicContext("local"))).resolves.toBeUndefined();
+    expect(showMock).toHaveBeenCalledOnce();
+  });
 
   it("retains a requested model's declared size when show has no other metadata", async () => {
     const provider = registerProvider();

@@ -12,6 +12,7 @@ import { getApiProvider } from "@openclaw/ai/internal/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
 import {
   loadPersistedPluginModelCatalogsReadOnly,
@@ -927,10 +928,7 @@ describe("ModelRegistry source composition", () => {
 });
 
 describe("ModelRegistry no-auth", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   function noAuthRegistry(params: {
     providerApi?: "openai-completions" | "openai-responses";

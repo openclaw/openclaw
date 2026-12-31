@@ -1,10 +1,15 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
+import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayHelloSummary
+import ai.openclaw.app.gateway.GatewayProxyCredentials
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
+import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.gateway.ServiceInfoNsdShadow
 import android.content.Context
 import android.net.nsd.NsdManager
@@ -35,21 +40,48 @@ import java.net.InetAddress
 @Config(sdk = [34], shadows = [ServiceInfoNsdShadow::class])
 class GatewayDiscoveryLifecycleTest {
   @Test
-  fun foregroundReconnectWaitsForAFreshDiscoveredAddress() = verifyReconnectAfterRediscovery(stopBeforeRediscovery = false)
+  fun foregroundReconnectWaitsForAFreshDiscoveredAddress() = verifyReconnectAfterRediscovery(Rediscovery.Foreground)
 
   @Test
-  fun stopRetiresForegroundReconnectBeforeRediscovery() = verifyReconnectAfterRediscovery(stopBeforeRediscovery = true)
+  fun stopRetiresForegroundReconnectBeforeRediscovery() = verifyReconnectAfterRediscovery(Rediscovery.Stopped)
 
-  private fun verifyReconnectAfterRediscovery(stopBeforeRediscovery: Boolean) =
+  @Test
+  fun offlineGatewayFollowsItsPinnedAddressChange() = verifyReconnectAfterRediscovery(Rediscovery.Offline)
+
+  @Test
+  fun rediscoveryKeepsTheConfirmedBasicLoginDestination() = verifyReconnectAfterRediscovery(Rediscovery.Basic)
+
+  @Test
+  fun rediscoveryKeepsTheConfirmedBrowserOrigin() = verifyReconnectAfterRediscovery(Rediscovery.Browser)
+
+  private enum class Rediscovery {
+    Foreground,
+    Stopped,
+    Offline,
+    Basic,
+    Browser,
+  }
+
+  private fun verifyReconnectAfterRediscovery(scenario: Rediscovery) =
     runBlocking {
       val app = RuntimeEnvironment.getApplication()
-      val storage = app.getSharedPreferences("discovery-reconnect-$stopBeforeRediscovery", Context.MODE_PRIVATE)
+      val storage = app.getSharedPreferences("discovery-reconnect-$scenario", Context.MODE_PRIVATE)
       val prefs = SecurePrefs(app, securePrefsOverride = storage)
       val primaryId = "_openclaw-gw._tcp.|local.|Primary"
       prefs.gatewayRegistry.upsert(GatewayRegistryEntry(primaryId, GatewayRegistryEntryKind.DISCOVERED, "Primary"))
       prefs.gatewayRegistry.setActive(primaryId)
       prefs.saveGatewayTlsFingerprint(primaryId, "aa".repeat(32))
       val nsd = shadowOf(app.getSystemService(NsdManager::class.java)) as ServiceInfoNsdShadow
+      val proxy = scenario == Rediscovery.Basic || scenario == Rediscovery.Browser
+      if (proxy || scenario == Rediscovery.Offline) prefs.saveGatewayCredentials(primaryId, token = "test-token-placeholder")
+      val endpoint = GatewayEndpoint(primaryId, "Primary", "127.0.0.1", 18789, tlsEnabled = true)
+      if (scenario == Rediscovery.Basic) {
+        assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "test")))
+      }
+      if (scenario == Rediscovery.Browser) assertTrue(prefs.saveBrowserSessionProfile("https://127.0.0.1:18789/", "test-profile"))
+      val browser = if (scenario == Rediscovery.Browser) ReverseProxyBrowserSessions(prefs, BrowserSessionLifecycleTest.Profiles()) else null
+      if (browser != null) assertTrue(browser.authorization(endpoint) != null)
+      val nextProbe = CompletableDeferred<String>()
       val firstProbeStarted = CompletableDeferred<Unit>()
       val firstProbe = CompletableDeferred<GatewayTlsProbeResult>()
       val runtime =
@@ -57,10 +89,14 @@ class GatewayDiscoveryLifecycleTest {
           app,
           prefs,
           initialForeground = false,
+          browserSessions = browser,
           tlsFingerprintProbe = { host, _ ->
+            if (firstProbe.isCompleted) nextProbe.complete(host)
             if (host == "127.0.0.1") {
               firstProbeStarted.complete(Unit)
               firstProbe.await()
+            } else if (proxy || scenario == Rediscovery.Offline) {
+              GatewayTlsProbeResult(fingerprintSha256 = "aa".repeat(32))
             } else {
               GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32), systemTrusted = true)
             }
@@ -88,6 +124,28 @@ class GatewayDiscoveryLifecycleTest {
         advertise("127.0.0.1")
         withTimeout(5_000) { firstProbeStarted.await() }
         assertTrue(runtime.gatewayConnectionHandoff.value.pending)
+        if (proxy || scenario == Rediscovery.Offline) {
+          runtime.setForeground(true)
+          firstProbe.complete(GatewayTlsProbeResult(fingerprintSha256 = "aa".repeat(32)))
+          val initial = withTimeout(5_000) { runtime.gatewayControlPage.first { it?.baseUrl == "https://127.0.0.1:18789" } }
+          advertise("127.0.0.2")
+          if (proxy) runtime.refreshGatewayConnection()
+          val expected = if (proxy) "127.0.0.1" else "127.0.0.2"
+          assertEquals(expected, withTimeout(5_000) { nextProbe.await() })
+          withTimeout(5_000) { runtime.gatewayControlPage.first { it !== initial && it?.baseUrl == "https://$expected:18789" } }
+          synchronized(ReflectionHelpers.getField<Any>(runtime, "gatewayLifecycleIntentLock")) {
+            for (role in listOf("operatorSession", "nodeSession")) {
+              val session = ReflectionHelpers.getField<GatewaySession>(runtime, role)
+              val desired = ReflectionHelpers.getField<Any>(session, "desired")
+              val target = ReflectionHelpers.getField<GatewayEndpoint>(desired, "endpoint")
+              assertEquals(expected, target.host)
+              assertEquals(18789, target.port)
+            }
+          }
+          assertEquals(primaryId, prefs.gatewayRegistry.activeStableId.value)
+          assertNull(runtime.pendingGatewayTrust.value)
+          return@runBlocking
+        }
         firstProbe.cancel()
         val settled = withTimeout(5_000) { runtime.gatewayConnectionHandoff.first { !it.pending } }
         assertNull(settled.focusedStableId)
@@ -97,7 +155,7 @@ class GatewayDiscoveryLifecycleTest {
         assertEquals(1, listeners().size)
         assertTrue(runtime.gateways.value.isEmpty())
 
-        if (stopBeforeRediscovery) runtime.disconnect()
+        if (scenario == Rediscovery.Stopped) runtime.disconnect()
         advertise("127.0.0.2")
         assertEquals(
           "127.0.0.2",
@@ -105,7 +163,7 @@ class GatewayDiscoveryLifecycleTest {
             .single()
             .host,
         )
-        if (stopBeforeRediscovery) {
+        if (scenario == Rediscovery.Stopped) {
           assertNull(withTimeoutOrNull(500) { runtime.pendingGatewayTrust.first { it != null } })
         } else {
           val prompt = withTimeout(5_000) { runtime.pendingGatewayTrust.first { it != null } }!!

@@ -102,7 +102,35 @@ export function transcriptRewritePreservesAdmission(
   return isDeepStrictEqual(before, after);
 }
 
+export function isRecordingConfirmation(beforeJson: string, afterJson: string): boolean {
+  const before: unknown = JSON.parse(beforeJson);
+  if (
+    !isRecord(before) ||
+    before.type !== "message" ||
+    !isUserMessage(before.message) ||
+    before.message.excludeFromContext !== true ||
+    !before.message["__openclaw"]?.chatSendRuntime?.recordingRevision
+  ) {
+    return false;
+  }
+  delete before.message.excludeFromContext;
+  return isDeepStrictEqual(before, JSON.parse(afterJson));
+}
+
 export function transcriptRewritePreservesProjection(
+  beforeJson: string,
+  afterJson: string,
+): boolean {
+  return (
+    transcriptRewritePreservesActivePath(beforeJson, afterJson) &&
+    isDeepStrictEqual(
+      extractTranscriptIndexEntry(JSON.parse(beforeJson), 0),
+      extractTranscriptIndexEntry(JSON.parse(afterJson), 0),
+    )
+  );
+}
+
+export function transcriptRewritePreservesActivePath(
   beforeJson: string,
   afterJson: string,
 ): boolean {
@@ -116,7 +144,6 @@ export function transcriptRewritePreservesProjection(
   return (
     isDeepStrictEqual(beforeEnvelope, afterEnvelope) &&
     hasTranscriptMessage(before) === hasTranscriptMessage(after) &&
-    transcriptEventContextEligibility(before) === transcriptEventContextEligibility(after) &&
-    isDeepStrictEqual(extractTranscriptIndexEntry(before, 0), extractTranscriptIndexEntry(after, 0))
+    transcriptEventContextEligibility(before) === transcriptEventContextEligibility(after)
   );
 }

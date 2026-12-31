@@ -37,7 +37,12 @@ import type {
   GatewayPortHealthSnapshot,
   UnavailablePluginHealthSummary,
 } from "./restart-health.types.js";
-import { allListenersOwnedByRuntimePid } from "./restart-port-ownership.js";
+import {
+  allListenersOwnedByRuntimePid,
+  hasListenerAttributionGap,
+  listenerOwnedByRuntimePid,
+  processHoldsLoopbackPort,
+} from "./restart-port-ownership.js";
 
 export const GATEWAY_RESTART_PROBE_TIMEOUT_MS = 3_000;
 
@@ -527,6 +532,7 @@ export async function inspectGatewayPortHealth(params: {
   config?: OpenClawConfig;
   configuredProbe?: ConfiguredGatewayLocalProbe;
   expectedListenerPid?: number;
+  requireVerifiedListener?: boolean;
   signal?: AbortSignal;
 }): Promise<GatewayPortHealthSnapshot> {
   params.signal?.throwIfAborted();
@@ -552,7 +558,25 @@ export async function inspectGatewayPortHealth(params: {
   const expectedListenerPid = params.expectedListenerPid;
   const listenerOwnershipVerified =
     expectedListenerPid !== undefined &&
-    allListenersOwnedByRuntimePid(portUsage.listeners, expectedListenerPid);
+    (allListenersOwnedByRuntimePid(portUsage.listeners, expectedListenerPid) ||
+      (params.requireVerifiedListener === true &&
+        hasListenerAttributionGap(portUsage) &&
+        (await processHoldsLoopbackPort(expectedListenerPid, params.port))));
+  const heldByAnotherProcess =
+    expectedListenerPid !== undefined &&
+    portUsage.listeners.length > 0 &&
+    portUsage.listeners.every(
+      (listener) =>
+        listener.pid !== undefined &&
+        !listenerOwnedByRuntimePid({ listener, runtimePid: expectedListenerPid }),
+    );
+  if (heldByAnotherProcess || (params.requireVerifiedListener && !listenerOwnershipVerified)) {
+    return {
+      portUsage,
+      healthy: false,
+      probeError: `The process on port ${params.port} is not confirmed as the restarted Gateway${expectedListenerPid === undefined ? "" : ` (pid ${expectedListenerPid})`}, so no health request was sent.`,
+    };
+  }
   const { reachable, probeError } = await confirmGatewayReachable({
     port: params.port,
     auth: params.auth,
@@ -562,5 +586,9 @@ export async function inspectGatewayPortHealth(params: {
     allowDeviceIdentityRequired: listenerOwnershipVerified,
     signal: params.signal,
   });
-  return { portUsage, healthy: reachable, ...(probeError ? { probeError } : {}) };
+  return {
+    portUsage,
+    healthy: reachable,
+    ...(probeError ? { probeError } : {}),
+  };
 }

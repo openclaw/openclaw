@@ -198,7 +198,16 @@ suite.define(() => {
           if (source !== "automatic") {
             const dialog = page.locator("openclaw-modal-dialog");
             await dialog.getByRole("button", { name: "Retry update", exact: true }).waitFor();
-            expect(await dialog.textContent()).toContain("ENOSPC");
+            expect(
+              await dialog.locator("summary").filter({ hasText: "Step details" }).count(),
+            ).toBe(1);
+            expect(await dialog.locator("details pre").textContent()).toContain("ENOSPC");
+            expect(
+              await dialog
+                .locator("details")
+                .first()
+                .evaluate((node) => node.hasAttribute("open")),
+            ).toBe(false);
             await dialog
               .locator("openclaw-modal-actions")
               .getByRole("button", { name: "Close", exact: true })
@@ -226,7 +235,10 @@ suite.define(() => {
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             expect(questions()).toHaveLength(0);
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
           } else {
@@ -257,7 +269,10 @@ suite.define(() => {
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
             expect(
               await page.locator("openclaw-assistant-panel .assistant-panel").isVisible(),
@@ -349,7 +364,10 @@ suite.define(() => {
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             const diagnose = page
               .locator(".updates-timeline")
               .getByRole("button", { name: "Ask OpenClaw", exact: true });

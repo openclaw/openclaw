@@ -6,6 +6,7 @@ import type { RealtimeTalkCallbacks, RealtimeTalkTransportContext } from "./shar
 
 const transportMock = vi.hoisted(() => ({
   context: undefined as RealtimeTalkTransportContext | undefined,
+  drainsOnStop: false,
   start: vi.fn(async () => "ready" as const),
   stop: vi.fn(),
 }));
@@ -14,13 +15,18 @@ const transportMock = vi.hoisted(() => ({
 vi.mock("./gateway-relay.ts", () => ({ GatewayRelayRealtimeTalkTransport: vi.fn() }));
 // mock-isolation: Queue tests must not connect to a provider.
 vi.mock("./google-live.ts", () => ({ GoogleLiveRealtimeTalkTransport: vi.fn() }));
+// mock-isolation: Queue tests drive a fake WebRTC transport without browser media state.
 vi.mock("./webrtc.ts", () => ({
   WebRtcSdpRealtimeTalkTransport: vi.fn(function (
     _session: unknown,
     context: RealtimeTalkTransportContext,
   ) {
     transportMock.context = context;
-    return { start: transportMock.start, stop: transportMock.stop };
+    return {
+      start: transportMock.start,
+      stop: transportMock.stop,
+      drainsTranscriptsOnStop: transportMock.drainsOnStop,
+    };
   }),
 }));
 
@@ -58,10 +64,89 @@ useRealtimeTalkMicrophoneFixture();
 
 beforeEach(() => {
   transportMock.context = undefined;
+  transportMock.drainsOnStop = false;
   transportMock.start.mockClear();
   transportMock.stop.mockClear();
 });
 afterEach(() => vi.useRealTimers());
+
+it("persists the retiring transport's final words before closing its logical voice session", async () => {
+  transportMock.drainsOnStop = true;
+  const gate = createDeferred();
+  const request = queueRequest("voice-final-drain", async () => {});
+  const { session, handleTranscript } = await start(request, {});
+  transportMock.stop.mockImplementationOnce(async () => {
+    await gate.promise;
+    handleTranscript({ role: "assistant", text: "final correction", final: true });
+  });
+  const stopped = session.stop();
+  expect(calls(request, "talk.client.close")).toHaveLength(0);
+  gate.resolve();
+  await stopped;
+  expect(calls(request, "talk.client.transcript")[0]?.[1]).toMatchObject({
+    text: "final correction",
+    voiceSessionId: "voice-final-drain",
+  });
+  expect(request.mock.calls.map(([method]) => method).slice(-2)).toEqual([
+    "talk.client.transcript",
+    "talk.client.close",
+  ]);
+});
+
+it("persists speech from an attached peer that End Talk retires before its startup acknowledgement", async () => {
+  transportMock.drainsOnStop = true;
+  const attached = createDeferred();
+  const ready = createDeferred<"ready">();
+  const drained = createDeferred();
+  transportMock.start.mockImplementationOnce(() => {
+    attached.resolve();
+    return ready.promise;
+  });
+  const request = queueRequest("voice-startup-drain", async () => {});
+  const session = new RealtimeTalkSession({ request } as never, "agent:main:main", {});
+  const opened = session.start();
+  await attached.promise;
+  transportMock.stop.mockImplementationOnce(async () => {
+    await drained.promise;
+    transportMock.context?.callbacks.onTranscript?.({
+      role: "user",
+      text: "before ready",
+      final: true,
+    });
+  });
+  const stopped = session.stop();
+  expect(calls(request, "talk.client.close")).toHaveLength(0);
+  drained.resolve();
+  await stopped;
+  ready.resolve("ready");
+  await opened;
+  expect(calls(request, "talk.client.transcript")[0]?.[1]).toMatchObject({
+    text: "before ready",
+    voiceSessionId: "voice-startup-drain",
+  });
+  expect(calls(request, "talk.client.close")).toHaveLength(1);
+});
+
+it("settles a rejected provider stop only after the logical session is closed", async () => {
+  transportMock.drainsOnStop = true;
+  const closing = createDeferred();
+  const request = queueRequest("voice-failed-drain", async (method) => {
+    if (method === "talk.client.close") {
+      await closing.promise;
+    }
+  });
+  const { session } = await start(request, {});
+  transportMock.stop.mockRejectedValueOnce(new Error("missing provider acknowledgement"));
+  const settled = vi.fn();
+  const stopped = session.stop().catch(settled);
+  await vi.waitFor(() => expect(calls(request, "talk.client.close")).toHaveLength(1));
+  expect(settled).not.toHaveBeenCalled();
+  closing.resolve();
+  await stopped;
+  expect(settled).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: "missing provider acknowledgement" }),
+  );
+});
 
 it("does not admit normalized-empty finals into a stalled transcript queue", async () => {
   const firstTranscript = createDeferred();

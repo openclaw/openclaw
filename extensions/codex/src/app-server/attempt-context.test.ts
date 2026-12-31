@@ -63,7 +63,7 @@ function workspaceContext(
     sessionKey: "agent:main:session-1",
     sessionAgentId: "main",
     tools: memoryTools,
-    nativeFileTools: [],
+    nativeFileTools: ["read", "apply_patch"],
     ringZeroActive: false,
     ...options,
   });
@@ -86,6 +86,42 @@ describe("Codex app-server attempt context", () => {
       }),
     ).resolves.toEqual([]);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps shared AGENTS.md rules out of the saved workspace snapshot", async () => {
+    const workspaceDir = tempDirs.make("codex-shared-agents-workspace-");
+    const sharedAgentsDir = tempDirs.make("codex-shared-agents-");
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Workspace rules.");
+    await fs.writeFile(path.join(sharedAgentsDir, "AGENTS.md"), "Shared rules.");
+    const load = (
+      options: Partial<Omit<WorkspaceOptions, "params">> = {},
+      params: Partial<EmbeddedRunAttemptParams> = {},
+    ) =>
+      workspaceContext(workspaceDir, options, {
+        config: { agents: { entries: { main: { workspace: workspaceDir, sharedAgentsDir } } } },
+        ...params,
+      });
+
+    const native = await load();
+    expect(native.sharedAgentsInstructions).toContain("Shared rules.");
+    expect(native.sharedAgentsInstructions).not.toContain("Workspace rules.");
+    expect(native.threadDeveloperInstructions).toBeUndefined();
+    expect(native.promptContext ?? "").not.toContain("Shared rules.");
+
+    const inherited = await load({
+      executionWorkspace: tempDirs.make("codex-shared-agents-execution-"),
+    });
+    expect(inherited.sharedAgentsInstructions).toContain("Shared rules.");
+    expect(inherited.threadDeveloperInstructions).toContain("Workspace rules.");
+    expect(inherited.threadDeveloperInstructions).not.toContain("Shared rules.");
+
+    const excluded = [
+      await load({ ringZeroActive: true }),
+      await load({}, { pluginHarnessToolPolicyRestricted: true, disableTools: true }),
+    ];
+    for (const context of excluded) {
+      expect(context.sharedAgentsInstructions).toBeUndefined();
+    }
   });
 
   it("reports native AGENTS.md status without reading deferred Codex tool schemas", () => {
@@ -229,6 +265,24 @@ describe("Codex app-server attempt context", () => {
         truncated: null,
       },
     ]);
+
+    const unsentShared = buildCodexSystemPromptReport({
+      ...reportParams,
+      workspaceBootstrapContext: {
+        bootstrapFiles: [
+          {
+            name: "AGENTS.md",
+            path: "/shared/AGENTS.md",
+            content: "Shared rules.",
+            missing: false,
+            sharedAgents: true,
+          },
+        ],
+        contextFiles: [],
+      },
+    }).injectedWorkspaceFiles[0];
+    expect(unsentShared).toMatchObject({ injectedChars: 0, truncated: true });
+    expect(unsentShared?.injectionStatus).toBeUndefined();
 
     const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     const nativeText = "# Parent rules\n\nnative instructions\n";
@@ -417,6 +471,7 @@ describe("Codex app-server attempt context", () => {
         workspaceDir,
         {
           effectiveWorkspace: path.join(workspaceDir, "sandbox"),
+          nativeFileTools: [],
           tools: [
             namespace(
               makeTool("knowledge_lookup", { description: "Look up memory", deferLoading: true }),
@@ -471,17 +526,37 @@ describe("Codex app-server attempt context", () => {
     expect(context.promptContext).toBeUndefined();
   });
 
+  it.each([true, false])(
+    "tells project instructions whether sessions can be created (%s)",
+    async (canCreateSessions) => {
+      const prepareSessionProjectGuidance = vi.fn(async () => "Project instructions");
+      const context = await workspaceContext(
+        tempDirs.make("codex-project-guidance-"),
+        {
+          tools: [
+            makeTool("session_project"),
+            ...(canCreateSessions ? [namespace(makeTool("sessions_create"))] : []),
+          ],
+        },
+        { prepareSessionProjectGuidance },
+      );
+      expect(context.sessionProjectGuidance).toBe("Project instructions");
+      expect(prepareSessionProjectGuidance).toHaveBeenCalledExactlyOnceWith(canCreateSessions);
+    },
+  );
+
   it("injects source workspace rules into restricted sandbox turns", async () => {
     const workspace = tempDirs.make("codex-source-rules-");
     const sandbox = tempDirs.make("codex-sandbox-rules-");
     await fs.writeFile(path.join(workspace, "AGENTS.md"), "Source operating rules.");
     await fs.writeFile(path.join(sandbox, "AGENTS.md"), "Sandbox decoy rules.");
     for (const restricted of [true, false]) {
-      const context = await workspaceContext(
-        workspace,
-        { effectiveWorkspace: sandbox, sandboxed: true, tools: [] },
-        { pluginHarnessToolPolicyRestricted: restricted },
-      );
+      const context = await workspaceContext(workspace, {
+        effectiveWorkspace: sandbox,
+        sandboxed: true,
+        tools: [],
+        nativeFileTools: restricted ? [] : ["read", "apply_patch"],
+      });
       expect(context.threadDeveloperInstructions ?? "").not.toContain("Sandbox decoy rules.");
       expect(context.promptContext ?? "").not.toContain("Source operating rules.");
       expect(context.threadDeveloperInstructionFiles).toEqual(
@@ -496,6 +571,93 @@ describe("Codex app-server attempt context", () => {
       }
     }
   });
+
+  it("carries workspace AGENTS.md as developer instructions when Codex has no file tools", async () => {
+    const workspaceDir = tempDirs.make("codex-host-exec-agents-");
+    const instructions = "Host-execution workspace operating rules.";
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), instructions);
+
+    for (const nativeFileTools of [[], ["read", "apply_patch"]]) {
+      const context = await workspaceContext(workspaceDir, { nativeFileTools });
+
+      expect(context.promptContext ?? "").not.toContain(instructions);
+      if (nativeFileTools.length === 0) {
+        expect(context.threadDeveloperInstructions).toContain(instructions);
+        expect(context.threadDeveloperInstructions).toContain(
+          "OpenClaw Agent Workspace Instructions",
+        );
+        expect(context.threadDeveloperInstructionFiles).toEqual([
+          { path: path.join(workspaceDir, "AGENTS.md"), content: instructions },
+        ]);
+        const report = buildCodexSystemPromptReport({
+          attempt: {
+            sessionId: "session-1",
+            provider: "codex",
+            modelId: "gpt-5.4-codex",
+          } as EmbeddedRunAttemptParams,
+          sessionKey: "agent:main:session-1",
+          workspaceDir,
+          developerInstructions: context.threadDeveloperInstructions ?? "",
+          workspaceBootstrapContext: context,
+          skillsPrompt: "",
+          tools: [],
+        });
+        expect(report.injectedWorkspaceFiles).toContainEqual(
+          expect.objectContaining({
+            name: "AGENTS.md",
+            missing: false,
+            rawChars: instructions.length,
+            injectedChars: instructions.length,
+            truncated: false,
+          }),
+        );
+      } else {
+        expect(context.threadDeveloperInstructions).toBeUndefined();
+        expect(context.threadDeveloperInstructionFiles).toEqual([]);
+      }
+    }
+  });
+
+  it.each([
+    {
+      name: "ring-zero",
+      ringZeroActive: true,
+      overrides: { toolsAllow: ["openclaw"] },
+    },
+    {
+      name: "tool-disabled",
+      ringZeroActive: false,
+      overrides: { disableTools: true },
+    },
+    {
+      name: "lightweight bootstrap",
+      ringZeroActive: false,
+      overrides: { bootstrapContextMode: "lightweight" as const },
+    },
+    {
+      name: "message-only source reply",
+      ringZeroActive: false,
+      overrides: {
+        toolsAllow: ["message"],
+        sourceReplyDeliveryMode: "message_tool_only" as const,
+      },
+    },
+  ])(
+    "keeps AGENTS.md out of $name turns without Codex file tools",
+    async ({ ringZeroActive, overrides }) => {
+      const workspaceDir = tempDirs.make("codex-host-exec-suppressed-");
+      await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Suppressed workspace rules.");
+
+      const context = await workspaceContext(
+        workspaceDir,
+        { ringZeroActive, tools: [], nativeFileTools: [] },
+        overrides,
+      );
+
+      expect(context.threadDeveloperInstructions).toBeUndefined();
+      expect(context.threadDeveloperInstructionFiles).toEqual([]);
+    },
+  );
 
   it("keeps ambient workspace instructions out of overlapping ring-zero restrictions", async () => {
     const workspaceDir = tempDirs.make("codex-ring-zero-workspace-");
@@ -562,6 +724,7 @@ describe("Codex app-server attempt context", () => {
           executionWorkspace: executionDir,
           effectiveWorkspace: executionDir,
           tools: [],
+          nativeFileTools: [],
           ringZeroActive: entry.ringZeroActive,
         },
         entry.overrides,

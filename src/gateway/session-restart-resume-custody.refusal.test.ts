@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import {
+  recordRequesterDelivery,
+  recordRequesterHandoff,
+} from "../agents/subagents/registry/subagent-delivery-state.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -257,6 +261,67 @@ it.each([
     }),
 );
 
+it.for([
+  {
+    name: "grant-revoked",
+    failure: () => refusal("grant-revoked"),
+    notice: NOTICE,
+  },
+  {
+    name: "missing requester source",
+    failure: () => new OperatorRefusalError("requester-source-unavailable"),
+    notice: MISSING_SOURCE_NOTICE,
+  },
+])(
+  "settles a direct result its parent already read and refuses only the unread one ($name)",
+  ({ failure, notice }) =>
+    withState(async () => {
+      const read = openChat("read-only");
+      const mixed = openChat("mixed");
+      const old = owedChild(read, "read-old", Date.now() - 30 * DAY_MS);
+      const fresh = owedChild(read, "read-fresh", Date.now() - DAY_MS);
+      const recent = owedChild(mixed, "read-recent", Date.now() - DAY_MS);
+      const unread = owedChild(mixed, "unread", Date.now() - DAY_MS);
+      for (const child of [old, fresh, recent, unread]) {
+        recordRequesterHandoff(child);
+      }
+      for (const child of [old, fresh, recent]) {
+        const runId = `announce:v1:${child.childSessionKey}:${child.runId}`;
+        recordRequesterDelivery(child, { state: "consumed", runId, at: Date.now() });
+      }
+      const runIds = [old.runId, fresh.runId, recent.runId, unread.runId];
+      saveSubagentRegistryChangesToSqlite(subagentRuns, runIds);
+      for (const runId of runIds) {
+        subagentRuns.delete(runId);
+      }
+      clearSubagentRunsReadCacheForTest();
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      restore.mockRejectedValue(failure());
+
+      const warnings = await restartRecovery();
+      await restartRecovery();
+
+      for (const child of [old, fresh, recent]) {
+        const settled = subagentRuns.get(child.runId);
+        expect(settled?.delivery).toMatchObject({
+          status: "delivered",
+          requesterDelivery: { state: "consumed" },
+        });
+        expect(settled?.delivery?.discardedAt).toBeUndefined();
+        expect(settled?.delivery?.lastError).toBeUndefined();
+        expect(settled?.completion).toEqual(child.completion);
+        expect(attemptsFor(child)).toBe(1);
+      }
+      expect(subagentRuns.get(unread.runId)?.delivery).toMatchObject({
+        status: "discarded",
+        lastError: notice,
+      });
+      expect(await notices(read, notice)).toEqual([]);
+      expect(await notices(mixed, notice)).toHaveLength(1);
+      expect(warnings.some((line) => line.includes("older than 7 days"))).toBe(false);
+    }),
+);
+
 it("retains a committed batch across an interruption between child recoveries", () =>
   withState(async () => {
     const chat = openChat("committed-batch");
@@ -334,6 +399,14 @@ it("keeps a refused child pending when its notice cannot be written, without fai
   withState(async () => {
     const chat = openChat("notice-failure");
     const child = owedChild(chat, "notice-failure-child", Date.now() - DAY_MS);
+    const read = owedChild(chat, "notice-failure-read", Date.now() - DAY_MS);
+    recordRequesterHandoff(read);
+    recordRequesterDelivery(read, {
+      state: "consumed",
+      runId: `announce:v1:${read.childSessionKey}:${read.runId}`,
+      at: Date.now(),
+    });
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [read.runId]);
     restore.mockRejectedValue(refusal("grant-revoked"));
     const append = vi
       .spyOn(sessionAccessor, "appendSessionTranscriptReport")
@@ -350,6 +423,7 @@ it("keeps a refused child pending when its notice cannot be written, without fai
       const warnings = await restartRecovery();
 
       expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
+      expect(subagentRuns.get(read.runId)?.delivery?.status).toBe("delivered");
       expect(warnings).toContainEqual(
         expect.stringContaining("Restart completion refusal settlement failed in"),
       );

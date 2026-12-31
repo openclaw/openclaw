@@ -96,18 +96,21 @@ function addRetainedWindowSessionReferences(
 
 type SessionNodesRowidDatabase = {
   session_nodes: OpenClawAgentKyselyDatabase["session_nodes"] & { rowid: number };
+  session_windows: OpenClawAgentKyselyDatabase["session_windows"];
 };
 
 function* readSessionNodeReferences(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string>,
   candidateSessionIds?: readonly string[],
-  ordered = false,
+  mode: "ordered" | "nodes" | "with-retained-windows" = "nodes",
   assertCurrent?: () => void,
   budgetWindowOwners?: ReadonlyMap<string, string>,
 ): Generator<{ sessionKey: string; sessionId: string }> {
   const db = getNodeSqliteKysely<SessionNodesRowidDatabase>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
+  const ordered = mode === "ordered";
+  const includeWindows = mode === "with-retained-windows";
   const excludedKeys = [...excludedSessionKeys].filter(
     (key) => toUSVString(key) === key && !key.includes("\0") && !/[\uFFFE\uFFFF]/u.test(key),
   );
@@ -154,18 +157,28 @@ function* readSessionNodeReferences(
           ),
         )
         .unionAll(
-          db.selectFrom("session_nodes").select("rowid").where("has_optional_references", "=", 1),
+          db
+            .selectFrom("session_nodes")
+            .select("rowid")
+            .where((eb) => eb("has_optional_references", "=", eb.lit(1))),
         );
       query = query.where("rowid", "in", matchingRowids);
     }
   }
+  const candidate = candidateSessionIds?.length === 1 ? candidateSessionIds[0] : undefined;
   const referenceQuery = db
     .with(
       (cte) => cte("projected_nodes").materialized(),
       () =>
-        query.select((eb) =>
-          sessionReferenceProjection(ordered ? eb.ref("updated_at") : undefined),
-        ),
+        query
+          .$if(includeWindows, (builder) =>
+            builder.select((eb) =>
+              eb
+                .or([eb("archived_at", "is not", null), eb("pinned_at", "is not", null)])
+                .as("retain_windows"),
+            ),
+          )
+          .select((eb) => sessionReferenceProjection(ordered ? eb.ref("updated_at") : undefined)),
     )
     .with(
       (cte) => cte("reference_nodes").materialized(),
@@ -173,6 +186,17 @@ function* readSessionNodeReferences(
         builder.selectFrom("projected_nodes").selectAll().select(usableSessionReferenceProjection),
     )
     .selectFrom("reference_nodes")
+    // A plain ID survives JSON encoding verbatim. Keep exceptional rows for the entry
+    // parser and check the current ID independently of the optional projection.
+    .$if(candidate !== undefined && /^[A-Za-z0-9._:@-]+$/u.test(candidate), (builder) =>
+      builder.where((eb) =>
+        eb.or([
+          eb("references", "is", null),
+          eb(eb.fn<number>("instr", ["current_session_id", eb.val(candidate)]), ">", 0),
+          eb(eb.fn<number>("instr", ["references", eb.val(candidate)]), ">", 0),
+        ]),
+      ),
+    )
     .leftJoin(sessionReferenceAtoms, (join) => join.on(sessionReferenceAtomPath))
     .select(["current_session_id", "session_key", "reference.atom", "reference.fullkey"])
     .$if(ordered, (builder) => builder.select("updated_at"))
@@ -181,6 +205,26 @@ function* readSessionNodeReferences(
         string | null
       >`CASE WHEN "references" IS NULL THEN (SELECT entry_json FROM session_nodes WHERE session_nodes.session_key = reference_nodes.session_key) END`.as(
         "entry_json",
+      ),
+    )
+    // Drive the window lookup from the compact projection. A second scan of
+    // session_nodes would read the wide entry pages again during a full inventory.
+    .$if(includeWindows, (builder) =>
+      builder.unionAll((eb) =>
+        eb
+          .selectFrom("projected_nodes")
+          .crossJoin("session_windows")
+          .where("projected_nodes.retain_windows", "=", 1)
+          .whereRef("session_windows.session_key", "=", "projected_nodes.session_key")
+          .select([
+            "session_windows.session_id as current_session_id",
+            "projected_nodes.session_key",
+          ])
+          .select((row) => [
+            row.val(null).as("atom"),
+            row.val(null).as("fullkey"),
+            row.val(null).as("entry_json"),
+          ]),
       ),
     )
     .$if(ordered, (builder) => builder.orderBy("session_key", "asc"));
@@ -243,7 +287,7 @@ export function readSessionReferenceOwners(
     database,
     excludedSessionKeys,
     candidateSessionIds,
-    true,
+    "ordered",
   )) {
     if (pending.delete(sessionId)) {
       owners.set(sessionId, sessionKey);
@@ -301,17 +345,22 @@ export function readReferencedSessionIds(
       }
     }
   }
+  const includeWindows =
+    !candidates && !diskBudget && !assertCurrent && !isPostgresSqlConnection(database.db);
   for (const { sessionId } of readSessionNodeReferences(
     database,
     excludedSessionKeys,
     candidateSessionIds,
-    false,
+    includeWindows ? "with-retained-windows" : "nodes",
     assertCurrent,
     budgetWindowOwners,
   )) {
     if (!candidates || candidates.has(sessionId)) {
       sessionIds.add(sessionId);
     }
+  }
+  if (includeWindows) {
+    return sessionIds;
   }
   addRetainedWindowSessionReferences(
     database,

@@ -152,7 +152,8 @@ suite.define(() => {
           await page.goto(`${suite.server.baseUrl}new`);
           await page.locator(".new-session-page__message").waitFor({ state: "visible" });
           await page.keyboard.press("Control+Shift+,");
-          let { sidebar } = await waitForControlUiSettingsTakeover(page);
+          const { sidebar } = await waitForControlUiSettingsTakeover(page, "profile");
+          await sidebar.locator('a[href="/settings/appearance"]').click();
           const configOwner = await page.locator("openclaw-config-page").elementHandle();
           expect(configOwner).not.toBeNull();
           expect(await configOwner!.evaluate((element) => element.isConnected)).toBe(true);
@@ -203,10 +204,9 @@ suite.define(() => {
           if (transition !== "stay") {
             if (transition === "disconnect") {
               await page.keyboard.press("Control+Shift+,");
-              ({ sidebar } = await waitForControlUiSettingsTakeover(page));
-            } else {
-              await sidebar.locator('a[href="/settings/appearance"]').click();
+              await waitForControlUiSettingsTakeover(page, "profile");
             }
+            await sidebar.locator('a[href="/settings/appearance"]').click();
             await picker().waitFor({ state: "visible" });
             await renderedAfterMediaSettlement(page);
             probesBeforeFreshGesture = await eventCount(page, "probe");

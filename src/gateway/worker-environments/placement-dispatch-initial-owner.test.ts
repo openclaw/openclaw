@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
 import { preparedHarness } from "./placement-dispatch-prepared.test-support.js";
 import * as support from "./service.test-support.js";
@@ -10,13 +10,11 @@ it.each(["active", "cancelled", "input cancelled"] as const)(
   "keeps initial input with its live dispatch across an unpublished prepared claim (%s)",
   async (outcome) => {
     const { harness, placements, ready, request } = await preparedHarness();
-    const claimed = createDeferredCore();
-    const finishRefresh = createDeferredCore();
+    const refreshGate = createEnteredGate();
     const refresh = vi.mocked(harness.environments.refreshPreparedEnvironment);
     const original = refresh.getMockImplementation()!;
     refresh.mockImplementation(async (params) => {
-      claimed.resolve();
-      await finishRefresh.promise;
+      await refreshGate.hold();
       params.signal?.throwIfAborted();
       return await original(params);
     });
@@ -30,7 +28,7 @@ it.each(["active", "cancelled", "input cancelled"] as const)(
     void dispatch.catch(() => {});
     let input: Promise<unknown> | undefined;
     try {
-      await Promise.race([claimed.promise, dispatch]);
+      await Promise.race([refreshGate.entered, dispatch]);
       const placement = await placements.getAsync(request.sessionId);
       expect(placement).toMatchObject({
         state: "provisioning",
@@ -50,7 +48,7 @@ it.each(["active", "cancelled", "input cancelled"] as const)(
         inputController.abort(reason);
         await expect(input).rejects.toMatchObject({ name: "AbortError", cause: reason });
       }
-      finishRefresh.resolve();
+      refreshGate.release();
       if (outcome === "active") {
         await expect(input).resolves.toMatchObject({
           state: "active",
@@ -64,7 +62,7 @@ it.each(["active", "cancelled", "input cancelled"] as const)(
         await expect(dispatch).resolves.toMatchObject({ state: "active" });
       }
     } finally {
-      finishRefresh.resolve();
+      refreshGate.release();
       await Promise.allSettled([dispatch, input]);
     }
   },

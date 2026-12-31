@@ -39,10 +39,12 @@ import {
   appendSessionTranscriptMessagesByIdentity,
   publishSessionTranscriptUpdateByIdentity,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { consumeTurn } from "./src/events.js";
 import { MusePool, openMuseSession } from "./src/runtime.js";
 import { museTurnUsage } from "./src/usage.js";
 import { MuseCatalogReader } from "./src/verify-setup.js";
+import { museReplayMetadata, observeMuseViewCompleteness } from "./src/view-completeness.js";
 
 type MuseInputPart = Parameters<Session["sendUserTurn"]>[0]["input"][number];
 
@@ -215,6 +217,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       const messages: AgentMessage[] = [];
       const tokenUsage: unknown[] = [];
       let text = "";
+      let nativeViewIncomplete = false;
       let lastToolError: AgentHarnessAttemptResult["lastToolError"];
       let assistantTranscriptOwned = false;
       const lifecycle = createAgentHarnessAttemptLifecycle({
@@ -373,14 +376,28 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           params.hostCapabilities.assertActive();
           const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
           const answer = await params.hostCapabilities.requestApproval({
-            title: `Muse: ${request.toolName}`.slice(0, 80),
-            description: (
+            title: truncateWithMarker(`Muse: ${request.toolName}`, 80, {
+              marker: "...",
+              reserve: 3,
+              trimEnd: false,
+            }),
+            description: truncateWithMarker(
               request.subject.command ??
-              request.subject.path ??
-              request.subject.host ??
-              request.toolName
-            ).slice(0, 512),
-            ...(request.rawArgs ? { detail: request.rawArgs.slice(0, 16_384) } : {}),
+                request.subject.path ??
+                request.subject.host ??
+                request.toolName,
+              512,
+              { marker: "...", reserve: 3, trimEnd: false },
+            ),
+            ...(request.rawArgs
+              ? {
+                  detail: truncateWithMarker(request.rawArgs, 16_384, {
+                    marker: "...",
+                    reserve: 3,
+                    trimEnd: false,
+                  }),
+                }
+              : {}),
             toolName: request.toolName,
             toolCallId: request.toolCallId,
             severity: "warning",
@@ -431,6 +448,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           })),
         ];
         lifecycle.emitExecutionPhaseOnce("context", { phase: "context_assembled" });
+        const priorGap = session.fold.pendingGap?.next;
         turn = await session.sendUserTurn({
           input,
           ...(params.thinkLevel
@@ -485,9 +503,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               update: {
                 message: committed.message,
                 messageId: committed.messageId,
-                ...(committed.anchor
-                  ? { messageSeq: committed.anchor.activeMessagePosition + 1 }
-                  : {}),
+                ...(committed.anchor ? { anchor: committed.anchor } : {}),
                 runId: params.runId,
                 ...(committed.message.role === "assistant" ? { assistantItemIds: [itemId] } : {}),
               },
@@ -499,6 +515,15 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         const result = await consumeTurn(turn, params, recordNativeGroup, session.fold.items);
         text = result.visibleText;
         lastToolError = result.lastToolError;
+        nativeViewIncomplete = !session.fold.current && session.fold.pendingGap?.next !== priorGap;
+        await observeMuseViewCompleteness({
+          incomplete: nativeViewIncomplete,
+          params,
+          outcome: result.outcome,
+          interrupted: Boolean(failure) || aborted,
+          logger: options.logger,
+          assertCurrent: assertDispatchActive,
+        });
         if (result.outcome.kind !== "completed") {
           throw new Error(`Muse turn ended without a terminal result (${result.outcome.kind}).`);
         }
@@ -600,12 +625,12 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         sessionIdUsed: params.sessionId,
         sessionFileUsed: params.sessionFile,
         yieldDetected: false,
-        replayMetadata: {
-          replaySafe:
-            !failure && !params.initialReplayState?.replayInvalid && toolMetas.length === 0,
-          hadPotentialSideEffects:
-            params.initialReplayState?.hadPotentialSideEffects === true || toolMetas.length > 0,
-        },
+        replayMetadata: museReplayMetadata({
+          incomplete: nativeViewIncomplete,
+          failure,
+          initialReplayState: params.initialReplayState,
+          toolCount: toolMetas.length,
+        }),
       };
     });
     inFlight.add(operation);

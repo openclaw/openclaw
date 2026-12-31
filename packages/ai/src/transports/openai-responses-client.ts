@@ -3,8 +3,18 @@ import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@op
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
-import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
-import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
+import {
+  codeModeToolSurfaceObserver,
+  providerRequestObservation,
+  providerSnapshotText,
+  providerToolResultObserver,
+} from "../provider-options.js";
+import { projectProviderMessages } from "../provider-transcript-transform.js";
+import {
+  PROVIDER_MODEL_INPUT,
+  PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
+} from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
@@ -14,11 +24,7 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
-import {
-  modelRequestBodyState,
-  prepareModelRequestBody,
-  registerAudioInputStream,
-} from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -69,6 +75,7 @@ import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
 } from "./openai-responses-replay-internal.js";
+import { resolveResponsesAudioHandoff } from "./openai-responses-replay-messages-internal.js";
 import { createResponsesRequestFetch } from "./openai-responses-request-fetch.js";
 import {
   responsesRequestLifecycle,
@@ -122,6 +129,7 @@ function createResponsesTransportExecutor(config: {
   firstEventTimeoutMs?: number;
   streamRequest?: boolean;
   httpContinuation?: boolean;
+  trackCredentialContinuity?: boolean;
   createClient: (
     model: Model,
     apiKey: string,
@@ -155,20 +163,10 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        if (
-          (websocketMode || persistent) &&
-          options &&
-          modelRequestBodyState(options).requireHttp
-        ) {
-          throw new Error(
-            "This request requires the HTTP Responses transport without persistent reasoning.",
-          );
-        }
-        const encodeBody = prepareModelRequestBody(
-          websocketMode ? undefined : options,
-          undefined,
-          "service_tier",
-        );
+        // Preparing an encoder defers final policy to HTTP. A socket needs it
+        // at payload time, so only bind its HTTP encoder if recovery uses it.
+        const prepareHttpBody = () => prepareModelRequestBody(options, undefined, "service_tier");
+        const encodeBody = websocketMode ? undefined : prepareHttpBody();
         const turnState = resolveProviderTransportTurnState(model, {
           sessionId: options?.sessionId,
           turnId: randomUUID(),
@@ -208,6 +206,10 @@ function createResponsesTransportExecutor(config: {
         const fetchOverride = withOpenAIErrorResponseHook(
           createResponsesRequestFetch(model, {
             stream: config.streamRequest,
+            matchesSelectedBearer:
+              config.trackCredentialContinuity && options?.apiKey
+                ? (bearer) => bearer === getAiTransportHost().resolveSecretSentinel(apiKey)
+                : undefined,
             lifecycle: requestLifecycle,
             onSseComment: () =>
               notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
@@ -216,12 +218,19 @@ function createResponsesTransportExecutor(config: {
           model,
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
+        const requestObservation = providerRequestObservation.get(options);
+        requestObservation?.onEndpoint?.(client.baseURL);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
-        const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
+        const astraModel = "gpt-6-astra";
+        const nativeAstra = nativeEndpoint && model.id === astraModel;
         const asyncToolExecutionEligible =
           nativeAstra &&
           options?.asyncToolExecution === true &&
           !responsesOptions?.openclawCodeModeToolSurface;
+        const allowAsyncTools = (request: ReturnType<typeof config.buildRequest>) =>
+          asyncToolExecutionEligible &&
+          request.model === astraModel &&
+          request.multi_agent?.enabled !== true;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
           const validatePayload =
@@ -290,12 +299,7 @@ function createResponsesTransportExecutor(config: {
             );
             assertCodeModeResponsesToolSurface(params, visibleToolNames, allowedHostedToolTypes);
           }
-          if (
-            asyncToolExecutionEligible &&
-            params.model === "gpt-6-astra" &&
-            params.multi_agent?.enabled !== true &&
-            params.tools
-          ) {
+          if (allowAsyncTools(params) && params.tools) {
             const synchronousTools = new Set(
               context.tools?.flatMap((tool) => (tool.async === false ? [tool.name] : [])),
             );
@@ -307,11 +311,25 @@ function createResponsesTransportExecutor(config: {
           }
           return params;
         };
-        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, requestContext = context) =>
+        let requestContext = context;
+        const handoff = resolveResponsesAudioHandoff(model.api, context, responsesOptions);
+        if (handoff) {
+          const providerContext = await handoff;
+          if (providerContext !== context) {
+            requestContext = {
+              ...providerContext,
+              messages: projectProviderMessages(providerContext.messages, {
+                ...model,
+                input: responsesOptions?.[PROVIDER_MODEL_INPUT] ?? model.input,
+              }),
+            };
+          }
+        }
+        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, source = requestContext) =>
           prepareRequest(
             config.buildRequest(
               model,
-              requestContext,
+              source,
               responsesOptions,
               turnState?.metadata,
               replayMode,
@@ -320,10 +338,7 @@ function createResponsesTransportExecutor(config: {
           );
         const buildItemConflictRequest = () => itemRecovery.retry(buildRequest);
         let params = await buildRequest();
-        const asyncTools =
-          asyncToolExecutionEligible &&
-          params.model === "gpt-6-astra" &&
-          params.multi_agent?.enabled !== true;
+        const asyncTools = allowAsyncTools(params);
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
         const httpContinuationEligible =
           config.httpContinuation &&
@@ -337,6 +352,7 @@ function createResponsesTransportExecutor(config: {
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
           missingDeadline: responsesOptions?.missingCompactedDeadline,
+          cachePrewarm: responsesOptions?.cachePrewarm,
           messages: context.messages,
         });
         if (
@@ -432,7 +448,7 @@ function createResponsesTransportExecutor(config: {
             model,
             encodeBody: encodeCompactedBody
               ? (payload) => encodeCompactedBody(projectJsonValue(payload, "", new Map()))
-              : encodeBody,
+              : (encodeBody ?? prepareHttpBody()),
             observePrompt,
             initialAttemptKind,
             initialTierCeiling,
@@ -514,14 +530,12 @@ function createResponsesTransportExecutor(config: {
               callerSignal: options?.signal,
               degradeCooldownMs: websocketSessionPolicy?.degradeCooldownMs,
               onActiveResponse:
-                nativeAstra && params.model === "gpt-6-astra"
-                  ? options?.onActiveResponse
-                  : undefined,
+                nativeAstra && params.model === astraModel ? options?.onActiveResponse : undefined,
               steeringInput: (messages) =>
                 projectResponsesSteeringInput(params, () =>
                   buildRequest(undefined, {
-                    ...context,
-                    messages: [...context.messages, ...messages],
+                    ...requestContext,
+                    messages: [...requestContext.messages, ...messages],
                   }),
                 ),
             });
@@ -576,13 +590,14 @@ function createResponsesTransportExecutor(config: {
         } else {
           responseStream = await createSseStream();
         }
+        let terminalAt: number;
         try {
           const acceptedResponseStream = withResponsesRequestAcceptance(
             responseStream,
             requestLifecycle,
             transport === "websocket" ? websocketSignal : firstEvent.signal,
           );
-          const terminal = await processResponsesStream(
+          const result = await processResponsesStream(
             acceptedResponseStream,
             output,
             stream,
@@ -610,9 +625,13 @@ function createResponsesTransportExecutor(config: {
               asyncToolExecution: asyncTools,
               getResponseHeaders: () => responseHeaders,
               onProviderToolResult: providerToolResultObserver.get(options),
+              requestObservation,
+              projectSnapshotText: providerSnapshotText.get(options),
               ...responseModelTracker.terminalOptions,
             },
           );
+          terminalAt = result.terminalAt;
+          const terminal = result.response;
           finishWebSocket?.();
           if (options?.signal?.aborted) {
             throw transportAbortError(options.signal);
@@ -650,7 +669,7 @@ function createResponsesTransportExecutor(config: {
             `[responses] completed provider=${model.provider} api=${model.api} model=${model.id} ` +
             `transport=${transport} elapsedMs=${Date.now() - requestStartedAt}`,
         );
-        finalizeTransportStream({ stream, output, signal: options?.signal });
+        finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
       } catch (error) {
         itemRecovery.reject(error);
         if (requestLifecycle) {
@@ -680,9 +699,10 @@ function createResponsesTransportExecutor(config: {
 }
 
 export function createOpenAIResponsesTransportStreamFn(): StreamFn {
-  const stream = createResponsesTransportExecutor({
+  return createResponsesTransportExecutor({
     streamRequest: true,
     httpContinuation: true,
+    trackCredentialContinuity: true,
     createClient: async (...args) => {
       const { createOpenAIResponsesClient } =
         await import("../providers/openai-provider-client.js");
@@ -695,7 +715,6 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
         applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),
   });
-  return registerAudioInputStream(stream, "openai-responses");
 }
 
 export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {

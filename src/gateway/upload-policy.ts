@@ -51,6 +51,7 @@ function hasInlineMessageMedia(params: Record<string, unknown>): boolean {
 
 export function isGatewayUploadRequest(method: string, params: unknown): boolean {
   switch (method) {
+    case "chat.imageUpload":
     case "chat.videoUpload":
     case "terminal.upload":
     case "users.setAvatar":
@@ -67,7 +68,6 @@ export function isGatewayUploadRequest(method: string, params: unknown): boolean
     case "mcp.app.formResource":
       return params.action === "upload";
     case "chat.send":
-      return params.dictationAudio !== undefined || hasAttachments(params);
     case "agent":
     case "sessions.create":
     case "sessions.send":

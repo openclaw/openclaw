@@ -22,7 +22,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     { message?: unknown; status?: "missing" | "oversized" }
   >();
 
-  protected abstract loadOlderMessages(): Promise<boolean>;
+  protected abstract loadOlderMessagesForNavigation(): Promise<boolean>;
 
   private synchronizeReplyMessages(): void {
     const messages = this.state?.chatMessages;
@@ -95,8 +95,8 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   }
 
   revealHistoryRetry(): void {
-    this.transcript.scrollToOffset(0, ({ scrollTop }) => {
-      this.transcriptScrollTop = scrollTop;
+    this.transcript.scrollToOffset(0, () => {
+      this.transcriptEndDistance = null;
     });
   }
 
@@ -118,17 +118,35 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.activeReplyNavigation = navigation;
     this.replyNavigationSessionKey = sessionKey;
     this.replyNavigationId = messageId;
-    const current = () =>
-      this.activeReplyNavigation === navigation &&
-      this.state === state &&
-      areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
-      state.currentSessionId === currentSessionId;
+    const current = (destination?: URL) => {
+      if (
+        this.activeReplyNavigation !== navigation ||
+        this.state !== state ||
+        !areUiSessionKeysEquivalent(state.sessionKey, sessionKey) ||
+        state.currentSessionId !== currentSessionId
+      ) {
+        return false;
+      }
+      if (!destination) {
+        return true;
+      }
+      const match = this.context.router.getState().matches[0];
+      const data = asOptionalRecord(match?.data);
+      return (
+        match?.location.pathname === destination.pathname &&
+        match.location.search === destination.search &&
+        match.routeId === this.routeFace &&
+        data?.kind === "session" &&
+        typeof data.sessionKey === "string" &&
+        areUiSessionKeysEquivalent(data.sessionKey, sessionKey)
+      );
+    };
     try {
       const { revealOriginalMessage } = await retryControlUiImport(
         () => import("./reveal-original-message.ts"),
       );
       await revealOriginalMessage(this, state, messageId, route, current, () =>
-        this.loadOlderMessages(),
+        this.loadOlderMessagesForNavigation(),
       );
     } finally {
       if (this.activeReplyNavigation === navigation) {

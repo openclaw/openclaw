@@ -60,6 +60,46 @@ const scope = (
 ) => resolveConfiguredScopeHash({ workspaceDir: "/tmp/workspace", extraPaths, multimodal });
 
 describe("memory reindex state", () => {
+  it("limits identity rebuilds to confirmed predecessor settings and matching content", () => {
+    const model = "old-instance";
+    const cacheKeyData = { provider: "openai", model };
+    const documentPrefix = "passage: ";
+    const [previous] = resolveMemoryIndexProviderIdentities({
+      provider: { id: "openai", model },
+      cacheKeyData,
+      documentPrefix,
+    });
+    const params = createIdentityParams({
+      meta: createMeta({ model, providerKey: previous?.providerKey }),
+      providerRebuildFrom: { model, cacheKeyData },
+      documentPrefix,
+    });
+    const check = (overrides: Partial<typeof params> = {}) =>
+      resolveMemoryIndexIdentityState({ ...params, ...overrides });
+    expect(check()).toMatchObject({
+      status: "mismatched",
+      owner: "openclaw",
+      code: "embedding_weights",
+      versionOrder: "older",
+      lexicalCompatible: true,
+    });
+    for (const change of [
+      { configuredSources: ["memory", "sessions"] as MemorySource[] },
+      { configuredScopeHash: "different" },
+      { chunkTokens: params.chunkTokens + 1 },
+      { chunkOverlap: params.chunkOverlap + 1 },
+      { ftsTokenizer: "trigram" },
+      { documentPrefix: "" },
+      { providerKeyKnown: false },
+      { provider: { id: "other", model: "mock-embed-v1" } },
+      { providerRebuildFrom: undefined },
+    ]) {
+      const state = check(change);
+      expect(state).toMatchObject({ status: "mismatched", owner: "configuration", code: "model" });
+      expect(canRepairIndexConfiguration(state, params.meta)).toBe(false);
+    }
+  });
+
   it("rebuilds an index only for a changed or previously unknown weight digest in the same settings", () => {
     const provider = { id: "local", model: "https://models.example/model.gguf" };
     const key = (weightsSha256?: string, dimensions = 768) =>
@@ -276,6 +316,13 @@ describe("memory reindex state", () => {
       code,
       owner: "configuration",
     });
+    const mixed = createIdentityParams({
+      ...params,
+      configuredSources: ["memory", "sessions"],
+      configuredScopeHash: "added-folder",
+    });
+    const state = resolveMemoryIndexIdentityState(mixed);
+    expect(canRepairIndexConfiguration(state, mixed.meta)).toBe(false);
   });
 
   it("retains the primary provider identity when its model is empty", () => {
@@ -323,6 +370,7 @@ describe("memory reindex state", () => {
       reason: "index scope changed",
       code: "scope",
       owner: "configuration",
+      scopeOnly: true,
     });
     expect(resolveMemoryIndexIdentityState({ ...params, vectorReady: true })).toEqual({
       status: "mismatched",
@@ -416,7 +464,13 @@ describe("memory reindex state", () => {
         meta: createMeta({ scopeHash: firstScopeHash }),
         configuredScopeHash: secondScopeHash,
       }),
-    ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
+    ).toMatchObject({ status: "mismatched", code: "scope", scopeOnly: true });
+    expect(
+      identity({
+        meta: createMeta({ scopeHash: firstScopeHash, chunkTokens: 1 }),
+        configuredScopeHash: secondScopeHash,
+      }),
+    ).not.toHaveProperty("scopeOnly");
   });
 
   it("keeps the default scope and invalidates it only for opted-in exclusions", () => {
@@ -488,13 +542,32 @@ describe("memory reindex state", () => {
     );
   });
 
-  it("marks identity dirty when configured sources add sessions", () => {
-    expect(identity({ configuredSources: ["memory", "sessions"] })).toMatchObject({
+  it("can add sessions to notes but cannot reuse notes for a sessions-only index", () => {
+    expect(identity({ configuredSources: ["memory", "sessions"] })).toEqual({ status: "valid" });
+    expect(identity({ configuredSources: ["sessions"] })).toMatchObject({
       status: "mismatched",
       code: "sources",
       owner: "configuration",
     });
   });
+
+  it.each([
+    { sources: ["memory", "sessions"], hasIndexedSessions: false, rebuilds: true },
+    { sources: ["memory"], hasIndexedSessions: true, rebuilds: false },
+    { sources: ["memory", "sessions"], hasIndexedSessions: true, rebuilds: false },
+  ] as const)(
+    "rebuilds for chats only unless the index holds chats (saved $sources, chats indexed: $hasIndexedSessions)",
+    ({ sources, hasIndexedSessions, rebuilds }) => {
+      const params = createIdentityParams({
+        meta: createMeta({ sources: [...sources] }),
+        configuredSources: ["sessions"],
+        hasIndexedSessions,
+      });
+      const state = resolveMemoryIndexIdentityState(params);
+      expect(state).toMatchObject({ status: "mismatched", code: "sources" });
+      expect(canRepairIndexConfiguration(state, params.meta)).toBe(rebuilds);
+    },
+  );
 
   it("marks identity dirty when multimodal settings change", () => {
     const firstScopeHash = scope(["/tmp/workspace/media"]);

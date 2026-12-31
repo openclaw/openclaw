@@ -9,13 +9,13 @@ export type ChatAttachmentControlsProps = {
   suggestionComposer?: boolean;
   uploadConfig?: ApplicationConfigCapability;
   attachmentLimits?: ChatAttachmentLimits;
-  selectionContextOnly?: boolean;
   commentsEditable?: boolean;
   attachmentReads?: ChatAttachmentReadLifecycle;
   attachments?: ChatAttachment[];
   disabled?: boolean;
   cameraActive?: boolean;
   imagesOnly?: boolean;
+  recordingTarget?: () => ChatAttachment["recordingTarget"];
   getAttachments?: () => ChatAttachment[];
   draft?: string;
   getDraft?: () => string;

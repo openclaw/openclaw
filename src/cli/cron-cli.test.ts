@@ -529,11 +529,13 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
       "--system-event": "hi",
       "--webhook": " https://example.invalid/openclaw ",
       "--keep-after-run": true,
+      "--lifetime": "lasting",
     },
     "Reminder",
   );
   expect(params).toMatchObject({
     name: "Reminder",
+    lifetime: "lasting",
     sessionTarget: "main",
     deleteAfterRun: false,
     schedule: { kind: "at", at: "2026-05-25T00:30:00.000Z" },
@@ -548,6 +550,27 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
     bestEffort: undefined,
   });
   expect(defaultRuntime.error).not.toHaveBeenCalled();
+});
+
+it("leaves main messages without delivery unless requested", async () => {
+  const job = await namedAdd("--session", "main", "--message", "report");
+  expect(job.delivery).toBeUndefined();
+});
+
+it.each([
+  ["announce", []],
+  ["none", ["--no-deliver"]],
+  ["webhook", ["--webhook", "https://example.invalid/hook"]],
+] as const)("uses %s for best-effort main messages with %j", async (mode, args) => {
+  const job = await namedAdd(
+    "--session",
+    "main",
+    "--message",
+    "report",
+    "--best-effort-deliver",
+    ...args,
+  );
+  expect(job.delivery).toEqual(expect.objectContaining({ mode, bestEffort: true }));
 });
 
 it("creates exact system events with a tool allowlist", async () => {
@@ -713,6 +736,7 @@ it("updates configured agent payload fields", async () => {
 });
 
 it.each([
+  ["marks a job as temporary", ["--lifetime", "temporary"], { lifetime: "temporary" }],
   [
     "sets agent routing",
     ["--agent", " Ops ", "--session", "SESSION:Project-Alpha"],
@@ -799,6 +823,20 @@ it("replaces a cron expression and stagger while retaining its timezone", async 
 });
 
 it.each([
+  { args: [], cwd: "/srv/project" },
+  { args: ["--on-exit-cwd", "/srv/other"], cwd: "/srv/other" },
+])("replaces an on-exit command with cwd $cwd from $args", async ({ args, cwd }) => {
+  expect(
+    await editSchedule(
+      { kind: "on-exit", command: "./watch.sh", cwd: "/srv/project" },
+      "--on-exit",
+      "./watch-v2.sh",
+      ...args,
+    ),
+  ).toEqual({ schedule: { kind: "on-exit", command: "./watch-v2.sh", cwd } });
+});
+
+it.each([
   { args: ["--stream-match", "^updated:"], match: "^updated:" },
   { args: ["--stream-mode", "match"], match: "^ready:" },
 ])("merges stream replacement metadata $args", async ({ args, match }) => {
@@ -852,6 +890,15 @@ it.each([
     "require an agentTurn job or a non-main command or script job with delivery",
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
+  [
+    [...CREATE, "--every", "10m", "--command-argv", '["true"]', "--command-env", "FOO"],
+    "--command-env must be NAME=VALUE",
+  ],
+  [[...AGENT_ADD, "--agent", "客服"], "openclaw agents list"],
+  [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
+  [[...EDIT, "--agent", "support 客服"], "openclaw agents list"],
+  [[...EDIT, "--agent", "客服"], "openclaw agents list"],
+  [["automations", "list", "--agent", "客服"], "openclaw agents list"],
   [["cron", "list", "--agent", "   "], "--agent must not be blank"],
   [["cron", "runs", "--id", "job-1", "--run-id", "   "], "--run-id must not be blank"],
   [
@@ -861,6 +908,8 @@ it.each([
   [["cron", "show", "   "], "Missing job id"],
   [["cron", "run", "job-1", "--wait", "--poll-interval", "0ms"], "invalid --poll-interval"],
   [[...EVENT_ADD, "--stagger", "1m", "--exact"], "Choose either --stagger or --exact"],
+  [[...CREATE, "--at", "2031-01-05T09:00", "--tz", "", "--message", "hi"], "Invalid --tz"],
+  [[...EDIT, "--at", "2031-01-05T09:00", "--tz", "   "], "Invalid --tz"],
   [
     [...CREATE, "--every", "10m", "--stagger", "30s", "--system-event", "tick"],
     "--stagger/--exact are only valid for cron schedules",

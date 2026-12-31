@@ -10,6 +10,13 @@ import {
 describe("doctor session sqlite explicit store owner", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+  it.each(["", "   "])("rejects a blank explicit store %j before target discovery", (store) => {
+    const options = { store, agent: "main", cfg: {}, env: {} };
+    expect(() => resolveDoctorSessionSqliteTargets({ ...options, mode: "dry-run" })).toThrow(
+      "--session-sqlite-store must not be empty",
+    );
+  });
+
   it("uses the requested agent when an explicit store path is supplied", () => {
     const root = tempDirs.make("openclaw-doctor-agent-");
     const store = path.join(root, "sessions.json");
@@ -38,7 +45,7 @@ describe("doctor session sqlite explicit store owner", () => {
         resolveDoctorSessionSqliteTargets({ mode, agent: "main", cfg, env }).targets,
       ).toHaveLength(1);
 
-      for (const invalidAgent of ["客服", "---", "🚀"] as const) {
+      for (const invalidAgent of ["客服", "---", "🚀", `_${"a".repeat(62)}-b`] as const) {
         expect(() =>
           resolveDoctorSessionSqliteTargets({ mode, agent: invalidAgent, cfg, env }),
         ).toThrow(`Unknown agent id "${invalidAgent}"`);
@@ -57,7 +64,7 @@ describe("doctor session sqlite explicit store owner", () => {
   it("does not synthesize a main entry when --store is paired with an empty or unrepresentable --agent", () => {
     const root = tempDirs.make("openclaw-doctor-store-invalid-");
     const store = path.join(root, "sessions.json");
-    for (const badAgent of ["", "   ", "客服"] as const) {
+    for (const badAgent of ["", "   ", "客服", `_${"a".repeat(62)}-b`] as const) {
       const cfg = resolveDoctorSessionSqliteConfig({
         mode: "import",
         store,
@@ -96,25 +103,5 @@ describe("doctor session sqlite explicit store owner", () => {
     });
     expect(report.targets).toHaveLength(1);
     expect(report.targets[0]?.agentId).toBe("work");
-  });
-
-  it("avoids double-normalizing the explicit selector in no-store inspect mode", () => {
-    const root = tempDirs.make("openclaw-doctor-no-double-norm-");
-    const rawAgent = `_${"a".repeat(62)}-b`;
-    const customStore = path.join(root, "custom-sessions.json");
-    const cfg = {
-      session: { store: customStore },
-      agents: { entries: { main: {} } },
-    };
-    const env = { ...process.env, OPENCLAW_STATE_DIR: root };
-
-    const report = resolveDoctorSessionSqliteTargets({
-      mode: "inspect",
-      agent: rawAgent,
-      cfg,
-      env,
-    });
-    expect(report.targets).toHaveLength(1);
-    expect(report.targets[0]?.agentId).toBe(`_${"a".repeat(62)}-`);
   });
 });

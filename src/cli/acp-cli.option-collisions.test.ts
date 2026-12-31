@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
+import { redactSensitiveText } from "../logging/redact.js";
 import { ExitError } from "../runtime.js";
 import { withTempSecretFiles } from "../test-utils/secret-file-fixture.js";
 import { registerAcpCli } from "./acp-cli.js";
@@ -72,9 +73,10 @@ it("rejects mixed password flags and file flags", async () => {
 it("warns when inline secret flags are used", async () => {
   await parseAcp(["--token", "tok_inline", "--password", "pw_inline"]);
 
+  const messages = errors().map((message) => redactSensitiveText(message, { mode: "tools" }));
   for (const flag of ["token", "password"]) {
-    expect(errors()).toContain(
-      `Warning: --${flag} can be exposed via process listings. Prefer --${flag}-file or environment variables.`,
+    expect(messages).toContain(
+      `Warning: process listings can expose the value of --${flag}. Prefer --${flag}-file or environment variables.`,
     );
   }
 });

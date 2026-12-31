@@ -1,8 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { withGatewayRecoveryDatabase } from "../cli/update-cli/update-command-database-engine.js";
+import { resolveConfigPath } from "../config/paths.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
+import { resolveRealpathOrAbsolute as canonical } from "../infra/boundary-path.js";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import {
+  activeGitReleaseLauncherPrefix,
+  servingGitReleaseSlot,
+} from "../infra/git-release-paths.js";
 import { sendUpdateResultTelemetry } from "../infra/update-result-telemetry.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -22,14 +29,8 @@ async function readLegacyTrial(prefix: string) {
   const text = await fs
     .readFile(path.join(prefix, "releases", ".trial"), "utf8")
     .catch(ignoreMissingPath);
-  if (text === undefined) {
-    return null;
-  }
-  try {
-    return legacyTrialSchema.safeParse(JSON.parse(text)).data;
-  } catch {
-    return undefined; // Malformed JSON: JSON.parse throws only SyntaxError.
-  }
+  const record = text === undefined ? null : safeParseJsonRecord(text);
+  return record && legacyTrialSchema.safeParse(record).data;
 }
 
 async function matchesSelectedRelease(root: string, target: string, prefix: string) {
@@ -48,20 +49,24 @@ async function matchesSelectedRelease(root: string, target: string, prefix: stri
   );
 }
 
+async function selectedTrial(root: string, buildId: string | null, prefix: string) {
+  const trial = await readLegacyTrial(prefix);
+  return trial &&
+    trial.version === VERSION &&
+    trial.buildId === buildId &&
+    (await matchesSelectedRelease(root, trial.target, prefix))
+    ? trial
+    : undefined;
+}
+
 export async function prepareLegacyTrialRun(
   runId: string,
   root: string,
   assertCurrent: () => void,
   env = { ...process.env },
 ) {
-  const prefix = resolvePrefix(env);
-  const trial = await readLegacyTrial(prefix);
-  if (
-    !trial ||
-    trial.version !== VERSION ||
-    trial.buildId !== resolveRuntimeServiceBuildId() ||
-    !(await matchesSelectedRelease(root, trial.target, prefix))
-  ) {
+  const trial = await selectedTrial(root, resolveRuntimeServiceBuildId(), resolvePrefix(env));
+  if (!trial) {
     return;
   }
   const context = captureOpenClawStateWorkerContext({ env });
@@ -82,36 +87,14 @@ export async function prepareLegacyTrialRun(
   );
 }
 
-export async function captureLegacyTrial(
-  root: string | null,
-  buildId: string | null,
-): Promise<LegacyTrial | undefined> {
-  if (!root || !buildId) {
-    return undefined;
-  }
-  const prefix = resolvePrefix();
-  const trial = await readLegacyTrial(prefix);
-  if (
-    !trial ||
-    trial.attempts < 1 ||
-    trial.version !== VERSION ||
-    trial.buildId !== buildId ||
-    !(await matchesSelectedRelease(root, trial.target, prefix))
-  ) {
-    return undefined;
-  }
-  return trial;
+export async function captureLegacyTrial(root: string | null, buildId: string | null) {
+  const prefix = activeGitReleaseLauncherPrefix() ?? resolvePrefix();
+  const trial = root && buildId ? await selectedTrial(root, buildId, prefix) : undefined;
+  return trial?.attempts ? trial : undefined;
 }
 
-export async function disarmLegacyTrial(
-  root: string | null,
-  buildId: string | null,
-  trial: LegacyTrial,
-): Promise<LegacyTrialReceipt | undefined> {
-  if (!root || trial.buildId !== buildId) {
-    return undefined;
-  }
-  const prefix = resolvePrefix();
+export async function disarmLegacyTrial(root: string, trial: LegacyTrial) {
+  const prefix = activeGitReleaseLauncherPrefix() ?? resolvePrefix();
   if (!(await matchesSelectedRelease(root, trial.target, prefix))) {
     return undefined;
   }
@@ -123,11 +106,18 @@ export async function disarmLegacyTrial(
   if (current) {
     await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });
   }
-  return receipt;
+  const local =
+    canonical(prefix) === canonical(resolvePrefix()) &&
+    (!trial.config || canonical(trial.config) === canonical(resolveConfigPath(process.env)));
+  const env = local
+    ? { ...process.env }
+    : { OPENCLAW_STATE_DIR: path.dirname(prefix), OPENCLAW_CONFIG_PATH: trial.config };
+  const recover = () => recoverLegacyTrialRun(receipt, env);
+  return { prefix, recover: local ? recover : () => withGatewayRecoveryDatabase(env, recover) };
 }
 
-export async function recoverLegacyTrialRun(receipt: LegacyTrialReceipt): Promise<boolean> {
-  const context = captureOpenClawStateWorkerContext();
+async function recoverLegacyTrialRun(receipt: LegacyTrialReceipt, env: NodeJS.ProcessEnv) {
+  const context = captureOpenClawStateWorkerContext({ env });
   const result = await persistInterruptedUpdateObservationAsync(context, {
     legacyReady: receipt,
     detail: "The selected legacy Git release is core-ready after its original updater exited.",

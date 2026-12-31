@@ -50,6 +50,7 @@ export function createSubagentKillAcceptance(params: {
       });
     }
   };
+  let admissionReleased = false;
   const drain = async (release: Promise<void>, isInterrupted: () => boolean): Promise<boolean> => {
     let acceptanceFailure: { error: unknown } | undefined;
     try {
@@ -60,7 +61,9 @@ export function createSubagentKillAcceptance(params: {
     let released: boolean;
     try {
       released = await waitForSessionControllerSettlement(
-        release,
+        release.then(() => {
+          admissionReleased = true;
+        }),
         SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
       );
     } catch (error) {
@@ -152,6 +155,9 @@ export function createSubagentKillAcceptance(params: {
     accept,
     drain,
     finish,
+    get admissionReleased() {
+      return admissionReleased;
+    },
     get preparationFailed() {
       return acceptedPreparationFailure !== undefined;
     },

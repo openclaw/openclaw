@@ -20,17 +20,13 @@ type RetiredMemoryContract = {
     preview: string[];
     apply(): Promise<Result>;
   }>;
-  reportReview(
-    dir: string,
-    context: PluginDoctorStateMigrationContext,
-  ): {
-    matches(relative: string, hash: string): Promise<boolean>;
-    pending(): Promise<Map<string, string>>;
-    settle(relative: string, hash: string): Promise<void>;
-  };
 };
 
-export function retiredMemoryOwner(env: NodeJS.ProcessEnv) {
+export async function planRetiredMemoryStartup(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): Promise<DoctorStartupMigration | undefined> {
+  const databasePath = resolveOpenClawStateSqlitePath(env);
   const contract = loadBundledPluginPublicArtifactModuleFromCandidatesSync<RetiredMemoryContract>({
     dirName: "memory-core",
     artifactCandidates: ["doctor-contract-api.js"],
@@ -47,25 +43,12 @@ export function retiredMemoryOwner(env: NodeJS.ProcessEnv) {
     openPluginStateKeyedStore: (options) =>
       createPluginStateKeyedStore("memory-core", { ...options, env }),
   };
-  return {
-    plan: (config: OpenClawConfig) => contract.planRetiredMemoryState({ config, env, context }),
-    reports: (workspaceDir: string) => contract.reportReview(workspaceDir, context),
-  };
-}
-
-export async function planRetiredMemoryStartup(
-  cfg: OpenClawConfig,
-  env: NodeJS.ProcessEnv,
-): Promise<DoctorStartupMigration | undefined> {
-  const databasePath = resolveOpenClawStateSqlitePath(env);
-  const owner = retiredMemoryOwner(env);
-  if (!owner) {
-    return undefined;
-  }
-  const plan = await owner.plan(cfg);
+  const planState = () => contract.planRetiredMemoryState({ config: cfg, env, context });
+  const plan = await planState();
   let prepared = false;
   async function prepareBackup() {
     const changes: string[] = [];
+    const warnings: string[] = [];
     if (!plan.databaseWork) {
       return { changes, warnings: [] };
     }
@@ -88,6 +71,7 @@ export async function planRetiredMemoryStartup(
           env,
           databasePaths: pending,
           pendingDatabasePaths: pending,
+          onPostgresCleanupWarning: (warning) => warnings.push(warning),
         });
         if (backup.warnings.length) {
           throw new Error(backup.warnings.join("\n"));
@@ -96,7 +80,7 @@ export async function planRetiredMemoryStartup(
         prepared = true;
       }
     }
-    return { changes, warnings: [] };
+    return { changes, warnings };
   }
   return {
     id: "retired-memory-state",
@@ -105,7 +89,7 @@ export async function planRetiredMemoryStartup(
     fileTargets: plan.files.map((file) => ({ path: file, engine: "file" as const })),
     prepareBackup,
     async apply() {
-      const current = await owner.plan(cfg);
+      const current = await planState();
       if (
         (current.databaseWork && !plan.databaseWork) ||
         current.databases.some((db) => !plan.databases.includes(db)) ||
@@ -113,9 +97,12 @@ export async function planRetiredMemoryStartup(
       ) {
         throw new Error("Retired memory sources changed after backup planning. Retry startup.");
       }
-      const { changes } = await prepareBackup();
+      const { changes, warnings } = await prepareBackup();
       const result = await current.apply();
-      return { changes: [...changes, ...result.changes], warnings: result.warnings };
+      return {
+        changes: [...changes, ...result.changes],
+        warnings: [...warnings, ...result.warnings],
+      };
     },
   };
 }

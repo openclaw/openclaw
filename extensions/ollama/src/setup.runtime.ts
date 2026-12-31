@@ -3,6 +3,7 @@ import type { ProviderAuthMethod, ProviderPlugin } from "openclaw/plugin-sdk/plu
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
+import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "openclaw/plugin-sdk/provider-model-shared";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -12,6 +13,7 @@ import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
+  OLLAMA_DEFAULT_CONTEXT_WINDOW,
   OLLAMA_DEFAULT_MODEL,
   resolveOllamaSetupDefaultBaseUrl,
 } from "./defaults.js";
@@ -35,7 +37,7 @@ import {
 import {
   applyOllamaSetupLimits,
   buildOllamaModelsConfig,
-  createOllamaSetupModelLookup,
+  createOllamaModelLookup,
   findAvailableOllamaModelName,
   inspectOllamaModelsForSetup,
   mergeUniqueModelNames,
@@ -59,6 +61,7 @@ const OLLAMA_HOSTED_BASE_URL_MESSAGE =
 type OllamaSetupOptions = {
   customBaseUrl?: string;
   customModelId?: string;
+  reset?: boolean;
 };
 
 type OllamaInteractiveMode = "cloud-local" | "local-only";
@@ -143,7 +146,7 @@ function applyOllamaProviderConfig(
       ? existing
       : undefined;
   const providerMaxTokens = current?.maxTokens;
-  const configuredModel = createOllamaSetupModelLookup(current?.models ?? [], baseUrl);
+  const configuredModel = createOllamaModelLookup(current?.models ?? [], baseUrl);
   return {
     ...cfg,
     models: {
@@ -158,13 +161,20 @@ function applyOllamaProviderConfig(
           // Auth patches keep omitted fields. Clear the old default explicitly
           // when setup connects to a different server.
           ...(existing?.maxTokens !== undefined ? { maxTokens: providerMaxTokens } : {}),
-          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) =>
-            applyOllamaSetupLimits(model, baseUrl, {
+          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) => {
+            if (
+              OLLAMA_SUGGESTED_MODELS_LOCAL.includes(model.id) &&
+              !discoveredModelsByName?.has(model.id)
+            ) {
+              const saved = existing?.models?.find((row) => row.id === model.id);
+              model.input = saved?.input ?? model.input;
+            }
+            return applyOllamaSetupLimits(model, baseUrl, {
               configuredModel: configuredModel(model.id),
               providerApi: current?.api,
               providerMaxTokens,
-            }),
-          ),
+            });
+          }),
         },
       },
     },
@@ -330,6 +340,18 @@ export async function promptAndConfigureOllama(params: {
   };
 }
 
+async function filterSignedOutOllamaCloudModels(
+  baseUrl: string,
+  models: OllamaTagModel[],
+): Promise<OllamaTagModel[]> {
+  const needsCloud = (model: OllamaTagModel) =>
+    isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
+  if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
+    return models.filter((model) => !needsCloud(model));
+  }
+  return models;
+}
+
 async function resolveNonInteractiveOllamaModels(
   baseUrl: string,
   name: string | undefined,
@@ -348,10 +370,8 @@ async function resolveNonInteractiveOllamaModels(
       requestedCloudAuth: requestedNeedsCloud ? await checkOllamaCloudAuth(baseUrl) : undefined,
     };
   }
-  const needsCloud = (model: OllamaTagModel) =>
-    isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
-  if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
-    const available = models.filter((model) => !needsCloud(model));
+  const available = await filterSignedOutOllamaCloudModels(baseUrl, models);
+  if (available.length !== models.length) {
     for (const model of available) {
       const capabilities =
         model.capabilities ?? (await queryOllamaModelShowInfoCached(baseUrl, model)).capabilities;
@@ -373,6 +393,27 @@ function requireOllamaChatModel(model: OllamaTagModel): void {
       : "does not support chat";
     throw new Error(`Ollama model ${model.name} ${reason}. Choose a chat model instead.`);
   }
+}
+
+function isUsableOllamaChatModel(
+  cfg: OpenClawConfig,
+  baseUrl: string,
+  model: OllamaModelWithContext,
+): boolean {
+  const configured = applyOllamaProviderConfig(
+    cfg,
+    baseUrl,
+    [model.name],
+    new Map([[model.name, model]]),
+  ).models?.providers?.ollama?.models[0];
+  if (!configured) {
+    return false;
+  }
+  const contextWindow = configured.contextWindow ?? OLLAMA_DEFAULT_CONTEXT_WINDOW;
+  return (
+    Math.min(contextWindow, configured.contextTokens ?? contextWindow) >=
+    CONTEXT_WINDOW_HARD_MIN_TOKENS
+  );
 }
 
 export async function validateOllamaNonInteractive(
@@ -508,7 +549,7 @@ export async function configureOllamaNonInteractive(params: {
     availableModelNames,
   );
   const requestedCloudModel = isOllamaCloudModel(requestedDefaultModelId);
-  let pulledRequestedModel = false;
+  let pulledRequestedModel: boolean | undefined;
 
   if (requestedCloudModel) {
     availableModelNames.add(requestedDefaultModelId);
@@ -556,13 +597,40 @@ export async function configureOllamaNonInteractive(params: {
   };
 
   if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
+    const fallbackModels = explicitModel
+      ? await filterSignedOutOllamaCloudModels(baseUrl, models)
+      : models;
+    const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
+    let undersizedFallbackModelId: string | undefined;
     for (const name of allModelNames) {
-      const availableName = findAvailableOllamaModelName(name, availableModelNames);
-      if (availableName && !isOllamaNonChatModel(await inspectAvailableModel(availableName))) {
+      const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
+      if (!availableName) {
+        continue;
+      }
+      const model = await inspectAvailableModel(availableName);
+      if (isOllamaNonChatModel(model)) {
+        continue;
+      }
+      if (
+        params.opts.reset ||
+        pulledRequestedModel !== false ||
+        isUsableOllamaChatModel(params.nextConfig, baseUrl, model)
+      ) {
         fallbackModelId = availableName;
         break;
       }
+      undersizedFallbackModelId ??= availableName;
+    }
+    if (!fallbackModelId && undersizedFallbackModelId) {
+      fallbackModelId = undersizedFallbackModelId;
+      params.runtime.error(
+        [
+          "Installed Ollama chat models are too small for this chat.",
+          "Setup will use the first installed chat model. Pull a larger chat model before chatting.",
+          "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+        ].join("\n"),
+      );
     }
     if (!fallbackModelId) {
       throw new Error(
@@ -616,13 +684,26 @@ export async function ensureOllamaModelPulled(
   if (!(await pullOllamaModel(baseUrl, modelName, params.prompter))) {
     throw new WizardCancelledError("Failed to download selected Ollama model");
   }
-  if (!params.modelIdsBeforeSetup || params.modelIdsBeforeSetup.includes(modelName)) {
+  if (
+    !params.modelIdsBeforeSetup ||
+    !row ||
+    (row.api ?? provider?.api) !== "ollama" ||
+    row.baseUrl
+  ) {
     return;
   }
-  if (row && (row.api ?? provider?.api) === "ollama" && !row.baseUrl) {
-    const info = await queryOllamaModelShowInfo(baseUrl, modelName);
-    if (info.capabilities?.includes("vision")) {
-      row.input = ["text", "image"];
-    }
+  const existing = params.modelIdsBeforeSetup.includes(modelName);
+  if (
+    existing &&
+    (!OLLAMA_SUGGESTED_MODELS_LOCAL.includes(modelName) || !row.input?.includes("image"))
+  ) {
+    return;
+  }
+  const { capabilities } = await queryOllamaModelShowInfo(baseUrl, modelName);
+  const vision = capabilities?.includes("vision");
+  if (existing && vision === false) {
+    row.input = row.input.filter((input) => input !== "image");
+  } else if (!existing && vision) {
+    row.input = ["text", "image"];
   }
 }

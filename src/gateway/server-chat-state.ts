@@ -1,4 +1,5 @@
 import type { AgentPlanStep } from "../channels/streaming.js";
+import type { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import type { AgentEventPayload, AgentAssistantSourceReceipt } from "../infra/agent-events.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
 import type { ChatCanvasBlock } from "./chat-display-projection.canvas.js";
@@ -14,6 +15,7 @@ import {
   createToolEventRecipientRegistry,
   type ChatRunToolRecipientState,
 } from "./server-chat-tool-recipients.js";
+import type { DedupeEntry } from "./server-shared.js";
 
 export type ChatRunTiming = {
   ackedAtMs: number;
@@ -40,6 +42,12 @@ export type ChatAbortMarker = {
   abortedAtMs: number;
   sequence: number;
   pendingInputCancellation?: { chat: ChatRef; endCause: "user-stop" };
+  unadmitted?: {
+    attemptId: string;
+    chat: ChatRef;
+    view: ReturnType<typeof captureSessionEntryView>;
+    response: DedupeEntry;
+  };
 };
 
 let chatRunOrderingSequence = 0;
@@ -92,12 +100,17 @@ export type ChatRunPlanSnapshot = {
 
 type ChatRunAgentTextState = {
   lastSentAt?: number;
+  openingItem?: { itemId: unknown; occurrenceId: unknown };
   bufferedEvent?: BufferedAgentEvent;
   snapshot?: { text: string; itemId?: string };
 };
 
 type PendingLiveTextFlush = {
   timer: NodeJS.Timeout;
+  pendingChars: number;
+  lastSentAt: number;
+  dueAt: number;
+  openingBurst: boolean;
   flush: () => void;
 };
 
@@ -120,6 +133,7 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   >;
   abortMarker?: ChatAbortMarker;
   toolRecipient?: ChatRunToolRecipientState;
+  openingSlot?: Partial<Record<"chat" | "agent", number>>;
   pendingTextFlushes?: Partial<Record<"chat" | "agent", PendingLiveTextFlush>>;
 };
 
@@ -152,6 +166,7 @@ function clearPendingLiveTextFlushes(record: ChatRunRecord): void {
     clearTimeout(pending.timer);
   }
   delete record.pendingTextFlushes;
+  delete record.openingSlot;
 }
 
 type ChatRunRegistry = {
@@ -398,6 +413,34 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       const record = store.runs.get(runId);
       const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
       return () => projectBuffer(snapshot, { final: true });
+    },
+    captureStoppedBuffer: (runId: string) => {
+      const record = store.runs.get(runId);
+      const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
+      const items = Array.from(record?.assistantItems ?? [], ([id, item]) => ({ id, ...item }));
+      return (savedItemIds: readonly string[] = []) =>
+        projectBuffer(
+          snapshot && {
+            ...snapshot,
+            assistantItems: new Map(
+              items.map(({ id, source, start, end, scope, committed }) => [
+                id,
+                {
+                  source,
+                  start,
+                  end,
+                  scope,
+                  ...(committed ||
+                  source?.committedMessageSeq !== undefined ||
+                  (typeof id === "string" && savedItemIds.includes(id))
+                    ? { committed: true as const }
+                    : {}),
+                },
+              ]),
+            ),
+          },
+          { final: true },
+        );
     },
     updateBuffer: (
       runId: string,

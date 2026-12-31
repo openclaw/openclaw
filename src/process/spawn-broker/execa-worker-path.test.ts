@@ -5,14 +5,12 @@ import { Server } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { startBrokerExeca } from "./execa-worker.js";
 import { supportsSpawnBrokerCommandTransport } from "./pipe.js";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 function observeSocketDirectories() {
   const observed: Array<{ directory: string; mode: number }> = [];

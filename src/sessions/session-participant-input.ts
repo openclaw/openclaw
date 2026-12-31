@@ -43,14 +43,38 @@ export function isSessionPersonalBootstrapTurn(ctx: SessionParticipantInputConte
 
 export function resolveTurnPersonalProfiles(
   sessionKey: string | undefined,
-  entry: (Parameters<typeof sessionPersonalProfileId>[0] & { spawnedBy?: string }) | undefined,
+  entry:
+    | (Parameters<typeof sessionPersonalProfileId>[0] & {
+        spawnedBy?: string;
+        createdIndependently?: true;
+      })
+    | undefined,
   senderQualifies: boolean,
 ): { bootstrapUserProfileId?: string; sessionUserProfileId?: string } {
   const selected = isCronSessionKey(sessionKey) ? undefined : sessionPersonalProfileId(entry);
   return {
     bootstrapUserProfileId: senderQualifies ? sessionPersonalProfileId(entry) : undefined,
-    sessionUserProfileId: senderQualifies || entry?.spawnedBy ? selected : undefined,
+    sessionUserProfileId:
+      senderQualifies || entry?.spawnedBy || entry?.createdIndependently ? selected : undefined,
   };
+}
+
+/** True only for a known sender who wrote this message themselves. Anything unclear is not a person. */
+export function isPersonInput(ctx: SessionParticipantInputContext): boolean {
+  const provenance = ctx.InputProvenance;
+  if (
+    ctx.InternalTurnSource !== undefined ||
+    ctx.InboundEventKind === "room_event" ||
+    // An owner request relayed by sessions_send is stored as external_user with a source tool.
+    (provenance && (provenance.kind !== "external_user" || provenance.sourceTool))
+  ) {
+    return false;
+  }
+  const channel = ctx.Provider ?? ctx.Surface;
+  return (
+    readSessionInputProfileId(ctx) !== undefined ||
+    Boolean(channel && channel !== "webchat" && ctx.SenderId && ctx.SenderIsBot !== true)
+  );
 }
 
 export function prepareChannelParticipantObservation(ctx: SessionParticipantInputContext): void {

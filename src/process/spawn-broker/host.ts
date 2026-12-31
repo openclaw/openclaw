@@ -313,7 +313,7 @@ class BrokerHost implements SpawnBrokerHost {
     if (request.childClosed && request.resultSettled && !request.nativeInitiated) {
       if (request.child.notStarted || (!request.recovering && request.nativeClosed)) {
         this.childAdmissions.delete(id);
-      } else if (!request.recovering || request.pid === undefined) {
+      } else if (!request.recovering || request.child.ownedPid === undefined) {
         return;
       }
       this.requests.delete(id);
@@ -363,8 +363,12 @@ class BrokerHost implements SpawnBrokerHost {
     if (serialize(bootstrap).byteLength > MAX_BOOTSTRAP_BYTES) {
       throw new SpawnBrokerError("Spawn broker bootstrap exceeds its IPC bound");
     }
+    const stdin =
+      process.platform === "win32" && this.resourceAuthority?.attachmentsOnly
+        ? "ignore"
+        : "inherit";
     const child = spawn(process.execPath, resolveRuntimeWorkerArgv(this.workerUrl), {
-      stdio: ["inherit", "ignore", "pipe", "ipc"],
+      stdio: [stdin, "ignore", "pipe", "ipc"],
       detached: true,
       serialization: "advanced",
     });
@@ -426,8 +430,8 @@ class BrokerHost implements SpawnBrokerHost {
       const outputRequests: Request[] = [];
       for (const [id, request] of requests) {
         request.recovering = true;
-        if (request.pid && !request.nativeClosed) {
-          const pid = request.pid;
+        if (request.child.ownedPid && !request.nativeClosed) {
+          const pid = request.child.ownedPid;
           if (this.closing) {
             let cleanup: ReturnType<typeof terminateLostBrokerChild> | undefined;
             this.retainCleanup(
@@ -640,7 +644,7 @@ class BrokerHost implements SpawnBrokerHost {
           void this.transmit({ type: "launch", id: message.id, allowed: false }).catch(fail);
         });
       } else if (message.type === "owned") {
-        request.pid = message.pid;
+        request.child.ownedPid = message.pid;
         if (request.childClosed) {
           request.recovering = true;
           this.retainCleanup(terminateLostBrokerChild(message.pid, request.detached), message.id);

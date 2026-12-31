@@ -9,6 +9,7 @@ import {
   selectTranscriptReport,
   TranscriptReportNavigation,
 } from "./session-transcript-report-policy.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 
 it("recognizes only an excluded failure receipt attributed to a different run", () => {
   const receipt = {
@@ -79,6 +80,39 @@ it("selects the matching report on the active branch without rereading other dec
   expect(select()?.content).toBe("sibling");
 });
 
+it("keeps branch order without retaining report metadata for custom replay", () => {
+  const timestamp = "2026-12-15T01:00:00.000Z";
+  const rows = [
+    { type: "custom", id: "a", parentId: null, customType: "store" },
+    messageEvent("b", "a", { role: "assistant", responseId: "reply", content: "ok", timestamp: 1 }),
+    {
+      type: "custom_message",
+      id: "c",
+      parentId: "b",
+      customType: "notice",
+      content: "saved",
+      display: false,
+      details: { runId: "run" },
+    },
+    { type: "custom", id: "d", parentId: "c", customType: "store" },
+  ].map((entry, seq) => {
+    const event = { ...entry, timestamp };
+    return { event, seq, facts: projectSessionTranscriptReportFacts(event) };
+  });
+  const full = new TranscriptReportNavigation(rows);
+  const replay = new TranscriptReportNavigation(rows, "custom-branch");
+  expect(replay.customBranchSequences("d")).toEqual([0, 3]);
+  expect(replay.customBranchSequences("b")).toEqual([0]);
+  const path = replay.getBranch("d");
+  expect(path.map((entry) => entry.id)).toEqual(["a", "b", "c", "d"]);
+  expect(path[1]).not.toHaveProperty("assistantResponseId");
+  expect(path[2]).not.toHaveProperty("customRunId");
+  expect(path[2]).not.toHaveProperty("customType");
+  expect(path[3]).not.toHaveProperty("timestamp");
+  expect(full.getBranch("d")[1]).toMatchObject({ timestamp, assistantResponseId: "reply" });
+  expect(full.getBranch("d")[2]).toMatchObject({ customType: "notice", customRunId: "run" });
+});
+
 it("snapshots matching custom sequences in branch order before replaying their bodies", () => {
   const rows = [
     { id: "root", parentId: null },
@@ -136,7 +170,7 @@ it("folds each historical store snapshot before reading the next payload", () =>
   });
   expect(entries).toBeDefined();
   expect(collectCodeModeStoreWrites(entries!)).toEqual(
-    new Map([["key", { value: 2, networkContent: true }]]),
+    new Map([[null, new Map([["key", { value: 2, networkContent: true }]])]]),
   );
   expect(read).toBe(3);
   expect(folded).toBe(3);

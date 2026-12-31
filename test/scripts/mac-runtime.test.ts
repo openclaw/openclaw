@@ -362,6 +362,7 @@ if (fs.existsSync(${JSON.stringify(path.join(root, "reject-verification"))})) pr
     ["native-linux-arm64", "linux", "arm64", binaries.elf, []],
     ["@fixture/native-darwin-arm64", "darwin", "arm64", binaries.arm64, ["arm64"]],
     ["@fixture/native-linux-arm64", "linux", "arm64", binaries.elf, []],
+    ["@trycua/cua-driver-darwin-arm64", "darwin", "arm64", binaries.arm64, []],
   ] as const;
   for (const [name, os, cpu, bytes] of nativePackages) {
     const nativeRoot = path.join(packageRoot, "node_modules", name);
@@ -1266,7 +1267,7 @@ def run(args, **kwargs):
 subprocess.run = run
 @atexit.register
 def report():
-    record(batchCount=len(batches), maxBatch=max(batches), classified=sum(batches))
+    record(batchCount=len(batches), maxBatch=max(batches))
 `,
       );
       expectExit(result);
@@ -1544,10 +1545,8 @@ describe.runIf(process.platform === "darwin")("Mac runtime portability inventory
     expect(missingHelperPath.status).not.toBe(0);
     expect(missingHelperPath.stderr).toContain("openclaw-mlx-tts");
     expect(missingHelperPath.stderr).toContain("@rpath/libswiftCompatibilitySpan.dylib");
-    const repair = packager.slice(
-      packager.indexOf("  /usr/bin/install_name_tool -change"),
-      packager.indexOf("\nfi\n\nSPARKLE_FRAMEWORK_PRIMARY="),
-    );
+    const repairStart = packager.indexOf("  /usr/bin/install_name_tool -change");
+    const repair = packager.slice(repairStart, packager.indexOf("\nfi\n", repairStart));
     const repairResult = await mac.run("/bin/bash", ["-c", repair], {
       encoding: "utf8",
       env: {
