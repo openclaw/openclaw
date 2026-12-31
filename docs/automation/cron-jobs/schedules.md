@@ -151,7 +151,7 @@ To create a stream, the agent needs `exec` for the stream's location. With `tool
 
 - Changing `command`, `cwd`, matching, or batching, and re-enabling the watcher, need fresh approval. Disabling, deleting, and unrelated edits do not.
 - Without approval, nothing is saved, regardless of `askFallback`. After a declined, expired, or canceled request, ask the agent for a new proposal. `security: "deny"` still refuses.
-- Your access is checked again each time the process starts. If your role now requires a sandbox, a Gateway stream cannot restart.
+- Your access is checked again each time the process starts. If your access ends, the stream waits and starts again by itself when you have access again. If your role now requires a sandbox, a Gateway stream cannot restart.
 - With sandbox exec, streams run only in a [dedicated container](#sandboxed-streams). Node-only exec cannot create streams.
 - An approved save returns `streamExecutionApproval` with `approvalId`, `decision: "allow-once"`, `source: "operator"`, and a message. A refusal returns `saved: false` with `outcome` `operator-denied`, `expired`, or `cancelled` and leaves an existing watcher unchanged.
 - If an older host stream stops because it has no saved requester, re-enable it.

@@ -9,6 +9,7 @@ import {
   isOperatorAuthorityUnavailable,
 } from "../infra/operator-authority-error.js";
 import { admitCronHostRun } from "./cron-owner-admission.js";
+import { isOwnerAccessMissing } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 export const CRON_STREAM_SOURCE_CHANGED =
@@ -75,6 +76,7 @@ export async function prepareCronStreamSourceAuthority(params: {
   } catch (error) {
     release();
     if (
+      isOwnerAccessMissing(error) ||
       isOperatorAuthorityUnavailable(error) ||
       (error instanceof CronHumanOwnerUnavailableError && error.retryable)
     ) {

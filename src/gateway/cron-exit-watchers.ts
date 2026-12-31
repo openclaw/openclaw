@@ -14,6 +14,7 @@ import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveExitWatchShell } from "./cron-exit-watch-shell.js";
+import { isOwnerAccessMissing, readOperatorRefusalCause } from "./operator-refusal.js";
 
 const ON_EXIT_WATCH_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const ON_EXIT_WATCH_RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000] as const;
@@ -232,10 +233,11 @@ export function createCronExitWatchers(
         return;
       }
       slot.consecutiveFailures += 1;
-      const errorText = `${phase} failed: ${String(error)}`;
       await persistWatcherState(
         {
-          lastError: `cron on-exit watcher ${errorText}`,
+          lastError: isOwnerAccessMissing(error)
+            ? error.message
+            : `cron on-exit watcher ${phase} failed: ${String(error)}`,
           consecutiveErrors: slot.consecutiveFailures,
         },
         error instanceof CronHostRefusalError && error.senderNotOwner,
@@ -317,6 +319,9 @@ export function createCronExitWatchers(
                 );
               }
               armed.resolve();
+              if (readOperatorRefusalCause(slot.job.state.lastError)) {
+                await persistWatcherState({ lastError: undefined });
+              }
               return await run.wait();
             } finally {
               await closeScope();
@@ -339,10 +344,11 @@ export function createCronExitWatchers(
         } catch (err) {
           await closeScope();
           if (
-            (err instanceof CronHostRefusalError &&
+            !isOwnerAccessMissing(err) &&
+            ((err instanceof CronHostRefusalError &&
               !err.senderNotOwner &&
               !isOperatorAuthorityUnavailable(err)) ||
-            (err instanceof CronHumanOwnerUnavailableError && !err.retryable)
+              (err instanceof CronHumanOwnerUnavailableError && !err.retryable))
           ) {
             if (owns() && !slot.cancelled) {
               handlers.logger.warn(
