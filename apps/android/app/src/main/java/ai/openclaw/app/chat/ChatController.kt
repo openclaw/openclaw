@@ -10173,7 +10173,6 @@ class ChatController internal constructor(
       ownerName = (obj["owner"].asObjectOrNull()?.get("actor") ?: obj["createdActor"]).asObjectOrNull()?.nonBlankString("label"),
       hasSharingRoleMetadata = "sharingRole" in obj,
       hasVisibilityMetadata = "visibility" in obj,
-      invitedAccess = obj.nonBlankString("invitedAccess"),
       unread = obj["unread"].asBooleanOrNull(),
       lastReadAt = obj["lastReadAt"].asLongOrNull(),
       markedUnreadAt = obj["markedUnreadAt"].asLongOrNull(),
@@ -11721,7 +11720,6 @@ internal fun mergeChatSessionEntry(
     ownerName = next.ownerName ?: existing.ownerName,
     hasSharingRoleMetadata = existing.hasSharingRoleMetadata || next.hasSharingRoleMetadata,
     hasVisibilityMetadata = existing.hasVisibilityMetadata || next.hasVisibilityMetadata,
-    invitedAccess = next.invitedAccess ?: existing.invitedAccess,
     unread = next.unread ?: existing.unread,
     lastReadAt = next.lastReadAt ?: existing.lastReadAt,
     markedUnreadAt =
