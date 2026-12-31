@@ -94,7 +94,8 @@ start replacements. See [Sub-agent operations](/tools/subagents/operations).
 If the person who started a sub-agent lost access, its result is not delivered, and the chat
 shows: "OpenClaw did not deliver a background task's result. The access of the person who
 started it has ended. Ask them or a Gateway admin to restore that access, then start the task
-again." Results older than seven days are dropped without a notice.
+again." Undelivered results older than seven days are dropped without a notice. If the Gateway had
+saved that the parent read a result, it records that result as delivered, without a notice.
 
 ### Agent-requested restarts
 
