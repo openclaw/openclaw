@@ -90,12 +90,14 @@ it.each([false, true])("retains classification and deduplicates commands: %s", a
 });
 
 it.each([
-  { active: false, scope: "per-sender" },
-  { active: true, scope: "per-sender" },
-  { active: true, scope: "global" },
+  { active: false, scope: "per-sender", native: false },
+  { active: true, scope: "per-sender", native: false },
+  { active: false, scope: "per-sender", native: true },
+  { active: true, scope: "global", native: false },
+  { active: false, scope: "global", native: true },
 ] as const)(
   "records a late-delivered /stop before the next turn's row: %j",
-  async ({ active, scope }) => {
+  async ({ active, scope, native }) => {
     const state = await createOpenClawTestState({ label: "stop-transcript", applyEnv: false });
     onTestFinished(() => state.cleanup());
     const storePath = state.path("sessions.json");
@@ -167,8 +169,14 @@ it.each([
             ChatType: "direct",
             From: "telegram:1001",
             To: "telegram:2002",
-            SessionKey: routedKey,
-            MessageSid: `stop-${scope}-${String(active)}`,
+            ...(native
+              ? {
+                  SessionKey: "agent:main:telegram:slash:1001",
+                  CommandSource: "native" as const,
+                  CommandTargetSessionKey: routedKey,
+                }
+              : { SessionKey: routedKey }),
+            MessageSid: `stop-${scope}-${String(active)}-${String(native)}`,
           },
         }),
     });
