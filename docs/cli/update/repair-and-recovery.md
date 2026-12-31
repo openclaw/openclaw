@@ -132,14 +132,11 @@ If an unfinished recovery blocks updates, do not delete its files. Run `openclaw
 
 ### Downgrade
 
-Downgrading the package does not reverse config or database migrations. If the target can read the current state, use the updater; a raw `npm i -g` keeps no previous package.
+Downgrading the package does not reverse config or database migrations. If the target can read the current state, use the updater, which checks that before changing anything; a raw `npm i -g` keeps no previous package.
 
 ```bash
-openclaw update --tag <known-good-version> --dry-run
 openclaw update --tag <known-good-version>
 ```
-
-The preview compares schema numbers only, so it can refuse a version that the update itself accepts. The update checks the databases before it changes anything.
 
 If the saved channel is `extended-stable`, add `--channel stable`. Do not bypass a newer-schema or newer-config refusal.
 
