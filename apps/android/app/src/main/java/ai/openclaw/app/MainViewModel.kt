@@ -57,6 +57,7 @@ import ai.openclaw.app.ui.chat.AttachmentTooLargeException
 import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_ATTACHMENTS
 import ai.openclaw.app.ui.chat.ChatAttachmentSource
 import ai.openclaw.app.ui.chat.ChatComposerAttachmentNotice
+import ai.openclaw.app.ui.chat.ChatComposerSendRequest
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
@@ -2279,6 +2280,25 @@ class MainViewModel internal constructor(
     if (!isCurrentChatComposerOwner(owner)) return ChatComposerSendStartResult.Unavailable
     val start = chatComposerState.beginSend(owner)
     val request = start.request ?: return start.result
+    dispatchChatComposerSend(request, thinking)
+    return ChatComposerSendStartResult.Started
+  }
+
+  internal fun sendChatVoiceNote(
+    owner: ChatComposerOwner,
+    mediaAuthorizationId: String,
+    recording: PendingAttachment,
+    thinking: String,
+  ): Boolean {
+    val request = chatComposerState.beginVoiceNoteSend(owner, mediaAuthorizationId, recording) ?: return false
+    dispatchChatComposerSend(request, thinking)
+    return true
+  }
+
+  private fun dispatchChatComposerSend(
+    request: ChatComposerSendRequest,
+    thinking: String,
+  ) {
     val outgoing = request.attachments.map(PendingAttachment::toOutgoingAttachment)
     viewModelScope.launch {
       var accepted: Boolean? = null
@@ -2297,7 +2317,6 @@ class MainViewModel internal constructor(
         chatComposerState.completeSend(request, accepted)
       }
     }
-    return ChatComposerSendStartResult.Started
   }
 
   internal fun acknowledgeChatComposerSendAdmission(

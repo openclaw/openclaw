@@ -303,6 +303,8 @@ internal class ChatComposerMediaCheckpoint(
   private var requestId: String? = null,
   private var mediaAuthorizationId: String? = null,
 ) {
+  val activeRequestId: String? get() = requestId
+
   fun begin(
     owner: ChatComposerOwner,
     mediaAuthorizationId: String,

@@ -757,6 +757,29 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun voiceNoteLeavesAloneAndWaitsInTheDraftOnlyWhenRefused() {
+    val owner = ChatComposerOwner("gateway", "main", "agent:main:device")
+    val state = ChatComposerStateStore()
+    val photo = pendingAttachment("photo")
+    val recording = pendingAttachment("recording").copy(mimeType = "audio/mp4", durationMs = 12_000)
+    state.textDrafts[owner] = "Use this cover."
+    state.addAttachments(owner, listOf(photo))
+
+    fun send() = requireNotNull(state.beginVoiceNoteSend(owner, requireNotNull(state.beginMediaAcquisition(owner)), recording))
+
+    val accepted = send()
+    assertEquals("" to listOf(recording), accepted.message to accepted.attachments)
+    state.completeSend(accepted, accepted = true)
+    state.acknowledgeSendAdmission(owner, accepted.commandId)
+    assertEquals("Use this cover.", state.textDrafts[owner])
+    assertEquals(listOf(photo), state.attachments.value[owner])
+
+    state.completeSend(send(), accepted = false)
+    assertEquals("Use this cover.", state.textDrafts[owner])
+    assertEquals(listOf(photo, recording), state.attachments.value[owner])
+  }
+
+  @Test
   fun retryAndRemoveTouchOnlyTheirOwnFileWhileOthersKeepOrder() {
     val owner = ChatComposerOwner("gateway", "main", "agent:main:device")
     val state = ChatComposerStateStore()
