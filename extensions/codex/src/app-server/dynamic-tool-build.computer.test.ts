@@ -4,7 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { rawDataToText } from "./client-websocket.test-support.js";
 import { registerCodexComputerTool } from "./computer-tool-catalog.js";
-import { createBridge, createTool } from "./dynamic-tools.test-support.js";
+import {
+  callTool,
+  createBridge,
+  createTool,
+  textToolResult,
+} from "./dynamic-tools.test-support.js";
 import { parseCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import { createCodexTestModel } from "./test-support.js";
@@ -370,6 +375,45 @@ it.each([
     expect(invocations).toEqual([{ nodeId: "survivor", command: "screen.snapshot" }]);
   },
 );
+
+it("keeps a supervised session desktop scoped when the action policy changes", async () => {
+  const execute = vi.fn(async () => textToolResult("session screenshot"));
+  const desktop = createTool("computer", {
+    description: "Control this session's desktop.",
+    catalogMode: "direct-only",
+    executionMode: "sequential",
+    parameters: {
+      type: "object",
+      properties: { action: { type: "string", enum: ["screenshot", "key", "type"] } },
+      required: ["action"],
+      additionalProperties: false,
+    },
+    execute,
+  });
+  const policy = (computer: string[]) => ({
+    config: { tools: { gatewayPolicy: { allow: ["computer"], actions: { computer } } } },
+  });
+  const { specs } = createBridge([desktop], { hookContext: policy(["screenshot", "key"]) });
+  const options = { registeredSpecs: specs, hookContext: policy(["screenshot", "type"]) };
+  const resumed = createBridge([desktop], options);
+  expect(resumed.specs).toEqual(specs);
+  const [current] = flattenCodexDynamicToolFunctions(resumed.availableSpecs);
+  expect(current?.inputSchema).toHaveProperty("properties.action.enum", ["screenshot"]);
+  expect(current?.inputSchema).not.toHaveProperty("properties.target");
+  expect((await callTool(resumed, "computer", { action: "screenshot" })).success).toBe(true);
+  for (const action of ["key", "type"]) {
+    expect((await callTool(resumed, "computer", { action }, action)).success).toBe(false);
+  }
+  expect(execute).toHaveBeenCalledTimes(1);
+  params.model = createCodexTestModel("codex", ["text", "image"]);
+  params.config = {
+    gateway: { mode: "local", port, auth: { mode: "token", token: "computer-fixture-token" } },
+    tools: { codeMode: false, toolSearch: false },
+  };
+  const paired = await buildDesktop("unbound");
+  expect(paired[0]?.parameters).toHaveProperty("properties.target");
+  expect(createBridge(paired, options).availableTools).toEqual([]);
+});
 
 it.each(["offline", "disjoint"])(
   "retains only the declaration for a desktop with %s actions",

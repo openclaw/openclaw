@@ -99,22 +99,32 @@ function desktopContract(schema: JsonValue) {
     return undefined;
   }
   const { action, node, target } = schema.properties;
-  if (!isJsonObject(node) || !isJsonObject(target) || !isJsonObject(action)) {
+  if (!isJsonObject(action)) {
     return undefined;
   }
   const { enum: actions, ...selector } = action;
   if (!Array.isArray(actions) || !actions.every((name) => typeof name === "string")) {
     return undefined;
   }
-  const { enum: targets, description: _targetHelp, ...targetShape } = target;
-  if (
-    !Array.isArray(targets) ||
-    !targets.includes("node") ||
-    !targets.every((name) => name === "node" || name === "gateway")
-  ) {
-    return undefined;
+  const properties: JsonObject = { ...schema.properties, action: selector };
+  let nodeOnlyTarget: JsonObject | undefined;
+  if (target !== undefined || node !== undefined || properties.environmentId !== undefined) {
+    if (!isJsonObject(node) || !isJsonObject(target)) {
+      return undefined;
+    }
+    const { enum: targets, description: _targetHelp, ...targetShape } = target;
+    if (
+      !Array.isArray(targets) ||
+      !targets.includes("node") ||
+      !targets.every((name) => name === "node" || name === "gateway")
+    ) {
+      return undefined;
+    }
+    properties.target = targetShape;
+    if (!targets.includes("gateway")) {
+      nodeOnlyTarget = target;
+    }
   }
-  const properties: JsonObject = { ...schema.properties, action: selector, target: targetShape };
   for (const name of ["query", "depth", "maxElements"]) {
     const property = properties[name];
     if (isJsonObject(property)) {
@@ -127,8 +137,7 @@ function desktopContract(schema: JsonValue) {
   }
   return {
     actions,
-    targets,
-    target,
+    nodeOnlyTarget,
     steps: schema.properties.steps,
     shape: { ...schema, properties },
   };
@@ -163,7 +172,7 @@ export function retainedComputerSchema(
     properties: {
       ...properties,
       action: { ...properties.action, enum: actions },
-      target: prior.targets.includes("gateway") ? live.target : prior.target,
+      ...(prior.nodeOnlyTarget ? { target: prior.nodeOnlyTarget } : {}),
     },
   };
 }
