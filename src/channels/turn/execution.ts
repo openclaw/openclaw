@@ -143,8 +143,8 @@ export async function runPreparedChannelTurnCore<
   options: { suppressObserveOnlyDispatch: boolean },
 ): Promise<ChannelTurnResult<TDispatchResult>> {
   const trace = createDiagnosticTraceContextFromActiveScope();
+  const admission = params.admission ?? ({ kind: "dispatch" } as const);
   return await runWithDiagnosticTraceContext(trace, async () => {
-    const admission = params.admission ?? ({ kind: "dispatch" } as const);
     const outboundEchoDrop = resolveOutboundEchoDrop(params);
     if (outboundEchoDrop) {
       clearPendingHistoryAfterTurn(params.history);
@@ -160,6 +160,12 @@ export async function runPreparedChannelTurnCore<
       await params.runDispatchLifecycle?.onDispatchSkipped("botLoopProtection");
       return botLoopDrop;
     }
+    return admission.kind === "observeOnly" && options.suppressObserveOnlyDispatch
+      ? runAdmittedTurn()
+      : runWithChannelTurnTrace(params.channel, "prepared", params.ctxPayload, runAdmittedTurn);
+  });
+
+  async function runAdmittedTurn(): Promise<ChannelTurnResult<TDispatchResult>> {
     try {
       const recordSessionKey = resolveRecordSessionKey(params);
       const emitStage = (
@@ -254,10 +260,7 @@ export async function runPreparedChannelTurnCore<
           }) as TDispatchResult;
         } else {
           ({ result: dispatchResult, processedOutcome } = await withDispatchProcessedOutcomeSink(
-            () =>
-              runWithChannelTurnTrace(params.channel, "prepared", params.ctxPayload, () =>
-                params.runDispatch(),
-              ),
+            () => params.runDispatch(),
           ));
         }
         function maybeWarnZeroCountVisibleDispatch(): void {
@@ -307,7 +310,7 @@ export async function runPreparedChannelTurnCore<
     } finally {
       clearPendingHistoryAfterTurn(params.history);
     }
-  });
+  }
 }
 
 export async function runPreparedChannelTurn<

@@ -18,7 +18,7 @@ import {
 } from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
 import { createMessageReceiptFromOutboundResults } from "../../../../src/channels/message/receipt.js";
 import type { ChannelPlugin } from "../../../../src/channels/plugins/types.plugin.js";
-import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
+import { runPreparedChannelTurnCore } from "../../../../src/channels/turn/execution.js";
 import {
   areDiagnosticsEnabledForProcess,
   setDiagnosticsEnabledForProcess,
@@ -240,6 +240,7 @@ export async function sendOtelChannelReply(
     | "nested"
     | "after-dispatch"
     | "retry"
+    | "observer-retry"
     | "exhausted"
     | "placeholder"
     | "receipt-only"
@@ -250,7 +251,7 @@ export async function sendOtelChannelReply(
     | "unknown"
     | "not-sent"
     | "mixed",
-  restart?: { when: "before" | "after" | "backoff"; run: () => void | Promise<void> },
+  restart?: { when: "record" | "before" | "after" | "backoff"; run: () => void | Promise<void> },
 ) {
   try {
     if (phase === "direct-group") {
@@ -268,87 +269,91 @@ export async function sendOtelChannelReply(
       phase === "group" || phase === "nested" || phase === "after-dispatch"
         ? bufferedContext(channel, phase === "group")
         : finalizeInboundContext({ SessionKey: sessionKey, Provider: channel });
-    return await runPreparedChannelTurn({
-      channel,
-      routeSessionKey,
-      storePath: ":memory:",
-      ctxPayload,
-      recordInboundSession: async () => {},
-      runDispatch: async () => {
-        const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
-        if (phase === "retry" || phase === "exhausted") {
-          let attempts = 0;
-          return runWithSessionInitConflictRetry(
-            async () => {
-              if (++attempts === 1 || phase === "exhausted") {
-                const error = new ReplySessionInitConflictError(routeSessionKey);
-                logMessageProcessed({
-                  channel,
-                  sessionKey,
-                  outcome: "error",
-                  reason: "conflict",
-                  error: error.message,
-                });
-                throw error;
-              }
-              await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
-              return { ...result, attempts };
-            },
-            {
-              retryDelaysMs: [0],
-              sleep: async () => {
-                if (restart?.when === "backoff") {
-                  await restart.run();
+    return await runPreparedChannelTurnCore(
+      {
+        channel,
+        routeSessionKey,
+        storePath: ":memory:",
+        ctxPayload,
+        admission:
+          phase === "observer-retry"
+            ? { kind: "observeOnly", reason: "broadcast-observer" }
+            : undefined,
+        recordInboundSession: async () => {
+          if (restart?.when === "record") {
+            await restart.run();
+          }
+        },
+        runDispatch: async () => {
+          const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+          if (phase === "retry" || phase === "observer-retry" || phase === "exhausted") {
+            let attempts = 0;
+            return runWithSessionInitConflictRetry(
+              async () => {
+                if (++attempts === 1 || phase === "exhausted") {
+                  const error = new ReplySessionInitConflictError(routeSessionKey);
+                  return await sendOtelBufferedReply(channel, false, undefined, ctxPayload, error);
                 }
+                await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
+                return { ...result, attempts };
               },
-            },
-          );
-        }
-        if (phase === "group") {
-          await sendOtelBufferedReply(channel, true, undefined, ctxPayload);
-          return result;
-        }
-        if (phase === "nested") {
-          await sendOtelBufferedReply(
-            channel,
-            false,
-            async () => {
-              await deliverTestPayload(channel);
-              await sendOtelBufferedReply("slack", false);
-            },
-            ctxPayload,
-          );
-          return result;
-        }
-        if (phase === "after-dispatch") {
-          await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
-          await sendOtelBufferedReply("slack", false);
-          return result;
-        }
-        if (phase === "resolver") {
-          logMessageDispatchStarted({ channel, sessionKey, source: "replyResolver" });
-        }
-        if (phase === "early" || phase === "sessionless") {
-          await deliverTestPayload(channel);
-          await waitForDiagnosticEventsDrained();
-        }
-        if (restart?.when === "before") {
-          await restart.run();
-        }
-        if (phase !== "failed") {
-          logMessageProcessed({ channel, sessionKey, outcome: "completed" });
-        }
-        if (restart?.when === "after") {
-          await waitForDiagnosticEventsDrained();
-          await restart.run();
-        }
-        if (phase === "early") {
-          return result;
-        }
-        const sent = await deliverTestPayload(channel, phase);
-        return { ...result, sent };
+              {
+                retryDelaysMs: [0],
+                sleep: async () => {
+                  if (restart?.when === "backoff") {
+                    await restart.run();
+                  }
+                },
+              },
+            );
+          }
+          if (phase === "group") {
+            await sendOtelBufferedReply(channel, true, undefined, ctxPayload);
+            return result;
+          }
+          if (phase === "nested") {
+            await sendOtelBufferedReply(
+              channel,
+              false,
+              async () => {
+                await deliverTestPayload(channel);
+                await sendOtelBufferedReply("slack", false);
+              },
+              ctxPayload,
+            );
+            return result;
+          }
+          if (phase === "after-dispatch") {
+            await sendOtelBufferedReply(channel, false, undefined, ctxPayload);
+            await sendOtelBufferedReply("slack", false);
+            return result;
+          }
+          if (phase === "resolver") {
+            logMessageDispatchStarted({ channel, sessionKey, source: "replyResolver" });
+          }
+          if (phase === "early" || phase === "sessionless") {
+            await deliverTestPayload(channel);
+            await waitForDiagnosticEventsDrained();
+          }
+          if (restart?.when === "before") {
+            await restart.run();
+          }
+          if (phase !== "failed") {
+            logMessageProcessed({ channel, sessionKey, outcome: "completed" });
+          }
+          if (restart?.when === "after") {
+            await waitForDiagnosticEventsDrained();
+            await restart.run();
+          }
+          if (phase === "early") {
+            return result;
+          }
+          const sent = await deliverTestPayload(channel, phase);
+          return { ...result, sent };
+        },
       },
-    });
+      { suppressObserveOnlyDispatch: phase !== "observer-retry" },
+    );
   } finally {
     await waitForDiagnosticEventsDrained();
   }
@@ -370,10 +375,11 @@ export async function sendOtelBufferedReply(
   channel: string,
   group = true,
   onSettled?: () => void | Promise<void>,
-  ctxPayload: Parameters<typeof runPreparedChannelTurn>[0]["ctxPayload"] = bufferedContext(
+  ctxPayload: Parameters<typeof runPreparedChannelTurnCore>[0]["ctxPayload"] = bufferedContext(
     channel,
     group,
   ),
+  failure?: Error,
 ) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
@@ -394,6 +400,16 @@ export async function sendOtelBufferedReply(
       onSettled,
     },
     dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
+      if (failure) {
+        logMessageProcessed({
+          channel,
+          sessionKey: ctx.SessionKey,
+          outcome: "error",
+          reason: "conflict",
+          error: failure.message,
+        });
+        throw failure;
+      }
       logMessageDispatchStarted({ channel, sessionKey: ctx.SessionKey, source: "replyResolver" });
       dispatcher.sendFinalReply({ text: "Synthetic reply" });
       logMessageProcessed({

@@ -1176,13 +1176,19 @@ test("marks a rejected turn before resolver startup only when processing is unre
     endpoint: `http://127.0.0.1:${port}`,
     traces: true,
   });
-  for (const skip of [false, true]) {
+  for (const phase of ["record", "dispatch", "skip", "reload", "skip-reload", "reload-skip"]) {
     await expect(
       sendOtelChannelReply("discord", "late", {
-        when: "before",
-        run: () => {
-          if (skip) {
+        when: phase === "record" ? "record" : "before",
+        run: async () => {
+          if (phase === "reload" || phase === "reload-skip") {
+            await service.start(ctx);
+          }
+          if (phase.includes("skip")) {
             logMessageProcessed({ channel: "discord", outcome: "skipped", reason: "duplicate" });
+          }
+          if (phase === "skip-reload") {
+            await service.start(ctx);
           }
           throw failure;
         },
@@ -1190,16 +1196,34 @@ test("marks a rejected turn before resolver startup only when processing is unre
     ).rejects.toBe(failure);
   }
   await service.stop?.(ctx);
-  expect(
-    receiver.capturedSpans.filter((s) => s.name === "openclaw.message.processed"),
-  ).toMatchObject([
-    { attributes: { "openclaw.outcome": "error" }, statusCode: SpanStatusCode.ERROR },
-    {
-      attributes: { "openclaw.outcome": "skipped", "openclaw.reason": "duplicate" },
-      statusCode: SpanStatusCode.UNSET,
-    },
+  const turns = receiver.capturedSpans.filter((s) => s.name === "openclaw.message.processed");
+  const failed = ["error", SpanStatusCode.ERROR];
+  const skipped = ["skipped", SpanStatusCode.UNSET];
+  const interrupted = [undefined, SpanStatusCode.UNSET];
+  expect(turns.map((s) => [s.attributes["openclaw.outcome"], s.statusCode])).toEqual([
+    failed,
+    failed,
+    skipped,
+    interrupted,
+    failed,
+    skipped,
+    interrupted,
+    skipped,
   ]);
+  expect(turns[4]?.parentSpanId).toBe(turns[3]?.spanId);
   expect(JSON.stringify(receiver.capturedBodyText)).not.toContain(failure.message);
+});
+
+test("keeps a routed observer retry on one processing span", async () => {
+  await startOtelService({ traces: true });
+  await expect(sendOtelChannelReply("discord", "observer-retry")).resolves.toMatchObject({
+    admission: { kind: "observeOnly" },
+  });
+  expect(
+    sdk.exporter.getFinishedSpans().filter((span) => span.name === "openclaw.message.processed"),
+  ).toMatchObject([
+    { attributes: { "openclaw.outcome": "completed" }, status: { code: SpanStatusCode.UNSET } },
+  ]);
 });
 
 test("exports only the last processing result after a session initialization retry", async () => {

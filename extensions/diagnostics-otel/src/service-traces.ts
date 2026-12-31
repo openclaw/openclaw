@@ -39,13 +39,15 @@ const HTTP_METHODS = new Set([
   "TRACE",
 ]);
 
+export type InterruptedChannelTurn = { context?: SpanContext; reported: boolean };
+
 export function createDiagnosticsTraceRuntime(
   tracer: Tracer,
   runtimeOptions: {
     captureContent?: boolean;
     sdkPreloaded?: boolean;
     dispatchSpans: RpcDispatchSpans;
-    interruptedChannelTurns: Map<string, SpanContext | undefined>;
+    interruptedChannelTurns: Map<string, InterruptedChannelTurn>;
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
@@ -87,9 +89,8 @@ export function createDiagnosticsTraceRuntime(
       if (scope?.spanId) {
         const { traceId, spanId, traceFlags } = span.spanContext();
         interruptedChannelTurns.set(retainedTrustedSpanContextKey(scope.traceId, scope.spanId), {
-          traceId,
-          spanId,
-          traceFlags,
+          context: { traceId, spanId, traceFlags },
+          reported: Boolean(channelTurnSpans.get(span)),
         });
         pruneMapToMaxSize(interruptedChannelTurns, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
       }
@@ -164,7 +165,7 @@ export function createDiagnosticsTraceRuntime(
         : undefined) ??
       retainedHttpContexts.get(key) ??
       retainedTrustedSpanContexts.get(key) ??
-      interruptedChannelTurns.get(key)
+      interruptedChannelTurns.get(key)?.context
     );
   };
   const activeTrustedSpanAlias = (spanId: string, owner: string | undefined) => {
@@ -456,20 +457,19 @@ export function createDiagnosticsTraceRuntime(
     endTimeMs: number,
   ) => {
     if (context?.spanId) {
+      const key = retainedTrustedSpanContextKey(context.traceId, context.spanId);
+      const interrupted = interruptedChannelTurns.get(key);
+      if (interrupted) {
+        const { traceId, spanId, traceFlags } = span.spanContext();
+        interrupted.context = { traceId, spanId, traceFlags };
+        interrupted.reported = true;
+      }
       if (activeTrustedSpans.get(context.spanId) === span) {
         completeTrackedLifecycleSpan(context, span, endTimeMs);
         return;
       }
       const exported = span.spanContext();
       owners.set(exported, { kind: "turn", trace: context });
-      const key = retainedTrustedSpanContextKey(context.traceId, context.spanId);
-      if (interruptedChannelTurns.has(key)) {
-        interruptedChannelTurns.set(key, {
-          traceId: exported.traceId,
-          spanId: exported.spanId,
-          traceFlags: exported.traceFlags,
-        });
-      }
       retainedTrustedSpanContexts.set(labelTurnKey(context.traceId, context.spanId), exported);
       pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
     }
@@ -483,18 +483,27 @@ export function createDiagnosticsTraceRuntime(
 
   const startChannelTurn = (scope: DiagnosticTraceContext, channel: string) => {
     const id = scope.spanId;
-    if (!areDiagnosticsEnabledForProcess() || !id || activeTrustedSpans.has(id)) {
+    if (!areDiagnosticsEnabledForProcess() || !id) {
       return undefined;
     }
-    const span = spanWithDuration(
-      "openclaw.message.processed",
-      { "openclaw.channel": normalizeDiagnosticValue(channel) },
-      undefined,
-      {
-        parentContext:
-          runtimeOptions.dispatchSpans.parentContext(scope) ?? resolvedTraceParent(scope),
-      },
+    const interrupted = interruptedChannelTurns.get(
+      retainedTrustedSpanContextKey(scope.traceId, id),
     );
+    const active = activeTrustedSpans.get(id);
+    if (interrupted?.reported || (active && !interrupted)) {
+      return undefined;
+    }
+    const span =
+      active ??
+      spanWithDuration(
+        "openclaw.message.processed",
+        { "openclaw.channel": normalizeDiagnosticValue(channel) },
+        undefined,
+        {
+          parentContext:
+            runtimeOptions.dispatchSpans.parentContext(scope) ?? resolvedTraceParent(scope),
+        },
+      );
     channelTurnSpans.set(span, undefined);
     activeTrustedSpans.set(id, span);
     owners.set(span, { kind: "turn", trace: scope });

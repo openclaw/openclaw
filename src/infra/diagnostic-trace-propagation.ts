@@ -169,6 +169,9 @@ export async function runWithChannelTurnTrace<T>(
     return result;
   } finally {
     try {
+      if (failed) {
+        resume();
+      }
       end?.(failed);
     } catch {}
   }
