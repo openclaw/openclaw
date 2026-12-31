@@ -18,7 +18,7 @@ export type MemoryChunk = {
   provenance?: MemoryEntryProvenance;
 };
 
-export const MEMORY_CHUNKING_VERSION = 8;
+export const MEMORY_CHUNKING_VERSION = 7;
 
 type CuratedMarkdownEntry = {
   startLine: number;

@@ -340,17 +340,6 @@ function resolveConfigurationIndexIdentityState(
   return { status: "valid" };
 }
 
-export function resolveIndexIdentityAfterChunkingUpgrade(
-  params: MemoryIndexIdentityParams,
-): MemoryIndexIdentityState {
-  const { meta } = params;
-  return resolveMemoryIndexIdentityState(
-    meta && (meta.chunkingVersion ?? 0) < MEMORY_CHUNKING_VERSION
-      ? { ...params, meta: { ...meta, chunkingVersion: MEMORY_CHUNKING_VERSION } }
-      : params,
-  );
-}
-
 export function isScopeOnlyMismatch(identity: MemoryIndexIdentityState): boolean {
   return (
     identity.status === "mismatched" &&

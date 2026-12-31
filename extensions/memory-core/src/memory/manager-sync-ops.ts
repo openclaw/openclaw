@@ -26,7 +26,6 @@ import {
   canUpgradeMemoryIndexProviderKey,
   isScopeOnlyMismatch,
   resolveConfiguredSourcesForMeta,
-  resolveIndexIdentityAfterChunkingUpgrade,
   resolveMemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
 import type { MemoryEmbeddingBatchConfig, MemorySyncProgressState } from "./manager-sync-base.js";
@@ -251,7 +250,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const syncProviderIdentities =
         this.syncProviderGeneration?.identities ?? this.resolveProviderIndexIdentities();
       const hasIndexedChunks = this.database.facts.hasIndexedChunks;
-      const indexIdentityParams = {
+      const indexIdentity = resolveMemoryIndexIdentityState({
         meta,
         provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
@@ -270,8 +269,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         hasIndexedChunks,
         hasIndexedSessions: this.database.facts.hasIndexedSessions,
         ftsTokenizer: this.settings.store.fts.tokenizer,
-      };
-      const indexIdentity = resolveMemoryIndexIdentityState(indexIdentityParams);
+      });
       if (
         meta &&
         syncProviderKey &&
@@ -380,10 +378,9 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         if (params?.reason !== "cli") {
           this.recordAutomaticRebuild();
         }
-        const retainedIdentity = resolveIndexIdentityAfterChunkingUpgrade(indexIdentityParams);
         const preserveSessions =
           sessionsPaused &&
-          (retainedIdentity.status === "valid" || isScopeOnlyMismatch(retainedIdentity));
+          (indexIdentity.status === "valid" || isScopeOnlyMismatch(indexIdentity));
         await this.runInPlaceReindex(progress, preserveSessions);
         return;
       }
