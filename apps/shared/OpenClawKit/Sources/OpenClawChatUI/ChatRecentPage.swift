@@ -14,6 +14,8 @@ extension GatewayResponseError {
 public struct OpenClawChatRecentPage: Sendable, Equatable {
     public let key: String
     public let agentID: String?
+    let sidebarAgentID: String
+    let activity: Double
     let sessionID: String
     let scope: String
     let branch: String
@@ -31,6 +33,8 @@ public struct OpenClawChatRecentPage: Sendable, Equatable {
               ChatSessionSidebarModel.isSessionInActiveAgentScope(
                   key: row.key, agentID: row.agentId, activeAgentID: agentID) else { return nil }
         self.key = row.key
+        self.sidebarAgentID = agentID
+        self.activity = revision
         self.agentID = OpenClawChatViewModel.transcriptCacheAgentID(sessionKey: row.key, agentID: agentID)
         self.sessionID = sessionID
         let viewer = "\(binding.utf8.count):\(binding):\(profileID.utf8.count):\(profileID)"
@@ -208,6 +212,43 @@ extension OpenClawChatSQLiteTranscriptCache {
             agentID: page.agentID,
             cursor: page.cursor,
             depth: nil)
+        try? await self.updateSavedActivity(for: page)
+    }
+
+    private func updateSavedActivity(for page: OpenClawChatRecentPage) async throws {
+        guard !self.isRetired, let queue = self.databases.historyPageQueue else { return }
+        let gateway = self.gatewayID
+        let saved = try await queue.read { db in
+            let sql = """
+            SELECT 1 FROM history_pages WHERE gateway_id = ? AND agent_id = ? AND session_key = ? AND cursor = ?
+            """
+            let args: StatementArguments = [gateway, Self.normalizedAgentID(page.agentID), page.key, page.cursor]
+            return try Bool.fetchOne(db, sql: sql, arguments: args)
+        }
+        guard saved == true, !self.isRetired else { return }
+        let agent = Self.normalizedAgentID(page.sidebarAgentID)
+        try await self.databases.cacheQueue.write { db in
+            let sql = """
+            SELECT s.payload_json, r.sidebar_json FROM cached_agent_sessions s
+            JOIN cached_session_rosters r USING (gateway_id, agent_id)
+            WHERE s.gateway_id = ? AND s.agent_id = ? AND s.session_key = ? AND r.sidebar_json IS NOT NULL
+            """
+            let args: StatementArguments = [gateway, agent, page.key]
+            guard let row = try Row.fetchOne(db, sql: sql, arguments: args) else { return }
+            let decoder = JSONDecoder()
+            let roster = try decoder.decode(SidebarRoster.self, from: Data((row["sidebar_json"] as String).utf8))
+            var session = try decoder.decode(
+                OpenClawChatSessionEntry.self, from: Data((row["payload_json"] as String).utf8))
+            guard let prior = OpenClawChatRecentPage(
+                session, agentID: page.sidebarAgentID, profileID: roster.profileID, binding: roster.credentialBinding),
+                prior.matchesSession(page), prior.activity < page.activity else { return }
+            session.lastActivityAt = page.activity
+            let data = try Self.makeCacheEncoder().encode(session)
+            guard let json = String(bytes: data, encoding: .utf8) else { return }
+            try db.execute(sql: """
+            UPDATE cached_agent_sessions SET payload_json = ? WHERE gateway_id = ? AND agent_id = ? AND session_key = ?
+            """, arguments: [json, gateway, agent, page.key])
+        }
     }
 }
 #endif

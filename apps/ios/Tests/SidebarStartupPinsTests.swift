@@ -446,6 +446,18 @@ final class SidebarStartupPinsTests: XCTestCase {
         await checkRelaunch(pins: [added])
         let cache = try XCTUnwrap(app.makeChatOfflineStore())
         let owner = try XCTUnwrap(app.sidebarOwner)
+        func history(_ text: String) throws -> OpenClawChatHistoryPayload {
+            try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+            {"sessionKey":"agent:main:c1","sessionId":"pinned","messages":[{"role":"assistant","content":"\#(text)"}]}
+            """#.utf8))
+        }
+        func savedText() async throws -> String? {
+            let offline = await app.confirmedRecentPage(for: added, ownerID: app.chatViewModelOwnerID)
+            let preview = try await cache.recentSelection(XCTUnwrap(offline))
+            return preview.first?.content.first?.text
+        }
+        let previous = try XCTUnwrap(drawer.recentPage(for: added, app: app))
+        try await cache.saveRecentPage(previous, history: history("Original"))
         var updated = rows
         updated[1].lastActivityAt = 2
         drawer.applyRoster(.init(sessions: updated, isCached: false), activeAgentID: owner.agentID)
@@ -454,13 +466,11 @@ final class SidebarStartupPinsTests: XCTestCase {
             app: app,
             store: cache)
         let page = try XCTUnwrap(pages.first { $0.key == added })
-        let payload = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
-        {"sessionKey":"agent:main:c1","sessionId":"pinned","messages":[{"role":"assistant","content":"Updated"}]}
-        """#.utf8))
-        await cache.saveRecentPage(page, history: payload)
-        let offline = await app.confirmedRecentPage(for: added, ownerID: app.chatViewModelOwnerID)
-        let preview = try await cache.recentSelection(XCTUnwrap(offline))
-        XCTAssertEqual(preview.first?.content.first?.text, "Updated")
+        let interrupted = try await savedText()
+        XCTAssertEqual(interrupted, "Original")
+        try await cache.saveRecentPage(page, history: history("Updated"))
+        let refreshed = try await savedText()
+        XCTAssertEqual(refreshed, "Updated")
         drawer.testRosterLoad = { .init(sessions: [], isCached: false, isComplete: false) }
         await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
         await checkRelaunch(pins: [])

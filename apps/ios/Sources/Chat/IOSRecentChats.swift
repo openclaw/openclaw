@@ -209,11 +209,6 @@ extension RootSidebarModel {
             guard node.id != read.chat, node.session.hasActiveRun != true else { return nil }
             return self.recentPage(for: node.id, app: app)
         }
-        let missing = try await store.missingRecentPages(pages)
-        guard !missing.isEmpty, !Task.isCancelled, app.sidebarOwner == read.owner,
-              app.personalPinsOwner == read.owner, app.operatorAuthorityGeneration == read.authority,
-              self.hasLiveRoster(for: read.owner, authority: read.authority) else { return [] }
-        await app.storeConfirmedSidebar(self.sessions, pins: app.personalSidebarPins, owner: read.owner)
-        return missing
+        return try await store.missingRecentPages(pages)
     }
 }
