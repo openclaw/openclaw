@@ -18,11 +18,22 @@ node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-plan-stats.t
   --mode timing --request visible-tail --iterations 2000
 node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-plan-stats.ts \
   --mode allocation --request visible-tail --iterations 2000
+node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-plan-stats.ts \
+  --mode timing --request active-context --covered-custom --iterations 100
 ```
 
-For a baseline, save the changed source files at their original repository paths
-under another directory and pass `--baseline-dir <directory>`. The existing
-baseline loader substitutes those modules without another checkout or install.
+For an active-context timing or allocation pass, `--covered-custom` replaces
+every fourth eligible message before the tail with an unrelated custom entry.
+The normal transcript index rebuild supplies the active facts before warmup.
+Omit the flag to check the ordinary history without those facts.
+
+For a baseline, save the original reader modules at their repository paths
+under a separate directory and pass `--baseline-dir <directory>`. For the
+`--covered-custom` comparison, put only
+`src/config/sessions/session-accessor.sqlite-active-context-read.ts` there.
+Both runs need the current `test/helpers/transcript-plan-stats.ts` to create
+the same history and rebuild its index. The baseline loader substitutes the
+reader without another checkout or install.
 Run timing and allocation separately, alternate arm order, and compare response
 digests. Timing output includes thread CPU, elapsed time, GC collections, process
 memory, and host load. Allocation sampling includes collected objects; it does

@@ -226,7 +226,22 @@ it.each([false, true])(
   "looks up background dependency payloads by exact sequence (analyzed=%s)",
   async (analyzed) => {
     const { scope, database } = await seedHistory("bounded-dependencies");
-    insertSyntheticHistory(database, scope.sessionId, 2_000);
+    const messageCount = 2_000;
+    insertSyntheticHistory(database, scope.sessionId, messageCount);
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      id: "unrelated",
+      parentId: `synthetic-message-${messageCount + 1}`,
+      customType: "synthetic.unrelated",
+      data: {},
+    });
+    await persistHistory(scope, [
+      transcriptMessage("excluded-input", "unrelated", {
+        role: "user",
+        content: "Excluded",
+        excludeFromContext: true,
+      }),
+    ]);
     await appendTranscriptMessage(scope, {
       eventId: "pending-result",
       message: {
@@ -250,6 +265,22 @@ it.each([false, true])(
     const nativeDb = requireNativeSqliteDatabase(database.db);
     const nativeJson = new DatabaseSync(":memory:");
     const validJson = nativeJson.prepare("SELECT json_valid(?) AS value");
+    const extractJson = nativeJson.prepare("SELECT json_extract(?, ?) AS value");
+    let unrelatedTypeReads = 0;
+    let emptyTypeReads = 0;
+    nativeDb.function("json_extract", { deterministic: true }, (value, jsonPath) => {
+      if (
+        jsonPath === "$.type" &&
+        typeof value === "string" &&
+        value.includes("synthetic.unrelated")
+      ) {
+        unrelatedTypeReads++;
+      }
+      if (jsonPath === "$.type" && value === "{}") {
+        emptyTypeReads++;
+      }
+      return extractJson.get(value, jsonPath)?.value ?? null;
+    });
     let dependencyProjections = 0;
     nativeDb.function("json_valid", { deterministic: true }, (value) => {
       if (typeof value === "string" && value.includes('"pending-result"')) {
@@ -280,6 +311,8 @@ it.each([false, true])(
               );
           }
           dependencyProjections = 0;
+          unrelatedTypeReads = 0;
+          emptyTypeReads = 0;
           const context = runSqliteReadSnapshotSync(nativeDb, () =>
             readSessionTranscriptBoundedActiveContextCore(scope, {
               maxEvents: 1,
@@ -291,6 +324,10 @@ it.each([false, true])(
           full ??= context;
           expect(context).toEqual(full);
           expect(dependencyProjections).toBe(coverage === "full" ? 0 : 1);
+          if (coverage !== "none") {
+            expect(emptyTypeReads).toBe(0);
+            expect(unrelatedTypeReads).toBeLessThanOrEqual(1);
+          }
         }
       } finally {
         nativeDb.exec("ROLLBACK TO active_fact_coverage; RELEASE active_fact_coverage");
