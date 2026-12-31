@@ -33,11 +33,15 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
     let stopped = false;
     let calls = 0;
     const resumed: string[] = [];
+    let seen: string[] = [];
     const model = await startOpenAiResponsesModelServer({
       modelId: "hard-stop",
       bindError: "Expected isolated model",
       onRequest: async (request, response) => {
         const body = await readRequestText(request);
+        seen.push(
+          `${new Date().toISOString()} task=${body.includes("SENDER-TASK")} text=${body.includes(TEXT)} tools=${restartToolNames(JSON.parse(body)).length} check=${isCompletionCheckRequest(body)}`,
+        );
         const reply = (text: string) => {
           if (!response.destroyed) {
             writeOpenAiResponsesText(response, {
@@ -101,13 +105,49 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
       stopTimeoutMs: 60_000,
     });
     let client: Awaited<ReturnType<typeof connectGatewayStatusClient>> | undefined;
+    const requests: string[] = [];
+    seen = requests;
+    const within = async <T>(what: string, work: Promise<T>): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const read = (key: string) =>
+            Promise.race([
+              history(key).then(
+                (messages) => JSON.stringify(messages).slice(-3_000),
+                (error: unknown) => String(error),
+              ),
+              new Promise<string>((resolve) => {
+                setTimeout(() => resolve("no answer"), 10_000);
+              }),
+            ]);
+          void Promise.all([read(sender), read(receiver)]).then((chats) =>
+            reject(
+              new Error(
+                [
+                  `${what} took over 90 s`,
+                  `model requests: ${requests.join(" | ")}`,
+                  `sender: ${chats[0]}`,
+                  `receiver: ${chats[1]}`,
+                  `exit: ${instance.child?.exitCode} ${instance.child?.signalCode}`,
+                  instance.logs().slice(-12_000),
+                ].join("\n"),
+              ),
+            ),
+          );
+        }, 90_000);
+      });
+      return await Promise.race([work, late]).finally(() => clearTimeout(timer));
+    };
     const history = async (sessionKey: string) =>
       (await client!.request<{ messages?: unknown[] }>("chat.history", { sessionKey })).messages ??
       [];
     const outcome = async () => {
       const cards = (await history(sender))
         .flatMap((message) => extractToolCardsCached(message))
-        .filter((card) => unwrapToolCallForDisplay(card).name === "sessions_send" || card.outputText);
+        .filter(
+          (card) => unwrapToolCallForDisplay(card).name === "sessions_send" || card.outputText,
+        );
       const card = cards.findLast((entry) => entry.outputText) ?? cards.at(-1);
       const copies = (await history(receiver)).filter((message) => {
         const { role } = message as { role?: string };
@@ -125,8 +165,8 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
       assert(child);
       const exited = once(child, "exit");
       child.kill("SIGKILL");
-      await exited;
-      await instance.stopGateway();
+      await within("the killed Gateway to exit", exited);
+      await within("the Gateway cleanup", instance.stopGateway());
     };
     try {
       await instance.startGateway();
@@ -140,7 +180,7 @@ it.skipIf(process.platform === "win32").each(["direct", "wrapped"])(
         idempotencyKey: randomUUID(),
         deliver: false,
       });
-      await arrived.promise;
+      await within("the message to arrive", arrived.promise);
       await stop();
       stopped = true;
       for (const when of ["after the start", "after another start"]) {
