@@ -136,7 +136,7 @@ struct GatewayLaunchAgentManagerTests {
         }
     }
 
-    @Test(arguments: ["typed", "legacy", "ordinary", "unknown-result", "wrong-action", "unfenced"])
+    @Test(arguments: ["expected", "persistence", "ordinary", "unknown-result", "wrong-action", "unfenced"])
     func `installer contract preserves only runtime selection refusals`(scenario: String) async throws {
         let home = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -146,10 +146,11 @@ struct GatewayLaunchAgentManagerTests {
             {"service":{"runtimeIntent":{"status":"known","stored":false,
             "revision":"observed","definition":null}}}
             """)
-            let message = scenario == "typed" ? "Selection moved; refresh." :
+            let message = scenario == "persistence" ?
+                "Gateway install failed: Error: Runtime pin changed before persistence; " +
+                "service may have changed, rerun install with an explicit runtime selection." :
                 (scenario == "ordinary" ? "Unrelated: " : "") + GatewayLaunchAgentManager.runtimePinSelectionChanged
             var payload: [String: Any] = ["ok": false, "action": "install", "error": message]
-            if scenario == "typed" { payload["result"] = "runtime-selection-changed" }
             if scenario == "unknown-result" { payload["result"] = "other-failure" }
             if scenario == "wrong-action" { payload["action"] = "restart" }
             let response = try #require(String(data: JSONSerialization.data(withJSONObject: payload), encoding: .utf8))
@@ -173,7 +174,7 @@ struct GatewayLaunchAgentManagerTests {
             ]
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == expectedCalls)
             #expect(error?.message == message)
-            #expect((error?.reason == .runtimeSelectionChanged) == ["typed", "legacy"].contains(scenario))
+            #expect((error?.reason == .runtimeSelectionChanged) == (scenario == "expected"))
         }
     }
 

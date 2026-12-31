@@ -460,7 +460,6 @@ describe("runDaemonInstall", () => {
       });
       if (!change.startsWith("none")) {
         expectFailure("newer selection was preserved");
-        expect(actionState.failed[0]?.result).toBe("runtime-selection-changed");
         expectNoPreparation();
         expectNoCalls(installDaemonServiceAndEmitMock);
         return;
@@ -481,7 +480,6 @@ describe("runDaemonInstall", () => {
   it("rejects malformed runtime custody before preparation", async () => {
     await runDaemonInstall({ json: true, force: true, expectedRuntimePin: "invalid JSON" });
     expectFailure("Invalid expected runtime pin snapshot");
-    expect(actionState.failed[0]?.result).toBeUndefined();
     expectNoCalls(ensureConfigReadyMock, readConfigFileSnapshotMock, service.install);
   });
 

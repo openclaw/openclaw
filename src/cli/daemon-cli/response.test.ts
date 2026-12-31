@@ -6,26 +6,6 @@ import { createDaemonActionContext, installDaemonServiceAndEmit } from "./respon
 afterEach(() => vi.restoreAllMocks());
 
 describe("daemon output contract", () => {
-  it("emits the installer runtime selection refusal as a stable JSON result", () => {
-    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => {
-      throw new Error("exit");
-    });
-    const context = createDaemonActionContext({ action: "install", json: true });
-    expect(() =>
-      context.fail("Selection moved; refresh.", undefined, "runtime-selection-changed"),
-    ).toThrow("exit");
-    expect(writeJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        ok: false,
-        action: "install",
-        error: "Selection moved; refresh.",
-        result: "runtime-selection-changed",
-      }),
-    );
-    expect(exit).toHaveBeenCalledWith(1);
-  });
-
   it.each([false, true])("emits classified hints and warnings only as JSON (json=%s)", (json) => {
     const hints = [
       "openclaw gateway install",
@@ -124,7 +104,7 @@ describe("daemon install verification", () => {
     );
     await installDaemonServiceAndEmit(params);
     expect(params.fail).toHaveBeenCalledWith(
-      ...(failure === "manager" ? [message, undefined, undefined] : [message]),
+      ...(failure === "manager" ? [message, undefined] : [message]),
     );
     expect(params.emit).not.toHaveBeenCalled();
   });

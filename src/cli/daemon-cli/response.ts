@@ -1,4 +1,3 @@
-import { RuntimePinSelectionChangedError } from "../../daemon/runtime-pin-types.js";
 import { currentGatewayServiceRebindReceipt } from "../../daemon/service-rebind.js";
 import type { GatewayServiceDefinitionBackupReceipt } from "../../daemon/service-stage.js";
 import type { GatewayService } from "../../daemon/service.js";
@@ -114,11 +113,7 @@ export function createDaemonActionContext(params: {
   const fail = (
     message: string,
     hints?: string[],
-    result?:
-      | "restart-health-failed"
-      | "still-starting"
-      | "container-shares-host-manager"
-      | "runtime-selection-changed",
+    result?: "restart-health-failed" | "still-starting" | "container-shares-host-manager",
   ) => {
     if (params.json) {
       emit({
@@ -157,7 +152,7 @@ export async function installDaemonServiceAndEmit(params: {
   service: GatewayService;
   warnings: string[];
   emit: (payload: Omit<DaemonActionResponse, "action">) => void;
-  fail: ReturnType<typeof createDaemonActionContext>["fail"];
+  fail: (message: string, hints?: string[]) => void;
   install: () => Promise<void>;
   successMessage?: string;
   onVerified?: () => Promise<void>;
@@ -172,9 +167,6 @@ export async function installDaemonServiceAndEmit(params: {
     params.fail(
       `${params.serviceNoun} ${phase} failed: ${String(err)}`,
       await buildInstallFailureHints(err),
-      phase === "install" && err instanceof RuntimePinSelectionChangedError
-        ? "runtime-selection-changed"
-        : undefined,
     );
     return;
   }
