@@ -43,6 +43,7 @@ export type CronCompletedPromptRun = {
   currentContextSnapshot?: CompactionAccountingFact["currentContextSnapshot"];
   fallbackProvider: string;
   fallbackModel: string;
+  fellBack?: boolean;
   runStartedAt: number;
   runEndedAt: number;
 };

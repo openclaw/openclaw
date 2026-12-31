@@ -7,12 +7,14 @@ import {
   mergeUsageIntoAccumulator,
   toNormalizedUsage,
 } from "../../agents/embedded-agent-runner/usage-accumulator.js";
+import { fallbackKeepsStoredRefusal, recordFastModeDeclined } from "../../agents/fast-mode.js";
 import {
   deriveContextPromptTokens,
   hasBillableUsage,
   resolveUsageTotalTokens,
 } from "../../agents/usage.js";
 import { projectSessionBillingSnapshot } from "../../config/sessions/session-entry-usage.js";
+import type { SessionFastModeFields } from "../../config/sessions/types.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -52,6 +54,22 @@ export function applyCronRunUsage(
   prepared: PreparedCronRunContext,
   runs: readonly CronCompletedPromptRun[],
 ): CronRunTelemetry["usage"] {
+  const fastFields: SessionFastModeFields = prepared.cronSession.sessionEntry;
+  for (const run of runs) {
+    const agentMeta = run.runResult.meta?.agentMeta;
+    const declined = recordFastModeDeclined({
+      agentMeta,
+      provider: agentMeta?.provider ?? run.fallbackProvider,
+      model: agentMeta?.model ?? run.fallbackModel,
+      session: prepared.runSessionKey,
+    });
+    if (
+      declined &&
+      !fallbackKeepsStoredRefusal(fastFields._fastModeDeclined, declined, run.fellBack === true)
+    ) {
+      fastFields._fastModeDeclined = declined;
+    }
+  }
   const usage = resolveCronRunUsage(runs);
   // Finalization already committed context after compaction. Only replace billing
   // here, including a measured zero or an explicit report of unavailable usage.

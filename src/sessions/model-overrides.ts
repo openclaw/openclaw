@@ -1,5 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { SessionEntry, SessionFastModeFields } from "../config/sessions/types.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -63,6 +63,10 @@ export function applyAuthProfileOverrideToSessionEntry(params: {
 }): boolean {
   const { entry, profileOverride } = params;
   assertModelSelectionUnlocked(entry);
+  const fastFields: SessionFastModeFields = entry;
+  if (entry.authProfileOverride !== profileOverride) {
+    delete fastFields._fastModeDeclined;
+  }
   let changed: boolean;
   if (profileOverride) {
     changed = setField(entry, "authProfileOverride", profileOverride);
@@ -150,6 +154,11 @@ export function applyModelOverrideToSessionEntry(params: {
       }) || updated;
   }
 
+  const fastFields: SessionFastModeFields = entry;
+  if (fastFields._fastModeDeclined) {
+    delete fastFields._fastModeDeclined;
+    updated = true;
+  }
   if (updated) {
     if (selectionUpdated && params.markLiveSwitchPending) {
       entry.liveModelSwitchPending = true;

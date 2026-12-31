@@ -14,6 +14,7 @@ import { captureSessionGoalBudget } from "../../config/sessions/goals-transition
 import { createSessionGoal } from "../../config/sessions/goals.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
@@ -1112,3 +1113,93 @@ it("records an unavailable diagnostic after preflight compaction without usage",
 });
 
 registerAccountingReplacementRaceCases(createFixture);
+
+it("records a declined Fast turn on the session so later turns run at standard speed", async () => {
+  const fixture = await createFixture();
+  await fixture.patch({ fastMode: true });
+  fixture.setMeta({
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    requestedFastMode: true,
+    fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+  });
+
+  await finalizeReplyAgentRun(fixture.context);
+
+  expect(fixture.read()).toMatchObject({
+    fastMode: true,
+    _fastModeDeclined: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      runtime: "claude-cli",
+      reason: "extra_usage_disabled",
+    },
+  });
+});
+
+it("records a declined Fast from a scheduled run that reuses the session", async () => {
+  const fixture = await createFixture();
+  await fixture.patch({ fastMode: true });
+  fixture.context.followupRun.run.inputProvenance = {
+    kind: "internal_system",
+    sourceTool: "cron_execution",
+  };
+  fixture.setMeta({
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+  });
+
+  await finalizeReplyAgentRun(fixture.context);
+
+  expect(fixture.read()).toMatchObject({
+    fastMode: true,
+    _fastModeDeclined: { model: "claude-opus-5-5", reason: "extra_usage_disabled" },
+  });
+});
+
+it.each([
+  { name: "a fallback answer keeps the refusal", fallback: true, seeded: true, kept: "sonnet" },
+  {
+    name: "a fallback answer records when none is stored",
+    fallback: true,
+    seeded: false,
+    kept: "opus",
+  },
+  {
+    name: "the requested model replaces a stale refusal",
+    fallback: false,
+    seeded: true,
+    kept: "opus",
+  },
+])("settles a second Fast refusal: $name", async ({ fallback, seeded, kept }) => {
+  const fixture = await createFixture();
+  const refusal = (model: string) => ({
+    provider: "anthropic",
+    model,
+    runtime: "claude-cli",
+    reason: "extra_usage_disabled",
+  });
+  const stored: Partial<InternalSessionEntry> = {
+    fastMode: true,
+    ...(seeded ? { _fastModeDeclined: refusal("claude-sonnet-4-6") } : {}),
+  };
+  await fixture.patch(stored);
+  fixture.setMeta({
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+  });
+  if (fallback) {
+    fixture.context.execution.fallback.attempts = [
+      { provider: "anthropic", model: "gone-model", error: "missing", reason: "model_not_found" },
+    ];
+  }
+
+  await finalizeReplyAgentRun(fixture.context);
+
+  const entry: InternalSessionEntry | undefined = fixture.read();
+  expect(entry?._fastModeDeclined?.model).toBe(
+    kept === "sonnet" ? "claude-sonnet-4-6" : "claude-opus-5-5",
+  );
+});

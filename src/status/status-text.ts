@@ -591,6 +591,7 @@ export async function buildStatusReplyParts(
       model: selectedLookupModel,
       agentId: statusAgentId,
       sessionEntry,
+      agentRuntimeId: effectiveHarness,
     }).mode;
   const fallbackManifestPlugins = owner?.isCurrent()
     ? owner.metadataSnapshot

@@ -3,7 +3,11 @@ import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
-import { resolveFastModeState } from "../../agents/fast-mode.js";
+import {
+  fallbackKeepsStoredRefusal,
+  recordFastModeDeclined,
+  resolveFastModeState,
+} from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
@@ -13,7 +17,11 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
-import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
+import type {
+  InternalSessionEntry,
+  SessionEntry,
+  SessionFastModeFields,
+} from "../../config/sessions/types.js";
 import { logVerbose } from "../../globals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
@@ -415,6 +423,25 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     activeSessionEntry = patchBookkeeping(fallbackStateEntry, [
       { kind: "fallback-notice", notice: fallbackNotice },
       { kind: "activity", updatedAt: Date.now() },
+    ]);
+  }
+  const fastModeDeclined = recordFastModeDeclined({
+    agentMeta: runResult.meta?.agentMeta,
+    provider: providerUsed,
+    model: modelUsed,
+    session: sessionKey ?? followupRun.run.sessionId,
+  });
+  const storedRefusal: SessionFastModeFields | undefined = fallbackStateEntry ?? activeSessionEntry;
+  if (
+    fastModeDeclined &&
+    !fallbackKeepsStoredRefusal(
+      storedRefusal?._fastModeDeclined,
+      fastModeDeclined,
+      fallbackAttempts.length > 0,
+    )
+  ) {
+    activeSessionEntry = patchBookkeeping(fallbackStateEntry ?? activeSessionEntry, [
+      { kind: "fast-mode-declined", declined: fastModeDeclined },
     ]);
   }
   const runtimeContextTokens =

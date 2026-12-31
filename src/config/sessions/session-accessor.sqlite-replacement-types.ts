@@ -16,7 +16,7 @@ import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
 import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import type { SessionNativeBindingParticipants } from "./session-native-binding.types.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
-import type { SessionEntry } from "./types.js";
+import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type SqliteSessionEntryReplacement = SessionEntryReplacement & {
   previousSessionKeys?: readonly string[];
@@ -27,7 +27,7 @@ export type SessionEntryReplacementCommit = {
   memberSourceRoleImport?: LegacyOpenClawIdMemberRoleImport;
   creationOperation?: SessionCreationOperation;
   fieldPatch?: {
-    fields: readonly (keyof SessionEntry)[];
+    fields: readonly (keyof InternalSessionEntry)[];
     guardFields: readonly (keyof SessionEntry)[];
     snapshotFields?: readonly SessionEntrySnapshotField[];
   };

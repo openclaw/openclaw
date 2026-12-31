@@ -704,6 +704,23 @@ export function pickCliResumeCheckpointId(
   return checkpointId || undefined;
 }
 
+const CLAUDE_FAST_MODE_REFUSALS = new Set([
+  "free",
+  "preference",
+  "extra_usage_disabled",
+  "model_not_allowed",
+  "not_first_party",
+  "disabled_by_env",
+]);
+function readClaudeFastModeDeclinedReason(parsed: Record<string, unknown>): string | undefined {
+  const reason = parsed.fast_mode_disabled_reason;
+  return parsed.fast_mode_state === "off" &&
+    typeof reason === "string" &&
+    CLAUDE_FAST_MODE_REFUSALS.has(reason)
+    ? reason
+    : undefined;
+}
+
 export function parseClaudeCliJsonlResult(params: {
   backend: CliBackendConfig;
   providerId: string;
@@ -729,10 +746,14 @@ export function parseClaudeCliJsonlResult(params: {
   const childReceipt = isClaudeStreamJsonDialect(params)
     ? params.parsed.openclaw_child_runs
     : undefined;
+  const fastModeDeclinedReason = isClaudeCliProvider(params.providerId)
+    ? readClaudeFastModeDeclinedReason(params.parsed)
+    : undefined;
   return {
     text,
     sessionId: params.sessionId,
     usage: params.usage,
+    ...(fastModeDeclinedReason ? { fastModeDeclinedReason } : {}),
     ...(isRecord(childReceipt) && Array.isArray(childReceipt.runs)
       ? {
           childRuns: {

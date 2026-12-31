@@ -15,8 +15,10 @@ import {
   promoteValidatedModelFallback,
   type AgentPatchedSessionModelFallback,
 } from "../config/sessions/session-model-fallback.js";
+import type { SessionFastModeFields } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { sameModelRoute } from "../shared/model-key.js";
 import { rethrowIncognitoSessionError } from "../state/incognito-session-error.js";
 import { resolveFailoverReasonFromError } from "./failover-error.js";
 import type { FailoverReason } from "./failover/signal.js";
@@ -34,6 +36,16 @@ const REVERT_REASONS = new Set<FailoverReason>([
 type SessionModelRunOutcome =
   | { success: true }
   | { success: false; error?: unknown; reason?: FailoverReason };
+
+function dropStaleFastRefusal(
+  entry: SessionFastModeFields,
+  routes: Array<{ provider: string; model: string } | undefined>,
+): SessionFastModeFields {
+  const declined = entry._fastModeDeclined;
+  return declined && !routes.some((route) => sameModelRoute(declined, route))
+    ? { _fastModeDeclined: undefined }
+    : {};
+}
 
 export async function createAgentPatchedSessionModelRunGuard(params: {
   cfg: OpenClawConfig;
@@ -162,13 +174,23 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
               ) {
                 return {
                   modelFallback: promoteValidatedModelFallback(validatedFallback, marker),
+                  ...dropStaleFastRefusal(entry, [
+                    resolveSessionModelRef(cfg, entry, agentId),
+                    {
+                      provider: validatedFallback.prevProvider,
+                      model: validatedFallback.prevModel,
+                    },
+                  ]),
                 };
               }
               return null;
             }
             sessionId = entry.sessionId;
             if (outcome.success) {
-              return { modelFallback: undefined };
+              return {
+                modelFallback: undefined,
+                ...dropStaleFastRefusal(entry, [resolveSessionModelRef(cfg, entry, agentId)]),
+              };
             }
             const failed = resolveSessionModelRef(cfg, entry, agentId);
             note = `System note: model ${failed ? `${failed.provider}/${failed.model}` : "selection"} failed; reverted to ${marker.prevProvider}/${marker.prevModel}.`;

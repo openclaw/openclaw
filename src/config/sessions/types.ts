@@ -512,6 +512,17 @@ export type SessionParticipantToolGrants = {
   grants: SessionParticipantToolGrant[];
 };
 
+export type SessionFastModeDeclined = {
+  provider: string;
+  model: string;
+  runtime: string;
+  reason: string;
+};
+
+export type SessionFastModeFields = Pick<SessionEntryCore, "fastMode"> & {
+  _fastModeDeclined?: SessionFastModeDeclined;
+};
+
 /** Fork lineage as stored. Public entries carry only the SessionEntry fields. */
 export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource"]> & {
   /**
@@ -528,6 +539,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     agentName: string;
     cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
   };
+  _fastModeDeclined?: SessionFastModeDeclined;
   titleFallbackReady?: true;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;

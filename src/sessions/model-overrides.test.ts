@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import type { SessionEntry } from "../config/sessions.js";
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
+  applyAuthProfileOverrideToSessionEntry,
   applyModelOverrideToSessionEntry,
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -59,6 +60,7 @@ describe("applyModelOverrideToSessionEntry", () => {
     contextTokens: 160_000,
     contextBudgetStatus: contextBudgetStatusFixture(anthropic),
     promptCacheExpiresAt: 1_800_000,
+    _fastModeDeclined: { ...anthropic, runtime: "claude-cli", reason: "extra_usage_disabled" },
   };
   const override = { providerOverride: openai.provider, modelOverride: openai.model };
   const runtimeFields = [
@@ -67,6 +69,7 @@ describe("applyModelOverrideToSessionEntry", () => {
     "contextTokens",
     "contextBudgetStatus",
     "promptCacheExpiresAt",
+    "_fastModeDeclined",
   ] as const;
   const overrideFields = [
     "providerOverride",
@@ -82,6 +85,14 @@ describe("applyModelOverrideToSessionEntry", () => {
     expect(entry.updatedAt).toBeGreaterThan(before);
     return entry;
   }
+  it("retries a declined Fast when the current model is chosen again", () => {
+    const entry = makeEntry();
+    applyModelOverrideToSessionEntry({ entry, selection: openai });
+    expect(applyModelOverrideToSessionEntry({ entry, selection: openai }).updated).toBe(false);
+    entry._fastModeDeclined = { ...openai, runtime: "codex-cli", reason: "free" };
+    expect(applyModelOverrideToSessionEntry({ entry, selection: openai }).updated).toBe(true);
+    expectCleared(entry, "_fastModeDeclined");
+  });
   it("clears stale runtime for an unchanged override", () => {
     const entry = update({ ...override, ...runtime }, { selection: openai });
     expect(entry).toMatchObject(override);
@@ -154,6 +165,31 @@ describe("applyModelOverrideToSessionEntry", () => {
       "authProfileOverrideSource",
       "authProfileOverrideCompactionCount",
     );
+  });
+});
+
+describe("applyAuthProfileOverrideToSessionEntry", () => {
+  it.each([
+    ["another account", "anthropic:other", false],
+    ["the same account", "anthropic:work", true],
+  ])("settles a declined Fast when choosing %s", (_name, profileOverride, kept) => {
+    const declined = {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      runtime: "claude-cli",
+      reason: "extra_usage_disabled",
+    };
+    const entry: SessionEntry = {
+      sessionId: "s",
+      updatedAt: 1,
+      authProfileOverride: "anthropic:work",
+      authProfileOverrideSource: "user",
+      _fastModeDeclined: declined,
+    };
+
+    applyAuthProfileOverrideToSessionEntry({ entry, profileOverride });
+
+    expect(entry._fastModeDeclined).toEqual(kept ? declined : undefined);
   });
 });
 

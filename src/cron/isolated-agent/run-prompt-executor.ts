@@ -405,6 +405,7 @@ export function createCronPromptExecutor(
           agentId: params.agentId,
           sessionEntry: params.cronSession.sessionEntry,
           sessionModel: speedModel,
+          agentRuntimeId: cliExecution ? executionProvider : undefined,
         });
         const buildCommonRunParams = () =>
           ({
@@ -721,6 +722,7 @@ export function createCronPromptExecutor(
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,
+      fellBack: fallbackResult.attempts.length > 0,
       runStartedAt,
       runEndedAt: Date.now(),
     };

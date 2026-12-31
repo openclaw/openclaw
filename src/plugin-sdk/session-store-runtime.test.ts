@@ -18,6 +18,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import {
+  applySessionEntryPatch,
   cleanupSessionLifecycleArtifacts,
   deleteSessionEntry,
   getSessionEntry,
@@ -41,6 +42,10 @@ const configSessionEntryKeepsResumeMarkerPrivate: "resumeAfterRestart" extends k
   ? false
   : true = true;
 void sessionEntryKeepsResumeMarkerPrivate;
+const sessionEntryKeepsFastRefusalPrivate: "_fastModeDeclined" extends keyof SessionEntry
+  ? false
+  : true = true;
+void sessionEntryKeepsFastRefusalPrivate;
 void configSessionEntryKeepsResumeMarkerPrivate;
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-sdk-session-store-");
@@ -224,6 +229,52 @@ describe("session-store-runtime", () => {
       updatedAt: 20,
     });
     expect(loadInternalSessionEntry({ sessionKey, storePath })?.model).toBeUndefined();
+  });
+
+  it("keeps a declined Fast out of public reads and patches", async () => {
+    const sessionKey = "agent:main:fast-declined";
+    const declined = {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      runtime: "claude-cli",
+      reason: "extra_usage_disabled",
+    };
+    await replaceInternalSessionEntry(
+      { agentId: "main", sessionKey, storePath },
+      { sessionId: "session-fast", updatedAt: 10, fastMode: true },
+    );
+    await patchInternalSessionEntry(
+      { agentId: "main", sessionKey, storePath },
+      () => ({ _fastModeDeclined: declined }),
+      { skipMaintenance: true },
+    );
+
+    expect(await getSessionEntryAsync({ sessionKey, storePath })).not.toHaveProperty(
+      "_fastModeDeclined",
+    );
+    expect(listSessionEntries({ storePath })[0]?.entry).not.toHaveProperty("_fastModeDeclined");
+
+    const clearAttempt = { model: "gpt-5.6", _fastModeDeclined: undefined };
+    const forgedRefusal = { model: "gpt-5.6", _fastModeDeclined: { ...declined, reason: "free" } };
+    await applySessionEntryPatch({ sessionKey, storePath, patch: clearAttempt });
+    await applySessionEntryPatch({ sessionKey, storePath, patch: forgedRefusal });
+    await patchSessionEntry({ sessionKey, storePath, update: () => clearAttempt });
+    await upsertSessionEntry({
+      sessionKey,
+      storePath,
+      entry: { sessionId: "session-fast", updatedAt: 20, fastMode: true },
+    });
+    expect(loadInternalSessionEntry({ sessionKey, storePath })).toMatchObject({
+      _fastModeDeclined: declined,
+      fastMode: true,
+    });
+
+    await upsertSessionEntry({
+      sessionKey,
+      storePath,
+      entry: { sessionId: "session-fast-next", updatedAt: 30, fastMode: true },
+    });
+    expect(loadInternalSessionEntry({ sessionKey, storePath })?._fastModeDeclined).toBeUndefined();
   });
 
   it("clears the shutdown resume marker when public replacements change session identity", async () => {

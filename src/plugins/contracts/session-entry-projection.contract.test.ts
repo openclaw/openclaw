@@ -269,6 +269,20 @@ describe("plugin session extension SessionEntry projection", () => {
     );
   });
 
+  it("keeps fastModeDeclined available while core keeps its Fast refusal unclaimable", () => {
+    const registry = registerProjectionSlots("fast-slot", {
+      speed: "fastModeDeclined",
+      core: "_fastModeDeclined",
+    });
+
+    expect(
+      registry.sessionExtensions.map(({ extension }) => extension.sessionEntrySlotKey),
+    ).toEqual(["fastModeDeclined"]);
+    expect(registry.diagnostics.map(({ message }) => message)).toEqual([
+      "sessionEntrySlotKey must be an identifier-style field name",
+    ]);
+  });
+
   it("rejects sessionEntrySlotKey values inherited from Object.prototype", () => {
     const reservedSlots = {
       "to-string": "toString",

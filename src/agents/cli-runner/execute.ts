@@ -455,6 +455,7 @@ export async function executePreparedCliRun(
     let cleanupMcpCaptureAttempt: (() => Promise<void>) | undefined;
     let runOutput: CliOutput | undefined;
     let replySessionId: string | undefined;
+    let launchedFastMode: boolean | undefined;
     let runError: unknown;
     let runFailed = false;
     const recordRunError = (error: unknown) => {
@@ -646,6 +647,14 @@ export async function executePreparedCliRun(
         }
       }
       const resolveExecutionArgs = () => {
+        launchedFastMode =
+          params.fastMode === undefined
+            ? undefined
+            : resolveFastModeForElapsed({
+                mode: params.fastMode,
+                startedAtMs: params.fastModeStartedAtMs ?? context.started,
+                fastAutoOnSeconds: params.fastModeAutoOnSeconds,
+              }).enabled;
         const resolvedExecutionArgs = backendResolved.resolveExecutionArgs?.({
           config: params.config,
           agentId: params.agentId,
@@ -657,14 +666,7 @@ export async function executePreparedCliRun(
             params.thinkLevel === "ultra" || params.thinkLevel === "persistent"
               ? context.providerThinkingLevel
               : params.thinkLevel,
-          fastMode:
-            params.fastMode === undefined
-              ? undefined
-              : resolveFastModeForElapsed({
-                  mode: params.fastMode,
-                  startedAtMs: params.fastModeStartedAtMs ?? context.started,
-                  fastAutoOnSeconds: params.fastModeAutoOnSeconds,
-                }).enabled,
+          fastMode: launchedFastMode,
           executionMode: params.executionMode ?? "agent",
           toolAvailability:
             params.cliToolAvailability && nodePlacement
@@ -818,6 +820,9 @@ export async function executePreparedCliRun(
       throw new Error("CLI run completed without output");
     }
     const nativeCompaction = events.getNativeCompaction();
+    if (launchedFastMode === false && runOutput.fastModeDeclinedReason) {
+      delete runOutput.fastModeDeclinedReason;
+    }
     return toolTracking.withExecutionEvidence({
       ...runOutput,
       toolSummary,

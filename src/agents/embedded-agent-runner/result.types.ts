@@ -22,6 +22,7 @@ import type { NormalizedUsage } from "../usage.js";
 export type EmbeddedAgentMeta = {
   sessionId: string;
   requestedFastMode?: FastMode;
+  fastModeDeclined?: { runtime: string; reason: string };
   cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   cyberAccessProgramFallback?: AccessProgramFallback;
   ultrafastFallback?: UltrafastFallback;

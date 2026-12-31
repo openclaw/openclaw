@@ -267,7 +267,7 @@ export function switchChatSetting(
   }
   if (selection.kind === "fastMode") {
     const next = normalizeChatFastModeInput(selection.value);
-    if (captured.settings.fastMode === next) {
+    if (captured.settings.fastMode === next && !captured.settings.fastModeDeclinedReason) {
       return Promise.resolve(true);
     }
     return applyChatSetting(host, targetSessionKey, captured, { fastMode: next ?? null }, "speed");
