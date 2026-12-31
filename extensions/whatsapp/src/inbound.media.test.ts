@@ -16,6 +16,7 @@ import {
 } from "../../../test/mocks/baileys.js";
 import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
+import type { WebInboundCallbackMessage } from "./inbound/types.js";
 import { lookupInboundMessageMeta } from "./quoted-message.js";
 
 type MockMessageInput = Parameters<typeof mockExtractMessageContent>[0];
@@ -332,6 +333,9 @@ async function expectFailureDiagnostics(
 describe("web inbound media saves with extension", () => {
   async function startMediaCase(mediaMaxMb?: number, whatsappConfig: Record<string, unknown> = {}) {
     const onMessage = vi.fn();
+    onMessage.mockImplementation(async (msg: WebInboundCallbackMessage) => {
+      await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
+    });
     const listener = await monitorWebInbox({
       cfg: { channels: { whatsapp: { allowFrom: ["*"], ...whatsappConfig } } },
       verbose: false,
@@ -439,6 +443,9 @@ describe("web inbound media saves with extension", () => {
         .toSorted((a: string, b: string) => a.localeCompare(b)),
     ).toEqual(["group-parent", "other-chat", "other-sender", "standalone", "standard"]);
     expect(downloadMediaMessageMock).toHaveBeenCalledTimes(5);
+    expect(lookupInboundMessageMeta("default", "111@s.whatsapp.net", "hd")?.media?.kind).toBe(
+      "image",
+    );
   });
 
   it("keeps the HD copy when its parent could not be downloaded", async () => {
@@ -453,7 +460,9 @@ describe("web inbound media saves with extension", () => {
 
   it("waits for the deferred parent without holding up a separate message", async () => {
     const { onMessage, send } = await startMediaCase();
-    onMessage.mockImplementationOnce((msg) => resolveWhatsAppIngressLifecycle(msg)?.onDeferred());
+    onMessage.mockImplementationOnce(async (msg) => {
+      resolveWhatsAppIngressLifecycle(msg)?.onDeferred();
+    });
     send("deferred", photo);
     await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
     const lifecycle = resolveWhatsAppIngressLifecycle(onMessage.mock.calls[0]![0]);

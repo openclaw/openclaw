@@ -58,7 +58,7 @@ function logMediaMaterializationFailure(params: {
 export async function enrichWhatsAppInboundMessage(params: {
   msg: WAMessage;
   revoke?: boolean;
-  skipHdCopy?: (parentId: string, kind: "image" | "video") => Promise<boolean>;
+  skipMedia?: (parentId: string | undefined, kind: "image" | "video") => Promise<boolean>;
   sock: WASocket;
   mediaMaxMb?: number;
   authDir?: string;
@@ -72,7 +72,10 @@ export async function enrichWhatsAppInboundMessage(params: {
 
   let mediaKind = extractMediaKind(messageProjection);
   const link = extractMediaLink(msg.message ?? undefined, messageProjection, mediaKind);
-  if (link?.hdParent && (await params.skipHdCopy?.(link.hdParent.id, link.hdParent.kind))) {
+  if (
+    (mediaKind === "image" || mediaKind === "video") &&
+    (await params.skipMedia?.(link?.hdParent?.id, mediaKind))
+  ) {
     return null;
   }
   let body = extractText(messageProjection);

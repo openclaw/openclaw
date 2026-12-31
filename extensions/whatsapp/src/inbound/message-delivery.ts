@@ -15,7 +15,7 @@ import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
@@ -34,6 +34,7 @@ import {
   type WhatsAppIngressLifecycle,
   type WhatsAppReadReceiptTarget,
 } from "./durable-receive.js";
+import { extractText } from "./extract.js";
 import type { WhatsAppGroupMetadataCacheOwner } from "./group-metadata-cache.js";
 import {
   createWhatsAppInboundMessageDebouncer,
@@ -327,32 +328,43 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         JSON.stringify([
           options.accountId,
           self.jid,
-          inbound.remoteJid,
-          inbound.participantJid,
+          inbound.access.admission.conversation.id,
+          inbound.access.admission.sender.id,
           Boolean(msg.key.fromMe),
           kind,
           messageId,
         ]),
       );
     const canMatchMedia = !inbound.revision && (!inbound.group || Boolean(inbound.participantJid));
+    let receiptId = inbound.id;
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
       revoke: inbound.revision?.message === null,
-      skipHdCopy: async (parentId, kind) => {
-        if (!canMatchMedia) {
+      skipMedia: async (parentId, kind) => {
+        if (!canMatchMedia || !inbound.id || (!parentId && !lifecycle.retry)) {
           return false;
         }
-        const key = mediaKey(parentId, kind);
+        receiptId = parentId ?? inbound.id;
+        const key = mediaKey(receiptId, kind);
         const pending = pendingMedia.get(key);
-        if (!pending) {
-          return adoptedMedia.lookup(key);
+        if (pending) {
+          lifecycle.onDeferred();
         }
-        lifecycle.onDeferred();
-        const adopted = await pending;
-        lifecycle.abortSignal.throwIfAborted();
+        const adopted = pending
+          ? await racePromiseWithAbortSignal(pending, lifecycle.abortSignal)
+          : await adoptedMedia.lookup(key);
         if (adopted) {
-          await lifecycle.onAdopted();
+          cacheInboundMessageMeta(options.accountId, inbound.remoteJid, inbound.id, {
+            participant: inbound.participantJid,
+            participantE164: inbound.group ? undefined : (inbound.senderE164 ?? undefined),
+            body: extractText(msg.message ?? undefined) ?? "",
+            media: { kind },
+            fromMe: Boolean(msg.key.fromMe),
+          });
+          if (pending) {
+            await lifecycle.onAdopted();
+          }
         }
         return adopted;
       },
@@ -523,12 +535,13 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const kind = enriched.nativeMedia?.kind;
     if (
       canMatchMedia &&
-      inbound.id &&
+      receiptId &&
       (kind === "image" || kind === "video") &&
       enriched.mediaPath &&
       inboundMessage.admission.ingress.admission === "dispatch"
     ) {
-      const key = mediaKey(inbound.id, kind);
+      const key = mediaKey(receiptId, kind);
+      let accepted = false;
       const pending = createDeferred<boolean>();
       pendingMedia.set(key, pending.promise);
       const finish = (adopted: boolean) => {
@@ -540,11 +553,16 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       lifecycle.abortSignal.addEventListener("abort", release, { once: true });
       inboundMessage.turnAdoptionLifecycle = {
         ...lifecycle,
+        acceptMedia: () => {
+          accepted = true;
+        },
         onAdopted: async () => {
           try {
             await lifecycle.onAdopted();
-            trackInboundWork(adoptedMedia.register(key, Date.now()));
-            finish(true);
+            if (accepted) {
+              trackInboundWork(adoptedMedia.register(key, Date.now()));
+            }
+            finish(accepted);
           } catch (error) {
             release();
             throw error;
