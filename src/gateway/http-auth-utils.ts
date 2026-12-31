@@ -323,7 +323,7 @@ async function checkHttpOperatorCredentials(
             });
           const identity =
             login && browserAllowed ? await ingressAttribution.verifyIdentity() : undefined;
-          if (login && identity) {
+          if (login && identity && params.resolveDeviceLogin?.(verified.identity) === login) {
             nativeAppLogin = matchesVerifiedIdentity(login, identity.login)
               ? {
                   ok: true,
@@ -488,6 +488,19 @@ export async function authorizeControlUiReadRequestOrReply(
     }
     return null;
   }
+  if (
+    connectionBound &&
+    deviceToken &&
+    !matchesVerifiedIdentity(
+      params.resolveDeviceLogin?.(deviceToken.identity) ?? "",
+      authResult.user ?? "",
+    )
+  ) {
+    if (params.replyOnFailure !== false) {
+      sendGatewayAuthFailure(params.res, { ok: false, reason: "device_token_mismatch" });
+    }
+    return null;
+  }
   const authenticatedProfile = profileAuth.profile;
   if (
     !bindHttpOperatorAccessAuthority(
@@ -647,7 +660,10 @@ export async function checkGatewayHttpRequestAuth(
   const token = selected.token;
   const { authResult, deviceToken }: HttpOperatorCredentialResult =
     allowDeviceToken || getRemoteControlUiIngressContext(params.req)
-      ? await checkHttpOperatorCredentials({ ...params, cfg, token }, authorizeHttpGatewayConnect)
+      ? await checkHttpOperatorCredentials(
+          { ...params, cfg, token, resolveDeviceLogin: undefined },
+          authorizeHttpGatewayConnect,
+        )
       : {
           authResult: await authorizeHttpGatewayConnect({
             auth: params.auth,

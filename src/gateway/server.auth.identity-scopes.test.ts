@@ -1431,12 +1431,12 @@ test("keeps a native device-token reconnect within its device and identity grant
     const { host, port } = tailscaleEndpoint(server);
     return fetch(`http://${host}:${port}/__openclaw__${route}`, {
       headers: {
-        ...extra,
         authorization: `Bearer ${deviceToken}`,
         "x-forwarded-for": "100.64.0.1",
         "x-forwarded-proto": "https",
         "x-forwarded-host": "gateway.tailnet.ts.net",
         "tailscale-user-login": headerLogin,
+        ...extra,
       },
     });
   };
@@ -1503,9 +1503,22 @@ test("keeps a native device-token reconnect within its device and identity grant
     expect((await read(background, "other@example.com")).status).toBe(401);
     testTailscaleWhois.value = { login, name: "Native Person" };
 
+    let releaseWhois = () => {};
+    testTailscaleWhois.gate = new Promise<void>((resolve) => {
+      releaseWhois = resolve;
+    });
+    const lookups = testTailscaleWhois.calls.length;
+    const racing = read(background);
+    await vi.waitFor(() => expect(testTailscaleWhois.calls.length).toBeGreaterThan(lookups));
     ws.close();
     expect(await waitForWsClose(ws, 1_000)).toBe(true);
-    expect((await read(background)).status).toBe(401);
+    testTailscaleWhois.gate = undefined;
+    const otherPeer = { "x-forwarded-for": "100.64.0.2" };
+    await vi.waitFor(async () =>
+      expect((await read(background, login, otherPeer)).status).toBe(401),
+    );
+    releaseWhois();
+    expect((await racing).status).toBe(401);
     expect((await read(media)).status).toBe(401);
   });
   await expectUnchangedPairing(identity.deviceId, ["operator.read"]);
