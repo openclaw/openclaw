@@ -50,7 +50,8 @@ extension OpenClawSnapshotUITests {
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
         return stride(from: 0, to: pixels.count, by: 4).count { offset in
-            Int(pixels[offset]) - max(Int(pixels[offset + 1]), Int(pixels[offset + 2])) > 45
+            let other = max(pixels[offset + 1], pixels[offset + 2])
+            return Int(pixels[offset]) - Int(other) > 45
         }
     }
 }

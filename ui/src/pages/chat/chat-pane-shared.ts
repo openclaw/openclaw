@@ -157,7 +157,8 @@ export type ResolvedBoardView = {
   activeTabId: string;
 };
 
-export const CHAT_HISTORY_PREFETCH_EDGE_PX = 1200;
+export const CHAT_HISTORY_FIRST_EDGE_PX = 1200;
+export const CHAT_HISTORY_PREFETCH_SCREENS = 6;
 export const CHAT_HISTORY_INTENT_IDLE_MS = 200;
 
 export type ChatPaneConnectionScope = {

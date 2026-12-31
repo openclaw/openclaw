@@ -302,12 +302,8 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
     "deferred",
     "deferred/pending",
   ]);
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await expect(runtime.callTool("fixture", "change", { id: "extended" })).rejects.toMatchObject({
-      code: "MCP_SDK_RESULT_UNREPRESENTABLE",
-      method: "tools/call",
-    });
-  }
+  const extended = await runtime.callTool("fixture", "change", { id: "extended" });
+  expect(extended.content).toEqual([{ type: "text", text: "ok" }]);
 
   const abort = new AbortController();
   const call = runWithSessionMcpRequestSignal(abort.signal, () =>

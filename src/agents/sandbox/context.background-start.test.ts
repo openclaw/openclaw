@@ -14,7 +14,7 @@ import { createConfig } from "./context-custody.test-support.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { createSandboxFsBridge, resolveSandboxReferencePath } from "./fs-bridge.js";
 import { isSandboxProvisioningError } from "./provisioning-error.js";
-import { getSandboxStart } from "./starting-context.js";
+import { createStartingSandboxContext, getSandboxStart } from "./starting-context.js";
 import type { SandboxContext } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -130,6 +130,36 @@ it("returns before the container runs, and commands wait for it", async () => {
   await getSandboxStart(backend)!();
   expect(backend.prepareProcessCleanup!({}).env).toEqual({ MARK: "1" });
   expect(() => bridge.resolvePath({ filePath: "masked/a" })).toThrow("container-only");
+});
+
+it("holds project folder readers until the earlier changes are checked", async () => {
+  const { sandbox, backend, bridge } = await open();
+  const checked = Promise.withResolvers<boolean>();
+  const starting = createStartingSandboxContext(
+    { ...sandbox, backend, fsBridge: bridge },
+    new Promise(() => {}),
+    () => checked.promise,
+  );
+  const reader = starting.workspaceSync!.settle();
+  expect(await pending(reader)).toBe(true);
+  checked.resolve(false);
+  await reader;
+
+  const settle = vi.fn(async () => {});
+  const container = Promise.withResolvers<Parameters<typeof createStartingSandboxContext>[0]>();
+  const planned = { ...sandbox, backend, fsBridge: bridge };
+  const blocked = createStartingSandboxContext(
+    planned,
+    container.promise,
+    async () => true,
+  ).workspaceSync!.settle();
+  expect(await pending(blocked)).toBe(true);
+  container.resolve({
+    ...planned,
+    workspaceSync: { defer: () => {}, settle, finish: async () => {} },
+  });
+  await blocked;
+  expect(settle).toHaveBeenCalledOnce();
 });
 
 it("checks file operations against the mounts of the started container", async () => {

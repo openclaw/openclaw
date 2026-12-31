@@ -15,6 +15,7 @@ import { CronService, type CronEvent } from "./service.js";
 import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
+  writeCronStoreSnapshot,
 } from "./service.test-harness.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { MIN_REFIRE_GAP_MS } from "./service/timer-constants.js";
@@ -69,6 +70,13 @@ async function service(overrides: Partial<CronServiceDeps> = {}, now = Date.now(
   return { cron, storePath, scheduler, events, run, tick };
 }
 
+async function saveHandover(storePath: string, id: string, ownerProfileId: string) {
+  const { jobs } = await loadCronStore(storePath);
+  const job = jobs.find((entry) => entry.id === id)!;
+  Object.assign(job, { ownerProfileId, enabled: false, ownerTransferPending: true });
+  await writeCronStoreSnapshot({ storePath, jobs });
+}
+
 const jobInput = (overrides: Partial<CronJobCreate> = {}) =>
   cronTestInput({
     agentId: "main",
@@ -93,7 +101,7 @@ it("holds a manual script run until the new owner accepts it", async () => {
   const alice = ensureProfileForEmail("alice@example.test");
   const bob = ensureProfileForEmail("bob@example.test");
   const runScriptJob = vi.fn(async () => ({ status: "ok" as const, executionStarted: true }));
-  const { cron } = await service({ runScriptJob });
+  const { cron, storePath } = await service({ runScriptJob });
   await cron.start();
   const job = await cron.add(
     jobInput({
@@ -103,7 +111,7 @@ it("holds a manual script run until the new owner accepts it", async () => {
     }),
     { createdActor: { type: "human", source: "profile", id: alice.id } },
   );
-  await cron.update(job.id, { ownerProfileId: bob.id });
+  await saveHandover(storePath, job.id, bob.id);
   const press = async () => {
     const result = await cron.enqueueRun(job.id, "force");
     if (!("runId" in result)) {
@@ -127,7 +135,7 @@ it("holds a manual script run until the new owner accepts it", async () => {
 
 describe("ordinary session agent turns", () => {
   it.each(["isolated", "main", "session:agent:main:project:inbox"] as const)(
-    "pauses a transfer on %s until the new owner accepts it, including a transfer back",
+    "keeps a saved handover on %s paused until its new owner takes it",
     async (sessionTarget) => {
       const profiles = await createOpenClawTestState({
         scenario: "minimal",
@@ -142,7 +150,7 @@ describe("ordinary session agent turns", () => {
         createdActor: { type: "human", source: "profile", id: alice.id },
       });
       for (const ownerProfileId of [bob.id, alice.id]) {
-        await cron.update(job.id, { ownerProfileId });
+        await saveHandover(storePath, job.id, ownerProfileId);
         expect(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
         ).toMatchObject({ ownerProfileId, enabled: false, ownerTransferPending: true });

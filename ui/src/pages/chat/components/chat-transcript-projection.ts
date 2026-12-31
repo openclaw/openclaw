@@ -289,7 +289,7 @@ export function projectChatTranscript(
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
   const { isDirectThread, avatarPlacement } = resolveTranscriptAvatarPlacement(props, chatItems);
-  transcript.layout.configureRows(props, avatarPlacement, searchFiltering || recovery.revision > 0);
+  transcript.layout.configureRows(props);
   const isLoading = props.loading && transcriptItems.length === 0 && !hasTypingActors;
   const showLoadingSkeleton = isLoading && props.selectedSession?.hasMessages === true;
   transcript.layout.ready &&= isEmpty;
@@ -421,7 +421,6 @@ export function projectChatTranscript(
       userName: props.userName ?? null,
       showOwnSenderName,
       userAvatar: props.userAvatar ?? null,
-      channelAvatar: props.channelAvatar,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
       connected: props.connected,
       onDiscardQueuedMessage: actions.onDiscardQueuedMessage,

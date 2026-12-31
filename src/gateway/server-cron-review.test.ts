@@ -10,20 +10,19 @@ vi.mock("../agents/session-fork-run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/session-fork-run.js")>()),
   forkSessionLatestTurn: fork,
 }));
-const work = vi.hoisted(() => ({ started: 0, settled: 0 }));
+const work = vi.hoisted((): Promise<void>[] => []);
 vi.mock("../process/gateway-work-admission.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../process/gateway-work-admission.js")>();
   return {
     ...actual,
-    runWithGatewayDetachedWorkContinuation: async <T>(run: () => Promise<T>, name: string) => {
-      work.started += 1;
-      try {
-        return await actual.runWithGatewayDetachedWorkContinuation(run, name);
-      } finally {
-        setImmediate(() => {
-          work.settled += 1;
+    runWithGatewayDetachedWorkContinuation: <T>(run: () => Promise<T>, name: string) => {
+      const review = actual.runWithGatewayDetachedWorkContinuation(run, name);
+      const settle = () =>
+        new Promise<void>((resolve) => {
+          setImmediate(resolve);
         });
-      }
+      work.push(review.then(settle, settle));
+      return review;
     },
   };
 });
@@ -107,7 +106,7 @@ function setup(
       },
       () => context,
     );
-    return { settled: vi.waitFor(() => expect(work.settled).toBe(work.started)) };
+    return { settled: Promise.all(work) };
   };
   return { recordReview, ...runOnce(), runAgain: runOnce };
 }
@@ -119,7 +118,8 @@ function reply(outcome: unknown) {
   }));
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(work.splice(0));
   fork.mockReset();
   candidates.mockReset();
 });
