@@ -18,6 +18,31 @@ describe("formatMSTeamsMarkdown", () => {
       "[x](https://host/a)",
       "[x](<https://host/a>)",
     ],
+    [
+      "restores escapes and entities in link destinations",
+      String.raw`[a\_b](https://host/a\_b\>c?x=1&amp;y=2)`,
+      String.raw`[a\_b](<https://host/a_b%3Ec?x=1&amp;y=2>)`,
+    ],
+    [
+      "restores escapes in link hosts",
+      String.raw`[x](https://my\-host\.org/a)`,
+      "[x](<https://my-host.org/a>)",
+    ],
+    [
+      "formats text between escaped comparisons",
+      String.raw`x<y\_z _and_ a>b`,
+      String.raw`x<y\_z *and* a>b`,
+    ],
+    [
+      "keeps mention syntax in link destinations inert",
+      String.raw`[x](https://host/@\[Bob\]\(29:abc\)) [y](https://host/@[Bob](29:abc))`,
+      "[x](<https://host/@%5BBob%5D(29:abc)>) [y](<https://host/@%5BBob%5D(29:abc)>)",
+    ],
+    [
+      "keeps image syntax in link destinations inert",
+      "[x](https://host/![@[Bob](29:abc)](url))",
+      "[x](<https://host/!%5B@%5BBob%5D(29:abc)%5D(url)>)",
+    ],
   ])("%s", (_name, before, after = before) => {
     expect(formatMSTeamsMarkdown(before, "off")).toBe(after);
   });

@@ -36,6 +36,19 @@ describe("WhatsApp text runtime", () => {
       "\\*literal\\* \\_name\\_ \\~gone\\~ \\`code\\`",
     ],
     ["\uE0000\uE001 \uE0001\uE001 \uE002 \uE003", "\uE0000\uE001 \uE0001\uE001 \uE002 \uE003"],
+    ["[a\\_b](https://example.com/a\\_b\\*c\\~d\\`e)", "a\\_b (https://example.com/a_b*c~d%60e)"],
+    [
+      "[file](https://example.com/%EE%80%80%ee%80%81\\_x)",
+      "file (https://example.com/%EE%80%80%ee%80%81_x)",
+    ],
+    [
+      "[file](https://example.com/&#xE001;&#57344;/&percnt;EE\\%80%82) \\_ok",
+      "file (https://example.com/%EE%80%81%EE%80%80/%EE%80%82) \\_ok",
+    ],
+    [
+      "[https://example.com/a\\_b](https://example.com/a\\_b)[1](b\\_c)",
+      "https://example.com/a\\_b (https://example.com/a_b)1 (b_c)",
+    ],
   ] as const)("renders %j through the WhatsApp capability profile", (input, expected) => {
     expect(markdownToWhatsApp(input)).toBe(expected);
   });

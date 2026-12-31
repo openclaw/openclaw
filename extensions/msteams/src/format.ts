@@ -15,7 +15,7 @@ import type { MarkdownTableMode } from "../runtime-api.js";
 
 const ESCAPED_MARKDOWN_RE = /\\[\\`*_{}[\]()#+\-.!|>~]/gu;
 const MARKDOWN_ENTITY_RE = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]+);/giu;
-const TOKEN_END = "\u{E002}";
+const TOKEN_END = "z";
 
 const MSTEAMS_FORMAT_CAPABILITIES = FormatCapabilityProfile.define({
   mechanism: "markdown",
@@ -174,7 +174,7 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
   const images: string[] = [];
   const mentions: string[] = [];
   const entities: string[] = [];
-  const tokenPrefix = `\u{E000}msteamsformat-${randomUUID()}\u{E001}`;
+  const tokenPrefix = `0msteams+format-${randomUUID()}`;
   const entitiesProtected = markdown.replace(MARKDOWN_ENTITY_RE, (entity) => {
     const index = entities.push(entity) - 1;
     return `${tokenPrefix}h${index}${TOKEN_END}`;
@@ -331,6 +331,14 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     ...rewritten,
     styles: rewritten.styles.filter((span) => span.style !== "blockquote"),
   };
+  const encodeDelimiters = (value: string) => value.replace(/[\\`<>[\]]/gu, encodeURIComponent);
+  const hrefValues = [
+    { prefix: `${tokenPrefix}e`, values: escapedMarkdown.map((value) => value.slice(1)) },
+    { prefix: `${tokenPrefix}m`, values: mentions },
+    { prefix: `${tokenPrefix}i`, values: images },
+  ].map(({ prefix, values }) => ({ prefix, values: values.map(encodeDelimiters) }));
+  const restoreHref = (href: string) =>
+    hrefValues.reduce((text, { prefix, values }) => restoreTokens(text, prefix, values), href);
   const rendered = renderMarkdownWithMarkers(
     ir,
     {
@@ -340,7 +348,7 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
         start: link.start,
         end: link.end,
         open: "[",
-        close: `](<${link.href.replace(/([\\<>])/gu, "\\$1")}>)`,
+        close: `](<${restoreHref(link.href).replace(/([\\<>])/gu, "\\$1")}>)`,
       }),
     },
     MSTEAMS_FORMAT_CAPABILITIES,
