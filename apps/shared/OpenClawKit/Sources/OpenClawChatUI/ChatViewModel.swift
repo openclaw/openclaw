@@ -281,9 +281,41 @@ public final class OpenClawChatViewModel {
 
     var fullMessageHistoryRevision = UUID()
     var fullMessageRevisions: [String: UUID] = [:]
+    @ObservationIgnored private var cachedFullMessages: [String: (revision: UUID, message: OpenClawChatMessage)] = [:]
+    @ObservationIgnored private var cachedFullMessageOrder: [String] = []
+    private static let maxCachedFullMessages = 32
 
     func fullMessageRevision(for messageID: String) -> UUID {
         self.fullMessageRevisions[messageID] ?? self.fullMessageHistoryRevision
+    }
+
+    func cachedFullMessage(for messageID: String) -> OpenClawChatMessage? {
+        guard let cached = self.cachedFullMessages[messageID],
+              cached.revision == self.fullMessageRevision(for: messageID)
+        else { return nil }
+        return cached.message
+    }
+
+    func storeCachedFullMessage(_ message: OpenClawChatMessage, for messageID: String) {
+        let revision = self.fullMessageRevision(for: messageID)
+        if self.cachedFullMessages[messageID] == nil {
+            self.cachedFullMessageOrder.append(messageID)
+            if self.cachedFullMessageOrder.count > Self.maxCachedFullMessages {
+                let evicted = self.cachedFullMessageOrder.removeFirst()
+                self.cachedFullMessages.removeValue(forKey: evicted)
+            }
+        }
+        self.cachedFullMessages[messageID] = (revision, message)
+    }
+
+    func invalidateCachedFullMessage(for messageID: String) {
+        self.cachedFullMessages.removeValue(forKey: messageID)
+        self.cachedFullMessageOrder.removeAll { $0 == messageID }
+    }
+
+    func clearCachedFullMessages() {
+        self.cachedFullMessages.removeAll()
+        self.cachedFullMessageOrder.removeAll()
     }
 
     var readerHistoryDeletionRevision: UInt64 = 0
@@ -1748,6 +1780,7 @@ extension OpenClawChatViewModel {
         self.historyCutsTranscript = false
         self.isReplacingPagedHistory = false
         self.resetOlderHistory()
+        self.clearCachedFullMessages()
         self.resetSessionReactions()
         self.sessionPresence.resetChat()
         self.invalidateComposerCapabilities(switchingChat: true)

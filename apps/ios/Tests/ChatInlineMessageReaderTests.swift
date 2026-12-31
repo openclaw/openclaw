@@ -204,4 +204,42 @@ struct ChatInlineMessageReaderTests {
         #expect(connection.history == ["Opening lines and the rest"])
         #expect(connection.incomplete == [true, false])
     }
+
+    @Test @MainActor func `remounting a loaded long reply reuses the cached full message`() async throws {
+        let connection = Connection()
+        connection.ready = true
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport(connection: connection))
+        defer { model.detachTransport() }
+        let preview = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "Opening lines\n...(truncated)...")],
+            timestamp: 1,
+            transcriptMessageID: "m1",
+            isTruncated: true)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        for _ in 0..<3 {
+            let reader = ChatInlineMessageReader(
+                preview: preview,
+                request: ChatFullMessageReaderRequest(viewModel: model, messageID: "m1"))
+            { message in
+                Text(verbatim: message.rawText).onChange(of: message.rawText, initial: true) { connection.shown = $1 }
+            }
+            .environment(\.openClawChatGateway, connection.resources)
+            window.rootViewController = UIHostingController(rootView: reader)
+            window.layoutIfNeeded()
+            while connection.shown != "Opening lines and the rest" {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            window.rootViewController = nil
+        }
+        #expect(connection.requests == 1)
+        #expect(connection.history.filter { $0 == "Opening lines" }.count == 1)
+    }
 }

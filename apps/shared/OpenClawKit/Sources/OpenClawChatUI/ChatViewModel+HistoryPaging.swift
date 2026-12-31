@@ -220,6 +220,7 @@ extension OpenClawChatViewModel {
                 continue
             }
             self.fullMessageRevisions[id] = UUID()
+            self.invalidateCachedFullMessage(for: id)
         }
     }
 
@@ -299,6 +300,7 @@ extension OpenClawChatViewModel {
         if replacingCanonicalHistory {
             self.fullMessageHistoryRevision = UUID()
             self.fullMessageRevisions.removeAll()
+            self.clearCachedFullMessages()
         }
         if self.isReplacingPagedHistory, !replacingCanonicalHistory, page.isEmpty { return }
         if replacingCanonicalHistory || (self.isReplacingPagedHistory && payload.hasMore == false) {
