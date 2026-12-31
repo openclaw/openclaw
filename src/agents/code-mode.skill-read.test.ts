@@ -203,10 +203,12 @@ it("reads local skill companions through the worker without exposing escaped, bi
       found: { skills: [{ name: "guide" }] },
       whole: expect.stringContaining("Read references/workflow.md."),
       companion: "Companion text 😀",
-      flatWhole: expect.stringContaining(flatContent),
-      flatDenied: true,
       denied: Array(16).fill(true),
     },
+  });
+  expect(result).toMatchObject({ value: { flatWhole: expect.stringContaining(flatContent) } });
+  expect(result, "Flat companion read must be instruction-only").toMatchObject({
+    value: { flatDenied: true },
   });
   const read = tools.find((tool) => tool.name === "skills_read")!;
   await expect(read.execute("native-flat", { name: "flat-reviewer" })).resolves.toMatchObject({
