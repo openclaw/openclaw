@@ -75,7 +75,8 @@ export function formatSandboxProvisioningMessage(
 ) {
   return formatSharedErrorMessage(error, {
     ...options,
-    omitCode: SANDBOX_PROVISIONING_ERROR_CODE,
+    replacer: (key, value) =>
+      key === "code" && value === SANDBOX_PROVISIONING_ERROR_CODE ? undefined : value,
     redact: redactSensitiveText,
   });
 }

@@ -43,7 +43,6 @@ openclaw-session-diff:has(> :is(.session-diff--desktop, .session-diff--mobile)) 
   }
 }
 
-.session-diff-mobile__rail .btn,
 .session-diff--mobile .session-diff__file-menu {
   flex-shrink: 0;
   width: 32px;
@@ -54,7 +53,6 @@ openclaw-session-diff:has(> :is(.session-diff--desktop, .session-diff--mobile)) 
   color: var(--muted);
 }
 
-.session-diff-mobile__rail .btn svg,
 .session-diff--mobile .session-diff__file-menu svg {
   width: 16px;
   height: 16px;
@@ -296,12 +294,6 @@ openclaw-session-diff:has(> :is(.session-diff--desktop, .session-diff--mobile)) 
   font-size: 12px;
 }
 
-.session-diff-mobile__rail .btn {
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  box-shadow: none;
-}
 .session-diff-mobile__rail .session-diff__scope svg {
   width: 16px;
   height: 16px;
