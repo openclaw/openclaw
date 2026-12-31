@@ -576,6 +576,64 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
   },
 );
 
+it.each([false, true])(
+  "keeps provider totals across complementary sessions in SQL and detail (reverse: %s)",
+  async (reverse) => {
+    await withOpenClawTestState({ label: "usage-two-sessions" }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      const config = await captureRuntimeConfigAsyncReader()();
+      const store = path.join(state.sessionsDir("main"), "sessions.json");
+      const start = Math.floor(Date.now() / 900_000) * 900_000 - 899_000;
+      for (const modelOnly of reverse ? [true, false] : [false, true]) {
+        const now = start + (modelOnly !== reverse ? 1000 : 0);
+        const target = dashboardScope(modelOnly ? "model-only" : "provider-only", store);
+        await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+        const message = {
+          ...usageMessage(modelOnly ? 80 : 20, now),
+          provider: "unknown",
+          model: "unknown",
+        };
+        Reflect.deleteProperty(message, modelOnly ? "provider" : "model");
+        await persistSessionTranscriptTurn(target, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message, now }],
+        });
+      }
+      await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+      const request = { agentId: "main", range: "7d" };
+      const overview = await readUsage({ ...request, projection: "overview" }, undefined, config);
+      const detail = await readUsage({ ...request, includeContextWeight: true }, undefined, config);
+      expect(overview.totals.totalTokens).toBe(100);
+      expect(detail.sessions).toHaveLength(2);
+      expect(detail.aggregates.byProvider).toMatchObject([
+        { provider: "unknown", count: 2, totals: { totalTokens: 100 } },
+      ]);
+      expect({
+        providers: overview.aggregates.byProvider,
+        models: overview.aggregates.byModel,
+        daily: overview.aggregates.modelDaily,
+      }).toEqual({
+        providers: detail.aggregates.byProvider,
+        models: detail.aggregates.byModel,
+        daily: detail.aggregates.modelDaily,
+      });
+      const removed = dashboardScope("provider-only", store);
+      await deleteSessionEntryLifecycle({
+        agentId: "main",
+        storePath: store,
+        target: { canonicalKey: removed.sessionKey, storeKeys: [removed.sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+      const retained = await readUsage({ ...request, projection: "overview" }, undefined, config);
+      expect(retained.sessions.map((row) => row.key)).toEqual(["agent:main:dashboard:model-only"]);
+      expect(retained.totals.totalTokens).toBe(100);
+      expect(retained.aggregates.byModel[0]?.totals.totalTokens).toBe(100);
+    });
+  },
+);
+
 it("keeps both recorded search terms in detail exports before grouping complementary names", async () => {
   await withOpenClawTestState({ label: "usage-complementary" }, async (state) => {
     await state.writeConfig({ plugins: { enabled: false } });

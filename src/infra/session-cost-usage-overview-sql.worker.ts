@@ -117,6 +117,7 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
 }
 
 type UsageOverviewSqlReport = {
+  hasRetainedRows?: true;
   creatorScoped?: boolean;
   creatorModelTokens?: Array<UsageOverviewSqlCreator & { tokens: number }>;
   creatorModelChecks?: Array<
@@ -1272,6 +1273,10 @@ tq AS MATERIALIZED (
 SELECT ${columns({
     kind: "summary",
     k1: activityCreators ? sql`CASE WHEN ${scoped} THEN 'creator' END` : undefined,
+    k2:
+      nextRow > keptStart && !params.page.creatorsOnly
+        ? sql`CASE WHEN EXISTS (SELECT 1 FROM ps WHERE row_id >= ${keptStart} AND state < 2) THEN 'retained' END`
+        : undefined,
     num: ownedPopulation
       ? sql`CASE WHEN ${scoped} THEN (SELECT count(*) FROM pop WHERE row_id IN (${ownedPopulation})) ELSE (SELECT count(*) FROM pop) END`
       : sql`(SELECT count(*) FROM pop)`,
@@ -1420,6 +1425,7 @@ UNION ALL SELECT ${columns({
         )
       : undefined;
   const report: UsageOverviewSqlReport = {
+    ...(summary?.k2 === "retained" ? { hasRetainedRows: true as const } : {}),
     ...(summary?.k1 === "creator" ? { creatorScoped: true } : {}),
     population: summary?.sessions ?? 0,
     instances: Number(summary?.num ?? 0),
