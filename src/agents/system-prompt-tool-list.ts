@@ -58,7 +58,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     sessions_spawn: acpSpawnRuntimeEnabled
       ? `Spawn subagent/ACP (ACP ids from acp.allowedAgents${availableTools.has("agents_list") ? ", not agents_list" : ""})`
       : "Spawn subagent",
-    sessions_yield: "End turn; await subagent events",
+    sessions_yield: "End turn; await child/exec wake",
     subagents: "Subagent status/cancel",
     session_status: "Session/model/usage/time/status; model override",
     skill_workshop: "Author reusable skills",

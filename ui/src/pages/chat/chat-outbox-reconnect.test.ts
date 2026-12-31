@@ -522,6 +522,19 @@ function busyRefusal() {
   });
 }
 
+it("lists a default steer behind a message written offline", async () => {
+  await saveOffline("anchor", "A");
+  const host = makeAnchoredHost({ "chat.send": () => new Promise(() => {}) });
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  Object.assign(host, { chatRunId: "active-run", chatFollowUpMode: "steer", chatMessage: "B" });
+
+  void handleSendChat(host);
+  await vi.waitFor(() => expect(host.chatQueue.map((item) => item.text)).toEqual(["A", "B"]));
+
+  expect(host.chatQueue[1]?.queueMode).toBeUndefined();
+  expect(host.chatQueue[1]?.waitingForInjection).toBeUndefined();
+});
+
 it("keeps a busy offline message waiting without an error and sends it once the session is idle", async () => {
   useFakeClock();
   const [input] = await saveOffline("anchor", "A");
@@ -649,7 +662,15 @@ it("does not accelerate A's busy retry when B is submitted", async () => {
   const [input] = await saveOffline("anchor", "A");
   const history = idleChatHistory();
   history.sessionInfo.sessionId = "original";
-  const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
+  const sentB = createDeferred();
+  const send = vi
+    .fn((params: unknown) => {
+      if (requireRecord(params, "send").message === "B") {
+        sentB.resolve();
+      }
+      return ack("ok")(params);
+    })
+    .mockRejectedValueOnce(busyRefusal());
   const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
   await subscribeAndResumeIdle(host);
   expect(send).toHaveBeenCalledOnce();
@@ -660,7 +681,8 @@ it("does not accelerate A's busy retry when B is submitted", async () => {
   expect(send).toHaveBeenCalledOnce();
   expect(host.chatQueue.map((item) => item.text)).toEqual(["A", "B"]);
   await vi.advanceTimersByTimeAsync(1);
-  await waitForFast(() => expect(send).toHaveBeenCalledTimes(3));
+  await sentB.promise;
+  expect(send).toHaveBeenCalledTimes(3);
   expect(send.mock.calls[1]?.[0]).toMatchObject({
     message: "A",
     idempotencyKey: input!.sendRunId,

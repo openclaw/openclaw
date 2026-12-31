@@ -67,8 +67,11 @@ export function createToolAndSystemRecorders(
     };
     runtime.addRunAttrs(spanAttrs, evt);
     assignOtelToolIdentityAttributes(spanAttrs, evt);
-    if (evt.type === "tool.execution.error" && evt.errorCode) {
-      spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+    if (evt.type === "tool.execution.error") {
+      spanAttrs["error.type"] = normalizeDiagnosticValue(evt.errorCategory, "other");
+      if (evt.errorCode) {
+        spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+      }
     }
     assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
     const tracked = runtime.takeTrackedTrustedSpan(evt, metadata);
@@ -86,7 +89,10 @@ export function createToolAndSystemRecorders(
       });
     }
     runtime.completeTrackedLifecycleSpan(
-      tracked && evt.toolSource === "mcp" ? runtime.trustedTraceContext(evt, metadata) : undefined,
+      tracked &&
+        (evt.toolSource === "mcp" || (evt.toolSource === "core" && evt.toolName === "exec"))
+        ? runtime.trustedTraceContext(evt, metadata)
+        : undefined,
       span,
       toolTimestampMs(evt),
     );
@@ -232,8 +238,12 @@ export function createToolAndSystemRecorders(
         spanAttrs["openclaw.exec.timed_out"] = evt.timedOut;
       }
 
+      const parentContext = runtime.exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
+      if (parentContext === ROOT_CONTEXT) {
+        spanAttrs["openclaw.exec.root"] = true;
+      }
       const span = runtime.spanWithDuration("openclaw.exec", spanAttrs, evt.durationMs, {
-        parentContext: runtime.exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT),
+        parentContext,
         endTimeMs: evt.ts,
       });
       if (evt.outcome === "failed") {

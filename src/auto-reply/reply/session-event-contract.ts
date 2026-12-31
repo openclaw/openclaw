@@ -1,7 +1,4 @@
-import type {
-  AdmittedRunContext,
-  AdmittedRunOperatorAuthority,
-} from "../../agents/admitted-run-context.js";
+import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import type {
   MessagingToolSend,
@@ -179,14 +176,21 @@ export type SessionEventOptions = {
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;
   suppressErrorDelivery?: true;
-  replyExpectation?: "optional";
+  replyExpectation?: "optional" | "allow-silence";
   assertCurrent?: () => void;
-  recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
+  recoverScriptWake?: {
+    row: SessionPendingInputRow;
+    origin: ScriptWakeOrigin;
+    converted: boolean;
+  };
   recoverQueuedInput?: SessionPendingInputRow;
+  recoveredInputProvenance?: InputProvenance;
 };
 
 export type SessionEventSourcePolicy = Readonly<
-  Pick<SessionEventTarget, "toolsAllow" | "settings">
+  Pick<SessionEventTarget, "toolsAllow" | "settings"> & {
+    sender?: Omit<RequesterOrigin, "sessionKey">;
+  }
 >;
 
 export type ScheduledSessionAutomation = {
@@ -200,10 +204,6 @@ export type ScheduledSessionAutomation = {
     inheritDefaultFallbacksForAgentStringModel: boolean;
     sessionModelOverrideSource?: "auto" | "user";
   };
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  readmitOperator?: (
-    signal: AbortSignal,
-  ) => Promise<Pick<ScheduledSessionAutomation, "operatorAuthority">>;
   admissionSource: NonNullable<AdmittedRunContext["admissionSource"]>;
   executionIdentity?: import("../../cron/service/state.js").CronExecutionIdentityAdmission;
   deliveryAttemptFence?:
@@ -251,6 +251,7 @@ export type SessionEventExecution = {
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
   requesterOrigin?: RequesterOrigin;
+  turnSender?: SessionEventSourcePolicy["sender"];
   requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   onDelivered?: () => Promise<void>;

@@ -4,15 +4,12 @@ import {
   transcriptEventFieldsSql,
   transcriptEventFieldSql,
 } from "../config/sessions/transcript-payload.js";
+import { getTranscriptKysely } from "../config/sessions/transcript-v2-reads.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { jsonPathValue } from "./database-engine/json-values.js";
 import { engineUnboundedRowLimit } from "./database-engine/row-limit.js";
 import { engineGreatest } from "./database-engine/scalar.js";
-import {
-  executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "./kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync, sqliteStringSet } from "./kysely-sync.js";
 import { internalKey } from "./session-cost-usage-overview-sql.worker.js";
 import { MAX_LATENCY_MS } from "./session-cost-usage-rollup.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
@@ -67,7 +64,7 @@ function readP95(
   if (params.sessionIds?.length === 0) {
     return undefined;
   }
-  const kysely = getNodeSqliteKysely<CandidateLatencyDatabase>(db);
+  const kysely = getTranscriptKysely<CandidateLatencyDatabase>(db);
   let candidates = kysely
     .selectFrom("session_windows as w")
     .leftJoin("transcript_event_identities as cut", (join) =>

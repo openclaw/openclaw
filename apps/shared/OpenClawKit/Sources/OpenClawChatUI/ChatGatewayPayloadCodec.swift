@@ -466,6 +466,7 @@ public enum OpenClawChatGatewayPayloadCodec {
             state: "delta",
             message: message,
             errorMessage: nil)
+        event.replace = fields["replace"]?.boolValue
         event.seq = seq
         return event
     }
@@ -478,7 +479,14 @@ public enum OpenClawChatGatewayPayloadCodec {
               let ts = fields["ts"]?.value as? Int,
               let data = fields["data"]?.value as? [String: AnyCodable]
         else { return nil }
-        return OpenClawAgentEventPayload(runId: runID, seq: seq, stream: stream, ts: ts, data: data)
+        return OpenClawAgentEventPayload(
+            runId: runID,
+            seq: seq,
+            stream: stream,
+            ts: ts,
+            data: data,
+            sessionKey: fields["sessionKey"]?.stringValue,
+            agentId: fields["agentId"]?.stringValue)
     }
 
     /// Presence, typing, approvals, and suggestions for shared chats.

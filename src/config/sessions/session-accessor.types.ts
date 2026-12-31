@@ -332,6 +332,10 @@ export type SessionTranscriptTurnPersistOptions = {
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
   messages: readonly SessionTranscriptTurnMessageAppend[];
+  /** Saves all messages or none. Requires expectedSessionId. */
+  atomicGroup?: boolean;
+  /** Live assistant stream items that the saved assistant text replaces on screen. */
+  assistantItemIds?: readonly string[];
   runId?: string;
   onMessageCommitted?: (
     result: TranscriptMessageAppendResult<unknown>,
@@ -459,6 +463,7 @@ export type SessionEntryTargetPatchScope = {
 };
 
 export type SessionEntryReplacementSnapshot = SessionEntrySummary & {
+  diffBaselineJson?: string;
   archiveUndoMarker?: string;
 };
 
@@ -635,7 +640,12 @@ export type SessionEntryCreateWithTranscriptResult<TError = string> =
   | { ok: false; error: string; phase: "transcript" };
 
 export type SessionEntryCreateWithTranscriptPrepareResult<TError = string> =
-  | { ok: true; entry: SessionEntry; transcriptEvents?: readonly TranscriptEvent[] }
+  | {
+      ok: true;
+      entry: SessionEntry;
+      transcriptEvents?: readonly TranscriptEvent[];
+      sharedFork?: import("./session-shared-fork-plan.js").SessionSharedForkIntent;
+    }
   | { ok: false; error: TError };
 
 export type { SessionEntryCommitContext } from "./session-entry-commit-context.js";

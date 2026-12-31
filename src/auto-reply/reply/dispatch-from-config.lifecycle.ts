@@ -228,7 +228,8 @@ export function createDispatchReplyOperationCoordinator(
       isNativeCommandTurn(commandTurn) ||
       activeRunSafe ||
       (resolveCommandTurnTargetSessionKey(params.ctx) &&
-        resolveCommandTurnTargetSessionKey(params.ctx) !== params.dispatchOperationSessionKey)
+        resolveCommandTurnTargetSessionKey(params.ctx) !==
+          params.operationSessionStoreEntry.routedSessionKey)
     ) {
       assertRequestCurrent();
       if (
@@ -299,7 +300,7 @@ export function createDispatchReplyOperationCoordinator(
             : undefined,
         );
     const explicitQueueCommandTurn =
-      isExplicitSteerCommandTurn(params.ctx) || isExplicitFollowupCommandTurn(params.ctx);
+      isExplicitSteerCommandTurn(commandTurn) || isExplicitFollowupCommandTurn(params.ctx);
     const commandRequiresTurn =
       (isExplicitCommandTurnContext(params.ctx, params.cfg) ||
         isUnauthorizedTextSlashCommand(params.ctx)) &&

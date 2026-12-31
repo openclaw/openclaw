@@ -2323,6 +2323,33 @@ describe("runPreparedReply media-only handling", () => {
     },
   );
 
+  it.each([
+    ["discord", "work", "Anna"],
+    ["discord", "home", undefined],
+    ["slack", "work", undefined],
+  ])("applies a saved sender on %s/%s only where it signed in", async (channel, account, name) => {
+    await runPrepared({
+      opts: {
+        internalEventExecution: {
+          turnSender: { messageProvider: "discord", accountId: "work", senderName: "Anna" },
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+        },
+      },
+      ...turn("The build is done.", {
+        ...createProviderSurface(channel),
+        InternalTurnSource: "event",
+        ChatType: "group",
+        OriginatingChannel: channel,
+        OriginatingTo: "group:1",
+        AccountId: account,
+      }),
+    });
+    const { requesterOrigin } = requireRunReplyAgentCall(-1).followupRun.run;
+    expect(requesterOrigin?.senderName).toBe(name);
+    expect(requesterOrigin).toMatchObject({ messageProvider: channel, accountId: account });
+  });
+
   it.each(["background-task", "exec-event"])(
     "keeps event metadata private and preserves %s provenance",
     async (sourceTool) => {

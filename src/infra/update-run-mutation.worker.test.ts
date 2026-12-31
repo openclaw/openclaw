@@ -338,7 +338,8 @@ it.each(["selected", "unrelated", "replaced", "cancelled"] as const)(
             env.OPENCLAW_SYSTEMD_UNIT !== "openclaw-ledger-startup.service" ||
             ownership === "unrelated"
           ) {
-            return { status: "running", pid: process.pid };
+            const unrelatedPid = 999_999_999;
+            return { status: "running", pid: unrelatedPid };
           }
           if (ownership === "cancelled") {
             controller.abort(cancellation);

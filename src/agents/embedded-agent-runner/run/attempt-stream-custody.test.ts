@@ -210,6 +210,12 @@ describe("provider count at the start of a turn", () => {
     ...createAssistant(model, "measured", "stop", 22000),
     timestamp: 2,
   });
+  const recorded = reply();
+  const { contextUsage: _measured, ...unmeasured } = recorded.usage;
+  const replayed = { ...recorded, usage: unmeasured };
+  const recordReply = async ({ manager }: Fixture) => {
+    await manager.appendMessageAsync(recorded);
+  };
   const base: Context = { messages: [user, reply(), user], tools: [tool("read")] };
   const row = (
     reason: string,
@@ -240,6 +246,26 @@ describe("provider count at the start of a turn", () => {
       earlier: { ...base, messages: [user] },
       context: { messages: [user, reply(), user] },
       reused: 22001,
+    }),
+    row("reused inside a view that dropped the count", {
+      earlier: { ...base, messages: [user] },
+      context: { messages: [user, replayed, user] },
+      arrange: recordReply,
+      reused: 22001,
+    }),
+    row("no-usable-reply-from:1", {
+      earlier: { ...base, messages: [user] },
+      context: {
+        messages: [user, { ...replayed, usage: { ...unmeasured, totalTokens: 0 } }, user],
+      },
+      arrange: recordReply,
+      counted: "none",
+    }),
+    row("no-usable-reply-from:3", {
+      earlier: { ...base, messages: [user, replayed, user] },
+      context: { messages: [user, replayed, user] },
+      arrange: recordReply,
+      counted: "none",
     }),
     row("changed:tools", { earlier: { ...base, tools: [tool("write")] } }),
     row("changed:compaction", { earlier: base, compacted: true }),

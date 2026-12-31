@@ -293,7 +293,17 @@ export function registerPathCli(program: Command): void {
     if (ast === null) {
       return;
     }
-    const matches = findOcPaths(ast, pattern);
+    let matches: ReturnType<typeof findOcPaths>;
+    try {
+      matches = findOcPaths(ast, pattern);
+    } catch (err) {
+      if (err instanceof OcPathError) {
+        emitError(mode, `find refused: ${err.message}`, err.code);
+        process.exitCode = 2;
+        return;
+      }
+      throw err;
+    }
     emit(
       mode,
       {

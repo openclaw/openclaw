@@ -252,3 +252,36 @@ it.each([
     ...(!changed ? { gatewayHost: "10.0.0.2", gatewayPort: 19001 } : {}),
   });
 });
+
+it.each(["", "help"])("prints help for node %s", async (subcommand) => {
+  const previousExitCode = process.exitCode;
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const program = new Command()
+    .name("openclaw")
+    .exitOverride()
+    .configureOutput({
+      writeOut: (text) => stdout.push(text),
+      writeErr: (text) => stderr.push(text),
+    });
+  registerNodeCli(program);
+  try {
+    process.exitCode = subcommand ? undefined : 1;
+    const parsed = program.parseAsync(subcommand ? ["node", subcommand] : ["node"], {
+      from: "user",
+    });
+    if (subcommand) {
+      await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+    } else {
+      await parsed;
+      expect(process.exitCode).toBe(0);
+    }
+    expect(stdout.join("")).toContain("Usage: openclaw node [options] [command]");
+    expect(stdout.join("")).toContain("  help [command]");
+    expect(stderr).toEqual([]);
+    expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(runtime.exit).not.toHaveBeenCalled();
+  } finally {
+    process.exitCode = previousExitCode;
+  }
+});
