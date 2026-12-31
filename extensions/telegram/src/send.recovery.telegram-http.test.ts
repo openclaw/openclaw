@@ -1366,7 +1366,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
     expect(result).toBe(true);
     expectMethods("sendMessage");
     expect(fieldValues("text")).toEqual([
-      "The answer is ready.\n⚠️ oversized.mp4: Delivery failed. Try sending this file again.",
+      "The answer is ready.\n⚠️ oversized.mp4: Delivery failed. Try again.",
     ]);
   });
 
