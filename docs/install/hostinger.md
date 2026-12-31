@@ -28,12 +28,13 @@ existing OpenClaw project before you install another copy.
 - **New installation:** Follow the [Docker VM guide](/install/docker-vm-runtime) to
   prepare persistent storage, run onboarding, and start the Gateway over SSH.
 - **Existing hPanel deployment:** Open the project in **Docker Manager** to read
-  logs or restart the container. Use **Open** to reach the dashboard and sign in
-  with the Gateway token you saved during setup.
+  logs, restart the container, and find the port mapped on the VPS.
 
-Keep the Gateway port off the public internet. To open the dashboard from your
-computer, use an [SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools).
-Forward to the port mapped on the VPS, which may differ from the container port.
+Keep the Gateway port off the public internet. From your computer, use an
+[SSH tunnel](/gateway/remote#ssh-tunnel-cli-+-tools) to forward local port
+`18789` to the port mapped on the VPS. Open `http://127.0.0.1:18789/` and
+[sign in](/web/control-ui#open-it). Never enter your Gateway token or password
+on a plain HTTP page at the server's public address.
 
 <a id="complete-installation" />
 <a id="select-a-messaging-channel" />

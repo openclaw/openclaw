@@ -8,6 +8,9 @@ title: "Linux server"
 sidebarTitle: "Linux Server"
 ---
 
+<a id="how-to-get-started" /><a id="what-you-need" /><a id="prerequisites" />
+<a id="install-openclaw" /><a id="manual-installation" /><a id="run-onboarding" />
+
 Run the Gateway on a Linux server that stays online when your laptop sleeps.
 If you already have a server, [secure admin access](#harden-admin-access-first),
 then choose how to install OpenClaw:
@@ -16,7 +19,8 @@ then choose how to install OpenClaw:
 - **Docker:** Follow the [Docker VM guide](/install/docker-vm-runtime) to put state and the workspace on persistent storage before you start the container.
 - **Host without a service manager:** Run the [installer](/install#recommended-installer-script) with `--no-onboard`, then run `openclaw onboard --skip-daemon`. Set the host's startup command to `openclaw gateway run`. Check whether the host stops when idle and what survives a restart or redeploy.
 
-<a id="gateway-not-running-after-sandbox-restart" />
+<a id="start-the-gateway" /><a id="auto-restart" /><a id="troubleshooting" />
+<a id="gateway-not-running-after-sandbox-restart" /><a id="gateway-port-not-reachable" />
 
 After a restart, run `openclaw gateway health` for a CLI install or follow the
 [Docker health checks](/install/docker-vm-runtime#verify-and-administer-the-gateway).
@@ -45,17 +49,29 @@ where OpenClaw is installed. Check `ok` and `findings`, not just the exit code.
 
 - The **Gateway runs on the VPS** and owns state + workspace.
 - You connect from your laptop or phone via the **Control UI** or **Tailscale/SSH**.
-- Keep state and the workspace on persistent storage. [Back them up](/install/backups) before replacing the server or redeploying a container.
+- Keep state and the workspace on persistent storage so they survive a redeploy.
 - Secure default: keep the Gateway on loopback and access it via SSH tunnel or Tailscale Serve.
   If you bind to `lan` or `tailnet`, the Gateway requires a shared secret
   (`gateway.auth.token` or `gateway.auth.password`) unless auth is delegated to a
   trusted proxy.
 
+<a id="allow-the-preview-url-origin" /><a id="preview-url-expired" />
+
 If you use an HTTPS proxy, [configure trusted proxies](/gateway/security/network-exposure#reverse-proxy-configuration)
 and allow the exact [browser origin](/gateway/security/network-exposure#hsts-and-origin-notes).
 If a preview URL changes, update the allowed origin before reconnecting.
 
-Related pages: [Gateway remote access](/gateway/remote), [Platforms hub](/platforms).
+<a id="backups-and-migration" />
+
+Before you replace a server or redeploy a container, [create a full backup](/install/backups#full-archives)
+and store it off the host. To [restore the archive](/install/backups#restore-a-full-archive),
+extract it into a fresh directory and follow the offline activation steps.
+
+<a id="remote-access" /><a id="connect-via-ssh" /><a id="connect-with-an-ssh-tunnel" />
+<a id="connect-a-channel" /><a id="channel-setup" /><a id="remote-channel-setup" />
+
+See [Remote access](/gateway/remote) to connect privately, [Channels](/channels) to set up messaging,
+and [Config patch](/cli/config#config-patch) to apply configuration changes over SSH.
 
 ## Harden admin access first
 
