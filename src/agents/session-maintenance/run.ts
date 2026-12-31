@@ -53,7 +53,11 @@ import {
   restoreHeldIdleSummary,
   settleIdleSummaryNotes,
 } from "../prompt-cache-idle-summary-store.js";
-import { promptCacheKeepWarmCandidateKey } from "../prompt-cache-keep-warm-candidates.js";
+import {
+  owesSummaryNotes,
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../prompt-cache-keep-warm-candidates.js";
 import { createSessionMaintenanceOwner } from "./coordinator.js";
 
 const log = createSubsystemLogger("agents/session-maintenance");
@@ -442,10 +446,16 @@ export function scheduleSessionMaintenance(
                                 row: { agentId, sessionKey, storePath: prepared.storePath },
                                 config: prepared.cfg,
                               });
+                              const notesOwed = owesSummaryNotes(
+                                agentId,
+                                sessionKey,
+                                request.sessionId,
+                              );
                               const compactionPending =
                                 request.compactionPending ??
-                                (held?.notesDue &&
-                                  request.earlySummaryReady === (entry.compactionCount ?? 0));
+                                (notesOwed ||
+                                  (held?.notesDue &&
+                                    request.earlySummaryReady === (entry.compactionCount ?? 0)));
                               if (held && !held.notesDue && !compactionPending) {
                                 return;
                               }
@@ -468,6 +478,9 @@ export function scheduleSessionMaintenance(
                               });
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
+                              if (notesOwed && !notesFailed) {
+                                promptCacheKeepWarmState.notesOwed.delete(key);
+                              }
                               if (compactionPending && !notesFailed) {
                                 await settleIdleSummaryNotes(key, heldTarget);
                               }

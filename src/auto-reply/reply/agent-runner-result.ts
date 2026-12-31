@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { owesSummaryNotes } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import {
   createSessionMaintenanceFollowup,
@@ -55,7 +56,8 @@ async function scheduleMaintenance(
     accounting.preserveUserFacingSessionState ||
     execution.status !== "ok" ||
     accounting.fallbackExhausted ||
-    accounting.autoCompactionCount > 0 ||
+    (accounting.autoCompactionCount > 0 &&
+      !owesSummaryNotes(followupRun.run.agentId, sessionKey, sessionEntry.sessionId)) ||
     meta?.aborted ||
     meta?.error ||
     meta?.agentMeta?.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||

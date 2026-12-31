@@ -357,8 +357,7 @@ async function readPlan(
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
     !isIdleSummaryDisabled(cfg) &&
-    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
-    (ahead || !(entry.chatType === "direct" && getMemoryProviderRuntime()));
+    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine"));
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
   if (held) {
@@ -1442,12 +1441,13 @@ async function processCandidate(
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
   ) {
     const { personalProfile, ...summary } = outcome.summary;
+    const notesNeedOwner = entry.chatType === "direct" && Boolean(getMemoryProviderRuntime());
     const idle: PromptCacheIdleCompaction = {
       source,
       ...preparation.prefix,
       route: model,
       ...summary,
-      notesDue: true,
+      notesDue: summarize && notesNeedOwner ? "return" : true,
       row: {
         agentId: candidate.agentId,
         sessionKey: candidate.sessionKey,
@@ -1456,7 +1456,9 @@ async function processCandidate(
     };
     if (current === candidate) {
       preparation.hold(idle);
-      if (summarize && state.held.get(key, target) === idle) {
+      if (idle.notesDue === "return") {
+        await persistIdleSummary(idle);
+      } else if (summarize && state.held.get(key, target) === idle) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
           requester,

@@ -50,7 +50,7 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
    * holds it. Earlier versions stored a summary first, so a restored one gets one more attempt
    * before it replaces an active chat's history.
    */
-  notesDue?: true | "restored";
+  notesDue?: true | "return" | "restored";
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
   /** The session row that stores it while held. */
   row?: { agentId: string; sessionKey: string; storePath: string };
@@ -116,6 +116,11 @@ type PreparedSlot = {
   replacing?: boolean;
   writing?: SummarizedPrefix;
 };
+
+export function owesSummaryNotes(agentId: string, sessionKey: string, sessionId: string): boolean {
+  const key = promptCacheKeepWarmCandidateKey(agentId, sessionKey);
+  return promptCacheKeepWarmState.notesOwed.get(key) === sessionId;
+}
 
 type SessionKeyChange = Extract<SessionRowChange, { sessionKey: string }>;
 
@@ -328,6 +333,7 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     nearHistoryGuard: new Set<string>(),
+    notesOwed: new Map<string, string>(),
     notedSkips: new Map<string, string>(),
     served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,
@@ -361,6 +367,7 @@ export function clearPromptCacheKeepWarmState(): void {
   }
   promptCacheKeepWarmState.held.clear();
   promptCacheKeepWarmState.nearHistoryGuard.clear();
+  promptCacheKeepWarmState.notesOwed.clear();
   promptCacheKeepWarmState.notedSkips.clear();
   promptCacheKeepWarmState.served.clear();
   promptCacheKeepWarmState.recoverAtMs = 0;

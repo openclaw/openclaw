@@ -43,6 +43,7 @@ function storedIdleSummary(
     },
     expiresAt,
     endedAt,
+    ...(idle.notesDue === "return" ? { notesOwed: true } : {}),
     result: {
       summary: result.summary,
       firstKeptEntryId: result.firstKeptEntryId,
@@ -121,7 +122,11 @@ export function restoreHeldIdleSummary(params: {
   if (!("deferredRecovery" in stored) || stored.deferredRecovery !== true) {
     return undefined;
   }
-  const idle: PromptCacheIdleCompaction = { ...stored, row, notesDue: "restored" };
+  const idle: PromptCacheIdleCompaction = {
+    ...stored,
+    row,
+    notesDue: stored.notesOwed ? "return" : "restored",
+  };
   {
     using preparation = held.prepare(key, target);
     preparation.hold(idle);

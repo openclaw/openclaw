@@ -2316,7 +2316,7 @@ describe("keep-warm eligibility", () => {
       slot: idle ? ("summary" as const) : ("ping" as const),
     })),
     { name: "compaction off", compactionOff: true, slot: "ping" },
-    { name: "a direct chat with a native memory provider", nativeMemory: true, slot: "ping" },
+    { name: "a direct chat with a native memory provider", nativeMemory: true, slot: "summary" },
     {
       name: "a group chat with a native memory provider",
       nativeMemory: true,
@@ -3024,7 +3024,10 @@ describe("keep-warm eligibility", () => {
               ? lateAt
               : replyTs + 28 * 60_000 + 1_000 + ("retryHit" in row ? 20_000 : 0),
           );
-          if ("append" in row) {
+          if ("nativeMemory" in row && !("group" in row)) {
+            expect(scheduled).not.toHaveBeenCalled();
+            expect(held?.notesDue).toBe("return");
+          } else if ("append" in row) {
             expect(scheduled).not.toHaveBeenCalled();
           } else {
             expect(scheduled).toHaveBeenCalledTimes("persists" in row ? 0 : 1);

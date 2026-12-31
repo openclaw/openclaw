@@ -323,6 +323,9 @@ export function createRequestBoundaryCompaction(params: {
       if (idle) {
         if (idleKey) {
           promptCacheKeepWarmState.held.discard(idleKey, idle);
+          if (!active && idle.notesDue && idle.notesDue !== "restored") {
+            promptCacheKeepWarmState.notesOwed.set(idleKey, params.session.sessionId);
+          }
         }
         log.info(active ? "Early compaction summary applied" : "Idle compaction applied", {
           precomputed: true,
@@ -606,7 +609,7 @@ export function createRequestBoundaryCompaction(params: {
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
-          if (idle.notesDue === true || (active && idle.notesDue)) {
+          if (active && idle.notesDue) {
             await runBoundaryMemoryCheckpoint(
               params.modelSwitch?.previousAvailable ? previousRoute : undefined,
             );
