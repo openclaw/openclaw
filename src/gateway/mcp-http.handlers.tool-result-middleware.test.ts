@@ -318,6 +318,9 @@ it("keeps dropped foreground output references under formatter control", async (
     warningText: "Host notice",
   });
   expect(JSON.stringify(terminal.content)).toContain("retention-marker.log");
+  register(() => undefined, "exec");
+  const declined = await call(async () => terminal, "exec");
+  expect(declined.response).toMatchObject({ result: { content: terminal.content } });
   register(() => {
     throw new Error("formatting failed");
   }, "exec");
@@ -335,7 +338,7 @@ it("keeps dropped foreground output references under formatter control", async (
   expect(masked).not.toContain("retention-marker.log");
 });
 
-it("keeps process log retention references under formatter control", async () => {
+it.each([undefined, 200])("formats a retained process log at offset %s", async (offset) => {
   const session = createProcessSessionFixture({ id: "log-read", backgrounded: true });
   addSession(session);
   try {
@@ -343,7 +346,7 @@ it("keeps process log retention references under formatter control", async () =>
     session.totalOutputChars = 8000;
     session.logPath = "retention-marker.log";
     const tool = createProcessTool();
-    const live = await tool.execute("live", { action: "log", sessionId: session.id });
+    const live = await tool.execute("live", { action: "log", sessionId: session.id, offset });
     expect(JSON.stringify(live.content)).toContain("retention-marker.log");
     register(() => {
       throw new Error("formatting failed");
@@ -1096,11 +1099,21 @@ it("preserves the original error object when a nested validation list overflows"
   ]);
 });
 
-it("keeps edited diagnostic scope after a formatter removes the original header", async () => {
+it.each(["header", "middle"])("bounds a relocated error after a %s edit", async (edit) => {
   const reason = "from application: " + "x".repeat(4000);
   const data = "a".repeat(4100);
   register(() => ({
-    result: result(JSON.stringify({ info: { description: reason.slice(18) }, data })),
+    result: result(
+      JSON.stringify({
+        info: {
+          description:
+            edit === "header"
+              ? reason.slice(18)
+              : reason.slice(0, 2000) + "edited" + reason.slice(2010),
+        },
+        data,
+      }),
+    ),
   }));
   const { response } = await call(async () =>
     result(JSON.stringify({ error: reason }), { status: "error" }),
@@ -1129,6 +1142,38 @@ it("keeps a record among grouped diagnostics without rounding its ID", async () 
   expect(text).toContain('"record":9007199254740993');
   expect(text).toContain("700 diagnostics omitted");
   expect(text.length).toBeLessThanOrEqual(2000);
+});
+
+it("keeps the identifiers and shape of a long list of validation records", async () => {
+  const error = Array.from({ length: 25 }, (_, i) => ({
+    record: i,
+    message: "invalid field ".repeat(11),
+  }));
+  const body = JSON.stringify({ error }).replace('"record":0', '"record":9007199254740993');
+  register(() => ({ result: result(body) }));
+  const { response } = await call(async () => result("invalid", { status: "error" }));
+  const reply = response as { result: { content: [{ text: string }] } };
+  const text = reply.result.content[0].text;
+  expect(text).toContain('"record":9007199254740993');
+  expect(JSON.parse(text).error).toHaveLength(25);
+  expect(JSON.stringify(text).length).toBeLessThanOrEqual(2002);
+});
+
+it("shares one omission budget across groups of validation errors", async () => {
+  const groups = Array.from({ length: 120 }, (_, i) =>
+    Array.from({ length: 6 }, (_field, j) => `missing field ${i}.${j}`),
+  );
+  const data = "d".repeat(4000);
+  register(() => ({ result: result(JSON.stringify({ info: { groups }, data })) }));
+  const { response } = await call(async () => ({
+    content: groups.flat().flatMap((error) => result(JSON.stringify({ error })).content),
+    details: { status: "error" },
+  }));
+  const reply = response as { result: { content: [{ text: string }] } };
+  const shown = JSON.parse(reply.result.content[0].text);
+  expect(shown.data).toBe(data);
+  expect(JSON.stringify(shown.info.groups).length).toBeLessThanOrEqual(2000);
+  expect(JSON.stringify(shown.info.groups)).toContain("omitted");
 });
 
 it("reports grouped omissions when even empty diagnostic slots would exceed the budget", async () => {

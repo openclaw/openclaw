@@ -32,15 +32,14 @@ export function markProcessOutput(
   output: string,
   guidance = prefix,
 ): void {
-  if (output && text.startsWith(prefix + output)) {
-    const retained = prefix.slice(0, prefix.length - guidance.length);
+  const retained = prefix.slice(0, prefix.length - guidance.length);
+  if ((retained || output) && text.startsWith(prefix + output)) {
     processOutput.set(details, {
       prefix: guidance,
       output: retained + output,
       suffix: text.slice(prefix.length + output.length),
     });
   } else {
-    // A poll or log with no command output contains only process guidance.
     controlReplies.add(details);
   }
 }

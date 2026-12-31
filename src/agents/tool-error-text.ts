@@ -190,15 +190,23 @@ function parseErrorJson(text: string): ErrorJson | undefined {
   }
 }
 
-function mapJsonStrings(text: string, map: (value: string) => string): string {
-  return text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/gsu, (token, colon?: string) => {
-    if (colon) {
-      return token;
-    }
-    const value: string = JSON.parse(token);
-    const changed = map(value);
-    return changed === value ? token : JSON.stringify(changed);
-  });
+function mapJsonStrings(text: string, map: (value: string, key: string) => string): string {
+  let key = "";
+  let start = 0;
+  return text.replace(
+    /"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/gsu,
+    (token, colon: string | undefined, offset: number) => {
+      if (colon) {
+        key = JSON.parse(token.slice(0, -colon.length));
+        start = offset + token.length;
+        return token;
+      }
+      const value: string = JSON.parse(token);
+      const changed = map(value, key && !text.slice(start, offset).trim() ? key : "");
+      key = "";
+      return changed === value ? token : JSON.stringify(changed);
+    },
+  );
 }
 
 function mapRootFields(body: string, map: (key: string, raw: string) => string): string {
@@ -271,12 +279,49 @@ function collapseErrorFields(
   return JSON.stringify(Object.fromEntries(reasons));
 }
 
-function isMovedDiagnostic(item: string, originals: ReadonlySet<string>): boolean {
+function isDiagnosticKey(key: string): boolean {
+  return /^(?:description|diagnostic|message|reason|error)$/u.test(key);
+}
+
+function compactRecordErrors(raw: string, note: string, maxChars: number): string {
+  let count = 0;
+  const skeleton = mapJsonStrings(raw, (value, key) => {
+    if (!isDiagnosticKey(key)) {
+      return value;
+    }
+    count++;
+    return "";
+  });
+  if (!count) {
+    return raw;
+  }
+  const share = Math.floor((maxChars - encodedLength(skeleton)) / count);
+  return mapJsonStrings(raw, (value, key) => {
+    if (!isDiagnosticKey(key) || encodedLength(JSON.stringify(value)) - 4 <= share) {
+      return value;
+    }
+    const short = shortenToolErrorText(value, note, share);
+    if (encodedLength(JSON.stringify(short)) - 4 <= share) {
+      return short;
+    }
+    return share >= 9 ? "[omitted]" : "";
+  });
+}
+
+function isMovedDiagnostic(item: string, originals: ReadonlySet<string>, key: string): boolean {
   if (originals.has(item)) {
     return true;
   }
   if (item.length > 64) {
     for (const original of originals) {
+      if (
+        isDiagnosticKey(key) &&
+        original.length >= 64 &&
+        item.startsWith(original.slice(0, 32)) &&
+        item.endsWith(original.slice(-32))
+      ) {
+        return true;
+      }
       if (
         original.length >= 64 &&
         (item.length > original.length
@@ -290,9 +335,10 @@ function isMovedDiagnostic(item: string, originals: ReadonlySet<string>): boolea
   return false;
 }
 
-function groupDiagnosticArrays(raw: string, moved?: ReadonlySet<string>): string {
+type DiagnosticGroups = { values: ReadonlySet<string>; reserve: number; remaining?: number };
+
+function groupDiagnosticArrays(raw: string, moved?: DiagnosticGroups): string {
   type Span = { start: number; end: number; replacement?: string };
-  // Track string slots in each array. Keep all other tokens, including numeric IDs, verbatim.
   const spans: Span[] = [];
   const stack: (Span[] | undefined)[] = [];
   let key = "";
@@ -307,7 +353,19 @@ function groupDiagnosticArrays(raw: string, moved?: ReadonlySet<string>): string
     } else if (text === "}" || text === "]") {
       const group = stack.pop();
       if (group?.[0] && group.length > 1) {
-        group[0].replacement = JSON.stringify("[" + group.length + " diagnostics omitted]");
+        const notice = JSON.stringify("[" + group.length + " diagnostics omitted]");
+        if (moved && moved.remaining === undefined) {
+          moved.reserve += encodedLength('[""],');
+        }
+        const cost = encodedLength(notice) - 4;
+        if (moved && (moved.remaining === undefined || moved.remaining < cost)) {
+          group[0].replacement = '""';
+        } else {
+          group[0].replacement = notice;
+          if (moved?.remaining !== undefined) {
+            moved.remaining -= cost;
+          }
+        }
         for (const span of group.slice(1)) {
           span.start = raw.lastIndexOf(",", span.start - 1);
           span.replacement = "";
@@ -316,7 +374,7 @@ function groupDiagnosticArrays(raw: string, moved?: ReadonlySet<string>): string
     } else {
       const value: string = JSON.parse(text);
       const group = stack.at(-1);
-      if (group && (!moved || moved.has(value))) {
+      if (group && (!moved || moved.values.has(value))) {
         const span = { start: token.index, end: token.index + text.length };
         group.push(span);
         spans.push(span);
@@ -363,8 +421,8 @@ function shortenErrorJson(
     if (Object.hasOwn(fields, key)) {
       tokens.push(JSON.stringify(key) + ":" + raw);
     } else if (options.originalErrors.size) {
-      mapJsonStrings(raw, (item) => {
-        if (isMovedDiagnostic(item, options.originalErrors)) {
+      mapJsonStrings(raw, (item, field) => {
+        if (isMovedDiagnostic(item, options.originalErrors, field || key)) {
           moved.push(item);
         }
         return item;
@@ -387,6 +445,9 @@ function shortenErrorJson(
       raw.trimStart().startsWith("{") ? groupDiagnosticArrays(raw) : raw,
     );
     shown = shortenJsonText(grouped, note, fieldLimit);
+    if (isOversizedToolErrorText(shown, fieldLimit) && Object.values(fields).some(Array.isArray)) {
+      shown = compactRecordErrors(grouped, note, fieldLimit);
+    }
     if (isOversizedToolErrorText(shown, fieldLimit)) {
       shown = collapseErrorFields(fields, note, fieldLimit);
     }
@@ -397,7 +458,17 @@ function shortenErrorJson(
     return raw;
   });
   const movedValues = new Set(moved);
+  const notices: DiagnosticGroups = { values: movedValues, reserve: 0 };
   const share = Math.floor((maxChars - encodedLength(shown) - 2) / Math.max(1, moved.length)) - 5;
+  if (share < 9 && moved.length) {
+    mapRootFields(body, (key, raw) => {
+      if (!Object.hasOwn(fields, key)) {
+        groupDiagnosticArrays(raw, notices);
+      }
+      return raw;
+    });
+    notices.remaining = maxChars - encodedLength(shown) - notices.reserve - 2;
+  }
   const restore = mapRootFields(body, (key, raw) => {
     if (Object.hasOwn(fields, key)) {
       return shortened.get(key) ?? raw;
@@ -405,7 +476,7 @@ function shortenErrorJson(
     if (!moved.length) {
       return raw;
     }
-    const grouped = share < 9 ? groupDiagnosticArrays(raw, movedValues) : raw;
+    const grouped = share < 9 ? groupDiagnosticArrays(raw, notices) : raw;
     return mapJsonStrings(grouped, (item) => {
       const fits = (s: string) => encodedLength(JSON.stringify(s)) <= share + 4;
       if (!movedValues.has(item) || fits(item)) {
@@ -509,8 +580,8 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
           return true;
         }
         let moved = false;
-        mapJsonStrings(json.body, (item) => {
-          if (isMovedDiagnostic(item, originalErrors)) {
+        mapJsonStrings(json.body, (item, key) => {
+          if (isMovedDiagnostic(item, originalErrors, key)) {
             moved = true;
           }
           return item;

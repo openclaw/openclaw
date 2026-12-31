@@ -163,7 +163,6 @@ function normalizeToolCallContent(result: unknown): ContentBlock[] {
   ];
 }
 
-// Copy typed arrays by value. structuredClone shares the backing store of a SharedArrayBuffer.
 function copyMiddlewareValue<T>(value: T): T {
   return deserialize(serialize(value));
 }
@@ -362,7 +361,14 @@ export async function handleMcpJsonRpc(params: {
         const formatFailed = details?.middlewareError === true;
         const prefix = segment.prefix + (formatFailed ? completedNotice : "");
         const suffix = segment.suffix;
-        if (first?.type === "text" && last?.type === "text") {
+        if (
+          !formatFailed &&
+          content.length === 1 &&
+          first?.type === "text" &&
+          first.text === segment.output
+        ) {
+          content.splice(0, 1, ...normalizeToolCallContent(raw));
+        } else if (first?.type === "text" && last?.type === "text") {
           first.text = prefix + first.text;
           last.text += suffix;
         } else {
