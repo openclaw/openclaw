@@ -19,6 +19,30 @@ extension OpenClawForwardedSessionAccess {
     }
 }
 
+@MainActor
+final class TranscriptLinkOpener {
+    private var openURL: OpenURLAction?
+
+    func action(
+        app: NodeAppModel,
+        session: Binding<OpenClawChatSessionLink?>?,
+        automation: Binding<AutomationLinkTarget?>) -> OpenURLAction
+    {
+        if let openURL { return openURL }
+        let action = OpenURLAction { url in
+            if let session, let link = app.transcriptSessionLink(url) {
+                session.wrappedValue = link
+                return .handled
+            }
+            guard let job = AutomationLink.jobID(in: url, app: app) else { return .systemAction }
+            automation.wrappedValue = AutomationLinkTarget(id: job, gatewayID: app.chatTranscriptCacheGatewayID)
+            return .handled
+        }
+        self.openURL = action
+        return action
+    }
+}
+
 extension NodeAppModel {
     func transcriptSessionLink(_ url: URL) -> OpenClawChatSessionLink? {
         let page = AuthenticatedControlUI.pageURL(config: self.activeGatewayConnectConfig, path: "", queryItems: [])

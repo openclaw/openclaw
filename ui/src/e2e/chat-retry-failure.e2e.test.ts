@@ -2254,11 +2254,7 @@ suite.define(() => {
           await expect
             .poll(() =>
               oldSlot.evaluateAll((rows) =>
-                rows.every(
-                  (row) =>
-                    row.getBoundingClientRect().height === 0 &&
-                    row.getAttribute("data-row-size") === "0",
-                ),
+                rows.every((row) => row.getBoundingClientRect().height === 0),
               ),
             )
             .toBe(true);

@@ -17,6 +17,7 @@ import type {
   ThinkingContent,
   ToolCall,
   Tool,
+  Usage,
 } from "../types.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { mapGoogleToolArguments } from "./google-tool-parameters.js";
@@ -134,6 +135,7 @@ export async function consumeGoogleGenerateContentStream(params: {
     candidatesTokenCount: 0,
     thoughtsTokenCount: 0,
   };
+  let reportedThoughts = false;
   const toolCallIds = new Set<string>();
   const toolAcceptance: { confirmed?: boolean } = {};
   for (const block of blocks) {
@@ -191,7 +193,10 @@ export async function consumeGoogleGenerateContentStream(params: {
             candidate.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED",
         ) === true;
       const contextPromptTokens = promptTokens + toolUsePromptTokens;
-      params.output.usage = {
+      if (typeof chunk.usageMetadata.thoughtsTokenCount === "number") {
+        reportedThoughts = true;
+      }
+      const usage: Usage & { reasoningTokens?: number } = {
         ...createEmptyTransportUsage(),
         usageReport: { state: usageReported ? "available" : "unavailable" },
         input: Math.max(0, promptTokens - cacheRead) + toolUsePromptTokens,
@@ -208,7 +213,11 @@ export async function consumeGoogleGenerateContentStream(params: {
             : { state: "unavailable" },
         totalTokens:
           chunk.usageMetadata.totalTokenCount ?? promptTokens + outputTokens + toolUsePromptTokens,
+        ...(params.profile === "managed" && reportedThoughts
+          ? { reasoningTokens: knownUsage.thoughtsTokenCount }
+          : {}),
       };
+      params.output.usage = usage;
       calculateCost(params.model, params.output.usage);
     }
     const candidate = chunk.candidates?.[0];

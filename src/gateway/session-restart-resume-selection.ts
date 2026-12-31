@@ -33,6 +33,7 @@ import {
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
@@ -47,7 +48,7 @@ import {
 } from "../sessions/session-controller.state.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
-import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
+import { captureSessionRestartSource } from "./session-restart-requester-source.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
 
 type IndependentExecution = {
@@ -64,6 +65,7 @@ export type SessionIdentity = {
   sessionId?: string;
   needsResume: boolean;
   sourceRunId?: string;
+  traceparent?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
   liveChild?: boolean;
@@ -73,6 +75,7 @@ export type SessionIdentity = {
   independentRuns?: Map<string, IndependentExecution>;
   completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
+  sourcePolicy?: unknown;
 };
 
 export function resolveRestartSelectionForWrite(
@@ -134,6 +137,7 @@ export function resolveRestartSelectionForWrite(
     storePath: session.storePath,
     needsResume: session.needsResume,
     sourceRunId: writer,
+    traceparent: selected.context.harnessTraceparent,
     liveChild: Boolean(child),
     operatorSource: child?.requesterOperatorSource,
   };
@@ -157,14 +161,14 @@ export async function selectLiveRestartResumeSessions(
       input.agentId ??
       parseAgentSessionKey(input.sessionKey)?.agentId ??
       resolveDefaultAgentId(cfg);
-    const start = {
+    const start = chatRef({
       agentId: inputAgentId,
       sessionKey: input.sessionKey,
       storePath: await preparePhysicalSessionStorePath(
         { agentId: inputAgentId, sessionKey: input.sessionKey, storePath: input.storePath },
         cfg,
       ),
-    };
+    });
     const liveChildRow = liveChildren.find(
       (child) => child.sessionKey === input.sessionKey && child.agentId === inputAgentId,
     );
@@ -242,6 +246,7 @@ export async function selectLiveRestartResumeSessions(
     }
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
+      selected.sourcePolicy = input.sourcePolicy;
       selected.interruptedOperation = input.interruptedOperation;
       selected.chatRecorder = input.chatRecorder;
       selected.completionInput = input.completionInput;
@@ -305,7 +310,7 @@ export async function selectLiveRestartResumeSessions(
       agentId: operation.agentId,
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
-      operatorSource: captureSessionRestartOperatorSource(operation),
+      ...captureSessionRestartSource(operation),
       sourceRunId,
       chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
       interruptedOperation: operation,
@@ -364,6 +369,9 @@ export async function selectLiveRestartResumeSessions(
       session.sourceRunId =
         liveSources.get(sourceKey(session.agentId, session.sessionKey, session.sessionId)) ??
         session.sourceRunId;
+    }
+    if (session.sourceRunId) {
+      session.traceparent = getAgentRunContext(session.sourceRunId)?.harnessTraceparent;
     }
   }
   return sessions;

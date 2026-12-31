@@ -32,6 +32,8 @@ export type AgentRunContext = {
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
+  harnessTraceparent?: string;
+  restartTraceparent?: string;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
   sessionEventDelivery?: false;

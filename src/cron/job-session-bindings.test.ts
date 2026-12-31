@@ -117,22 +117,30 @@ function fakeUpdateWithPrecondition(currentJobs: () => CronJob[]) {
   );
 }
 
+type DisableOptions = Parameters<typeof disableCronJobsBoundToSessions>[0];
+
 async function disable(
   jobs: CronStoredJob[],
-  updateWithPrecondition: ReturnType<typeof fakeUpdateWithPrecondition>,
-  defaultAgentId: string | null = "main",
+  updateWithPrecondition: DisableOptions["cron"]["updateWithPrecondition"],
+  {
+    defaultAgentId = "main",
+    sessionKeys = ["agent:main:cron:bound"],
+    prepareGuard = async () => () => {},
+  }: Partial<Pick<DisableOptions, "prepareGuard">> & {
+    sessionKeys?: string[];
+    defaultAgentId?: string | null;
+  } = {},
 ) {
-  const sessionKey = "agent:main:cron:bound";
-  const disabled = await disableCronJobsBoundToSessions({
+  return disableCronJobsBoundToSessions({
     cron: {
       list: async () => jobs,
       updateWithPrecondition,
       getDefaultAgentId: () => defaultAgentId ?? undefined,
     },
     cfg: {},
-    sessionKeys: [sessionKey],
+    sessions: new Map(sessionKeys.map((key) => [key, { sessionId: "creator", agentId: "main" }])),
+    prepareGuard,
   });
-  return disabled.get(sessionKey) ?? [];
 }
 
 test("disables only enabled jobs bound to the archived session", async () => {
@@ -146,14 +154,17 @@ test("disables only enabled jobs bound to the archived session", async () => {
     job({ id: "already-off", enabled: false, sessionKey: "cron:bound" }),
   ];
   const update = fakeUpdateWithPrecondition(() => jobs);
-  expect(await disable(jobs, update)).toEqual(["bound", "created-here"]);
-  expect(update.mock.calls[0]?.slice(0, 2)).toEqual(["bound", { enabled: false }]);
+  expect(await disable(jobs, update)).toEqual({ paused: 2, skipped: 0 });
+  expect(update.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+    ["bound", { enabled: false }],
+    ["created-here", { enabled: false }],
+  ]);
 });
 
 test("leaves ownerless jobs unchanged when no canonical default is configured", async () => {
   const jobs = [job({ id: "bound" })];
   const update = fakeUpdateWithPrecondition(() => jobs);
-  expect(await disable(jobs, update, null)).toEqual([]);
+  expect(await disable(jobs, update, { defaultAgentId: null })).toEqual({ paused: 0, skipped: 0 });
   expect(update).not.toHaveBeenCalled();
 });
 
@@ -162,15 +173,108 @@ test("skips jobs retargeted between the list snapshot and the locked update", as
   const update = fakeUpdateWithPrecondition(() => [
     job({ id: "bound", sessionTarget: "session:agent:main:elsewhere" }),
   ]);
-  expect(await disable(listed, update)).toEqual([]);
+  expect(await disable(listed, update)).toEqual({ paused: 0, skipped: 1 });
   expect(update).toHaveBeenCalledTimes(1);
 });
 
-test("a failing job does not abort the remaining bound jobs", async () => {
-  const listed = [job({ id: "vanished", sessionKey: "cron:bound" }), job({ id: "bound" })];
-  const update = fakeUpdateWithPrecondition(() => [job({ id: "bound" })]);
-  await expect(disable(listed, update)).rejects.toThrow(AggregateError);
-  expect(update.mock.calls.map((call) => call[0])).toEqual(["vanished", "bound"]);
+test("retries only unchanged failures once and rechecks the locked job", async () => {
+  const jobs = ["retry", "edited", "stale"].map((id) => job({ id, sessionKey: "cron:bound" }));
+  const update = fakeUpdateWithPrecondition(() => [
+    jobs[0]!,
+    jobs[1]!,
+    { ...jobs[2]!, name: "edited under lock" },
+  ]);
+  update
+    .mockRejectedValueOnce(new Error("busy"))
+    .mockImplementationOnce(async () => {
+      jobs[1]!.name = "edited";
+      throw new Error("changed");
+    })
+    .mockRejectedValueOnce(new Error("busy"));
+  expect(await disable(jobs, update)).toEqual({
+    paused: 1,
+    skipped: 1,
+    failures: { enabled: 1, disabled: 0, unknown: 0 },
+  });
+  expect(update.mock.calls.map(([id]) => id).toSorted()).toEqual([
+    "edited",
+    "retry",
+    "retry",
+    "stale",
+    "stale",
+  ]);
+});
+
+test("reconciles a lost retirement acknowledgement and retries only an unchanged job", async () => {
+  const sourceConversation = { sessionKey: "agent:main:cron:bound", sessionId: "creator" };
+  const jobs = ["applied", "retry", "edited"].map((id) =>
+    job({ id, enabled: false, lifetime: "temporary", sourceConversation, state: {} }),
+  );
+  const update = fakeUpdateWithPrecondition(() => jobs);
+  update
+    .mockImplementationOnce(async () => {
+      jobs[0]!.state.retiredAtMs = 10;
+      throw new Error("lost acknowledgement");
+    })
+    .mockRejectedValueOnce(new Error("busy"))
+    .mockImplementationOnce(async () => {
+      jobs[2]!.lifetime = "lasting";
+      throw new Error("changed");
+    });
+  expect(await disable(jobs, update)).toEqual({
+    paused: 0,
+    retired: 2,
+    skipped: 0,
+    failures: { enabled: 0, disabled: 1, unknown: 0 },
+  });
+  expect(update.mock.calls.map(([id]) => id).toSorted()).toEqual([
+    "applied",
+    "edited",
+    "retry",
+    "retry",
+  ]);
+});
+
+test("revoked authority blocks the commit and the retry", async () => {
+  const jobs = [job({ id: "bound" })];
+  let authorized = true;
+  const update = vi.fn<DisableOptions["cron"]["updateWithPrecondition"]>(
+    async (_id, _patch, check, options) => {
+      await check(jobs[0]!, 0);
+      authorized = false;
+      options?.commitGuard?.();
+      return jobs[0]!;
+    },
+  );
+  const result = await disable(jobs, update, {
+    prepareGuard: async () => () => {
+      if (!authorized) {
+        throw new Error("revoked");
+      }
+    },
+  });
+  expect(result).toEqual({
+    paused: 0,
+    skipped: 0,
+    failures: { enabled: 1, disabled: 0, unknown: 0 },
+  });
+  expect(update).toHaveBeenCalledOnce();
+});
+
+test("an unavailable store and a failed write do not block the healthy job", async () => {
+  const jobs = [job({ id: "unavailable" }), job({ id: "vanished" }), job({ id: "healthy" })];
+  const update = fakeUpdateWithPrecondition(() => jobs.filter((item) => item.id !== "vanished"));
+  const result = await disable(jobs, update, {
+    sessionKeys: jobs.map(({ id }) => `agent:main:cron:${id}`),
+    prepareGuard: async (key) => {
+      if (key === "agent:main:cron:unavailable") {
+        throw new Error("unavailable");
+      }
+      return () => {};
+    },
+  });
+  expect(result).toMatchObject({ paused: 1, failures: { enabled: 2 } });
+  expect(update.mock.calls.map(([id]) => id)).toEqual(["vanished", "healthy", "vanished"]);
 });
 
 test.each([

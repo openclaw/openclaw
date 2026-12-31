@@ -229,6 +229,7 @@ export type TranscriptMessageAppendOptions<TMessage> = {
     source?: SessionSourceAssertion;
   };
   expectedTranscript?: SessionTranscriptContextVersion;
+  recordingLeaf?: string | null;
   appendIntent?: "active-branch";
   config?: OpenClawConfig;
   cwd?: string;
@@ -332,6 +333,10 @@ export type SessionTranscriptTurnPersistOptions = {
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
   messages: readonly SessionTranscriptTurnMessageAppend[];
+  /** Saves all messages or none. Requires expectedSessionId. */
+  atomicGroup?: boolean;
+  /** Live assistant stream items that the saved assistant text replaces on screen. */
+  assistantItemIds?: readonly string[];
   runId?: string;
   onMessageCommitted?: (
     result: TranscriptMessageAppendResult<unknown>,
@@ -459,6 +464,7 @@ export type SessionEntryTargetPatchScope = {
 };
 
 export type SessionEntryReplacementSnapshot = SessionEntrySummary & {
+  diffBaselineJson?: string;
   archiveUndoMarker?: string;
 };
 

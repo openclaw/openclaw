@@ -117,21 +117,8 @@ function settlePreview(preview: ToolPreview, tool: ToolCall | undefined) {
 export class ModelToolPreviews {
   private pendingTools?: Map<number, { seed?: ToolPreview; live?: ToolPreview; end?: ToolPreview }>;
 
-  observe(event: Record<string, unknown>, index: number, captured?: ToolCall | null) {
-    const partial =
-      event.type === "toolcall_end" || captured !== undefined ? undefined : event.partial;
-    const block: unknown =
-      captured !== undefined
-        ? captured
-        : event.type === "toolcall_end"
-          ? event.toolCall
-          : isRecord(partial) && Array.isArray(partial.content)
-            ? partial.content[index]
-            : undefined;
-    if (
-      !isNormalizedToolCall(block) ||
-      (event.type === "toolcall_start" && !event.buffered && !block.partialJson)
-    ) {
+  observe(event: Record<string, unknown>, index: number, block: ToolCall | undefined) {
+    if (!block || (event.type === "toolcall_start" && !event.buffered && !block.partialJson)) {
       return undefined;
     }
     if (event.type === "toolcall_delta" && typeof event.delta !== "string") {

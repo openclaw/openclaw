@@ -102,6 +102,21 @@ export function transcriptRewritePreservesAdmission(
   return isDeepStrictEqual(before, after);
 }
 
+export function isRecordingConfirmation(beforeJson: string, afterJson: string): boolean {
+  const before: unknown = JSON.parse(beforeJson);
+  if (
+    !isRecord(before) ||
+    before.type !== "message" ||
+    !isUserMessage(before.message) ||
+    before.message.excludeFromContext !== true ||
+    !before.message["__openclaw"]?.chatSendRuntime?.recordingRevision
+  ) {
+    return false;
+  }
+  delete before.message.excludeFromContext;
+  return isDeepStrictEqual(before, JSON.parse(afterJson));
+}
+
 export function transcriptRewritePreservesProjection(
   beforeJson: string,
   afterJson: string,

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { AgentSelectionRequiredError, listAgentIds } from "../../agents/agent-scope-config.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
@@ -263,6 +265,7 @@ export async function persistSessionTranscriptTurn(
     publishWhen: options.publishWhen ?? "when-appended",
     appendedMessages,
     runId: options.runId,
+    assistantItemIds: options.assistantItemIds,
   });
 
   return {
@@ -341,7 +344,6 @@ async function persistExpectedSessionTranscriptTurn(
     sessionStore?: Record<string, SessionEntry>;
   },
   options: SessionTranscriptTurnPersistOptions & {
-    atomicGroup?: boolean;
     expectedSessionId: string;
   },
   preparedTarget?: Awaited<ReturnType<typeof prepareTranscriptTurnTarget>>,
@@ -455,6 +457,7 @@ async function persistExpectedSessionTranscriptTurn(
     publishWhen: options.publishWhen ?? "when-appended",
     appendedMessages: turn.appendedMessages,
     runId: options.runId,
+    assistantItemIds: options.assistantItemIds,
   });
 
   if (turn.sessionEntry && scope.sessionStore) {
@@ -563,6 +566,7 @@ async function publishTranscriptTurnUpdate(params: {
   publishWhen: "always" | "when-appended";
   appendedMessages: TranscriptMessageAppendResult<unknown>[];
   runId?: string;
+  assistantItemIds?: readonly string[];
 }): Promise<void> {
   if (params.updateMode === "none") {
     return;
@@ -607,7 +611,10 @@ async function publishTranscriptTurnUpdate(params: {
     emitTranscriptUpdate(update);
     return;
   }
-  for (const { message, messageSeq } of sequencedMessages) {
+  for (const [index, { message, messageSeq }] of sequencedMessages.entries()) {
+    if (index > 0) {
+      await yieldToEventLoop();
+    }
     const runId = resolveTerminalAssistantTranscriptRunId(message.message, params.runId);
     emitTranscriptUpdate({
       ...update,
@@ -616,6 +623,11 @@ async function publishTranscriptTurnUpdate(params: {
       ...(messageSeq !== undefined ? { messageSeq } : {}),
       ...(message.anchor ? { anchor: message.anchor } : {}),
       ...(runId ? { runId } : {}),
+      ...(params.assistantItemIds &&
+      isRecord(message.message) &&
+      message.message.role === "assistant"
+        ? { assistantItemIds: params.assistantItemIds }
+        : {}),
     });
   }
 }

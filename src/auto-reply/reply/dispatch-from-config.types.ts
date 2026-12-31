@@ -74,6 +74,7 @@ export type DispatchReplyOperationCoordinatorParams = {
   initialDispatchReplyOperation?: ReplyOperation;
   messageAuditTerminal?: InboundMessageAuditTerminalRecorder;
   operationSessionStoreEntry: {
+    routedSessionKey?: string;
     entry?: SessionEntry;
     storePath?: string;
   };
