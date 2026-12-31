@@ -200,6 +200,7 @@ describe("shared default gateway (200k)", () => {
   }, 180_000);
 
   it("goes on without a summary when only its photos reach the stored size limit", async () => {
+    fx.summaries = "write";
     await start();
     const key = "agent:main:photos";
     await send(key, "First question", 1_000);
@@ -251,7 +252,7 @@ describe("shared default gateway (200k)", () => {
     expect(requests).toEqual(["answer", "answer", "answer"]);
     const entries = JSON.stringify((await SessionManager.openAsync(target)).getEntries());
     expect(photos.map((data) => entries.includes(data))).not.toContain(false);
-  });
+  }, 180_000);
 
   it("summarizes at the size limit when the early summary failed", async () => {
     await start();

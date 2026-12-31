@@ -35,7 +35,7 @@ See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 ## When compaction runs
 
 - **Before a request that would nearly fill the context window.** The limit is 85% of the window, or the window minus space for the reply if that is smaller. For a 1,000,000-token window, that is 850,000 tokens. This can happen between tool calls; the same turn then continues. If a summary is ready, OpenClaw uses it. If one is still being written, the request waits for it.
-- **When the saved history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries, even if the context window still has room. It summarizes the current chat, or the saved history when the chat has a shorter history limit.
+- **When the saved history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries, even if the context window still has room. It summarizes the current chat, or the saved history when the chat has a shorter history limit. If photos take up most of that size, it leaves the oldest ones out of later requests instead. They stay visible in the chat.
 - **When you send `/compact`.** You can add up to 800 characters of guidance, such as `/compact Focus on the API design decisions`.
 - **When the provider rejects a request as too large.** OpenClaw compacts and retries once. If that also fails, you get an error.
 - **When you return to a long, idle chat.** See [Automatic summaries](#automatic-summaries).
