@@ -1290,6 +1290,9 @@ export async function runCheckpointCompaction(params: {
         ...(preparation.latestUnresolvedUserRequest
           ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
           : {}),
+        ...(source.unseenImageMessages?.length
+          ? { unseenImageMessages: source.unseenImageMessages }
+          : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
         ...(source.historyDropped ? { historyDropped: true } : {}),
       },

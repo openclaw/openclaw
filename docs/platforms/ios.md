@@ -131,7 +131,7 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
-- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. Context is copied on your first send, through the last completed reply; closing unsent creates nothing. Drag up to expand, down to return. Side chats use normal session permissions and stay in Sessions unless archived. Incognito starts on open, in memory.
+- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. Context is copied on your first send, through the last completed reply; closing unsent creates nothing. Reopening returns to the latest; tap its title to switch. Side chats use normal session permissions and stay in Sessions unless archived. Incognito starts on open, in memory.
 - **Offline outbox**: unsent messages, new chats included, wait above the composer (hold to **Delete**). On reconnect, up to 50 per Gateway send in order. They expire after 48 hours. **Forget** and **Reset Onboarding** clear them.
 - **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
@@ -179,7 +179,7 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 ## Settings
 
-In **Settings → Appearance**, choose **Theme** (System, Light, Dark) and **Chat text size** (Smaller, Default, Larger). This affects native chat and Side Chat. iOS accessibility sizes take priority. Dashboard sizing stays separate.
+**Settings → Appearance** offers **Theme** (System, Light, Dark) and **Chat text size** (Smaller, Default, Larger). Sizing affects native chat and Side Chat locally. Accessibility sizes take priority. Dashboard sizing is separate.
 
 **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work offline.
 
@@ -188,9 +188,9 @@ In **Settings → Appearance**, choose **Theme** (System, Light, Dark) and **Cha
 - **Accessories** covers Apple Watch and ESP setup. **About** includes **Diagnostics**.
 - **Advanced** opens Dashboard settings for channels, skills, providers, and credentials.
 
-Tap the model for effort and speed, or **More** > **Provider sign in** for accounts.
+For effort and speed, tap the model. Use **More** > **Provider sign in** for accounts.
 
-**Advanced** and these pages require a connected `operator.admin` session.
+**Advanced** and these pages require `operator.admin` access.
 
 | Sidebar destination | Dashboard path      |
 | ------------------- | ------------------- |

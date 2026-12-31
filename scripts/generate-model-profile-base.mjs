@@ -342,12 +342,22 @@ const profileSources = /** @type {const} */ ([
   [
     "ANTHROPIC_OPUS_SONNET_56",
     "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_56",
+    "extensions/anthropic/model-profiles/opus-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5-6" } },
   ],
   [
     "ANTHROPIC_OPUS_SONNET_5",
     "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_5",
+    "extensions/anthropic/model-profiles/opus-5.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5" } },
   ],
   [
     "ANTHROPIC_FABLE_5",
@@ -1262,6 +1272,8 @@ const inheritedChatParents = new Map([
   ["OPENAI_GPT6_ASTRA", "openclaw/openai"],
   ["OPENAI_GPT6_SOL", "openclaw/openai"],
   ["OPENAI_GPT56_SOL", "openclaw/openai-gpt-5"],
+  ["ANTHROPIC_OPUS_56", "openclaw/anthropic-opus-sonnet-5-6"],
+  ["ANTHROPIC_OPUS_5", "openclaw/anthropic-opus-sonnet-5"],
 ]);
 
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
