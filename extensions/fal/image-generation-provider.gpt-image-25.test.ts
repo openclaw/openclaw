@@ -41,6 +41,8 @@ const auth = { apiKey: "fal-test-key", source: "env", mode: "api-key" } as const
 afterEach(() => vi.restoreAllMocks());
 
 it.each([
+  ["1:3", 512, 1536, false],
+  ["1:3", 512, 1536, true],
   ["5:4", 1536, 1232, false],
   ["4:5", 1232, 1536, true],
   ["2.35:1", 1536, 656, true],

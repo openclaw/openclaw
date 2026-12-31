@@ -209,6 +209,7 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
     return {
       ...editDefaults,
       geometry: "image_size",
+      aspectRatios: [...FAL_SUPPORTED_ASPECT_RATIOS, "1:3"],
       maxInputImages: GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES,
       referenceLimitLabel: "fal GPT Image 2.5 edit",
     };
@@ -497,6 +498,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         aspectRatios: [...FAL_SUPPORTED_ASPECT_RATIOS],
         aspectRatiosByModel: Object.fromEntries(
           [
+            ...FAL_GPT_IMAGE_25_MODELS,
             FAL_NANO_BANANA_MODEL,
             `${FAL_NANO_BANANA_MODEL}/edit`,
             FAL_NANO_BANANA_2_LITE_MODEL,
