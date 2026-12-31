@@ -78,7 +78,6 @@ class ChatReactionPickerViewportTest {
             role = "assistant",
             live = false,
             content = listOf(ChatMessageContent(text = "Saved reply")),
-            timestampMs = null,
             onReplyMessage = {},
             sessionActionsEnabled = false,
             onRewindMessage = {},

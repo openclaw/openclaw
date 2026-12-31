@@ -72,7 +72,6 @@ class ChatAudioSeekAccessibilityTest {
               role = "assistant",
               live = false,
               content = listOf(content),
-              timestampMs = null,
               onReplyMessage = {},
               sessionActionsEnabled = false,
               onRewindMessage = {},

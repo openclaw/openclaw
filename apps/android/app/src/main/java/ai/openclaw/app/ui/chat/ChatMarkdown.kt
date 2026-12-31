@@ -1019,6 +1019,73 @@ private fun buildPlainText(start: Node?): String {
   return sb.toString()
 }
 
+/** The words of a message on one line, for a short preview of it. */
+internal fun chatMarkdownExcerpt(text: String): String =
+  markdownSiblings(parseChatMarkdown(text.take(1_000)).firstChild)
+    .map(::blockPlainText)
+    .joinToString(" ")
+    .replace(Regex("\\s+"), " ")
+    .trim()
+
+/** The words of a message as the chat shows them, for selecting part of it. Code and line breaks stay as written. */
+internal fun chatMarkdownReadableText(text: String): String = readableBlocks(parseChatMarkdown(text).firstChild, "\n\n")
+
+private fun readableBlocks(
+  start: Node?,
+  separator: String,
+): String = markdownSiblings(start).map(::readableBlock).filter(String::isNotEmpty).joinToString(separator)
+
+private fun readableBlock(node: Node): String =
+  when (node) {
+    is FencedCodeBlock -> {
+      node.literal.orEmpty().trimEnd()
+    }
+
+    is IndentedCodeBlock -> {
+      node.literal.orEmpty().trimEnd()
+    }
+
+    is HtmlBlock -> {
+      node.literal
+        .orEmpty()
+        .replace(Regex("<[^>]*>"), "")
+        .trim()
+    }
+
+    is Paragraph, is Heading, is TableCell -> {
+      buildPlainText(node.firstChild)
+    }
+
+    is OrderedList -> {
+      markdownSiblings(node.firstChild).toList().mapIndexed { index, item -> "${(node.markerStartNumber ?: 1) + index}. ${readableBlock(item)}" }.joinToString("\n")
+    }
+
+    is BulletList -> {
+      markdownSiblings(node.firstChild).joinToString("\n") { "• ${readableBlock(it)}" }
+    }
+
+    is TableRow -> {
+      markdownSiblings(node.firstChild).joinToString("\t", transform = ::readableBlock)
+    }
+
+    is ThematicBreak, is TaskListItemMarker -> {
+      ""
+    }
+
+    else -> {
+      readableBlocks(node.firstChild, "\n")
+    }
+  }
+
+private fun blockPlainText(node: Node): String =
+  when (node) {
+    is FencedCodeBlock -> node.literal.orEmpty()
+    is IndentedCodeBlock -> node.literal.orEmpty()
+    is Paragraph, is Heading, is TableCell -> buildPlainText(node.firstChild)
+    is HtmlBlock, is ThematicBreak, is TaskListItemMarker -> ""
+    else -> markdownSiblings(node.firstChild).joinToString(" ", transform = ::blockPlainText)
+  }
+
 private fun standaloneDataImage(paragraph: Paragraph): ParsedDataImage? {
   val only = paragraph.firstChild as? MarkdownImage ?: return null
   if (only.next != null) return null

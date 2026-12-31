@@ -78,6 +78,7 @@ internal fun ChatMessageList(
   sessionKey: String,
   mainSessionKey: String,
   fullMessageOwner: ChatComposerOwner,
+  agentName: String,
   selectionGeneration: Long,
   gatewayCatalogRevision: Long,
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
@@ -230,10 +231,12 @@ internal fun ChatMessageList(
           selectionGeneration = selectionGeneration,
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
-        ) { visibleContent, disclosure ->
+        ) { openFullMessage, loadedMessage ->
+          // Only replies already behind the newest one at opening fold, so nothing collapses while it is being read.
+          val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           val codeReaderFor =
             key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
+              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, ChatMessage::content)
             }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
@@ -255,6 +258,7 @@ internal fun ChatMessageList(
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
+                      val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
                       val messageBubble: @Composable () -> Unit = {
                         ChatBubble(
                           codeReaders = codeReaderFor(item),
@@ -262,9 +266,9 @@ internal fun ChatMessageList(
                           entryId = item.message.entryId,
                           role = item.message.role,
                           live = false,
-                          content = visibleContent(item.message).filter { it.toolActivity == null },
-                          timestampMs = item.message.timestampMs,
-                          metadata = chatMessageMetadata(item.message),
+                          content = item.message.content.filter { it.toolActivity == null },
+                          agentName = agentName,
+                          details = chatMessageDetails(item.message),
                           interrupted = item.message.interrupted,
                           reactions = messageReactions[item.message.entryId].orEmpty(),
                           reactionViewerId = reactionViewerId,
@@ -295,7 +299,10 @@ internal fun ChatMessageList(
                           sourcePreviewConfig = sourcePreviewConfig,
                           loadSourceFavicon = loadSourceFavicon,
                           senderLabel = item.message.senderLabel,
-                          disclosure = { disclosure(item.message) },
+                          onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
+                          fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
+                          truncated = item.message.canReadFullMessage,
+                          folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
                         )
                       }
                       key(fullMessageOwner, selectionGeneration) {
@@ -383,7 +390,6 @@ internal fun ChatMessageList(
                         role = "assistant",
                         live = true,
                         content = listOf(ChatMessageContent(text = item.text)),
-                        timestampMs = null,
                         onReplyMessage = onReplyMessage,
                         sessionActionsEnabled = false,
                         onRewindMessage = onRewindMessage,

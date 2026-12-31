@@ -907,6 +907,7 @@ internal fun ChatScreen(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
     fullMessageOwner = composerOwner,
+    agentName = viewModel.chatComposerAgentName(composerOwner) ?: nativeString("OpenClaw"),
     selectionGeneration = selectionGeneration,
     gatewayCatalogRevision = gatewayCatalogRevision,
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
