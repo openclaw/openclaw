@@ -17,6 +17,7 @@ import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins
 import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
+import type { CronFailureDestinationConfig } from "../../config/types.cron.js";
 import {
   operatorRefusalGuidance,
   readOperatorRefusalCause,
@@ -215,7 +216,7 @@ function hasFailureRepairOwner(
   );
 }
 
-function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accountId?: string }>(
+function withoutUnroutableWebhook<T extends CronFailureDestinationConfig>(
   route: T | undefined,
   hasWebhookUrl: boolean,
 ): T | undefined {
@@ -226,6 +227,7 @@ function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accoun
   delete routable.mode;
   delete routable.to;
   delete routable.accountId;
+  delete routable.threadId;
   return routable;
 }
 
@@ -520,22 +522,28 @@ export function retargetFailureDelivery(
   const nestedMode = (job: CronStoredJob) =>
     resolveFailureAlert(state, { ...asAnnouncement(job), failureAlert: {} }, undefined, false)
       ?.mode;
-  const clearRecipient =
+  if (
     nested &&
     ("mode" in nested || "channel" in nested) &&
     !("to" in nested) &&
     prior &&
-    destination?.to &&
-    (prior.mode ?? nestedMode(previous)) !== (destination.mode ?? nestedMode(next));
+    destination &&
+    (destination.to || destination.threadId != null) &&
+    (prior.mode ?? nestedMode(previous)) !== (destination.mode ?? nestedMode(next))
+  ) {
+    delete destination.to;
+    if (!("threadId" in nested)) {
+      delete destination.threadId;
+    }
+  }
   const direct =
     (clearNested || clearAlert) &&
     next.delivery &&
     hasFailureRepairOwner(next) &&
     !hasJobFailureDestination(next, "announce");
-  if (clearNested || clearRecipient || direct) {
+  if (clearNested || direct) {
     const failureDestination = {
       ...nested,
-      ...(clearRecipient ? { to: null } : {}),
       ...(clearNested ? { accountId: null } : {}),
       ...(direct ? { mode: "announce" as const, threadId: null } : {}),
     };

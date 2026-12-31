@@ -27,6 +27,16 @@ const nested = { ...primary, failureDestination: { threadId: 41 } };
 const notify = "https://example.test/notify";
 const nestedWebhook = { ...primary, failureDestination: { mode: "webhook", to: notify } } as const;
 const nestedChat = { mode: "announce", to: b, threadId: 55 } as const;
+const inheritedWebhook = {
+  agentId: "old",
+  delivery: { ...primary, failureDestination: { to: notify } },
+};
+const failureRoutes = {
+  agents: {
+    old: { failureAlert: { mode: "webhook" } },
+    next: { failureAlert: { channel: "telegram", to: b, threadId: 55 } },
+  },
+} satisfies CronConfig;
 const scoped = {
   agents: {
     old: { delivery: { channel: "telegram", to: b, threadId: 55 } },
@@ -239,6 +249,54 @@ const cases: TopicCase[] = [
     name: "switch an inherited nested webhook to the report chat",
     initial: { delivery: { ...primary, failureDestination: { to: notify } } },
     config: { failureAlert: { mode: "webhook" } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+  },
+  {
+    name: "inherit the new agent's failure route after leaving a nested webhook",
+    initial: inheritedWebhook,
+    config: failureRoutes,
+    patch: { agentId: "next", delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: b, threadId: 55 },
+  },
+  {
+    name: "clear the recipient instead of inheriting the new agent's failure chat",
+    initial: inheritedWebhook,
+    config: failureRoutes,
+    patch: { agentId: "next", delivery: { failureDestination: { mode: "announce", to: null } } },
+    expected: { to: a },
+  },
+  {
+    name: "replace the inherited webhook with an explicit chat and topic on an agent move",
+    initial: inheritedWebhook,
+    config: failureRoutes,
+    patch: {
+      agentId: "next",
+      delivery: { failureDestination: { mode: "announce", to: c, threadId: 88 } },
+    },
+    expected: { to: c, threadId: 88 },
+  },
+  {
+    name: "remove a chat channel while moving between agents without changing transport",
+    initial: {
+      agentId: "old",
+      delivery: { ...primary, failureDestination: { channel: "telegram", to: c, threadId: 88 } },
+    },
+    config: failureRoutes,
+    patch: { agentId: "next", delivery: { failureDestination: { channel: null } } },
+    expected: { to: c, threadId: 88 },
+  },
+  {
+    name: "ignore a webhook topic when its last URL is removed",
+    initial: { delivery: nestedWebhook },
+    config: { failureAlert: { mode: "webhook", threadId: 41 } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+  },
+  {
+    name: "drop the nested topic when leaving an inherited webhook URL",
+    initial: { delivery: nested },
+    config: { failureAlert: { mode: "webhook", to: notify } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: primary,
   },

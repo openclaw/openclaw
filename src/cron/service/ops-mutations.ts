@@ -477,6 +477,9 @@ async function prepareUpdate(params: {
         mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
       }
       mutation.patch = retargetFailureDelivery(state, previousJob, nextJob, mutation.patch);
+      if (patch.delivery?.failureDestination) {
+        mutation.options.preparedFailureDestination = nextJob.delivery?.failureDestination;
+      }
     },
     async commit(plan, mutationSnapshot) {
       const nextJob = plan.job;

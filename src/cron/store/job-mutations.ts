@@ -440,6 +440,9 @@ export function planCronJobMutation(
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
       prepareDelivery?.(previousJob, nextJob);
+      if (nextJob.delivery && options.preparedFailureDestination) {
+        nextJob.delivery.failureDestination = options.preparedFailureDestination;
+      }
       finalizeUpdatedJob({
         job: previousJob,
         nextJob,

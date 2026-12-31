@@ -3,7 +3,13 @@ import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronAddOptions, CronSaver } from "../service/job-options.types.js";
 import type { CronNotificationIntent } from "../service/notification-intents.js";
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
-import type { CronJobCreate, CronJobPatch, CronStoredJob, CronStoreFile } from "../types.js";
+import type {
+  CronDelivery,
+  CronJobCreate,
+  CronJobPatch,
+  CronStoredJob,
+  CronStoreFile,
+} from "../types.js";
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
 import type { CronSchedulerSnapshot } from "./scheduler-actor.types.js";
 
@@ -31,6 +37,7 @@ type CronJobMutationOptions = Pick<
   reauthorizeOpenClawId?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
   declaredAlert?: Pick<CronStoredJob, "failureAlert" | "delivery">;
+  preparedFailureDestination?: CronDelivery["failureDestination"];
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
 };
