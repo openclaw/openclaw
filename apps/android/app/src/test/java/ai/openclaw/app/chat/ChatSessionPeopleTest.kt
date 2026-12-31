@@ -54,6 +54,8 @@ class ChatSessionPeopleTest {
 
   private val target = ChatPeopleTarget("agent:main:launch", "main", "session-1")
 
+  private fun viewerNames(people: ChatSessionPeople) = people.state.value.let { state -> state.viewers.map { it.name } }
+
   @Test
   fun viewingSeparatesPeopleInThisChatFromPeopleWithAccessAndEndsOffline() =
     runTest {
@@ -73,10 +75,10 @@ class ChatSessionPeopleTest {
         "presence",
         """{"base":4,"version":5,"upsert":[{"key":"1","set":{},"unset":["watchedSessions"]},{"key":"2","presence":${presence("bo", "Bo", "agent:main:launch")}}],"remove":[],"order":["1","2"]}""",
       )
-      assertEquals(listOf("Bo"), people.state.value.viewers.map { it.name })
+      assertEquals(listOf("Bo"), viewerNames(people))
       people.handleEvent("presence", """{"base":8,"version":9,"upsert":[],"remove":["2"],"order":["1"]}""")
       advanceUntilIdle()
-      assertEquals(listOf("Ana"), people.state.value.viewers.map { it.name })
+      assertEquals(listOf("Ana"), viewerNames(people))
 
       people.show(target, visible = false)
       advanceUntilIdle()
