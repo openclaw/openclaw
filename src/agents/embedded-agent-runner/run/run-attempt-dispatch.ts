@@ -560,6 +560,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       pluginHarnessPrompt !== undefined && params.transcriptPrompt === undefined
         ? preparedExecApprovalContinuation.prompt
         : preparedExecApprovalContinuation.transcriptPrompt,
+    ...(params.imagePrompt !== undefined ? { imagePrompt: params.imagePrompt } : {}),
     finalizePromptForResolvedTools:
       pluginHarnessPrompt === undefined ? params.finalizePromptForResolvedTools : undefined,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,

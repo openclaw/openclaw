@@ -14,11 +14,15 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
+import { selectHostSavedImagePaths } from "../../agents/embedded-agent-runner/run/images.js";
 import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
 import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
+import { cronRunRelaysOutsideContent } from "../../cron/run-prompt.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
 import {
   isExecCompletionInputProvenance,
   isHostGeneratedInputProvenance,
@@ -179,6 +183,28 @@ export async function resolveRunModelHasVision(params: {
   return modelSupportsInput(findModelInCatalog(catalog, provider, model), "image");
 }
 
+function resolveRelayedContentImagePrompt(
+  run: FollowupRun["run"],
+  body: string,
+): string | undefined {
+  const provenance = run.inputProvenance?.kind === "internal_system" ? run.inputProvenance : undefined;
+  if (provenance?.sourceTool === "device") {
+    return "";
+  }
+  if (provenance?.mcpTask) {
+    return selectHostSavedImagePaths(body);
+  }
+  const job = run.scheduledAutomation?.job;
+  if (!job) {
+    return undefined;
+  }
+  const sessionKey = run.sessionKey ?? "";
+  const hookSource = resolveHookExternalContentSource(
+    parseAgentSessionKey(sessionKey)?.rest ?? sessionKey,
+  );
+  return cronRunRelaysOutsideContent(job, hookSource) ? "" : undefined;
+}
+
 export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateCommonParams) {
   const { turn } = params;
   const unansweredExecUserReply = hasUnansweredExecRequestUserReply(turn.followupRun.run);
@@ -203,6 +229,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
         : "Stay silent for routine output, duplicate or superseded results, and failures already recovered from; do not recap them or announce that nothing changed. " +
           `If no user-facing update is needed, reply ${SILENT_REPLY_TOKEN} only.`)
     : turn.commandBody;
+  const imagePrompt = resolveRelayedContentImagePrompt(turn.followupRun.run, turn.commandBody);
   const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
     config: turn.followupRun.run.config,
     channel:
@@ -229,6 +256,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     modelRoutingProvenance: params.modelRoutingProvenance,
     modelFallbacksOverride: params.modelFallbacksOverride,
     prompt,
+    ...(imagePrompt !== undefined ? { imagePrompt } : {}),
     finalizePromptForResolvedTools:
       turn.followupRun.run.scheduledAutomation?.finalizePromptForResolvedTools,
     transcriptPrompt: turn.transcriptCommandBody,

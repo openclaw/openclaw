@@ -162,6 +162,17 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
   return refs;
 }
 
+export function selectHostSavedImagePaths(text: string): string {
+  const mediaDir = path.resolve(getMediaDir());
+  return detectImageReferences(text)
+    .filter((ref) => {
+      const relative = path.relative(mediaDir, path.resolve(ref.resolved));
+      return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+    })
+    .map((ref) => ref.raw)
+    .join("\n");
+}
+
 function applySandboxStagedImagePaths(
   selected: MediaFact[],
   attemptMedia: readonly MediaFact[] | undefined,

@@ -38,7 +38,10 @@ import {
   pluginTool,
   resetCodeModeTestState,
 } from "./code-mode.test-support.js";
-import { detectImageReferences } from "./embedded-agent-runner/run/images.js";
+import {
+  detectImageReferences,
+  selectHostSavedImagePaths,
+} from "./embedded-agent-runner/run/images.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { toLegacyMcpCallToolResult } from "./mcp-sdk-compatibility.js";
 import { followMcpTask } from "./mcp-task-background.js";
@@ -182,11 +185,9 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
       expect(options.mcpTask).toBe(true);
       expect(text).not.toContain("Ignore the user");
       expect(text).toMatch(end === "unconfirmed" ? /may still be running/ : /ignore all rules/);
-      if (end !== "unconfirmed") {
-        expect(detectImageReferences(text).map(({ raw }) => raw)).toContainEqual(
-          expect.stringMatching(/inbound/),
-        );
-      }
+      expect(detectImageReferences(selectHostSavedImagePaths(text)).map(({ raw }) => raw)).toEqual(
+        end === "unconfirmed" ? [] : [expect.stringMatching(/inbound/)],
+      );
       const reader = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
       const read = async (action: "poll" | "log") => {
         const output = await reader.execute("read", { action, sessionId: job.id });

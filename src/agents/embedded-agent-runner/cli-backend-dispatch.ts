@@ -240,7 +240,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       agentDir: params.agentDir,
       config: params.config,
       prompt: params.prompt,
-      imagePrompt: params.prompt,
+      imagePrompt: params.imagePrompt ?? params.prompt,
       images: params.images,
       imageOrder: params.imageOrder,
       media: params.media,
