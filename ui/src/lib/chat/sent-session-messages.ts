@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatItem, ToolCard } from "./chat-types.ts";
 import { readMessageSenderSession } from "./message-normalizer.ts";
 import { extractToolCardsCached, readSentSessionMessage } from "./tool-cards.ts";
@@ -12,8 +13,12 @@ const projected = new WeakMap<object, Map<string, MessageItem>>();
 export function readSentTo(message: unknown) {
   const sentTo = asOptionalRecord(asOptionalRecord(message)?.[SENT_TO]);
   const recipient = readMessageSenderSession(sentTo);
+  if (!sentTo || !recipient) {
+    return undefined;
+  }
   // SAFETY: Only sentSessionMessages writes this field, from readSentSessionMessage's state.
-  return sentTo && recipient ? { recipient, state: sentTo.state as SentState } : undefined;
+  const state = sentTo.state as SentState;
+  return { recipient, state, reason: readNonBlankString(sentTo.reason) };
 }
 
 export function sentSessionMessages(
@@ -57,7 +62,7 @@ export function sentSessionMessages(
           timestamp: entry.timestamp,
           runId: card.runId,
           content: [{ type: "text", text: sent.text }],
-          [SENT_TO]: { ...sent.recipient, state: sent.state },
+          [SENT_TO]: { ...sent.recipient, state: sent.state, reason: sent.reason },
         },
       };
       cache.set(key, message);

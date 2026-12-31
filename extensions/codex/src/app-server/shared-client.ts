@@ -787,7 +787,13 @@ async function startInitializedCodexAppServerClientOnce(
       return false;
     }
     const ownsFallback = params.onManagedFallback?.(startOptionsCandidates[index + 1]!) ?? true;
-    rejectInstalledCodexAppServer(command, error);
+    rejectInstalledCodexAppServer(
+      command,
+      error,
+      error instanceof CodexAppServerStartupError && error.reason === "timed_out"
+        ? "timed-out"
+        : "unknown",
+    );
     if (!ownsFallback) {
       throw new SharedCodexFallbackJoinError();
     }

@@ -118,6 +118,7 @@ export function registerSystemCli(program: Command) {
   });
 
   const heartbeat = system.command("heartbeat").description("Heartbeat controls");
+  applyParentDefaultHelpAction(heartbeat.helpCommand(true));
 
   for (const [parent, name, description, method, params] of [
     [heartbeat, "last", "Show the last heartbeat event", "last-heartbeat", undefined],

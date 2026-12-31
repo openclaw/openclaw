@@ -150,6 +150,10 @@ export type SessionIdleSummary = {
   /** When the prompt cache it was made on expires; a return before then keeps the full history. */
   expiresAt: number;
   endedAt: number;
+  /** The returning turn still has to save the memory notes. */
+  notesOwed?: true;
+  /** The transcript holds this summary; it stays here until its notes are saved. */
+  applied?: true;
   result: { summary: string; firstKeptEntryId: string; tokensBefore: number; details?: unknown };
 };
 
