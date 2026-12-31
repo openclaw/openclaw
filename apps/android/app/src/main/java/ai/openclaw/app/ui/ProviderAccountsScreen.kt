@@ -7,13 +7,17 @@ import ai.openclaw.app.GatewayProviderSignInKind
 import ai.openclaw.app.GatewayProviderSignInMethod
 import ai.openclaw.app.GatewayProviderUsage
 import ai.openclaw.app.GatewayProviderUsageWindow
+import ai.openclaw.app.ProviderAuthState
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.providerDisplayName
+import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSectionLabel
+import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ProviderBrandIcon
 import androidx.compose.foundation.background
@@ -118,6 +122,8 @@ internal fun ColumnScope.ProviderAccountsContent(
   provider: ProviderRow,
   gatewayName: String,
   onOpenAccount: (GatewayProviderAccount) -> Unit,
+  onRemoveAccount: ((GatewayProviderAccount) -> Unit)?,
+  onCheckConnection: (() -> Unit)?,
   onOpenModels: () -> Unit,
 ) {
   val summary =
@@ -137,8 +143,19 @@ internal fun ColumnScope.ProviderAccountsContent(
         detailSpacing = 2.dp,
         onClick = { onOpenAccount(account) },
       )
+      if (account.removable && onRemoveAccount != null) {
+        ClawRow(
+          title = nativeString("Remove sign-in"),
+          detail = providerAccountName(account, index),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_logout),
+          emphasized = true,
+          detailSpacing = 2.dp,
+          onClick = { onRemoveAccount(account) },
+        )
+      }
     }
   }
+  onCheckConnection?.let { CheckConnectionRow(provider.name, it) }
   ClawRow(
     title = nativeString("All configured models"),
     detail = gatewayName,
@@ -154,6 +171,7 @@ internal fun ColumnScope.ManagedAccessContent(
   provider: ProviderRow,
   account: GatewayProviderAccount,
   gatewayName: String,
+  onCheckConnection: (() -> Unit)?,
 ) {
   ClawRow(
     title = providerAccountName(account, provider.accounts.indexOf(account)),
@@ -169,7 +187,145 @@ internal fun ColumnScope.ManagedAccessContent(
       nativeString("Manage this key on the computer running \$gateway.", gatewayName)
     },
   )
+  onCheckConnection?.let { CheckConnectionRow(provider.name, it) }
 }
+
+@Composable
+private fun CheckConnectionRow(
+  providerName: String,
+  onClick: () -> Unit,
+) = ClawRow(
+  title = nativeString("Check provider connection"),
+  detail = nativeString("Send a test request to \$provider", providerName),
+  icon = ImageVector.vectorResource(R.drawable.ic_symbol_fact_check),
+  emphasized = true,
+  detailSpacing = 2.dp,
+  onClick = onClick,
+)
+
+@Composable
+internal fun ProviderCheckPage(
+  provider: ProviderRow?,
+  providerId: String,
+  gatewayName: String,
+  state: ProviderAuthState,
+  onCancel: () -> Unit,
+  onCheck: () -> Unit,
+) {
+  val name = provider?.name ?: providerDisplayName(providerId)
+  val probe = state.probe?.takeIf { it.provider == providerId }
+  CatalogPage(
+    title = nativeString("Provider connection"),
+    onNavigate = onCancel,
+    footer = {
+      if (probe?.status == "ok") {
+        ClawSecondaryButton(nativeString("Done"), onCancel)
+      } else {
+        ClawTextButton(nativeString("Cancel"), onCancel)
+        ClawPrimaryButton(nativeString("Check"), onCheck, loading = state.busy, enabled = !state.busy)
+      }
+    },
+  ) {
+    CatalogIntro(name, gatewayName, leading = { ProviderBrandIcon(providerId, size = 32.dp) })
+    when {
+      state.busy -> ProviderStatus(nativeString("Checking \$provider", name), icon = null)
+      probe?.status == "ok" -> ProviderStatus(nativeString("\$provider responded to \$gateway’s request", name, gatewayName), R.drawable.ic_symbol_check_circle, status = ClawStatus.Success)
+      probe != null -> ProviderStatus(providerProbeText(probe.status, name), R.drawable.ic_symbol_error)
+      state.errorText != null -> ProviderStatus(nativeString("Couldn’t confirm the check"), R.drawable.ic_symbol_error)
+      else -> CatalogProse(nativeString("\$gateway will send a test request to \$provider. This checks the provider, not each account.", gatewayName, name))
+    }
+  }
+}
+
+private fun providerProbeText(
+  status: String,
+  provider: String,
+): String =
+  when (status) {
+    "no_account", "skipped" -> nativeString("No account to check")
+    "no_model" -> nativeString("No model to check for \$provider", provider)
+    "timeout" -> nativeString("\$provider didn’t respond", provider)
+    "auth" -> nativeString("\$provider rejected this sign-in", provider)
+    "rate_limit" -> nativeString("\$provider’s usage limit was reached", provider)
+    "billing" -> nativeString("\$provider reported a billing problem", provider)
+    else -> nativeString("\$provider couldn’t complete the check", provider)
+  }
+
+@Composable
+internal fun ProviderRemovePage(
+  provider: ProviderRow,
+  account: GatewayProviderAccount,
+  accountName: String,
+  remaining: List<GatewayProviderAccount>,
+  gatewayName: String,
+  state: ProviderAuthState,
+  onCancel: () -> Unit,
+  onRemove: () -> Unit,
+  onRetryRead: () -> Unit,
+  onDone: () -> Unit,
+) {
+  val removed = state.removedProfileId != null && state.removedProfileId == account.profileId
+  CatalogPage(
+    title = if (removed) nativeString("Accounts") else nativeString("Remove sign-in?"),
+    onNavigate = if (removed) onDone else onCancel,
+    footer = {
+      if (removed) {
+        ClawSecondaryButton(nativeString("Done"), onDone)
+      } else {
+        ClawTextButton(nativeString("Cancel"), onCancel, enabled = !state.busy)
+        ClawPrimaryButton(nativeString("Remove"), onRemove, enabled = !state.busy, loading = state.busy, destructive = true)
+      }
+    },
+  ) {
+    if (removed) {
+      ProviderStatus(nativeString("\$account sign-in removed", accountName), R.drawable.ic_symbol_check_circle, status = ClawStatus.Success)
+      CatalogIntro(provider.name, gatewayName, leading = { ProviderBrandIcon(provider.id, size = 32.dp) })
+      if (state.errorText != null) {
+        ProviderStatus(nativeString("Couldn’t refresh accounts"), R.drawable.ic_symbol_sync_problem, nativeString("Retry"), onRetryRead)
+      } else if (!state.busy) {
+        remaining.forEach { other ->
+          ClawRow(
+            title = providerAccountName(other, provider.accounts.indexOfFirst { it.id == other.id }),
+            detail = nativeString("\$access · Still available", providerAccessLabel(other.access)),
+            icon = ImageVector.vectorResource(if (other.managedOnGateway) R.drawable.ic_symbol_computer else R.drawable.ic_symbol_person),
+            emphasized = true,
+            detailSpacing = 2.dp,
+          )
+        }
+      }
+    } else {
+      if (state.errorText != null) ProviderStatus(nativeString("Couldn’t remove this sign-in"), R.drawable.ic_symbol_error, nativeString("Retry"), onRemove)
+      CatalogIntro(accountName, listOfNotNull(provider.name, account.plan).joinToString(" · "), leading = { ProviderBrandIcon(provider.id, size = 32.dp) })
+      val keepsKey = remaining.any { it.access == GatewayProviderAccess.EnvironmentKey }
+      CatalogProse(
+        listOfNotNull(
+          nativeString("Agents on \$gateway will lose access to this account.", gatewayName),
+          when {
+            keepsKey -> nativeString("The environment key will still be available.")
+            remaining.isNotEmpty() -> nativeString("Other \$provider accounts stay connected.", provider.name)
+            else -> null
+          },
+        ).joinToString(" "),
+      )
+    }
+  }
+}
+
+@Composable
+internal fun ProviderStatus(
+  text: String,
+  icon: Int?,
+  actionLabel: String? = null,
+  onAction: () -> Unit = {},
+  status: ClawStatus = ClawStatus.Neutral,
+) = ClawStatusStrip(
+  text = text,
+  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+  icon = icon?.let { ImageVector.vectorResource(it) },
+  status = status,
+  actionLabel = actionLabel,
+  onAction = onAction,
+)
 
 @Composable
 internal fun ColumnScope.AccountLimitsContent(

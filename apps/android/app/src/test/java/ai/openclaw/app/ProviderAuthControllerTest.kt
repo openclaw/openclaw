@@ -167,6 +167,51 @@ class ProviderAuthControllerTest {
     }
 
   @Test
+  fun removalNamesOnlyTheConfirmedAccountAndChecksRunOnlyOnRequest() =
+    runTest {
+      val fixture = Fixture(this)
+      val calls = mutableListOf<Pair<String, JsonObject>>()
+      var probe = """{"provider":"openai","status":"skipped","results":[]}"""
+      fixture.reply = { method, params ->
+        calls += method to params
+        when (method) {
+          "models.authLogout" -> """{"provider":"openai","removedProfiles":["one"],"abortedRunIds":[]}"""
+          "models.probe" -> probe
+          else -> AUTH
+        }
+      }
+      fixture.controller.refresh()
+      runCurrent()
+      assertEquals(listOf("models.authStatus"), calls.map { it.first })
+
+      fixture.controller.checkConnection("openai")
+      runCurrent()
+      assertEquals(ProviderProbe("openai", "no_account"), fixture.controller.state.value.probe)
+      probe = """{"provider":"openai","status":"timeout","results":[{"label":"Profile one","status":"timeout"}]}"""
+      fixture.controller.checkConnection("openai")
+      runCurrent()
+      assertEquals(ProviderProbe("openai", "timeout"), fixture.controller.state.value.probe)
+
+      fixture.controller.removeSignIn("openai", "two")
+      runCurrent()
+      assertNull("Another account's removal is not this one's", fixture.controller.state.value.removedProfileId)
+      calls.clear()
+      fixture.controller.removeSignIn("openai", "one")
+      runCurrent()
+      assertEquals("one", fixture.controller.state.value.removedProfileId)
+      assertEquals(listOf("models.authLogout", "models.authStatus"), calls.map { it.first })
+      assertEquals(
+        """["one"]""",
+        calls
+          .first()
+          .second
+          .getValue("profileIds")
+          .toString(),
+      )
+      assertTrue(fixture.changed)
+    }
+
+  @Test
   fun advertisedApiKeyWriteWaitsForAcknowledgementAndReadsPublishedState() =
     runTest {
       var saved = CompletableDeferred<Unit>()
