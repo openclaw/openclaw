@@ -387,6 +387,7 @@ export function createUsagePage(context: ApplicationContext) {
   }
 
   function applyUsageError(error: unknown) {
+    creatorModels.cancel();
     const missingScope = isMissingOperatorReadScopeError(error);
     usageError = missingScope
       ? formatMissingOperatorReadScopeMessage("usage")

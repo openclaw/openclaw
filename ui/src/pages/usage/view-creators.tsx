@@ -299,6 +299,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
 
   const showTable = () =>
     Boolean(props.modelScope) || props.groups.length > 1 || props.selectedKey !== null;
+  const hasMore = () => groups().length > 8;
   const showPicker = () =>
     Boolean(props.modelScope) || (props.groups.length > 0 && props.models.length > 0);
   return (
@@ -333,14 +334,16 @@ export function UsageCreators(props: UsageCreatorsProps) {
             >
               <CreatorTable rows={groups().slice(0, 8)} />
             </Show>
-            {groups().length > 8 ? (
-              <details class="usage-creators-more">
-                <summary>
-                  {t("usage.creators.more", { count: String(groups().length - 8) })}
-                </summary>
-                <CreatorTable rows={groups().slice(8)} />
+            <Show when={hasMore() || props.modelScope?.loading}>
+              <details class="usage-creators-more" hidden={!hasMore()} inert={!hasMore()}>
+                <Show when={hasMore()}>
+                  <summary>
+                    {t("usage.creators.more", { count: String(groups().length - 8) })}
+                  </summary>
+                  <CreatorTable rows={groups().slice(8)} />
+                </Show>
               </details>
-            ) : undefined}
+            </Show>
           </div>
         </Show>
       </SettingsSection>

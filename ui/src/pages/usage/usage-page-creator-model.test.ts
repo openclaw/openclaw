@@ -177,6 +177,7 @@ it.each([false, true])(
     const original = Promise.withResolvers<ReturnType<typeof report>>();
     const replacement = Promise.withResolvers<ReturnType<typeof report>>();
     let visible = all;
+    let more: HTMLDetailsElement | undefined;
     const pair = { model: "shared", provider: "first" };
     const { page } = await loadUsagePage(async (method: string, params?: Params) => {
       if (method !== "sessions.usage") {
@@ -191,6 +192,8 @@ it.each([false, true])(
     if (!pending) {
       original.resolve(report({ creatorModel: pair }, all));
       await waitForSolid(() => expect(cells(page.element)).toContain("224"));
+      more = page.querySelector<HTMLDetailsElement>(".usage-creators-more")!;
+      more.open = true;
     }
     visible = all.slice(0, -1);
     page.read().callbacks.display.onPageChange(50);
@@ -199,9 +202,43 @@ it.each([false, true])(
     expect(cells(page.element)).toEqual([]);
     replacement.resolve(report({ creatorModel: pair }, visible));
     await waitForSolid(() => expect(cells(page.element)).toContain("165"));
+    if (more) {
+      expect(page.querySelector(".usage-creators-more")).toBe(more);
+      expect(more.open).toBe(true);
+      expect(more.closest("[hidden]")).toBeNull();
+    }
     original.resolve(report({ creatorModel: pair }, all));
     await page.updateComplete;
     expect(cells(page.element)).not.toContain("224");
+  },
+);
+
+it.each([false, true])(
+  "discards comparisons after a failed roster read (pending: %s)",
+  async (pending) => {
+    const held = Promise.withResolvers<ReturnType<typeof report>>();
+    const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+      if (method !== "sessions.usage") {
+        return { providers: [] };
+      }
+      if (params?.offset) {
+        throw new Error("fixture roster failure");
+      }
+      return params?.creatorModel ? held.promise : report(params);
+    });
+    const result = report({ creatorModel: { model: "shared", provider: "first" } });
+    await pick(page.element, "shared, first");
+    if (!pending) {
+      held.resolve(result);
+      await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
+    }
+    page.read().callbacks.display.onPageChange(50);
+    await waitForSolid(() => expect(page.read().data.error).toContain("fixture roster failure"));
+    expect(page.read().data.creatorModelScope?.loading).toBe(false);
+    held.resolve(result);
+    await page.updateComplete;
+    expect(cells(page.element)).toEqual([]);
+    expect(page.querySelector(selector)).not.toBeNull();
   },
 );
 
