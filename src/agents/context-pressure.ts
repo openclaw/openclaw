@@ -106,3 +106,33 @@ export function clearBoundaryMaintenance(runId: string): void {
   declinedRuns.delete(runId);
   switchSummaryRuns.delete(runId);
 }
+
+const HISTORY_GUARD_TIMEOUT_KEY = Symbol.for("openclaw.historyGuardSummaryTimeouts");
+const historyGuardSummaryTimeouts = resolveGlobalSingleton(
+  HISTORY_GUARD_TIMEOUT_KEY,
+  () => new Set<string>(),
+);
+
+export function historyGuardTimeoutKey(session: {
+  getSessionId(): string;
+  getSessionTarget(): { storePath?: string; sessionId?: string } | undefined;
+}): string {
+  const target = session.getSessionTarget();
+  return `${target?.storePath ?? ""}\0${target?.sessionId ?? session.getSessionId()}`;
+}
+
+export function rememberHistoryGuardSummaryTimeout(sessionKey: string): void {
+  historyGuardSummaryTimeouts.add(sessionKey);
+}
+
+export function defersHistoryGuardSummaryRetry(sessionKey: string): boolean {
+  return historyGuardSummaryTimeouts.has(sessionKey);
+}
+
+export function clearHistoryGuardSummaryTimeout(sessionKey: string): void {
+  historyGuardSummaryTimeouts.delete(sessionKey);
+}
+
+export function clearHistoryGuardSummaryTimeouts(): void {
+  historyGuardSummaryTimeouts.clear();
+}

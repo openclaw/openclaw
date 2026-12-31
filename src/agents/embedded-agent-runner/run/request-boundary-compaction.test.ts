@@ -43,6 +43,7 @@ import { useSessionStoreTempDirs } from "../../../test-utils/session-state-clean
 import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
 import {
   clearBoundaryMaintenance,
+  clearHistoryGuardSummaryTimeouts,
   declineEngineCompaction,
   waitForHeldSummary,
 } from "../../context-pressure.js";
@@ -361,6 +362,7 @@ afterEach(() => {
   for (const runId of ["warm-run", "pr205959-check-false", "pr205959-check-true", "engine-run"]) {
     clearBoundaryMaintenance(runId);
   }
+  clearHistoryGuardSummaryTimeouts();
 });
 
 const isSummaryRequest = (payload: Payload) =>
@@ -1556,6 +1558,113 @@ describe("history guard compaction at the request boundary", () => {
     });
     await second.submit("and again");
     expect(second.session.getLastAssistantText()).toBe("done");
+  });
+
+  it("bounds stalled history-guard summaries and defers the retry while the reply still fits", async () => {
+    const limits = { maxBytes: 65_536, maxEvents: 60 };
+    const timeoutMs = 400;
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 25; i++) {
+      await appendTurn(writer, i);
+    }
+    const stallSummaries = () => {
+      beforeSummaryReply = () => new Promise(() => {});
+    };
+    const savedHistory = async () => (await SessionManager.openAsync(scope)).getEntries();
+    const firstHistory = await open(scope, limits);
+    const first = await fixture({
+      history: firstHistory,
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      timeoutMs,
+    });
+    const before = await savedHistory();
+    stallSummaries();
+    const turn1Started = Date.now();
+    await first.submit("keep going");
+    const turn1Ms = Date.now() - turn1Started;
+    expect(requests.map(isSummaryRequest)).toEqual([true, false]);
+    expect(turn1Ms).toBeGreaterThanOrEqual(timeoutMs - 50);
+    expect(turn1Ms).toBeLessThan(timeoutMs * 2 - 50);
+    expect(first.session.getLastAssistantText()).toBe("done");
+    expect(first.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(
+      false,
+    );
+    const afterTurn1 = await savedHistory();
+    expect(afterTurn1.slice(0, before.length)).toEqual(before);
+    expect(afterTurn1.some((entry) => entry.type === "compaction")).toBe(false);
+    first.session.dispose();
+
+    const reopened = await open(scope, limits);
+    expect(reopened.getHistoryGuardPressure(limits)).toEqual({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    const second = await fixture({
+      history: reopened,
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      timeoutMs,
+    });
+    requests = [];
+    stallSummaries();
+    const turn2Started = Date.now();
+    await second.submit("and again");
+    const turn2Ms = Date.now() - turn2Started;
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(turn2Ms).toBeLessThan(timeoutMs);
+    expect(second.session.getLastAssistantText()).toBe("done");
+    const afterTurn2 = await savedHistory();
+    expect(afterTurn2.slice(0, afterTurn1.length)).toEqual(afterTurn1);
+    expect(afterTurn2.some((entry) => entry.type === "compaction")).toBe(false);
+    second.session.dispose();
+
+    const recoveredHistory = await open(scope, limits);
+    const recovered = await fixture({
+      history: recoveredHistory,
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      timeoutMs,
+    });
+    requests = [];
+    stallSummaries();
+    const recoveredStarted = Date.now();
+    await recovered.prepareRequest(130_000).catch((error: unknown) => error);
+    expect(requests.map(isSummaryRequest).some(Boolean)).toBe(true);
+    expect(Date.now() - recoveredStarted).toBeLessThan(timeoutMs * 2 - 50);
+    expect((await savedHistory()).slice(0, afterTurn2.length)).toEqual(afterTurn2);
+    recovered.session.dispose();
+
+    const blockedHistory = await open(scope, limits);
+    await blockedHistory.appendMessageAsync({
+      role: "user",
+      content: "this latest message cannot fit ".repeat(400),
+      timestamp: 99,
+    });
+    const blocked = await fixture({
+      history: blockedHistory,
+      initialHistoryGuard: true,
+      model: { ...guardModel, contextWindow: 200, maxTokens: 32 },
+      contextTokenBudget: 200,
+      settingsManager: settings(),
+      timeoutMs,
+    });
+    requests = [];
+    stallSummaries();
+    await expect(blocked.prepareRequest(250)).rejects.toThrow(
+      /couldn't summarize this chat's older messages/,
+    );
+    expect(blocked.events.findLast((event) => event.type === "compaction_end")).toMatchObject({
+      reason: "history_guard",
+      outcome: { status: "failed" },
+    });
+    expect((await savedHistory()).slice(0, afterTurn2.length)).toEqual(afterTurn2);
   });
 });
 

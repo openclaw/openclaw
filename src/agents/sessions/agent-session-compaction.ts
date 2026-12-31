@@ -22,6 +22,7 @@ import {
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
+import { isTimeoutErrorMessage } from "../failover/message-patterns.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
 import {
   canStartKeptHistory,
@@ -543,19 +544,41 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const timeoutMs = options.summaryTimeoutMs;
     const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
+    let remainingHistoryGuardMs = timeoutMs;
     const bound =
       (request: CheckpointRequest): CheckpointRequest =>
       (instruction, signal, onProgress) =>
-        checkpointSummaryRequest.run(true, () =>
-          timeoutMs === undefined
-            ? request(instruction, signal, onProgress)
-            : compactWithSafetyTimeout(
-                (timeoutSignal, resetTimeout) =>
-                  request(instruction, timeoutSignal ?? signal, resetTimeout),
-                timeoutMs,
-                { abortSignal: signal, deadlineAt },
-              ),
-        );
+        checkpointSummaryRequest.run(true, async () => {
+          if (timeoutMs === undefined) {
+            return request(instruction, signal, onProgress);
+          }
+          if (options.historyGuard && remainingHistoryGuardMs !== undefined) {
+            if (remainingHistoryGuardMs <= 0) {
+              throw new Error("Compaction timed out");
+            }
+          }
+          const waitMs =
+            options.historyGuard && remainingHistoryGuardMs !== undefined
+              ? remainingHistoryGuardMs
+              : timeoutMs;
+          try {
+            return await compactWithSafetyTimeout(
+              (timeoutSignal, resetTimeout) =>
+                request(instruction, timeoutSignal ?? signal, resetTimeout),
+              waitMs,
+              { abortSignal: signal, deadlineAt },
+            );
+          } catch (error) {
+            if (
+              options.historyGuard &&
+              remainingHistoryGuardMs !== undefined &&
+              isTimeoutErrorMessage(formatErrorMessage(error))
+            ) {
+              remainingHistoryGuardMs = 0;
+            }
+            throw error;
+          }
+        });
     const warmSummary = options.warmSummary && bound(options.warmSummary);
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;

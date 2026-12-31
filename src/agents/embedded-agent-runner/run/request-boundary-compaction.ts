@@ -15,15 +15,20 @@ import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
-  deferBoundaryMaintenanceOnce,
-  isEngineCompactionDeclined,
   claimSwitchSummary,
+  clearHistoryGuardSummaryTimeout,
+  deferBoundaryMaintenanceOnce,
+  defersHistoryGuardSummaryRetry,
   endHeldSummaryWait,
+  historyGuardTimeoutKey,
+  isEngineCompactionDeclined,
+  rememberHistoryGuardSummaryTimeout,
   skipsHeldSummary,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import type { FailoverError } from "../../failover/error.js";
+import { isTimeoutErrorMessage } from "../../failover/message-patterns.js";
 import type { ModelSwitch } from "../../harness/context-handoff.js";
 import {
   coversCompactionTrigger,
@@ -395,6 +400,7 @@ export function createRequestBoundaryCompaction(params: {
       if (!compacted) {
         return compactionError;
       }
+      clearHistoryGuardSummaryTimeout(historyGuardTimeoutKey(params.session.sessionManager));
       await finishCompaction(compacted, idle, !idle || source.tokensBefore !== undefined);
       return undefined;
     };
@@ -874,6 +880,17 @@ export function createRequestBoundaryCompaction(params: {
       params.projectedHistory ||
       liveHistoryDropped ||
       (historyGuard.shouldCompact && params.shortenedHistory);
+    const historyGuardTimeoutKeyForSession = historyGuardTimeoutKey(manager);
+    if (
+      historyGuard.shouldCompact &&
+      !overWindow &&
+      !historyGuard.historyDropped &&
+      !liveHistoryIncomplete &&
+      defersHistoryGuardSummaryRetry(historyGuardTimeoutKeyForSession)
+    ) {
+      log.warn("History-guard summary timed out earlier; continuing with the saved history");
+      return continueWithoutCompaction();
+    }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
     await runBoundaryMemoryCheckpoint();
@@ -952,6 +969,15 @@ export function createRequestBoundaryCompaction(params: {
     const failure = compactionError && formatErrorMessage(compactionError);
     const failureKind =
       failure && classifyFailoverSignal({ message: failure, provider: model.provider })?.kind;
+    if (
+      historyGuard.shouldCompact &&
+      !overWindow &&
+      !historyGuard.historyDropped &&
+      failure &&
+      isTimeoutErrorMessage(failure)
+    ) {
+      rememberHistoryGuardSummaryTimeout(historyGuardTimeoutKeyForSession);
+    }
     if (
       alreadyFailed &&
       failure &&
