@@ -82,10 +82,6 @@ describe("ModelSetupPage first-run inference", () => {
           target: "none",
           approval: "missing",
           availability: "unavailable",
-          permissions: ["accessibility", "screenRecording", "eventPosting"].map((id) => ({
-            id,
-            state: "notApplicable",
-          })),
           actions: ["setup"],
           lastTest: null,
         },

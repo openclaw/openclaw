@@ -603,13 +603,15 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         }
       }
     } else {
+      const { desktopAccessMode } = await import("../gateway/desktop/computer-target.js");
+      const desktopMode = await desktopAccessMode(nextConfig, snapshot.path);
       let ranSection = false;
 
       while (true) {
         const choice = await prompts.select<ConfigureSectionChoice>({
           message: "What do you want to configure?",
           options: [
-            ...CONFIGURE_SECTION_OPTIONS,
+            ...CONFIGURE_SECTION_OPTIONS.filter(({ value }) => value !== "desktop" || desktopMode),
             {
               value: "__continue",
               label: ranSection ? "Done" : "Skip for now",

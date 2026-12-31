@@ -14,7 +14,7 @@ const WizardRunStatusSchema = Type.Union([
   Type.Literal("error"),
 ]);
 
-export const desktopActions = ["setup", "test", "repair", "off"] as const;
+export const desktopActions = ["setup", "test", "off"] as const;
 const desktopOutcome = Type.Optional(
   Type.Enum(["unchanged", "saved", "off", "cleared", "unknown"]),
 );

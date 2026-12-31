@@ -28,9 +28,6 @@ enum OpenClawProcessMain {
 
 enum OpenClawProcessEntrypoint {
     static func run(arguments: [String], bundle: Bundle = .main, launchApplication: () -> Void) -> Int32? {
-        if let status = GatewayDesktopHost.runIfRequested(arguments: arguments, bundle: bundle) {
-            return status
-        }
         if let status = CloudWorkerHost.runIfRequested(arguments: arguments, bundle: bundle) {
             return status
         }
@@ -121,9 +118,6 @@ struct OpenClawApp: App {
 
                 Button("Connection…") {
                     AppNavigationActions.openConnection()
-                }
-                Button("Gateway computer control…") {
-                    AppNavigationActions.openSelectedWebRoute("/settings/connection", fragment: "#computer-control")
                 }
             }
             CommandGroup(replacing: .appInfo) {

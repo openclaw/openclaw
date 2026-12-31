@@ -124,13 +124,10 @@ export async function checkGatewayComputerReadiness(options: {
     }
     step = "window";
     assertCurrent();
-    fixture =
-      process.platform === "darwin"
-        ? openReadinessWindow({ title, field, env: options.env }, timeoutMs)
-        : await openNativeReadinessWindow(
-            { title, field, signal: cancelled, assertCurrent },
-            (input) => openReadinessWindow(input, timeoutMs),
-          );
+    fixture = await openNativeReadinessWindow(
+      { title, field, signal: cancelled, assertCurrent },
+      (input) => openReadinessWindow(input, timeoutMs),
+    );
     const signal = AbortSignal.any([cancelled, fixture.lost]);
     await racePromiseWithAbortSignal(fixture.ready, signal);
     const request = {
@@ -258,8 +255,7 @@ export async function checkGatewayComputerReadiness(options: {
     await verifyImage(snapshot);
     assertCurrent();
     step = "click";
-    const nativeClick = process.platform === "darwin" || process.platform === "win32";
-    if (x11 || nativeClick) {
+    if (x11) {
       const armed = await racePromiseWithAbortSignal(
         Promise.race([fixture.focused.then(() => false), fixture.armClick().then(() => true)]),
         signal,
@@ -268,17 +264,13 @@ export async function checkGatewayComputerReadiness(options: {
         throw new Error("Test field focused before click");
       }
     }
-    const click = await act({
+    await act({
       action: "left_click",
       ...target,
       deliveryMode: x11 ? "foreground" : "background",
     });
     step = "focus";
-    const clicked = await racePromiseWithAbortSignal(fixture.focused, signal);
-    if (nativeClick && !clicked && click.effect !== "confirmed") {
-      step = "click";
-      throw new Error("Test field click not verified");
-    }
+    await racePromiseWithAbortSignal(fixture.focused, signal);
     let value = "";
     for (const keys of "ok") {
       const current = await observe(value);

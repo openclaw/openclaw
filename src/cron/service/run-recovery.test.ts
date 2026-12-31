@@ -977,6 +977,28 @@ describe("worker-owned startup recovery", () => {
     expect(await store.history()).toEqual(beforeHistory);
   });
 
+  it.each(["temporary", "lasting"] as const)(
+    "preserves the recorded next check of a %s one-shot",
+    async (lifetime) => {
+      const entry = job("continue", {
+        schedule: { kind: "at", at: new Date(now).toISOString() },
+        lifetime,
+        deleteAfterRun: false,
+      });
+      const store = await recoveryStore([entry]);
+      const receipt = await activateManual(store, entry);
+      await record(store, receipt, {
+        status: "ok",
+        delivered: true,
+        deliveryStatus: "delivered",
+        nextRunAtMs: now + 60000,
+      });
+      const outcome = await store.recover();
+      expect(outcome.jobs[0]).toMatchObject({ enabled: true, state: { nextRunAtMs: now + 60000 } });
+      expect(outcome.jobs[0]?.state.retiredAtMs).toBeUndefined();
+    },
+  );
+
   it("restores a recorded result and primary delivery before one-shot deletion", async () => {
     const entry = job("complete", {
       schedule: { kind: "at", at: new Date(now).toISOString() },

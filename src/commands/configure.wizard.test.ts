@@ -94,8 +94,12 @@ function expectWorkspaceSetup(workspaceDir: string, agentId: string) {
 }
 
 describe("runConfigureWizard", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetAllMocks();
+    vi.spyOn(
+      await import("../gateway/desktop/computer-target.js"),
+      "desktopSetupSupported",
+    ).mockResolvedValue(true);
     setupWizardTestDefaults();
     setupBaseWizardState();
   });

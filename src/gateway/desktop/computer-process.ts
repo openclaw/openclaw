@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { DesktopPermissionId } from "../../../packages/gateway-protocol/src/schema/computer.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
-import { withSelectedSqliteLibraryEnv } from "../../infra/bun-sqlite-library.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -25,12 +23,8 @@ import {
   type ComputerHostExecutionClose,
   type ComputerHostInput,
 } from "./computer-protocol.js";
-import type { MacGatewayDesktopLease } from "./mac-gateway-desktop.js";
-
 function desktopCheckTimeoutMs() {
-  return process.platform === "darwin"
-    ? resolveTimeoutMs("desktop.check", 480_000)
-    : resolveTimeoutMs("desktop.check", 120_000);
+  return resolveTimeoutMs("desktop.check", 120_000);
 }
 const MAX_MESSAGE_CHARS = 32 * 1024 * 1024;
 
@@ -39,7 +33,7 @@ export type ComputerHostProcess = ReturnType<typeof startComputerHostProcess>;
 export async function checkNativeGatewayDesktop(options: {
   signal: AbortSignal;
   assertCurrent(): void;
-  update(message: string, permission?: DesktopPermissionId): void;
+  update(message: string): void;
 }) {
   const timeoutMs = desktopCheckTimeoutMs();
   const deadline = monotonicDeadlineAfter(timeoutMs);
@@ -88,7 +82,7 @@ export function startComputerHostProcess(params: {
   check?: {
     timeoutMs?: number;
     signal: AbortSignal;
-    update(message: string, permission?: DesktopPermissionId): void;
+    update(message: string): void;
   };
   assertCurrent(): void;
 }) {
@@ -102,10 +96,7 @@ export function startComputerHostProcess(params: {
   let active = true;
   let buffer = "";
   let failure: Error | undefined;
-  let desktop: MacGatewayDesktopLease | undefined;
   let cleanupLaunch: PreparedComputerLaunch["cleanup"];
-  let workerPid: number | undefined;
-  let relayStopped = false;
   const lifetime = new AbortController();
   const signal = params.check
     ? AbortSignal.any([params.check.signal, lifetime.signal])
@@ -113,9 +104,6 @@ export function startComputerHostProcess(params: {
   const assertActive = () => {
     params.assertCurrent();
     signal.throwIfAborted();
-    if (desktop?.isCurrent() === false) {
-      throw new Error("Gateway desktop is no longer available");
-    }
     if (!active) {
       throw failure ?? new Error("Gateway computer process is closed");
     }
@@ -178,22 +166,7 @@ export function startComputerHostProcess(params: {
         await cleanupScope();
       } finally {
         lifetime.abort();
-        try {
-          await desktop?.release();
-        } catch (error) {
-          failure = error instanceof Error ? error : new Error("DESKTOP_CHECK_FAILED:cleanup");
-        } finally {
-          await cleanupLaunch?.(
-            run
-              ? {
-                  acknowledged:
-                    relayStopped &&
-                    (workerPid === undefined || (exit?.exitCode === 0 && exit.exitSignal === null)),
-                  workerPid,
-                }
-              : undefined,
-          );
-        }
+        await cleanupLaunch?.();
       }
       if (waitFailure) {
         throw waitFailure;
@@ -203,29 +176,8 @@ export function startComputerHostProcess(params: {
           `Gateway computer helper shutdown failed (${exit.exitSignal ?? `exit ${exit.exitCode}`})`,
         );
       }
-      if (cleanupLaunch && run && !relayStopped) {
-        failure ??= new Error(
-          "COMPUTER_DRIVER_UNAVAILABLE: Missing Windows desktop worker completion.",
-        );
-      }
       if (failure) {
-        const error = new ComputerHostFinalizationError(failure);
-        if (params.check && !desktop && !run && "reason" in failure) {
-          const { reason } = failure;
-          if (
-            (process.platform === "darwin" &&
-              (reason === "download" ||
-                reason === "install" ||
-                reason === "cached" ||
-                reason === "accessibility" ||
-                reason === "screenRecording" ||
-                reason === "eventPosting")) ||
-            (process.platform === "win32" && reason === "windowsCleanupUnconfirmed")
-          ) {
-            Object.assign(error, { reason });
-          }
-        }
-        throw error;
+        throw new ComputerHostFinalizationError(failure);
       }
     })();
     void closing.catch((error: unknown) => {
@@ -258,17 +210,7 @@ export function startComputerHostProcess(params: {
       buffer = buffer.slice(newline + 1);
       try {
         const message = parseComputerHostOutput(JSON.parse(line));
-        if (message.type === "worker") {
-          if (!cleanupLaunch || workerPid !== undefined) {
-            throw new Error("Unexpected worker identity");
-          }
-          workerPid = message.pid;
-        } else if (message.type === "relayStopped") {
-          if (!cleanupLaunch || relayStopped) {
-            throw new Error("Unexpected relay completion");
-          }
-          relayStopped = true;
-        } else if (message.type === "ready" || message.type === "checked") {
+        if (message.type === "ready" || message.type === "checked") {
           if ((message.type === "checked") !== Boolean(params.check)) {
             throw new Error("Unexpected desktop readiness response");
           }
@@ -284,36 +226,6 @@ export function startComputerHostProcess(params: {
       } catch {
         fail(new Error("Invalid Gateway computer response"));
       }
-    }
-  };
-
-  const checkWindowsLogin = async (operationSignal?: AbortSignal) => {
-    assertActive();
-    operationSignal?.throwIfAborted();
-    const id = randomUUID();
-    const abort = () => {
-      pending.take(id)?.reject(operationSignal?.reason);
-      try {
-        send({ type: "cancel", id });
-      } catch {}
-    };
-    const entry = pending.add(id, {
-      value: undefined,
-      timeoutMs: resolveTimeoutMs("desktop.windows-login", 60_000),
-      timeoutError: () => new Error("COMPUTER_DRIVER_UNAVAILABLE: Windows login check timed out."),
-      dispose: () => operationSignal?.removeEventListener("abort", abort),
-    });
-    if (!entry) {
-      throw new Error("Computer request already exists");
-    }
-    operationSignal?.addEventListener("abort", abort, { once: true });
-    try {
-      send({ type: "login", id });
-      if ((await entry.promise) !== true) {
-        throw new Error("COMPUTER_DRIVER_UNAVAILABLE: Windows login could not be confirmed.");
-      }
-    } finally {
-      pending.take(id);
     }
   };
 
@@ -346,30 +258,13 @@ export function startComputerHostProcess(params: {
         env: params.env,
       };
       if (params.native || params.check) {
-        if (process.platform === "darwin") {
-          if (!params.env.OPENCLAW_CUA_DRIVER_ENDPOINT) {
-            const { acquireMacGatewayDesktop } = await import("./mac-gateway-desktop.js");
-            desktop = await acquireMacGatewayDesktop({
-              interactive: Boolean(params.check),
-              signal,
-              assertCurrent: assertActive,
-              onStep: (step, message) =>
-                params.check?.update(message, step === "console" ? undefined : step),
-              onStop: () => close(),
-            });
-            command.env = withSelectedSqliteLibraryEnv(desktop.env);
-          }
-        } else {
-          const { prepareNativeComputerLaunch } = await import("./native-computer-launch.js");
-          const prepared = await prepareNativeComputerLaunch(command, signal);
-          cleanupLaunch = prepared.cleanup;
-          if (process.platform === "win32") {
-            params.onLoginBound?.(checkWindowsLogin);
-          } else if (prepared.assertLogin) {
-            params.onLoginBound?.(prepared.assertLogin);
-          }
-          command = { argv: prepared.argv, env: prepared.env };
+        const { prepareNativeComputerLaunch } = await import("./native-computer-launch.js");
+        const prepared = await prepareNativeComputerLaunch(command, signal);
+        cleanupLaunch = prepared.cleanup;
+        if (prepared.assertLogin) {
+          params.onLoginBound?.(prepared.assertLogin);
         }
+        command = { argv: prepared.argv, env: prepared.env };
         assertActive();
       }
       run = await supervisor.spawn({

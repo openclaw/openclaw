@@ -63,6 +63,9 @@ export const ConnectParamsSchema = closedObject({
   caps: Type.Optional(Type.Array(NonEmptyString, { default: [] })),
   includeSessionMessageBodies: Type.Optional(Type.Boolean()),
   commands: Type.Optional(Type.Array(NonEmptyString)),
+  nodeInvokeTraceparentMaxBytes: Type.Optional(
+    Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  ),
   computerUse: Type.Optional(Type.Unknown()),
   /** @deprecated Accepted for the shipped v1 node-host envelope; current hosts use runner inventory. */
   workerRuns: Type.Optional(WorkerAdmissionHandshakeSchema),
@@ -98,10 +101,6 @@ export const ConnectParamsSchema = closedObject({
 });
 
 const HelloFeatureCatalogRevisionSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
-
-const DesktopOnboardingTimeout = Type.Optional(
-  Type.Integer({ minimum: 1, maximum: 2_147_000_000 }),
-);
 
 export const HelloOkSchema = closedObject({
   type: Type.Literal("hello-ok"),
@@ -190,16 +189,6 @@ export const HelloOkSchema = closedObject({
     maxPayload: Type.Integer({ minimum: 1 }),
     maxBufferedBytes: Type.Integer({ minimum: 1 }),
     tickIntervalMs: Type.Integer({ minimum: 1 }),
-    desktopOnboardingTimeouts: Type.Optional(
-      closedObject({
-        "desktop.mac-onboarding-status": DesktopOnboardingTimeout,
-        "desktop.mac-onboarding-reconnect": DesktopOnboardingTimeout,
-        "desktop.mac-onboarding-start": DesktopOnboardingTimeout,
-        "desktop.mac-onboarding-next": DesktopOnboardingTimeout,
-        "desktop.mac-onboarding-cancel": DesktopOnboardingTimeout,
-        "desktop.mac-onboarding-cancel-reconnect": DesktopOnboardingTimeout,
-      }),
-    ),
     attachments: Type.Optional(
       closedObject({
         maxBytes: Type.Integer({ minimum: 1 }),

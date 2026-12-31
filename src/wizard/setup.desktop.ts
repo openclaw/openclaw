@@ -1,7 +1,6 @@
 import { hostname } from "node:os";
 import type {
   DesktopAction,
-  DesktopPermissionId,
   DesktopTestResult,
 } from "../../packages/gateway-protocol/src/schema/computer.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -10,7 +9,10 @@ import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-gu
 import { resolveIsConfigReadOnly } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
-import { hasManagedComputerOverride } from "../gateway/desktop/computer-target.js";
+import {
+  desktopSetupSupported,
+  hasManagedComputerOverride,
+} from "../gateway/desktop/computer-target.js";
 import type { ComputerUseCapabilityDescriptor } from "../plugins/computer-use-contract.js";
 import { pluginEnablementBlockReason } from "../plugins/config-state.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -34,14 +36,6 @@ export type DesktopSetupScope = {
     recovery: string,
     notice?: string,
   ) => void;
-};
-const permissionGuidance: Record<DesktopPermissionId, string> = {
-  accessibility:
-    "On the Gateway Mac, open System Settings → Privacy & Security → Accessibility and turn on OpenClaw Gateway Desktop.",
-  eventPosting:
-    "On the Gateway Mac, open System Settings → Privacy & Security → Accessibility and give OpenClaw Gateway Desktop full access for mouse and keyboard control (Event Posting).",
-  screenRecording:
-    "On the Gateway Mac, open System Settings → Privacy & Security → Screen & System Audio Recording (Screen Recording on older Macs) and turn on OpenClaw Gateway Desktop.",
 };
 const checkGuidance = new Map([
   ["provider", "Check that the bundled computer provider is installed and available."],
@@ -373,18 +367,29 @@ export async function setupGatewayDesktop(params: {
   if (!manage && (enabled !== undefined || selection || blocked)) {
     return config;
   }
+  const supported = params.action === "off" || (await desktopSetupSupported());
+  scope?.assertCurrent();
+  if (!supported && (!manage || params.action)) {
+    return config;
+  }
   using _ = scope?.enterDesktopPrompts?.();
   const managed = hasManagedComputerOverride(config);
   const manual = Boolean(process.env.OPENCLAW_CUA_DRIVER_ENDPOINT);
   const managedOnly = managed && (!selection || selection === "off");
   let retryOff = false;
-  if (manage && (selection === "off" || (!selection && (manual || managed || enabled !== true)))) {
+  if (
+    manage &&
+    (selection === "off" || (!selection && (!supported || manual || managed || enabled !== true)))
+  ) {
     const { hasStoredComputerConsent } = await import("../gateway/desktop/computer-consent.js");
     retryOff = await hasStoredComputerConsent(params.configPath);
   }
   const canTurnOff =
     retryOff || (selection !== "off" && (enabled === true || selection !== undefined));
-  const revocationOnly = manual || managedOnly || (blocked && !params.action);
+  if (!supported && !retryOff && (!selection || selection === "off")) {
+    return config;
+  }
+  const revocationOnly = !supported || manual || managedOnly || (blocked && !params.action);
   if (manual) {
     await prompter.note(
       "A manual driver is configured. Clearing local approval does not stop the external driver.",
@@ -412,7 +417,7 @@ export async function setupGatewayDesktop(params: {
     if (!canTurnOff) {
       return config;
     }
-  } else if (params.action === "off") {
+  } else if (!supported || params.action === "off") {
     const effect = retryOff
       ? `This will clear the previous desktop approval for this Gateway profile on ${host}.`
       : `Turning off desktop control will revoke this Gateway profile’s access to the desktop on ${host}.`;
@@ -451,11 +456,9 @@ export async function setupGatewayDesktop(params: {
             ? manual || retryOff
               ? "Clear the previous approval for this computer’s signed-in desktop?"
               : "Turn off Gateway desktop control on this computer?"
-            : requested === "repair"
-              ? "Repair the signed desktop helper and test access? The previous helper will be kept."
-              : requested === "test"
-                ? "Test the saved desktop approval?"
-                : "Allow OpenClaw to see and control this computer?",
+            : requested === "test"
+              ? "Test the saved desktop approval?"
+              : "Allow OpenClaw to see and control this computer?",
         initialValue: "skip",
         options: [
           { value: "skip", label: "Skip for now" },
@@ -463,18 +466,13 @@ export async function setupGatewayDesktop(params: {
             ? offOption
             : {
                 value: requestedChoice,
-                label:
-                  requested === "repair"
-                    ? "Repair and test"
-                    : requested === "test"
-                      ? "Test desktop access"
-                      : `Allow and test on ${host}`,
+                label: requested === "test" ? "Test desktop access" : `Allow and test on ${host}`,
               },
         ],
       })
     : await prompter.select({
         message:
-          manual || managedOnly
+          !supported || manual || managedOnly
             ? "Clear the previous approval for this computer’s signed-in desktop?"
             : managing
               ? "How should this Gateway use the signed-in desktop?"
@@ -628,7 +626,7 @@ export async function setupGatewayDesktop(params: {
   const { resolveBundledDesktopProvider } = await import("../gateway/desktop/computer-provider.js");
   const isApproved = () =>
     managing && selection && hasComputerConsent(selection, params.configPath);
-  const retest = requested === "test" || requested === "repair";
+  const retest = requested === "test";
   const requireConsent = async () => {
     effects.assertCurrent();
     if (!managing || !selection) {
@@ -657,7 +655,6 @@ export async function setupGatewayDesktop(params: {
     }
     effects.assertCurrent();
   };
-  let repairPending = requested === "repair";
   for (;;) {
     if (retest) {
       await requireConsent();
@@ -673,29 +670,6 @@ export async function setupGatewayDesktop(params: {
       return config;
     }
 
-    if (repairPending) {
-      if (process.platform !== "darwin" || resolveIsConfigReadOnly()) {
-        throw new Error("Desktop repair unavailable");
-      }
-      const { inspectMacGatewayDesktop, repairMacGatewayDesktop, macHelperPreparationGuidance } =
-        await import("../gateway/desktop/mac-gateway-desktop.js");
-      effects.assertCurrent();
-      try {
-        if ((await inspectMacGatewayDesktop(effects)) !== "verified") {
-          await repairMacGatewayDesktop({ ...effects, repairConfirmed: true, requireConsent });
-        }
-      } catch (error) {
-        effects.assertCurrent();
-        const advice = macHelperPreparationGuidance(error);
-        if (advice) {
-          await requireConsent();
-          await prompter.note(advice, title);
-        }
-        throw error;
-      }
-      repairPending = false;
-      await requireConsent();
-    }
     const progress = prompter.progress(`Checking desktop access on ${host}…`);
     let failure: string | undefined;
     let checked: ComputerUseCapabilityDescriptor | undefined;
@@ -712,63 +686,33 @@ export async function setupGatewayDesktop(params: {
       effects.assertCurrent();
       checked = await checkNativeGatewayDesktop({
         ...effects,
-        update: (step, permission) =>
+        update: (step) =>
           progress.update(
-            params.action
-              ? permission
-                ? permissionGuidance[permission]
-                : `Checking desktop access on ${host}…`
-              : terminalText`${host}: ${step}`,
+            params.action ? `Checking desktop access on ${host}…` : terminalText`${host}: ${step}`,
           ),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       const step = /^DESKTOP_CHECK_FAILED:([a-z]+)$/u.exec(message)?.[1];
-      const reason = error instanceof Error && "reason" in error ? error.reason : undefined;
-      const permission =
-        reason === "accessibility" || reason === "screenRecording" || reason === "eventPosting"
-          ? reason
-          : undefined;
       recordTest({
         outcome: effects.signal.aborted || step === "cancelled" ? "cancelled" : "failed",
-        step: permission ?? (step && checkGuidance.has(step) ? step : "provider"),
+        step: step && checkGuidance.has(step) ? step : "provider",
       });
       effects.assertCurrent();
-      const hostedMac =
-        process.platform === "darwin" && Boolean(params.action || scope?.onDesktopCommit);
-      if (hostedMac && !step) {
-        const { macHelperPreparationGuidance } =
-          await import("../gateway/desktop/mac-gateway-desktop.js");
-        failure = macHelperPreparationGuidance(error);
-      } else if (params.action && process.platform === "linux" && !step) {
+      if (params.action && process.platform === "linux" && !step) {
         const { linuxLockGuidance } = await import("../gateway/desktop/native-computer-launch.js");
         failure = linuxLockGuidance(message);
       }
-      if (reason === "cached") {
-        const { cachedHelperGuidance } = await import("../gateway/desktop/mac-gateway-desktop.js");
-        failure =
-          params.action && !resolveIsConfigReadOnly() && (await isApproved())
-            ? "Could not verify the installed desktop helper. Finish without another test, then choose Repair in Settings → Gateway → Computer Control on the Gateway Mac. The previous helper will be kept."
-            : cachedHelperGuidance();
-      } else {
-        failure ??=
-          (params.action &&
-            reason === "windowsCleanupUnconfirmed" &&
-            "Could not confirm Windows desktop cleanup. Verify that the previous desktop helper has stopped, then restart the Gateway. If you cannot verify this, restart Windows instead.") ||
-          ((params.action || hostedMac) && permission && permissionGuidance[permission]) ||
-          (params.action &&
-            process.platform === "linux" &&
-            (step === "window" || step === "capture" || !step) &&
-            "Sign in to an X11 (Xorg) desktop on the Gateway computer. Wayland is not supported. Unlock the screen and keep the test window visible on the main display. If it still fails, ask your administrator to check desktop accessibility and the test window requirements.") ||
-          (step && checkGuidance.get(step)) ||
-          (!params.action &&
-            !hostedMac &&
-            message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
-            terminalText`${message.slice("COMPUTER_DRIVER_UNAVAILABLE: ".length)}`) ||
-          (process.platform === "darwin"
-            ? "Check the signed OpenClaw Gateway Desktop helper, Accessibility and Screen Recording on this Mac."
-            : "Could not run the desktop test. Check the OpenClaw installation and sign in to the graphical desktop.");
-      }
+      failure ??=
+        (params.action &&
+          process.platform === "linux" &&
+          (step === "window" || step === "capture" || !step) &&
+          "Sign in to an X11 (Xorg) desktop on the Gateway computer. Wayland is not supported. Unlock the screen and keep the test window visible on the main display. If it still fails, ask your administrator to check desktop accessibility and the test window requirements.") ||
+        (step && checkGuidance.get(step)) ||
+        (!params.action &&
+          message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
+          terminalText`${message.slice("COMPUTER_DRIVER_UNAVAILABLE: ".length)}`) ||
+        "Could not run the desktop test. Check the OpenClaw installation and sign in to the graphical desktop.";
     } finally {
       progress.stop();
     }

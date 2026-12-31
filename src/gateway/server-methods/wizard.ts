@@ -154,13 +154,20 @@ export const wizardHandlers: GatewayRequestHandlers = {
     const action = params.desktopAction;
     const service = context.gatewayComputerService;
     const local = isLocalDesktopClient(request.client);
-    if (flow === "desktop" && (!service || !action || (action !== "off" && !local))) {
+    if (
+      flow === "desktop" &&
+      (!service ||
+        !action ||
+        (action !== "off" &&
+          (!local ||
+            !(await (await import("../desktop/computer-target.js")).desktopSetupSupported()))))
+    ) {
       respond(
         false,
         undefined,
         errorShape(
           ErrorCodes.UNAVAILABLE,
-          "Use the Gateway computer for desktop setup, testing or repair.",
+          "Use a local X11 session on the Gateway computer for desktop setup or testing.",
         ),
       );
       return;

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { resolveConfigPath } from "../../config/paths.js";
-import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readProcessMachineIdentity } from "../../infra/current-machine-identity.js";
 import {
@@ -18,29 +17,11 @@ import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 
 export async function computerBinding() {
-  if (process.platform !== "win32") {
-    const machine = readProcessMachineIdentity();
-    return machine && sha256Hex(JSON.stringify([machine, process.getuid?.()]));
+  if (process.platform !== "linux") {
+    return null;
   }
-  const { getWindowsPowerShellExePath } = await import("../../infra/windows-install-roots.js");
-  const { buildEncodedPowerShellArgs } = await import("../../infra/windows-powershell-spawn.js");
-  const { resolveDiagnosticProcessEnv } = await import("../../infra/process-env.js");
-  const { runExec } = await import("../../process/exec.js");
-  const command = String.raw`
-$ErrorActionPreference = 'Stop'
-$id = [guid](Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid)
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-if ($id -ne [guid]::Empty -and $sid) {
-  $bytes = [Text.Encoding]::UTF8.GetBytes("openclaw.desktop:$id/$sid")
-  [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
-}`;
-  const result = await runExec(getWindowsPowerShellExePath(), buildEncodedPowerShellArgs(command), {
-    baseEnv: resolveDiagnosticProcessEnv(process.env, "win32"),
-    timeoutMs: resolveTimeoutMs("desktop.windows-identity", 10_000),
-    logOutput: false,
-  }).catch(() => undefined);
-  const value = result?.stdout.trim();
-  return value && /^[a-f0-9]{64}$/u.test(value) ? value : null;
+  const machine = readProcessMachineIdentity();
+  return machine && sha256Hex(JSON.stringify([machine, process.getuid?.()]));
 }
 
 export type PassiveComputerProfile = {

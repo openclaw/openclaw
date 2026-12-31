@@ -148,15 +148,14 @@ describe("Gateway computer RPC", () => {
     const desktop: import("../../../packages/gateway-protocol/src/schema/computer.js").GatewayDesktopStatus =
       {
         hostName: "Studio",
-        platform: "darwin",
+        platform: "linux",
         target: "interactive",
         selection: "on",
         approval: "valid",
         pendingApplication: true,
         availability: "unknown",
-        permissions: [],
         lastTest: null,
-        actions: ["test", "repair", "off"],
+        actions: ["test", "off"],
       };
     const service = {
       status: async () => ({ configured: true, available: false, desktop }),
@@ -170,7 +169,7 @@ describe("Gateway computer RPC", () => {
       desktop: { pendingApplication: true, actions: ["off"] },
     });
     expect(await status({ ...createClient(), internal: { isLocalClient: true } })).toMatchObject({
-      desktop: { actions: ["test", "repair", "off"] },
+      desktop: { actions: ["test", "off"] },
     });
     desktop.actions = ["setup"];
     expect(await status(createClient())).toMatchObject({ desktop: { actions: [] } });

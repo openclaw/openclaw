@@ -12,9 +12,11 @@ import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "./gateway-m
 
 type Outcome = NonNullable<WizardNextResult["desktopOutcome"]>;
 
-export function supportsComputerControl(snapshot: ApplicationGatewaySnapshot) {
+export function supportsComputerControl(snapshot: ApplicationGatewaySnapshot, setupOnly = false) {
   return (
-    isGatewayCapabilityAdvertised(snapshot, "computer-desktop-setup-v1") === true &&
+    (isGatewayCapabilityAdvertised(snapshot, "computer-desktop-setup-v1") === true ||
+      (!setupOnly &&
+        isGatewayCapabilityAdvertised(snapshot, "computer-desktop-revoke-v1") === true)) &&
     canCallGatewayMethod(snapshot, "computer.status", "operator.read", {
       requireAdvertisement: false,
     })
@@ -24,11 +26,10 @@ export function supportsComputerControl(snapshot: ApplicationGatewaySnapshot) {
 export function offerComputerControl(context: ApplicationContext) {
   const snapshot = context.gateway.snapshot;
   if (
-    !supportsComputerControl(snapshot) ||
+    !supportsComputerControl(snapshot, true) ||
     !canCallGatewayMethod(snapshot, "wizard.start", "operator.admin", {
       requireAdvertisement: false,
-    }) ||
-    context.nativeDeviceSettings?.snapshot?.device.platform === "macos"
+    })
   ) {
     return false;
   }

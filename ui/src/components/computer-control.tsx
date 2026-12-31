@@ -103,21 +103,17 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           (saved() || offState() === "incomplete" ? action === "off" : action === "setup"),
       ) ?? [],
   );
-  const missing = () =>
-    desktop()
-      ?.permissions.filter((p) => p.state === "missing")
-      .map((p) => t(`connection.computer.${p.id}`))
-      .join(", ");
   let skip: HTMLButtonElement | undefined;
   const controls = () => (
     <div
       class="computer-control stack"
       id="computer-control"
-      style={
-        props.onContinue
-          ? { "min-block-size": "min(17rem, 45dvh)", "align-content": "start" }
-          : undefined
-      }
+      style={{
+        gap: "var(--space-2)",
+        "overflow-wrap": "anywhere",
+        "min-block-size": props.onContinue ? "min(17rem, 45dvh)" : undefined,
+        "align-content": props.onContinue ? "start" : undefined,
+      }}
     >
       <Show when={!current()?.step?.title && (desktop()?.hostName ?? current()?.hostName)}>
         {(host) => <strong>{t("connection.computer.host", { host: host() })}</strong>}
@@ -199,16 +195,6 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                   </div>
                 )}
               </Show>
-            </Show>
-            <Show when={missing()}>
-              {(names) => (
-                <InlineAlert tone="danger" compact>
-                  {t("connection.computer.missing", {
-                    permissions: names(),
-                    host: status().hostName,
-                  })}
-                </InlineAlert>
-              )}
             </Show>
             <Show when={!running() && status().actions.includes("setup") && !saved() && admin()}>
               <div class="muted">

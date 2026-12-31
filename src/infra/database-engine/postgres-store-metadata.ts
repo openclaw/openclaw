@@ -1,4 +1,8 @@
 import type { Client } from "pg";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  WITHDRAWN_STATE_SCHEMA_VERSION,
+} from "../../state/openclaw-schema-versions.js";
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
@@ -174,7 +178,12 @@ export async function readPostgresStoreMetadata(
   if (!listDatabaseEngineStores().some((store) => store.postgres && store.id === row.store)) {
     throw new DatabasePortDataError("Unknown PostgreSQL anchor family; use a compatible binary.");
   }
-  return { store: row.store, version, minReader };
+  const withdrawn = row.store === "state" && version === WITHDRAWN_STATE_SCHEMA_VERSION;
+  return {
+    store: row.store,
+    version,
+    minReader: withdrawn ? OPENCLAW_STATE_SCHEMA_VERSION : minReader,
+  };
 }
 
 export function withPostgresStoreMetadata<T>(

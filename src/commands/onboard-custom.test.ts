@@ -273,35 +273,19 @@ describe("promptCustomApiConfig", () => {
   it.each([
     { baseUrl: "https://claude-compatible.example.ts.net", compatibility: "anthropic" },
     { baseUrl: "https://resource.openai.azure.com", compatibility: "openai" },
-    { baseUrl: "https://model.example.test/v1", compatibility: "anthropic", multi: true },
-  ])(
-    "requires a key for the effective adapter at $baseUrl",
-    async ({ baseUrl, compatibility, multi }) => {
-      const prompter = createTestPrompter({
-        text: [baseUrl, "", "qwen3.8", "custom", "", "placeholder-key"], // pragma: allowlist secret
-        select: ["plaintext", compatibility, "plaintext"],
-        confirm: [true, true],
-      });
-      stubFetchSequence([]);
+  ])("requires a key for the effective adapter at $baseUrl", async ({ baseUrl, compatibility }) => {
+    const prompter = createTestPrompter({
+      text: [baseUrl, "", "qwen3.8", "custom", "", "placeholder-key"], // pragma: allowlist secret
+      select: ["plaintext", compatibility, "plaintext"],
+      confirm: [true, true],
+    });
+    stubFetchSequence([]);
 
-      const result = await runPromptCustomApi(prompter, {
-        verification: "deferred",
-        ...(multi
-          ? {
-              config: { agents: { ownership: "explicit", entries: { other: {}, ops: {} } } },
-              target: {
-                agentId: "ops",
-                agentDir: "/tmp/ops-agent",
-                workspaceDir: "/tmp/ops-workspace",
-              },
-            }
-          : {}),
-      });
+    const result = await runPromptCustomApi(prompter, { verification: "deferred" });
 
-      expect(result.config.models?.providers?.custom?.apiKey).toBe("placeholder-key"); // pragma: allowlist secret
-      expect(result.config.models?.providers?.custom?.auth).toBeUndefined();
-    },
-  );
+    expect(result.config.models?.providers?.custom?.apiKey).toBe("placeholder-key"); // pragma: allowlist secret
+    expect(result.config.models?.providers?.custom?.auth).toBeUndefined();
+  });
 
   it("prepares deferred setup without an inference request or a selected default", async () => {
     const prompter = createTestPrompter({
@@ -449,7 +433,7 @@ describe("promptCustomApiConfig", () => {
     stubFetchSequence([{ ok: true }]);
     const config = {
       agents: {
-        entries: { helper: {}, ops: { models: { "openai/ops": { alias: "Operations" } } } },
+        entries: { ops: { models: { "openai/ops": { alias: "Operations" } } } },
         defaults: {
           models: {
             "custom/latest": { alias: "Legacy" },

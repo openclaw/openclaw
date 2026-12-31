@@ -40,20 +40,17 @@ Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId
 
 ## Gateway desktop
 
-On the Gateway computer, open **Settings → Gateway → Computer Control** and choose **Enable**, or use the optional step during local onboarding. Review the named computer, then choose **Allow and test**. This lets agents with the `computer` tool see and control its signed-in desktop, even from chat on another device. Screenshots can include private information. **Skip for now** leaves access unchanged. A remote administrator can turn access off, but cannot set it up, test it or repair it.
-
-Stay at that computer to approve OS permissions. On a Mac, grant **OpenClaw Gateway Desktop** full **Accessibility** access, mouse and keyboard control (Event Posting), and **Screen & System Audio Recording** (**Screen Recording** on older macOS versions). Permissions for the paired **OpenClaw.app** do not apply to this helper.
+On a Linux Gateway with a local X11 (Xorg) session, open **Settings → Gateway → Computer Control** and choose **Enable**, or use the optional step during local onboarding. Review the named computer, then choose **Allow and test**. This lets agents with the `computer` tool see and control its signed-in desktop, even from chat on another device. Screenshots can include private information. **Skip for now** leaves access unchanged. A remote administrator can turn access off, but cannot set it up or test it.
 
 Keep the screen unlocked and the temporary test window visible on the main display. OpenClaw checks that it can see the window, click a field, enter text and read it back. If the check fails, follow the prompt or finish without enabling access.
 
 - **Linux:** Choose Xorg, not Wayland. Keep your desktop’s screen locker running. If OpenClaw can’t verify this login is unlocked, desktop access pauses. Unlock and retry without reapproving. The test uses accessibility, not keystrokes, and needs Python 3 with ctypes, GTK 3 and AT-SPI, not Python GI.
-- **Windows:** Stay signed in at the computer. If approval is unverified, choose **Test again**. OpenClaw checks the existing approval first. If it’s missing, choose **Enable** to approve this computer.
 
 OpenClaw remembers approval on this Gateway computer and profile across restarts, sign-ins and updates. Copying the configuration does not transfer approval. If you enabled the plugin manually, your current routing stays in place until you choose **Allow and test**. Older versions do not understand `desktop.computer`. Before downgrading, turn off desktop control, then restore your pre-setup configuration. Removing the field alone restores manual routing if the provider is enabled.
 
 After approval, continue or choose **Turn off Gateway desktop control**. Restart the Gateway if automatic reload is disabled. Cancelling won’t revoke saved access. **Turn off** in Computer Control leaves OS permissions, cloud sessions and paired nodes unchanged. Retesting never grants access.
 
-A saved approval is not a readiness check. Desktop status can show unknown availability or permissions when the Gateway has no current evidence. The last test applies only to that desktop and profile and may be unavailable after a restart. On a Mac, choose **Repair**, then **Repair and test** to repair a missing or unverified signed helper for an approved desktop. Repair keeps the previous helper. Approve OS prompts on the Gateway Mac, never on a remote client.
+A saved approval is not a readiness check. Desktop status can show unknown availability when the Gateway has no current evidence. The last test applies only to that desktop and profile and may be unavailable after a restart.
 
 The helper must be able to resolve the Gateway profile’s database settings independently. Settings available only in the running Gateway process are unsupported. Configure them for the profile before retrying; the Gateway does not forward database secrets to the desktop helper.
 
@@ -250,8 +247,6 @@ For a dedicated Mac, enable [**Keep computer awake**](/platforms/mac/permissions
 <a id="macos-permission-troubleshooting" />
 
 ### macOS permissions
-
-For **OpenClaw Gateway Desktop**, follow the [Gateway desktop](#gateway-desktop) prompts on the Gateway Mac. The steps below apply to the paired Mac app.
 
 **Dashboard → Settings → This Mac → Permissions** shows **Mouse and keyboard control** when Accessibility is granted but input access is missing or limited. Screen capture can work while input is denied.
 

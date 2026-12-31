@@ -206,33 +206,18 @@ still stops the wait. Increasing a timeout never grants access or skips a login 
 
 The table lists the suffix after `desktop.` and the default in milliseconds.
 
-| Operation                                                                         | Suffix and default (ms)                                                  |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Unanswered hosted desktop prompt                                                  | `answer` 1500000                                                         |
-| Worker startup and shutdown                                                       | `startup` 60000, `shutdown` 30000                                        |
-| One action, including queued consent checks                                       | `invoke` 60000                                                           |
-| Setup check, including worker startup                                             | `check` 480000 on macOS, 120000 elsewhere                                |
-| Interaction test and separate cleanup                                             | `readiness` 60000, `readiness-cleanup` 35000                             |
-| Linux session query and XTEST probe                                               | `linux-session` 5000, `x11-probe` 5000                                   |
-| Windows account, console and worker login checks                                  | `windows-identity` 10000, `windows-console` 10000, `windows-login` 60000 |
-| Windows pipe connection and acceptance                                            | `windows-connect` 10000, `windows-accept` 20000                          |
-| Windows output drain, worker exit and scheduled task cleanup                      | `windows-drain` 10000, `windows-exit` 5000, `windows-cleanup` 10000      |
-| Mac onboarding status and same-Gateway reconnect                                  | `mac-onboarding-status` 5000, `mac-onboarding-reconnect` 5000            |
-| Mac onboarding wizard start and each next step                                    | `mac-onboarding-start` 1200000, `mac-onboarding-next` 1200000            |
-| Mac onboarding cancellation and its reconnect                                     | `mac-onboarding-cancel` 10000, `mac-onboarding-cancel-reconnect` 5000    |
-| Mac release feed, download and archive verification                               | `mac-feed` 15000, `mac-download` 300000, `mac-archive` 60000             |
-| Mac helper copy or extraction, each verification command and running-helper check | `mac-install` 120000, `mac-signature` 60000, `mac-process-check` 5000    |
-| Mac permission flow, individual check and prompt                                  | `mac-permissions` 180000, `mac-check` 20000, `mac-prompt` 120000         |
-| Mac helper graceful stop and forced exit confirmation                             | `mac-stop` 6000, `mac-exit` 1000                                         |
+| Operation                                   | Suffix and default (ms)                      |
+| ------------------------------------------- | -------------------------------------------- |
+| Unanswered hosted desktop prompt            | `answer` 1500000                             |
+| Worker startup and shutdown                 | `startup` 60000, `shutdown` 30000            |
+| One action, including queued consent checks | `invoke` 60000                               |
+| Setup check, including worker startup       | `check` 120000                               |
+| Interaction test and separate cleanup       | `readiness` 60000, `readiness-cleanup` 35000 |
+| Linux session query and XTEST probe         | `linux-session` 5000, `x11-probe` 5000       |
 
-Permission retries share the Mac permission budget. The temporary test window has
+The temporary test window has
 five extra seconds to close. Cleanup can outlast a request. A timeout does not prove
 the worker stopped or make it safe to start a replacement.
-
-The Mac app receives onboarding waits when it connects to the local Gateway as an
-administrator. Reconnect after changing them. If the first status request fails or
-times out, onboarding continues without offering Computer Control. You can set it
-up later in **Settings → Gateway → Computer Control**.
 
 ### Desktop audio
 

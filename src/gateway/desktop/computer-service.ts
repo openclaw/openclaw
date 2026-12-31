@@ -99,16 +99,8 @@ export function createGatewayComputerService(options: {
   const pendingStatus = new Set<PendingStatus>();
   let current: HostRuntime | undefined;
   const admissions = new Map<string, Promise<void>>();
-  const reload = Symbol("provider reload");
   let stopped = false;
   let paused = false;
-  let provisioning:
-    | {
-        controller: AbortController;
-        target: HostRuntime["desktopTarget"];
-        provider: PluginNodeHostCommandRegistration;
-      }
-    | undefined;
   let declaration:
     | {
         command: PluginNodeHostCommandRegistration["command"];
@@ -387,65 +379,10 @@ export function createGatewayComputerService(options: {
         }
       }
     },
-    async provisionDesktop(signal: AbortSignal) {
-      const target = configuredDesktopTarget();
-      const provider = configuredProvider();
-      if (
-        process.platform !== "darwin" ||
-        !target.startsWith("interactive:") ||
-        provisioning ||
-        stopped
-      ) {
-        return;
-      }
-      if (paused) {
-        return "retry" as const;
-      }
-      if (!provider) {
-        return;
-      }
-      const controller = new AbortController();
-      provisioning = { controller, target, provider };
-      const lifetime = AbortSignal.any([controller.signal, signal]);
-      const assertCurrent = () => {
-        lifetime.throwIfAborted();
-        assertInteractive(provider, target);
-      };
-      try {
-        const consentCurrent = await verifyInteractive(provider, target, lifetime);
-        const { provisionMacGatewayDesktop } = await import("./mac-gateway-desktop.js");
-        assertCurrent();
-        return await provisionMacGatewayDesktop({
-          setupConfirmed: true,
-          requireConsent: () => requireConsent(consentCurrent, lifetime),
-          signal: lifetime,
-          assertCurrent,
-        });
-      } catch (error) {
-        if (
-          lifetime.reason === reload &&
-          !stopped &&
-          !signal.aborted &&
-          configuredDesktopTarget() === target
-        ) {
-          return "retry" as const;
-        }
-        throw error;
-      } finally {
-        provisioning = undefined;
-      }
-    },
     async reconcileRuntimePolicy() {
       const source = options.getAcceptedSource?.();
       if (source !== null) {
         desktopTests.reconcile(source?.config ?? options.getConfig());
-      }
-      if (
-        provisioning &&
-        (provisioning.target !== configuredDesktopTarget() ||
-          provisioning.provider.command !== configuredProvider()?.command)
-      ) {
-        provisioning.controller.abort();
       }
       const runtime = current;
       if (
@@ -464,7 +401,6 @@ export function createGatewayComputerService(options: {
       const affected = provider !== undefined && changedPluginIds.has(provider.pluginId);
       if (affected) {
         paused = true;
-        provisioning?.controller.abort(reload);
       }
       return {
         drain: async () => {
@@ -813,7 +749,6 @@ export function createGatewayComputerService(options: {
     },
     async close() {
       stopped = true;
-      provisioning?.controller.abort();
       if (current) {
         await retireForShutdown(current);
       }

@@ -464,11 +464,7 @@ fi
 
 
 
-if [[ "${APP_BUNDLE##*/}" == OpenClawGatewayDesktop.app ]]; then
-  sign_plain_item "$APP_BUNDLE"
-else
-  sign_item "$APP_BUNDLE" "$APP_ENTITLEMENTS"
-fi
+sign_item "$APP_BUNDLE" "$APP_ENTITLEMENTS"
 
 
 

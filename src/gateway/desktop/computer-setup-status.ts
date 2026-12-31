@@ -1,6 +1,5 @@
 import { hostname } from "node:os";
 import type {
-  DesktopPermissionId,
   DesktopTestResult,
   GatewayDesktopStatus,
 } from "../../../packages/gateway-protocol/src/schema/computer.js";
@@ -9,7 +8,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { pluginEnablementBlockReason } from "../../plugins/config-state.js";
 import type { PassiveComputerProfile } from "./computer-consent.js";
-import { hasManagedComputerOverride, resolveGatewayComputerTarget } from "./computer-target.js";
+import {
+  desktopSetupSupported,
+  hasManagedComputerOverride,
+  resolveGatewayComputerTarget,
+} from "./computer-target.js";
 
 function targetKey(config: OpenClawConfig, path: string) {
   return JSON.stringify([
@@ -82,7 +85,7 @@ export async function readDesktopSetupStatus(
   try {
     const consent = await import("./computer-consent.js");
     signal?.throwIfAborted();
-    if (computer && computer !== "off" && process.platform !== "win32") {
+    if (computer && computer !== "off" && process.platform === "linux") {
       const current = await racePromiseWithAbortSignal(
         () =>
           passive
@@ -121,20 +124,17 @@ export async function readDesktopSetupStatus(
   ) {
     approval = "missing";
   }
-  const ids: DesktopPermissionId[] = ["accessibility", "screenRecording", "eventPosting"];
   const actions: GatewayDesktopStatus["actions"] = [];
   if (
     !blocked &&
     !managed &&
     !manual &&
     config.gateway?.mode !== "remote" &&
-    (selection === "on" || approval !== "unknown")
+    (selection === "on" || approval !== "unknown") &&
+    (await desktopSetupSupported())
   ) {
     if (selection === "on" && approval !== "missing" && enabled) {
       actions.push("test");
-      if (process.platform === "darwin" && writable && approval === "valid") {
-        actions.push("repair");
-      }
     } else if (writable) {
       actions.push("setup");
     }
@@ -162,15 +162,6 @@ export async function readDesktopSetupStatus(
     ...(pendingApplication ? { pendingApplication: true } : {}),
     approval,
     availability,
-    permissions: ids.map((id) => ({
-      id,
-      state:
-        process.platform !== "darwin"
-          ? "notApplicable"
-          : lastTest?.outcome === "failed" && lastTest.step === id
-            ? "missing"
-            : "unknown",
-    })),
     lastTest,
     actions,
   };

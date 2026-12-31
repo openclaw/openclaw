@@ -65,6 +65,9 @@ describe("runGuidedOnboarding", () => {
   it.each(["allow", "skip"])(
     "uses the configured system agent for guided desktop %s",
     async (choice) => {
+      using _ = vi
+        .spyOn(await import("../gateway/desktop/computer-target.js"), "desktopSetupSupported")
+        .mockResolvedValue(true);
       const config: OpenClawConfig = {
         agents: {
           ownership: "explicit",

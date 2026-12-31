@@ -750,46 +750,35 @@ extension GatewayConnection {
         _ sessionID: String,
         on lease: ServerLease) async -> WizardCancellationOutcome
     {
-        let result = await self.cancelWizardSessionWithReceipt(sessionID, on: lease)
-        return result.outcome
-    }
-
-    func cancelWizardSessionWithReceipt(
-        _ sessionID: String,
-        on lease: ServerLease,
-        timeoutMs: Double = 10000,
-        reconnectTimeoutMs: Double = 5000) async -> (outcome: WizardCancellationOutcome, desktopOutcome: String?)
-    {
-        let initial = await self.sendWizardCancellation(sessionID, on: lease, timeoutMs: timeoutMs)
-        if initial.outcome != .unresolved {
+        let initial = await sendWizardCancellation(sessionID, on: lease)
+        if initial != .unresolved {
             return initial
         }
         guard let replacement = try? await acquireServerLease(
             ifSameRouteAs: lease,
-            timeoutMs: reconnectTimeoutMs)
-        else { return (.unresolved, nil) }
-        return await self.sendWizardCancellation(sessionID, on: replacement, timeoutMs: timeoutMs)
+            timeoutMs: 5000)
+        else { return .unresolved }
+        return await self.sendWizardCancellation(sessionID, on: replacement)
     }
 
     private func sendWizardCancellation(
         _ sessionID: String,
-        on lease: ServerLease,
-        timeoutMs: Double) async -> (outcome: WizardCancellationOutcome, desktopOutcome: String?)
+        on lease: ServerLease) async -> WizardCancellationOutcome
     {
         do {
             let data = try await lease.client.request(
                 method: "wizard.cancel",
                 params: ["sessionId": AnyCodable(sessionID)],
-                timeoutMs: timeoutMs,
+                timeoutMs: 10000,
                 ifCurrentConnectionGeneration: lease.socketGeneration)
             let status = try decoder.decode(WizardCancellationStatus.self, from: data)
             return switch status.status {
-            case "cancelled": (.cancelled, status.desktopOutcome)
-            case "running": (.unresolved, nil)
-            default: (.absent, status.desktopOutcome)
+            case "cancelled": .cancelled
+            case "running": .unresolved
+            default: .absent
             }
         } catch {
-            return (Self.wizardCancellationOutcome(after: error), nil)
+            return Self.wizardCancellationOutcome(after: error)
         }
     }
 
@@ -803,7 +792,6 @@ extension GatewayConnection {
 
     private struct WizardCancellationStatus: Decodable {
         let status: String
-        let desktopOutcome: String?
     }
 
     func requestRaw(

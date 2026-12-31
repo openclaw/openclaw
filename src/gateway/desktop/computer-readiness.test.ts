@@ -1,7 +1,6 @@
 import { createRastermill, encodePngRgba } from "rastermill";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { openReadinessWindow } from "./computer-readiness-window.js";
 import { checkGatewayComputerReadiness } from "./computer-readiness.js";
 import type { GatewayComputerService } from "./computer-service.js";
@@ -231,27 +230,6 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}, release?: () => Prom
   const actions = () => requests().map(({ params, command }) => params.action ?? command);
   return { run, close, requests, actions, stop };
 }
-
-it.each(["darwin", "win32"] as const)("requires a new click on %s", async (platform) => {
-  mockProcessPlatform(platform);
-  const control = setup();
-  expect(await control.run()).toEqual({ ready: true });
-  expect(await setup("confirmed").run()).toEqual({ ready: true });
-  const early = setup("prefocused");
-  expect(await early.run()).toEqual({ ready: false, step: "click" });
-  expect(early.requests().some(({ params }) => params.action === "key")).toBe(false);
-  expect(early.close).toHaveBeenCalledOnce();
-  expect(early.requests().some(({ params }) => params.action === "left_click")).toBe(false);
-  const noop = setup("focus-only");
-  expect(await noop.run()).toEqual({ ready: false, step: "click" });
-  expect(noop.actions()).toEqual([
-    "list_windows",
-    "get_window_state",
-    "screen.snapshot",
-    "left_click",
-    "__close_execution",
-  ]);
-});
 
 it.each([undefined, 5000, 95000])(
   "uses the readiness budget for the window and a separate cleanup wait (%s)",

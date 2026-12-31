@@ -4,7 +4,6 @@ import { NonEmptyString } from "./primitives.js";
 import type { desktopActions } from "./wizard.js";
 
 export type DesktopAction = (typeof desktopActions)[number];
-export type DesktopPermissionId = "screenRecording" | "accessibility" | "eventPosting";
 export type DesktopTestResult = {
   outcome: "passed" | "failed" | "cancelled";
   step?: string;
@@ -18,10 +17,6 @@ export type GatewayDesktopStatus = {
   pendingApplication?: boolean;
   approval: "valid" | "missing" | "unknown";
   availability: "available" | "unavailable" | "unknown";
-  permissions: {
-    id: DesktopPermissionId;
-    state: "granted" | "missing" | "unknown" | "notApplicable";
-  }[];
   lastTest: DesktopTestResult | null;
   actions: DesktopAction[];
 };

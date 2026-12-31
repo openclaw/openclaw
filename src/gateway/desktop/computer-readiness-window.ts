@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { encodePngRgba } from "rastermill";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
-import { resolveSystemBin } from "../../infra/resolve-system-bin.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 
 export function markerBits(field: string) {
@@ -98,109 +97,6 @@ g.gtk_window_present(w)
 g.gtk_main()
 `;
 
-const winForms = String.raw`
-Add-Type -AssemblyName System.Windows.Forms
-$form = New-Object Windows.Forms.Form
-$fixture = [Console]::ReadLine() | ConvertFrom-Json
-$form.Text = $fixture.title
-$cancel = New-Object Windows.Forms.Button
-$cancel.Text = 'Cancel'
-$cancel.Add_Click({$form.Close()})
-$field = New-Object Windows.Forms.TextBox
-$field.Width = 200
-$field.Top = 40
-$field.AccessibleName = $fixture.field
-$marker = New-Object Windows.Forms.PictureBox
-$marker.Top = 80
-$marker.SizeMode = 'AutoSize'
-$marker.Image = [Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($fixture.marker)))
-$form.ClientSize = [Drawing.Size]::new($marker.Image.Width, $form.ClientSize.Height)
-$form.Controls.AddRange(@($cancel, $field, $marker))
-$form.ActiveControl = $cancel
-$form.Add_Shown({if ($cancel.Focused) { [Console]::WriteLine('ready') }})
-$form.Add_Deactivate({$form.Close()})
-$field.Add_Leave({$form.Close()})
-$byte = New-Object byte[] 1
-$inputStream = [Console]::OpenStandardInput()
-$arm = $inputStream.ReadAsync($byte, 0, 1)
-$field.Add_Enter({if (-not $field.Tag) { $form.Close() }})
-$field.Add_MouseDown({
-  if ($field.Tag -eq 'armed' -and $_.Button -eq [Windows.Forms.MouseButtons]::Left) { $field.Tag = 'pressed' }
-})
-$field.Add_TextChanged({if ($field.Focused -and $field.Text -ceq 'ok') { [Console]::WriteLine('verified') }})
-$timer = New-Object Windows.Forms.Timer
-$end = [DateTime]::UtcNow.AddMilliseconds($fixture.windowMs)
-$timer.Interval = 20
-$timer.Add_Tick({
-  if ([DateTime]::UtcNow -ge $end) { $form.Close(); return }
-  if (-not $field.Tag -and $arm.IsCompleted) {
-    if ($arm.IsFaulted -or $arm.IsCanceled -or $arm.Result -ne 1 -or $byte[0] -ne 49 -or -not $cancel.Focused) { $form.Close(); return }
-    $field.Tag = 'armed'
-    [Console]::WriteLine('armed')
-  } elseif ($field.Focused -and $field.Tag -ne 'focused') {
-    if ($field.Tag -eq 'pressed') { [Console]::WriteLine('clicked') } else { [Console]::WriteLine('focused') }
-    $field.Tag = 'focused'
-  }
-})
-$timer.Start()
-[Windows.Forms.Application]::Run($form)
-`;
-
-const appKit = String.raw`
-ObjC.import('AppKit')
-function run(args) {
-  const app = $.NSApplication.sharedApplication
-  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
-  const alert = $.NSAlert.alloc.init
-  alert.messageText = 'Checking desktop control'
-  const cancel = alert.addButtonWithTitle('Cancel')
-  const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 0, 240, 26))
-  field.setAccessibilityLabel(args[1])
-  const image = $.NSImage.alloc.initWithData($.NSData.alloc.initWithBase64EncodedStringOptions(args[2], 0))
-  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, image.size.width, 60))
-  const marker = $.NSImageView.alloc.initWithFrame($.NSMakeRect(0, 36, image.size.width, 22))
-  marker.image = image
-  view.addSubview(marker)
-  view.addSubview(field)
-  alert.accessoryView = view
-  alert.layout
-  const w = alert.window
-  w.title = args[0]
-  w.makeFirstResponder(cancel)
-  app.activateIgnoringOtherApps(true)
-  w.makeKeyAndOrderFront(null)
-  function send(line) { $.NSFileHandle.fileHandleWithStandardOutput.writeData($(line + '\n').dataUsingEncoding($.NSUTF8StringEncoding)) }
-  const end = Date.now() + Number(args[3])
-  const input = $.NSFileHandle.fileHandleWithStandardInput
-  let requested = false, armed = false, pressed = false
-  const observer = $.NSNotificationCenter.defaultCenter.addObserverForNameObjectQueueUsingBlock(
-    $.NSFileHandleDataAvailableNotification, input, null, () => { requested = true })
-  input.waitForDataInBackgroundAndNotify
-  let state = 0
-  while (w.isVisible && Date.now() < end) {
-    const event = app.nextEventMatchingMaskUntilDateInModeDequeue($.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(0.02), $.NSDefaultRunLoopMode, true)
-    if (event && !event.isNil()) {
-      if (armed && event.type === $.NSEventTypeLeftMouseDown && event.windowNumber === w.windowNumber) {
-        pressed = field.mouseInRect(field.convertPointFromView(event.locationInWindow, null), field.bounds)
-      }
-      app.sendEvent(event)
-    }
-    if (state && !w.isKeyWindow) return
-    const editing = Boolean(field.currentEditor && !field.currentEditor.isNil())
-    if (!state && w.isKeyWindow && !editing) { send('ready'); state = 1 }
-    else if (state === 1 && editing) {
-      if (!armed) return
-      send(pressed ? 'clicked' : 'focused'); state = 2
-    } else if (state === 1 && requested && !armed) {
-      if (ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input.availableData, $.NSUTF8StringEncoding)) !== '1') return
-      armed = true; send('armed')
-    }
-    else if (state >= 2 && !editing) return
-    else if (state === 2 && ObjC.unwrap(field.currentEditor.string) === 'ok') { send('verified'); state = 3 }
-  }
-}
-`;
-
 export function openReadinessWindow(
   {
     title,
@@ -216,48 +112,25 @@ export function openReadinessWindow(
   const windowMs = readinessMs + 5_000;
   const env: NodeJS.ProcessEnv = resolveDiagnosticProcessEnv(session);
   const marker = markerImage(field);
-  const launch = () => {
-    switch (process.platform) {
-      case "linux":
-        for (const name of [
-          "DISPLAY",
-          "XAUTHORITY",
-          "XDG_RUNTIME_DIR",
-          "XDG_SESSION_TYPE",
-          "WAYLAND_DISPLAY",
-          "DBUS_SESSION_BUS_ADDRESS",
-          "GDK_BACKEND",
-        ]) {
-          env[name] = session[name];
-        }
-        return spawn(
-          "/usr/bin/python3",
-          ["-I", "-c", gtk, title, field, marker, String(windowMs)],
-          { env },
-        );
-      case "darwin":
-        return spawn(
-          "/usr/bin/osascript",
-          ["-l", "JavaScript", "-e", appKit, title, field, marker, String(windowMs)],
-          {
-            env,
-          },
-        );
-      case "win32": {
-        const shell = resolveSystemBin("powershell.exe");
-        if (!shell) {
-          throw new Error("Windows PowerShell unavailable");
-        }
-        return spawn(shell, ["-NoProfile", "-NonInteractive", "-STA", "-Command", winForms], {
-          windowsHide: true,
-          env,
-        });
-      }
-      default:
-        throw new Error("Unsupported desktop");
-    }
-  };
-  const child = launch();
+  if (process.platform !== "linux") {
+    throw new Error("Unsupported desktop");
+  }
+  for (const name of [
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "GDK_BACKEND",
+  ]) {
+    env[name] = session[name];
+  }
+  const child = spawn(
+    "/usr/bin/python3",
+    ["-I", "-c", gtk, title, field, marker, String(windowMs)],
+    { env },
+  );
   const lost = new AbortController();
   const ready = createDeferredCore();
   const armed = createDeferredCore();
@@ -272,9 +145,6 @@ export function openReadinessWindow(
   });
   child.stdin.on("error", () => lost.abort());
   child.stderr.resume();
-  if (process.platform === "win32") {
-    child.stdin.write(JSON.stringify({ title, field, marker, windowMs }) + "\n");
-  }
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line === "ready") {
       ready.resolve();

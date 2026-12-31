@@ -23,7 +23,7 @@ openclaw configure --section gateway --section daemon
 
 `--section` can be repeated. Sections: `workspace`, `model`, `memory`, `web`, `gateway`, `desktop`, `daemon`, `channels`, `plugins`, `skills`, `health`.
 
-On the Gateway computer, run `openclaw configure --section desktop` to set up, retest, or turn off [desktop control](/nodes/computer-use#gateway-desktop).
+On the Linux Gateway computer with a local X11 session, run `openclaw configure --section desktop` to set up, retest, or turn off [desktop control](/nodes/computer-use#gateway-desktop).
 
 The command stops if the CLI and the local Gateway use different state or config paths. If it only warns, check the service with `openclaw gateway status --deep`.
 

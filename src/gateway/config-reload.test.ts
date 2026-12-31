@@ -1870,6 +1870,9 @@ describe("startGatewayConfigReloader", () => {
 
   it("keeps a passive desktop read current while the same Off commit settles", async () => {
     const { createGatewayComputerService } = await import("./desktop/computer-service.js");
+    using _ = vi
+      .spyOn(await import("./desktop/computer-target.js"), "desktopSetupSupported")
+      .mockResolvedValue(true);
     const consent = await import("./desktop/computer-consent.js");
     const { createEmptyPluginRegistry } = await import("../plugins/registry.js");
     const registry = createEmptyPluginRegistry();
@@ -1913,6 +1916,9 @@ describe("startGatewayConfigReloader", () => {
 
   it("projects accepted desktop settings without applying a reload-off candidate", async () => {
     const { createGatewayComputerService } = await import("./desktop/computer-service.js");
+    using _ = vi
+      .spyOn(await import("./desktop/computer-target.js"), "desktopSetupSupported")
+      .mockResolvedValue(true);
     const consent = await import("./desktop/computer-consent.js");
     const { createEmptyPluginRegistry } = await import("../plugins/registry.js");
     const initialConfig: OpenClawConfig = {

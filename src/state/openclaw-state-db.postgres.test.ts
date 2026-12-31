@@ -124,13 +124,6 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     "Registered historical shared-state schema",
   );
   const eager = expectDefined(source.postgres, "Historical PostgreSQL DDL");
-  for (const name of ["idx_state_leases_expiry", "idx_meeting_transcript_sessions_id"]) {
-    const index = expectDefined(
-      eager.match(new RegExp('CREATE INDEX "' + name + '" [^;]+;', "u"))?.[0],
-      name,
-    );
-    await client.query(index);
-  }
   for (const table of [
     "operator_approvals",
     "worker_environments",
@@ -588,6 +581,48 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
     }
   });
 
+  it.each([
+    { floor: OPENCLAW_STATE_SCHEMA_VERSION - 1, readerFloor: OPENCLAW_STATE_SCHEMA_VERSION - 1 },
+    { floor: null, readerFloor: undefined },
+  ])("reports minimum reader $floor of a PostgreSQL store to an older target", async (row) => {
+    const directory = tempDirs.make("state-reader-floor-postgres-");
+    const pathname = path.join(directory, "state.sqlite");
+    const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
+    installPostgresStateFixture(connection!, "state_reader_floor");
+    const client = new pg.Client({ connectionString: connection });
+    await client.connect();
+    let namespace: string | undefined;
+    const older = OPENCLAW_STATE_SCHEMA_VERSION - 1;
+    try {
+      namespace = withEngineStoreAdmission(
+        () => getPostgresPhysicalFacts(openOpenClawStateDatabase(options).db)?.namespace,
+      );
+      expect(namespace).toBeDefined();
+      closeOpenClawStateDatabaseForTest();
+      retireSqliteDatabaseAdmissionForPath(pathname);
+      await client.query(
+        `ALTER TABLE "${namespace}".openclaw_schema_meta ADD COLUMN IF NOT EXISTS min_reader BIGINT`,
+      );
+      await client.query(`UPDATE "${namespace}".openclaw_schema_meta SET min_reader = $1`, [
+        row.floor,
+      ]);
+      const read = await executeExistingOpenClawStateRead(
+        options,
+        {
+          type: "stateBootstrap.inspect",
+          input: { pathname, supportedVersion: older, purpose: "maintenance", scope: "state" },
+        },
+        { current: true },
+      );
+      const incompatible = read?.inspection.schemas.incompatible;
+      expect(incompatible).toMatchObject([{ kind: "state", supportedVersion: older }]);
+      expect(incompatible?.[0]?.readerFloor).toBe(row.readerFloor);
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(pathname);
+      await cleanupPostgresStateFixture(client, pathname, namespace);
+    }
+  });
+
   it("leaves healthy Doctor journal and registry state alone and refuses native repairs", async () => {
     const directory = tempDirs.make("state-doctor-postgres-");
     const env = { ...process.env, OPENCLAW_STATE_DIR: directory };
@@ -998,7 +1033,7 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       expect(restart.namespace).toBe(cold.namespace);
       expect(restart.admissionId).not.toBe(cold.admissionId);
       await client.query(`UPDATE "${namespace}".schema_meta SET schema_version = $1`, [
-        OPENCLAW_STATE_SCHEMA_VERSION + 1,
+        OPENCLAW_STATE_SCHEMA_VERSION + 2,
       ]);
       await expect(run("restart")).rejects.toThrow("PostgreSQL state metadata mismatch");
       await client.query(`DROP TABLE "${namespace}".secret_store_entries`);

@@ -6,6 +6,11 @@ import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-d
 import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
 import { listOrphanAgentDirs } from "../../commands/doctor-state-integrity.orphan-dirs.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import {
+  readMainDatabasePosixLocks,
+  readSqliteShmPosixLocks,
+} from "../../infra/sqlite-posix-locks.test-support.js";
+import * as snapshots from "../../infra/sqlite-snapshot-source.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -264,6 +269,97 @@ it("does not list an unused folder that belongs to an agent with its own databas
   expect(note).not.toHaveBeenCalled();
   fs.rmSync(path.join(agentsDir, "ext"), { recursive: true });
   expect(listFolders(stateDir)).toEqual(["formerext"]);
+});
+
+it("keeps listing the folder while a rollback journal is left next to its database", async () => {
+  const { stateDir, database } = await createDatabases({ formerext: "ext", ext: "ext" });
+  expect(listFolders(stateDir)).toEqual(["ext"]);
+  fs.writeFileSync(`${database}-journal`, "unfinished");
+  expect(listFolders(stateDir)).toEqual(["ext", "formerext"]);
+});
+
+it.each([
+  { state: "open", copies: 0 },
+  { state: "left behind by a crash", copies: 0 },
+  { state: "left behind without its -shm file", copies: 1 },
+])(
+  "skips the folder and starts when the last chat was deleted only in the log, database $state",
+  async ({ state, copies }) => {
+    const { env, stateDir, database } = await createDatabases({ formerext: "ext", ext: "ext" });
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
+    writeConfig(stateDir, cfg);
+    addRow(database);
+    const writer = openNodeSqliteDatabase(database);
+    writer.exec("PRAGMA wal_autocheckpoint = 0; DELETE FROM later");
+    if (state !== "open") {
+      const files = ["", "-wal", ...(copies ? [] : ["-shm"])].map(
+        (suffix) => [database + suffix, fs.readFileSync(database + suffix)] as const,
+      );
+      writer.close();
+      fs.rmSync(`${database}-shm`, { force: true });
+      files.forEach(([file, content]) => fs.writeFileSync(file, content));
+    }
+    const readState = () =>
+      fs
+        .readdirSync(path.dirname(database))
+        .map((name) => [
+          name,
+          state === "open" || fs.readFileSync(path.join(path.dirname(database), name), "hex"),
+        ]);
+    const readLocks = () =>
+      process.platform === "win32"
+        ? []
+        : [...readMainDatabasePosixLocks(database), ...readSqliteShmPosixLocks(database + "-shm")];
+    const locks = state === "open" ? readLocks() : [];
+    const before = readState();
+    const copy = vi.spyOn(snapshots, "openSqliteReadOnlyDatabase");
+    try {
+      expect(listFolders(stateDir)).toEqual(["ext"]);
+      expect(copy).toHaveBeenCalledTimes(copies);
+    } finally {
+      copy.mockRestore();
+    }
+    if (state === "open") {
+      expect(readLocks()).toEqual(locks);
+      expect(process.platform === "win32" || locks.length > 0).toBe(true);
+    }
+    expect(readState()).toEqual(before);
+    await runSessionStartupMigration({ cfg, env, log: { info: vi.fn(), warn: vi.fn() } });
+    if (state === "open") {
+      writer.close();
+    }
+  },
+);
+
+it("creates no files next to the databases while it checks the folders", async () => {
+  const { stateDir, agentsDir } = await createDatabases({ ext: "ext", formerext: "ext" });
+  const files = () =>
+    ["ext", "formerext"].map((id) => fs.readdirSync(path.join(agentsDir, id, "agent")));
+  const before = files();
+  expect(listFolders(stateDir)).toEqual(["ext"]);
+  expect(files()).toEqual(before);
+});
+
+it.each([
+  { layout: "a file", linked: false },
+  { layout: "a link", linked: true },
+])("keeps listing the folder when its chat is only in the log of $layout", async ({ linked }) => {
+  const { stateDir, database } = await createDatabases({ formerext: "ext", ext: "ext" });
+  const folder = linked ? path.join(stateDir, "elsewhere") : path.dirname(database);
+  if (linked) {
+    fs.mkdirSync(folder);
+    fs.renameSync(database, path.join(folder, "openclaw-agent.sqlite"));
+    fs.symlinkSync(path.join(folder, "openclaw-agent.sqlite"), database);
+    expect(listFolders(stateDir)).toEqual(["ext"]);
+  }
+  using writer = openNodeSqliteDatabase(path.join(folder, "openclaw-agent.sqlite"));
+  writer.exec(
+    "PRAGMA wal_autocheckpoint = 0; CREATE TABLE later (id); INSERT INTO later VALUES (1)",
+  );
+  const before = fs.readdirSync(folder);
+  expect(before).toContain("openclaw-agent.sqlite-wal");
+  expect(listFolders(stateDir)).toEqual(["ext", "formerext"]);
+  expect(fs.readdirSync(folder)).toEqual(before);
 });
 
 it("keeps listing the folder when it holds a chat", async () => {

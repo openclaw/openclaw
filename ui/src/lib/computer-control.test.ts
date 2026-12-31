@@ -91,7 +91,7 @@ it.each([
   ]);
 });
 
-it.each(["setup", "test", "repair", "off"] as const)(
+it.each(["setup", "test", "off"] as const)(
   "keeps %s failure context on an immediate error",
   async (action) => {
     const request = vi.fn(async (method: string) =>

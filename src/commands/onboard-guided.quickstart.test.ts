@@ -63,6 +63,9 @@ describe("runGuidedOnboarding quick start", () => {
   );
 
   it("quick start restores stdin before foreground launch", async () => {
+    using _ = vi
+      .spyOn(await import("../gateway/desktop/computer-target.js"), "desktopSetupSupported")
+      .mockResolvedValue(true);
     const plain = vi.fn(async () => {});
     const prompter = createWizardPrompter({ plain }, { selectValues: ["quick", "one"] });
     const deps = setupDeps({
@@ -285,6 +288,9 @@ describe("runGuidedOnboarding quick start", () => {
   );
 
   it("custom setup keeps telemetry, first-agent, access, and provider choices in order", async () => {
+    using _ = vi
+      .spyOn(await import("../gateway/desktop/computer-target.js"), "desktopSetupSupported")
+      .mockResolvedValue(true);
     const prompter = createWizardPrompter(
       { text: vi.fn(async () => "helper"), confirm: vi.fn(async () => true) },
       { selectValues: ["custom", "one", "full"] },

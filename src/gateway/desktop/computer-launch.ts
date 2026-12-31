@@ -21,7 +21,6 @@ export function computerWorkerProfileEnv(env: NodeJS.ProcessEnv) {
       "desktop.readiness-cleanup",
       "desktop.linux-session",
       "desktop.x11-probe",
-      "desktop.windows-console",
     ]) {
       const value = resolveTimeoutMs(key, 0, {}, env);
       if (value) {
@@ -37,6 +36,6 @@ export function computerWorkerProfileEnv(env: NodeJS.ProcessEnv) {
 
 export type NativeComputerLaunch = { argv: string[]; env: NodeJS.ProcessEnv };
 export type PreparedComputerLaunch = NativeComputerLaunch & {
-  cleanup?: (exit?: { acknowledged: boolean; workerPid?: number }) => Promise<void>;
+  cleanup?: () => Promise<void>;
   assertLogin?: (signal?: AbortSignal) => Promise<void>;
 };

@@ -164,10 +164,6 @@ const desktopStatus = {
     target: "none",
     approval: "missing",
     availability: "unavailable",
-    permissions: ["accessibility", "screenRecording", "eventPosting"].map((id) => ({
-      id,
-      state: "notApplicable",
-    })),
     actions: ["setup"],
     lastTest: null,
   },
@@ -195,88 +191,93 @@ const pendingDesktop = {
   lastTest: { outcome: "passed", atMs: 1000 },
 };
 
-it("keeps pending desktop guidance on reopening Settings until runtime catches up", async () => {
-  const idle = { ...pendingDesktop, pendingApplication: undefined };
-  const status = vi
-    .fn()
-    .mockResolvedValueOnce({ desktop: pendingDesktop })
-    .mockResolvedValue({ desktop: idle });
-  const current = source(
-    createTestGatewayClient(async (method: string) =>
-      method === "computer.status" ? status() : deviceSystemInfo,
-    ),
-  );
+const activeDesktop = {
+  desktop: {
+    ...desktopStatus.desktop,
+    selection: "on",
+    target: "interactive",
+    approval: "valid",
+    availability: "available",
+    actions: ["test", "off"],
+  },
+};
+const offDesktop = { desktop: { ...desktopStatus.desktop, selection: "off" } };
+
+async function mountDesktop(
+  status: () => unknown,
+  wizard: {
+    start?: (params: unknown) => unknown;
+    next?: (params: unknown) => unknown;
+    cancel?: () => unknown;
+  } = {},
+) {
+  const request = vi.fn(async (method: string, params?: unknown) => {
+    switch (method) {
+      case "computer.status":
+        return status();
+      case "wizard.start":
+        return wizard.start?.(params);
+      case "wizard.next":
+        return wizard.next?.(params);
+      case "wizard.cancel":
+        return wizard.cancel?.();
+      default:
+        return deviceSystemInfo;
+    }
+  });
+  const current = source(createTestGatewayClient(request));
   publish(current, { hello: desktopHello("operator.admin") });
   const { page } = await mount(current.gateway);
-  await waitForPage(() => expect(findButton(page, "Turn off")?.disabled).toBe(false));
-  expect(page.textContent).toContain("restart the Gateway");
-  expect(page.textContent).not.toContain("On · Availability unknown");
-  expect(findButton(page, "Enable")).toBeUndefined();
-  findButton(page, "Refresh Computer Control")!.click();
-  await waitForPage(() => expect(page.textContent).toContain("On · Availability unknown"));
-  expect(page.textContent).not.toContain("restart the Gateway");
-  expect(status).toHaveBeenCalledTimes(2);
-});
+  const button = (label: string) => findButton(page, label);
+  const click = async (label: string) => {
+    await waitForPage(() => expect(button(label)?.disabled).toBe(false));
+    button(label)!.click();
+  };
+  return { page, current, request, button, click };
+}
 
-it.each(["unknown", "missing"])(
-  "shows pending Mac changes with %s approval on reopening",
-  async (approval) => {
-    const missing = approval === "missing";
+function confirmOff() {
+  return {
+    sessionId: "stop",
+    done: false,
+    step: { id: "off", type: "confirm", message: "Turn off Studio?" },
+  };
+}
+
+it.each(["valid", "unknown", "missing", "disabling"])(
+  "reconciles pending desktop access after reopening Settings: %s",
+  async (state) => {
+    const disabling = state === "disabling";
+    const missing = state === "missing";
+    const desktop = disabling
+      ? { ...pendingDesktop, lastTest: null, availability: "available", actions: ["setup", "off"] }
+      : { ...pendingDesktop, approval: state, actions: [missing ? "setup" : "test", "off"] };
     const status = vi
       .fn()
-      .mockResolvedValueOnce({
-        desktop: {
-          ...pendingDesktop,
-          platform: "darwin",
-          approval,
-          actions: [missing ? "setup" : "test", "off"],
-        },
-      })
-      .mockResolvedValue({
-        desktop: { ...pendingDesktop, platform: "darwin", pendingApplication: undefined },
-      });
-    const current = source(
-      createTestGatewayClient(async (method: string) =>
-        method === "computer.status" ? status() : deviceSystemInfo,
-      ),
-    );
-    publish(current, { hello: desktopHello("operator.admin") });
-    const { page } = await mount(current.gateway);
-    await waitForPage(() => expect(findButton(page, "Turn off")?.disabled).toBe(false));
-    expect(findButton(page, missing ? "Enable" : "Test again")?.disabled).toBe(false);
-    expect(page.textContent).toContain(missing ? "needs approval" : "Approval not verified");
-    expect(page.textContent).toContain("may still be active");
+      .mockResolvedValueOnce({ desktop })
+      .mockResolvedValue({ desktop: { ...pendingDesktop, pendingApplication: undefined } });
+    const { page, button, click } = await mountDesktop(status);
+    await waitForPage(() => expect(button("Turn off")?.disabled).toBe(false));
     expect(page.textContent).toContain("restart the Gateway");
+    expect(page.textContent).not.toContain("On · Availability unknown");
     expect(page.textContent).not.toContain("Ask an agent");
-    findButton(page, "Refresh Computer Control")!.click();
+    if (state === "valid") {
+      expect(button("Enable")).toBeUndefined();
+    } else {
+      expect(page.textContent).toContain("may still be active");
+      if (disabling) {
+        expect(page.textContent).not.toContain("Unavailable");
+        return;
+      }
+      expect(button(missing ? "Enable" : "Test again")?.disabled).toBe(false);
+      expect(page.textContent).toContain(missing ? "needs approval" : "Approval not verified");
+    }
+    await click("Refresh Computer Control");
     await waitForPage(() => expect(page.textContent).toContain("On · Availability unknown"));
     expect(page.textContent).not.toContain("restart the Gateway");
+    expect(status).toHaveBeenCalledTimes(2);
   },
 );
-
-it("warns about effective access while a provider disablement is pending", async () => {
-  const current = source(
-    createTestGatewayClient(async (method: string) =>
-      method === "computer.status"
-        ? {
-            desktop: {
-              ...pendingDesktop,
-              lastTest: null,
-              availability: "available",
-              actions: ["setup", "off"],
-            },
-          }
-        : deviceSystemInfo,
-    ),
-  );
-  publish(current, { hello: desktopHello("operator.admin") });
-  const { page } = await mount(current.gateway);
-  await waitForPage(() => expect(findButton(page, "Turn off")?.disabled).toBe(false));
-  expect(page.textContent).toContain("may still be active");
-  expect(page.textContent).toContain("restart the Gateway");
-  expect(page.textContent).not.toContain("Unavailable");
-  expect(page.textContent).not.toContain("Ask an agent");
-});
 
 const receiptStates = [
   "stale",
@@ -289,7 +290,7 @@ const receiptStates = [
   "interrupted",
   "remote-off",
   "pending-replacement",
-  "pending-windows",
+  "pending-unknown",
   "untested",
   "refused",
   "idle",
@@ -333,9 +334,9 @@ it.each(receiptStates)(
         },
       });
     }
-    if (state === "pending-windows") {
+    if (state === "pending-unknown") {
       readStatus.mockResolvedValueOnce({
-        desktop: { ...pendingDesktop, platform: "win32", approval: "unknown" },
+        desktop: { ...pendingDesktop, platform: "linux", approval: "unknown" },
       });
     }
     if (state === "pending-replacement") {
@@ -369,11 +370,7 @@ it.each(receiptStates)(
           options: [{ label: "Allow and test", value: "allow" }],
         },
       })
-      .mockResolvedValue({
-        sessionId: "stop",
-        done: false,
-        step: { id: "off", type: "confirm", message: "Turn off Studio?" },
-      });
+      .mockResolvedValue(confirmOff());
     const next = vi
       .fn()
       .mockResolvedValueOnce(
@@ -388,24 +385,11 @@ it.each(receiptStates)(
             ? { done: true, status: "error", desktopOutcome: "unknown" }
             : { done: true, desktopOutcome: "unknown" },
       );
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      switch (method) {
-        case "computer.status":
-          return readStatus();
-        case "wizard.start":
-          return start(params);
-        case "wizard.next":
-          return next(params);
-        case "wizard.cancel":
-          return { desktopOutcome: "saved" };
-        default:
-          return deviceSystemInfo;
-      }
+    const { page, current, button } = await mountDesktop(readStatus, {
+      start,
+      next,
+      cancel: () => ({ desktopOutcome: "saved" }),
     });
-    const current = source(createTestGatewayClient(request));
-    publish(current, { hello: desktopHello("operator.admin") });
-    const { page } = await mount(current.gateway);
-    const button = (label: string) => findButton(page, label);
     const revoke = "Turn off Gateway desktop control";
     await waitForPage(() => expect(button("Enable")).toBeDefined());
     button("Enable")!.click();
@@ -441,7 +425,7 @@ it.each(receiptStates)(
       expect(page.textContent).not.toContain("Ask an agent");
       expect(page.textContent).not.toContain("restart the Gateway");
     }
-    if (state === "pending-windows") {
+    if (state === "pending-unknown") {
       await waitForPage(() => expect(page.textContent).toContain("Approval not verified"));
       expect(page.textContent).toContain("may still be active");
       expect(page.textContent).toContain("restart the Gateway");
@@ -526,17 +510,8 @@ it.each(receiptStates)(
 it.each(["off", "on"])(
   "resolves an interrupted Off only on definitive explicit refresh: %s",
   async (selection) => {
-    const on = {
-      desktop: {
-        ...desktopStatus.desktop,
-        selection: "on",
-        target: "interactive",
-        approval: "valid",
-        availability: "available",
-        actions: ["test", "off"],
-      },
-    };
-    const off = { desktop: { ...desktopStatus.desktop, selection: "off" } };
+    const on = activeDesktop;
+    const off = offDesktop;
     const status = vi
       .fn()
       .mockResolvedValueOnce(on)
@@ -547,30 +522,10 @@ it.each(["off", "on"])(
         desktop: { ...on.desktop, approval: "missing", actions: ["setup", "off"] },
       })
       .mockResolvedValueOnce(selection === "off" ? off : on);
-    const current = source(
-      createTestGatewayClient(async (method: string) => {
-        if (method === "computer.status") {
-          return status();
-        }
-        if (method === "wizard.start") {
-          return {
-            sessionId: "stop",
-            done: false,
-            step: { id: "off", type: "confirm", message: "Disable Studio?" },
-          };
-        }
-        if (method === "wizard.next") {
-          return { done: true, status: "error", desktopOutcome: "unknown" };
-        }
-        return deviceSystemInfo;
-      }),
-    );
-    publish(current, { hello: desktopHello("operator.admin") });
-    const { page } = await mount(current.gateway);
-    const click = async (label: string) => {
-      await waitForPage(() => expect(findButton(page, label)?.disabled).toBe(false));
-      findButton(page, label)!.click();
-    };
+    const { page, click } = await mountDesktop(status, {
+      start: confirmOff,
+      next: () => ({ done: true, status: "error", desktopOutcome: "unknown" }),
+    });
     await click("Turn off");
     await click("Yes");
     const warning = "The result is uncertain";
@@ -605,16 +560,7 @@ it.each([
   "retries failed Turn off without reporting a failed desktop test: %s %s",
   async (target, failure) => {
     const cleanup = target !== "interactive";
-    const on = {
-      desktop: {
-        ...desktopStatus.desktop,
-        selection: "on",
-        target: "interactive",
-        approval: "valid",
-        availability: "available",
-        actions: ["test", "off"],
-      },
-    };
+    const on = activeDesktop;
     const initial = cleanup
       ? { desktop: { ...desktopStatus.desktop, target, actions: ["off"] } }
       : on;
@@ -641,33 +587,11 @@ it.each([
         status: "done",
         desktopOutcome: cleanup ? "cleared" : "off",
       });
-    const current = source(
-      createTestGatewayClient(async (method: string) => {
-        if (method === "computer.status") {
-          return status();
-        }
-        if (method === "wizard.start") {
-          return {
-            sessionId: "stop",
-            done: false,
-            step: { id: "off", type: "confirm", message: "Confirm?" },
-          };
-        }
-        if (method === "wizard.next") {
-          return next();
-        }
-        if (method === "wizard.cancel") {
-          return { desktopOutcome: "unchanged" };
-        }
-        return deviceSystemInfo;
-      }),
-    );
-    publish(current, { hello: desktopHello("operator.admin") });
-    const { page } = await mount(current.gateway);
-    const click = async (label: string) => {
-      await waitForPage(() => expect(findButton(page, label)?.disabled).toBe(false));
-      findButton(page, label)!.click();
-    };
+    const { page, click } = await mountDesktop(status, {
+      start: confirmOff,
+      next: () => next(),
+      cancel: () => ({ desktopOutcome: "unchanged" }),
+    });
     const revoke =
       target === "manual"
         ? "Revoke local desktop access"
@@ -721,23 +645,9 @@ it("keeps a cleared receipt distinct from an unavailable status and a failed sta
     .mockRejectedValueOnce(new Error("UNAVAILABLE"))
     .mockResolvedValueOnce(desktopStatus)
     .mockRejectedValue(new Error("offline"));
-  const current = source(
-    createTestGatewayClient(async (method: string) => {
-      if (method === "computer.status") {
-        return status();
-      }
-      if (method === "wizard.start") {
-        return { sessionId: "cleanup", done: true, desktopOutcome: "cleared" };
-      }
-      return deviceSystemInfo;
-    }),
-  );
-  publish(current, { hello: desktopHello("operator.admin") });
-  const { page } = await mount(current.gateway);
-  const click = async (label: string) => {
-    await waitForPage(() => expect(findButton(page, label)?.disabled).toBe(false));
-    findButton(page, label)!.click();
-  };
+  const { page, click } = await mountDesktop(status, {
+    start: () => ({ sessionId: "cleanup", done: true, desktopOutcome: "cleared" }),
+  });
   await click("Revoke local desktop access");
   await waitForPage(() => expect(page.textContent).toContain("Local desktop approval cleared."));
   expect(page.textContent).not.toContain("Check the Gateway connection");
@@ -783,17 +693,7 @@ it.each(offStates)(
     if (state === "pending") {
       readStatus.mockReturnValueOnce(pending.promise);
     }
-    const enabled = {
-      desktop: {
-        ...desktopStatus.desktop,
-        platform: "darwin",
-        target: "interactive",
-        selection: "on",
-        approval: "valid",
-        availability: "available",
-        actions: ["test", "repair", "off"],
-      },
-    };
+    const enabled = activeDesktop;
     if (state === "stale-on") {
       readStatus.mockResolvedValueOnce(enabled).mockResolvedValueOnce(enabled);
     }
@@ -816,26 +716,10 @@ it.each(offStates)(
     if (state === "incomplete") {
       readStatus.mockResolvedValueOnce({ desktop: { ...applied.desktop, actions: ["off"] } });
     }
-    const current = source(
-      createTestGatewayClient(async (method: string) => {
-        if (method === "computer.status") {
-          return readStatus();
-        }
-        if (method === "wizard.start") {
-          return {
-            sessionId: "stop",
-            done: false,
-            step: { id: "off", type: "confirm", message: "Disable Studio?" },
-          };
-        }
-        if (method === "wizard.next") {
-          return { done: true, desktopOutcome: "off" };
-        }
-        return deviceSystemInfo;
-      }),
-    );
-    publish(current, { hello: desktopHello("operator.admin") });
-    const { page } = await mount(current.gateway);
+    const { page } = await mountDesktop(readStatus, {
+      start: confirmOff,
+      next: () => ({ done: true, desktopOutcome: "off" }),
+    });
     await waitForPage(() => expect(findButton(page, "Revoke local desktop access")).toBeDefined());
     expect(page.textContent).toContain("does not stop an external driver");
     expect(page.textContent).not.toContain("Not set up");
@@ -883,7 +767,7 @@ it.each(offStates)(
     if (state === "applied" || reenabled) {
       expect(page.textContent).not.toContain("The desktop check failed");
       await waitForPage(() => expect(findButton(page, "Test again")).toBeDefined());
-      expect(findButton(page, "Repair")).toBeDefined();
+      expect(findButton(page, "Repair")).toBeUndefined();
       expect(page.textContent).toContain("On · Available");
       expect(page.textContent).not.toContain(success);
     }
@@ -891,22 +775,13 @@ it.each(offStates)(
 );
 
 it("retires Computer Control consent when admin access is revoked on the same connection", async () => {
-  const request = vi.fn(async (method: string) => {
-    if (method === "computer.status") {
-      return desktopStatus;
-    }
-    if (method === "wizard.start") {
-      return {
-        sessionId: "desktop-check",
-        done: false,
-        step: { type: "confirm", id: "consent", message: "Allow control of Studio?" },
-      };
-    }
-    return deviceSystemInfo;
+  const { page, current, request } = await mountDesktop(() => desktopStatus, {
+    start: () => ({
+      sessionId: "desktop-check",
+      done: false,
+      step: { type: "confirm", id: "consent", message: "Allow control of Studio?" },
+    }),
   });
-  const current = source(createTestGatewayClient(request));
-  publish(current, { hello: desktopHello("operator.admin") });
-  const { page } = await mount(current.gateway);
   await waitForPage(() => expect(findButton(page, "Enable")).toBeDefined());
   expect(page.textContent).toContain("Agents with the computer tool");
   expect(page.textContent).not.toContain("No compatible interactive desktop");

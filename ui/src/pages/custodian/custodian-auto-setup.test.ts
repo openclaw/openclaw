@@ -147,10 +147,6 @@ it("offers Computer Control once after local activation, before the greeting", a
         target: "none",
         approval: "missing",
         availability: "unavailable",
-        permissions: ["accessibility", "screenRecording", "eventPosting"].map((id) => ({
-          id,
-          state: "notApplicable",
-        })),
         actions: ["setup"],
         lastTest: null,
       },

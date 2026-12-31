@@ -347,81 +347,13 @@ it.each([
   }
 });
 
-it("projects only explicit desktop onboarding waits to local Mac administrators", async () => {
-  const configured = {
-    "desktop.mac-onboarding-status": 250,
-    "desktop.mac-onboarding-reconnect": 16000,
-    "desktop.mac-onboarding-start": 50000,
-    "desktop.mac-onboarding-next": 1400000,
-    "desktop.mac-onboarding-cancel": 15000,
-    "desktop.mac-onboarding-cancel-reconnect": 2000,
-  };
-  vi.stubEnv("OPENCLAW_TIMEOUTS", '{"desktop.mac-onboarding-status":987,"other":321}');
-  try {
-    const send = async (
-      id: string,
-      admin: boolean,
-      kind: string,
-      timeouts?: Record<string, number>,
-    ) => {
-      const base = createFailedHelloContext(async () => {});
-      const scopes = admin ? ["operator.admin"] : ["operator.read"];
-      const context = {
-        ...base,
-        handler: { ...base.handler, ingressAttribution: { kind } },
-        configSnapshot: { timeouts },
-        connectParams: {
-          ...base.connectParams,
-          scopes,
-          client: { ...base.connectParams.client, id, mode: "ui" },
-        },
-      };
-      const state = {
-        resolvedAuth: { mode: "none" },
-        authResult: { ok: true, method: "none" },
-        authMethod: "none",
-        role: "operator",
-        scopes,
-        bootstrapDeviceTokens: [],
-      };
-      await sendGatewayHello(context as never, state as never, {});
-      const frame = context.sendFrame.mock.calls[0]?.[0];
-      if (!frame || typeof frame !== "object" || !("payload" in frame)) {
-        throw new Error("No hello payload");
-      }
-      const serialized = JSON.stringify(frame.payload);
-      const wire: unknown = JSON.parse(serialized);
-      if (!Value.Check(HelloOkSchema, wire)) {
-        throw new Error("Invalid hello response");
-      }
-      return wire.policy.desktopOnboardingTimeouts;
-    };
-    const mac = "openclaw-macos";
-    const local = "direct-local";
-    expect(await send(mac, true, local, { ...configured, other: 123 })).toEqual(configured);
-    expect(await send(mac, true, local)).toEqual({ "desktop.mac-onboarding-status": 987 });
-    expect(await send(mac, false, local, configured)).toBeUndefined();
-    expect(await send(mac, true, "openclaw-id-tunnel", configured)).toBeUndefined();
-    expect(await send("openclaw-ios", true, local, configured)).toBeUndefined();
-    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
-    expect(await send(mac, true, local)).toBeUndefined();
-    expect(
-      await send(mac, true, local, {
-        "desktop.mac-onboarding-status": 0,
-        "desktop.mac-onboarding-start": 2147000001,
-      }),
-    ).toBeUndefined();
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
-
 it("emits legacy, full and compact feature catalogs through the hello response", async () => {
   const sendHello = async (
     helloFeatureCatalogRevision?: string,
     caps?: string[],
     browser = false,
     controlUi?: { enabled?: boolean; root?: string },
+    scopes: string[] = [],
   ) => {
     const base = createFailedHelloContext(async () => {});
     const context = {
@@ -442,7 +374,7 @@ it("emits legacy, full and compact feature catalogs through the hello response",
       authResult: { ok: true, method: "none" },
       authMethod: "none",
       role: "operator",
-      scopes: [],
+      scopes,
       bootstrapDeviceTokens: [],
     };
     await sendGatewayHello(context as never, state as never, {});
@@ -461,6 +393,18 @@ it("emits legacy, full and compact feature catalogs through the hello response",
     ).toEqual([]);
     return payload;
   };
+  using mode = vi
+    .spyOn(await import("../../desktop/computer-target.js"), "desktopAccessMode")
+    .mockResolvedValue(undefined);
+  const desktopCaps = async () =>
+    (
+      await sendHello(undefined, [], true, undefined, ["operator.admin"])
+    ).features.capabilities?.filter((cap) => cap.startsWith("computer-desktop-"));
+  expect(await desktopCaps()).toEqual([]);
+  mode.mockResolvedValue("setup");
+  expect(await desktopCaps()).toEqual(["computer-desktop-setup-v1"]);
+  mode.mockResolvedValue("off");
+  expect(await desktopCaps()).toEqual(["computer-desktop-revoke-v1"]);
   const legacy = await sendHello();
   const parts = "session-reply-parts-v1";
   expect((await sendHello("", [parts])).features.capabilities).not.toContain(parts);
@@ -472,7 +416,6 @@ it("emits legacy, full and compact feature catalogs through the hello response",
   expect(legacy.features).toMatchObject({ methods: ["chat.history"], events: ["chat"] });
 
   expect(full.features.capabilities).toContain("control-ui-dashboard-panels");
-  expect(full.features.capabilities).toContain("computer-desktop-setup-v1");
   for (const controlUi of [{ enabled: false }, { root: "/custom-ui" }]) {
     const other = await sendHello(catalogRevision, undefined, false, controlUi);
     expect(other.features.capabilities).not.toContain("control-ui-dashboard-panels");

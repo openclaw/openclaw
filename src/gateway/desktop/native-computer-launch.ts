@@ -7,10 +7,6 @@ import {
   type NativeComputerLaunch,
   type PreparedComputerLaunch,
 } from "./computer-launch.js";
-import {
-  assertWindowsComputerSession,
-  prepareWindowsComputerLaunch,
-} from "./windows-computer-launch.js";
 
 function unavailable(message: string): never {
   throw new Error(`COMPUTER_DRIVER_UNAVAILABLE: ${message}`);
@@ -52,10 +48,6 @@ async function nativeReadinessWindowEnv(
 ): Promise<NodeJS.ProcessEnv> {
   signal?.throwIfAborted();
   const login = desktopLogin();
-  if (process.platform === "win32") {
-    await assertWindowsComputerSession(env, login, signal);
-    return resolveDiagnosticProcessEnv(env);
-  }
   if (process.platform !== "linux" || !login || login !== env.XDG_SESSION_ID) {
     unavailable("Run the check inside the prepared Gateway desktop worker.");
   }
@@ -112,7 +104,7 @@ function linuxScreenSaver(desktop: string | undefined) {
   }
 }
 
-async function linuxLogin(signal?: AbortSignal, boundId?: string) {
+async function linuxLogin(signal?: AbortSignal, boundId?: string, discovery = false) {
   const uid = process.getuid?.();
   const runtime = `/run/user/${uid}`;
   const bus = { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus` };
@@ -176,7 +168,7 @@ async function linuxLogin(signal?: AbortSignal, boundId?: string) {
   ) {
     unavailable(login);
   }
-  if (session.LockedHint !== "no") {
+  if (!discovery && session.LockedHint !== "no") {
     unavailable(session.LockedHint === "yes" ? locked : lockUnknown);
   }
   const assertUnlocked = async () => {
@@ -216,6 +208,31 @@ async function linuxLogin(signal?: AbortSignal, boundId?: string) {
     signal?.throwIfAborted();
   };
   return { id, bus, query, login, session, assertUnlocked };
+}
+
+let discovering: Promise<boolean> | undefined;
+
+export function supportsGatewayDesktop(): Promise<boolean> {
+  if (process.platform !== "linux" || !process.getuid?.()) {
+    return Promise.resolve(false);
+  }
+  return (discovering ??= (async () => {
+    const signal = AbortSignal.timeout(resolveTimeoutMs("desktop.linux-session", 5_000));
+    try {
+      const { session, query, id } = await linuxLogin(signal, undefined, true);
+      const number =
+        session.Type === "x11" && /^:([0-9]+)(?:\.0)?$/u.exec(session.Display ?? "")?.[1];
+      return Boolean(
+        number &&
+        (await query("test", "-S", "/tmp/.X11-unix/X" + number)) !== undefined &&
+        (await query("loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value")) === id,
+      );
+    } catch {
+      return false;
+    } finally {
+      discovering = undefined;
+    }
+  })());
 }
 
 async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
@@ -312,8 +329,5 @@ export async function prepareNativeComputerLaunch(
       assertLogin: linuxLoginCheck(id, env),
     };
   }
-  if (process.platform === "win32") {
-    return prepareWindowsComputerLaunch(launch, signal);
-  }
-  return unavailable("This launch adapter requires Windows or Linux.");
+  return unavailable("This launch adapter requires Linux X11.");
 }

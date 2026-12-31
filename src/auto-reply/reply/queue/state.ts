@@ -190,6 +190,14 @@ export function refreshQueuedFollowupSession(params: {
       }
     }
     if (shouldRewriteSelection) {
+      if (
+        hasNextModelRoute &&
+        run.thinkLevelOverride &&
+        run.thinkLevelOverride !== "default" &&
+        !run.thinkLevelOverrideTarget
+      ) {
+        run.thinkLevelOverrideTarget = { provider: run.provider, model: run.model };
+      }
       if (params.nextProvider !== undefined) {
         run.provider = params.nextProvider;
       }

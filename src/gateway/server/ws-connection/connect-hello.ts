@@ -1,7 +1,6 @@
 import {
   GATEWAY_CLIENT_CAPS,
-  GATEWAY_CLIENT_IDS,
-  GATEWAY_CLIENT_MODES,
+  isControlUiClient,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import {
   GATEWAY_SERVER_CAPS,
@@ -11,7 +10,6 @@ import {
 import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
-import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { sha256Base64Url } from "../../../infra/crypto-digest.js";
 import {
   redeemDeviceBootstrapTokenProfile,
@@ -215,27 +213,14 @@ export async function sendGatewayHello(
           activityClient.authenticatedUserProfile?.profileId,
         )
       : undefined;
-  let desktopOnboardingTimeouts: Record<string, number> | undefined;
-  if (
+  const desktopMode =
     role === "operator" &&
-    scopes.includes(ADMIN_SCOPE) &&
-    context.handler.ingressAttribution.kind === "direct-local" &&
-    connectParams.client.id === GATEWAY_CLIENT_IDS.MACOS_APP &&
-    connectParams.client.mode === GATEWAY_CLIENT_MODES.UI
-  ) {
-    function includeTimeout(key: string) {
-      const ms = resolveTimeoutMs(key, Number.NaN, context.configSnapshot);
-      if (Number.isFinite(ms)) {
-        (desktopOnboardingTimeouts ??= {})[key] = ms;
-      }
-    }
-    includeTimeout("desktop.mac-onboarding-status");
-    includeTimeout("desktop.mac-onboarding-reconnect");
-    includeTimeout("desktop.mac-onboarding-start");
-    includeTimeout("desktop.mac-onboarding-next");
-    includeTimeout("desktop.mac-onboarding-cancel");
-    includeTimeout("desktop.mac-onboarding-cancel-reconnect");
-  }
+    isControlUiClient(connectParams.client) &&
+    (scopes.includes(ADMIN_SCOPE) || scopes.includes("operator.read"))
+      ? await (
+          await import("../../desktop/computer-target.js")
+        ).desktopAccessMode(context.configSnapshot)
+      : undefined;
   const helloOk = {
     type: "hello-ok",
     protocol: PROTOCOL_VERSION,
@@ -290,7 +275,11 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.WORKTREES_RECOVER_REMOVAL_OWNER,
         GATEWAY_SERVER_CAPS.WORKTREES_RETIRE_SNAPSHOT_OWNER,
         GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
-        GATEWAY_SERVER_CAPS.COMPUTER_DESKTOP_SETUP,
+        ...(desktopMode === "setup"
+          ? [GATEWAY_SERVER_CAPS.COMPUTER_DESKTOP_SETUP]
+          : desktopMode === "off"
+            ? [GATEWAY_SERVER_CAPS.COMPUTER_DESKTOP_REVOKE]
+            : []),
         GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
         ...(gatewaySubsystems.nodes
           ? [
@@ -396,7 +385,6 @@ export async function sendGatewayHello(
       maxPayload: MAX_PAYLOAD_BYTES,
       maxBufferedBytes: MAX_BUFFERED_BYTES,
       tickIntervalMs: TICK_INTERVAL_MS,
-      ...(desktopOnboardingTimeouts ? { desktopOnboardingTimeouts } : {}),
       attachments: resolveChatAttachmentPolicy(
         context.configSnapshot,
         connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.CHAT_VIDEO_UPLOAD) &&

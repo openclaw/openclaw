@@ -1,9 +1,5 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  ensureSqliteLibrarySelected,
-  mockBunSqliteNativeBoundary,
-} from "../../infra/bun-sqlite-library.test-support.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import type {
   ManagedRun,
@@ -12,8 +8,7 @@ import type {
   SpawnInput,
 } from "../../process/supervisor/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
-import { checkNativeGatewayDesktop, startComputerHostProcess } from "./computer-process.js";
+import { startComputerHostProcess } from "./computer-process.js";
 import { ComputerHostFinalizationError, type ComputerHostInput } from "./computer-protocol.js";
 import {
   computerCapabilities,
@@ -21,7 +16,6 @@ import {
   runExit,
   whileHeld,
 } from "./computer.test-support.js";
-import * as mac from "./mac-gateway-desktop.js";
 import * as nativeLaunch from "./native-computer-launch.js";
 
 const computerUse = computerCapabilities({
@@ -181,14 +175,11 @@ async function expectJoinedFailure(
 
 describe("Gateway computer process", () => {
   it.each([undefined, 200, 500_000])(
-    "uses separate startup and Mac readiness timers (%s)",
+    "uses separate startup and desktop readiness timers (%s)",
     async (ms) => {
-      const platform = mockProcessPlatform("darwin");
-      using acquire = vi.spyOn(mac, "acquireMacGatewayDesktop").mockResolvedValue({
-        env: {},
-        isCurrent: () => true,
-        release: async () => {},
-      });
+      using acquire = vi
+        .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
+        .mockImplementation(async (command) => command);
       vi.stubEnv(
         "OPENCLAW_TIMEOUTS",
         JSON.stringify({ "desktop.startup": ms, "desktop.check": ms && ms + 1 }),
@@ -203,7 +194,7 @@ describe("Gateway computer process", () => {
         expect(acquire).toHaveBeenCalledOnce();
         expect(timers).toHaveBeenCalledWith(
           expect.any(Function),
-          ms === undefined ? 480_000 : ms + 1,
+          ms === undefined ? 120_000 : ms + 1,
         );
         for (const f of [worker, check]) {
           const closing = f.child.close();
@@ -215,275 +206,10 @@ describe("Gateway computer process", () => {
       } finally {
         timers.mockRestore();
         vi.unstubAllEnvs();
-        platform.mockRestore();
       }
     },
   );
 
-  it("checks the interactive Windows worker rather than the service login", async () => {
-    const platform = mockProcessPlatform("win32");
-    using launch = vi
-      .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
-      .mockImplementation(async (command) => command);
-    try {
-      const bound =
-        vi.fn<NonNullable<Parameters<typeof startComputerHostProcess>[0]["onLoginBound"]>>();
-      const f = createChildFixture({ native: true, onLoginBound: bound });
-      await f.child.ready;
-      expect(launch).toHaveBeenCalledOnce();
-      expect(bound).toHaveBeenCalledOnce();
-      const check = bound.mock.calls[0]![0];
-      vi.useFakeTimers();
-      try {
-        for (const ms of [undefined, 100, 80000]) {
-          vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.windows-login": ms }));
-          const result = check();
-          const rejected = expect(result).rejects.toThrow("Windows login check timed out");
-          const observation = observe(result);
-          await vi.advanceTimersByTimeAsync((ms ?? 60000) - 1);
-          expect(observation.settled).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(1);
-          await rejected;
-        }
-      } finally {
-        vi.useRealTimers();
-        vi.unstubAllEnvs();
-      }
-      for (const active of [true, false]) {
-        const result = check();
-        const message = f.messages.at(-1);
-        if (message?.type !== "login") {
-          throw new Error("Expected interactive login check");
-        }
-        f.emit(
-          active
-            ? { type: "result", id: message.id, payload: "true" }
-            : { type: "error", id: message.id, message: "locked" },
-        );
-        if (active) {
-          await result;
-        } else {
-          await expect(result).rejects.toThrow("locked");
-        }
-      }
-      const abort = new AbortController();
-      const cancelled = check(abort.signal);
-      abort.abort(new Error("cancelled"));
-      await expect(cancelled).rejects.toThrow("cancelled");
-      expect(f.messages.at(-1)?.type).toBe("cancel");
-      const closing = f.child.close();
-      await f.stopReceived.promise;
-      f.exit();
-      f.extinction.resolve();
-      await closing;
-    } finally {
-      platform.mockRestore();
-    }
-  });
-  it("retains the worker identity across unconfirmed relay cleanup and retry", async () => {
-    const platform = mockProcessPlatform("win32");
-    const cleanup = vi.fn(async () => {}).mockRejectedValueOnce(new Error("cleanup incomplete"));
-    using launch = vi
-      .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
-      .mockImplementation(async (command) => ({ ...command, cleanup }));
-    try {
-      const f = createChildFixture({ native: true, finalizationError: /shutdown failed/ });
-      await f.child.ready;
-      expect(launch).toHaveBeenCalledOnce();
-      f.emit({ type: "worker", pid: 42 });
-      const closing = f.child.close();
-      await f.stopReceived.promise;
-      f.exit(1);
-      f.extinction.resolve();
-      await expect(closing).rejects.toThrow("cleanup incomplete");
-      await expect(f.child.close()).rejects.toBeInstanceOf(ComputerHostFinalizationError);
-      expect(cleanup.mock.calls).toEqual([
-        [{ acknowledged: false, workerPid: 42 }],
-        [{ acknowledged: false, workerPid: 42 }],
-      ]);
-    } finally {
-      platform.mockRestore();
-    }
-  });
-  it("does not accept a zero relay exit without the worker completion marker", async () => {
-    const platform = mockProcessPlatform("win32");
-    const cleanup = vi.fn(async () => {});
-    using launch = vi
-      .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
-      .mockImplementation(async (command) => ({ ...command, cleanup }));
-    try {
-      const f = createChildFixture({ check: "verified", finalizationError: /completion/ });
-      await f.child.ready;
-      expect(launch).toHaveBeenCalledOnce();
-      f.emit({ type: "worker", pid: 42 });
-      await expectJoinedFailure(f, async () => {
-        await f.stopReceived.promise;
-        f.exit();
-      });
-      expect(cleanup).toHaveBeenCalledWith({ acknowledged: false, workerPid: 42 });
-    } finally {
-      platform.mockRestore();
-    }
-  });
-  it.each([
-    ["nonzero", undefined],
-    ["late", undefined],
-    ["late", 100],
-    ["late", 45_000],
-  ] as const)("rejects a %s Windows relay exit after checked (shutdown %s)", async (result, ms) => {
-    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.shutdown": ms }));
-    const platform = mockProcessPlatform("win32");
-    using launch = vi
-      .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
-      .mockImplementation(async (command) => command);
-    vi.useFakeTimers();
-    try {
-      const f = createChildFixture({
-        check: "verified",
-        finalizationError: result === "late" ? /DESKTOP_CHECK_FAILED:cleanup/ : /shutdown failed/,
-      });
-      await f.child.ready;
-      expect(launch).toHaveBeenCalledOnce();
-      await expectJoinedFailure(f, async () => {
-        await f.stopReceived.promise;
-        if (result === "late") {
-          await vi.advanceTimersByTimeAsync((ms ?? 30_000) - 1);
-          expect(f.run.cancel).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(1);
-          expect(f.run.cancel).toHaveBeenCalledWith("manual-cancel");
-        } else {
-          f.exit(1);
-        }
-      });
-    } finally {
-      vi.useRealTimers();
-      vi.unstubAllEnvs();
-      platform.mockRestore();
-    }
-  });
-  it.each([
-    ["accessibility", "accessibility"],
-    ["screenRecording", "screenRecording"],
-    ["eventPosting", "eventPosting"],
-    ["cached", "cached"],
-    ["download", "download"],
-    ["install", "install"],
-    ["console", undefined],
-    ["/fixture/diagnostic", undefined],
-    [undefined, undefined],
-  ])("retains only supported Mac reasons through setup close (%s)", async (reason, expected) => {
-    const platform = mockProcessPlatform("darwin");
-    vi.stubEnv("OPENCLAW_CUA_DRIVER_ENDPOINT", undefined);
-    try {
-      const failure = new Error("fixture diagnostic");
-      if (reason) {
-        Object.assign(failure, { reason });
-      }
-      using acquire = vi.spyOn(mac, "acquireMacGatewayDesktop").mockRejectedValue(failure);
-      const cleanup = vi.fn(async () => {});
-      using scope = vi
-        .spyOn(processSupervisor.getProcessSupervisor(), "acquireScopeCleanup")
-        .mockReturnValue(cleanup);
-      const check = () =>
-        checkNativeGatewayDesktop({
-          signal: new AbortController().signal,
-          assertCurrent: vi.fn(),
-          update: vi.fn(),
-        });
-      const error = await check().catch((caught: unknown) => caught);
-      expect(acquire).toHaveBeenCalledOnce();
-      expect(scope).toHaveBeenCalledOnce();
-      expect(cleanup).toHaveBeenCalledOnce();
-      expect(error).toBeInstanceOf(ComputerHostFinalizationError);
-      expect(error instanceof Error && "reason" in error ? error.reason : undefined).toBe(expected);
-      if (reason === "accessibility") {
-        const blocked = new Error("cleanup incomplete");
-        cleanup.mockRejectedValueOnce(blocked);
-        await expect(check()).rejects.toBe(blocked);
-      }
-    } finally {
-      vi.unstubAllEnvs();
-      platform.mockRestore();
-    }
-  });
-  it.each(["setup", "native", "unselected"])(
-    "uses only the selected Mac SQLite library (%s)",
-    async (mode) => {
-      const library = "/fixture/runtime/lib/libsqlite3.dylib";
-      const env = { OPENCLAW_PROFILE: "example", OPENCLAW_CUA_DRIVER_ENDPOINT: "fixture" };
-      mockBunSqliteNativeBoundary({ env: { OPENCLAW_SQLITE_LIBRARY: library } });
-      if (mode !== "unselected") {
-        ensureSqliteLibrarySelected();
-      }
-      vi.stubEnv(
-        "OPENCLAW_SQLITE_LIBRARY",
-        mode === "native" ? undefined : "/fixture/unselected.dylib",
-      );
-      vi.stubEnv("FIXTURE_MISSING_DATABASE", "database-sentinel");
-      using acquire = vi.spyOn(mac, "acquireMacGatewayDesktop").mockResolvedValue({
-        env: { ...env },
-        isCurrent: () => true,
-        release: async () => {},
-      });
-      const f = createChildFixture(mode === "setup" ? { check: "verified" } : { native: true });
-      await f.child.ready;
-      expect(acquire).toHaveBeenCalledOnce();
-      const closing = f.child.close();
-      await f.stopReceived.promise;
-      f.exit();
-      f.extinction.resolve();
-      await closing;
-      expect(f.inputs[0]).toMatchObject({ mode: "child", exactEnv: true });
-      expect(f.inputs[0]?.env).toStrictEqual(
-        mode === "unselected" ? env : { ...env, OPENCLAW_SQLITE_LIBRARY: library },
-      );
-    },
-  );
-  it.each([true, false])("joins Mac release before settling setup (clean=%s)", async (clean) => {
-    const gate = createDeferredCore();
-    const entered = createDeferredCore();
-    const platform = mockProcessPlatform("darwin");
-    try {
-      using acquire = vi
-        .spyOn(mac, "acquireMacGatewayDesktop")
-        .mockImplementation(async ({ signal }) => ({
-          env: { DISPLAY: ":fixture" },
-          isCurrent: () => !signal.aborted,
-          release: async () => {
-            entered.resolve();
-            expect(signal.aborted).toBe(true);
-            await gate.promise;
-            if (!clean) {
-              throw new Error(
-                "COMPUTER_DRIVER_UNAVAILABLE: Could not confirm a clean desktop shutdown.",
-              );
-            }
-          },
-        }));
-      const f = createChildFixture({
-        check: "verified",
-        finalizationError: clean ? undefined : /clean desktop shutdown/,
-      });
-      await f.child.ready;
-      expect(acquire).toHaveBeenCalledOnce();
-      const closing = f.child.close();
-      const observed = observe(closing);
-      await f.stopReceived.promise;
-      f.exit();
-      f.extinction.resolve();
-      await whileHeld(gate, async () => {
-        await entered.promise;
-        expect(observed.settled).not.toHaveBeenCalled();
-      });
-      if (clean) {
-        await closing;
-      } else {
-        await expect(closing).rejects.toBeInstanceOf(ComputerHostFinalizationError);
-      }
-    } finally {
-      platform.mockRestore();
-    }
-  });
   it.runIf(process.platform === "linux")(
     "joins native launch cleanup even when spawn fails",
     async () => {
