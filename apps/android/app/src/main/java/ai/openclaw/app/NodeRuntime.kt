@@ -9529,6 +9529,7 @@ class NodeRuntime internal constructor(
           error =
             summary.nonBlankString("lastError")
               ?: accountRows.firstNotNullOfOrNull { it.nonBlankString("lastError") },
+          accounts = parseGatewayChannelAccounts(accountRows),
         )
       }.sortedWith(compareByDescending<GatewayChannelSummary> { it.enabled || it.configured }.thenBy { it.label.lowercase() })
   }
@@ -9878,6 +9879,7 @@ data class GatewayChannelSummary(
   val running: Boolean,
   val connected: Boolean,
   val error: String?,
+  val accounts: List<GatewayChannelAccountSummary> = emptyList(),
 )
 
 data class GatewayHealthLogsSummary(
