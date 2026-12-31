@@ -61,7 +61,8 @@ daytona secret get ANTHROPIC_API_KEY
 ```
 
 If it exists, do not run the next command: it replaces the key for every sandbox that uses it.
-Use the existing secret, or sign in with an API key from another Daytona project.
+Use the existing secret if its allowed domains include `api.anthropic.com`. Otherwise, sign in
+with an API key from another Daytona project.
 
 If Daytona reports `not found`, run this command, paste the key, and press Enter. Then press
 Ctrl+D, or on Windows Ctrl+Z and Enter:
@@ -82,19 +83,21 @@ For another provider, use its values in these commands and the ones below:
 
 ```bash
 daytona sandbox create --name openclaw --secret ANTHROPIC_API_KEY --cpu 1 --memory 4096 --persistent --lifecycle-timeout 24h --on-lifecycle-timeout stop
+daytona sandbox update openclaw --idle-timeout off
 ```
 
-| Flag                          | Why                                                     |
-| ----------------------------- | ------------------------------------------------------- |
-| `--secret ANTHROPIC_API_KEY`  | Gives OpenClaw the placeholder for your key             |
-| `--cpu 1 --memory 4096`       | Provides enough memory headroom to run the Gateway      |
-| `--persistent`                | Keeps your data when the sandbox stops                  |
-| `--lifecycle-timeout 24h`     | Runs the sandbox for 24 hours. The default is 5 minutes |
-| `--on-lifecycle-timeout stop` | Then stops it, so you can start it again                |
+| Flag                          | Why                                                                                            |
+| ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| `--secret ANTHROPIC_API_KEY`  | Gives OpenClaw the placeholder for your key                                                    |
+| `--cpu 1 --memory 4096`       | Provides enough memory headroom to run the Gateway                                             |
+| `--persistent`                | Keeps your data when the sandbox stops                                                         |
+| `--lifecycle-timeout 24h`     | Runs the sandbox for 24 hours. The default is 5 minutes                                        |
+| `--on-lifecycle-timeout stop` | Then stops it, so you can start it again                                                       |
+| `--idle-timeout off`          | Removes an idle timeout that your Daytona project may set. It could stop or delete the sandbox |
 
 A Daytona sandbox always has a time limit. The maximum depends on your plan and is usually
-24 hours. To keep the Gateway online, [restart the countdown](#stop-and-resume-the-sandbox)
-before it ends.
+24 hours. If yours is lower, use it instead of `24h` here and when you restart the countdown.
+To keep the Gateway online, [restart the countdown](#stop-and-resume-the-sandbox) before it ends.
 
 ## Connect via SSH
 
@@ -150,8 +153,10 @@ openclaw config set gateway.bind lan
 
 The proxy does not connect over loopback, so the Gateway must listen on the sandbox's network
 too. The proxy's address is in `169.254.0.0/16` and differs per sandbox. Other sandboxes and the
-internet can reach only the ports you expose. To keep the Gateway on loopback, skip this section
-and [use an SSH tunnel](#use-an-ssh-tunnel-instead).
+internet can reach only the ports you expose.
+
+To keep the Gateway on loopback, skip this section. [Start the Gateway](#start-the-gateway), then
+[use an SSH tunnel](#use-an-ssh-tunnel-instead).
 
 ## Start the Gateway
 
@@ -208,7 +213,8 @@ daytona sandbox ssh openclaw -N -L 18789:127.0.0.1:18789
 ```
 
 Open `http://127.0.0.1:18789/` and paste the Gateway token. This browser counts as local, so it
-needs no device approval.
+needs no device approval. If your computer already uses port 18789, change the first number and
+open that port instead.
 
 ## Security
 
@@ -289,7 +295,8 @@ Then [restart the Gateway](#start-the-gateway). If you created the sandbox with 
 
 ## Stop and resume the sandbox
 
-Run these from your local terminal:
+If you created the sandbox with CLI 0.x, see [Older Daytona sandboxes](#older-daytona-sandboxes).
+Otherwise, run these from your local terminal:
 
 ```bash
 # Restart the 24-hour countdown
@@ -336,11 +343,7 @@ daytona secret delete ANTHROPIC_API_KEY
 ### Sandbox auto-stopped
 
 The sandbox stops when its countdown ends. [Start it and the Gateway](#stop-and-resume-the-sandbox)
-again. If it stops sooner, your Daytona project sets an idle timeout for new sandboxes. Turn it off:
-
-```bash
-daytona sandbox update openclaw --idle-timeout off
-```
+again.
 
 <a id="preview-url-expired" />
 
@@ -350,14 +353,16 @@ Version 2.x of the CLI does not show sandboxes that you created with version 0.x
 with the [`daytona-v0` command](https://www.daytona.com/docs/v0/cli), which you can install next
 to it. A self-hosted Daytona also needs the 0.x CLI.
 
-Their preview URLs expire after an hour by default. Create a new one from your local terminal:
+| Task                  | Command                                                        |
+| --------------------- | -------------------------------------------------------------- |
+| Start the sandbox     | `daytona-v0 sandbox start openclaw`                            |
+| Stop the sandbox      | `daytona-v0 sandbox stop openclaw`                             |
+| Connect via SSH       | `daytona-v0 ssh openclaw`                                      |
+| Get a new preview URL | `daytona-v0 preview-url openclaw --port 18789 --expires 86400` |
 
-```bash
-daytona-v0 preview-url openclaw --port 18789 --expires 86400
-```
-
-Each URL has a different host. Set `gateway.controlUi.allowedOrigins` to the new URL and restart
-the Gateway.
+After a start, connect via SSH and [start the Gateway](#start-the-gateway). Preview URLs expire
+after an hour by default, and each one has a different host. Set `gateway.controlUi.allowedOrigins`
+to the new URL and restart the Gateway.
 
 In these sandboxes, `openclaw update` fails because root owns the npm directory. Update from the
 sandbox SSH session instead. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
