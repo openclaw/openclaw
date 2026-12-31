@@ -10,7 +10,7 @@ import { logInfo } from "../../../logger.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
-import { findSoleYieldCommand, waitForExecYieldWake } from "../../bash-process-registry.js";
+import { isSoleYieldCommand, waitForExecYieldWake } from "../../bash-process-registry.js";
 import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
@@ -79,7 +79,6 @@ export class SessionFollowupCompletion<
   private readonly lifecycleGeneration = getAgentRunLifecycleGeneration();
   private execution: {
     runId: string;
-    resumes?: string;
     settled: Deferred;
     yielded: boolean;
     admittedCohort?: Cohort;
@@ -91,8 +90,7 @@ export class SessionFollowupCompletion<
   private acceptedExecution = false;
   private taking = false;
   private consumed = false;
-  private readonly commandRuns = new Set<string>();
-  private readonly answerStored = createDeferredCore<boolean>();
+  private heldForCommand = false;
   private readonly revoked: () => void;
 
   private constructor(readonly request: Request) {
@@ -137,30 +135,9 @@ export class SessionFollowupCompletion<
     }
   }
 
-  static waitingForCommand(yieldedRunId: string | undefined) {
+  static commandReplyMode(yieldedRunId: string | undefined) {
     const owner = yieldedRunId === undefined ? undefined : state.executions.get(yieldedRunId);
-    return owner && !owner.terminal && owner.commandRuns.has(yieldedRunId!) ? owner : undefined;
-  }
-  resumeCommand(resumes: string, runId: string) {
-    if (!this.commandRuns.has(this.execution.runId)) {
-      state.executions.delete(this.execution.runId);
-    }
-    this.execution = { runId, resumes, settled: createDeferredCore(), yielded: false };
-    state.executions.set(runId, this);
-  }
-  async answerCommand(runId: string, reply: FollowupReply): Promise<boolean> {
-    if (this.execution.runId !== runId || this.terminal || this.signal.aborted) {
-      return false;
-    }
-    if (this.execution.yielded) {
-      return true;
-    }
-    this.terminal = reply;
-    this.result.resolve(reply);
-    return await this.answerStored.promise;
-  }
-  confirmAnswerStored(stored: boolean) {
-    this.answerStored.resolve(stored);
+    return owner?.heldForCommand ? owner.request.getSourceReplyDeliveryMode?.() : undefined;
   }
 
   assertCurrent() {
@@ -293,40 +270,36 @@ export class SessionFollowupCompletion<
       throw new Error("Followup terminal execution was replaced.");
     }
     if (reply.status === "ok" && reply.yielded) {
-      const source = this.request.getSourceReplyDeliveryMode && findSoleYieldCommand(runId);
+      const source = this.request.getSourceReplyDeliveryMode !== undefined;
       const command =
         !this.cohort &&
-        (source ||
-          ("requesterSessionKey" in this.request &&
-            this.request.requesterSessionKey === this.request.targetSessionKey)) &&
+        (source
+          ? isSoleYieldCommand(runId)
+          : "requesterSessionKey" in this.request &&
+            this.request.requesterSessionKey === this.request.targetSessionKey) &&
         waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal);
       if (command) {
         void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
           logInfo(
             `followup: yielded run ${runId} resolved (${completed ? "command result adopted" : this.signal.aborted ? "aborted" : "commands ended without resuming"}).`,
           );
-          if (
-            this.ownsExecution(runId) ||
-            (this.execution.resumes === runId && !this.execution.yielded)
-          ) {
-            this.terminal ??= completed
-              ? { status: "ok", terminalReply: { disposition: "silent" } }
-              : {
-                  status: "error",
-                  error:
-                    "The command did not resume the chat. Check its result before running it again.",
-                  ...(source && (source.exitReason === "manual-cancel" || source.requestCancelled)
-                    ? { stopReason: "stop" }
-                    : {}),
-                };
-            this.result.resolve(this.terminal);
+          if (this.ownsExecution(runId)) {
+            this.result.resolve(
+              completed
+                ? source
+                  ? { status: "ok", preparedReply: this.execution.preparedReply }
+                  : { status: "ok", terminalReply: { disposition: "silent" } }
+                : {
+                    status: "error",
+                    error:
+                      "The command did not resume the chat. Check its result before running it again.",
+                  },
+            );
           }
         });
       }
-      if (source && command) {
-        this.commandRuns.add(runId);
-      }
       if (this.cohort || command) {
+        this.heldForCommand = source && Boolean(command);
         this.execution.yielded = true;
         return { kind: "yielded" };
       }
@@ -394,12 +367,6 @@ export class SessionFollowupCompletion<
     if (state.executions.get(this.execution.runId) === this) {
       state.executions.delete(this.execution.runId);
     }
-    for (const runId of this.commandRuns) {
-      if (state.executions.get(runId) === this) {
-        state.executions.delete(runId);
-      }
-    }
-    this.answerStored.resolve(false);
     this.execution.settled.resolve();
     const rejection = error ?? new Error("Followup completion custody ended.");
     materializeErrorStack(rejection);

@@ -19,25 +19,6 @@ export function prepareSourceReplyContinuation(
   runId: string,
 ) {
   const { followupRun } = params;
-  const resumesRunId = followupRun.run.internalEventExecution?.resumesRunId;
-  const resumed = SessionFollowupCompletion.waitingForCommand(resumesRunId);
-  if (resumesRunId && resumed) {
-    resumed.resumeCommand(resumesRunId, runId);
-    return {
-      async settle(result: AgentTurnExecutionResult) {
-        if (
-          result.outcome.kind === "settled" &&
-          result.outcome.status === "ok" &&
-          result.outcome.result.meta.yielded &&
-          !resumed.signal.aborted
-        ) {
-          await resumed.settle(runId, { status: "ok", yielded: true });
-        }
-        resumed.finishExecution(runId);
-      },
-      close: () => undefined,
-    };
-  }
   const { queuedFollowupReplyDisposition: source, originatingChannel: channel } = followupRun;
   const sessionKey = params.sessionKey ?? followupRun.run.sessionKey;
   if (
@@ -101,21 +82,13 @@ export function prepareSourceReplyContinuation(
       outcome = { kind: "failed", error: formatErrorMessage(error) };
     }
     if (!signal.aborted) {
-      const batch: QueuedFollowupReplyBatch = {
+      await source.deliver({
         kind: "queued-followup",
         runId: completion.runId,
         originatingChannel: channel,
         payloads,
         completion: outcome,
-      };
-      const answered = outcome.kind === "completed" && payloads.length > 0;
-      try {
-        await source.deliver(batch);
-        completion.confirmAnswerStored(answered);
-      } catch (error) {
-        completion.confirmAnswerStored(answered && source.tookAnswer?.(batch) === true);
-        throw error;
-      }
+      });
     }
   };
   completion.markAccepted(runId);

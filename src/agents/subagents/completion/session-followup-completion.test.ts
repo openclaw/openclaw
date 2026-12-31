@@ -2,13 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { rotateAgentRunRegistryLifecycleGeneration } from "../../../infra/agent-run-registry.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
 import { expectCollected } from "../../../test-utils/retention.js";
 import {
   addSession,
   deleteSession,
   getSession,
   markExited,
+  markExitNoticeAdopted,
   markProcessAwaitedByYield,
+  settleNotifyOnExit,
 } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
@@ -132,70 +135,52 @@ it("logs the run id and reason when a yielded self-followup's command ends witho
   }
 });
 
-it.each(["stored", "not stored", "waits again", "stopped", "two commands"] as const)(
-  "gives a source request the answer of the turn that its command resumed: %s",
+it.each(["one command", "no resumed turn", "two commands", "another run's command"] as const)(
+  "holds a source request for the command that its run awaits: %s",
   async (mode) => {
     const source = SessionFollowupCompletion.bind({
       runId: "first",
       targetAgentId: "main",
       targetSessionKey: "B",
       getSourceReplyDeliveryMode: () => "automatic",
-      custody: { ...owner.request.custody, signal: controller.signal, release: noop },
+      custody: { ...owner.request.custody, release: noop },
     });
     source.markAccepted("first");
-    const commands: ReturnType<typeof createProcessSessionFixture>[] = [];
-    const wait = async (runId: string) => {
-      const command = createProcessSessionFixture({
-        id: `source-${commands.length}`,
-        backgrounded: true,
-      });
-      command.startedByRunId = runId;
+    const commands = (mode === "two commands" ? [0, 1] : [0]).map((index) => {
+      const command = createProcessSessionFixture({ id: `source-${index}`, backgrounded: true });
       command.notifySessionTarget = { sessionId: "s", generation: "g", sessionKey: "B" };
-      commands.push(command);
+      command.resumeOwnerRunId = mode === "another run's command" ? "earlier" : "first";
       addSession(command);
-      await markProcessAwaitedByYield(command, runId);
-    };
+      return command;
+    });
     try {
-      if (mode === "stored") {
-        await wait("first");
-        await markProcessAwaitedByYield(commands[0]!);
-        commands[0]!.terminalPollObserved = true;
-      }
-      await wait("first");
-      if (mode === "two commands") {
-        await wait("first");
+      await Promise.all(commands.map((command) => markProcessAwaitedByYield(command, "first")));
+      if (mode === "two commands" || mode === "another run's command") {
         expect(await source.settle("first", yielded)).toMatchObject({ kind: "terminal" });
-        expect(SessionFollowupCompletion.waitingForCommand("first")).toBeUndefined();
+        expect(SessionFollowupCompletion.commandReplyMode("first")).toBeUndefined();
         return;
       }
       expect(await source.settle("first", yielded)).toEqual({ kind: "yielded" });
+      expect(SessionFollowupCompletion.commandReplyMode("first")).toBe("automatic");
       source.finishExecution("first");
-      expect(SessionFollowupCompletion.waitingForCommand("first")).toBe(source);
-      source.resumeCommand("first", "resumed");
-      if (mode === "waits again") {
-        await wait("resumed");
-        expect(await source.settle("resumed", yielded)).toEqual({ kind: "yielded" });
-        await expect(source.answerCommand("resumed", { status: "ok" })).resolves.toBe(true);
-        expect(SessionFollowupCompletion.waitingForCommand("resumed")).toBe(source);
-        return;
+      const preparedReply = {
+        chat: chatRef({ agentId: "main", sessionKey: "B", storePath: "/tmp/store" }),
+        sessionId: "s",
+        payloads: [{ text: "answer" }],
+      };
+      if (mode === "one command") {
+        SessionFollowupCompletion.recordPreparedReply("first", "B", () => preparedReply);
+        markExitNoticeAdopted(commands[0]!);
       }
-      if (mode === "stopped") {
-        controller.abort();
-        await expect(source.answerCommand("resumed", { status: "ok" })).resolves.toBe(false);
-        return;
-      }
-      const taken = source.take();
-      const answered = source.answerCommand("resumed", { status: "ok", replyText: "answer" });
-      source.finishExecution("resumed");
-      await expect(taken).resolves.toEqual({ status: "ok", replyText: "answer" });
-      source.confirmAnswerStored(mode === "stored");
-      await expect(answered).resolves.toBe(mode === "stored");
+      settleNotifyOnExit(commands[0]!);
+      await expect(source.take()).resolves.toEqual(
+        mode === "one command"
+          ? { status: "ok", preparedReply }
+          : expect.objectContaining({ status: "error" }),
+      );
     } finally {
       source.close();
-      for (const command of commands) {
-        markExited(command, 0, null, "completed");
-        deleteSession(command.id);
-      }
+      commands.forEach((command) => deleteSession(command.id));
     }
   },
 );

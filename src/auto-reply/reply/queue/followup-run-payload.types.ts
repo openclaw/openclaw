@@ -23,7 +23,6 @@ import type { ToolGrant } from "../../../shared/tool-grant.js";
 import type { ExplicitSkillSelection } from "../../../skills/types.js";
 import type {
   GetReplyOptions,
-  QueuedFollowupReplyBatch,
   QueuedFollowupReplyDelivery,
   QueuedReplyDeliveryCorrelation,
   ReplyThreadingPolicy,
@@ -86,12 +85,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
   onQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   queuedFollowupReplyDisposition?:
-    | {
-        kind: "deliver";
-        deliver: QueuedFollowupReplyDelivery;
-        sendPolicy?: "allow" | "deny";
-        tookAnswer?: (batch: QueuedFollowupReplyBatch) => boolean;
-      }
+    | { kind: "deliver"; deliver: QueuedFollowupReplyDelivery; sendPolicy?: "allow" | "deny" }
     | { kind: "drop"; reason: "source-unavailable" | "completion-retained" };
   runObservers?: Pick<
     GetReplyOptions,

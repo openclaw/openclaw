@@ -112,7 +112,6 @@ export async function dispatchA2aInbound(params: {
     extra: { CommandInterpretationSuppressed: true },
   });
 
-  let completionRetained = false;
   const settle = async (payloads: readonly ReplyPayload[], completion: RunCompletion) => {
     if (completion.kind !== "completed") {
       await params.store.fail(params.taskId, `Agent run ${completion.kind}`);
@@ -123,16 +122,10 @@ export async function dispatchA2aInbound(params: {
       .map((payload) => payload.text)
       .filter(Boolean)
       .join("\n\n");
-    const task = await params.store.complete(params.taskId, text);
-    if (
-      completionRetained &&
-      payloads.length > 0 &&
-      (!text.trim() || task?.status.state !== "TASK_STATE_COMPLETED")
-    ) {
-      throw new Error("The A2A task did not store the answer.");
-    }
+    await params.store.complete(params.taskId, text);
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
+  let completionRetained = false;
   const finishRun = async (completion: RunCompletion) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
@@ -145,16 +138,8 @@ export async function dispatchA2aInbound(params: {
   ) => {
     if (batch.completion.kind !== "progress") {
       run.finals.push(...batch.payloads);
-      try {
-        await settle(batch.payloads, batch.completion);
-      } finally {
-        await finishRun(batch.completion).catch((error: unknown) => {
-          if (!completionRetained) {
-            throw error;
-          }
-          reportPersistenceError(error);
-        });
-      }
+      await settle(batch.payloads, batch.completion);
+      await finishRun(batch.completion);
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";

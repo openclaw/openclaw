@@ -348,11 +348,11 @@ test(
   },
 );
 
-test("A2A answers the original task after each background command", async ({
+test("A2A answers the original task after a background command", async ({
   signal,
   onTestFinished,
 }) => {
-  const steps = ["exec", "sessions_yield", "exec", "sessions_yield", "answer"];
+  const steps = ["exec", "sessions_yield", "answer"];
   let sequence = 0;
   const provider = createTrackedProvider(
     async (raw, response) => {
@@ -392,7 +392,7 @@ test("A2A answers the original task after each background command", async ({
     messageId: randomUUID(),
     contextId: "command",
     role: "ROLE_USER",
-    parts: [{ text: "Run two commands, one after the other" }],
+    parts: [{ text: "Run a command and answer with its result" }],
   };
   const { task } = (await (await request("SendMessage", { message })).json()).result;
   await expect

@@ -278,59 +278,6 @@ describe("A2A channel inbound dispatch", () => {
   );
 
   it.each([
-    ["the task failed", { text: "answer" }],
-    ["the answer is only a file", { mediaUrl: "chart.png" }],
-    ["the answer is blank", { text: " " }],
-  ])("reports a retained answer that the task did not store: %s", async (reason, payload) => {
-    fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
-    await fixture.run();
-    const callback = fixture.dispatch.mock.calls[0]![0].replyOptions?.onQueuedFollowupReplyBatch;
-    callback?.onYielded?.("queued-run");
-    if (reason === "the task failed") {
-      await fixture.store.fail(fixture.task.id, "not stored");
-    }
-    await expect(
-      callback?.({
-        kind: "queued-followup",
-        runId: "resumed-run",
-        originatingChannel: "a2a",
-        payloads: [payload],
-        completion: { kind: "completed" },
-      }),
-    ).rejects.toThrow("did not store the answer");
-  });
-
-  it("keeps a retained answer stored when a steered task cannot be saved", async () => {
-    const steered = fixture.store.create(fixture.task.contextId, "hermes", "steered");
-    fixture.store.start(steered.id);
-    fixture.dispatch
-      .mockImplementationOnce(async (turn) => dispatched(turn, "followup"))
-      .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
-    await fixture.run();
-    const options = fixture.dispatch.mock.calls[0]![0].replyOptions;
-    options?.onPreparedAgentRunStart?.({ runId: "queued-run", transcriptStart: null });
-    await fixture.run({ taskId: steered.id, messageId: "steered" });
-    options?.onQueuedFollowupReplyBatch?.onYielded?.("queued-run");
-    const complete = fixture.store.complete.bind(fixture.store);
-    vi.spyOn(fixture.store, "complete").mockImplementation(async (id, text) => {
-      if (id === steered.id) {
-        throw new Error("database is gone");
-      }
-      return await complete(id, text);
-    });
-    await options?.onQueuedFollowupReplyBatch?.({
-      kind: "queued-followup",
-      runId: "resumed-run",
-      originatingChannel: "a2a",
-      payloads: [{ text: "answer" }],
-      completion: { kind: "completed" },
-    });
-    expect(fixture.task.artifacts).toEqual([
-      { artifactId: expect.any(String), parts: [{ text: "answer" }] },
-    ]);
-  });
-
-  it.each([
     ["completes", "completed", "TASK_STATE_COMPLETED", undefined],
     ["fails", "failed", "TASK_STATE_FAILED", "Agent run failed"],
     ["is cancelled", undefined, "TASK_STATE_FAILED", "Agent run aborted"],
