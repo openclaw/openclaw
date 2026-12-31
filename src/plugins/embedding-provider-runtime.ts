@@ -1,4 +1,7 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderKey,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolvePluginCapabilityProvider,
@@ -31,8 +34,16 @@ export function listEmbeddingProviders(cfg?: OpenClawConfig): EmbeddingProviderA
   return [...merged.values()];
 }
 
+function hasExactConfiguredProvider(id: string, cfg?: OpenClawConfig): boolean {
+  const providers = cfg?.models?.providers;
+  return providers !== undefined && Object.hasOwn(providers, id.trim());
+}
+
 function isExactConfiguredOpenAICompatibleProvider(id: string, cfg?: OpenClawConfig): boolean {
-  const config = cfg?.models?.providers?.[id.trim()];
+  const trimmed = id.trim();
+  const config = hasExactConfiguredProvider(trimmed, cfg)
+    ? cfg?.models?.providers?.[trimmed]
+    : undefined;
   if (!config) {
     return false;
   }
@@ -42,21 +53,10 @@ function isExactConfiguredOpenAICompatibleProvider(id: string, cfg?: OpenClawCon
     : Boolean(config.baseUrl?.trim());
 }
 
-export function getEmbeddingProvider(
-  id: string,
+function findEmbeddingProvider(
+  lookupIds: readonly string[],
   cfg?: OpenClawConfig,
 ): EmbeddingProviderAdapter | undefined {
-  const lookupIds = [id];
-  const configuredProviderId = resolveConfiguredGenericEmbeddingProviderId(id, cfg);
-  if (configuredProviderId) {
-    lookupIds.push(configuredProviderId);
-  }
-  if (
-    !lookupIds.includes(OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID) &&
-    isExactConfiguredOpenAICompatibleProvider(id, cfg)
-  ) {
-    lookupIds.push(OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID);
-  }
   for (const providerId of lookupIds) {
     const registered = getRegisteredEmbeddingProvider(providerId);
     if (registered) {
@@ -74,24 +74,57 @@ export function getEmbeddingProvider(
   return undefined;
 }
 
+export function getEmbeddingProvider(
+  id: string,
+  cfg?: OpenClawConfig,
+): EmbeddingProviderAdapter | undefined {
+  const lookupIds = [id];
+  const configuredProviderId = resolveConfiguredGenericEmbeddingProviderId(id, cfg);
+  if (configuredProviderId) {
+    lookupIds.push(configuredProviderId);
+  }
+  return findEmbeddingProvider(lookupIds, cfg);
+}
+
 export function resolveCliEmbeddingProviderId(id: string, cfg?: OpenClawConfig): string {
-  if (getEmbeddingProvider(id, cfg)) {
+  if (getEmbeddingProvider(id, cfg) || hasExactConfiguredProvider(id, cfg)) {
     return id;
   }
   const normalizedProviderId = normalizeProviderId(id);
   if (
     normalizedProviderId &&
     normalizedProviderId !== id &&
-    getEmbeddingProvider(normalizedProviderId, cfg)
+    (getEmbeddingProvider(normalizedProviderId, cfg) ||
+      isExactConfiguredOpenAICompatibleProvider(normalizedProviderId, cfg))
   ) {
     return normalizedProviderId;
   }
   return id;
 }
 
+export function resolveCliEmbeddingProviderRouteId(id: string, cfg?: OpenClawConfig): string {
+  const resolvedId = resolveCliEmbeddingProviderId(id, cfg).trim();
+  const providers = cfg?.models?.providers;
+  if (providers) {
+    if (Object.hasOwn(providers, resolvedId)) {
+      return `config:${resolvedId}`;
+    }
+    const normalizedKey = findNormalizedProviderKey(providers, resolvedId);
+    if (normalizedKey) {
+      return `config:${normalizedKey}`;
+    }
+  }
+  return `provider:${normalizeProviderId(resolvedId)}`;
+}
+
 export function getEmbeddingProviderForCli(
   id: string,
   cfg?: OpenClawConfig,
 ): EmbeddingProviderAdapter | undefined {
-  return getEmbeddingProvider(resolveCliEmbeddingProviderId(id, cfg), cfg);
+  const resolvedId = resolveCliEmbeddingProviderId(id, cfg);
+  const direct = getEmbeddingProvider(resolvedId, cfg);
+  if (direct || !isExactConfiguredOpenAICompatibleProvider(resolvedId, cfg)) {
+    return direct;
+  }
+  return findEmbeddingProvider([OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID], cfg);
 }

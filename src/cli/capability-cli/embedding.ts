@@ -44,7 +44,7 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           agent,
         });
         const flagProvider = normalizeOptionalString(opts.provider);
-        const { resolveCliEmbeddingProviderId } =
+        const { resolveCliEmbeddingProviderId, resolveCliEmbeddingProviderRouteId } =
           await import("../../plugins/embedding-provider-runtime.js");
         const requestedFlagProvider = flagProvider
           ? resolveCliEmbeddingProviderId(flagProvider, cfg)
@@ -52,7 +52,8 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         if (
           flagProvider &&
           modelRef &&
-          flagProvider.toLowerCase() !== modelRef.provider.toLowerCase()
+          resolveCliEmbeddingProviderRouteId(flagProvider, cfg) !==
+            resolveCliEmbeddingProviderRouteId(modelRef.provider, cfg)
         ) {
           throwExpectedCliError(
             `Embedding --provider "${flagProvider}" must match the provider "${modelRef.provider}" in --model. Model ids that contain a slash need the provider prefix, for example --model ${flagProvider}/<model id>.`,

@@ -339,6 +339,7 @@ vi.mock("../plugins/memory-embedding-provider-runtime.js", () => ({
 vi.mock("../plugins/embedding-provider-runtime.js", () => ({
   listEmbeddingProviders: mocks.listEmbeddingProviders,
   resolveCliEmbeddingProviderId: (id: string) => id,
+  resolveCliEmbeddingProviderRouteId: (id: string) => id,
 }));
 
 vi.mock("../plugin-sdk/memory-core-bundled-runtime.js", () => ({

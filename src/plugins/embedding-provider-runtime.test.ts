@@ -115,9 +115,7 @@ describe("embedding provider runtime resolution", () => {
       },
     };
 
-    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", caseVariantCfg)?.id).toBe(
-      "openai-compatible",
-    );
+    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", caseVariantCfg)).toBeUndefined();
     expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", caseVariantCfg)).toBe(
       "OpenAI-Compatible",
     );
@@ -169,5 +167,76 @@ describe("embedding provider runtime resolution", () => {
     expect(runtimeModule.getEmbeddingProvider("openai")).toStrictEqual(registered);
     expect(providerIds()).toEqual(["openai-compatible", "openai"]);
     expect(mocks.resolvePluginCapabilityProviders).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an exact configured route when its embedding adapter is unavailable", () => {
+    const unavailableCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "anthropic",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+          "openai-compatible": {
+            api: "openai-completions",
+            baseUrl: "https://lower.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", unavailableCfg)).toBe(
+      "OpenAI-Compatible",
+    );
+    expect(
+      runtimeModule.getEmbeddingProviderForCli("OpenAI-Compatible", unavailableCfg),
+    ).toBeUndefined();
+    expect(runtimeModule.getEmbeddingProvider("openai-compatible", unavailableCfg)?.id).toBe(
+      "openai-compatible",
+    );
+  });
+
+  it("treats spelling variants as the same route only when they resolve to the same configured entry", () => {
+    const singleEntryCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+    const splitEntryCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+          "openai-compatible": {
+            api: "openai-completions",
+            baseUrl: "https://lower.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("OpenAI-Compatible", singleEntryCfg),
+    ).toBe(runtimeModule.resolveCliEmbeddingProviderRouteId("openai-compatible", singleEntryCfg));
+    expect(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("OpenAI-Compatible", splitEntryCfg),
+    ).not.toBe(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("openai-compatible", splitEntryCfg),
+    );
+    expect(runtimeModule.resolveCliEmbeddingProviderRouteId("Tenant", splitEntryCfg)).toBe(
+      runtimeModule.resolveCliEmbeddingProviderRouteId("tenant", splitEntryCfg),
+    );
   });
 });

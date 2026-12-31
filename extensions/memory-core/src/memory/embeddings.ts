@@ -6,6 +6,7 @@ import {
   type MemoryEmbeddingProviderCreateOptions,
   type MemoryEmbeddingProviderRuntime,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import { normalizeProviderId } from "openclaw/plugin-sdk/provider-model-shared";
 import { MemoryManagerReloadError } from "./lifecycle.js";
 import {
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE,
@@ -36,11 +37,33 @@ function formatProviderError(adapter: MemoryEmbeddingProviderAdapter, err: unkno
   return adapter.formatSetupError?.(err) ?? formatErrorMessage(err);
 }
 
+const OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID = "openai-compatible";
+
+function isExactConfiguredOpenAICompatibleProvider(
+  id: string,
+  config: MemoryEmbeddingProviderCreateOptions["config"] | undefined,
+): boolean {
+  const providers = config?.models?.providers;
+  const trimmed = id.trim();
+  if (!providers || !Object.hasOwn(providers, trimmed)) {
+    return false;
+  }
+  const provider = providers[trimmed];
+  const api = provider.api?.trim();
+  return api
+    ? ["openai-completions", "openai-responses"].includes(normalizeProviderId(api))
+    : Boolean(provider.baseUrl?.trim());
+}
+
 function getAdapter(
   id: string,
   config?: MemoryEmbeddingProviderCreateOptions["config"],
 ): MemoryEmbeddingProviderAdapter {
-  const adapter = getMemoryEmbeddingProvider(id, config);
+  const adapter =
+    getMemoryEmbeddingProvider(id, config) ??
+    (isExactConfiguredOpenAICompatibleProvider(id, config)
+      ? getMemoryEmbeddingProvider(OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID, config)
+      : undefined);
   if (adapter) {
     return adapter;
   }

@@ -1056,6 +1056,271 @@ it("routes an explicit case-variant provider to its exact configured entry", asy
   }
 });
 
+it("rejects conflicting exact embedding selectors before any receiver receives input", async () => {
+  type RecordedRequest = {
+    url?: string;
+    authorization?: string;
+    body?: { model?: string; input?: string[]; dimensions?: number };
+  };
+  const upperRequests: RecordedRequest[] = [];
+  const lowerRequests: RecordedRequest[] = [];
+  const createRecorder = (target: RecordedRequest[]) =>
+    createServer((request, response) => {
+      void readRequestText(request)
+        .then((text) => {
+          target.push({
+            url: request.url,
+            authorization: request.headers.authorization,
+            body: JSON.parse(text) as RecordedRequest["body"],
+          });
+          if (request.url !== "/v1/embeddings") {
+            response.writeHead(404).end();
+            return;
+          }
+          respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+    });
+  const upperFixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => createRecorder(upperRequests),
+  });
+  try {
+    const lowerFixture = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createRecorder(lowerRequests),
+    });
+    try {
+      const upperBaseUrl = `http://127.0.0.1:${upperFixture.claim.port}/v1`;
+      const lowerBaseUrl = `http://127.0.0.1:${lowerFixture.claim.port}/v1`;
+      await withOpenClawTestState(
+        { label: "embedding-conflicting-exact-routes" },
+        async (state) => {
+          await state.writeConfig({
+            agents: { ownership: "explicit", entries: { main: {} } },
+            models: {
+              providers: {
+                "OpenAI-Compatible": {
+                  api: "openai-completions",
+                  baseUrl: upperBaseUrl,
+                  apiKey: "synthetic-upper-key",
+                  models: [],
+                },
+                "openai-compatible": {
+                  api: "openai-completions",
+                  baseUrl: lowerBaseUrl,
+                  apiKey: "synthetic-lower-key",
+                  models: [],
+                },
+              },
+            },
+            plugins: { enabled: false },
+          });
+          const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+          const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+          vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+            throw new Error(`exit ${code}`);
+          });
+          const run = async (argv: string) => {
+            const args = argv.split(" ");
+            const program = new Command();
+            await registerCapabilityCli(program, ["node", "openclaw", ...args]);
+            await program.parseAsync(args, { from: "user" });
+          };
+          await expect(
+            run(
+              "infer embedding create --agent main --provider OpenAI-Compatible --model openai-compatible/bge-m3 --text hello --json",
+            ),
+          ).rejects.toThrow(
+            'Embedding --provider "OpenAI-Compatible" must match the provider "openai-compatible" in --model.',
+          );
+          expect(errors).not.toHaveBeenCalled();
+          expect(upperRequests).toEqual([]);
+          expect(lowerRequests).toEqual([]);
+
+          await run(
+            "infer embedding create --agent main --provider OpenAI-Compatible --model OpenAI-Compatible/bge-m3 --text hello --json",
+          );
+          expect(output).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              ok: true,
+              provider: "openai-compatible",
+              model: "bge-m3",
+            }),
+            2,
+          );
+          expect(lowerRequests).toEqual([]);
+          expect(upperRequests).toEqual([
+            {
+              url: "/v1/embeddings",
+              authorization: "Bearer synthetic-upper-key",
+              body: { model: "bge-m3", input: ["hello"] },
+            },
+          ]);
+        },
+      );
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      lowerFixture.listener.closeAllConnections();
+      try {
+        await lowerFixture.releaseListener();
+      } finally {
+        await lowerFixture.claim.release();
+      }
+    }
+  } finally {
+    upperFixture.listener.closeAllConnections();
+    try {
+      await upperFixture.releaseListener();
+    } finally {
+      await upperFixture.claim.release();
+    }
+  }
+});
+
+it("accepts different selector spellings that resolve to the same configured entry", async () => {
+  const requests: Array<{ url?: string; authorization?: string; body?: unknown }> = [];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        void readRequestText(request)
+          .then((text) => {
+            requests.push({
+              url: request.url,
+              authorization: request.headers.authorization,
+              body: JSON.parse(text),
+            });
+            respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+          })
+          .catch((error: unknown) =>
+            response.destroy(error instanceof Error ? error : new Error(String(error))),
+          );
+      }),
+  });
+  try {
+    await withOpenClawTestState(
+      { label: "embedding-same-entry-spelling-variants" },
+      async (state) => {
+        await state.writeConfig({
+          agents: { ownership: "explicit", entries: { main: {} } },
+          models: {
+            providers: {
+              "OpenAI-Compatible": {
+                api: "openai-completions",
+                baseUrl: `http://127.0.0.1:${fixture.claim.port}/v1`,
+                apiKey: "synthetic-upper-key",
+                models: [],
+              },
+            },
+          },
+          plugins: { enabled: false },
+        });
+        const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+          throw new Error(`exit ${code}`);
+        });
+        const argv =
+          "infer embedding create --agent main --provider OpenAI-Compatible --model openai-compatible/bge-m3 --text hello --json".split(
+            " ",
+          );
+        const program = new Command();
+        await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+        await program.parseAsync(argv, { from: "user" });
+        expect(output).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            ok: true,
+            provider: "openai-compatible",
+            model: "bge-m3",
+          }),
+          2,
+        );
+        expect(requests).toEqual([
+          {
+            url: "/v1/embeddings",
+            authorization: "Bearer synthetic-upper-key",
+            body: { model: "bge-m3", input: ["hello"] },
+          },
+        ]);
+      },
+    );
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fixture.listener.closeAllConnections();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  }
+});
+
+it("keeps an unavailable exact embedding route off a case-variant configured receiver", async () => {
+  const requests: Array<{ url?: string; authorization?: string }> = [];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        requests.push({ url: request.url, authorization: request.headers.authorization });
+        respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+      }),
+  });
+  try {
+    await withOpenClawTestState({ label: "embedding-unavailable-exact-route" }, async (state) => {
+      await state.writeConfig({
+        agents: { ownership: "explicit", entries: { main: {} } },
+        models: {
+          providers: {
+            "OpenAI-Compatible": {
+              api: "anthropic-messages",
+              baseUrl: "http://127.0.0.1:1/v1",
+              apiKey: "synthetic-upper-key",
+              models: [],
+            },
+            "openai-compatible": {
+              api: "openai-completions",
+              baseUrl: `http://127.0.0.1:${fixture.claim.port}/v1`,
+              apiKey: "synthetic-lower-key",
+              models: [],
+            },
+          },
+        },
+        plugins: { enabled: false },
+      });
+      const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+        throw new Error(`exit ${code}`);
+      });
+      const argv =
+        "infer embedding create --agent main --provider OpenAI-Compatible --model OpenAI-Compatible/bge-m3 --text hello --json".split(
+          " ",
+        );
+      const program = new Command();
+      await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+      await expect(program.parseAsync(argv, { from: "user" })).rejects.toThrow("exit 1");
+      expect(errors.mock.calls.at(-1)?.[0]).toContain(
+        "Unknown memory embedding provider: OpenAI-Compatible",
+      );
+      expect(requests).toEqual([]);
+    });
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fixture.listener.closeAllConnections();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  }
+});
+
 it("keeps a keyword-only saved Memory endpoint off provider-only requests", async () => {
   type RecordedRequest = {
     url?: string;
