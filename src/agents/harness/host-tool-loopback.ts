@@ -141,6 +141,7 @@ export async function openHarnessToolLoopback(params: {
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   nativeTools?: readonly string[];
   options?: HarnessToolLoopbackOptions;
+  readToolPolicyScope?: () => "conversation" | "turn" | undefined;
 }): Promise<HarnessToolLoopback | undefined> {
   const { attempt, assertActive } = params;
   const { hostOwnedTools, excludedTools } = params.options ?? {};
@@ -335,6 +336,7 @@ export async function openHarnessToolLoopback(params: {
     }
     const minted = await mintCliMcpClientGrant(projection.params, agentId, {
       ...mcpGrant,
+      readToolPolicyScope: params.readToolPolicyScope,
       ...(runtimeToolsAllowPolicy !== undefined && {
         sessionEventSourcePolicy: {
           toolsAllow: isExactToolGrant(runtimeToolsAllowPolicy)

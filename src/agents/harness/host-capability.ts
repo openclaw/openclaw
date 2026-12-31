@@ -759,6 +759,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       const loopback = await withCaller(() =>
         openHarnessToolLoopback({
           attempt: loopbackAttempt,
+          readToolPolicyScope: () =>
+            sessionEventSteerEligibility.narrowed ? undefined : toolPolicyScope,
           config,
           assertActive,
           signal: lifetime.bindAbortSignal(attemptSignal),

@@ -173,6 +173,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
       cfg: object;
       registry: ReturnType<typeof getActivePluginRegistry>;
       mixedInput: boolean;
+      toolPolicyScope?: "conversation" | "turn";
       tools: McpLoopbackScopedTools;
     }
   >();
@@ -385,6 +386,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           const mixedInput = hasMixedCliInput(
             boundClientGrant?.admittedRunContext.operationalRunInstance,
           );
+          const toolPolicyScope = boundClientGrant?.toolPolicyScope;
           const frozen = grantRow && grantTools.get(grantRow);
           let scopedTools: McpLoopbackScopedTools;
           try {
@@ -396,6 +398,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 resolveMcpLoopbackScopedTools({
                   context: requestContext,
                   admittedRunContext: boundClientGrant?.admittedRunContext,
+                  toolPolicyScope,
                   sessionEventSourcePolicy: boundClientGrant?.sessionEventSourcePolicy,
                   sessionEventSteerEligible: boundClientGrant?.sessionEventSteerEligible,
                   sessionEventSteerNarrowed: boundClientGrant?.sessionEventSteerNarrowed,
@@ -424,6 +427,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             if (
               frozen?.cfg === toolCfg &&
               frozen.registry === registry &&
+              frozen.toolPolicyScope === toolPolicyScope &&
               frozen.mixedInput === mixedInput
             ) {
               scopedTools = frozen.tools;
@@ -462,7 +466,13 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             return;
           }
           if (grantRow && scopedTools.reusable) {
-            grantTools.set(grantRow, { cfg: toolCfg, registry, mixedInput, tools: scopedTools });
+            grantTools.set(grantRow, {
+              cfg: toolCfg,
+              registry,
+              mixedInput,
+              toolPolicyScope,
+              tools: scopedTools,
+            });
           }
 
           logMcpLoopbackTraffic("request", {

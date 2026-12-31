@@ -122,6 +122,7 @@ export async function resolveGatewayScopedTools(
     agentThreadId?: string;
     senderIsOwner?: boolean;
     admittedRunContext?: AdmittedRunContext;
+    toolPolicyScope?: "conversation" | "turn";
     sessionEventSourcePolicy?: SessionEventSourcePolicy;
     sessionEventSteerEligible?: true;
     sessionEventSteerNarrowed?: true;
@@ -617,6 +618,7 @@ export async function resolveGatewayScopedTools(
           sandbox,
           skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
           skillEnv: params.skillEnv,
+          toolPolicyScope: params.toolPolicyScope,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
           sessionEventSteerEligible: params.sessionEventSteerEligible,
           ...(params.sessionEventSteerNarrowed ? { sessionEventSteerNarrowed: () => true } : {}),
@@ -640,6 +642,7 @@ export async function resolveGatewayScopedTools(
           senderUsername: params.senderUsername,
           senderE164: params.senderE164,
           conversationToolPolicy: params.conversationToolPolicy,
+          toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
           inputProvenance: params.inputProvenance,
           trustedInternalHandoff: params.trustedInternalHandoff,
           trigger: params.trigger,

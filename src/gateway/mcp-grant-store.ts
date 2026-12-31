@@ -165,6 +165,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   owner: McpLoopbackClientGrantOwner;
   runtimeOwnerToken: string;
   toolPolicyConfig: OpenClawConfig;
+  readToolPolicyScope?: () => "conversation" | "turn" | undefined;
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   sessionEventSteerEligible?: true;
   sessionEventSteerNarrowed?: true;
@@ -316,6 +317,7 @@ export function mintMcpLoopbackClientGrant(
     context: structuredClone({ ...params.context, sessionKey }),
     runtimeOwnerToken,
     toolPolicyConfig: captureRuntimeConfig(params.toolPolicyConfig ?? readRuntimeConfig()),
+    readToolPolicyScope: params.readToolPolicyScope,
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
     sessionEventSteerEligible: params.sessionEventSteerEligible,
     sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
@@ -551,6 +553,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       activeCaptureTrace?: DiagnosticTraceContext;
       userTurnEntryId?: string;
       getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
+      toolPolicyScope?: "conversation" | "turn";
       sessionEventSourcePolicy?: SessionEventSourcePolicy;
       sessionEventSteerEligible?: true;
       sessionEventSteerNarrowed?: true;
@@ -616,6 +619,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     activeCaptureTrace: grant.activeCaptureTrace,
     userTurnEntryId: grant.userTurnEntryId,
     getCurrentUserMessages: grant.getCurrentUserMessages,
+    toolPolicyScope: grant.readToolPolicyScope?.(),
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
     sessionEventSteerEligible: grant.sessionEventSteerEligible,
     sessionEventSteerNarrowed: grant.sessionEventSteerNarrowed,

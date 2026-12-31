@@ -5,10 +5,22 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
+import {
+  prepareSystemAgentRunAdmission,
+  readRunExecutionGrant,
+  type AdmittedRunContext,
+} from "../../agents/admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { settlePromptToolNarrowing } from "../../agents/harness/prompt-tool-narrowing.js";
+import { registerAgentHarness, getRegisteredAgentHarness } from "../../agents/harness/registry.js";
+import { runAgentHarnessAttempt } from "../../agents/harness/selection.js";
+import {
+  createHarnessAttemptParams,
+  createAttemptResult,
+} from "../../agents/harness/selection.test-support.js";
+import type { AgentHarness } from "../../agents/harness/types.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../../agents/tools/in-process-gateway.js";
 import {
@@ -25,6 +37,18 @@ import * as sessionLifecycleProjection from "../../config/sessions/session-lifec
 import { SessionEntryLifecycleUpsertConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
+import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
+import { applyDefaultCronToolsAllow } from "../../cron/tools-allow.js";
+import { ensureMcpLoopbackServer, closeMcpLoopbackServer } from "../../gateway/mcp-http.js";
+import {
+  expectMcpToolNames,
+  jsonHeaders,
+  mcpToolsListBody,
+  sendLoopbackToolCall,
+  readOkMcpPayload,
+} from "../../gateway/mcp-http.test-support.js";
 import { restartHandlers } from "../../gateway/server-methods/restart.js";
 import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
 import { createGatewayHookDispatcher } from "../../gateway/server/hooks.js";
@@ -37,9 +61,13 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { readToolPolicyCeilingOrigin } from "../../plugins/runtime/tool-policy-ceiling.js";
 import { registerSessionStateWatch } from "../../sessions/session-state-events.js";
 import { readCursor } from "../../sessions/session-state-events.test-support.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as routedReplies from "./route-reply.js";
@@ -88,7 +116,6 @@ async function enqueueGuardedCliWatchdog(params: {
   entry: SessionEntry;
   signal: AbortSignal;
 }) {
-  const { prepareSystemAgentRunAdmission } = await import("../../agents/admitted-run-context.js");
   const { testing: cliBackends } = await import("../../agents/cli-backends.test-support.js");
   const { prepareCliRunContext } = await import("../../agents/cli-runner/prepare.js");
   const { runPreparedCliAgent } = await import("../../agents/cli-runner.js");
@@ -829,6 +856,229 @@ it.for([
         await Promise.allSettled([terminal?.settled]);
         observer.mockRestore();
         resetSystemEventsForTest();
+      }
+    });
+  },
+);
+
+function scheduledCommand(sessionKey: string, message: string, toolsAllow?: string[]) {
+  const job = makeCronJob({
+    sessionTarget: `session:${sessionKey}`,
+    scheduledToolPolicy: createTrustedCronScheduledToolPolicy(),
+    payload: { kind: "agentTurn", message, toolsAllow },
+    state: { runningAtMs: Date.now() },
+  });
+  applyDefaultCronToolsAllow(job);
+  return { ...TEST_SCHEDULED_TURN, job };
+}
+
+it.for(["owner", "wake", "prompt hook", "cron", "limited cron", "group ceiling"])(
+  "applies Antigravity permissions to background completions after %s",
+  async (start, { signal, onTestFinished }) => {
+    await runEventFixture("antigravity-exec", onTestFinished, async (state) => {
+      const id = "acp-antigravity";
+      const ceiling = start === "group ceiling";
+      const limitedCron = start === "limited cron";
+      const scheduled = start === "cron" || limitedCron;
+      const expectedGrant = limitedCron ? ["exec", "process"] : ["*"];
+      const config = await configureEventState(state, {
+        agents: {
+          entries: { main: { workspace: state.workspaceDir, nativeRuntimeConsent: [id] } },
+          defaults: {
+            workspace: state.workspaceDir,
+            skipBootstrap: true,
+            model: { primary: id + "/fixture" },
+          },
+        },
+        channels: ceiling
+          ? { telegram: { groups: { "-100500": { tools: { allow: ["exec", "process"] } } } } }
+          : undefined,
+        tools: {
+          allow: ["exec", "process", "session_status"],
+          fs: { workspaceOnly: !limitedCron },
+          codeMode: false,
+          toolSearch: false,
+          exec: { host: "gateway", security: "full", ask: "off" },
+        },
+      });
+      const ceilingKey = "agent:main:telegram:group:-100500";
+      if (ceiling) {
+        await replaceSessionEntry(
+          { agentId: "main", sessionKey: ceilingKey },
+          {
+            sessionId: "placing-group",
+            updatedAt: Date.now(),
+            chatType: "group",
+            groupId: "-100500",
+          },
+        );
+      }
+      const toolPolicyCeilingOrigin = await readToolPolicyCeilingOrigin(
+        config,
+        ceiling ? ceilingKey : undefined,
+      );
+      const sessionId = "antigravity";
+      const scope = { agentId: "main", sessionKey: "agent:main:antigravity" };
+      await replaceSessionEntry(scope, {
+        sessionId,
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        sandboxMode: "off",
+      });
+      const prompts: string[] = [];
+      const completions = Array.from({ length: start === "owner" ? 2 : 1 }, () =>
+        createDeferred<EventReceipt>(),
+      );
+      const receipts: EventReceipt[] = [];
+      const observer = observeEnqueue("exec", (receipt) => {
+        completions[receipts.length]?.resolve(receipt);
+        receipts.push(receipt);
+      });
+      const harness: AgentHarness = {
+        id,
+        label: "Google Antigravity",
+        executionEnvironment: "host-only",
+        conversationToolPolicySupport: "exact",
+        supports: () => ({ supported: true }),
+        runAttempt: async (attempt) => {
+          expect(attempt.pluginHarnessToolPolicyRestricted).toBe(true);
+          prompts.push(attempt.prompt);
+          if (prompts.length <= completions.length) {
+            const loopback = expectDefined(
+              await attempt.hostCapabilities?.openToolLoopback?.({
+                hostOwnedTools: ["exec", "process"],
+              }),
+              "contained tools",
+            );
+            try {
+              if (ceiling) {
+                expect(loopback.toolNames.toSorted()).toEqual(["exec", "process"]);
+              }
+              if (start === "prompt hook") {
+                const list = await fetch(loopback.url, {
+                  method: "POST",
+                  headers: jsonHeaders(loopback.headers),
+                  body: mcpToolsListBody(),
+                  signal,
+                });
+                expectMcpToolNames(await readOkMcpPayload(list), ["exec", "process"]);
+                settlePromptToolNarrowing([...loopback.toolNames]);
+              }
+              const response = await sendLoopbackToolCall({
+                headers: loopback.headers,
+                name: "exec",
+                args: { command: "echo proof-" + prompts.length, background: true },
+              });
+              expect(await readOkMcpPayload(response)).toMatchObject({
+                result: {
+                  isError: false,
+                  content: [{ text: expect.stringContaining("Command still running") }],
+                },
+              });
+            } finally {
+              await loopback.close();
+            }
+          }
+          return createAttemptResult(sessionId);
+        },
+      };
+      const registry = createEmptyPluginRegistry();
+      const registered = withPluginRuntimeRegistryScope(registry, () => {
+        registerAgentHarness(harness, { ownerPluginId: "acpx" });
+        return expectDefined(getRegisteredAgentHarness(id), "registered harness").harness;
+      });
+      function run(context: AdmittedRunContext, wake?: RunEmbeddedAgentParams) {
+        const base = createHarnessAttemptParams(context, wake?.config ?? config);
+        return withPluginRuntimeRegistryScope(registry, () =>
+          runAgentHarnessAttempt(
+            {
+              ...base,
+              ...scope,
+              sessionId: wake?.sessionId ?? sessionId,
+              sessionTarget: wake?.sessionTarget,
+              sessionFile: wake?.sessionFile ?? state.path(sessionId + ".jsonl"),
+              workspaceDir: state.workspaceDir,
+              provider: id,
+              modelId: "fixture",
+              model: { ...base.model, provider: id, id: "fixture" },
+              senderIsOwner: wake ? wake.senderIsOwner : !ceiling,
+              toolPolicyCeilingOrigin: wake
+                ? wake.toolPolicyCeilingOrigin
+                : toolPolicyCeilingOrigin,
+              inputProvenance: wake?.inputProvenance,
+              scheduledToolPolicy: wake?.scheduledToolPolicy,
+              permissionMode: context.executionGrant?.permissionMode,
+              prompt: wake?.prompt ?? "Start the command",
+              ...projectToolGrant(wake?.toolsAllow),
+            },
+            { auth: "native", harness: registered, assertCurrent: async () => {} },
+          ),
+        );
+      }
+      runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+        await run(await startEmbeddedTurn(params, "wake admission"), params);
+        return { payloads: [{ text: "Observed" }], meta: { durationMs: 1 } };
+      });
+      await ensureMcpLoopbackServer();
+      try {
+        if (start === "wake" || scheduled) {
+          const message = "Start the command";
+          const first = handoff.enqueueSessionEventForHost(message, {
+            ...scope,
+            source: scheduled ? "cron" : "plugin",
+            scheduledAutomation: scheduled
+              ? scheduledCommand(
+                  scope.sessionKey,
+                  message,
+                  limitedCron ? ["exec", "process"] : undefined,
+                )
+              : undefined,
+            expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+            abortSignal: signal,
+            deliver: false,
+          });
+          const outcome = await withinTest(first.settled, signal);
+          expect(outcome, outcome.error).toMatchObject({ status: "completed" });
+          if (scheduled) {
+            expect(runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
+              inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+              scheduledToolPolicy: { mode: "trusted" },
+              toolsAllow: expectedGrant,
+            });
+          }
+        } else {
+          const admission = prepareSystemAgentRunAdmission(config, sessionId, "main", "owner-turn");
+          try {
+            await run(await admission.admit("plugin-harness", sessionId));
+          } finally {
+            admission.close();
+          }
+        }
+        for (const [index, completion] of completions.entries()) {
+          const receipt = await withinTest(completion.promise, signal);
+          const outcome = await withinTest(receipt.settled, signal);
+          if (start === "prompt hook" || ceiling) {
+            expect(outcome).toMatchObject({
+              status: "failed",
+              error: expect.stringContaining("workspace-only file access"),
+            });
+            expect(runEmbeddedAgentMock.mock.calls[0]?.[0].toolsAllow).toEqual(["exec", "process"]);
+          } else {
+            expect(outcome, outcome.error).toMatchObject({ status: "completed" });
+            expect(prompts[index + 1]).toContain("proof-" + (index + 1));
+            if (scheduled) {
+              expect(runEmbeddedAgentMock.mock.calls[1]?.[0]).toMatchObject({
+                inputProvenance: { sourceTool: "exec" },
+                toolsAllow: expectedGrant,
+              });
+            }
+          }
+        }
+      } finally {
+        observer.mockRestore();
+        receipts.forEach((receipt) => receipt.cancel());
+        await Promise.all(receipts.map((receipt) => receipt.settled));
+        await closeMcpLoopbackServer();
       }
     });
   },

@@ -80,6 +80,7 @@ export type McpLoopbackScopedTools = {
 
 type McpLoopbackScopeParams = {
   admittedRunContext?: AdmittedRunContext;
+  toolPolicyScope?: "conversation" | "turn";
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   sessionEventSteerEligible?: true;
   sessionEventSteerNarrowed?: true;
@@ -390,6 +391,7 @@ async function constructMcpLoopbackTools(
     conversationReadOrigin: "delegated",
     surface: "loopback",
     admittedRunContext: params.admittedRunContext,
+    toolPolicyScope: params.toolPolicyScope,
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
     sessionEventSteerEligible: params.sessionEventSteerEligible,
     sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
