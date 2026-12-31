@@ -405,6 +405,14 @@ extension OpenClawChatViewModel {
                 runIsPartial: applied && request.runIsPartial)
         } catch {
             chatUILogger.error("refresh history failed \(error.localizedDescription, privacy: .public)")
+            #if os(iOS)
+            if let response = error as? GatewayResponseError,
+               response.deniesChatHistory,
+               self.isCurrentSession(initial.session)
+            {
+                await self.discardDeniedRecentPage()
+            }
+            #endif
             var failure = RunHistoryRefreshResult.failed
             failure.error = error
             failure.cancelled = error is CancellationError

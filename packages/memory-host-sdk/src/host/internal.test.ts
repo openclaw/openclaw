@@ -762,6 +762,18 @@ describe("memory host SDK package internals", () => {
     expect(chunks.map((chunk) => chunk.text).join("")).toContain("a".repeat(100));
   });
 
+  it("keeps split pieces of one line contiguous in the overlap", () => {
+    const content = ["intro", `${"note ".repeat(319)}Silverbrook was chosen.`, "outro"].join("\n");
+
+    const chunks = chunkMarkdown(content, { tokens: 400, overlap: 80 });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(content).toContain(chunk.text);
+    }
+    expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
+  });
+
   it("keeps chunks within budget for mixed short and long lines", () => {
     const content = ["intro line", "b".repeat(3000), "outro line"].join("\n");
 
