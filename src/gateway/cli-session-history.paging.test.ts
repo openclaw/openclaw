@@ -430,7 +430,16 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-const modes = ["append", "late", "rewrite", "evict", "silent tail", "native only", "archive"];
+const modes = [
+  "append",
+  "late",
+  "rewrite",
+  "evict",
+  "silent tail",
+  "native only",
+  "archive",
+  "recovery",
+];
 it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) => {
   await withPagingHistory("cli-knowledge", async (fixture) => {
     using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
@@ -440,6 +449,31 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
     const canonical = [
       local("first", null, "First", 1, "user"),
       local("second", "first", "Second", 2, "user"),
+      ...(mode === "recovery"
+        ? [
+            {
+              ...local("failed", "second", "", 3),
+              message: {
+                role: "assistant",
+                content: [],
+                timestamp: 3,
+                stopReason: "error",
+                errorMessage: "Temporary provider failure",
+                __openclaw: { runId: "recovered-run" },
+              },
+            },
+            {
+              ...local("recovered", "failed", "Recovered answer", 4),
+              message: {
+                role: "assistant",
+                content: "Recovered answer",
+                timestamp: 4,
+                stopReason: "stop",
+                __openclaw: { runId: "recovered-run" },
+              },
+            },
+          ]
+        : []),
       ...(mode === "silent tail" ? [local("silent", "second", "NO_REPLY", 8, "assistant")] : []),
     ];
     await fixture.setEvents(mode === "native only" || mode === "archive" ? [] : canonical);
@@ -454,7 +488,12 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
     }
     const imported = (n: number) =>
       native(`row-${n}`, n === 1 ? "First" : n === 2 ? "Second" : `Row ${n}`, n, "user");
-    const imports = mode === "native only" ? [1, 2, 3, 4, 5, 6, 7] : [3, 4, 5, 6, 7];
+    const imports =
+      mode === "native only"
+        ? [1, 2, 3, 4, 5, 6, 7]
+        : mode === "recovery"
+          ? [5, 6, 7]
+          : [3, 4, 5, 6, 7];
     await fs.writeFile(filePath, imports.map(imported).join("\n"));
     const { work, read } = scribeHistory(key, count, async ({ params }) => {
       const { cursor, limit, offset } = params as {
@@ -482,13 +521,21 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
       );
     });
     const size = 2;
-    const turns = ["First", "Second", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7"];
-    const offsets = mode === "silent tail" ? [0, 3, 5, 7] : [0, 2, 4, 6];
+    const turns = [
+      "First",
+      "Second",
+      ...(mode === "recovery" ? ["Recovered answer"] : ["Row 3", "Row 4"]),
+      "Row 5",
+      "Row 6",
+      "Row 7",
+    ];
+    const offsets =
+      mode === "silent tail" ? [0, 3, 5, 7] : mode === "recovery" ? [0, 2, 4] : [0, 2, 4, 6];
     for (const [pageIndex, offset] of offsets.entries()) {
       const end = turns.length - pageIndex * size;
       const page = turns.slice(Math.max(0, end - size), end);
       if (
-        (offset > 0 && ["append", "native only", "archive"].includes(mode)) ||
+        (offset > 0 && ["append", "native only", "archive", "recovery"].includes(mode)) ||
         (offset === 4 && mode === "late")
       ) {
         await fs.appendFile(filePath, `\n${imported(7 + offset / size)}`);

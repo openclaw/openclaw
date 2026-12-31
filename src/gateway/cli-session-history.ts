@@ -590,15 +590,29 @@ export async function prepareCliSessionHistoryReader(
         if (
           ordinal === undefined ||
           canonicalAnchorPage ||
-          (params.pageCursor !== undefined && params.pageCursor.source !== indexCursorSource)
+          (params.pageCursor !== undefined &&
+            !params.pageCursor.read &&
+            params.pageCursor.source !== indexCursorSource)
         ) {
           canonicalAnchorPage = true;
           return await readers.readSessionMessagesAroundIdWithStatsAsync(anchorScope, options);
         }
-        const range = resolveHistoryAnchorPageRange(index.count, ordinal, options);
+        const window = windowFor(options.expectedReadWindow);
+        if (window.reset || ordinal >= window.count) {
+          return {
+            found: true,
+            hasOverreadContext: false,
+            windowReset: true,
+            messages: [],
+            totalMessages: window.count,
+            offset: 0,
+          };
+        }
+        const range = resolveHistoryAnchorPageRange(window.count, ordinal, options);
         return {
           messages: await readRange(range.readStart, range.endExclusive, options.maxBytes),
-          totalMessages: index.count,
+          totalMessages: window.count,
+          readWindow: window.readWindow,
           found: true,
           offset: range.offset,
           hasOverreadContext: range.hasOverreadContext,
