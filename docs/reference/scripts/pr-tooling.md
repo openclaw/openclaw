@@ -211,40 +211,6 @@ Active FD7 lifetimes still retain their anchors. It grants no installation,
 refresh, recovery, or cleanup authority. Scope the variable to the command;
 later invocations without it collect normally. No persistent setting is written.
 
-### Inspect one anchor's ledger references
-
-From a trusted tooling checkout, run:
-
-```bash
-node scripts/pr-lib/cache-lifetime.mjs inspect-anchor "$anchor_path" "$device" "$inode"
-```
-
-Supply a normalized absolute path and the decimal device and inode from the
-anchor's directory identity. The command also accepts an absent leaf with the
-previously observed device and inode, provided its parent still exists. It
-checks both the literal path and the supplied device/inode pair against anchor
-references in holds, pending lifetimes, operation lifetimes, and dependency
-transitions. Shared cache paths are outside the scope of this inspection.
-
-Success prints one versioned JSON receipt with the anchor's observed presence,
-the cache and ledger identities, and one boolean per table under `references`.
-By default, the command attempts the native metadata mutex once. A missing
-parent, changed directory identity, missing or incompatible ledger, or any
-journal sidecar causes a nonzero exit without a receipt. The inspection
-creates no ledger and changes no rows.
-
-Append `--wait-present-ms 2000` for a before-removal check or `--wait-ms 2000`
-for an after-removal check. Both options wait for the same mutex with a budget
-of 1 to 10,000 ms. The before-removal check requires the exact directory to
-remain present. The after-removal check requires it to remain absent. The
-command leaves stale locks in place and exits without a receipt if its final
-attempt finds the mutex still busy.
-
-The receipt describes one point in time. Cleanup requires separate holder
-checks and an owner-approved removal path. After waiting for a before-removal
-receipt, revalidate those checks and the reviewed scope, target identity, and
-removal proof before unlinking.
-
 ## Qualify the workspace before review
 
 Before the first `review-init`, run:
