@@ -667,7 +667,7 @@ it("keeps an app running above the screen when a message arrives", async () => {
   release();
 });
 
-it("lets go of the messages left behind during a fast scroll", async () => {
+it("lets go of the messages left behind during a fast scroll and refills once it stops", async () => {
   const { host, thread, wheel } = await mount(undefined, 600);
   const turns = 24;
   const passedPerTurn = 12;
@@ -685,6 +685,14 @@ it("lets go of the messages left behind during a fast scroll", async () => {
     ).toBe(true);
   }
   expect(mostMounted).toBeLessThan((turns * passedPerTurn) / 2);
+  const readyAbove = () => {
+    const first = [...host.rows.values()].find((row) => row.isConnected);
+    return (
+      thread.getBoundingClientRect().top -
+      expectDefined(first, "mounted row").getBoundingClientRect().top
+    );
+  };
+  await expect.poll(readyAbove).toBeGreaterThan(4000);
 });
 
 it.each([2400, 3000, 3600, 4200, 4800, 5400])(
