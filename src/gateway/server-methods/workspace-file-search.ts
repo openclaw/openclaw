@@ -2,17 +2,18 @@ import type {
   SessionFileBrowserEntry,
   SessionFileRelevance,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { DirectoryEntry } from "../../infra/directory-entries.js";
 import { foldSearchCase } from "../../shared/search-case.js";
+import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import {
   buildWorkspaceDirectoryRelevance,
-  hydrateWorkspaceSearchEntry,
+  hasCompleteWorkspaceDirEntry,
   listWorkspaceSearchEntries,
-  mapWithConcurrency,
   openWorkspaceRoot,
+  resolveWorkspaceDirEntry,
   sortDirents,
   toWorkspaceBrowserEntry,
   type WorkspaceRoot,
-  type WorkspaceSearchDirEntry,
 } from "./workspace-fs.js";
 
 export const MAX_SEARCH_ENTRIES = 500;
@@ -29,9 +30,14 @@ export const SEARCH_INCOMPLETE_DIRS = new Set([
   "node_modules",
 ]);
 
-type PendingSearchMatch = {
+type DirectoryListingOutcome =
+  | { ok: true; dirents: DirectoryEntry[] | undefined }
+  | { ok: false; error: unknown };
+
+type PendingHydration = {
   browserPath: string;
-  dirent: WorkspaceSearchDirEntry;
+  dirent: DirectoryEntry;
+  resultIndices: number[];
 };
 
 export async function searchWorkspaceEntries(
@@ -42,25 +48,23 @@ export async function searchWorkspaceEntries(
 ) {
   const results = searches.map((search) => ({
     query: foldSearchCase(search).normalize("NFC"),
-    matchedPaths: [] as string[],
+    entries: [] as SessionFileBrowserEntry[],
     truncated: false,
     open: true,
   }));
   const workspaceRoot = typeof readRoot === "string" ? await openWorkspaceRoot(readRoot) : readRoot;
   if (!workspaceRoot) {
-    return results.map(({ truncated }) => ({
-      entries: [] as SessionFileBrowserEntry[],
-      truncated,
-    }));
+    return results.map(({ entries, truncated }) => ({ entries, truncated }));
   }
 
+  const directoryRelevance = buildWorkspaceDirectoryRelevance(relevance);
   let visited = 0;
   const shouldStop = () => {
     let open = false;
     for (const result of results) {
       if (
         result.open &&
-        (result.matchedPaths.length >= MAX_SEARCH_ENTRIES || visited >= MAX_SEARCH_VISITED_ENTRIES)
+        (result.entries.length >= MAX_SEARCH_ENTRIES || visited >= MAX_SEARCH_VISITED_ENTRIES)
       ) {
         result.open = false;
         result.truncated = true;
@@ -70,7 +74,60 @@ export async function searchWorkspaceEntries(
     return !open;
   };
 
-  const pendingMatches = new Map<string, PendingSearchMatch>();
+  const pendingHydrations: PendingHydration[] = [];
+  const flushHydrations = async () => {
+    if (pendingHydrations.length === 0) {
+      return;
+    }
+    const batch = pendingHydrations.splice(0);
+    const { results: resolved } = await runTasksWithConcurrency({
+      tasks: batch.map(({ browserPath, dirent }) => async () => {
+        const fullDirent = await resolveWorkspaceDirEntry(
+          workspaceRoot,
+          browserPath,
+          dirent,
+          assertCurrent,
+        );
+        return fullDirent
+          ? toWorkspaceBrowserEntry(browserPath, fullDirent, relevance, directoryRelevance)
+          : undefined;
+      }),
+      limit: SEARCH_HYDRATE_CONCURRENCY,
+      errorMode: "stop",
+      throwOnError: true,
+    });
+    for (let i = 0; i < batch.length; i += 1) {
+      const entry = resolved[i];
+      const item = batch[i];
+      if (!entry || !item) {
+        continue;
+      }
+      for (const resultIndex of item.resultIndices) {
+        const result = results[resultIndex];
+        if (result?.open) {
+          result.entries.push(entry);
+          if (result.entries.length >= MAX_SEARCH_ENTRIES) {
+            result.open = false;
+            result.truncated = true;
+          }
+        }
+      }
+    }
+  };
+
+  const hydrationFlushThreshold = (): number => {
+    let minRemaining = SEARCH_HYDRATE_CONCURRENCY;
+    for (const result of results) {
+      if (result.open) {
+        const remaining = MAX_SEARCH_ENTRIES - result.entries.length;
+        if (remaining < minRemaining) {
+          minRemaining = remaining;
+        }
+      }
+    }
+    return Math.max(1, minRemaining);
+  };
+
   const pending: string[] = [""];
   let pendingHead = 0;
 
@@ -78,40 +135,80 @@ export async function searchWorkspaceEntries(
     if (shouldStop()) {
       break;
     }
+    assertCurrent?.();
     const batchEnd = Math.min(pending.length, pendingHead + SEARCH_BFS_CONCURRENCY);
     const batchDirs = pending.slice(pendingHead, batchEnd);
     pendingHead = batchEnd;
 
-    const batchListings = await Promise.all(
-      batchDirs.map((dir) => listWorkspaceSearchEntries(workspaceRoot, dir, assertCurrent)),
-    );
+    const { results: batchOutcomes } = await runTasksWithConcurrency({
+      tasks: batchDirs.map((dir) => async (): Promise<DirectoryListingOutcome> => {
+        try {
+          return {
+            ok: true,
+            dirents: await listWorkspaceSearchEntries(workspaceRoot, dir, assertCurrent),
+          };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      }),
+      limit: SEARCH_BFS_CONCURRENCY,
+      errorMode: "continue",
+    });
 
-    let stopped = false;
     for (let i = 0; i < batchDirs.length; i += 1) {
+      await flushHydrations();
       if (shouldStop()) {
         break;
       }
-      const dir = batchDirs[i];
-      const dirents = batchListings[i];
+      assertCurrent?.();
+      const outcome = batchOutcomes[i];
+      if (!outcome) {
+        continue;
+      }
+      if (!outcome.ok) {
+        throw outcome.error;
+      }
+      const dirents = outcome.dirents;
       if (!dirents) {
         continue;
       }
+      const dir = batchDirs[i] ?? "";
       const dirPrefix = dir ? `${dir}/` : "";
       for (const dirent of sortDirents(dirents)) {
+        if (pendingHydrations.length >= hydrationFlushThreshold()) {
+          await flushHydrations();
+        }
         if (shouldStop()) {
-          stopped = true;
           break;
         }
         visited += 1;
         const browserPath = dirPrefix ? `${dirPrefix}${dirent.name}` : dirent.name;
         const folded = foldSearchCase(browserPath).normalize("NFC");
-        const isEligibleKind = dirent.isDirectory || dirent.isFile !== false;
-        for (const result of results) {
-          if (result.open && isEligibleKind && folded.includes(result.query)) {
-            result.matchedPaths.push(browserPath);
-            if (!pendingMatches.has(browserPath)) {
-              pendingMatches.set(browserPath, { browserPath, dirent });
+        const matchedIndices: number[] = [];
+        for (let r = 0; r < results.length; r += 1) {
+          const result = results[r];
+          if (result?.open && folded.includes(result.query)) {
+            matchedIndices.push(r);
+          }
+        }
+        if (matchedIndices.length > 0) {
+          if (hasCompleteWorkspaceDirEntry(dirent)) {
+            const entry = toWorkspaceBrowserEntry(
+              browserPath,
+              dirent,
+              relevance,
+              directoryRelevance,
+            );
+            if (entry) {
+              for (const resultIndex of matchedIndices) {
+                const result = results[resultIndex];
+                if (result?.open) {
+                  result.entries.push(entry);
+                }
+              }
             }
+          } else {
+            pendingHydrations.push({ browserPath, dirent, resultIndices: matchedIndices });
           }
         }
         if (dirent.isDirectory) {
@@ -124,46 +221,9 @@ export async function searchWorkspaceEntries(
           }
         }
       }
-      if (stopped) {
-        break;
-      }
     }
+    await flushHydrations();
   }
 
-  const directoryRelevance = buildWorkspaceDirectoryRelevance(relevance);
-  const uniqueMatches = [...pendingMatches.values()];
-  const hydrated = await mapWithConcurrency(
-    uniqueMatches,
-    SEARCH_HYDRATE_CONCURRENCY,
-    async ({ browserPath, dirent }) => {
-      const fullDirent = await hydrateWorkspaceSearchEntry(
-        workspaceRoot,
-        browserPath,
-        dirent,
-        assertCurrent,
-      );
-      return fullDirent
-        ? toWorkspaceBrowserEntry(browserPath, fullDirent, relevance, directoryRelevance)
-        : undefined;
-    },
-  );
-  const entriesByPath = new Map<string, SessionFileBrowserEntry>();
-  for (let i = 0; i < uniqueMatches.length; i += 1) {
-    const entry = hydrated[i];
-    const match = uniqueMatches[i];
-    if (entry && match) {
-      entriesByPath.set(match.browserPath, entry);
-    }
-  }
-
-  return results.map(({ matchedPaths, truncated }) => {
-    const entries: SessionFileBrowserEntry[] = [];
-    for (const browserPath of matchedPaths) {
-      const entry = entriesByPath.get(browserPath);
-      if (entry) {
-        entries.push(entry);
-      }
-    }
-    return { entries, truncated };
-  });
+  return results.map(({ entries, truncated }) => ({ entries, truncated }));
 }

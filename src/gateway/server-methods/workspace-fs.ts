@@ -1,6 +1,5 @@
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { createAsyncLock, readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
@@ -14,8 +13,10 @@ import {
   getAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
 } from "../../agents/workspace-access.js";
+import type { DirectoryEntry } from "../../infra/directory-entries.js";
 import { root as fsSafeRoot, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 
 type LocalWorkspaceRoot = Awaited<ReturnType<typeof fsSafeRoot>>;
@@ -30,38 +31,6 @@ type WorkspacePathStat = Pick<
   "isFile" | "isDirectory" | "size" | "mtimeMs"
 >;
 export type WorkspaceDirEntry = WorkspacePathStat & { name: string };
-export type WorkspaceSearchDirEntry = {
-  name: string;
-  isFile?: boolean;
-  isDirectory: boolean;
-  size?: number;
-  mtimeMs?: number;
-};
-
-const WORKSPACE_STAT_CONCURRENCY = 16;
-
-export async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) {
-    return [];
-  }
-  const results = Array.from<R>({ length: items.length });
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: limit }, async () => {
-      while (nextIndex < items.length) {
-        const current = nextIndex;
-        nextIndex += 1;
-        results[current] = await mapper(items[current] as T, current);
-      }
-    }),
-  );
-  return results;
-}
 type WorkspaceFileReadResult = {
   buffer: Buffer;
   stat: { size: number; mtimeMs: number; mode?: number };
@@ -125,156 +94,19 @@ export async function statWorkspacePath(
   }
 }
 
-export async function listWorkspacePath(
-  rootDir: string | WorkspaceRoot,
-  browserPath: string,
-  assertCurrent?: () => void,
-): Promise<WorkspaceDirEntry[] | undefined> {
-  const workspaceRoot = typeof rootDir === "string" ? await openWorkspaceRoot(rootDir) : rootDir;
-  if (!workspaceRoot) {
-    return undefined;
-  }
-  assertCurrent?.();
-  if ("access" in workspaceRoot) {
-    const list = workspaceRoot.access.bridge.readDirectory;
-    if (!list) {
-      throw new Error("Workspace host does not support directory browsing");
-    }
-    const filePath = remoteFilePath(workspaceRoot, browserPath);
-    const entries = await list({ filePath });
-    const resolved = await mapWithConcurrency(
-      entries,
-      WORKSPACE_STAT_CONCURRENCY,
-      async (entry): Promise<WorkspaceDirEntry | undefined> => {
-        if (entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
-          return {
-            name: entry.name,
-            isFile: entry.isFile,
-            isDirectory: entry.isDirectory,
-            size: entry.size,
-            mtimeMs: entry.mtimeMs,
-          };
-        }
-        try {
-          const stat = await statWorkspacePath(
-            workspaceRoot,
-            browserPath ? `${browserPath}/${entry.name}` : entry.name,
-            assertCurrent,
-          );
-          return stat ? { ...stat, name: entry.name } : undefined;
-        } catch (error) {
-          const code = extractErrorCode(error);
-          if (code === "SYMLINK_REDIRECT" || code === "UNSUPPORTED_FILE_TYPE") {
-            return undefined;
-          }
-          throw error;
-        }
-      },
-    );
-    return resolved.filter((entry): entry is WorkspaceDirEntry => entry !== undefined);
-  }
-  try {
-    return await workspaceRoot.list(literalHomeRelativePath(browserPath) || ".", {
-      withFileTypes: true,
-    });
-  } catch (error) {
-    if (error instanceof FsSafeError && error.code === "invalid-path") {
-      throw new FsSafeError(
-        "invalid-path",
-        `Cannot list workspace directory ${JSON.stringify(browserPath || ".")}: ${error.message}`,
-        { cause: error },
-      );
-    }
-    return undefined;
-  }
+const WORKSPACE_STAT_CONCURRENCY = 16;
+
+export function hasCompleteWorkspaceDirEntry(entry: DirectoryEntry): entry is WorkspaceDirEntry {
+  return entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined;
 }
 
-export async function listWorkspaceSearchEntries(
+export async function resolveWorkspaceDirEntry(
   workspaceRoot: WorkspaceRoot,
   browserPath: string,
-  assertCurrent?: () => void,
-): Promise<WorkspaceSearchDirEntry[] | undefined> {
-  assertCurrent?.();
-  if ("access" in workspaceRoot) {
-    const list = workspaceRoot.access.bridge.readDirectory;
-    if (!list) {
-      throw new Error("Workspace host does not support directory browsing");
-    }
-    const filePath = remoteFilePath(workspaceRoot, browserPath);
-    const entries = await list({ filePath });
-    return entries.map((entry) => ({
-      name: entry.name,
-      isDirectory: entry.isDirectory,
-      isFile: entry.isFile,
-      size: entry.size,
-      mtimeMs: entry.mtimeMs,
-    }));
-  }
-  const relativeDir = literalHomeRelativePath(browserPath) || ".";
-  let dirStat: WorkspacePathStat;
-  try {
-    dirStat = await workspaceRoot.stat(relativeDir);
-  } catch (error) {
-    if (error instanceof FsSafeError && error.code === "invalid-path") {
-      throw new FsSafeError(
-        "invalid-path",
-        `Cannot list workspace directory ${JSON.stringify(browserPath || ".")}: ${error.message}`,
-        { cause: error },
-      );
-    }
-    return undefined;
-  }
-  if (!dirStat.isDirectory) {
-    return undefined;
-  }
-  const absDir = resolveWorkspacePath(workspaceRoot.rootReal, browserPath || ".");
-  if (!absDir) {
-    return undefined;
-  }
-  let dirents;
-  try {
-    dirents = await fs.readdir(absDir, { withFileTypes: true });
-  } catch {
-    return undefined;
-  }
-  if (dirents.some((entry) => entry.name.includes("\ufffd"))) {
-    return await listWorkspacePath(workspaceRoot, browserPath, assertCurrent);
-  }
-  const entries: WorkspaceSearchDirEntry[] = [];
-  for (const dirent of dirents) {
-    if (dirent.isDirectory()) {
-      entries.push({ name: dirent.name, isFile: false, isDirectory: true });
-    } else if (dirent.isFile()) {
-      entries.push({ name: dirent.name, isFile: true, isDirectory: false });
-    } else if (
-      dirent.isSymbolicLink() ||
-      dirent.isFIFO() ||
-      dirent.isSocket() ||
-      dirent.isBlockDevice() ||
-      dirent.isCharacterDevice()
-    ) {
-      entries.push({ name: dirent.name, isFile: false, isDirectory: false });
-    } else {
-      const childPath = browserPath ? `${browserPath}/${dirent.name}` : dirent.name;
-      const stat = await statWorkspacePath(workspaceRoot, childPath, assertCurrent);
-      entries.push({
-        name: dirent.name,
-        isFile: Boolean(stat?.isFile),
-        isDirectory: Boolean(stat?.isDirectory),
-        ...(stat ? { size: stat.size, mtimeMs: stat.mtimeMs } : {}),
-      });
-    }
-  }
-  return entries;
-}
-
-export async function hydrateWorkspaceSearchEntry(
-  workspaceRoot: WorkspaceRoot,
-  browserPath: string,
-  entry: WorkspaceSearchDirEntry,
+  entry: DirectoryEntry,
   assertCurrent?: () => void,
 ): Promise<WorkspaceDirEntry | undefined> {
-  if (entry.isFile !== undefined && entry.size !== undefined && entry.mtimeMs !== undefined) {
+  if (hasCompleteWorkspaceDirEntry(entry)) {
     return {
       name: entry.name,
       isFile: entry.isFile,
@@ -292,6 +124,67 @@ export async function hydrateWorkspaceSearchEntry(
       return undefined;
     }
     throw error;
+  }
+}
+
+export async function listWorkspaceSearchEntries(
+  workspaceRoot: WorkspaceRoot,
+  browserPath: string,
+  assertCurrent?: () => void,
+): Promise<DirectoryEntry[] | undefined> {
+  assertCurrent?.();
+  if ("access" in workspaceRoot) {
+    const list = workspaceRoot.access.bridge.readDirectory;
+    if (!list) {
+      throw new Error("Workspace host does not support directory browsing");
+    }
+    const filePath = remoteFilePath(workspaceRoot, browserPath);
+    return await list({ filePath });
+  }
+  return await listWorkspacePath(workspaceRoot, browserPath, assertCurrent);
+}
+
+export async function listWorkspacePath(
+  rootDir: string | WorkspaceRoot,
+  browserPath: string,
+  assertCurrent?: () => void,
+): Promise<WorkspaceDirEntry[] | undefined> {
+  const workspaceRoot = typeof rootDir === "string" ? await openWorkspaceRoot(rootDir) : rootDir;
+  if (!workspaceRoot) {
+    return undefined;
+  }
+  assertCurrent?.();
+  if ("access" in workspaceRoot) {
+    const list = workspaceRoot.access.bridge.readDirectory;
+    if (!list) {
+      throw new Error("Workspace host does not support directory browsing");
+    }
+    const filePath = remoteFilePath(workspaceRoot, browserPath);
+    const entries = await list({ filePath });
+    const { results } = await runTasksWithConcurrency({
+      tasks: entries.map((entry) => async () => {
+        const childPath = browserPath ? `${browserPath}/${entry.name}` : entry.name;
+        return await resolveWorkspaceDirEntry(workspaceRoot, childPath, entry, assertCurrent);
+      }),
+      limit: WORKSPACE_STAT_CONCURRENCY,
+      errorMode: "stop",
+      throwOnError: true,
+    });
+    return results.filter((entry): entry is WorkspaceDirEntry => entry !== undefined);
+  }
+  try {
+    return await workspaceRoot.list(literalHomeRelativePath(browserPath) || ".", {
+      withFileTypes: true,
+    });
+  } catch (error) {
+    if (error instanceof FsSafeError && error.code === "invalid-path") {
+      throw new FsSafeError(
+        "invalid-path",
+        `Cannot list workspace directory ${JSON.stringify(browserPath || ".")}: ${error.message}`,
+        { cause: error },
+      );
+    }
+    return undefined;
   }
 }
 
