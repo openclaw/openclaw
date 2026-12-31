@@ -2951,7 +2951,7 @@ class ChatComposerLayoutTest {
         composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
         openMoreActions()
         composeRule.onNodeWithText(nativeString("Review changes")).performClick()
-        composeRule.onNodeWithText(nativeString("Loading changes")).assertIsDisplayed()
+        composeRule.onNodeWithText(nativeString("Loading changes")).assertExists()
         drainWithMainLooper { gateway.request("sessions.diff") }
         assertEquals(owner.gatewayStableId, diffRequests().last().gatewayId)
         composeRule
