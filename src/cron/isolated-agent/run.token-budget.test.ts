@@ -84,7 +84,10 @@ describe("runCronIsolatedAgentTurn token budget", () => {
     expect(result).toMatchObject({ status: "ok", usage: { total_tokens: 1_200 } });
   });
 
-  it("reports a finished result before it starts the delivery", async () => {
+  it.each([
+    ["a finished result before it starts the delivery", false],
+    ["no result while the run still waits for its helpers", true],
+  ])("reports %s", async (_name, waiting) => {
     resolveCronSessionMock.mockReturnValue(makeCronSession());
     mockRunCronFallbackPassthrough();
     resolveCronDeliveryPlanMock.mockReturnValue({
@@ -96,6 +99,11 @@ describe("runCronIsolatedAgentTurn token budget", () => {
     runEmbeddedAgentMock.mockResolvedValueOnce({
       payloads: [{ text: "done" }],
       meta: { agentMeta: {} },
+      ...(waiting && {
+        acceptedSessionSpawns: [
+          { runId: "helper", childSessionKey: "agent:main:subagent:helper", expectsReply: true },
+        ],
+      }),
     });
     const phases: string[] = [];
 
@@ -107,7 +115,7 @@ describe("runCronIsolatedAgentTurn token budget", () => {
       },
     });
 
-    expect(phases).toContain("result_ready");
+    expect(phases.includes("result_ready")).toBe(!waiting);
     expect(dispatchCronDeliveryMock).toHaveBeenCalledTimes(1);
   });
 
