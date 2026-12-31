@@ -643,6 +643,9 @@ class ChatComposerLayoutTest {
     val statusBounds = chatWindowBounds(status)
     assertTrue("Long status must stay in its bounded upper remainder", statusBounds.bottom <= 430 && statusBounds.height > 0)
     assertTrue("Status cannot consume the reader floor", chatWindowBounds(readerTranscript()).height >= with(renderedDensity) { 48.dp.roundToPx() })
+    readerTranscript().performTouchInput { swipeDown() }
+    val jump = chatWindowBounds(readerControl("Jump to latest").assertIsDisplayed())
+    assertTrue("Keep the full jump target above the status", jump.height >= with(renderedDensity) { 48.dp.roundToPx() } && jump.bottom <= statusBounds.top)
     status.performTouchInput { swipeUp() }
     assertTrue(chatWindowBounds(editor).top >= 450)
   }
@@ -686,6 +689,7 @@ class ChatComposerLayoutTest {
       composeRule.runOnIdle { folds.value = listOf(testFold(Rect(0, 300, insetView.width, 320))) }
       details.assertIsDisplayed()
       composeRule.onAllNodesWithText(nativeString("Jump to latest")).assertCountEquals(1)
+      readerControl("Jump to latest").assertDoesNotExist()
       val owner = model.captureChatShareOwner()
       composeRule.runOnIdle {
         connection.commitText("hidden", 1)
