@@ -377,6 +377,88 @@ suite.define(() => {
     },
   );
 
+  it.each([false, true])(
+    "paints a Slack cue after loading the artwork module (broken SVG: %s)",
+    async (broken) => {
+      const chat = sessionRow("agent:main:slack:direct:123", "Workshop", now - 1, {
+        channel: "slack",
+      });
+      await withSessions(
+        [selected, chat],
+        async ({ page }) => {
+          const row = rowFor(page, chat.key);
+          const link = row.getByRole("link", { name: /Linked to Slack/ });
+          await link.waitFor();
+          const titleLeft = () =>
+            row
+              .locator(".sidebar-recent-session__name")
+              .evaluate((el) => el.getBoundingClientRect().left);
+          const off = await titleLeft();
+          const hold = createDeferred();
+          const module = page.waitForResponse("**/session-source-icon-*.js");
+          const request = page.waitForRequest("**/activity-*.svg");
+          await page.route("**/activity-*.svg", async (route) => {
+            await hold.promise;
+            if (broken) {
+              await route.abort();
+            } else {
+              await route.continue();
+            }
+          });
+          const toggle = async () => {
+            const menu = await openSidebarMenu(page);
+            await menu.getByRole("switch", { name: "Show source icons" }).click();
+            await page.keyboard.press("Escape");
+          };
+          const cue = row.getByRole("img", { name: "Linked to Slack", exact: true });
+          try {
+            await toggle();
+            expect((await module).ok()).toBe(true);
+            const svg = await request;
+            const pending = await titleLeft();
+            expect(pending - off).toBeCloseTo(20);
+            const settled = broken
+              ? page.waitForEvent("requestfailed", (req) => req === svg)
+              : page.waitForEvent("requestfinished", (req) => req === svg);
+            hold.resolve();
+            await settled;
+            if (!broken) {
+              await cue.locator(".session-css-icon").waitFor();
+            }
+            const state = broken ? "failed" : "loaded";
+            await row.screenshot({
+              path: `${suite.artifactDir}/slack-${state}.png`,
+              animations: "disabled",
+            });
+            const painted = await cue.screenshot({
+              animations: "disabled",
+              path: `${suite.artifactDir}/mark-${state}.png`,
+            });
+            const blank = await cue.screenshot({
+              animations: "disabled",
+              style: ".session-source-icon > span { opacity: 0 !important; }",
+            });
+            expect(painted.equals(blank)).toBe(false);
+            expect(await cue.textContent()).toBe(broken ? "S" : "");
+            expect(await titleLeft()).toBe(pending);
+            expect(await link.count()).toBe(1);
+            expect(await row.getByRole("link", { name: /Slack.*Slack/ }).count()).toBe(0);
+            await toggle();
+            expect(await titleLeft()).toBe(off);
+            expect(await cue.count()).toBe(0);
+            await link.click();
+            await expect
+              .poll(() => page.url())
+              .toBe(controlUiSessionUrl(suite.server.baseUrl, chat.key));
+          } finally {
+            hold.resolve();
+          }
+        },
+        false,
+      );
+    },
+  );
+
   it("keeps source positions through delayed artwork and a cached reload", async () => {
     const chat = sessionRow("agent:main:telegram:direct:123", "Workshop", now, {
       channel: "telegram",

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, onSettled, Show } from "solid-js";
+import { createMemo, createProjection, For, onSettled, Show } from "solid-js";
 import type {
   SessionCatalog,
   SessionCatalogHost,
@@ -79,7 +79,7 @@ function renderCatalogHostGroup(
   readLiveRowsByKey: () => ReadonlyMap<string, SidebarRecentSession>,
   params: SessionCatalogGroupsParams,
 ) {
-  const source = createMemo(() => {
+  const source = createProjection(() => {
     const { id, label } = readCatalog();
     return { label, artwork: id === "beam" ? id : (resolveProviderIconName(id) ?? undefined) };
   });
@@ -242,7 +242,7 @@ function renderCatalogHostGroup(
             </span>
             <span class="sidebar-recent-session__text">
               <span class="sidebar-recent-session__title-row">
-                {renderSessionSourceIcon(params.host.sessionsShowSourceIcons, source())}
+                {renderSessionSourceIcon(params.host.sessionsShowSourceIcons, source)}
                 {marqueeLabel}
               </span>
               <span class="sidebar-recent-session__details">
@@ -274,10 +274,14 @@ function renderCatalogHostGroup(
             host={params.host}
             session={liveRow()}
             display={{
-              catalog: source(),
-              catalogIdentityKey: identityKey(),
+              catalog: source,
+              get catalogIdentityKey() {
+                return identityKey();
+              },
               rowRef,
-              pullRequest: readSession().pullRequest,
+              get pullRequest() {
+                return readSession().pullRequest;
+              },
             }}
           />
         )}

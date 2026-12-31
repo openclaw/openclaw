@@ -108,6 +108,32 @@ describe("AppSidebar catalog row lifecycle", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps the source icon mounted across same-source catalog updates (adopted: %s)",
+    async (adopted) => {
+      const { sessions } = createSessionsHarness("main", ["agent:main:main", key]);
+      const { sidebar } = await mountSidebar(createGateway({} as GatewayBrowserClient), sessions);
+      sidebar.sessionsShowSourceIcons = true;
+      const [catalog] = catalogPage(
+        [{ ...seed, sessionKey: adopted ? key : undefined }],
+        undefined,
+        "openai",
+      ).catalogs;
+      catalog!.label = "OpenAI";
+      const refresh = () => publish(sidebar, [structuredClone(catalog!)]);
+      const cue = () => sidebar.querySelector("[data-catalog-session-key] .session-source-icon");
+      await refresh();
+      const initial = cue();
+      expect(initial?.getAttribute("aria-label")).toBe("OpenAI");
+      catalog!.hosts[0]!.sessions[0]!.name = "Revised transcript";
+      await refresh();
+      expect(cue()).toBe(initial);
+      catalog!.label = "Workspace history";
+      await refresh();
+      expect(cue()?.getAttribute("aria-label")).toBe("Workspace history");
+    },
+  );
+
   it("keeps one Beam source and the focused link through adoption and release", async () => {
     const continuation = "agent:main:dashboard:continued";
     const { sessions } = createSessionsHarness("main", ["agent:main:main", continuation]);
