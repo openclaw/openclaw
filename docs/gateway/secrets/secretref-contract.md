@@ -125,7 +125,11 @@ A missing or empty variable fails. OpenClaw does not try another credential.
 | `timeoutMs` | `5000`   | Read timeout.                                                                                   |
 | `maxBytes`  | 1 MiB    | Largest file to read.                                                                           |
 
-The file must be private and owned by the Gateway user. Symlinks and hardlinks are rejected. On Windows, resolution fails if OpenClaw cannot verify the file's ACL; move the file to a path where it can.
+With `mode: "json"`, the file must be private and owned by the Gateway user. Symlinks and hardlinks are rejected.
+
+With `mode: "singleValue"` on Linux and macOS, OpenClaw also reads mounted and linked files, such as Docker and Kubernetes secrets. The file, its links, and every folder on the way must belong to root or the Gateway user, and no other user may be able to change them. A shared folder with the sticky bit is accepted. A private file that isn't linked is accepted in any folder, as before. If other users can read a file you own, `openclaw doctor` and `openclaw secrets audit` tell you how to restrict it.
+
+On Windows, both modes need a private file, and resolution fails if OpenClaw cannot verify the file's ACL; move the file to a path where it can.
 
 If you see `must not be hardlinked`, replace the file with a new private copy. On Linux or macOS, run this as the Gateway user with your credential path:
 
