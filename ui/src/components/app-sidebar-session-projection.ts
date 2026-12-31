@@ -630,16 +630,15 @@ export class SidebarSessionProjection {
       }
       observed.add(session.key);
       if (running) {
-        if (session.hasActiveSubagentRun && !session.hasActiveRun) {
+        const directlyRunning =
+          (session.isRunVisuallyActive ?? session.hasActiveRun) && session.status !== "queued";
+        if (session.hasActiveSubagentRun && !directlyRunning) {
           runningChildParents?.set(session.key, session.label);
           for (const key of session.childLoadParentKeys ?? []) {
             runningChildParents?.set(key, session.label);
           }
         }
-        if (
-          ((session.isRunVisuallyActive ?? session.hasActiveRun) && session.status !== "queued") ||
-          session.subagentSummary?.hasRunningDescendant
-        ) {
+        if (directlyRunning || session.subagentSummary?.hasRunningDescendant) {
           running.push(
             session.childSessionKeys.length || session.children.length
               ? { ...session, childSessionKeys: [], children: [] }

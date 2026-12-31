@@ -597,9 +597,14 @@ describe("sidebar session feedback", () => {
     },
   );
 
-  it.each(["queued", "running"] as const)(
-    "checks an unloaded %s subagent before showing its parent",
-    async (status) => {
+  it.each([
+    { parent: "idle", status: "queued" },
+    { parent: "idle", status: "running" },
+    { parent: "queued", status: "queued" },
+    { parent: "queued", status: "running" },
+  ] as const)(
+    "checks an unloaded $status subagent before showing its $parent parent",
+    async ({ parent, status }) => {
       const key = "agent:main:project";
       const child = {
         key: "agent:main:subagent:review",
@@ -617,6 +622,7 @@ describe("sidebar session feedback", () => {
             agentId: "main",
             childSessions: [child.key],
             hasActiveSubagentRun: true,
+            ...(parent === "queued" ? { status: parent, hasActiveRun: true } : {}),
           },
         ],
         undefined,

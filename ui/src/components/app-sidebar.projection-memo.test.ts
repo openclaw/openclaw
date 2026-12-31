@@ -1045,6 +1045,34 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it.each(["project", "person"] as const)(
+    "keeps Other actions across catalog arrival with %s grouping",
+    async (grouping) => {
+      const { sidebar, gateway } = await mount([session("notes", { owner: undefined })]);
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      gateway.publish({
+        phase: "connected",
+        client: createQuestionClient(),
+        hello: gatewayHelloForMethods(["sessions.catalog.list", "sessions.create"]),
+      });
+      await update(sidebar, () => setSessionsGrouping(owner.sessionOrganizer, grouping));
+      const expectActions = () => {
+        const other = sidebar.querySelector('[data-session-section="ungrouped"]');
+        expect(other?.querySelector(".sidebar-session-group-toggle")).toBeTruthy();
+        expect(other?.querySelector(".sidebar-new-session")).toBeTruthy();
+        expect(other?.querySelector(".sidebar-session-group-open")).toBeTruthy();
+      };
+      expectActions();
+      sidebar.sessionData.sessionCatalogs = catalogPage([
+        { threadId: "external", name: "Reference" },
+      ]).catalogs;
+      sidebar.invalidate();
+      await settleLitElement(sidebar);
+      expect(sidebar.querySelector('[data-session-section^="catalog:"]')).not.toBeNull();
+      expectActions();
+    },
+  );
+
   it("refreshes collapsed Other when a background wait starts and ends", async () => {
     const chat = session("background", { hasActiveRun: false });
     const peer = session("peer", { category: "Planning" });

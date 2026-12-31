@@ -310,7 +310,7 @@ export function memoizedSidebarSections(
   const catalogRows = host.catalogSessionRows();
   const grouping = host.effectiveSessionsGrouping();
   const reserveOtherHeader =
-    grouping === "category" &&
+    grouping !== "none" &&
     canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read");
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
