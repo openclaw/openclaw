@@ -63,6 +63,7 @@ describe("MCP OAuth provider", () => {
               return;
             }
             expect(req.headers["mcp-param-tenant"]).toBe("fixture-tenant");
+            expect(req.headers.accept).toBe("text/event-stream, application/json");
             calls.push([req.url, req.headers.authorization, req.headers.cookie]);
             req.resume();
             res
@@ -70,6 +71,7 @@ describe("MCP OAuth provider", () => {
                 "Content-Type": "application/json",
                 "Mcp-Session-Id": "fixture",
                 ...(status === 307 ? { location: "/other" } : {}),
+                ...(status === 401 ? { "WWW-Authenticate": 'Bearer error="invalid_token"' } : {}),
               })
               .end("{}");
           }),
@@ -94,7 +96,11 @@ describe("MCP OAuth provider", () => {
                     url,
                     auth: "oauth",
                     sslVerify: false,
-                    headers: { oRiGiN: "https://app.example.test", hOsT: host },
+                    headers: {
+                      oRiGiN: "https://app.example.test",
+                      hOsT: host,
+                      Accept: "application/json",
+                    },
                   },
                   ...(invalid ? { invalid: { url, toolFilter: { include: ["read_*"] } } } : {}),
                 },
@@ -108,7 +114,10 @@ describe("MCP OAuth provider", () => {
           const headers = entry.http_headers;
           assert(headers && typeof headers === "object" && !Array.isArray(headers));
           assert(typeof entry.url === "string" && typeof headers.Authorization === "string");
-          expect(Object.keys(headers)).toEqual(["Authorization"]);
+          expect(headers).toEqual({
+            Accept: "application/json",
+            Authorization: expect.any(String),
+          });
           if (host.startsWith("$")) {
             expect(entry.env_http_headers).toEqual({ "x-openclaw-mcp-host": "FIXTURE_HOST" });
           }
@@ -133,6 +142,7 @@ describe("MCP OAuth provider", () => {
             headers: {
               authorization: credential,
               "content-type": "application/json",
+              accept: "text/event-stream, application/json",
               cookie: "not-upstream",
               "mcp-param-tenant": "fixture-tenant",
               "x-openclaw-mcp-host": "virtual.example.test",
@@ -165,7 +175,9 @@ describe("MCP OAuth provider", () => {
         expect((await send()).status).toBe(200);
         expect(authMock).toHaveBeenCalledTimes(1);
         status = 401;
-        expect((await send()).status).toBe(401);
+        const rejected = await send();
+        expect(rejected.status).toBe(401);
+        expect(rejected.headers.get("www-authenticate")).toBe('Bearer error="invalid_token"');
         status = 307;
         expect((await send()).status).toBe(502);
         expect(calls).toEqual(

@@ -65,7 +65,7 @@ function deadline(value: unknown): number | undefined {
 function readRequest(
   value: unknown,
   connectorToken: string,
-  authorize: (url: string, headers: Headers) => Authorization,
+  authorize: (url: string, headers: Headers, method: string) => Authorization,
 ): HttpRequest {
   if (
     !isRecord(value) ||
@@ -116,7 +116,7 @@ function readRequest(
   ) {
     throw new ConnectorError(-32602, "The HTTP request requires its MCP route authorization.");
   }
-  const authorization = authorize(value.url, headers);
+  const authorization = authorize(value.url, headers, value.method);
   if (!authorization || !/^\/mcp(?:\/[a-zA-Z0-9-]+)?$/u.test(authorization.path)) {
     throw new ConnectorError(-32602, "The MCP adapter did not authorize this request.");
   }
@@ -156,7 +156,7 @@ export function createCodexMcpOAuthConnector(params: {
   server: http.Server;
   origin: string;
   signal: AbortSignal;
-  authorize: (url: string, headers: Headers) => Authorization;
+  authorize: (url: string, headers: Headers, method: string) => Authorization;
 }) {
   const { server, origin, signal, authorize } = params;
   signal.throwIfAborted();
@@ -305,6 +305,9 @@ export function createCodexMcpOAuthConnector(params: {
         }
         request.end(input.body);
         response = await received;
+        if (input.method === "GET" && timer) {
+          clearTimeout(timer);
+        }
         const responseHeaders: Array<{ name: string; value: string }> = [];
         for (let index = 0; index < response.rawHeaders.length; index += 2) {
           const name = response.rawHeaders[index];

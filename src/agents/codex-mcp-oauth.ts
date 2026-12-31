@@ -130,14 +130,17 @@ export function prepareCodexMcpOAuthProjection(
           server,
           origin,
           signal: params.signal,
-          authorize(url, headers) {
+          authorize(url, headers, method) {
             const route = [...routes.values()].find(
               (candidate) =>
                 new URL(candidate.config.url).href === url &&
                 safeEqualSecret(headers.get("authorization"), "Bearer " + candidate.token),
             );
             return route
-              ? { path: route.path, requestTimeoutMs: route.config.requestTimeoutMs }
+              ? {
+                  path: route.path,
+                  requestTimeoutMs: method === "GET" ? route.config.connectionTimeoutMs : undefined,
+                }
               : false;
           },
         });
@@ -269,7 +272,7 @@ async function forward(
   const { identity, config, grant } = binding;
   const closed = new AbortController();
   res.once("close", () => closed.abort());
-  const signal = AbortSignal.any([closed.signal, client, grant.retirementSignal]);
+  const signals = [closed.signal, client, grant.retirementSignal];
   let body: string | undefined;
   let initializing = false;
   if (req.method === "POST") {
@@ -280,18 +283,23 @@ async function forward(
     body = await readRequestBodyWithLimit(req, {
       maxBytes: STDIO_DEFAULT_MAX_BUFFER_SIZE,
       destroyOnLimit: false,
-      timeoutMs: config.requestTimeoutMs,
+      timeoutMs: Math.max(config.connectionTimeoutMs, config.requestTimeoutMs),
     });
     const parsed = JSONRPCMessageSchema.safeParse(JSON.parse(body));
     if (!parsed.success) {
       res.writeHead(400).end();
       return;
     }
-    initializing = "method" in parsed.data && parsed.data.method === "initialize";
+    const method = "method" in parsed.data ? parsed.data.method : undefined;
+    initializing = method === "initialize";
+    if (method === "tools/call") {
+      signals.push(AbortSignal.timeout(config.requestTimeoutMs));
+    }
   } else if (req.method !== "GET" && req.method !== "DELETE") {
     res.writeHead(405).end();
     return;
   }
+  const signal = AbortSignal.any(signals);
   const headers = new Headers();
   for (const name of [
     "accept",
@@ -306,6 +314,9 @@ async function forward(
   }
   for (const [name, value] of Object.entries(withoutMcpAuthorizationHeader(config.headers) ?? {})) {
     const header = name.toLowerCase();
+    if (headers.has(header)) {
+      continue;
+    }
     const resolved = decodeHeaderEnvPlaceholder(value)
       ? req.headers[header === "origin" || header === "host" ? "x-openclaw-mcp-" + header : header]
       : value;
@@ -343,7 +354,13 @@ async function forward(
     signal,
     mode: "same-origin",
   });
-  for (const name of ["content-type", "mcp-session-id", "mcp-protocol-version", "retry-after"]) {
+  for (const name of [
+    "content-type",
+    "mcp-session-id",
+    "mcp-protocol-version",
+    "retry-after",
+    "www-authenticate",
+  ]) {
     const value = response.headers.get(name);
     if (value) {
       res.setHeader(name, value);
