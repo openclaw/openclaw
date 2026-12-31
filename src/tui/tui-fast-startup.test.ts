@@ -77,6 +77,7 @@ vi.mock("./tui-process-terminal.js", async (importOriginal) => ({
 }));
 
 const connectGateway = vi.hoisted(() => vi.fn<() => Promise<TuiBackend>>());
+// mock-isolation: startup must not open a real Gateway connection; only connect is used.
 vi.mock("./gateway-chat.js", () => ({ GatewayChatClient: { connect: connectGateway } }));
 
 import { runTui } from "./tui.js";

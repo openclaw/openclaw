@@ -114,7 +114,6 @@ export function createSessionActions(context: SessionActionContext) {
   let historyRetryDelayMs = initialHistoryRetryMs;
   let lastSessionDefaults: SessionInfoDefaults | null = null;
 
-  // A recreated chat retires its pending reads, but the selected key still owns recovery.
   const historyReadSignal = () => {
     const generation = state.sessionGenerationSignal;
     return generation ? AbortSignal.any([historyLoad.signal, generation]) : historyLoad.signal;
@@ -515,7 +514,6 @@ export function createSessionActions(context: SessionActionContext) {
     cancelHistoryLoad(recovery);
     const { signal } = historyLoad;
     if (recovery && historyRecovery) {
-      // Events queued before dispatch share the snapshot. Later ones may need newer data.
       historyRecovery = { ...historyRecovery, readSignal: signal };
     }
     if (!state.historyLoaded && !recovery) {
@@ -529,11 +527,8 @@ export function createSessionActions(context: SessionActionContext) {
       ownsSelection() && (state.sessionGeneration ?? 0) === sessionGeneration;
     const canRecover = () => !context.localMode && !state.historyLoaded && ownsSelection();
     const scheduleRecovery = (retryAfterMs: number) => {
-      // Only the local backoff is capped at 30 s. The Gateway can ask us to wait longer.
       const delayMs = resolveSafeTimeoutDelayMs(retryAfterMs, { minMs: historyRetryDelayMs });
       historyRetryDelayMs = Math.min(historyRetryDelayMs * 2, maxHistoryRetryMs);
-      // Gap and session events join the next read so they respect the Gateway delay.
-      // A manual selection or reconnect still retires both the wait and the read.
       const cancelled = { loaded: false, superseded: true } as const;
       const attempt: Promise<TuiHistoryLoadResult> = sleepWithAbort(delayMs, signal, { ref: false })
         .then(
@@ -624,7 +619,6 @@ export function createSessionActions(context: SessionActionContext) {
         snapshot: Boolean(historySessionInfo),
       });
       if (!sessionInfo) {
-        // The snapshot itself may adopt a new ID before an older Gateway supplies metadata.
         sessionGeneration = state.sessionGeneration ?? 0;
         const metadataSignal = historyReadSignal();
         await racePromiseWithAbortSignal(refreshSessionInfo(), metadataSignal);

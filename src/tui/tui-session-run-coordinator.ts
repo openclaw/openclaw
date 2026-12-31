@@ -301,17 +301,16 @@ export class TuiSessionRunCoordinator {
     recovery?: TuiHistoryRecovery,
   ): Promise<TuiHistoryLoadResult> {
     const generation = this.historyReloadGeneration;
+    const isCurrent = () => generation === this.historyReloadGeneration;
     const pending = recovery ?? this.context.pendingHistoryRecovery?.();
     let result = await (pending?.result ?? this.context.loadHistory());
-    // Starting a follow-up retires the dispatched read. Gaps already queued
-    // against it must share the newer snapshot, even after that signal aborts.
-    if (result.loaded && pending?.readSignal && generation === this.historyReloadGeneration) {
+    if (result.loaded && pending?.readSignal && isCurrent()) {
       if (!pending.followUp && !pending.readSignal.aborted) {
         pending.followUp = this.context.loadHistory();
       }
       result = pending.followUp ? await pending.followUp : { loaded: false, superseded: true };
     }
-    if (!result.loaded || generation !== this.historyReloadGeneration) {
+    if (!result.loaded || !isCurrent()) {
       return result;
     }
 
@@ -407,8 +406,6 @@ export class TuiSessionRunCoordinator {
     const historyOwned = new Set(historyOwnedRunIds);
     const displayed = new Set(displayedRunIds);
     const queuedRunIds = runIds ?? [];
-    // A second event may drain only after cancellation. Keep it with the same
-    // recovery so it cannot restart a disconnected read or interrupt a manual retry.
     const request = { recovery: this.context.pendingHistoryRecovery?.() };
 
     if (runIds === undefined) {

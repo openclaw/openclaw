@@ -701,7 +701,10 @@ describe("tui session actions", () => {
 
     await refreshSessionInfo();
 
-    expect(describeSession).toHaveBeenCalledWith({ sessionKey: key });
+    expect(describeSession).toHaveBeenCalledWith({
+      sessionKey: key,
+      signal: expect.any(AbortSignal),
+    });
     expect([
       state.sessionInfo.modelProvider,
       state.sessionInfo.model,

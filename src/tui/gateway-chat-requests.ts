@@ -188,8 +188,6 @@ export class GatewayChatRequests {
         if (recovery || !isRetryableStartupUnavailable(err)) {
           throw err;
         }
-        // Longer Gateway delays belong to session recovery. Shortening them here
-        // would poll early, while sleeping past startup would block the TUI.
         const delay = Math.max(err.retryAfterMs ?? STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS, 100);
         if (delay > STARTUP_CHAT_HISTORY_MAX_RETRY_MS || performance.now() + delay > deadline) {
           throw err;

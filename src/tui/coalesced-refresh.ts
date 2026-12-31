@@ -15,20 +15,20 @@ export function createTuiRefreshCoalescer(refresh: CoalescedRefreshWork, afterDr
         return active;
       }
       const current = (async () => {
-        do {
-          rerunRequested = false;
-          if ((await refresh(requestRerun)) === false) {
-            return;
-          }
-        } while (rerunRequested);
-        afterDrain?.();
+        try {
+          do {
+            rerunRequested = false;
+            if ((await refresh(requestRerun)) === false) {
+              return;
+            }
+          } while (rerunRequested);
+          afterDrain?.();
+        } finally {
+          active = undefined;
+        }
       })();
       active = current;
-      try {
-        await current;
-      } finally {
-        active = undefined;
-      }
+      await current;
     },
   };
 }

@@ -1503,8 +1503,6 @@ async function runConfiguredTui(
       if (phase === "ready") {
         historyStatus = undefined;
         restoreConnectionNotices();
-        // History replaces the log. A withheld launch belongs only to the editor
-        // that still has the original draft, never to a different chat.
         const draft = editorDrafts.get(editor);
         if (draft?.withheldLaunchNotice) {
           if (opts.message && editor.getExpandedText().includes(opts.message.trim())) {
@@ -2288,7 +2286,6 @@ async function runConfiguredTui(
       } else {
         restoreDraftText(target, text);
       }
-      // Blocked submission restores the text. Keep its explanation with the returned draft.
       if (draft?.withheldLaunchNotice && target.getExpandedText()) {
         getEditorDraft(target).withheldLaunchNotice = draft.withheldLaunchNotice;
       }
