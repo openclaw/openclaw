@@ -274,11 +274,18 @@ describe("getReplyFromConfig fast test bootstrap", () => {
   });
 
   it.each([
-    ["global", "global"],
-    ["per-sender", "agent:main:main"],
-  ] as const)("opens a native command in the chat its messages use (%s)", async (scope, key) => {
+    ["global", "target", "global"],
+    ["global", "own chat", "global"],
+    ["per-sender", "target", "agent:main:main"],
+    ["per-sender", "own chat", "agent:main:main"],
+  ] as const)("opens a native command where messages go (%s, %s)", async (scope, from, key) => {
     const { sessionKey: opened } = await initFastReplySessionState({
-      ctx: nativeCtx("/send off", { CommandTargetSessionKey: "agent:main:main" }),
+      ctx: nativeCtx(
+        "/send off",
+        from === "target"
+          ? { CommandTargetSessionKey: "agent:main:main" }
+          : { CommandTargetSessionKey: undefined, SessionKey: "agent:main:main" },
+      ),
       cfg: { ...config(), session: { store: storePath, scope } },
       agentId: "main",
       commandAuthorized: true,

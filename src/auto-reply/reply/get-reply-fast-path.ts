@@ -7,7 +7,6 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveResetPreservedSelection } from "../../config/sessions/reset-preserved-selection.js";
 import { loadReplySessionInitializationSnapshot } from "../../config/sessions/session-accessor.js";
 import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
-import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import { DEFAULT_RESET_TRIGGERS, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../../infra/env.js";
@@ -27,7 +26,7 @@ import {
   markReplyConfigRuntimeMode,
   usesFullReplyRuntime,
 } from "./reply-config-runtime-mode.js";
-import { selectStoredSession } from "./reply-session-selection.js";
+import { selectReplySession, selectStoredSession } from "./reply-session-selection.js";
 import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import type { SessionInitResult } from "./session-init.types.js";
@@ -83,9 +82,9 @@ export async function initFastReplySessionState(params: {
   const { ctx, cfg, agentId, commandAuthorized } = params;
   const sessionScope = cfg.session?.scope ?? "per-sender";
   const commandTarget = resolveCommandTurnTargetSessionKey(ctx);
-  const sessionKey = commandTarget
-    ? selectStoredSession(cfg, ctx, commandTarget).sessionKey
-    : resolveSessionKey(sessionScope, ctx, cfg.session?.mainKey, agentId);
+  const { sessionKey } = commandTarget
+    ? selectStoredSession(cfg, ctx, commandTarget)
+    : selectReplySession(cfg, ctx);
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const relatedSessionKeys = [
     ctx.ParentSessionKey,
