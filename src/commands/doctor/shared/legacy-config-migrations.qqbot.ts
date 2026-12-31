@@ -596,7 +596,7 @@ function limitsCommandsToNamedPeople(
   allowFrom: unknown,
   groupSenders?: unknown,
 ) {
-  const ids = commandsAllowFrom ?? normalizeLegacyAllowFrom(allowFrom);
+  const ids = (commandsAllowFrom ?? normalizeLegacyAllowFrom(allowFrom)).map((id) => id.trim());
   return (
     ids.length > 0 &&
     !ids.some(

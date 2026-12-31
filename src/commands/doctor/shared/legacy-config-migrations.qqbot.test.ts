@@ -1136,6 +1136,8 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ["allowFrom names people", { allowFrom: ["M9", "M1"] }, undefined, "open"],
     ["commands.allowFrom names people", { allowFrom: ["*"] }, { qqbot: ["M9"] }, "open"],
     ["commands.allowFrom allows everyone", { allowFrom: ["M9"] }, { qqbot: ["*"] }, "disabled"],
+    ["commands.allowFrom has a spaced *", {}, { qqbot: ["M9", "qqbot: *"] }, "disabled"],
+    ["allowFrom has a spaced *", { allowFrom: ["M9", "qqbot: *"] }, undefined, "disabled"],
     ["commands.allowFrom is empty", { allowFrom: ["M9"] }, { qqbot: [] }, "disabled"],
     ["allowFrom allows everyone", { allowFrom: ["M9", "*"] }, undefined, "disabled"],
     ["allowFrom is empty", { allowFrom: [] }, undefined, "disabled"],
