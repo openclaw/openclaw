@@ -167,7 +167,7 @@ export type CompactionCutEntryFact = {
   isTurnStart: boolean;
   isBackgroundResultPlacement: boolean;
   hasImageResult: boolean;
-  isCompletedReply: boolean;
+  releasesImages: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -185,7 +185,9 @@ export function collectCompactionCutEntryFact(
       entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
     hasImageResult:
       message?.role === "toolResult" && message.content.some((block) => block.type === "image"),
-    isCompletedReply: message !== undefined && isCompletedModelReply(message),
+    releasesImages:
+      message?.role === "assistant" &&
+      (message.stopReason === "error" || isCompletedModelReply(message)),
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
@@ -278,7 +280,7 @@ function findUnseenImageStart(
   endIndex: number,
   resolveCutPoint: (index: number) => number,
 ): number {
-  for (let i = endIndex - 1; i >= startIndex && !entries[i]?.isCompletedReply; i--) {
+  for (let i = endIndex - 1; i >= startIndex && !entries[i]?.releasesImages; i--) {
     if (entries[i]?.hasImageResult) {
       return resolveCutPoint(i);
     }

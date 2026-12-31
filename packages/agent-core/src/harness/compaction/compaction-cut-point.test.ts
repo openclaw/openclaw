@@ -370,7 +370,11 @@ describe("findCutPoint", () => {
 
   it.each([
     { name: "a report written by OpenClaw", options: { provider: "openclaw" }, kept: 1 },
-    { name: "a failed reply", options: { stopReason: "error" as const }, kept: 1 },
+    {
+      name: "a failed request that may have rejected them",
+      options: { stopReason: "error" as const },
+      kept: 4,
+    },
     { name: "an aborted reply", options: { stopReason: "aborted" as const }, kept: 1 },
     { name: "a finished reply", options: {}, kept: 4 },
   ])("cuts before images that only $name followed: $kept", ({ options, kept }) => {
