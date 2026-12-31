@@ -870,8 +870,7 @@ struct ChatProTab: View {
                 assistantAvatarText: self.agentBadge,
                 assistantAvatarTint: OpenClawBrand.accent,
                 assistantAvatarImage: self.agentAvatarImage,
-                // Narrow layouts drop the avatar column, as the web chat does at phone widths.
-                showsAssistantAvatars: self.horizontalSizeClass != .compact,
+                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
                 allowsOfflineDraft: self.appModel.chatTranscriptCacheGatewayID != nil,

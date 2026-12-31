@@ -57,8 +57,7 @@ export async function runGatewayLifecycle(
 ): Promise<void | boolean> {
   const lifecycle = await import("../cli/daemon-cli/lifecycle.js");
   if (operation === "start") {
-    await lifecycle.runDaemonStart();
-    return;
+    return await lifecycle.runDaemonStart();
   }
   if (operation === "stop") {
     await lifecycle.runDaemonStop({ force: true });

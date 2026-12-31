@@ -277,7 +277,7 @@ suite.define(() => {
         ];
         const gateway = await installMockGateway(page, {
           sessionKey: parent.key,
-          sessions: [parent, child],
+          sessions: [parent],
           historyMessages: history,
           inFlightRun: { runId, startedAt: parent.startedAt },
         });

@@ -294,6 +294,19 @@ describe("secrets audit", () => {
     expect(resolveSecretsAuditExitCode(report, true)).toBe(plaintext ? 1 : 0);
   });
 
+  it.skipIf(process.platform === "win32")("reports secret files others can read", async () => {
+    const file = path.join(await fs.realpath(fixture.rootDir), "login");
+    await fs.writeFile(file, "synthetic", { mode: 0o644 });
+    await writeConfig({
+      ...modelsConfig(modelProvider({ source: "file", provider: "login", id: "value" })),
+      secrets: { providers: { login: { source: "file", path: file, mode: "singleValue" } } },
+    });
+    const match = { code: "SECRET_FILE_READABLE", jsonPath: "secrets.providers.login.path" };
+    expectFinding(await audit(), match);
+    await fs.chmod(file, 0o600);
+    expectFinding(await audit(), match, false);
+  });
+
   it("keeps malformed file provider contents out of audit findings", async () => {
     const filePath = path.join(fixture.rootDir, "secrets.json");
     await fs.writeFile(filePath, '{"openai": Plainsyntheticpw4471}', { mode: 0o600 });

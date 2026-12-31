@@ -27,18 +27,44 @@ Swarm collectors and ordinary children do not use each other's slots.
 
 ### Delivery backlog
 
-If the model runtime changes during initial preparation of a parent continuation,
+If the model runtime changes during initial preparation of a native child or a parent continuation,
 OpenClaw can make up to three preparation attempts. These attempts keep the
 original timeout and respect Stop. They do not repeat a turn that has started.
 
 If delivery still fails, OpenClaw saves the result in the requester conversation
 when possible instead of scheduling more delivery retries. New work is not blocked.
 
-Use `/subagents info <runId>` to see the captured result, delivery status, and
-original error. `cleanup: "delete"` and session cleanup can still remove the run
-or its transcript.
+Use `/subagents info <runId>` to check the result and any error.
+`Completion handling: settled` means OpenClaw finished handling the child’s
+result. `Parent input: marked consumed` means the parent recorded the input.
+Neither tells you whether a reply reached the chat. `cleanup: "delete"` and
+session cleanup can remove the run or its transcript.
 
 ## Liveness and recovery
+
+In the original chat, open **Panels** → **Subagents** and select the helper.
+OpenClaw checks the selected run before offering an action. For a local native
+helper, you may see:
+
+- **Resume** continues in the same conversation from the recorded pause. It does
+  not send the original task again or grant any missing approval.
+- **Retry** is available once if the model runtime changed repeatedly before a
+  continuation started. It can also start a retained quiet task if the runtime
+  changed before the first model request and the original input is still unread.
+  A timeout alone never enables Retry.
+- **Parent takeover** returns the helper's saved progress to the parent as
+  unfinished work without running the helper again.
+
+**Resume** and **Retry** use the original model and runtime. If that model fails,
+OpenClaw doesn’t send the recovered task to a fallback model.
+
+If no action is available, inspect the transcript before deciding what to do
+next. A stopped run, an older run without a verified checkpoint, or a run whose
+access, model, or execution location changed can’t be restarted from this panel.
+If a reply is lost, use **Check again** to check earlier requests without
+repeating them. You can do this even after the helper pauses again or finishes.
+If the helper is still finishing a failed run, **Check again** checks whether
+**Retry** is available. It doesn’t start the helper.
 
 A run that never reports an end stops counting as active after 2 hours, or after
 its run timeout plus a short grace period if that is longer.
@@ -53,10 +79,10 @@ include nested sessions. Restoring a session restores only that session.
 
 ### Gateway restart
 
-| What happened      | Result for running children                                                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Graceful shutdown  | They resume at startup and report to the parent as usual. If a resume is refused or fails, the parent is told they were interrupted. |
-| Crash or `SIGKILL` | They are not resumed. A saved final answer is delivered. Otherwise the parent gets an interruption notice.                           |
+After a graceful restart, a crash, or `SIGKILL`, a running sub-agent can resume
+and report back to its parent. If it cannot resume, the parent gets the saved
+result or an interruption notice. ACP and external harnesses follow their own
+restart rules.
 
 An interruption notice shows `status=interrupted; execution=unknown`. For a
 collector, `agents_wait` returns `interrupted`. Ordinary background commands are

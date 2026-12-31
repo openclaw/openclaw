@@ -11,6 +11,7 @@ export type RequesterOrigin = Readonly<{
   accountId?: string | null;
   chatType?: ChatType;
   conversationId?: string | null;
+  asker?: RequesterOrigin;
   messageThreadId?: string | number | null;
   groupId?: string | null;
   groupParentId?: string | null;
@@ -109,6 +110,7 @@ export function captureRequesterOrigin(
     accountId: normalizeOptionalAccountId(source ? source.accountId : params.agentAccountId),
     chatType: normalizeChatType(facts.chatType),
     conversationId: facts.conversationId?.trim() || undefined,
+    asker: source?.asker,
     messageThreadId: facts.messageThreadId,
     groupId: facts.groupId,
     groupParentId: facts.groupParentId,
@@ -157,6 +159,9 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
     return undefined;
   }
   facts.operatorProfileId = record.operatorProfileId;
+  if (record.asker !== undefined && !(facts.asker = decodeRequesterOrigin(record.asker))) {
+    return undefined;
+  }
   if (
     record.delegatedCreatorProfileId !== undefined &&
     record.delegatedCreatorProfileId !== null &&

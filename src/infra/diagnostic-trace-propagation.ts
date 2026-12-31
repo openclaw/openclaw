@@ -8,6 +8,7 @@ import {
   getActiveDiagnosticTraceContext,
   isValidDiagnosticTraceFlags,
   runWithDiagnosticTraceContext,
+  runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
@@ -25,9 +26,19 @@ type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly traceState?: string;
 };
 type ObserverPurpose = "session-observer" | "session-activity-summary";
+type BackgroundCompletionPurpose = ObserverPurpose | "conversation-label" | "skill-diet";
+type BackgroundOperation = BackgroundCompletionPurpose | "skill-workshop-review";
+type ResolvedTurnTrace = { trace: DiagnosticTraceContext; traceFlags: string };
 
-export function isSessionObserverPurpose(purpose: string | undefined): purpose is ObserverPurpose {
-  return purpose === "session-observer" || purpose === "session-activity-summary";
+export function isBackgroundCompletionPurpose(
+  purpose: string | undefined,
+): purpose is BackgroundCompletionPurpose {
+  return (
+    purpose === "session-observer" ||
+    purpose === "session-activity-summary" ||
+    purpose === "conversation-label" ||
+    purpose === "skill-diet"
+  );
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
@@ -36,15 +47,21 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     request: McpRequest,
     owner: DiagnosticTraceContext,
   ) => EndMcpRequest | undefined;
+  resolveTurnContext?: (trace: DiagnosticTraceContext) => ResolvedTurnTrace | undefined;
   startSessionObserver?: (
     trace: DiagnosticTraceContext,
     purpose: ObserverPurpose,
+  ) => ((failed: boolean) => void) | undefined;
+  startBackgroundCompletion?: (
+    trace: DiagnosticTraceContext,
+    purpose: BackgroundOperation,
+    dispatch?: DiagnosticTraceContext,
   ) => ((failed: boolean) => void) | undefined;
   startGatewayHttpSpan?: (
     trace: DiagnosticTraceContext,
     method: string,
     scheme: "http" | "https",
-  ) => (statusCode?: number, failed?: boolean) => void;
+  ) => (statusCode?: number, failed?: boolean, route?: string) => void;
   postgresTraceComment?: boolean;
   shouldPrepareEvent?: (event: TEvent) => boolean;
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
@@ -78,27 +95,95 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
-export function runWithSessionObserverTrace<T>(
-  purpose: ObserverPurpose,
+type DashboardTurn = {
+  ownsHarness: (runId: string) => boolean;
+  dispatch?: DiagnosticTraceContext;
+  harness?: DiagnosticTraceContext;
+};
+const dashboardTurn = new AsyncContext<DashboardTurn>(Symbol.for("openclaw.dashboardTurnTrace"));
+
+export function runWithDashboardTurnTrace<T>(
+  ownsHarness: DashboardTurn["ownsHarness"],
+  run: () => T,
+): T {
+  return dashboardTurn.run({ ownsHarness, dispatch: getActiveDiagnosticTraceContext() }, run);
+}
+
+export function noteDashboardHarnessTrace(
+  runId: string,
+  trace: DiagnosticTraceContext | undefined,
+) {
+  const turn = dashboardTurn.getStore();
+  if (turn && trace?.spanId && turn.ownsHarness(runId)) {
+    turn.harness = trace;
+  }
+}
+
+export function runWithBackgroundCompletionTrace<T>(
+  purpose: BackgroundOperation,
   run: () => Promise<T>,
+  isFailure?: (result: T) => boolean,
 ): Promise<T> {
-  const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
-  return runWithDiagnosticTraceContext(trace, async () => {
-    let end: ((failed: boolean) => void) | undefined;
+  const bridge = tracePropagationState.activeBridge;
+  const observer = purpose === "session-observer" || purpose === "session-activity-summary";
+  if (!observer && !bridge?.startBackgroundCompletion) {
+    return run();
+  }
+  let dispatch: DiagnosticTraceContext | undefined;
+  if (purpose === "conversation-label") {
+    const active = getActiveDiagnosticTraceContext();
+    const dashboard = dashboardTurn.getStore();
+    const fromDispatch =
+      !active ||
+      (active.traceId === dashboard?.dispatch?.traceId &&
+        active.spanId === dashboard.dispatch.spanId);
+    if (fromDispatch) {
+      dispatch = dashboard?.dispatch;
+    }
+    const harness = fromDispatch && dashboard?.harness;
+    let turn: ResolvedTurnTrace | undefined;
     try {
-      end = tracePropagationState.activeBridge?.startSessionObserver?.(trace, purpose);
+      turn =
+        (harness ? bridge?.resolveTurnContext?.(harness) : undefined) ??
+        (active && bridge?.resolveTurnContext?.(active));
     } catch {}
+    if (turn) {
+      return runWithDiagnosticSpanParent(turn.trace, turn.traceFlags, run);
+    }
+  }
+  const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
+  let end: ((failed: boolean) => void) | undefined;
+  try {
+    if (observer) {
+      end = bridge?.startSessionObserver?.(trace, purpose);
+    } else {
+      end = dispatch
+        ? bridge?.startBackgroundCompletion?.(trace, purpose, dispatch)
+        : bridge?.startBackgroundCompletion?.(trace, purpose);
+    }
+  } catch {}
+  if (!observer && !end) {
+    return run();
+  }
+  const execute = async () => {
     let failed = true;
     try {
       const result = await run();
-      failed = false;
+      failed = isFailure?.(result) ?? false;
       return result;
     } finally {
       try {
         end?.(failed);
       } catch {}
     }
-  });
+  };
+  const flags = end && bridge && resolveExportedTraceContext(bridge, trace)?.traceFlags;
+  return runWithDiagnosticSpanParent(
+    trace,
+    isValidDiagnosticTraceFlags(flags) ? flags : (trace.traceFlags ?? "01"),
+    execute,
+    observer ? "operation" : "caller",
+  );
 }
 
 export function hasDiagnosticTracePropagationConsumer(): boolean {
@@ -113,9 +198,9 @@ export function startDiagnosticGatewayHttpSpan(
   try {
     const end = tracePropagationState.activeBridge?.startGatewayHttpSpan?.(trace, method, scheme);
     if (end) {
-      return (statusCode: number | undefined, failed: boolean) => {
+      return (...args: Parameters<typeof end>) => {
         try {
-          end(statusCode, failed);
+          end(...args);
         } catch {
           console.error("[diagnostic-trace-propagation] failed to finish HTTP span");
         }

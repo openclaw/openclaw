@@ -211,9 +211,12 @@ sidebarTitle: "Voice and speech"
 
     #### Released GPT-Live browser and Gateway relay authentication
 
-    `gpt-live-1-codex` uses your ChatGPT subscription first, then a Platform key if you
-    have no working sign-in. `gpt-live-1.1-codex` needs ChatGPT sign-in and does not use a
-    key. To sign in, run `openclaw models auth login --provider openai`.
+    ChatGPT sign-in supports `gpt-live-1-codex` and `gpt-live-1.1-codex` only.
+    There is no `gpt-live-1.2-codex` ChatGPT sign-in route, and `gpt-live-1.2`
+    requires a Platform API key. `gpt-live-1-codex` uses your ChatGPT
+    subscription first, then a Platform key if you have no working sign-in.
+    `gpt-live-1.1-codex` needs ChatGPT sign-in and does not use a key. To sign
+    in, run `openclaw models auth login --provider openai`.
 
     Supported voices are `cove` (default), `arbor`, `breeze`, `ember`, `juniper`,
     `maple`, `sol`, `spruce`, and `vale`.

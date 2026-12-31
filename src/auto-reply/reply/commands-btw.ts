@@ -19,15 +19,47 @@ import {
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
+import { isNativeCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
+import { buildInboundMediaNoteProjection } from "../media-note.js";
+import type { MsgContext } from "../templating.js";
 import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
+import { applyMediaUnderstandingIfNeeded } from "./get-reply-preprocessing.js";
+import { withExtractedFileImages } from "./get-reply.types.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 
 const BTW_USAGE = "Type your side question after /btw.";
 
 const log = createSubsystemLogger("auto-reply/commands-btw");
+
+function buildSideQuestion(ctx: MsgContext, question: string): string {
+  const media = buildInboundMediaNoteProjection(ctx).text;
+  const body = media ? `${media}\n\n${question}` : question;
+  if (
+    !ctx.ReplyToBody &&
+    !ctx.ReplyToQuoteText &&
+    !ctx.ReplyChain?.length &&
+    !ctx.ReplyToStructuredContext?.length
+  ) {
+    return body;
+  }
+  const reply = buildInboundUserContext({
+    Provider: ctx.Provider,
+    Surface: ctx.Surface,
+    OriginatingChannel: ctx.OriginatingChannel,
+    ReplyToId: ctx.ReplyToId,
+    ReplyToSender: ctx.ReplyToSender,
+    ReplyToBody: ctx.ReplyToBody,
+    ReplyToQuoteText: ctx.ReplyToQuoteText,
+    ReplyToIsQuote: ctx.ReplyToIsQuote,
+    ReplyToStructuredContext: ctx.ReplyToStructuredContext,
+    ReplyChain: ctx.ReplyChain,
+  });
+  return [reply.text, body].filter(Boolean).join("\n\n");
+}
 
 export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/btw", match: (body) => extractBtwQuestion(body) },
@@ -65,12 +97,25 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
     }
 
     try {
+      const nativeMedia = isNativeCommandTurn(resolveCommandTurnContext(params.ctx))
+        ? await applyMediaUnderstandingIfNeeded({
+            ctx: params.ctx,
+            cfg: params.cfg,
+            agentId: sessionAgentId,
+            agentDir,
+            workspaceDir: params.workspaceDir,
+            processingMode: "files-only",
+            selfServeLocalPaths: false,
+          })
+        : undefined;
+      const renderMediaBody = params.renderMediaBody ?? nativeMedia?.renderMediaBody;
+      const opts = withExtractedFileImages(params.opts, nativeMedia?.extractedFileImages);
       const { images } = await resolveCurrentTurnImages({
         ctx: params.ctx,
         cfg: params.cfg,
-        images: params.opts?.images,
-        imageOrder: params.opts?.imageOrder,
-        extractedFileImages: params.opts?.extractedFileImages,
+        images: opts?.images,
+        imageOrder: opts?.imageOrder,
+        extractedFileImages: opts?.extractedFileImages,
       });
       await params.typing?.startTypingLoop();
       const messageTo =
@@ -125,7 +170,9 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
         reply = await runSessionSideFork({
           owner: "btw",
           concurrentOwner: true,
-          prompt: { sideQuestion: question },
+          prompt: {
+            sideQuestion: buildSideQuestion(params.ctx, renderMediaBody?.(question) ?? question),
+          },
           tools: [],
           optionalTools: listReadOnlyCoreToolIds(),
           requester: {

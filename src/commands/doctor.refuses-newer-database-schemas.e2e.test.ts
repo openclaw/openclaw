@@ -39,7 +39,7 @@ beforeEach(async () => {
 
 it("refuses a newer shared database before offering an interactive update", async () => {
   const statePath = resolveOpenClawStateSqlitePath(process.env);
-  writeSchemaVersion(statePath, OPENCLAW_STATE_SCHEMA_VERSION + 1);
+  writeSchemaVersion(statePath, OPENCLAW_STATE_SCHEMA_VERSION + 2);
   mockInteractiveGitUpdate({ status: "ok" });
   const original = fs.readFileSync(statePath);
 

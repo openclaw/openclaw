@@ -6,6 +6,11 @@ const abort = { aborted: true, origin: "rpc", runId: "run-1" };
 
 it.each([
   {
+    name: "an assistant message hidden from history is not searchable",
+    message: { display: false, content: "private completion" },
+    expected: undefined,
+  },
+  {
     name: "a stopped text partial indexes its streamed text only",
     message: {
       content: [

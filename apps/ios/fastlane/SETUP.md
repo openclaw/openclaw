@@ -393,7 +393,7 @@ Run **iOS Store Release** from `main` with one of these operations:
 | Operation | Environment | Outcome |
 | --- | --- | --- |
 | `release` (default) | `ios-store-release` | Upload screenshots, the App Review attachment, and the IPA; stage saved notes and select the processed build for manual App Review. |
-| `testflight` | `ios-testflight` | Upload the IPA, assign the external group, and submit for TestFlight review when required; automatically notify testers after approval. |
+| `testflight` | `ios-testflight` | Upload the IPA, assign the external group, and submit for TestFlight review when required; automatically notify testers after approval. While another build of the selected version awaits review, new builds go only to internal groups with automatic distribution. |
 | `screenshots` | None | Capture screenshots without signing or upload; candidate branches are allowed. |
 
 Both upload operations use `pnpm ios:release:upload`, the pinned build tools,
