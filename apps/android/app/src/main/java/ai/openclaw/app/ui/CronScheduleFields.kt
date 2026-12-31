@@ -4,6 +4,7 @@ import ai.openclaw.app.CronClock
 import ai.openclaw.app.CronEditField
 import ai.openclaw.app.CronIntervalUnit
 import ai.openclaw.app.GatewayCronScheduleEdit
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
@@ -14,13 +15,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
@@ -34,8 +38,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -182,7 +188,7 @@ internal fun WorkDateField(
   latest: LocalDate? = null,
 ) {
   var open by remember { mutableStateOf(false) }
-  WorkPickerField(label, value.format(shortPattern("yyyyMMdd")), modifier, enabled, invalid) { open = true }
+  WorkPickerField(label, value.format(shortPattern("yyyyMMdd")), modifier, enabled, invalid, R.drawable.ic_symbol_calendar_today) { open = true }
   if (open) {
     val state =
       rememberDatePickerState(
@@ -232,7 +238,7 @@ internal fun WorkTimeField(
   invalid: Boolean = false,
 ) {
   var open by remember { mutableStateOf(false) }
-  WorkPickerField(label, value.format(shortPattern("jjmm")), modifier, enabled, invalid) { open = true }
+  WorkPickerField(label, value.format(shortPattern("jjmm")), modifier, enabled, invalid, R.drawable.ic_symbol_schedule) { open = true }
   if (open) {
     val state = rememberTimePickerState(value.hour, value.minute, is24Hour = DateFormat.is24HourFormat(LocalContext.current))
     AppAlertDialog(
@@ -257,6 +263,7 @@ private fun WorkPickerField(
   modifier: Modifier,
   enabled: Boolean,
   invalid: Boolean,
+  icon: Int,
   onOpen: () -> Unit,
 ) {
   WorkFieldFrame(
@@ -269,8 +276,9 @@ private fun WorkPickerField(
     invalid = invalid,
     horizontalPadding = 10.dp,
   ) {
-    Box(Modifier.heightIn(min = 28.dp), contentAlignment = Alignment.CenterStart) {
-      Text(value, style = ClawTheme.type.body, color = ClawTheme.colors.text)
+    Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(value, Modifier.weight(1f), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+      Icon(ImageVector.vectorResource(icon), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.text)
     }
   }
 }

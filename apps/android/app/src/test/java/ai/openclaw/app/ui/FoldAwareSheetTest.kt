@@ -123,6 +123,18 @@ class FoldAwareSheetTest {
   }
 
   @Test
+  fun sheetFollowsItsContentDownAndUp() {
+    contentHeight = 500.dp
+    show()
+    val tall = checkNotNull(surfacePixels())
+    composeRule.runOnIdle { contentHeight = 144.dp }
+    val short = checkNotNull(surfacePixels())
+    assertEquals(Rect(tall.left, tall.top + 356, tall.right, 1000), short)
+    composeRule.runOnIdle { contentHeight = 500.dp }
+    assertEquals(tall, surfacePixels())
+  }
+
+  @Test
   fun terminalOmissionCannotRedrawOnRecoveryOrChildRemeasure() {
     show()
     val dialog = dialog()
