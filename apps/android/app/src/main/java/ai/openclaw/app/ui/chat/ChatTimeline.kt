@@ -13,6 +13,7 @@ import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatSubagentCompletion
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.ChatWorkspaceConflict
@@ -83,6 +84,7 @@ internal sealed class ChatTimelineItem {
 
   data class QuestionPrompt(
     val prompt: ChatQuestionPrompt,
+    val inHistory: Boolean = false,
   ) : ChatTimelineItem()
 
   data class ConnectorSignIn(
@@ -136,6 +138,7 @@ internal sealed class ChatTimelineItem {
     val label: String,
     val metric: String? = null,
     val secondary: String? = null,
+    val timestampMs: Long? = null,
   ) : ChatTimelineItem()
 
   /** Messages between two loaded ranges that the reader can still request. */
@@ -232,6 +235,34 @@ internal fun prepareChatHistory(
 /** Newest rows come first, so a decision goes just below the last message sent before it. */
 private fun List<ChatTimelineItem>.decisionIndex(created: Long): Int = indexOfFirst { item -> ((item as? ChatTimelineItem.Message)?.message?.timestampMs ?: Long.MAX_VALUE) <= created }.takeIf { it >= 0 } ?: size
 
+private fun List<ChatTimelineItem>.questionIndex(prompt: ChatQuestionPrompt): Int {
+  val run = prompt.record.runId
+  val created = prompt.record.createdAtMs
+  var byTime: Int? = null
+  var beforeRun: Int? = null
+  forEachIndexed { index, item ->
+    val timestamp =
+      when (item) {
+        is ChatTimelineItem.Message -> item.message.timestampMs
+        is ChatTimelineItem.SystemDivider -> item.timestampMs
+        else -> null
+      }
+    val preceding = timestamp != null && timestamp <= created
+    if (preceding && byTime == null) byTime = index
+    val sameRun =
+      when (item) {
+        is ChatTimelineItem.Message -> run != null && run in item.knownRunIds
+        is ChatTimelineItem.ToolActivity -> run != null && run in item.knownRunIds
+        else -> false
+      }
+    if (sameRun) {
+      if (preceding) return index
+      beforeRun = index + 1
+    }
+  }
+  return beforeRun ?: byTime ?: size
+}
+
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -248,10 +279,17 @@ internal fun PreparedChatHistory.buildTimeline(
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
   val waitingForSubagents = subagentRunning && !latestTurnLive
+  val (active, finished) =
+    questions.partition {
+      when (it.status()) {
+        ChatQuestionStatus.Pending, ChatQuestionStatus.Submitting -> true
+        else -> false
+      }
+    }
   val sourceItems =
-    buildList {
+    buildList<ChatTimelineItem> {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
-      questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
+      active.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
       connectorSignIns.asReversed().forEach { request -> add(ChatTimelineItem.ConnectorSignIn(request)) }
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
@@ -287,6 +325,13 @@ internal fun PreparedChatHistory.buildTimeline(
         .map { decisionIndex(it.request.createdAtMs ?: it.resolvedAtMs) to ChatTimelineItem.CommandReceipt(ChatCommandReceipt.Approval(it)) }
         .sortedByDescending { it.first }
         .forEach { (index, receipt) -> add(index, receipt) }
+      if (finished.isNotEmpty()) {
+        finished
+          .sortedBy { it.record.createdAtMs }
+          .map { questionIndex(it) to it }
+          .sortedByDescending { it.first }
+          .forEach { (index, prompt) -> add(index, ChatTimelineItem.QuestionPrompt(prompt, inHistory = true)) }
+      }
     }
   // A queued message already answers the refusal, so it retires the notice before the Gateway accepts it.
   val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
@@ -669,7 +714,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.RecoveryOutboxCommand -> "outbox-recovery:${item.item.id}"
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
-    is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
+    is ChatTimelineItem.QuestionPrompt -> if (item.inHistory) "question-history:${item.prompt.record.id}" else "question:${item.prompt.record.id}"
     is ChatTimelineItem.ConnectorSignIn -> "connector-signin:${item.request.serverName}"
     is ChatTimelineItem.WorkspaceConflict -> item.key
     is ChatTimelineItem.CommandReceipt -> "command-review:${item.receipt.key}"
@@ -715,6 +760,7 @@ private fun classifyTranscriptMessage(
           kind = SystemDividerKind.Reset,
           label = nativeString("Session reset"),
           secondary = nativeString("The earlier conversation was cleared."),
+          timestampMs = message.timestampMs,
         )
       }
 
