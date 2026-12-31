@@ -85,7 +85,8 @@ export function profileDecode(decoder, bytes, options) {
 }
 `,
   );
-  for (const name of ["transport-stream-shared", "openai-responses-replay-internal"]) {
+  const decoderModules = ["transport-stream-shared", "openai-responses-sse-decoder-internal"];
+  for (const name of [...decoderModules, "openai-responses-replay-internal"]) {
     let source = await readFile(
       name === "openai-responses-replay-internal" && values.owner
         ? values.owner
@@ -96,8 +97,11 @@ export function profileDecode(decoder, bytes, options) {
       if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) {
         return match;
       }
-      const target = /\/transport-stream-shared\.[jt]s$/.test(specifier)
-        ? path.join(directory, "transport-stream-shared.ts")
+      const decoderModule = decoderModules.find(
+        (module) => path.basename(specifier).replace(/\.[jt]s$/, "") === module,
+      );
+      const target = decoderModule
+        ? path.join(directory, `${decoderModule}.ts`)
         : path.resolve(sourceDirectory, specifier.replace(/\.js$/, ".ts"));
       return `from ${JSON.stringify(pathToFileURL(target).href)}`;
     });
@@ -108,10 +112,13 @@ export function profileDecode(decoder, bytes, options) {
             ["parts.join(", "profileArrayJoin(parts, "],
             ["decoder.decode(", "profileDecode(decoder, "],
           ]
-        : [
-            ["frame.slice(", "profileStringSlice(frame, "],
-            ["JSON.parse(", "profileJsonParse("],
-          ];
+        : name === "openai-responses-replay-internal" &&
+            source.includes("openai-responses-sse-decoder-internal")
+          ? []
+          : [
+              ["frame.slice(", "profileStringSlice(frame, "],
+              ["JSON.parse(", "profileJsonParse("],
+            ];
     for (const [before, after] of replacements) {
       assert(before && after && source.includes(before), `Missing attribution site: ${before}`);
       source = source.replaceAll(before, after);
