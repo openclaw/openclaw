@@ -404,3 +404,15 @@ it.each([true, false])(
     });
   },
 );
+
+it("a takeover keeps the lifetime of a one-time automation", async () => {
+  await withOwners(async ({ add, update, readJob, nextOwner }) => {
+    const id = await add({
+      payload: script,
+      schedule: { kind: "at", at: "2099-01-01T00:00:00.000Z" },
+      lifetime: "lasting",
+    });
+    await update("next", id, { ownerProfileId: nextOwner });
+    expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, lifetime: "lasting" });
+  });
+});

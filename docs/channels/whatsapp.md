@@ -327,7 +327,7 @@ Set `messages.statusReactions.enabled: true` to replace the ack reaction with tu
 
 ### Active-turn typing
 
-WhatsApp shows a typing indicator while an automatic turn runs, unless typing is suppressed. Clients may not show it continuously.
+WhatsApp shows a typing indicator while an automatic turn runs, unless typing is suppressed. Clients may not show it continuously. After WhatsApp accepts a reply, OpenClaw asks it to clear the indicator without waiting for that update. A failed typing update never retries the message.
 
 ## Multi-account and credentials
 
