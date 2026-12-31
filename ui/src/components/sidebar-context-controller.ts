@@ -1,5 +1,4 @@
 import { createContext, createSignal } from "solid-js";
-import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { elementRef } from "../lib/reactive/element-ref.ts";
 import type { AppSidebarBase } from "./app-sidebar-base.ts";
 import type { SidebarSessionsScrollState } from "./app-sidebar-session-types.ts";
@@ -32,7 +31,6 @@ export function createSidebarScroll(
     effectiveSessionSortMode(): string;
   },
 ) {
-  const restoreLayout = {};
   const positions = new Map<string, number>();
   const anchors = new Map<string, { key: string; offset: number }>();
   const scrollListeners = new Set<(delta: number) => void>();
@@ -117,7 +115,6 @@ export function createSidebarScroll(
         const lifetime = new AbortController();
         trackSidebarPointer(element, pointerHold, setPointerHold, host, lifetime.signal);
         return () => {
-          cancelLayout(restoreLayout);
           lifetime.abort();
           bound.disconnect();
           if (observation === bound) {
@@ -139,16 +136,11 @@ export function createSidebarScroll(
       const next = key();
       if (next !== presentedKey) {
         presentedKey = next;
-        const top = positions.get(next) ?? 0;
-        scheduleLayout(restoreLayout, () => () => {
-          if (scroller) {
-            scroller.scrollTop = top;
-          }
-          observation?.schedule();
-        });
-      } else {
-        observation?.schedule();
+        if (scroller) {
+          scroller.scrollTop = positions.get(next) ?? 0;
+        }
       }
+      observation?.schedule();
     },
     onScroll: () => {
       if (scroller) {

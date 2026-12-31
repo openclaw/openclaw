@@ -87,20 +87,20 @@ it("restores destination offsets and updates fades after content commits", async
 
   sidebar.navigationView = "automations";
   await sidebar.updateComplete;
-  await waitForSolid(() => expect(scroller.scrollTop).toBe(0));
+  expect(scroller.scrollTop).toBe(0);
   await expectFade("top");
   scroller.scrollTop = 400;
   scroller.dispatchEvent(new Event("scroll"));
   await expectFade("bottom");
   sidebar.navigationView = "sessions";
   await sidebar.updateComplete;
-  await waitForSolid(() => expect(scroller.scrollTop).toBe(140));
+  expect(scroller.scrollTop).toBe(140);
 
   const router = createSidebarTestRouter(() => "machine inventory");
   const navigate = async (route: "systems" | "cron", offset: number) => {
     await router.navigate(route, {});
     await sidebar.updateComplete;
-    await waitForSolid(() => expect(scroller.scrollTop).toBe(offset));
+    expect(scroller.scrollTop).toBe(offset);
   };
   sidebar.router = router;
   await navigate("systems", 0);
