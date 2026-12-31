@@ -1768,7 +1768,7 @@ private fun ChatHeader(
   onOpenReviewDiff: () -> Unit,
   onOpenBranchSwitcher: () -> Unit,
 ) {
-  var actionsMenuExpanded by remember(sessionOwner) { mutableStateOf(false) }
+  var actionsMenuShowsJump by remember(sessionOwner) { mutableStateOf<Boolean?>(null) }
   val newChatInWorktreeLabel = stringResource(R.string.new_chat_in_worktree)
   val statusLabel =
     when {
@@ -1881,14 +1881,16 @@ private fun ChatHeader(
       HeaderIcon(
         icon = Icons.Default.MoreVert,
         contentDescription = nativeString("Chat actions"),
-        onClick = { actionsMenuExpanded = true },
+        onClick = { actionsMenuShowsJump = jumpMenuAction != null },
       )
       FoldAwareDropdownMenu(
-        expanded = actionsMenuExpanded,
-        onDismissRequest = { actionsMenuExpanded = false },
+        expanded = actionsMenuShowsJump != null,
+        onDismissRequest = { actionsMenuShowsJump = null },
         items =
           buildList {
-            if (jumpMenuAction != null) add(FoldAwareMenuItem("jump", nativeString("Jump to latest"), jumpMenuAction))
+            if (actionsMenuShowsJump == true) {
+              add(FoldAwareMenuItem("jump", nativeString("Jump to latest"), { jumpMenuAction?.invoke() }, enabled = jumpMenuAction != null))
+            }
             add(
               FoldAwareMenuItem(
                 "refresh",
