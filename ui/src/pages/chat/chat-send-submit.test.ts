@@ -773,6 +773,7 @@ describe("handleSendChat immediate local commands", () => {
       const forkChatSession = vi.fn(async () => result);
       const host = makeChatHost({
         chatMessage: "/fork Release plan",
+        chatReplyTarget: { messageId: "plan", text: "Release dates" },
         chatRunId: "active-source-run",
         chatAttachments: [attachment],
         forkChatSession,
@@ -781,6 +782,7 @@ describe("handleSendChat immediate local commands", () => {
       await handleSendChat(host);
       expect(forkChatSession).toHaveBeenCalledExactlyOnceWith("Release plan");
       expect(host.chatMessage).toBe(result === "completed" ? "" : "/fork Release plan");
+      expect(host.chatReplyTarget?.messageId).toBe("plan");
       expect(host.chatAttachments).toHaveLength(1);
       expect(host.chatAttachments[0]).toMatchObject(attachment);
       expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(attachmentDataUrl);
