@@ -1,6 +1,7 @@
 import type { ArtifactsListResult } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
+import type { SessionWorkspaceListResult } from "../../../api/types.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
@@ -121,13 +122,14 @@ function requestWorkspaceFiles(
   workspace: SessionWorkspaceState,
   path: string,
   search = "",
+  contents = false,
 ) {
   let requests = fileLoads.get(workspace);
   if (!requests) {
     requests = new Map();
     fileLoads.set(workspace, requests);
   }
-  const key = JSON.stringify([path, search]);
+  const key = JSON.stringify([path, search, contents]);
   const pending = requests.get(key);
   if (pending) {
     return pending;
@@ -135,6 +137,7 @@ function requestWorkspaceFiles(
   const request = state.sessions.listFiles(workspace.sessionKey, {
     path,
     search,
+    ...(contents ? { contents } : {}),
     agentId: workspace.agentId,
   });
   requests.set(key, request);
@@ -450,12 +453,20 @@ export function loadSessionWorkspace(
         workspace.directories = directories;
         fileLoads.delete(workspace);
       }
+      const previousSearch = workspace.list?.browser;
+      const previousRoot = workspace.list?.root;
       workspace.list = {
         ...files,
         sessionKey,
         files: files?.files ?? [],
         artifacts: workspace.artifacts?.items ?? [],
       };
+      if (browserSearch && browser?.search && workspace.searchContents) {
+        if (previousSearch?.search === browser.search && previousRoot === files?.root) {
+          workspace.list.browser = withContentMatches(browser, previousSearch, browser.truncated);
+        }
+        searchSessionWorkspaceContents(state, workspace, browserSearch, isCurrentListing);
+      }
       if (browser && !browserSearch) {
         const directory = { browser, loading: false, error: null };
         directories[browserPath] = directory;
@@ -530,6 +541,58 @@ export function loadSessionWorkspace(
     }
   })();
   sessionWorkspaceForHost(state).publish();
+}
+
+type WorkspaceBrowser = NonNullable<SessionWorkspaceListResult["browser"]>;
+
+function withContentMatches(
+  names: WorkspaceBrowser,
+  contents: WorkspaceBrowser,
+  truncated = names.truncated || contents.truncated,
+): WorkspaceBrowser {
+  const named = names.entries.filter((entry) => !entry.match);
+  const listed = new Set(named.map((entry) => entry.path));
+  return {
+    ...names,
+    entries: [
+      ...named,
+      ...contents.entries.filter((entry) => entry.match && !listed.has(entry.path)),
+    ],
+    ...(truncated ? { truncated } : {}),
+  };
+}
+
+function searchSessionWorkspaceContents(
+  state: SessionWorkspaceHost,
+  workspace: SessionWorkspaceState,
+  search: string,
+  isCurrentListing: () => boolean,
+) {
+  const request = requestWorkspaceFiles(state, workspace, "", search, true);
+  const contentSearch = { search, request };
+  workspace.contentSearch = contentSearch;
+  const settle = () => {
+    if (workspace.contentSearch === contentSearch) {
+      delete workspace.contentSearch;
+    }
+    sessionWorkspaceForHost(state).publish();
+  };
+  const merge = (contents: WorkspaceBrowser | undefined, root: string | undefined) => {
+    const list = workspace.list;
+    if (isCurrentListing() && list?.browser && list.root === root) {
+      workspace.list = {
+        ...list,
+        browser: contents
+          ? withContentMatches(list.browser, contents)
+          : { ...list.browser, truncated: true },
+      };
+    }
+    settle();
+  };
+  request.then(
+    (files) => (files ? merge(files.browser, files.root) : settle()),
+    () => merge(undefined, workspace.list?.root),
+  );
 }
 
 export function refreshSessionWorkspaceState(

@@ -21,6 +21,7 @@ type SessionWorkspaceView = ReturnType<typeof createSessionWorkspaceProps>;
 type SessionWorkspaceOptionalKey =
   | "readState"
   | "readResult"
+  | "searchingContents"
   | "transcriptAttachments"
   | "presentation"
   | "folderView"

@@ -463,8 +463,8 @@ Chat → Show task progress cards**. Hiding a card does not stop the work. See
 
 ### Files
 
-The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Select one to open
-it. Markdown, HTML, and desktop SVG files also have a **Preview**.
+The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Search names or text,
+then open one. Markdown, HTML, and desktop SVG files also have a **Preview**.
 
 With `operator.admin`, **Edit file** lets you change a workspace file of up to 256 KiB;
 save with Cmd/Ctrl-S. If the file changed meanwhile, choose **Reload** or **Overwrite**.

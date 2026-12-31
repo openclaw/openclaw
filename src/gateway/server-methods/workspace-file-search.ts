@@ -3,8 +3,13 @@ import type {
   SessionFileRelevance,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { foldSearchCase } from "../../shared/search-case.js";
+import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
+import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import {
+  decodeUtf8Strict,
   listWorkspacePath,
+  openWorkspaceRoot,
+  readWorkspaceFile,
   sortDirents,
   toWorkspaceBrowserEntry,
   type WorkspaceRoot,
@@ -12,6 +17,8 @@ import {
 
 export const MAX_SEARCH_ENTRIES = 500;
 const MAX_SEARCH_VISITED_ENTRIES = 5_000;
+const CONTENT_SEARCH_CONCURRENCY = 16;
+const MAX_MATCH_SNIPPET_CHARS = 160;
 export const SEARCH_IGNORED_DIRS = new Set([".git", ".hg"]);
 export const SEARCH_INCOMPLETE_DIRS = new Set([
   ".next",
@@ -27,6 +34,7 @@ export async function searchWorkspaceEntries(
   searches: readonly string[],
   relevance?: ReadonlyMap<string, SessionFileRelevance>,
   assertCurrent?: () => void,
+  options?: { contents?: boolean },
 ) {
   const results = searches.map((search) => ({
     query: foldSearchCase(search).normalize("NFC"),
@@ -50,6 +58,10 @@ export async function searchWorkspaceEntries(
     }
     return !open;
   };
+  const contents = options?.contents === true;
+  let contentRoot: WorkspaceRoot | undefined;
+  const openContentRoot = async () =>
+    typeof readRoot === "string" ? await openWorkspaceRoot(readRoot) : readRoot;
   const pending: string[] = [""];
   while (pending.length > 0) {
     if (shouldStop()) {
@@ -61,6 +73,7 @@ export async function searchWorkspaceEntries(
       continue;
     }
     const children: string[] = [];
+    const contentCandidates: { browserPath: string; dirent: (typeof dirents)[number] }[] = [];
     for (const dirent of sortDirents(dirents)) {
       if (shouldStop()) {
         break;
@@ -68,13 +81,27 @@ export async function searchWorkspaceEntries(
       visited += 1;
       const browserPath = dir ? `${dir}/${dirent.name}` : dirent.name;
       const folded = foldSearchCase(browserPath).normalize("NFC");
+      let unmatched = false;
       for (const result of results) {
         if (result.open && folded.includes(result.query)) {
-          const entry = toWorkspaceBrowserEntry(browserPath, dirent, relevance);
+          const entry = contents
+            ? undefined
+            : toWorkspaceBrowserEntry(browserPath, dirent, relevance);
           if (entry) {
             result.entries.push(entry);
           }
+        } else if (result.open) {
+          unmatched = true;
         }
+      }
+      if (
+        contents &&
+        unmatched &&
+        dirent.isFile &&
+        dirent.size > 0 &&
+        dirent.size <= WORKSPACE_PREVIEW_MAX_BYTES
+      ) {
+        contentCandidates.push({ browserPath, dirent });
       }
       if (dirent.isDirectory) {
         if (SEARCH_INCOMPLETE_DIRS.has(dirent.name)) {
@@ -86,7 +113,83 @@ export async function searchWorkspaceEntries(
         }
       }
     }
+    if (contentCandidates.length > 0 && (contentRoot ??= await openContentRoot())) {
+      const root = contentRoot;
+      const queries = results.map((result) => result.query);
+      assertCurrent?.();
+      const { results: found } = await runTasksWithConcurrency({
+        limit: CONTENT_SEARCH_CONCURRENCY,
+        errorMode: "stop",
+        throwOnError: true,
+        tasks: contentCandidates.map(({ browserPath }) => async () => {
+          const read = await readWorkspaceFile(root, browserPath, {
+            maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
+          });
+          if (read === undefined) {
+            return undefined;
+          }
+          const text = read === "too-large" ? undefined : decodeUtf8Strict(read.buffer);
+          return text === undefined ? [] : findContentMatches(text, queries);
+        }),
+      });
+      assertCurrent?.();
+      for (const [index, { browserPath, dirent }] of contentCandidates.entries()) {
+        const matches = found[index];
+        const pathFolded = foldSearchCase(browserPath).normalize("NFC");
+        for (const [resultIndex, result] of results.entries()) {
+          if (pathFolded.includes(result.query)) {
+            continue;
+          }
+          if (matches === undefined) {
+            result.truncated = true;
+            continue;
+          }
+          const match = matches[resultIndex];
+          if (!match) {
+            continue;
+          }
+          if (result.entries.length >= MAX_SEARCH_ENTRIES) {
+            result.truncated = true;
+            continue;
+          }
+          const entry = toWorkspaceBrowserEntry(browserPath, dirent, relevance);
+          if (entry) {
+            result.entries.push({ ...entry, match });
+          }
+        }
+      }
+    }
     pending.push(...children);
   }
   return results.map(({ entries, truncated }) => ({ entries, truncated }));
+}
+
+const LINE_BREAK = /\r\n|\r|\n/g;
+
+function findContentMatches(text: string, queries: readonly string[]) {
+  const folded = foldSearchCase(text).normalize("NFC");
+  return queries.map((query) => {
+    const index = folded.indexOf(query);
+    if (index < 0) {
+      return undefined;
+    }
+    let line = 1;
+    let lineStart = 0;
+    for (const lineBreak of folded.slice(0, index).matchAll(LINE_BREAK)) {
+      line += 1;
+      lineStart = lineBreak.index + lineBreak[0].length;
+    }
+    const original = text.normalize("NFC").split(LINE_BREAK)[line - 1] ?? "";
+    let column = 0;
+    for (let foldedLength = 0; column < original.length; column += 1) {
+      foldedLength += foldSearchCase(original[column]!).length;
+      if (foldedLength > index - lineStart) {
+        break;
+      }
+    }
+    const start = Math.max(0, column - MAX_MATCH_SNIPPET_CHARS / 2);
+    const end = start + MAX_MATCH_SNIPPET_CHARS;
+    const snippet = original.slice(start, end).replace(/\s+/g, " ").trim();
+    return { line, text: `${start > 0 ? "…" : ""}${snippet}${end < original.length ? "…" : ""}` };
+  });
 }

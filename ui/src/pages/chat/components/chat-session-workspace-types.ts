@@ -46,6 +46,8 @@ export type SessionWorkspaceState = {
   agentId: string;
   browserPath: string;
   browserSearch: string;
+  contentSearch?: { search: string; request: Promise<unknown> };
+  searchContents?: boolean;
   browserSearchTimer: ReturnType<typeof globalThis.setTimeout> | null;
   connectionEpoch: number;
   diffContent?: Extract<SidebarContent, { kind: "session-diff" }>;

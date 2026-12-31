@@ -414,10 +414,11 @@ export function MobileWorkspaceContents(props: {
       }
     }
     if (browser && (browserPath || workspace.filter === "all")) {
-      const entries =
-        browserPath && searchQuery
-          ? browser.entries.filter((entry) => entry.path.startsWith(`${browserPath}/`))
-          : browser.entries;
+      const entries = browser.entries.filter(
+        (entry) =>
+          !entry.match &&
+          (!browserPath || !searchQuery || entry.path.startsWith(`${browserPath}/`)),
+      );
       if (entries.length || browser.truncated) {
         groups.push({
           kind: "workspace",

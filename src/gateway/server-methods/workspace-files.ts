@@ -482,6 +482,7 @@ export async function listSessionWorkspaceFiles(
   params: LoadedSessionFiles & {
     path?: string;
     search?: string;
+    contents?: boolean;
     assertCurrent?: () => void;
     resolveActivity?: ActivityPathResolver;
   },
@@ -528,9 +529,14 @@ export async function listSessionWorkspaceFiles(
     const search = normalizeOptionalString(requestedSearch);
     const relevance = buildSessionRelevanceMap(workspaceFiles, root, fileRoot, resolveActivity);
     const readRoot = workspaceRoot ?? root;
+    if (search && params.contents && workspaceRoot && "access" in workspaceRoot) {
+      return { path: "", search, entries: [] };
+    }
     if (search) {
       const { entries, truncated } = (
-        await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent)
+        await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent, {
+          contents: params.contents,
+        })
       )[0]!;
       return {
         path: "",

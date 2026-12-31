@@ -1100,6 +1100,54 @@ describe("sessions.files RPC handlers", () => {
     },
   );
 
+  it("stops a contents search once the same client searches again", async () => {
+    for (let index = 0; index < 100; index++) {
+      writeWorkspace(`notes/d${String(index).padStart(3, "0")}/note.md`, "nothing here\n");
+    }
+    writeWorkspace("notes/zz/plan.md", "move the launch review to March\n");
+    const client = {} as never;
+    const search = { sessionKey, path: "", search: "launch review", contents: true };
+    let newer: ReturnType<typeof invoke> | undefined;
+    const older = invoke(
+      "sessions.files.list",
+      search,
+      {},
+      {
+        client,
+        sessionMutationCommitGuard: () => {
+          newer ??= invoke("sessions.files.list", search, {}, { client });
+        },
+      },
+    );
+    expect(expectOkPayload(await older).browser).toBeUndefined();
+    expect(
+      expectOkPayload(await newer!).browser.entries.map((entry: { path: string }) => entry.path),
+    ).toEqual(["notes/zz/plan.md"]);
+  });
+
+  it("returns no text matches once session access is lost during a contents search", async () => {
+    writeWorkspace("notes/plan.md", "move the launch review to March\n");
+    const search = { path: "", search: "launch review", contents: true };
+    let checks = 0;
+    const counted = await files.ok("list", search, undefined, {
+      sessionMutationCommitGuard: () => {
+        checks++;
+      },
+    });
+    expect(counted.browser.entries.map((entry: { path: string }) => entry.path)).toEqual([
+      "notes/plan.md",
+    ]);
+    let check = 0;
+    const error = await files.error("list", search, undefined, {
+      sessionMutationCommitGuard: () => {
+        if (++check === checks) {
+          throw sessionMutationForbiddenError("Reader lost access");
+        }
+      },
+    });
+    expect(error).toMatchObject({ code: "FORBIDDEN", message: "Reader lost access" });
+  });
+
   it("does not follow symlinked parent directories for file previews", async () => {
     const outsideDir = outsideDirs.make("session-files-parent-");
     writeWorkspaceFile(outsideDir, "secret.txt", "linked parent outside\n");

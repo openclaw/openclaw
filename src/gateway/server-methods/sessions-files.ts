@@ -82,6 +82,31 @@ import {
   setSessionWorkspaceFile,
 } from "./workspace-files.js";
 
+const latestContentSearches = new WeakMap<object, Map<string, object>>();
+const contentSearchSuperseded = new Error("Workspace contents search was superseded");
+
+function claimContentSearch(client: object | null, scope: string) {
+  if (!client) {
+    return undefined;
+  }
+  const searches = latestContentSearches.get(client) ?? new Map<string, object>();
+  latestContentSearches.set(client, searches);
+  const token = {};
+  searches.set(scope, token);
+  return {
+    assertLatest: () => {
+      if (searches.get(scope) !== token) {
+        throw contentSearchSuperseded;
+      }
+    },
+    release: () => {
+      if (searches.get(scope) === token) {
+        searches.delete(scope);
+      }
+    },
+  };
+}
+
 async function handleSessionFilesRead(
   options: GatewayRequestHandlerOptions,
   request:
@@ -307,19 +332,37 @@ async function handleSessionFilesRead(
             search: request.params.search,
           };
           const endWorkspaceList = timing?.observeSpan("workspaceList");
+          const contentSearch =
+            request.params.contents && !repository
+              ? claimContentSearch(options.client, `${agentId}\0${params.sessionKey}`)
+              : undefined;
           try {
             result =
-              repository?.kind === "stored"
-                ? await listRepositoryArtifacts(repository, query)
-                : repository
-                  ? await repository.inspect("list", query)
-                  : await listSessionWorkspaceFiles({
-                      ...loaded,
-                      ...query,
-                      assertCurrent,
-                      authorizeHostRead: hostRead.authorizeHostRead,
-                    });
+              repository && request.params.contents
+                ? { files: [] }
+                : repository?.kind === "stored"
+                  ? await listRepositoryArtifacts(repository, query)
+                  : repository
+                    ? await repository.inspect("list", query)
+                    : await listSessionWorkspaceFiles({
+                        ...loaded,
+                        ...query,
+                        contents: request.params.contents,
+                        assertCurrent: contentSearch
+                          ? () => {
+                              contentSearch.assertLatest();
+                              assertCurrent();
+                            }
+                          : assertCurrent,
+                        authorizeHostRead: hostRead.authorizeHostRead,
+                      });
+          } catch (error) {
+            if (error !== contentSearchSuperseded) {
+              throw error;
+            }
+            result = { files: [] };
           } finally {
+            contentSearch?.release();
             endWorkspaceList?.();
           }
           assertCurrent();

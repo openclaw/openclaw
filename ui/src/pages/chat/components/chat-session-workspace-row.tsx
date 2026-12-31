@@ -166,7 +166,12 @@ export function RailRow(props: {
     if (props.file.artifactId) {
       props.workspace.onOpenArtifact(props.file.artifactId, disposition);
     } else {
-      props.workspace.onOpenFile(props.file.path, props.file.origin, disposition);
+      const line = props.searching ? props.file.match?.line : undefined;
+      if (line === undefined) {
+        props.workspace.onOpenFile(props.file.path, props.file.origin, disposition);
+      } else {
+        props.workspace.onOpenFile(props.file.path, props.file.origin, disposition, line);
+      }
     }
   };
   const activity = () =>
@@ -198,7 +203,11 @@ export function RailRow(props: {
               "padding-inline-start": `min(calc(8px + ${props.depth ?? 0} * var(--workspace-tree-step, 16px)), max(8px, calc(100% - 100px)))`,
             }}
             aria-label={props.file.path}
-            aria-description={activity()}
+            aria-description={
+              [activity(), props.searching ? props.file.match?.text : undefined]
+                .filter(Boolean)
+                .join(". ") || undefined
+            }
             aria-current={selected() ? "true" : undefined}
             aria-expanded={
               props.directory && props.workspace.presentation !== undefined
@@ -259,6 +268,9 @@ export function RailRow(props: {
                     ? t("chat.workspaceFiles.desktop.sessionFiles")
                     : (props.file.workspacePath ?? props.file.path)}
                 </span>
+              </Show>
+              <Show when={props.searching && props.file.match}>
+                {(match) => <span class="workspace-desktop__location">{match().text}</span>}
               </Show>
               <Show when={props.workspace.presentation === undefined}>
                 <span class="workspace-desktop__location">

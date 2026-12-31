@@ -274,6 +274,7 @@ export function DesktopWorkspaceContents(props: { workspace: SessionWorkspacePro
           Boolean(props.workspace.browserSearch.trim()) &&
           (!defaultCatalog() || props.workspace.list !== null) &&
           !notice.pending &&
+          !props.workspace.searchingContents &&
           !searchTruncated() &&
           (defaultCatalog()
             ? !sessionFiles().length && (filter() !== "all" || !projectRows.length)

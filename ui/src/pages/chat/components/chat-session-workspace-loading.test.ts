@@ -275,6 +275,79 @@ it.each([
   }
 });
 
+it("shows name matches first and adds text matches from the current search only", async () => {
+  const { state, listing, listFiles } = await fixture();
+  const props = () => createSessionWorkspaceProps(state, { presentation: "desktop" });
+  const named = { kind: "file" as const, name: "inventory.csv", path: "reports/inventory.csv" };
+  const inside = {
+    kind: "file" as const,
+    name: "notes.md",
+    path: "notes.md",
+    match: { line: 3, text: "recount the inventory" },
+  };
+  const searchListing = (search: string, entries: (typeof named | typeof inside)[]) => ({
+    ...listing,
+    browser: { path: "", search, entries },
+  });
+  const contents = new Map<string, ReturnType<typeof createDeferred<SessionWorkspaceListResult>>>();
+  listFiles
+    .mockReset()
+    .mockImplementation(async (_key: string, options: { search: string; contents?: boolean }) => {
+      if (!options.contents) {
+        return searchListing(options.search, options.search === "inventory" ? [named] : []);
+      }
+      const deferred = createDeferred<SessionWorkspaceListResult>();
+      contents.set(options.search, deferred);
+      return deferred.promise;
+    });
+  vi.useFakeTimers();
+  props().onSearch("inventory");
+  await vi.advanceTimersByTimeAsync(160);
+  await vi.waitFor(() => expect(props().searchingContents).toBe(true));
+  expect(listFiles.mock.calls.slice(-2).map(([, options]) => options)).toEqual([
+    { path: "", search: "inventory", agentId: "main" },
+    { path: "", search: "inventory", contents: true, agentId: "main" },
+  ]);
+  expect(props().list?.browser?.entries).toEqual([named]);
+
+  contents.get("inventory")!.resolve(searchListing("inventory", [inside]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(props().searchingContents).toBe(false);
+  expect(props().list?.browser?.entries).toEqual([named, inside]);
+
+  props().onSearch("recount");
+  await vi.advanceTimersByTimeAsync(160);
+  await vi.waitFor(() => expect(contents.has("recount")).toBe(true));
+  props().onSearch("count");
+  await vi.advanceTimersByTimeAsync(160);
+  await vi.waitFor(() => expect(contents.has("count")).toBe(true));
+  contents.get("recount")!.resolve(searchListing("recount", [inside]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(props()).toMatchObject({ searchingContents: true });
+  expect(props().list?.browser).toMatchObject({ search: "count", entries: [] });
+
+  contents.get("count")!.reject(new Error("text search unavailable"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(props()).toMatchObject({ searchingContents: false });
+  expect(props().list?.browser).toMatchObject({ search: "count", entries: [], truncated: true });
+});
+
+it("keeps mobile Files search to names", async () => {
+  const { state, listing, listFiles } = await fixture();
+  const props = () => createSessionWorkspaceProps(state, { presentation: "mobile" });
+  listFiles.mockReset().mockResolvedValue({
+    ...listing,
+    browser: { path: "", search: "inventory", entries: [] },
+  });
+  vi.useFakeTimers();
+  props().onSearch("inventory");
+  await vi.advanceTimersByTimeAsync(160);
+  await vi.waitFor(() => expect(props().loading).toBe(false));
+  expect(listFiles.mock.calls.map(([, options]) => options)).toEqual([
+    { path: "", search: "inventory", agentId: "main" },
+  ]);
+});
+
 it.each([false, true])("retains selection across absent rows (reopen=%s)", async (reopen) => {
   const { listing, listFiles, resolve, props, settled, reload, openFile } = await fixture();
   if (reopen) {

@@ -1,0 +1,41 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { searchWorkspaceEntries } from "./workspace-file-search.js";
+
+const roots: string[] = [];
+const SENTENCE = "We agreed to move the launch review to March.";
+
+function write(root: string, relativePath: string, content: string | Buffer): void {
+  const target = path.join(root, relativePath);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, content);
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("returns only text matches with their line when contents are searched", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "workspace-content-search-"));
+  roots.push(root);
+  write(root, "notes/planning.md", `# Planning\n\nintro\n${SENTENCE}\n`);
+  write(root, "notes/launch review.md", "named after the query\n");
+  write(root, "data/blob.bin", Buffer.concat([Buffer.from(SENTENCE), Buffer.from([0, 1])]));
+  write(root, "data/huge.log", `${"x".repeat(300 * 1024)}\n${SENTENCE}\n`);
+  write(root, "notes/old-mac.txt", `first\rsecond\r${SENTENCE}\r`);
+
+  const [contents] = await searchWorkspaceEntries(root, ["LAUNCH review"], undefined, undefined, {
+    contents: true,
+  });
+  expect(contents!.entries.map((entry) => [entry.path, entry.match])).toEqual([
+    ["notes/old-mac.txt", { line: 3, text: SENTENCE }],
+    ["notes/planning.md", { line: 4, text: SENTENCE }],
+  ]);
+
+  const [names] = await searchWorkspaceEntries(root, ["launch review"]);
+  expect(names!.entries.map((entry) => entry.path)).toEqual(["notes/launch review.md"]);
+});
