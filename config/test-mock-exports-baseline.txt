@@ -4304,7 +4304,6 @@
 ["src/gateway/server-reload-handlers.hot-reload-status.test.ts","./config-get-response.js","7688522936acf0a29d39ffafd43f89469db6455d7f5cb675d33354e810499b3c",1]
 ["src/gateway/server-reload-handlers.test.ts","../agents/context.js","4cbbbfb20a99dc5c0116ffb68f28789f73049b571a302ce45c89448a676b71f4",1]
 ["src/gateway/server-reload-handlers.test.ts","../agents/model-catalog.js","ec439b18b446053429b9e559d1202f856f0ce4d0088f39d44a20ef1fc63f5b66",1]
-["src/gateway/server-reload-handlers.test.ts","../agents/prepared-model-runtime.js","cc9b188071991a02e2419771dd229e925f6b7914856acff9ae9de2c1895930f0",1]
 ["src/gateway/server-reload-handlers.test.ts","../hooks/gmail-watcher-lifecycle.js","1ceaada5982131340569e2e99cef5050679c96110a68a7145c01367bcbb93ee1",1]
 ["src/gateway/server-reload-handlers.test.ts","../plugins/installed-plugin-index-record-reader.js","92c09829f64aaa32593eee71b998efc6bc73cceef9cba1933c60c459dfcb300d",1]
 ["src/gateway/server-reload-handlers.test.ts","../state/openclaw-database-preflight.js","5879c39958a742588260021590aafe063c82b1766332947fc86da1fd219d7892",1]

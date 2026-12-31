@@ -1,4 +1,5 @@
 import { createDeferredCore } from "../shared/deferred.js";
+import { capturePreparedModelRuntimeGeneration } from "./prepared-model-runtime.lifecycle.js";
 import {
   getPreparedModelRuntimeStartupStatus,
   setPreparedModelRuntimeStartupStatus,
@@ -11,7 +12,7 @@ import type {
 export class PreparedModelRuntimeStartup {
   readonly #foreground = createDeferredCore();
   #stage = "previous generation completion";
-  readonly #published = new WeakMap<PreparedModelRuntimeOwner, number>();
+  readonly #published = new WeakMap<PreparedModelRuntimeOwner, AbortSignal>();
   readonly release = this.#foreground.promise;
 
   constructor(
@@ -34,7 +35,7 @@ export class PreparedModelRuntimeStartup {
       this.update();
     },
     onPublished: (owner: PreparedModelRuntimeOwner) => {
-      this.#published.set(owner, owner.generation);
+      this.#published.set(owner, capturePreparedModelRuntimeGeneration(owner));
       this.update("publish");
     },
     retainReadyOnFailure: () => !this.host.background || this.host.replacement.degraded === true,
@@ -62,7 +63,7 @@ export class PreparedModelRuntimeStartup {
       if (event === "rejected") {
         const retained = ready.filter(
           (owner) =>
-            this.#published.get(owner) === owner.generation || uncommittedProfiles?.has(owner),
+            this.#published.get(owner)?.aborted === false || uncommittedProfiles?.has(owner),
         );
         if (retained.length) {
           this.host.refreshCatalogs(retained);

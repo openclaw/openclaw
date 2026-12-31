@@ -435,6 +435,7 @@ vi.mock("../agents/model-catalog.js", () => ({
   },
 }));
 
+// mock-isolation: Importing the runtime registers process-wide auth mutation listeners.
 vi.mock("../agents/prepared-model-runtime.js", () => ({
   advancePreparedModelRuntimeConfig: hoisted.advancePreparedModelRuntimeConfig,
   recheckPreparedModelRuntimeBuild: hoisted.recheckPreparedModelRuntimeBuild,

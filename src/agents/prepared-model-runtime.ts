@@ -510,7 +510,7 @@ const modelRuntimeRecovery = createPreparedModelRuntimeRecovery({
     );
     const affected = [...recovering.values()];
     enqueueOwnerRefresh(affected, agentIds);
-    await Promise.all(affected.map((owner) => owner.pending));
+    await Promise.all(affected.flatMap(({ pending }) => pending ?? []));
   },
 });
 export const recoverPreparedModelRuntimeCatalogWorker = modelRuntimeRecovery.recoverCatalog;

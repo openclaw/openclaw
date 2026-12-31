@@ -647,7 +647,9 @@ it.for(["first", "second"] as const)(
         if (deferred === "second") {
           expect(
             catalogs.mock.calls
-              .flatMap(([owners]) => [...owners].map((owner) => owner.input.agentId))
+              .flatMap(([owners]) =>
+                [...owners].map((owner) => owner.input.agentId ?? owner.input.agentDir),
+              )
               .toSorted(),
           ).toEqual(["first", "observer"]);
           expect(getPreparedModelRuntimeStartupStatus()).toEqual({
@@ -1268,7 +1270,9 @@ it.for(["observer", "second"] as const)(
         await nextEventLoopTurn();
         expect(
           catalogs.mock.calls
-            .flatMap(([owners]) => [...owners].map((owner) => owner.input.agentId))
+            .flatMap(([owners]) =>
+              [...owners].map((owner) => owner.input.agentId ?? owner.input.agentDir),
+            )
             .toSorted(),
         ).toEqual(["observer", "second"]);
         expect(admission()?.reason).toContain("deferred profile projection interrupted");
