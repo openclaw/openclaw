@@ -99,7 +99,6 @@ function invalidRangeOrCursor(params: { cursor?: string; after?: number; before?
   };
 }
 
-/** Reject blank ids, which the trim below would drop, widening the page to every record. */
 function rejectBlankAuditFilter(
   method: "audit.list" | "audit.activity.list",
   params: AuditActivityListParams,
