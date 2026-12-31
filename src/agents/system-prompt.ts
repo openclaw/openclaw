@@ -374,9 +374,23 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? `File tools use host workspace ${sanitizedWorkspaceDir}.${hasExec ? ` exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths, never host paths. Prefer relative paths for both.` : ""} In replies, relative file paths resolve from the working directory; write other paths as absolute.`
       : "File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.";
+  const fsReadRoot = params.fsReadRoot?.trim();
+  let scratchRoot: string | undefined;
+  if (params.fsWorkspaceOnly === true && fsReadRoot && !sandboxedRuntime) {
+    try {
+      if (!isPathInside(canonicalPath(fsReadRoot), canonicalPath(runtimeCwd))) {
+        scratchRoot = sanitizeForPromptLiteral(fsReadRoot);
+      }
+    } catch {
+      scratchRoot = sanitizeForPromptLiteral(fsReadRoot);
+    }
+  }
+  const scratchGuidance = scratchRoot
+    ? `under the file-tool root ${scratchRoot}, preferably \`${scratchRoot.replace(/[/\\]+$/, "")}/.openclaw/tmp/\``
+    : `in ${hasSeparateRuntimeCwd ? "working directory" : "workspace"}, preferably \`.openclaw/tmp/\``;
   const workspaceOnlyGuidance =
     params.fsWorkspaceOnly === true
-      ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${hasSeparateRuntimeCwd ? "working directory" : "workspace"}, preferably \`.openclaw/tmp/\`. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
+      ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay ${scratchGuidance}. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
       : "";
   const directorySection = hasSeparateRuntimeCwd
     ? [

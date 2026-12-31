@@ -55,6 +55,7 @@ import {
   retainEmbeddedSessionPromptState,
 } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptPromptAssembly } from "./attempt-prompt-build.js";
+import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
@@ -115,9 +116,13 @@ async function preparePermissionPrompt({
   attemptOverrides,
   toolSearchCatalogRef,
   suppliedTools,
+  sessionPermissionPolicy,
+  referencePaths,
   additionalToolNames = [],
   contextFiles = [],
 }: {
+  sessionPermissionPolicy?: EmbeddedAttemptSetup["sessionPermissionPolicy"];
+  referencePaths?: { docsPath: string; sourcePath: string };
   additionalToolNames?: string[];
   contextFiles?: ReturnType<typeof createEmptyPromptBootstrap>["contextFiles"];
   codeModeActive?: boolean;
@@ -211,9 +216,11 @@ async function preparePermissionPrompt({
     },
     capabilityToolNames,
     effectiveTools,
+    referencePaths,
     setup: createAttemptSetupFixture({
       effectiveCwd: "/tmp/openclaw",
       effectiveWorkspace: "/tmp/openclaw",
+      sessionPermissionPolicy,
       getProviderRuntimeHandle,
       sandboxSessionKey: attempt.sandboxSessionKey ?? attempt.sessionKey ?? attempt.sessionId,
     }),
@@ -235,7 +242,11 @@ async function preparePermissionPrompt({
     prepared,
     getProviderRuntimeHandle,
     read,
-    refreshSystemPrompt: async (prompt: string, refreshedTools: AgentTool[]) => {
+    refreshSystemPrompt: async (
+      prompt: string,
+      refreshedTools: AgentTool[],
+      refreshedPolicy?: EmbeddedAttemptSetup["sessionPermissionPolicy"],
+    ) => {
       const refreshed = projectTools(refreshedTools);
       effectiveTools = refreshed.tools;
       if (toolSurface) {
@@ -244,9 +255,12 @@ async function preparePermissionPrompt({
           capabilityToolNames.add(name);
         }
       }
-      return (await prepared.prepareToolPrompt!(effectiveTools, { permissionChanged: true }))(
-        prompt,
-      );
+      return (
+        await prepared.prepareToolPrompt!(effectiveTools, {
+          permissionChanged: true,
+          ...(refreshedPolicy ? { sessionPermissionPolicy: refreshedPolicy } : {}),
+        })
+      )(prompt);
     },
     write,
   };
@@ -279,6 +293,41 @@ describe("buildAttemptSystemPrompt", () => {
     expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
     await result.refreshSystemPrompt(result.prepared.systemPromptText, [result.read]);
     expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+  });
+
+  it("refreshes docs and workspace lines with the current session policy", async () => {
+    const root = "/tmp/openclaw";
+    const fixture = await preparePermissionPrompt({
+      attemptOverrides: { permissionMode: "read-only" },
+      sessionPermissionPolicy: { mode: "read-only", root },
+      referencePaths: { docsPath: "/opt/openclaw/docs", sourcePath: "/opt/openclaw" },
+      suppliedTools: [tool("read")],
+    });
+    const initial = fixture.prepared.systemPromptText;
+    expect(initial).toContain("tools.fs.workspaceOnly ON");
+    expect(initial).toContain("Docs: https://docs.openclaw.ai");
+
+    fixture.attempt.permissionMode = "full";
+    const full = await fixture.refreshSystemPrompt(initial, [tool("read")], {
+      mode: "full",
+      root,
+    });
+    expect(full).not.toContain("tools.fs.workspaceOnly ON");
+    expect(full).toContain("Docs: /opt/openclaw/docs");
+    expect(full).toContain("permission mode is full");
+
+    const plain = (await fixture.prepared.prepareToolPrompt!([tool("read")]))(full);
+    expect(plain).not.toContain("tools.fs.workspaceOnly ON");
+    expect(plain).toContain("Docs: /opt/openclaw/docs");
+
+    fixture.attempt.permissionMode = "read-only";
+    const confined = await fixture.refreshSystemPrompt(plain, [tool("read")], {
+      mode: "read-only",
+      root,
+    });
+    expect(confined).toContain("tools.fs.workspaceOnly ON");
+    expect(confined).toContain("Docs: https://docs.openclaw.ai");
+    expect(confined).not.toContain("Docs: /opt/openclaw/docs");
   });
 
   it("prepares current public links without materializing saved prompt snapshots", async () => {

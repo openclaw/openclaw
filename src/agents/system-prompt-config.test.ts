@@ -167,8 +167,18 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       sessionPermissionPolicy: { mode: "workspace", root: "/repo/docs" },
     });
     expect(confined).toContain("tools.fs.workspaceOnly ON");
+    expect(confined).toContain(
+      "stay under the file-tool root /repo/docs, preferably `/repo/docs/.openclaw/tmp/`",
+    );
+    expect(confined).not.toContain("stay in working directory");
     expect(confined).toContain(`Docs: ${path.join("/repo", "docs")}`);
     expect(confined).toContain("Source: https://github.com/openclaw/openclaw");
+    const inside = await docsPrompt("/repo", {
+      config: { tools: { fs: { workspaceOnly: false } } },
+      runtimeCwd: "/repo/docs",
+      sessionPermissionPolicy: { mode: "workspace", root: "/repo" },
+    });
+    expect(inside).toContain("stay in working directory, preferably `.openclaw/tmp/`");
   });
 
   it("uses the working directory, not the agent workspace, as the fallback root", async () => {

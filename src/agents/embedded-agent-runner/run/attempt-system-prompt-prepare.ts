@@ -43,6 +43,7 @@ import {
   type buildConfiguredAgentSystemPrompt,
 } from "../../system-prompt-config.js";
 import { buildSystemPromptReport, measureSystemPromptText } from "../../system-prompt-report.js";
+import type { PreparedSessionPermissionPolicy } from "../../tool-fs-policy.types.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
@@ -538,10 +539,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const systemPromptReport = buildSystemPromptReport(reportInputs);
   params.setup.prepStages?.mark("system-prompt");
 
+  let currentSessionPermissionPolicy = params.setup.sessionPermissionPolicy;
   const readToolPromptInputs = (offered: PromptTools, permissionChanged = false) => {
     const tools = [...offered];
     return {
       mode: attempt.permissionMode,
+      sessionPermissionPolicy: currentSessionPermissionPolicy,
       tools,
       directTools: directPromptTools(tools),
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
@@ -647,8 +650,15 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
     prepareToolPrompt: (
       effectiveTools: PromptTools = params.effectiveTools,
-      { permissionChanged = false }: { permissionChanged?: boolean } = {},
+      options: {
+        permissionChanged?: boolean;
+        sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+      } = {},
     ): Promise<SystemPromptRefresh> => {
+      const { permissionChanged = false } = options;
+      if ("sessionPermissionPolicy" in options) {
+        currentSessionPermissionPolicy = options.sessionPermissionPolicy;
+      }
       // Code Mode can retain the same control schemas and catalog while a
       // nested tool becomes inert. Compare the cached directory text too.
       const inputs = {
@@ -660,6 +670,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         toolPromptPreparation.codeModeDirectory === inputs.codeModeDirectory &&
         toolPromptPreparation.usageRanking === inputs.usageRanking &&
         toolPromptPreparation.mode === mode &&
+        toolPromptPreparation.sessionPermissionPolicy === inputs.sessionPermissionPolicy &&
         toolPromptPreparation.permissionChanged === permissionChanged &&
         toolPromptPreparation.catalogEntries === catalogEntries &&
         toolPromptPreparation.tools.length === tools.length &&
@@ -685,6 +696,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           );
         const embeddedSystemPrompt = {
           ...promptInputs.embeddedSystemPrompt,
+          sessionPermissionPolicy: inputs.sessionPermissionPolicy,
           tools: directTools,
           webSearchUnconfigured: params.webSearchUnconfigured?.(),
           capabilityToolNames: capabilities,

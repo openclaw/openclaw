@@ -633,6 +633,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         });
         const nextTools = await constructTools(permission, toolAbortSignal);
         toolsRaw.splice(0, toolsRaw.length, ...nextTools);
+        return permission;
       },
       get webSearchUnconfigured() {
         return webSearchUnconfigured;

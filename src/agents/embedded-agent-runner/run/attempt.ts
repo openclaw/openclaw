@@ -555,7 +555,10 @@ async function runEmbeddedAttemptOwned(
           applyPermissionMode: (mode, revokeApprovals) =>
             withRuntimeToolSchemaQuarantine(async (recordQuarantine) => {
               params.permissionChange?.recordApplied(mode);
-              await preparedToolBase.refreshPermissionMode(mode, revokeApprovals);
+              const sessionPermissionPolicy = await preparedToolBase.refreshPermissionMode(
+                mode,
+                revokeApprovals,
+              );
               preparedBundleTools.refreshTools(recordQuarantine);
               preparedToolCatalog.refreshTools(recordQuarantine);
               preparedSessionRuntime.agentSession.refreshTools();
@@ -566,6 +569,7 @@ async function runEmbeddedAttemptOwned(
                   ? () =>
                       prepareToolPrompt(promptToolPolicy.current.effectiveTools, {
                         permissionChanged: true,
+                        sessionPermissionPolicy,
                       })
                   : undefined,
               );
