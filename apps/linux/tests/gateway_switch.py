@@ -1453,7 +1453,8 @@ class GatewaySwitchFixture(GatewayFixture):
             # The package can lose its association at the same time as a
             # separately selected image moves. Both must settle in one launch.
             local_package.write_bytes(link_package)
-            preferences.write_bytes(single_default + f"[Removed Associations]\n{mime}={launcher.name};\n".encode())
+            package_removal = f"[Removed Associations]\n{mime}={launcher.name};\n".encode()
+            preferences.write_bytes(single_default + package_removal)
             saved = {path: path.read_bytes() for path in (local_package, preferences, desktop)}
             cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
             outer = outer.rename(outer.with_name("Selected.AppImage"))
@@ -1494,6 +1495,18 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("A quoted user slot masked the system router")
             system_router.rename(router)
             system_cache.unlink()
+            # No explicit selection. Repair the recorded command but
+            # keep a working generic route when the package slot goes.
+            preferences.write_bytes(package_removal)
+            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};{router.name};\n")
+            outer = outer.rename(outer.with_name("Implicit Copy.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            if f'Exec="{outer}" %u' not in generated.read_text().splitlines() or preferences.read_bytes() != package_removal:
+                raise RuntimeError("Command repair changed the opt-out or missed the moved image")
+            expect_handler(router.name)
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("The repaired command hid the only generic route")
             cache.write_bytes(listed)
             local_package.unlink()
             record("restart retires the package and delivers the URL to the moved selection")

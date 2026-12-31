@@ -2147,13 +2147,15 @@ fn register_handler(
     }
     let version = app.package_info().version.to_string();
     let image_version = appimage.as_ref().map(|_| version.as_str());
-    // XDG may still report the package we're removing. Look past it
-    // and the quoted choice before deciding which route must survive.
+    // XDG may still report the package we're removing. A repaired
+    // command can become the first slot even without a saved default.
     let surviving_route = if needs_quotes
         && !prior_order.is_empty()
         && default.is_ok()
-        && matches!(action, Registration::Selected { .. })
-    {
+        && matches!(
+            action,
+            Registration::Selected { .. } | Registration::RepairCommand
+        ) {
         let first = stale_prefix(true).len();
         // An empty user row lets XDG continue with the system index.
         // Leave the lower route there so its next update takes effect.
