@@ -3264,14 +3264,29 @@ it.each(["same-account reconnect", "replacement pane"] as const)(
     expect(next.chatMessage).toBe(
       scenario === "replacement pane" ? "Replacement draft" : "Newer draft",
     );
+    const previousSessions = next.sessionsResult;
+    next.sessionsResult = sessionsResult([
+      sessionRow(next.sessionKey, { sharingRole: "viewer", invitedAccess: "read" }),
+    ]);
     next.hello = gatewayHelloForMethods([], ["operator.write"]);
+    await drain();
+    expect(wire()).toEqual([]);
+    next.hello = sessionMutationGatewayHello(["operator.write"]);
+    await drain();
+    expect(wire()).toEqual([]);
+    expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toEqual(saved);
+    next.sessionsResult = previousSessions;
+    next.hello = gatewayHelloForMethods([], ["operator.read"]);
     await drain();
     expect(wire()).toEqual([]);
     next.hello = { ...sessionMutationGatewayHello(["operator.read"]), features: {} };
     await drain();
     expect(wire()).toEqual([]);
     expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toEqual(saved);
-    next.hello = sessionMutationGatewayHello(["operator.write"]);
+    next.hello =
+      scenario === "replacement pane"
+        ? gatewayHelloForMethods(["chat.startup", "sessions.create"], ["operator.write"])
+        : sessionMutationGatewayHello(["operator.write"]);
     await drain();
     await drain();
     expect(wire().map(({ message, idempotencyKey }) => [message, idempotencyKey])).toEqual(

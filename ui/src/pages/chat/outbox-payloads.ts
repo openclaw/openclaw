@@ -16,6 +16,8 @@ import type { PayloadResult } from "./outbox-payloads.runtime.ts";
 
 type Host = ChatComposerScope & { sessionKey?: string };
 
+export const loadOutboxPayloadRuntime = () => import("./outbox-payloads.runtime.ts");
+
 export function outboxPayloadError(reason: OutboxPayloadFailure): string {
   return t(
     `chat.sendErrors.outboxPayload${reason === "capacity" ? "Capacity" : reason === "missing" ? "Missing" : "Unavailable"}`,
@@ -93,7 +95,7 @@ async function preparePayload(
   if (reference) {
     try {
       // Recovery needs its codec; first writes stay resident so offline queueing remains available.
-      const { prepareRecoveredPayload } = await import("./outbox-payloads.runtime.ts");
+      const { prepareRecoveredPayload } = await loadOutboxPayloadRuntime();
       // Return without awaiting so preparation failures stay outside the import catch.
       return prepareRecoveredPayload(item, purpose, { owner, isCurrent, reference });
     } catch {

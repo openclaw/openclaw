@@ -2,7 +2,10 @@ import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
+import {
+  readSessionMethodAccess,
+  readSessionMethodScopeAccess,
+} from "../../lib/session-method-access.ts";
 import {
   visibleDeliverySessionMatches,
   visibleSessionMatches,
@@ -13,7 +16,7 @@ import {
   isInitialChatHistoryUnavailable,
   isChatSessionProvenAbsent,
 } from "./chat-history-state.ts";
-import { chatProviderReviewRow } from "./chat-provider-review.ts";
+import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
   getPendingChatPickerPatch,
@@ -69,6 +72,33 @@ export function canVerifyChatSave(
         session: context.session,
         sessionAbsent: !context.session && isChatSessionProvenAbsent(pane),
       }).allowed)
+  );
+}
+
+export function canAdmitQueuedChatDelivery(
+  host: ChatHost,
+  scope: StoredChatOutboxScope,
+  item: ChatQueueItem,
+) {
+  const route = item.routingSessionKey ?? scope.sessionKey;
+  const review = (
+    item.routingSessionKey === undefined ? storedChatProviderReviewRow : chatProviderReviewRow
+  )(host, route, scope.agentId);
+  const snapshot = currentSessionAccessSnapshot(host);
+  return (
+    Boolean(snapshot.client) &&
+    snapshot.phase === "connected" &&
+    !(review && sessionParticipationBlocked(review)) &&
+    readSessionMethodScopeAccess(snapshot.hello?.auth, {
+      method: "chat.send",
+      requiredScope: "operator.write",
+      sessionScope: true,
+      session: review,
+      sessionAbsent:
+        !review &&
+        visibleDeliverySessionMatches(host, scope, item.routingSessionKey) &&
+        isChatSessionProvenAbsent(host),
+    }).allowed
   );
 }
 

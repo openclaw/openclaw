@@ -8,6 +8,7 @@ import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { showToast } from "../../lib/toast.ts";
 import { hasParkedChatQueueRows } from "./chat-queue-parked.ts";
 import { preloadPrivateComposerRecovery } from "./components/private-composer-recovery-dialog.tsx";
+import { loadOutboxPayloadRuntime } from "./outbox-payloads.ts";
 
 registerChatComposerEnglish();
 
@@ -55,7 +56,7 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       void Promise.all([
         preloadPrivateComposerRecovery(),
         loadPrivateDraftReview(),
-        paused ? import("./outbox-payloads.runtime.ts") : undefined,
+        paused ? loadOutboxPayloadRuntime() : undefined,
       ]).catch(() => undefined);
     }
     if (active && !active.current()) {

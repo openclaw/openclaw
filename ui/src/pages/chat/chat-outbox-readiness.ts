@@ -62,6 +62,7 @@ import {
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import {
+  canAdmitQueuedChatDelivery,
   canSendVolatileQueueItem,
   canSettleChatSave,
   canVerifyChatSave,
@@ -207,6 +208,9 @@ export async function retryStoppedChatDelivery(
   signal: AbortSignal,
   reserved: boolean,
 ) {
+  if (!canAdmitQueuedChatDelivery(host, scope, item)) {
+    return;
+  }
   let ordered = reserved;
   while (current()) {
     const latest = owner.locate(host, item.id);
@@ -383,6 +387,9 @@ export async function retryChatDelivery(
     (!visibleStoredSessionMatches(host, located.scope.sessionKey, located.scope.agentId) ||
       (!reviewedSessionId && !reviewed))
   ) {
+    return;
+  }
+  if (!item.localCommandName && !canAdmitQueuedChatDelivery(host, located.scope, item)) {
     return;
   }
   if (!located.durable) {

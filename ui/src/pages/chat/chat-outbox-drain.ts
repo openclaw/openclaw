@@ -59,7 +59,10 @@ import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from 
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
+import {
+  canAdmitQueuedChatDelivery,
+  reconnectSafeQueuedSendState,
+} from "./chat-send-eligibility.ts";
 import {
   storedChatSendHoldReason,
   chatSendHoldReason,
@@ -612,6 +615,10 @@ async function drainStoredChatOutbox(
       lane.freshAdmissions.delete(item.id);
       lane.pendingOptions.delete(item.id);
       return stop();
+    }
+    if ((!freshItem || !visible) && !canAdmitQueuedChatDelivery(host, scope, item)) {
+      blockRoute();
+      continue;
     }
     const freshAdmission = lane.freshAdmissions.delete(item.id);
     const offline =
