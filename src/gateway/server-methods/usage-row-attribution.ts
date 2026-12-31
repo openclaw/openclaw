@@ -5,10 +5,11 @@ import type { SessionUsageEntry } from "../../shared/usage-types.js";
 export function withUsageRowAttribution(source: SessionUsageEntry): SessionUsageEntry {
   const usage = source.usage;
   const modelUsage = usage?.modelUsage && groupSessionModelUsage(usage.modelUsage, "first");
-  const row =
-    usage && modelUsage !== usage.modelUsage
-      ? { ...source, usage: { ...usage, modelUsage } }
-      : source;
+  let row = source;
+  if (usage && (usage.confirmedUnknownNames || modelUsage !== usage.modelUsage)) {
+    const { confirmedUnknownNames: _internal, ...visible } = usage;
+    row = { ...source, usage: { ...visible, modelUsage } };
+  }
   if (row.modelProvider != null && row.model != null) {
     return row;
   }

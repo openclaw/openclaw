@@ -158,6 +158,46 @@ it("searches partial packed usage in the report worker without decoding it on th
   expect(summaryLoader).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "isolates optional filter failures but propagates cancellation (aborted: %s)",
+  async (aborted) => {
+    const key = "agent:main:failed-option";
+    projectionFixture = createUsageSessionStoreFixture(
+      { [key]: { sessionId: "failed-option", updatedAt: 100 } },
+      [[key, "main"]],
+    );
+    discovery.mockResolvedValueOnce([
+      { sessionId: "failed-option", sessionFile: "/fixture/failed-option.jsonl", mtime: 100 },
+    ]);
+    const legacy = { provider: "cloud", model: "unknown", count: 2, totals: usageTotals(100) };
+    mockPackedOverview(() => ({
+      ...usageTotals(107),
+      modelUsage: [legacy, { provider: "cloud", model: "Atlas", count: 1, totals: usageTotals(7) }],
+      uncertainModels: new Set([legacy]),
+    }));
+    const failure = aborted
+      ? new DOMException("Cancelled", "AbortError")
+      : new Error("optional worker unavailable");
+    summaryLoader.mockRejectedValueOnce(failure);
+    const request = readSessionsUsage({
+      agentId: "main",
+      projection: "overview",
+      query: "has:model",
+    });
+    if (aborted) {
+      await expect(request).rejects.toBe(failure);
+      return;
+    }
+    const report = await request;
+    expect(summaryLoader).toHaveBeenCalledOnce();
+    expect(report.totals.totalTokens).toBe(107);
+    expect(report.partial).toBeUndefined();
+    expect(report.cacheStatus?.status).toBe("fresh");
+    expect(report.overview?.queryWarnings.join(" ")).toContain("filter");
+    expect(report.overview?.filterOptions.model).toEqual(["Atlas"]);
+  },
+);
+
 it.each([
   ["model", true, "model:unknown"],
   ["model", false, "model:unknown"],

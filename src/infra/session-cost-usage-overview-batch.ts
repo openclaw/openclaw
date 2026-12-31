@@ -38,6 +38,8 @@ export const ROW = {
   DAY_MESSAGES: 1 + TOTALS_WIDTH,
   DAY_LATENCY: 1 + TOTALS_WIDTH + 6,
   MODEL_WIDTH: 4 + TOTALS_WIDTH,
+  UNCERTAIN_NAME: 1,
+  MIXED_NAME: 2,
   TOOL_WIDTH: 2,
   DAY_MODEL_WIDTH: 7,
   HOUR_VALUES: 79,
@@ -290,6 +292,7 @@ export function readUsageOverviewBatch(
     }
     const modelUsage: SessionModelUsage[] = [];
     const uncertainModels = new Set<SessionModelUsage | SessionDailyModelUsage>();
+    let confirmedUnknownNames: UsageOverviewSessionSummary["confirmedUnknownNames"];
     for (let model = 0; model < modelCount; model += 1) {
       const provider = name(values[cursor]!);
       const modelName = name(values[cursor + 1]!);
@@ -299,8 +302,18 @@ export function readUsageOverviewBatch(
         count: values[cursor + 2]!,
         totals: withMissing(readTotals(values, cursor + 3), row, "m", model),
       });
-      if (values[cursor + MODEL_WIDTH - 1] === 1) {
+      const evidence = values[cursor + MODEL_WIDTH - 1];
+      if (evidence === ROW.UNCERTAIN_NAME || evidence === ROW.MIXED_NAME) {
         uncertainModels.add(modelUsage.at(-1)!);
+      }
+      if (evidence === ROW.MIXED_NAME) {
+        confirmedUnknownNames ??= {};
+        if (provider === "unknown") {
+          confirmedUnknownNames.provider = true;
+        }
+        if (modelName === "unknown") {
+          confirmedUnknownNames.model = true;
+        }
       }
       cursor += MODEL_WIDTH;
     }
@@ -360,6 +373,7 @@ export function readUsageOverviewBatch(
       toolUsage: tools.length ? { totalCalls, uniqueTools: tools.length, tools } : undefined,
       modelUsage: modelUsage.length ? modelUsage : undefined,
       uncertainModels,
+      ...(confirmedUnknownNames ? { confirmedUnknownNames } : {}),
       latency: latencyCount > 0 ? latency(base + LATENCY) : undefined,
       ...(hours > 0
         ? {

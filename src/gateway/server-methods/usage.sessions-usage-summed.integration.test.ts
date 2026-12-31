@@ -818,6 +818,63 @@ it.each([false, true, "native", "file", "large"] as const)(
   },
 );
 
+it("keeps single-call name evidence when older calls in the same group need replay", async () => {
+  await withOpenClawTestState({ label: "usage-confirmed-name" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    const config = await captureRuntimeConfigAsyncReader()();
+    const target = dashboardScope(
+      "confirmed-name",
+      path.join(state.sessionsDir("main"), "sessions.json"),
+    );
+    const now = Math.floor(Date.now() / 900_000) * 900_000 - 1_799_000;
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+    const literal = (n: number, timestamp: number) => ({
+      ...usageMessage(n, timestamp),
+      provider: "unknown",
+      model: "unknown",
+    });
+    const older = literal(20, now + 10);
+    Reflect.deleteProperty(older, "model");
+    await persistSessionTranscriptTurn(target, {
+      cwd: state.workspaceDir,
+      updateMode: "none",
+      messages: [literal(80, now), older, literal(7, now + 900_000)].map((message) => ({
+        message,
+        now: message.timestamp,
+      })),
+    });
+    await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+    const db = await rebuildUsageSummaries(config);
+    db.exec(
+      "UPDATE session_usage_sources SET rollup_facts = json_set(rollup_facts, '$.checkpoint.size', 16777217) WHERE session_id = 'confirmed-name'",
+    );
+    const params = { agentId: "main", range: "7d", mode: "utc" };
+    for (const projection of ["overview", undefined]) {
+      for (const query of ["model:unknown provider:unknown", "has:model has:provider"]) {
+        const report = await readUsage({ ...params, projection, query }, undefined, config);
+        expect(report.sessions.map((row) => row.key)).toEqual([target.sessionKey]);
+        expect(report.totals.totalTokens).toBe(107);
+        expect(report.overview?.filterOptionCounts?.model).toEqual({ unknown: 1 });
+        expect(report.overview?.filterOptionCounts?.provider).toEqual({ unknown: 1 });
+        expect(report.sessions[0]?.usage).not.toHaveProperty("confirmedUnknownNames");
+        expect(report.partial).toBeUndefined();
+      }
+    }
+    const split = await readUsage(
+      {
+        ...params,
+        projection: "overview",
+        query: "model:unknown",
+        creatorModel: { model: "unknown" },
+      },
+      undefined,
+      config,
+    );
+    expect(split.totals.totalTokens).toBe(107);
+    expect(split.partial?.reason).toBe("replay-budget");
+  });
+});
+
 it("keeps confirmed exports complete when only filter names exceed the replay budget", async () => {
   await withOpenClawTestState({ label: "usage-option-budget" }, async (state) => {
     await state.writeConfig({ plugins: { enabled: false } });

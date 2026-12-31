@@ -92,6 +92,7 @@ const normalizeQueryValues = (items: Array<string | undefined>): string[] =>
 
 function recordedName(session: SessionUsageEntry, entry: SessionModelUsage, axis: UsageSearchAxis) {
   return entry[axis] === "unknown" &&
+    !session.usage?.confirmedUnknownNames?.[axis] &&
     (session.usage?.uncertainModels?.has(entry) ?? entry.count > 1)
     ? undefined
     : entry[axis];

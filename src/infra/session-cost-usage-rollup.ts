@@ -394,6 +394,7 @@ function createSummaryModels(mode: UsageModelMode = "grouped") {
   const dailyKey = mode === "exact" ? usageDailyModelIdentity : usageDailyModelGroup;
   const monthly = mode === "monthly" ? new Map<string, SessionModelUsage>() : undefined;
   let month: string | undefined;
+  let confirmed: SessionCostSummary["confirmedUnknownNames"];
   function monthRows(rows: SessionModelUsage[], utcDate?: string) {
     if (!monthly) {
       return rows;
@@ -416,7 +417,30 @@ function createSummaryModels(mode: UsageModelMode = "grouped") {
     });
   }
   return {
-    add(rows: SessionModelUsage[], utcDate?: string) {
+    get confirmedUnknownNames() {
+      return confirmed;
+    },
+    add(
+      rows: SessionModelUsage[],
+      utcDate?: string,
+      known?: SessionCostSummary["confirmedUnknownNames"],
+    ) {
+      if (mode === "search" || mode === "monthly") {
+        if (known) {
+          confirmed = { ...confirmed, ...known };
+        }
+        for (const row of rows) {
+          if (row.count !== 1) {
+            continue;
+          }
+          if (row.provider === "unknown") {
+            (confirmed ??= {}).provider = true;
+          }
+          if (row.model === "unknown") {
+            (confirmed ??= {}).model = true;
+          }
+        }
+      }
       const entries = monthRows(rows, utcDate);
       mergeModels(models, entries, key);
       return entries;
@@ -621,7 +645,7 @@ export function createSessionCostSummaryAccumulator(
       mergeTools(tools, target.toolUsage?.tools ?? []);
       mergeTools(tools, source.toolUsage?.tools ?? []);
       target.toolUsage = buildToolUsage(tools, false);
-      models.add(source.modelUsage ?? []);
+      models.add(source.modelUsage ?? [], undefined, source.confirmedUnknownNames);
       target.latency = mergeLatencyStats(target.latency, source.latency);
     },
     finish(): SessionCostSummary {
@@ -634,6 +658,9 @@ export function createSessionCostSummaryAccumulator(
       target.utcQuarterHourTokenUsage = quarterTokens.finish();
       target.dailyLatency = dailyLatency.finish();
       target.modelUsage = models.finish(false);
+      if (models.confirmedUnknownNames) {
+        target.confirmedUnknownNames = models.confirmedUnknownNames;
+      }
       target.dailyModelUsage = models.daily.finish();
       return target;
     },
@@ -765,6 +792,9 @@ export function buildSessionCostSummaryFromRollup(params: {
     messageCounts,
     toolUsage: buildToolUsage(tools),
     modelUsage: models.finish(),
+    ...(models.confirmedUnknownNames
+      ? { confirmedUnknownNames: models.confirmedUnknownNames }
+      : {}),
     latency: computeLatencyStats(allLatencies),
     ...totals,
   };

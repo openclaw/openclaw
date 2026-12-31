@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import type { UsageOverviewLoad } from "../../infra/session-cost-usage-overview-load.js";
 import { createSessionCostSummaryAccumulator } from "../../infra/session-cost-usage-rollup.js";
 import {
@@ -262,7 +263,13 @@ export async function verifyUsageFilterNames(
   params: UsageSearchVerification & { overview: SessionsUsageOverview },
 ) {
   const options: UsageOverviewOptions = {};
-  const unresolved = await verifyUsageSearch({ ...params, options });
+  const unresolved = await verifyUsageSearch({ ...params, options }).catch((error: unknown) => {
+    getAsyncWorkSignal()?.throwIfAborted();
+    if (isAbortError(error)) {
+      throw error;
+    }
+    return true;
+  });
   const { filterOptions, filterOptionCounts, queryWarnings } = params.overview;
   if (unresolved) {
     queryWarnings.push(

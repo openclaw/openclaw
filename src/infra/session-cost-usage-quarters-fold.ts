@@ -131,6 +131,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
   const touchedDays = new TouchedSet();
   const touchedModels = new TouchedSet();
   const uncertain = new Map<number, Set<number>>();
+  const confirmed = new Set<number>();
   let touchedDayModels = new TouchedSet();
   const touchedTools = new TouchedSet();
   const extraTotals = new Float64Array(TOTALS_WIDTH);
@@ -194,6 +195,9 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
   }
 
   function recordUncertainty(model: number, day: number, multiple: boolean) {
+    if (!multiple && ids.models[model]!.includes("unknown")) {
+      confirmed.add(model);
+    }
     if (multiple && ids.models[model]!.some((id) => id === null || id === "unknown")) {
       const dates = uncertain.get(model) ?? new Set<number>();
       dates.add(day);
@@ -711,7 +715,11 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         values[cursor + 1] = batch.intern(name);
         values[cursor + 2] = models[offset + MODEL_COUNT]!;
         values.set(models.subarray(offset, offset + TOTALS_WIDTH), cursor + 3);
-        values[cursor + ROW.MODEL_WIDTH - 1] = uncertain.has(model) ? 1 : 0;
+        values[cursor + ROW.MODEL_WIDTH - 1] = uncertain.has(model)
+          ? confirmed.has(model)
+            ? ROW.MIXED_NAME
+            : ROW.UNCERTAIN_NAME
+          : 0;
         cursor += ROW.MODEL_WIDTH;
       }
       for (const tool of toolOrder) {
@@ -770,6 +778,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       touchedDays.clear();
       touchedModels.clear();
       uncertain.clear();
+      confirmed.clear();
       touchedDayModels.clear();
       touchedTools.clear();
       ids = createIds();

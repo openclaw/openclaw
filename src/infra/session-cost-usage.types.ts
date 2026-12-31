@@ -179,6 +179,7 @@ export type SessionCostSummary = CostUsageTotals & {
   messageCounts?: SessionMessageCounts;
   toolUsage?: SessionToolUsage;
   modelUsage?: SessionModelUsage[];
+  confirmedUnknownNames?: { model?: true; provider?: true };
   latency?: SessionLatencyStats;
 };
 
