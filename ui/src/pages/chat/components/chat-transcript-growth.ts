@@ -13,7 +13,7 @@ function contentAbove(indicator: HTMLElement): HTMLElement | undefined {
 
 export class TranscriptGrowth {
   #tail: { row: Element; height: number; screen: number; streaming: boolean } | null = null;
-  #travel = 0;
+  #pendingTravel: number | undefined;
   #column: Animation | undefined;
   #companions: Animation[] = [];
   #offset = 0;
@@ -57,9 +57,15 @@ export class TranscriptGrowth {
     if (grown !== 0 && grown < 8) {
       this.cancel();
     } else if (reclaimed && this.running) {
-      this.#travel -= reclaimed;
-      if (this.#travel < this.#offset) {
-        this.#ease(content, Math.min(this.offset(content), this.#travel * 0.85), appeared);
+      const current = this.offset(content);
+      if (this.#column?.pending && this.#pendingTravel !== undefined) {
+        this.#pendingTravel -= reclaimed;
+        if (this.#pendingTravel < current) {
+          this.#ease(content, this.#pendingTravel * 0.85, appeared);
+        }
+      } else {
+        this.#pendingTravel = undefined;
+        this.#ease(content, current - reclaimed, appeared);
       }
     }
     if (
@@ -70,8 +76,8 @@ export class TranscriptGrowth {
       resolveScrollBehavior() === "smooth" &&
       document.getSelection()?.isCollapsed
     ) {
-      this.#travel = Math.min(grown - reclaimed, travel);
-      this.#ease(content, this.offset(content) + this.#travel * 0.85, appeared);
+      this.#pendingTravel = Math.min(grown - reclaimed, travel);
+      this.#ease(content, this.offset(content) + this.#pendingTravel * 0.85, appeared);
     }
   }
 

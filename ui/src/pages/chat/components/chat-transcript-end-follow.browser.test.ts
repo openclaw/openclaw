@@ -468,6 +468,10 @@ it.each([false, true])(
       await growth!.ready;
       growth!.currentTime = 0;
       const slot = thread.parentElement!;
+      const moving = row.getBoundingClientRect().top;
+      slot.style.height = `${host.viewportHeight + 32}px`;
+      host.transcript.syncViewportGeometry();
+      expect(row.getBoundingClientRect().top).toBeCloseTo(moving, 0);
       slot.style.height = `${host.viewportHeight + 64}px`;
       host.transcript.syncViewportGeometry();
       expect(row.getBoundingClientRect().top).toBeCloseTo(top, 0);
