@@ -6,6 +6,7 @@ import {
   runChannelInboundEvent,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
@@ -20,7 +21,10 @@ import {
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { createDiscordRestClient } from "../client.js";
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
-import { resolveAgentComponentRoute } from "./agent-components-context.js";
+import {
+  replyUnavailableComponentInteraction,
+  resolveAgentComponentRoute,
+} from "./agent-components-context.js";
 import type {
   AgentComponentContext,
   AgentComponentInteraction,
@@ -29,6 +33,7 @@ import type {
 } from "./agent-components.types.js";
 import {
   normalizeDiscordAllowList,
+  normalizeDiscordSlug,
   type DiscordChannelConfigResolved,
   type resolveDiscordGuildEntry,
 } from "./allow-list.js";
@@ -38,6 +43,7 @@ import {
 } from "./dm-command-auth.js";
 import { formatDiscordUserTag } from "./format.js";
 import { buildDiscordInboundAccessContext } from "./inbound-context.js";
+import { resolveDiscordChannelInfo } from "./message-channel-info.js";
 import { buildDirectLabel, buildGuildLabel } from "./reply-context.js";
 import { deliverDiscordReply } from "./reply-delivery.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
@@ -45,6 +51,8 @@ import { buildDiscordRoutePeer } from "./route-resolution.js";
 const loadReplyRuntime = createLazyRuntimeModule(() => import("openclaw/plugin-sdk/reply-runtime"));
 
 const loadTypingRuntime = createLazyRuntimeModule(() => import("./typing.js"));
+
+const parentLookups = new KeyedAsyncQueue();
 
 function buildDiscordComponentConversationLabel(
   params: Parameters<typeof dispatchDiscordComponentEvent>[0],
@@ -185,6 +193,19 @@ export async function dispatchDiscordComponentEvent(params: {
         allowTextCommands: false,
         hasControlCommand: false,
       });
+  let { parentSlug } = channelCtx;
+  const { parentId } = channelCtx;
+  if (parentId && !parentSlug) {
+    const parent = await parentLookups.enqueue(`${ctx.accountId}:${channelId}`, () =>
+      resolveDiscordChannelInfo(interaction.client, parentId),
+    );
+    parentSlug = normalizeDiscordSlug(parent?.name ?? "");
+    if (ctx.isPolicyCurrent?.() === false) {
+      const notice = "Access policy changed. Send your request again.";
+      await replyUnavailableComponentInteraction(interaction, notice);
+      return;
+    }
+  }
   const ctxPayload = ctx.channelRuntime.inbound.buildContext({
     channel: "discord",
     channelIngress,
@@ -230,9 +251,7 @@ export async function dispatchDiscordComponentEvent(params: {
       ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
-      GroupPolicyChannel: channelCtx.isThread
-        ? channelCtx.parentSlug && `#${channelCtx.parentSlug}`
-        : undefined,
+      GroupPolicyChannel: channelCtx.isThread ? parentSlug && `#${parentSlug}` : undefined,
       GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
       OwnerAllowFrom: ownerAllowFrom,
       CommandSource: params.commandSource ?? "text",
