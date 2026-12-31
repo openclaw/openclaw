@@ -14,8 +14,13 @@ import type { ParsedSkillFrontmatter } from "../types.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import type { Skill } from "./skill-contract.js";
 import { materializeSkill } from "./skill-materializer.js";
-import { isDirectorySkillInstruction } from "./skill-root-discovery.js";
+import {
+  isDirectorySkillInstruction,
+  type LocalSkillLoadDiagnostic,
+} from "./skill-root-discovery.js";
 import { tryRealpath } from "./symlink-targets.js";
+
+export type { LocalSkillLoadDiagnostic } from "./skill-root-discovery.js";
 
 export type LoadedLocalSkill = {
   skill: Skill;
@@ -69,12 +74,6 @@ function rememberPluginSkillName(
   pruneMapToMaxSize(pluginSkillNames, 4096);
   return name;
 }
-
-export type LocalSkillLoadDiagnostic = {
-  kind: "read" | "invalid";
-  path: string;
-  message: string;
-};
 
 function openSkillFile(filePath: string, rootRealPath: string, rejectHardlinks?: boolean) {
   return openRootFileSync({
