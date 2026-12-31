@@ -18,6 +18,7 @@ import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-sdk/temp-path";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { exists, isDirectory, isFile, sanitizeName } from "./helpers.js";
 import type { ClaudeSource } from "./source.js";
@@ -28,13 +29,25 @@ type PlannedSkill = {
   target: string;
   action: "copy" | "create";
   sourceLabel: string;
+  linked?: boolean;
+  projectDir?: string;
+  blockedReason?: string;
 };
+
+const OUTSIDE_PROJECT_REASON =
+  "This project skill links to a folder outside the project. Replace the link with a copy of the folder, then rerun the migration.";
+const MAX_LINKED_FOLDER_COPIES = 100;
+
+async function isOutsideProject(source: string, projectDir: string): Promise<boolean> {
+  return !isPathInside(await fs.realpath(projectDir), await fs.realpath(source));
+}
 
 async function collectSkillDirs(
   planned: PlannedSkill[],
   dir: string | undefined,
   targets: PlannedMigrationTargets,
   scope: string,
+  projectDir?: string,
 ): Promise<void> {
   if (!dir) {
     return;
@@ -58,6 +71,12 @@ async function collectSkillDirs(
       target: path.join(targets.workspaceDir, "skills", name),
       action: "copy",
       sourceLabel: `${scope} Claude skill`,
+      linked: entry.isSymbolicLink(),
+      projectDir,
+      blockedReason:
+        entry.isSymbolicLink() && projectDir && (await isOutsideProject(skillDir, projectDir))
+          ? OUTSIDE_PROJECT_REASON
+          : undefined,
     });
   }
 }
@@ -101,33 +120,57 @@ export async function buildSkillItems(params: {
 }): Promise<MigrationItem[]> {
   const planned: PlannedSkill[] = [];
   await collectSkillDirs(planned, params.source.userSkillsDir, params.targets, "user");
-  await collectSkillDirs(planned, params.source.projectSkillsDir, params.targets, "project");
+  await collectSkillDirs(
+    planned,
+    params.source.projectSkillsDir,
+    params.targets,
+    "project",
+    params.source.projectDir,
+  );
   await collectCommandFiles(planned, params.source.userCommandsDir, params.targets, "user");
   await collectCommandFiles(planned, params.source.projectCommandsDir, params.targets, "project");
 
-  const counts = new Map<string, number>();
+  const counts = new Map<string, { all: number; ordinary: number }>();
   for (const skill of planned) {
-    counts.set(skill.name, (counts.get(skill.name) ?? 0) + 1);
+    if (skill.blockedReason) {
+      continue;
+    }
+    const count = counts.get(skill.name) ?? { all: 0, ordinary: 0 };
+    count.all += 1;
+    count.ordinary += skill.linked ? 0 : 1;
+    counts.set(skill.name, count);
   }
 
   const items: MigrationItem[] = [];
   for (const skill of planned) {
-    const collides = (counts.get(skill.name) ?? 0) > 1;
+    const count = counts.get(skill.name);
+    const linkName = sanitizeTerminalText(path.basename(skill.source));
+    const blockedReason =
+      skill.blockedReason ??
+      (skill.linked && (count?.all ?? 0) > 1
+        ? `The link "${linkName}" and another Claude skill or command would both be imported as "${skill.name}". Rename the link, then rerun the migration.`
+        : undefined);
+    const collides = (count?.ordinary ?? 0) > 1;
     const targetExists = await exists(skill.target);
+    const conflictReason = collides
+      ? `multiple Claude skills or commands normalize to "${skill.name}"`
+      : targetExists && !params.overwrite
+        ? MIGRATION_REASON_TARGET_EXISTS
+        : undefined;
     items.push(
       createMigrationItem({
-        id: `skill:${skill.name}`,
+        id: blockedReason ? `skill-link:${linkName}` : `skill:${skill.name}`,
         kind: "skill",
         action: skill.action,
         source: skill.source,
         target: skill.target,
-        status: collides ? "conflict" : targetExists && !params.overwrite ? "conflict" : "planned",
-        reason: collides
-          ? `multiple Claude skills or commands normalize to "${skill.name}"`
-          : targetExists && !params.overwrite
-            ? MIGRATION_REASON_TARGET_EXISTS
-            : undefined,
-        details: { sourceLabel: skill.sourceLabel, skillName: skill.name },
+        status: blockedReason ? "warning" : conflictReason ? "conflict" : "planned",
+        reason: blockedReason ?? conflictReason,
+        details: {
+          sourceLabel: skill.sourceLabel,
+          skillName: skill.name,
+          ...(skill.projectDir ? { projectDir: skill.projectDir } : {}),
+        },
       }),
     );
   }
@@ -149,6 +192,7 @@ async function stageLinkedSkill(
   dir: string,
   stagedDir: string,
   parents: readonly string[] = [root],
+  copies = new Map<string, number>(),
 ): Promise<void> {
   await fs.mkdir(stagedDir, { recursive: true });
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -161,7 +205,14 @@ async function stageLinkedSkill(
       );
     }
     if (await isDirectory(source)) {
-      await stageLinkedSkill(root, entryPath, stagedPath, [...parents, source]);
+      const count = (copies.get(source) ?? 0) + 1;
+      if (count > MAX_LINKED_FOLDER_COPIES) {
+        throw new Error(
+          `${path.relative(root, source)} is linked more than ${MAX_LINKED_FOLDER_COPIES} times. Remove some of the links, then rerun the migration.`,
+        );
+      }
+      copies.set(source, count);
+      await stageLinkedSkill(root, entryPath, stagedPath, [...parents, source], copies);
     } else if (await isFile(source)) {
       await fs.copyFile(source, stagedPath);
     } else {
@@ -175,7 +226,8 @@ async function stageLinkedSkill(
 export async function copySkillItem(
   item: MigrationItem,
   reportDir: string,
-  opts: { overwrite?: boolean } = {},
+  opts: { overwrite?: boolean },
+  warnings: string[],
 ): Promise<MigrationItem> {
   if (!item.source || !item.target) {
     return markMigrationItemError(item, MIGRATION_REASON_MISSING_SOURCE_OR_TARGET);
@@ -192,9 +244,15 @@ export async function copySkillItem(
       return await copyMigrationFileItem(item, reportDir, opts);
     }
     const root = await fs.realpath(item.source);
+    const projectDir = item.details?.projectDir;
+    if (typeof projectDir === "string" && (await isOutsideProject(root, projectDir))) {
+      throw new Error(OUTSIDE_PROJECT_REASON);
+    }
     const target = await resolveExistingPath(item.target);
     if (isPathInside(root, target) || isPathInside(target, root)) {
-      throw new Error("This skill links to the workspace copy, so there is nothing to import.");
+      throw new Error(
+        `The linked skill folder (${root}) and its destination (${target}) overlap. Move the skill to another folder or use a different workspace, then rerun the migration.`,
+      );
     }
     staging = await tempWorkspace({
       rootDir: resolvePreferredOpenClawTmpDir(),
@@ -205,17 +263,16 @@ export async function copySkillItem(
     const copied = await copyMigrationFileItem({ ...item, source: staged }, reportDir, opts);
     result = { ...copied, source: item.source };
   } catch (err) {
-    result = markMigrationItemError(item, err instanceof Error ? err.message : String(err));
+    const reason = err instanceof Error ? err.message : String(err);
+    result = markMigrationItemError(item, sanitizeTerminalText(reason));
   }
-  try {
-    await staging?.cleanup();
-  } catch (err) {
-    const cleanup = `Could not remove temporary folder ${staging?.dir}: ${String(err)}`;
-    result = {
-      ...result,
-      status: result.status === "migrated" ? "warning" : result.status,
-      reason: [result.reason, cleanup].filter(Boolean).join(". "),
-    };
+  if (staging) {
+    const outcome = await staging.cleanup().catch(String);
+    if (outcome !== "removed" && outcome !== "missing") {
+      warnings.push(
+        `Could not confirm that the temporary folder ${staging.dir} was removed (${outcome}). Delete it if it still holds a copy of the skill.`,
+      );
+    }
   }
   return result;
 }
