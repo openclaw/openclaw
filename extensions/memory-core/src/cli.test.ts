@@ -429,16 +429,19 @@ it("drains admitted session backfill in one apply command with search disabled",
   });
 });
 
-it("rejects local session rollback with archive input", async () => {
-  const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");
-  const json = spyRuntimeJson(defaultRuntime);
-  await expect(
-    runMemorySessionBackfill({ rollback: true, archiveFiles: ["archive.jsonl"], json: true }),
-  ).rejects.toThrow(
-    "Memory session-backfill --rollback cannot be combined with input, range, or --apply options.",
-  );
-  expect(json).not.toHaveBeenCalled();
-});
+it.each([{ archiveFiles: ["archive.jsonl"] }, { from: "" }, { to: "" }])(
+  "rejects local session rollback with input %j",
+  async (input) => {
+    const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");
+    const json = spyRuntimeJson(defaultRuntime);
+    await expect(
+      runMemorySessionBackfill({ rollback: true, ...input, json: true }),
+    ).rejects.toThrow(
+      "Memory session-backfill --rollback cannot be combined with input, range, or --apply options.",
+    );
+    expect(json).not.toHaveBeenCalled();
+  },
+);
 
 it("allows local session rollback with an empty archive list and a limit", async () => {
   const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");

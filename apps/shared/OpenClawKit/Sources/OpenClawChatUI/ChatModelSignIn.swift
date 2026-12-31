@@ -75,6 +75,11 @@ struct ChatModelAuthStatus: Decodable {
         /// Only saved sign-ins this server can remove carry it.
         let logoutSupported: Bool?
         var source: String?
+        var provider: String?
+
+        var isUsable: Bool {
+            self.status != "expired" && self.status != "missing"
+        }
     }
 
     struct Usage: Decodable, Equatable {
@@ -182,6 +187,8 @@ final class ChatModelSignInModel {
     var onSignedIn: ((String) -> Void)?
     private var closed = false
     private var cancelRequested = false
+    private var accountsBeforeSignIn: Set<String> = []
+    private var accountLookup: Task<Bool, Never>?
     private let retryDelay: Duration
 
     init(
@@ -230,6 +237,7 @@ final class ChatModelSignInModel {
         self.cancelRequested = false
         self.outcome = nil
         self.attempt = option
+        self.accountsBeforeSignIn = self.usableAccounts(of: option)
         self.step = nil
         await self.run(id) {
             let data: Data
@@ -317,6 +325,10 @@ final class ChatModelSignInModel {
     func cancel() async {
         guard let id = self.sessionID, !self.cancelling else { return }
         self.cancelRequested = true
+        if let accountLookup {
+            accountLookup.cancel()
+            return
+        }
         self.cancelling = true
         if self.outcome == .cancelUnconfirmed { self.outcome = nil }
         defer { self.cancelling = false }
@@ -418,7 +430,7 @@ final class ChatModelSignInModel {
     }
 
     /// Sets the provider’s key, not an arbitrary named profile. The secret is never retained by the model.
-    func setAPIKey(provider: String, key: String) async -> String {
+    func setAPIKey(provider: String, key: String) async -> (message: String, needsRetry: Bool) {
         struct Receipt: Decodable {
             let provider: String
             let profileId: String
@@ -429,29 +441,91 @@ final class ChatModelSignInModel {
               authStatus?.providerCapabilities?.contains(where: {
                   $0.provider == provider && $0.apiKeySupported == true
               }) == true
-        else { return String(localized: "Can’t update the API key right now.") }
+        else { return (String(localized: "Can’t update the API key right now."), true) }
         self.busy = true
         defer { self.busy = false }
-        do {
-            let data = try await request("models.authSetApiKey", [
-                "provider": AnyCodable(provider), "agentId": AnyCodable(context.agentID),
-                "apiKey": AnyCodable(key),
-            ])
-            let receipt = try JSONDecoder().decode(Receipt.self, from: data)
-            do { try await self.readStatus() } catch { self.outcome = .loadFailed }
-            if await self.context.isCurrent(), !self.closed {
-                self.onSignedIn?(provider)
-                await self.onAuthChanged()
+        var wasSent = false
+        for _ in 0..<2 {
+            guard await self.waitForConnection(), self.canSetAPIKey else { break }
+            wasSent = true
+            do {
+                let data = try await self.request("models.authSetApiKey", [
+                    "provider": AnyCodable(provider), "agentId": AnyCodable(self.context.agentID),
+                    "apiKey": AnyCodable(key),
+                ])
+                let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+                do { try await self.readStatus() } catch { self.outcome = .loadFailed }
+                if await self.context.isCurrent(), !self.closed {
+                    self.onSignedIn?(provider)
+                    await self.onAuthChanged()
+                }
+                let saved = receipt.warning?.trimmedNonEmpty != nil
+                    ? String(localized: "API key saved, but some provider settings couldn’t be updated.")
+                    : String(localized: "API key saved.")
+                // Billing-route notices come from the Gateway and describe a successful save.
+                let notices = (receipt.billingRouteWarnings ?? []).compactMap(\.trimmedNonEmpty)
+                return (([saved] + notices).joined(separator: "\n"), false)
+            } catch is GatewayResponseError {
+                break
+            } catch {
+                continue
             }
-            let saved = receipt.warning?.trimmedNonEmpty != nil
-                ? String(localized: "API key saved, but some provider settings couldn’t be updated.")
-                : String(localized: "API key saved.")
-            // Billing-route notices come from the Gateway and describe a successful save.
-            let notices = (receipt.billingRouteWarnings ?? []).compactMap(\.trimmedNonEmpty)
-            return ([saved] + notices).joined(separator: "\n")
-        } catch {
-            return String(localized: "Couldn’t confirm whether the API key was saved. Refresh before trying again.")
         }
+        let isReplaced = self.outcome == .connectionChanged
+        let message = if wasSent {
+            String(localized: "Couldn’t confirm whether the API key was saved. Refresh before trying again.")
+        } else if isReplaced {
+            String(localized: "The connection changed. Close sign-in and open it again.")
+        } else {
+            String(localized: "Couldn’t save the API key. Try again.")
+        }
+        return (message, !isReplaced)
+    }
+
+    private func waitForConnection() async -> Bool {
+        for _ in 0..<30 where !self.closed && !Task.isCancelled {
+            if await self.context.isCurrent() { return true }
+            switch await self.context.reconnect() {
+            case .waiting: try? await Task.sleep(for: self.retryDelay)
+            case .replaced:
+                self.authStatus = nil
+                self.outcome = .connectionChanged
+                return false
+            case let .ready(context): self.context = context
+            }
+        }
+        return false
+    }
+
+    private func readSavedAccounts(reconnect: () async -> Bool) async -> Bool {
+        for _ in 0..<30 where !self.closed {
+            if await !(self.context.isCurrent()), await !reconnect() { return false }
+            do {
+                if try await self.readStatus() { return true }
+            } catch {
+                if await self.context.isCurrent() { return false }
+            }
+            if self.cancelRequested { return false }
+            try? await Task.sleep(for: self.retryDelay)
+        }
+        return false
+    }
+
+    private func usableAccounts(of option: ChatModelAuthStatus.LoginOption) -> Set<String> {
+        guard let provider = self.provider(of: option) else { return [] }
+        return Set(self.profiles(of: provider).filter { $0.isUsable && ($0.provider ?? provider) == provider }
+            .map(\.profileId))
+    }
+
+    private func profiles(of provider: String?) -> [ChatModelAuthStatus.Profile] {
+        (self.authStatus?.providers ?? []).filter { $0.provider == provider || $0.authProvider == provider }
+            .flatMap { $0.profiles ?? [] }
+    }
+
+    private func provider(of option: ChatModelAuthStatus.LoginOption) -> String? {
+        self.authStatus?.providerCapabilities?.first {
+            $0.loginOptions?.contains { $0.id == option.id } == true
+        }?.provider
     }
 
     func close() async {
@@ -585,39 +659,49 @@ final class ChatModelSignInModel {
     }
 
     private func finish(_ id: String, _ outcome: ChatModelSignInOutcome) async {
-        guard self.sessionID == id else { return }
-        self.sessionID = nil
+        guard self.sessionID == id, self.accountLookup == nil else { return }
         self.step = nil
+        var showsNewAccount = false
+        if outcome == .unconfirmed, !self.cancelRequested {
+            self.outcome = nil
+            let lookup = Task { await self.readSavedAccounts { await self.reconnect(id) } }
+            self.accountLookup = lookup
+            let hasRead = await lookup.value
+            self.accountLookup = nil
+            if await self.retireIfContextLost(id) { return }
+            showsNewAccount = hasRead && self.attempt.map {
+                !self.usableAccounts(of: $0).isSubset(of: self.accountsBeforeSignIn)
+            } == true
+        }
+        self.sessionID = nil
         guard await self.context.isCurrent(), !self.closed else { return }
-        self.outcome = outcome
+        self.outcome = showsNewAccount ? nil : outcome
         // Native login publishes credentials before settling, including writes followed by errors.
-        do {
-            try await self.readStatus()
-        } catch {
-            self.outcome = .endedStatusUnknown
+        if outcome != .unconfirmed {
+            do { try await self.readStatus() } catch { self.outcome = .endedStatusUnknown }
         }
         if await self.context.isCurrent(), !self.closed {
             if case .finished = self.outcome, let option = self.attempt,
-               let provider = self.authStatus?.providerCapabilities?.first(where: {
-                   $0.loginOptions?.contains(where: { $0.id == option.id }) == true
-               })?.provider { self.onSignedIn?(provider) }
+               let provider = self.provider(of: option) { self.onSignedIn?(provider) }
             await self.onAuthChanged()
         }
     }
 
-    private func readStatus() async throws {
+    @discardableResult
+    private func readStatus() async throws -> Bool {
         let data = try await self.request("models.authStatus", ["agentId": AnyCodable(self.context.agentID)])
         let status = try JSONDecoder().decode(ChatModelAuthStatus.self, from: data)
         guard status.unavailable == nil else {
             // Status is still being prepared; keep the last usable account data.
-            if self.outcome != .unconfirmed { self.outcome = .statusNotReady }
-            return
+            if self.accountLookup == nil, self.outcome != .unconfirmed { self.outcome = .statusNotReady }
+            return false
         }
         self.authStatus = status
         switch self.outcome {
         case .loadFailed, .statusNotReady, .endedStatusUnknown: self.outcome = nil
         default: break
         }
+        return true
     }
 
     private func request(_ method: String, _ params: [String: AnyCodable]) async throws -> Data {

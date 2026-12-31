@@ -88,9 +88,10 @@ it("keeps a pasted-text card in /steer arguments instead of uploading it", async
   expect((params as { attachments?: unknown }).attachments).toBeUndefined();
 });
 
-it("consumes a pasted-text card when a command retains the composer's files", async () => {
+it("sends pasted text inline and the PDF as a separate file with /btw", async () => {
   const pasted = "Background note.\n".repeat(80).trimEnd();
   const file = createStagedAttachment("btw-file");
+  const dataUrl = getChatAttachmentDataUrl(file);
   const openSessionCompanion = vi.fn(() => true);
   const host = makeChatHost({
     requestHandlers: {},
@@ -101,8 +102,10 @@ it("consumes a pasted-text card when a command retains the composer's files", as
 
   await handleSendChat(host);
 
-  expect(openSessionCompanion).toHaveBeenCalledWith(`explain this\n\n${pasted}`);
-  expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([file.id]);
+  expect(openSessionCompanion).toHaveBeenCalledWith(`explain this\n\n${pasted}`, [
+    expect.objectContaining({ id: file.id, dataUrl }),
+  ]);
+  expect(host.chatAttachments).toEqual([]);
 });
 
 it("forks with the typed title and keeps a pasted-text card staged", async () => {
