@@ -1909,6 +1909,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatHistoryConfirmations.kt","kind":"ui-call","surface":"android","id":"native.android.37c72a4c1baeda45","source":"Rewind this chat?"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatHistoryConfirmations.kt","kind":"ui-call","surface":"android","id":"native.android.38eead34080f44c8","source":"Start a new conversation without the current history."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatHistoryConfirmations.kt","kind":"ui-call","surface":"android","id":"native.android.2a66a4445f5c587f","source":"The reply after this message will be removed."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatHistoryConfirmations.kt","kind":"ui-call","surface":"android","id":"native.android.414c841f93cc2af8","source":"This message will replace what you have in the message field."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatHistoryConfirmations.kt","kind":"ui-call","surface":"android","id":"native.android.f3486faa8e0fcae0","source":"You"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaPlayer.kt","kind":"ui-call","surface":"android","id":"native.android.fcb86891a74d1cc1","source":"Audio playback is unavailable"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaPlayer.kt","kind":"ui-call","surface":"android","id":"native.android.360bb260020bb3b0","source":"Audio position"},

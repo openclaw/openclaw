@@ -213,7 +213,7 @@ class ChatFullMessageOwnershipLayoutTest {
     val input = composeRule.onNode(hasSetTextAction())
     input.performTextInput(draft)
     composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    val rewind = clickRewindAndAwaitRequest()
+    val rewind = clickRewindAndAwaitRequest(replacesDraft = true)
     input.performTextClearance()
     input.performTextInput(draft)
     gateway.releaseFullResponses()
@@ -270,7 +270,7 @@ class ChatFullMessageOwnershipLayoutTest {
     assertEquals("Rewound chat's composer after returning", earlier, inputText())
   }
 
-  private fun clickRewindAndAwaitRequest(): Job {
+  private fun clickRewindAndAwaitRequest(replacesDraft: Boolean = false): Job {
     // Capture the caller at the real RPC: its lifetime includes applying the result after history returns.
     val field = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
@@ -284,6 +284,7 @@ class ChatFullMessageOwnershipLayoutTest {
     field.set(runtime.chat, observe)
     try {
       composeRule.onNodeWithText("Rewind to here").performClick()
+      composeRule.onAllNodes(hasText("replace what you have", substring = true)).assertCountEquals(if (replacesDraft) 1 else 0)
       composeRule.onNodeWithText("Rewind").performClick()
       awaitRewind { gateway.heldResponses.value.isNotEmpty() }
       return checkNotNull(rewind.get())

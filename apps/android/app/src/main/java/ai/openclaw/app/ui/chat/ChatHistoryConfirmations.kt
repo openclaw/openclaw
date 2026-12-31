@@ -53,6 +53,7 @@ internal fun chatRewindTarget(
 @Composable
 internal fun ChatRewindSheet(
   target: ChatRewindTarget,
+  replacesDraft: Boolean,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   onRewind: () -> Unit,
   onDismiss: () -> Unit,
@@ -77,6 +78,7 @@ internal fun ChatRewindSheet(
         nativeString("Messages after this point will be removed.")
       },
     )
+    if (replacesDraft) ChatConfirmationText(nativeString("This message will replace what you have in the message field."))
   }
 }
 
