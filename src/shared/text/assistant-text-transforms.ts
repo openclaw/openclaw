@@ -57,35 +57,46 @@ const INTERNAL_TRACE_HEAD_RE = new RegExp(
  * Minimax sometimes embeds tool calls as XML in text blocks instead of
  * proper structured tool calls.
  */
+export type MinimaxOpenInvocation = {
+  /** Offset of the open `<invoke` tag in the scanned text. */
+  start: number;
+  /** Exact open tag text, or the partial tag when it is truncated at the end. */
+  tag: string;
+  /** True when the tag itself is cut off at the end of the text. */
+  partial: boolean;
+};
+
 export type MinimaxToolCallScan = {
   text: string;
   /** An incomplete transport envelope or invocation still owns the reply suffix. */
   pending: boolean;
   /** One more character can decide whether the incomplete transport prefix is still a candidate. */
   rescanWhileSuppressed?: boolean;
+  /** Encoded transport envelope that is still open at the end of this scan. */
+  openEncodedEnvelope?: { start: number; openTag: string };
+  /** Transport opener split before `<tool_call>` completed at the end of this scan. */
+  incompleteEncodedStart?: number;
+  /** Invocation tag that is still open (or truncated) at the end of this scan. */
+  openInvocation?: MinimaxOpenInvocation;
 };
 
 function findIncompleteEncodedToolCallStart(
   text: string,
   codeRegions: ReturnType<typeof findCodeRegions>,
 ): number | undefined {
-  let boundary = text.lastIndexOf(MINIMAX_ENCODED_BOUNDARY);
-  while (boundary >= 0) {
-    const start = boundary > 0 && text[boundary - 1] === "]" ? boundary - 1 : boundary;
-    const tail = text.slice(boundary + MINIMAX_ENCODED_BOUNDARY.length).toLowerCase();
-    if (
-      tail.length < MINIMAX_ENCODED_TOOL_CALL.length &&
-      MINIMAX_ENCODED_TOOL_CALL.startsWith(tail) &&
-      !isInsideCode(start, codeRegions)
-    ) {
-      return start;
-    }
-    if (boundary === 0) {
-      break;
-    }
-    boundary = text.lastIndexOf(MINIMAX_ENCODED_BOUNDARY, boundary - 1);
+  const boundary = text.lastIndexOf(MINIMAX_ENCODED_BOUNDARY);
+  if (boundary < 0) {
+    return undefined;
   }
-  return undefined;
+  const tailStart = boundary + MINIMAX_ENCODED_BOUNDARY.length;
+  if (text.length - tailStart >= MINIMAX_ENCODED_TOOL_CALL.length) {
+    return undefined;
+  }
+  if (!MINIMAX_ENCODED_TOOL_CALL.startsWith(text.slice(tailStart).toLowerCase())) {
+    return undefined;
+  }
+  const start = boundary > 0 && text[boundary - 1] === "]" ? boundary - 1 : boundary;
+  return isInsideCode(start, codeRegions) ? undefined : start;
 }
 
 function findIncompleteInvocationStart(
@@ -111,10 +122,50 @@ function findIncompleteInvocationStart(
   return undefined;
 }
 
+function findOpenInvocationTag(
+  text: string,
+  fromIndex: number,
+  codeRegions: ReturnType<typeof findCodeRegions>,
+): MinimaxOpenInvocation | undefined {
+  const openRe = /<invoke\b/gi;
+  openRe.lastIndex = fromIndex;
+  let open: MinimaxOpenInvocation | undefined;
+  for (let match = openRe.exec(text); match; match = openRe.exec(text)) {
+    const start = match.index;
+    if (isInsideCode(start, codeRegions)) {
+      continue;
+    }
+    const tag = parseXmlTagAt(text, start);
+    if (!tag || tag.isTruncated) {
+      open = { start, tag: text.slice(start), partial: true };
+      continue;
+    }
+    if (tag.isSelfClosing) {
+      open = undefined;
+      continue;
+    }
+    const isInsideQuote = /^\s*[{[]/.test(text.slice(tag.end))
+      ? createQuotedStringScanner(text, tag.end)
+      : undefined;
+    const closeRe = /<\/invoke>/gi;
+    closeRe.lastIndex = tag.end;
+    let close = closeRe.exec(text);
+    while (
+      close &&
+      (isInsideQuote ? isInsideQuote(close.index) : isInsideCode(close.index, codeRegions))
+    ) {
+      close = closeRe.exec(text);
+    }
+    open = close ? undefined : { start, tag: text.slice(start, tag.end), partial: false };
+  }
+  return open;
+}
+
 export function scanMinimaxToolCallXml(
   text: string,
   options?: { recoverUnclosed?: boolean },
 ): MinimaxToolCallScan {
+  const recoverUnclosed = options?.recoverUnclosed !== false;
   const encodedTransportBoundaryRe = /\]?<\]minimax\[>\[/g;
   const encodedToolCallOpenRe = /\]?<\]minimax\[>\[<tool_call>/g;
   const encodedToolCallCloseRe = /\]?<\]minimax\[>\[<\/tool_call>/g;
@@ -133,7 +184,7 @@ export function scanMinimaxToolCallXml(
   if (
     !hasMinimaxMarker &&
     !encodedToolCallOpenRe.test(text) &&
-    incompleteEncodedStart === undefined
+    (recoverUnclosed || incompleteEncodedStart === undefined)
   ) {
     return { text, pending: false };
   }
@@ -142,6 +193,7 @@ export function scanMinimaxToolCallXml(
   let normalized = "";
   let envelopeCursor = 0;
   let pending = false;
+  let openEncodedEnvelope: { start: number; openTag: string } | undefined;
   for (const openMatch of text.matchAll(encodedToolCallOpenRe)) {
     const start = openMatch.index;
     if (start < envelopeCursor || isInsideCode(start, sourceCodeRegions)) {
@@ -154,9 +206,12 @@ export function scanMinimaxToolCallXml(
       closeMatch = encodedToolCallCloseRe.exec(text);
     }
     if (!closeMatch) {
-      normalized += text.slice(envelopeCursor, start);
-      pending = true;
-      envelopeCursor = text.length;
+      if (!recoverUnclosed) {
+        normalized += text.slice(envelopeCursor, start);
+        pending = true;
+        envelopeCursor = text.length;
+        openEncodedEnvelope = { start, openTag: openMatch[0] };
+      }
       break;
     }
 
@@ -169,18 +224,33 @@ export function scanMinimaxToolCallXml(
     normalized += text.slice(start, end).replace(encodedTransportBoundaryRe, "");
     envelopeCursor = end;
   }
-  if (incompleteEncodedStart !== undefined && incompleteEncodedStart >= envelopeCursor) {
+  if (
+    !recoverUnclosed &&
+    incompleteEncodedStart !== undefined &&
+    incompleteEncodedStart >= envelopeCursor
+  ) {
     normalized += text.slice(envelopeCursor, incompleteEncodedStart);
     envelopeCursor = text.length;
     pending = true;
   }
   normalized += text.slice(envelopeCursor);
 
+  const openInvocationInEnvelope = openEncodedEnvelope
+    ? findOpenInvocationTag(text, openEncodedEnvelope.start, sourceCodeRegions)
+    : undefined;
+
   if (!/minimax:tool_call/i.test(normalized)) {
     return {
       text: normalized,
       pending,
-      rescanWhileSuppressed: incompleteEncodedStart !== undefined,
+      rescanWhileSuppressed:
+        !recoverUnclosed &&
+        (incompleteEncodedStart !== undefined || openEncodedEnvelope !== undefined),
+      ...(openEncodedEnvelope ? { openEncodedEnvelope } : {}),
+      ...(openInvocationInEnvelope ? { openInvocation: openInvocationInEnvelope } : {}),
+      ...(!recoverUnclosed && incompleteEncodedStart !== undefined
+        ? { incompleteEncodedStart }
+        : {}),
     };
   }
 
@@ -188,6 +258,7 @@ export function scanMinimaxToolCallXml(
   const minimaxToolXmlRe = /(<invoke\b[^>]*>)|<\/?minimax:tool_call>/gi;
   let result = "";
   let cursor = 0;
+  let openInvocation: MinimaxOpenInvocation | undefined;
   for (const match of normalized.matchAll(minimaxToolXmlRe)) {
     const start = match.index;
     if (start < cursor || isInsideCode(start, codeRegions)) {
@@ -197,9 +268,12 @@ export function scanMinimaxToolCallXml(
     if (match[1]) {
       const tag = parseXmlTagAt(normalized, start);
       if (!tag || tag.isTruncated) {
-        pending = true;
-        result += normalized.slice(cursor, start);
-        cursor = normalized.length;
+        if (!recoverUnclosed) {
+          pending = true;
+          result += normalized.slice(cursor, start);
+          cursor = normalized.length;
+          openInvocation = { start, tag: normalized.slice(start), partial: true };
+        }
         continue;
       }
       if (tag.isSelfClosing) {
@@ -218,13 +292,16 @@ export function scanMinimaxToolCallXml(
         ) {
           close = closeRe.exec(normalized);
         }
-        if (!close && isInsideQuote && options?.recoverUnclosed !== false) {
+        if (!close && isInsideQuote && recoverUnclosed) {
           close = recoveryClose;
         }
         if (!close) {
-          pending = true;
-          result += normalized.slice(cursor, start);
-          cursor = normalized.length;
+          if (!recoverUnclosed) {
+            pending = true;
+            result += normalized.slice(cursor, start);
+            cursor = normalized.length;
+            openInvocation = { start, tag: normalized.slice(start, tag.end), partial: false };
+          }
           continue;
         }
         end = close.index + close[0].length;
@@ -233,18 +310,32 @@ export function scanMinimaxToolCallXml(
     result += normalized.slice(cursor, start);
     cursor = end;
   }
-  const incompleteInvocationStart = findIncompleteInvocationStart(normalized, codeRegions);
-  if (incompleteInvocationStart !== undefined && incompleteInvocationStart >= cursor) {
-    result += normalized.slice(cursor, incompleteInvocationStart);
-    pending = true;
+  if (!recoverUnclosed) {
+    const incompleteInvocationStart = findIncompleteInvocationStart(normalized, codeRegions);
+    if (incompleteInvocationStart !== undefined && incompleteInvocationStart >= cursor) {
+      result += normalized.slice(cursor, incompleteInvocationStart);
+      pending = true;
+      openInvocation ??= {
+        start: incompleteInvocationStart,
+        tag: normalized.slice(incompleteInvocationStart),
+        partial: true,
+      };
+    } else {
+      result += normalized.slice(cursor);
+    }
   } else {
     result += normalized.slice(cursor);
   }
+  const resolvedOpenInvocation = openEncodedEnvelope ? openInvocationInEnvelope : openInvocation;
   return {
     text: result,
     pending,
     rescanWhileSuppressed:
-      incompleteEncodedStart !== undefined || incompleteInvocationStart !== undefined,
+      !recoverUnclosed &&
+      (incompleteEncodedStart !== undefined || openInvocation?.partial === true),
+    ...(openEncodedEnvelope ? { openEncodedEnvelope } : {}),
+    ...(resolvedOpenInvocation ? { openInvocation: resolvedOpenInvocation } : {}),
+    ...(!recoverUnclosed && incompleteEncodedStart !== undefined ? { incompleteEncodedStart } : {}),
   };
 }
 

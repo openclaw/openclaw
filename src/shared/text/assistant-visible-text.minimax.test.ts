@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { scanMinimaxToolCallXml } from "./assistant-text-transforms.js";
 import {
   assistantVisibleTextFilters,
   minimaxToolCallTextFilter,
@@ -174,7 +175,7 @@ describe("MiniMax tool envelopes", () => {
     expect(sanitizeAssistantVisibleTextWithProfile(input, "internal-scaffolding")).toBe(input);
   });
 
-  it("hides the suffix after repeated incomplete openings without repeated close searches", () => {
+  it("preserves terminal text after repeated incomplete openings without repeated close searches", () => {
     const input = "]<]minimax[>[<tool_call>\n".repeat(256);
     const closeSource = "\\]?<\\]minimax\\[>\\[<\\/tool_call>";
     const exec = vi.spyOn(RegExp.prototype, "exec");
@@ -189,8 +190,75 @@ describe("MiniMax tool envelopes", () => {
     } finally {
       exec.mockRestore();
     }
-    expect(output).toBe("");
+    expect(output).toBe(input);
     expect(closeSearches).toBe(1);
+    expect(minimaxToolCallTextFilter(true).transform(input)).toBe("");
+  });
+
+  it("preserves incomplete terminal envelopes while streaming withholds them", () => {
+    const encoded =
+      'Before ]<]minimax[>[<tool_call>]<]minimax[>[<invoke name="exec">secret</invoke>';
+    expect(minimaxToolCallTextFilter().transform(encoded)).toBe(encoded);
+    expect(minimaxToolCallTextFilter(true).transform(encoded)).toBe("Before ");
+
+    const xml = 'Ready.\n<minimax:tool_call><invoke name="exec">TAIL_SENTINEL';
+    expect(minimaxToolCallTextFilter().transform(xml)).toBe(
+      'Ready.\n<invoke name="exec">TAIL_SENTINEL',
+    );
+    expect(minimaxToolCallTextFilter(true).transform(xml)).toBe("Ready.\n");
+  });
+
+  it("detects an incomplete encoded opener after complete envelopes", () => {
+    const envelopes = [
+      "Before",
+      "]<]minimax[>[<tool_call>",
+      ']<]minimax[>[<invoke name="exec">]' +
+        "<]minimax[>[<command>printf PRIVATE_PAYLOAD]<]minimax[>[</command>",
+      "]<]minimax[>[</invoke>]<]minimax[>[</tool_call>",
+      "After",
+    ].join("\n");
+    const input = `${envelopes} ]<]minimax[>[<tool_c`;
+
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "delivery")).toBe(
+      "Before\n\nAfter ]<]minimax[>[<tool_c",
+    );
+    expect(sanitizeAssistantVisibleTextWithProfile(input, "delivery", true)).toBe(
+      "Before\n\nAfter",
+    );
+  });
+
+  it("bounds MiniMax lowercase work across repeated encoded boundaries", () => {
+    const envelope = [
+      "Before ]<]minimax[>[<tool_call>",
+      ']<]minimax[>[<invoke name="exec">payload</invoke>',
+      "]<]minimax[>[</tool_call>",
+    ].join("\n");
+    const source = `${envelope}\n`.repeat(256) + "Ordinary trailing prose.";
+    const originalToLowerCase = String.prototype.toLowerCase;
+    const lowerLengths: number[] = [];
+    const lower = vi.spyOn(String.prototype, "toLowerCase").mockImplementation(function (
+      this: string,
+    ) {
+      lowerLengths.push(this.length);
+      return originalToLowerCase.call(this);
+    });
+    try {
+      const complete = scanMinimaxToolCallXml(source, { recoverUnclosed: false });
+      expect(complete.pending).toBe(false);
+      expect(complete.incompleteEncodedStart).toBeUndefined();
+      expect(lower).not.toHaveBeenCalled();
+
+      const partial = scanMinimaxToolCallXml(`${source} ]<]minimax[>[<TOOL_C`, {
+        recoverUnclosed: false,
+      });
+      expect(partial.pending).toBe(true);
+      expect(partial.incompleteEncodedStart).toBeDefined();
+      expect(lowerLengths.length).toBeGreaterThan(0);
+      expect(Math.max(...lowerLengths)).toBeLessThanOrEqual(16);
+      expect(lowerLengths.reduce((total, length) => total + length, 0)).toBeLessThanOrEqual(32);
+    } finally {
+      lower.mockRestore();
+    }
   });
 
   it("replaces already projected text when a split encoded envelope closes", () => {

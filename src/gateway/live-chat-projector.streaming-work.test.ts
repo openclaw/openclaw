@@ -61,6 +61,7 @@ import {
   createLiveAssistantTextProjection,
   normalizeLiveAssistantBufferedText,
 } from "./live-chat-projector.js";
+import { bufferVisibleText } from "./server-chat-buffer.js";
 import { createChatRunState } from "./server-chat-state.js";
 
 const body = Array.from(
@@ -458,6 +459,37 @@ it("bounds legacy event scrubbing after its complete prefix", () => {
   expect(result.text).toBe(expected);
   expect(parserWork.runtime.calls).toBeLessThanOrEqual(32);
   expect(parserWork.runtime.characters).toBeLessThanOrEqual(source.length * 3);
+});
+
+it("bounds runtime-context work in a live continuation before rollover", () => {
+  const state = createChatRunState();
+  const runId = "tail-work";
+  state.updateBuffer(runId, { itemId: "saved", text: `Saved.${"R".repeat(2_000)}` });
+  state.retireBuffer(runId, ["saved"]);
+  state.updateBuffer(runId, { itemId: "tail", text: "Visible.\n" });
+  state.resolveBuffer(runId);
+
+  state.updateBuffer(runId, {
+    delta: `Before.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.\n`,
+  });
+  const activated = state.resolveBuffer(runId).text;
+  expect(activated).toContain("Before.");
+  expect(activated).toContain("After.");
+  expect(activated).not.toContain("secret");
+  resetParserWork();
+
+  for (let step = 0; step < 40; step += 1) {
+    state.updateBuffer(runId, { delta: `Paragraph ${step} ${"x".repeat(2_000)}\n\n` });
+    const live = state.resolveBuffer(runId);
+    expect(live.text).not.toContain("secret");
+    expect(live.text).toContain("Visible.");
+  }
+
+  const record = state.runs.get(runId)!;
+  expect(record.rawOffset ?? 0).toBe(0);
+  expect(bufferVisibleText(record)).not.toBe(record.rawBuffer);
+  expect(parserWork.runtime.calls).toBeLessThanOrEqual(12);
+  expect(parserWork.runtime.characters).toBeLessThanOrEqual(250_000);
 });
 
 it("bounds managed-media parsing after a completed directive line", () => {

@@ -371,7 +371,7 @@ function advanceLineStart(lineStart: boolean, appended: string): boolean {
 
 function canonicalOutputReachedSourceTail(source: string, visible: string): boolean {
   const visibleTail = visible.trimEnd().slice(-64);
-  return visibleTail.length > 0 && source.endsWith(visibleTail);
+  return visibleTail.length > 0 && source.trimEnd().endsWith(visibleTail);
 }
 
 /**
@@ -415,7 +415,9 @@ function withholdIncompleteHeader(text: string, boundary: WaitingBoundary | null
 }
 
 /** Linear streaming adapter for the canonical runtime-context scrubber. */
-export function createRuntimeContextStreamProjector(): TextProjector {
+export function createRuntimeContextStreamProjector(options?: {
+  initialLineStart?: boolean;
+}): TextProjector {
   let sourceLength = 0;
   let published = "";
   let identity = true;
@@ -425,7 +427,7 @@ export function createRuntimeContextStreamProjector(): TextProjector {
   let scanTail = "";
   let eventPrefixMatch = 0;
   let withheld = "";
-  let lineStart = true;
+  let lineStart = options?.initialLineStart ?? true;
   let provisionalProtectedOpening = false;
   let provisionalCurrentOpening = false;
   let partialDelimiter: string | null = null;
@@ -463,7 +465,10 @@ export function createRuntimeContextStreamProjector(): TextProjector {
   const projectFull = (input: Parameters<TextProjector>[0]): ReturnType<TextProjector> => {
     const previousPrefixOnly = prefixOnly;
     const previous = published;
-    let text = stripInternalRuntimeContext(input.text, { streaming: true });
+    let text =
+      lineStart || /[\r\n]/u.test(input.text)
+        ? stripInternalRuntimeContext(input.text, { streaming: true })
+        : stripInternalRuntimeContext(input.text);
     sourceLength = input.text.length;
     waiting = openBoundary(input.text);
     text = withholdIncompleteHeader(text, waiting);
@@ -646,10 +651,16 @@ export function createRuntimeContextStreamProjector(): TextProjector {
   return projector;
 }
 
-export const runtimeContextStreamingTextFilter: TextFilter = {
-  transform: (text) => stripInternalRuntimeContext(text, { streaming: true }),
-  create: createRuntimeContextStreamProjector,
-};
+export function createRuntimeContextStreamingTextFilter(options?: {
+  initialLineStart?: boolean;
+}): TextFilter {
+  return {
+    transform: (text) => stripInternalRuntimeContext(text, { streaming: true }),
+    create: () => createRuntimeContextStreamProjector(options),
+  };
+}
+
+export const runtimeContextStreamingTextFilter = createRuntimeContextStreamingTextFilter();
 
 export const runtimeContextFinalTextFilter: TextFilter = {
   activationTokens: [

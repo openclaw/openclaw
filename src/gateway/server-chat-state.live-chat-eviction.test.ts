@@ -239,13 +239,13 @@ describe("live assistant eviction carry", () => {
     state.updateBuffer(runId, { delta: "BC" });
     publish();
     expect(live.text).toHaveLength(CAP);
-    expect(live.delta).toBeNull();
+    expect(state.runs.get(runId)?.display?.current.delta).toBeNull();
     expect(live.text).toBe(sent);
 
     state.updateBuffer(runId, { delta: "DEF" });
     publish();
     expect(live.text).toHaveLength(CAP);
-    expect(live.delta).toBeNull();
+    expect(state.runs.get(runId)?.display?.current.delta).toBeNull();
     expect(live.text.endsWith("BCDEF")).toBe(true);
     expect(state.runs.get(runId)?.display?.unsentDelta).toBe("");
 
@@ -342,6 +342,62 @@ describe("live assistant eviction carry", () => {
     expect(live).not.toContain("<active_memory_plugin>");
     expect(live).not.toContain("audio_as_voice");
     expect(live.length).toBeLessThanOrEqual(CAP);
+  });
+
+  it("keeps an encoded MiniMax envelope hidden across the cap", () => {
+    const head = [
+      "Before.",
+      "]<]minimax[>[<tool_call>",
+      ']<]minimax[>[<invoke name="exec">]<]minimax[>[<command>printf ',
+    ].join("\n");
+    const tail = [
+      "",
+      "]<]minimax[>[</command>",
+      "]<]minimax[>[</invoke>]<]minimax[>[</tool_call>",
+      "[[audio_as_voice]]After.",
+    ].join("\n");
+    const { live, final } = projectState(sourceAcrossBoundary(head, tail));
+
+    expect(live).toBe(final);
+    expect(live).toContain("After.");
+    expect(live).not.toContain("PRIVATE_PAYLOAD");
+    for (const marker of [
+      "minimax",
+      "<tool_call>",
+      "</tool_call>",
+      "<invoke",
+      "</invoke>",
+      "command",
+      "audio_as_voice",
+    ]) {
+      expect(live).not.toContain(marker);
+    }
+  });
+
+  it("rebuilds the full projector with current managed media after a published item", () => {
+    const state = createChatRunState();
+    const runId = "media-reset";
+    const managed = ["chart.png"];
+    state.updateBuffer(runId, { itemId: "saved", text: `Saved.${"M".repeat(1_000)}` });
+    state.retireBuffer(runId, ["saved"]);
+    state.updateBuffer(runId, { itemId: "tail", text: "Visible.\n", managedMediaUrls: managed });
+    expect(state.resolveBuffer(runId).text).toBe("Visible.\n");
+
+    state.updateBuffer(runId, {
+      delta: "MEDIA:chart.png\n",
+      managedMediaUrls: managed,
+    });
+    state.resolveBuffer(runId);
+
+    state.updateBuffer(runId, { delta: "A".repeat(CAP) });
+    const live = state.resolveBuffer(runId).text;
+    expect(live).not.toContain("MEDIA:");
+    expect(live).not.toContain("chart.png");
+    expect(live).not.toContain("Saved.");
+    const final = state.resolveBuffer(runId, { final: true });
+    expect(final.text).not.toContain("MEDIA:");
+    expect(final.text).not.toContain("chart.png");
+    expect(live).toBe(final.displayText ?? final.text);
   });
 
   it("reuses the live tail projection while a published item overlaps the window", () => {

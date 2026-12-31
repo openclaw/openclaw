@@ -1,7 +1,7 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  createRuntimeContextStreamingTextFilter,
   runtimeContextFinalTextFilter,
-  runtimeContextStreamingTextFilter,
 } from "../agents/internal-runtime-context-stream.js";
 import { splitTrailingDirective } from "../auto-reply/reply/streaming-directives.js";
 import { inboundMetadataTextFilter } from "../auto-reply/reply/strip-inbound-meta.js";
@@ -638,6 +638,7 @@ function createLiveAssistantTextFilters(options?: {
   managedMediaUrls?: readonly string[];
   final?: boolean;
   streaming?: boolean;
+  runtimeContextInitialLineStart?: boolean;
   pendingMediaTail?: boolean;
 }): readonly TextFilter[] {
   const streaming = options?.streaming ?? options?.final !== true;
@@ -645,7 +646,11 @@ function createLiveAssistantTextFilters(options?: {
   const managedMediaUrls = [...(options?.managedMediaUrls ?? [])];
   return [
     inlineDirectiveDisplayTextFilter,
-    streaming ? runtimeContextStreamingTextFilter : runtimeContextFinalTextFilter,
+    streaming
+      ? createRuntimeContextStreamingTextFilter({
+          initialLineStart: options?.runtimeContextInitialLineStart,
+        })
+      : runtimeContextFinalTextFilter,
     { activationTokens: ["tts"], transform: stripLiveSpeech },
     ...assistantVisibleTextFilters("live-chat", streaming),
     inboundMetadataTextFilter(streaming, {
@@ -663,6 +668,7 @@ export function createLiveAssistantTextProjection(options?: {
   managedMediaUrls?: readonly string[];
   final?: boolean;
   streaming?: boolean;
+  runtimeContextInitialLineStart?: boolean;
   pendingMediaTail?: boolean;
 }) {
   const projection = createTextProjection(createLiveAssistantTextFilters(options));

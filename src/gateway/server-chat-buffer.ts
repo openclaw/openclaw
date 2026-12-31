@@ -39,8 +39,6 @@ export type ChatRunBufferState = {
     pendingEvictedDelta?: string;
     tailProjector?: LiveAssistantTextProjection;
     tailProjectedSource?: string;
-    tailText?: string;
-    tailStreaming?: boolean;
     reset?: boolean;
     textScope?: AssistantTextSnapshot["scope"];
     toolTextAfterSeq?: number;

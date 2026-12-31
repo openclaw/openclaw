@@ -13,6 +13,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { ChatEvent, EventFrame } from "../packages/gateway-protocol/src/index.js";
 import { isRecord } from "../packages/normalization-core/src/record-coerce.js";
+import {
+  INTERNAL_RUNTIME_CONTEXT_BEGIN,
+  INTERNAL_RUNTIME_CONTEXT_END,
+} from "../src/agents/internal-runtime-context.js";
 import type { GatewayClient } from "../src/gateway/client.js";
 import { GatewayClient as GatewayClientImpl } from "../src/gateway/client.js";
 import { ensurePairedTestGatewayClientIdentity } from "../src/gateway/gateway-cli-backend.live-helpers.js";
@@ -33,6 +37,8 @@ const LANE_IDS = [
   "inbound-metadata",
   "memory-or-tool-markup",
   "small-history",
+  "minimax-encoded",
+  "settled-context-continuation",
 ] as const;
 type LaneId = (typeof LANE_IDS)[number];
 type ProofMode = "proof" | "compare" | "full";
@@ -43,6 +49,8 @@ const ORDINARY_CONTEXT_ANSWER = "Ordinary Context answer remains visible.";
 const TTS_PUBLISHED_PREFIX_MARKER = "STREAMING_PROOF_PUBLISHED_PREFIX";
 const TTS_PUBLISHED_PREFIX_CHARS = 80_000;
 const TTS_CONTINUATION_CHARS = 440_000;
+const SETTLED_PUBLISHED_PREFIX_CHARS = 20_000;
+const SETTLED_CONTINUATION_CHARS = 180_000;
 const SMALL_HISTORY_CHARS = 32_000;
 const SPLIT_SENTINEL_DELAY_MS = 120;
 const GATEWAY_ENV_CREDENTIAL_PROBE = "OPENCLAW_STREAMING_PROOF_CREDENTIAL_PROBE";
@@ -118,6 +126,7 @@ type LaneRun = {
   deltaFramesChecked: number;
   requiredVisibleTextPreserved: boolean;
   continuedAfterPublishedItem: boolean;
+  continuedLiveAfterPublishedItem: boolean;
 };
 
 type LaneResult = {
@@ -140,6 +149,7 @@ type LaneResult = {
   deltaFramesChecked: number;
   requiredVisibleTextPreserved: boolean;
   continuedAfterPublishedItem: boolean;
+  continuedLiveAfterPublishedItem: boolean;
   historyPlaceholderOrVisibleContinuation: boolean;
   reconnectHistoryPlaceholderOrVisibleContinuation: boolean;
   historyVisibleTextPreserved: boolean;
@@ -197,12 +207,9 @@ function makeProse(minChars = WORKLOAD_CHARS): string {
   return lines.join("\n");
 }
 
-function buildPublishedPrefix(): string {
+function buildPublishedPrefix(chars = TTS_PUBLISHED_PREFIX_CHARS): string {
   const header = `${TTS_PUBLISHED_PREFIX_MARKER}\n`;
-  return (
-    header +
-    makeProse(TTS_PUBLISHED_PREFIX_CHARS).slice(0, TTS_PUBLISHED_PREFIX_CHARS - header.length)
-  );
+  return header + makeProse(chars).slice(0, chars - header.length);
 }
 
 function hiddenAudio(sentinel: string): string {
@@ -291,6 +298,52 @@ function buildLaneSource(lane: LaneId, audioPath?: string): LaneSource {
     forbiddenTokens.push("⟦openclaw:ctx⟧", "<active_memory_plugin>");
   } else if (lane === "small-history") {
     source = `${startMarker}\n${makeProse(SMALL_HISTORY_CHARS).slice(0, SMALL_HISTORY_CHARS)}\n${endMarker}`;
+  } else if (lane === "minimax-encoded") {
+    const head = [
+      startMarker,
+      "Before.",
+      "]<]minimax[>[<tool_call>",
+      ']<]minimax[>[<invoke name="exec">]<]minimax[>[<command>printf ',
+    ].join("\n");
+    const tail = [
+      "",
+      "]<]minimax[>[</command>",
+      "]<]minimax[>[</invoke>]<]minimax[>[</tool_call>",
+      `[[audio_as_voice]]After.\n${endMarker}`,
+    ].join("\n");
+    const payloadLength = WORKLOAD_CHARS - head.length - tail.length;
+    assert(payloadLength > 0, "minimax-encoded proof fixture does not fit across the live cap");
+    const payload = `${sentinel}\n${makeProse(payloadLength)}`.slice(0, payloadLength);
+    source = head + payload + tail;
+    forbiddenTokens.push(
+      "<]minimax[>",
+      "<tool_call>",
+      "</tool_call>",
+      "<invoke",
+      "</invoke>",
+      "command",
+      "audio_as_voice",
+    );
+  } else if (lane === "settled-context-continuation") {
+    const hidden = [
+      hiddenInbound(sentinel),
+      INTERNAL_RUNTIME_CONTEXT_BEGIN,
+      sentinel,
+      INTERNAL_RUNTIME_CONTEXT_END,
+    ].join("\n");
+    const prefix = `${startMarker}\n${hidden}\n\n${ORDINARY_CONTEXT_ANSWER}\n`;
+    const endSuffix = `\n${endMarker}`;
+    const proseLength = SETTLED_CONTINUATION_CHARS - prefix.length - endSuffix.length;
+    assert(proseLength > 0, "settled-context-continuation proof fixture is too small");
+    source = prefix + makeProse(proseLength).slice(0, proseLength) + endSuffix;
+    requiredVisibleText = ORDINARY_CONTEXT_ANSWER;
+    forbiddenTokens.push(
+      "⟦openclaw:ctx⟧",
+      "<active_memory_plugin>",
+      INTERNAL_RUNTIME_CONTEXT_BEGIN,
+      INTERNAL_RUNTIME_CONTEXT_END,
+      RUNTIME_HEADER,
+    );
   } else {
     source = [
       startMarker,
@@ -443,9 +496,9 @@ async function streamTextResponse(params: {
 
 async function sendTtsToolCall(
   response: ServerResponse,
-  params: { chunkChars: number; intervalMs: number },
+  params: { chunkChars: number; intervalMs: number; progressChars?: number },
 ): Promise<void> {
-  const progressText = buildPublishedPrefix();
+  const progressText = buildPublishedPrefix(params.progressChars);
   const messageItem = {
     type: "message",
     id: "msg_tts_progress",
@@ -641,6 +694,15 @@ async function createModelServer(params: {
       const raw = (await readRequestBody(request)).toString("utf8");
       const body = JSON.parse(raw) as unknown;
       const serialized = JSON.stringify(body);
+      if (serialized.includes("Activity recap")) {
+        await streamTextResponse({
+          response,
+          source: "Synthetic activity recap.",
+          chunkChars: params.chunkChars,
+          intervalMs: 0,
+        });
+        return;
+      }
       const lane = LANE_IDS.find((candidate) => serialized.includes(`proof-lane:${candidate}`));
       if (!lane) {
         await streamTextResponse({
@@ -653,14 +715,29 @@ async function createModelServer(params: {
       }
       const requestCount = (state.laneRequests.get(lane) ?? 0) + 1;
       state.laneRequests.set(lane, requestCount);
-      if (lane === "tts-managed-media") {
+      if (lane === "tts-managed-media" || lane === "settled-context-continuation") {
         const input = isRecord(body) ? body.input : undefined;
-        const audioPath =
-          findAudioPath(input) ??
-          (state.toolCalls > 0 ? await findGeneratedAudioFile(params.mediaDir) : undefined);
-        if (audioPath) {
-          state.audioPaths.add(audioPath);
-          const source = buildLaneSource(lane, audioPath).source;
+        if (lane === "tts-managed-media") {
+          const audioPath =
+            findAudioPath(input) ??
+            (state.toolCalls > 0 ? await findGeneratedAudioFile(params.mediaDir) : undefined);
+          if (audioPath) {
+            state.audioPaths.add(audioPath);
+            const source = buildLaneSource(lane, audioPath).source;
+            if (
+              await streamTextResponse({
+                response,
+                source,
+                chunkChars: params.chunkChars,
+                intervalMs: params.intervalMs,
+              })
+            ) {
+              state.splitSentinelResponses += 1;
+            }
+            return;
+          }
+        } else if (requestCount > 1) {
+          const source = buildLaneSource(lane).source;
           if (
             await streamTextResponse({
               response,
@@ -677,6 +754,10 @@ async function createModelServer(params: {
         await sendTtsToolCall(response, {
           chunkChars: params.chunkChars,
           intervalMs: params.intervalMs,
+          progressChars:
+            lane === "settled-context-continuation"
+              ? SETTLED_PUBLISHED_PREFIX_CHARS
+              : TTS_PUBLISHED_PREFIX_CHARS,
         });
         return;
       }
@@ -1232,6 +1313,7 @@ async function runSingleLane(params: {
   let requiredVisibleTextPreserved = false;
   let publishedPrefixSeen = false;
   let publishedPrefixCleared = false;
+  let continuedLiveAfterPublishedItem = false;
   const snapshots: DeltaPublication[] = [];
   for (const frame of frames) {
     if (frame.state === "delta") {
@@ -1260,6 +1342,9 @@ async function runSingleLane(params: {
         publishedPrefixSeen = true;
       } else if (publishedPrefixSeen) {
         publishedPrefixCleared = true;
+      }
+      if (publishedPrefixSeen && publishedPrefixCleared && liveText.includes(source.endMarker)) {
+        continuedLiveAfterPublishedItem = true;
       }
       maxLiveChars = Math.max(maxLiveChars, liveText.length);
       snapshots.push({
@@ -1316,7 +1401,12 @@ async function runSingleLane(params: {
     lane: params.lane,
     sessionKey,
     rawSourceLength:
-      source.source.length + (params.lane === "tts-managed-media" ? TTS_PUBLISHED_PREFIX_CHARS : 0),
+      source.source.length +
+      (params.lane === "tts-managed-media"
+        ? TTS_PUBLISHED_PREFIX_CHARS
+        : params.lane === "settled-context-continuation"
+          ? SETTLED_PUBLISHED_PREFIX_CHARS
+          : 0),
     endMarker: source.endMarker,
     frames,
     snapshots,
@@ -1336,6 +1426,7 @@ async function runSingleLane(params: {
     requiredVisibleTextPreserved,
     continuedAfterPublishedItem:
       publishedPrefixSeen && publishedPrefixCleared && finalText.includes(source.endMarker),
+    continuedLiveAfterPublishedItem,
     latencyMs,
   };
 }
@@ -1421,7 +1512,8 @@ function assertLaneResult(result: LaneResult): void {
     assert(condition, `${message} ${diagnostics}`);
   };
   const isSmallHistory = result.lane === "small-history";
-  if (!isSmallHistory) {
+  const isUnderCapContinuation = result.lane === "settled-context-continuation";
+  if (!isSmallHistory && !isUnderCapContinuation) {
     check(
       result.rawWorkloadChars > LIVE_CAP_CHARS,
       `${result.lane}: raw workload did not exceed cap`,
@@ -1430,6 +1522,12 @@ function assertLaneResult(result: LaneResult): void {
     check(
       result.finalAfterReplace,
       `${result.lane}: terminal continuation did not follow replacement`,
+    );
+  }
+  if (isUnderCapContinuation) {
+    check(
+      result.rawWorkloadChars <= LIVE_CAP_CHARS,
+      `${result.lane}: raw workload crossed the live cap`,
     );
   }
   check(result.appendFrameCount > 0, `${result.lane}: missing append frame`);
@@ -1453,7 +1551,7 @@ function assertLaneResult(result: LaneResult): void {
     `${result.lane}: reconstructed live text leaked filtered syntax`,
   );
   check(!result.reconstructedCapExceeded, `${result.lane}: reconstructed live text exceeded cap`);
-  if (result.lane === "inbound-metadata") {
+  if (result.lane === "inbound-metadata" || isUnderCapContinuation) {
     check(
       result.requiredVisibleTextPreserved,
       `${result.lane}: ordinary Context answer was not preserved`,
@@ -1473,10 +1571,14 @@ function assertLaneResult(result: LaneResult): void {
       `${result.lane}: reconnect history did not preserve visible assistant text`,
     );
   }
-  if (result.lane === "tts-managed-media") {
+  if (result.lane === "tts-managed-media" || isUnderCapContinuation) {
     check(
       result.continuedAfterPublishedItem,
       `${result.lane}: continuation did not follow an earlier published item`,
+    );
+    check(
+      result.continuedLiveAfterPublishedItem,
+      `${result.lane}: live delta frames did not continue after the earlier published item`,
     );
   }
   check(
@@ -1540,6 +1642,7 @@ async function runProof(params: {
         run.lane === "tts-managed-media" ? [...harness.model.audioPaths][0] : undefined;
       const forbidden = laneForbiddenTokens(run.lane, audioPath);
       const reconnectHistory = reconnectHistories.get(run.lane);
+
       let audioFileFound = false;
       if (run.lane === "tts-managed-media") {
         for (const candidate of harness.model.audioPaths) {
@@ -1591,6 +1694,7 @@ async function runProof(params: {
         deltaFramesChecked: run.deltaFramesChecked,
         requiredVisibleTextPreserved: run.requiredVisibleTextPreserved,
         continuedAfterPublishedItem: run.continuedAfterPublishedItem,
+        continuedLiveAfterPublishedItem: run.continuedLiveAfterPublishedItem,
         historyPlaceholderOrVisibleContinuation: historyHasContinuation(
           run.initialHistory,
           run.endMarker,
@@ -1810,21 +1914,23 @@ function summarizeTrials(trials: readonly TrialResult[]) {
   };
 }
 
+type LaneComparison = {
+  lane: LaneId;
+  workload: unknown;
+  order: Array<"base" | "candidate">;
+  base: ReturnType<typeof summarizeTrials>;
+  candidate: ReturnType<typeof summarizeTrials>;
+  acceptance: {
+    functionalProofPassed: boolean;
+    workComparable: boolean;
+    latencyComparable: boolean;
+  };
+};
+
 function renderMarkdown(summary: {
   kind: string;
   lanes?: LaneResult[];
-  comparison?: {
-    lane: LaneId;
-    workload: unknown;
-    order: Array<"base" | "candidate">;
-    base: ReturnType<typeof summarizeTrials>;
-    candidate: ReturnType<typeof summarizeTrials>;
-    acceptance: {
-      functionalProofPassed: boolean;
-      workComparable: boolean;
-      latencyComparable: boolean;
-    };
-  };
+  comparisons?: LaneComparison[];
 }): string {
   const lines = [
     "# Shipped Gateway streaming proof",
@@ -1860,8 +1966,8 @@ function renderMarkdown(summary: {
             : "FAIL"
           : "n/a";
       const continued =
-        lane.lane === "tts-managed-media"
-          ? lane.continuedAfterPublishedItem
+        lane.lane === "tts-managed-media" || lane.lane === "settled-context-continuation"
+          ? lane.continuedLiveAfterPublishedItem
             ? "pass"
             : "FAIL"
           : "n/a";
@@ -1882,18 +1988,17 @@ function renderMarkdown(summary: {
     }
     lines.push(
       "",
-      "Reconstructed leak checks replay every live delta frame in order and check the accumulated client-visible text for private sentinels, filtered syntax, and the live cap. The inbound-metadata lane also requires the ordinary Context answer. The tts-managed-media lane requires visible continuation after an earlier progress item was published.",
+      "Reconstructed leak checks replay every live delta frame in order and check the accumulated client-visible text for private sentinels, filtered syntax, and the live cap. The inbound-metadata lane also requires the ordinary Context answer. The tts-managed-media and settled-context-continuation lanes require the continuation marker in reconstructed live delta frames after the earlier published item clears and before the terminal frame.",
       "",
       "History checks accept either the documented oversized-message placeholder or a visible continuation marker. The under-limit small-history lane requires visible assistant text in both the initial and reconnect reads. The 128 KiB single-message history limit is existing shipped behavior.",
       "",
     );
   }
-  if (summary.comparison) {
-    const { comparison } = summary;
+  for (const comparison of summary.comparisons ?? []) {
     lines.push(
       "## Base versus candidate",
       "",
-      `Representative lane: \`${comparison.lane}\`.`,
+      `Comparison lane: \`${comparison.lane}\`.`,
       "",
       `Workload: ${JSON.stringify(comparison.workload)}`,
       "",
@@ -1983,77 +2088,75 @@ const lanes =
       })
     : undefined;
 
-let comparison:
-  | {
-      lane: LaneId;
-      workload: unknown;
-      order: Array<"base" | "candidate">;
-      base: ReturnType<typeof summarizeTrials>;
-      candidate: ReturnType<typeof summarizeTrials>;
-      acceptance: {
-        functionalProofPassed: boolean;
-        workComparable: boolean;
-        latencyComparable: boolean;
-      };
-    }
-  | undefined;
+const DEFAULT_COMPARISON_LANES: readonly LaneId[] = [
+  "tts-managed-media",
+  "settled-context-continuation",
+];
+const comparisonLanes = values.lane ? [benchmarkLane] : [...DEFAULT_COMPARISON_LANES];
+const comparisons: LaneComparison[] = [];
 if (mode === "compare" || mode === "full") {
   assert(baseRepoDir, "--base-repo-dir is required for compare and full modes");
   assert(trialsPerRole >= 3, "at least 3 trials per role are required");
   const baseOwners = await loadOwnerChunkMap(baseRepoDir);
   const candidateOwners = await loadOwnerChunkMap(repoDir);
-  const order: Array<"base" | "candidate"> = [];
-  for (let pair = 0; pair < trialsPerRole; pair += 1) {
-    const first = pair % 2 === 0 ? "base" : "candidate";
-    const second = first === "base" ? "candidate" : "base";
-    order.push(first, second);
-  }
-  const trials: TrialResult[] = [];
-  for (const [index, role] of order.entries()) {
-    const result = await runBenchmarkTrial({
-      repoDir: role === "base" ? baseRepoDir : repoDir,
-      role,
-      outputDir,
-      lane: benchmarkLane,
-      chunkChars: benchmarkChunkChars,
-      ownersByChunk: role === "base" ? baseOwners : candidateOwners,
-      trialIndex: index,
+  for (const lane of comparisonLanes) {
+    const order: Array<"base" | "candidate"> = [];
+    for (let pair = 0; pair < trialsPerRole; pair += 1) {
+      const first = pair % 2 === 0 ? "base" : "candidate";
+      const second = first === "base" ? "candidate" : "base";
+      order.push(first, second);
+    }
+    const trials: TrialResult[] = [];
+    for (const [index, role] of order.entries()) {
+      const result = await runBenchmarkTrial({
+        repoDir: role === "base" ? baseRepoDir : repoDir,
+        role,
+        outputDir,
+        lane,
+        chunkChars: benchmarkChunkChars,
+        ownersByChunk: role === "base" ? baseOwners : candidateOwners,
+        trialIndex: index,
+      });
+      trials.push(result);
+    }
+    const base = summarizeTrials(trials.filter((trial) => trial.role === "base"));
+    const candidate = summarizeTrials(trials.filter((trial) => trial.role === "candidate"));
+    const workComparable =
+      candidate.profile.ownerUnionSamples.median <=
+      base.profile.ownerUnionSamples.median * (1 + COMPARABILITY_TOLERANCE);
+    const latencyComparable =
+      candidate.latencyMs.median <= base.latencyMs.median * (1 + COMPARABILITY_TOLERANCE);
+    const workloadRawChars =
+      lane === "settled-context-continuation"
+        ? SETTLED_PUBLISHED_PREFIX_CHARS + SETTLED_CONTINUATION_CHARS
+        : Math.ceil(WORKLOAD_CHARS);
+    comparisons.push({
+      lane,
+      workload: {
+        rawChars: workloadRawChars,
+        chunkChars: benchmarkChunkChars,
+        chunkIntervalMs: BENCH_INTERVAL_MS,
+        profileWindows: BENCH_PROFILE_WINDOWS,
+        profileWindowMs: 5_000,
+        trialsPerRole,
+      },
+      order,
+      base,
+      candidate,
+      acceptance: {
+        functionalProofPassed: lanes !== undefined,
+        workComparable,
+        latencyComparable,
+      },
     });
-    trials.push(result);
   }
-  const base = summarizeTrials(trials.filter((trial) => trial.role === "base"));
-  const candidate = summarizeTrials(trials.filter((trial) => trial.role === "candidate"));
-  const workComparable =
-    candidate.profile.ownerUnionSamples.median <=
-    base.profile.ownerUnionSamples.median * (1 + COMPARABILITY_TOLERANCE);
-  const latencyComparable =
-    candidate.latencyMs.median <= base.latencyMs.median * (1 + COMPARABILITY_TOLERANCE);
-  comparison = {
-    lane: benchmarkLane,
-    workload: {
-      rawChars: Math.ceil(WORKLOAD_CHARS),
-      chunkChars: benchmarkChunkChars,
-      chunkIntervalMs: BENCH_INTERVAL_MS,
-      profileWindows: BENCH_PROFILE_WINDOWS,
-      profileWindowMs: 5_000,
-      trialsPerRole,
-    },
-    order,
-    base,
-    candidate,
-    acceptance: {
-      functionalProofPassed: lanes !== undefined,
-      workComparable,
-      latencyComparable,
-    },
-  };
 }
 
 const summary = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   kind: "real-shipped-gateway-chat-streaming-proof",
   lanes,
-  comparison,
+  comparisons,
 };
 await fs.writeFile(
   path.join(outputDir, "summary.json"),
@@ -2062,8 +2165,9 @@ await fs.writeFile(
 );
 await fs.writeFile(path.join(outputDir, "summary.md"), renderMarkdown(summary), "utf8");
 console.log(JSON.stringify(summary, null, 2));
-assert(
-  comparison === undefined ||
-    (comparison.acceptance.workComparable && comparison.acceptance.latencyComparable),
-  `candidate comparison exceeded the 10% tolerance: owner base=${comparison?.base.profile.ownerUnionSamples.median}, candidate=${comparison?.candidate.profile.ownerUnionSamples.median}; latency base=${comparison?.base.latencyMs.median}, candidate=${comparison?.candidate.latencyMs.median}`,
-);
+for (const comparison of comparisons) {
+  assert(
+    comparison.acceptance.workComparable && comparison.acceptance.latencyComparable,
+    `candidate comparison for ${comparison.lane} exceeded the 10% tolerance: owner base=${comparison.base.profile.ownerUnionSamples.median}, candidate=${comparison.candidate.profile.ownerUnionSamples.median}; latency base=${comparison.base.latencyMs.median}, candidate=${comparison.candidate.latencyMs.median}`,
+  );
+}

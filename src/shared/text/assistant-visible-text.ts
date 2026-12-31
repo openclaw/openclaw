@@ -86,6 +86,9 @@ type IncrementalTagScan = {
   text: string;
   suppressRawAppends?: boolean;
   rescanWhileSuppressed?: boolean;
+  openEncodedEnvelope?: { start: number; openTag: string };
+  incompleteEncodedStart?: number;
+  openInvocation?: { start: number; tag: string; partial: boolean };
 };
 
 const EVICTION_ANCHOR_CHARS = 512;
@@ -367,9 +370,27 @@ export function minimaxToolCallTextFilter(streaming = false): TextFilter {
             text: scanned.text,
             suppressRawAppends: scanned.pending,
             rescanWhileSuppressed: scanned.rescanWhileSuppressed,
+            openEncodedEnvelope: scanned.openEncodedEnvelope,
+            incompleteEncodedStart: scanned.incompleteEncodedStart,
+            openInvocation: scanned.openInvocation,
           };
         },
         (scanned, source) => {
+          if (scanned.openEncodedEnvelope) {
+            return {
+              prefix: scanned.openEncodedEnvelope.openTag + (scanned.openInvocation?.tag ?? ""),
+              order: scanned.openEncodedEnvelope.start,
+            };
+          }
+          if (scanned.incompleteEncodedStart !== undefined) {
+            return boundedEvictionPrefix(source, scanned.incompleteEncodedStart);
+          }
+          if (scanned.openInvocation) {
+            return {
+              prefix: `<minimax:tool_call>\n${scanned.openInvocation.tag}`,
+              order: Math.max(0, scanned.openInvocation.start),
+            };
+          }
           if (!scanned.suppressRawAppends && !scanned.rescanWhileSuppressed) {
             const marker = Math.max(
               source.lastIndexOf("<minimax:tool_call"),
@@ -384,23 +405,6 @@ export function minimaxToolCallTextFilter(streaming = false): TextFilter {
               "<]minimax[>[<tool_call",
               "<]minimax[>[",
             ]);
-          }
-          const encoded = source.lastIndexOf("<]minimax[>");
-          const invoke = source.lastIndexOf("<invoke");
-          const start = Math.max(encoded, invoke);
-          if (start >= 0) {
-            const tagEnd = source.indexOf(">", start);
-            const candidate = source.slice(
-              start,
-              tagEnd >= 0 ? tagEnd + 1 : Math.min(source.length, start + 64),
-            );
-            const prefix = /minimax:tool_call/i.test(candidate)
-              ? candidate
-              : `<minimax:tool_call>\n${candidate}`;
-            return {
-              prefix,
-              order: Math.max(0, start - (source[start - 1] === "]" ? 1 : 0)),
-            };
           }
           return { prefix: '<minimax:tool_call>\n<invoke name="unknown">', order: 0 };
         },
