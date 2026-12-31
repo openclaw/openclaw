@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import {
@@ -350,6 +351,15 @@ export async function prepareSkillResourceDelivery(
         });
       }
     } catch (error) {
+      if (
+        !directoryInstruction &&
+        index >= required.length &&
+        error instanceof FsSafeError &&
+        error.code === "too-large"
+      ) {
+        log.warn("Skipping oversized discovery-only flat skill.", { file: skill.filePath });
+        continue;
+      }
       throw contextualizeSkillResourceError(skill, error);
     }
     library.assertCurrent();

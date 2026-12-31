@@ -442,6 +442,14 @@ it("bounds flat metadata without changing instructions and skips stale files", a
     path.join(directory, "oversized-name.md"),
     markdown.replace("description:", `name: ${oversizedName}\ndescription:`),
   );
+  const oversizedFile = path.join(directory, "oversized-file.md");
+  await fs.writeFile(oversizedFile, markdown + "x".repeat(1024 * 1024));
+  const config = {
+    skills: {
+      load: { watch: false },
+      limits: { maxSkillsInPrompt: 0, maxSkillFileBytes: 2 * 1024 * 1024 },
+    },
+  };
   const names = process.platform === "win32" ? ["healthy", "stale"] : ["aux", "healthy", "stale"];
   for (const name of names) {
     await fs.writeFile(path.join(directory, `${name}.md`), flatMarkdown);
@@ -456,15 +464,20 @@ it("bounds flat metadata without changing instructions and skips stale files", a
       dir: directory,
       source: "openclaw-extra",
       markdownFiles: true,
+      config,
     }),
-    config: { skills: { load: { watch: false }, limits: { maxSkillsInPrompt: 0 } } },
+    config,
     watch: false,
   });
   releases.push(() => closeSkillsWatchers(true));
   expect(snapshot.resolvedSkills).toEqual([]);
   expect(snapshot.discoverySkills?.some((skill) => skill.name === oversizedName)).toBe(true);
+  expect(snapshot.discoverySkills?.some((skill) => skill.filePath === oversizedFile)).toBe(true);
   const initial = (await prepare(snapshot))!;
   expect(initial.skills.map((skill) => skill.name)).toEqual(names);
+  await expect(
+    prepare(snapshot, [{ name: "oversized-file", path: oversizedFile }]),
+  ).rejects.toMatchObject(invalidBundle(/skill="oversized-file".*file exceeds limit/s));
   for (const skill of initial.skills) {
     expect(skill.description).toBe("x".repeat(1023));
     expect(skill.displayName).toBe("h".repeat(255));
