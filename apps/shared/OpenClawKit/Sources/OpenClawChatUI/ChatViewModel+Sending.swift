@@ -1068,7 +1068,8 @@ extension OpenClawChatViewModel {
                 messageID: attempt.userMessageID,
                 session: attempt.draft.session,
                 expectedSessionSettings: preparedDelivery.settings,
-                deliveryIsAmbiguous: deliveryIsAmbiguous)
+                deliveryIsAmbiguous: deliveryIsAmbiguous,
+                needsExplicitRetry: deliveryIsAmbiguous && !attempt.draft.outgoingMentions.isEmpty)
             if preserved {
                 self.finishAcceptedComposerSend(attempt.draft)
                 guard isCurrentSession(attempt.draft.session) else { return }

@@ -119,6 +119,7 @@ actor OutboxTransportState {
     var socketLossKeys: [String] = []
     var sendRejects = false
     var sendResponseErrors = false
+    var sendRefusals: [GatewayResponseError] = []
     var sendRestartRejections = false
     var sendStartupRejections = false
     var restartRejectedKeys: [String] = []
@@ -138,6 +139,7 @@ actor OutboxTransportState {
     var startedMessages: [String] = []
     var historyGate: OutboxTestGate?
     var routeLeaseGate: OutboxTestGate?
+    var inlineLimit: Int?
     var collaborationLease: OpenClawChatCollaborationRouteLease?
     var commandListGate: DeleteGate?
     let commandListStarted = DeleteGate()
@@ -145,6 +147,8 @@ actor OutboxTransportState {
     let sessionListStarted = DeleteGate()
     var staleHistoryRows: [AnyCodable]?
     var historyForRequestedInput: (id: String, payload: Data)?
+    var failsRequestedInput = false
+    var answersRequestedInput = false
     /// With `staleHistoryRows`, full pages carry this cursor and cursor reads
     /// answer with an empty delta at the same tip.
     var historyDeltaCursor: String?
@@ -163,6 +167,11 @@ actor OutboxTransportState {
     }
 
     func takeReceiptHistory(for ids: [String]) throws -> OpenClawChatHistoryPayload? {
+        if self.failsRequestedInput, !ids.isEmpty { throw URLError(.timedOut) }
+        if self.answersRequestedInput, !ids.isEmpty {
+            let empty = #"{"sessionKey":"main","messages":[],"inputReceipts":[]}"#
+            return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(empty.utf8))
+        }
         guard let fixture = self.historyForRequestedInput, ids.contains(fixture.id) else { return nil }
         self.historyForRequestedInput = nil
         return try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: fixture.payload)
@@ -506,6 +515,10 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             }
             throw GatewayRequestSocketLost()
         }
+        if let refusal = await self.state.sendRefusals.first {
+            await self.state.update { $0.sendRefusals.removeFirst() }
+            throw refusal
+        }
         if await self.state.sendFails {
             throw OutboxSendError()
         }
@@ -579,7 +592,9 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         await self.state.routeLeaseGate?.wait()
         if let routeUnavailableReason {
-            return .unavailable(reason: routeUnavailableReason)
+            return .unavailable(
+                reason: routeUnavailableReason,
+                allowsLiveSend: routeUnavailableReason == OpenClawChatTransportUpgradeMessage.routingContract)
         }
         if !self.requiresRoutingContract {
             let transport = self
@@ -635,6 +650,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             sessionRoutingContract: routingContract,
             supportsSessionSettingsCAS: self.supportsSessionSettingsCAS,
             supportsInputCustody: self.state.supportsInputCustody,
+            inlineLimit: self.state.inlineLimit,
             withdrawPendingInput: { _, _, runID in await transport.state.withdraw(runID) }))
     }
 
@@ -3088,10 +3104,9 @@ struct ChatViewModelOutboxTests {
             vm.send()
         }
 
-        // The optimistic bubble survives, but delivery is ambiguous. It must
-        // not return to the automatic queue after dedupe expiry or restart.
+        // The optimistic bubble survives, but delivery is ambiguous.
         try await waitForOutboxState { !vm.isSubmittingDraft }
-        #expect(await store.loadCommands().map(\.status) == [.failed])
+        #expect(await store.loadCommands().map(\.status) == [.queued])
         let preserved = try #require(await store.loadCommands().first)
         #expect(preserved.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
         #expect(preserved.retryCount == 0)
@@ -3104,19 +3119,18 @@ struct ChatViewModelOutboxTests {
         }
         #expect(bubbleKey == "\(preserved.id):user")
         #expect(await MainActor.run {
-            vm.messages.contains { vm.outboxState(for: $0.id)?.isFailed == true }
+            vm.messages.contains { vm.outboxState(for: $0.id) == .sending }
         })
         #expect(await MainActor.run { !vm.healthOK })
 
-        // Connectivity recovery only reconciles history; it cannot replay an
-        // unproven send. A user retry creates the new delivery intent.
-        let historyGate = OutboxTestGate()
-        await transport.state.update {
-            $0.sendFails = false
-            $0.historyGate = historyGate
-        }
+        // This Gateway has no receipts, so nothing proves that the message is missing.
+        // A user retry creates the new delivery intent.
+        await transport.state.update { $0.sendFails = false }
         await transport.goOnline()
-        try await finishOutboxFlush(vm, at: historyGate)
+        try await waitForOutboxState {
+            vm.messages.contains { vm.outboxState(for: $0.id)?.isFailed == true }
+        }
+        await vm.outboxFlushTask?.value
         #expect(await store.loadCommands().map(\.status) == [.failed])
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
 
@@ -3523,10 +3537,10 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys == [command.id])
     }
 
-    @Test(arguments: [true, false], [true, false])
-    func `socket loss replays the original outbox command once`(
+    @Test(arguments: [true, false], [1, 2, 3])
+    func `socket loss replays the original outbox command until it arrives`(
         startsOnline: Bool,
-        replayLosesSocket: Bool) async throws
+        losses: Int) async throws
     {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -3538,7 +3552,7 @@ struct ChatViewModelOutboxTests {
         let gate = OutboxTestGate()
         await transport.state.update {
             $0.supportsInputCustody = true
-            $0.socketLossesRemaining = replayLosesSocket ? 2 : 1
+            $0.socketLossesRemaining = losses
             $0.sendGate = gate
         }
         await MainActor.run {
@@ -3562,23 +3576,83 @@ struct ChatViewModelOutboxTests {
         #expect(await transport.state.socketLossKeys == [command.id])
         #expect(await MainActor.run { !vm.healthOK })
 
-        let secondGate = OutboxTestGate()
-        await transport.state.update { $0.sendGate = secondGate }
-        await transport.goOnline()
-        await secondGate.waitUntilStarted()
-        let secondFlush = try #require(await vm.outboxFlushTask)
-        await secondGate.release()
-        await secondFlush.value
-        if replayLosesSocket {
+        for attempt in 2...max(2, losses) {
+            try await self.sendAgain(vm, transport: transport)
+            guard attempt <= losses else { break }
+            let waiting = try #require(await store.loadCommands().first)
+            #expect(waiting.status == .queued)
+            #expect(waiting.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+            #expect(await transport.state.socketLossKeys == Array(repeating: command.id, count: attempt))
+        }
+        if losses > 1 {
+            let lastRoute = OutboxTestGate()
+            await transport.state.update { $0.routeLeaseGate = lastRoute }
+            await transport.goOnline()
+            try await finishOutboxFlush(vm, at: lastRoute)
+        }
+        if losses == 3 {
             let failed = try #require(await store.loadCommands().first)
             #expect(failed.status == .failed)
             #expect(failed.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
-            #expect(await transport.state.socketLossKeys == [command.id, command.id])
             #expect(await transport.state.sentIdempotencyKeys.isEmpty)
         } else {
             #expect(await store.loadCommands().isEmpty)
             #expect(await transport.state.sentIdempotencyKeys == [command.id])
         }
+    }
+
+    @Test(arguments: [(true, true), (true, false), (false, true)])
+    @MainActor func `only a final refusal ends a message without a receipt`(
+        isFinal: Bool, isAnswered: Bool) async throws
+    {
+        let ends = isFinal && isAnswered
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        vm.load()
+        await vm.bootstrapTask?.value
+        try await waitForOutboxState { vm.healthOK && vm.hasRestoredOutboxMessages }
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.answersRequestedInput = isAnswered
+            $0.socketLossesRemaining = 1
+            $0.sendRefusals = [GatewayResponseError(
+                method: "chat.send",
+                code: isFinal ? "INVALID_REQUEST" : "UNAVAILABLE",
+                message: isFinal ? "rejected" : "Chat input is being admitted; retry the same request.",
+                details: nil,
+                retryable: !isFinal)]
+        }
+        vm.input = "cut off while it was accepted"
+        await vm.send()?.value
+        try await waitForOutboxState { !vm.healthOK && vm.outboxFlushTask == nil }
+        try await self.sendAgain(vm, transport: transport)
+        let refused = try #require(await store.loadCommands().first)
+        #expect(await transport.state.socketLossKeys == [refused.id])
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(refused.status == (ends ? .failed : .queued))
+        #expect((refused.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError) == !ends)
+        if !ends {
+            #expect(vm.messages.compactMap { vm.outboxState(for: $0.id) } == [.sending])
+            let lostRoute = OutboxTestGate()
+            await transport.state.update { $0.sendGate = lostRoute }
+            await transport.goOnline()
+            await lostRoute.waitUntilStarted()
+            await transport.state.update { $0.routeGeneration += 1 }
+            try await finishOutboxFlush(vm, at: lostRoute)
+            #expect(!vm.healthOK)
+            #expect(vm.messages.compactMap { vm.outboxState(for: $0.id) } == [.sending])
+            try await self.sendAgain(vm, transport: transport)
+            #expect(await transport.state.sentIdempotencyKeys == [refused.id])
+        }
+    }
+
+    @MainActor private func sendAgain(_ vm: OpenClawChatViewModel, transport: OutboxTestTransport) async throws {
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.sendGate = gate }
+        await transport.goOnline()
+        try await finishOutboxFlush(vm, at: gate)
     }
 
     @Test func `deleting a queued message removes bubble and durable row`() async throws {
