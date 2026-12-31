@@ -75,6 +75,7 @@ import {
 } from "./lib/release-candidate-changelog.mts";
 import { parseReleaseContextRef, resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import {
+  queryPublishedVersions,
   resolveQualificationBaselines,
   validateQualificationBaselines,
 } from "./lib/release-upgrade-baseline.mjs";
@@ -2702,14 +2703,7 @@ async function main() {
           typeof baselinePolicy.oldestSupportedBaseline === "string"),
       "Candidate is missing its data-owned upgrade baseline policy; deliberately backport the qualification contract",
     );
-    const publishedVersions: unknown = JSON.parse(
-      run("npm", ["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"]),
-    );
-    requireDispatch(
-      Array.isArray(publishedVersions) &&
-        publishedVersions.every((entry) => typeof entry === "string"),
-      "npm did not return the published baseline version inventory",
-    );
+    const publishedVersions = queryPublishedVersions();
     const selectedBaselines =
       args.inputs.qualification_baselines_json === undefined
         ? resolveQualificationBaselines({
