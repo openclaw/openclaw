@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
-import { measureEntryBytes, planImageOmissions } from "./image-omission.js";
+import {
+  findUnseenImageMessages,
+  measureEntryBytes,
+  planImageOmissions,
+} from "./image-omission.js";
 import type { SessionEntry } from "./session-manager-types.js";
 
 const entry = (id: string, message: unknown) =>
@@ -30,6 +34,25 @@ it.each([
   );
   expect(plan?.map(({ id }) => id)).toEqual(expected);
 });
+
+it.each([
+  ["a failed request", "error", "kept", ["latest"]],
+  ["a cancelled reply", "aborted", "kept", ["latest"]],
+  ["a reply that stays in the history", "stop", "last", []],
+  ["a failed request, when the image stays", "error", "latest", []],
+] as const)(
+  "finds removed images no model saw after %s",
+  (_name, stopReason, firstKept, expected) => {
+    const entries = [
+      photo("seen"),
+      entry("reply", makeAssistantMessageFixture({ provider: "anthropic", stopReason: "stop" })),
+      photo("latest"),
+      entry("last", makeAssistantMessageFixture({ provider: "anthropic", stopReason })),
+      entry("kept", { role: "user", content: "next", timestamp: 2 }),
+    ];
+    expect(findUnseenImageMessages(entries, firstKept)).toEqual(expected);
+  },
+);
 
 it.each([
   ["photo", [{ type: "image", data: "A".repeat(100), mimeType: "image/jpeg" }]],

@@ -3,7 +3,10 @@ import {
   type ImageOmission,
   omitMessageImages,
 } from "../../../packages/agent-core/src/harness/session/image-omission.js";
-import { releasesEarlierImages } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import {
+  isCompletedModelReply,
+  releasesEarlierImages,
+} from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   isImageMediaFact,
@@ -23,6 +26,25 @@ export function withoutImages(message: AgentMessage, id?: string): AgentMessage 
     message.content.some((block) => asOptionalRecord(block)?.type === "image")
     ? omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) })
     : message;
+}
+
+/** Messages before `firstKeptEntryId` whose images leave the history before a model saw them. */
+export function findUnseenImageMessages(
+  entries: readonly SessionEntry[],
+  firstKeptEntryId: string,
+): string[] {
+  const seenEnd = entries.findLastIndex(
+    (entry) => entry.type === "message" && isCompletedModelReply(entry.message),
+  );
+  const keptStart = entries.findIndex((entry) => entry.id === firstKeptEntryId);
+  return entries.slice(seenEnd + 1, Math.max(0, keptStart)).flatMap((entry) =>
+    entry.type === "message" &&
+    omitMessageImages(entry.message, {
+      mediaFactIndexes: readImageFactIndexes(entry.message),
+    }) !== entry.message
+      ? [entry.id]
+      : [],
+  );
 }
 
 function imageDataLength(block: unknown): number {
