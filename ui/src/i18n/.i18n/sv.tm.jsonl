@@ -13905,7 +13905,6 @@
 ["updates.history.errorOutput","Error output","Felutdata","2026-12-04T22:57:30.028Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Återgång till en tidigare version","2026-12-07T10:22:26.004Z"]
 ["updates.history.facts.installedAs","Installed as","Installerad som","2026-12-07T10:22:26.004Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} på {branch}","2026-12-07T10:22:26.004Z"]
 ["updates.history.facts.running","Running","Pågår","2026-10-19T23:21:56.664Z","sessionsView.statusRunning","configView.sessionStorage.running","activityFeed.running","activity.status.running","chat.handoffSessionStatus.running","chat.subagentsPanel.nativeStatus.running"]
 ["updates.history.facts.typical","Typical update","Typisk uppdatering","2026-12-07T10:22:26.004Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Gatewayen var offline i cirka {downtime}","2026-12-07T14:39:51.319Z"]

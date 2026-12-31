@@ -5293,10 +5293,11 @@ describe("handleSendChat", () => {
     }
   });
 
-  it.each(["lost acknowledgment", "earlier row", "earlier row and reset"] as const)(
+  it.each(["lost acknowledgment", "earlier row", "earlier row and reset", "held reset"] as const)(
     "retains the reviewed target after the Retry lane settles (%s)",
     async (scenario) => {
       const uncertain = scenario === "lost acknowledgment";
+      const held = scenario === "held reset";
       const reset = scenario !== "earlier row";
       const send = vi.fn((params: unknown) => sendAck(params, "queued retry", "started"));
       if (uncertain) {
@@ -5318,7 +5319,8 @@ describe("handleSendChat", () => {
             sessionKey: "agent:main",
             routingSessionKey: "agent:main",
             sendRunId: "original",
-            sendState: "failed",
+            ...(held ? { sessionId: "same-id", sendAttempts: 1 } : {}),
+            sendState: held ? "held" : "failed",
           }),
         ],
         requestHandlers: {
@@ -5344,17 +5346,46 @@ describe("handleSendChat", () => {
         expectItems(host.chatQueue, {
           id: "retry",
           sendRunId: retained.sendRunId,
-          sendState: uncertain ? "held" : "failed",
+          sendState: uncertain || held ? "held" : "failed",
         });
         await retryQueuedChatMessage(host, "retry", { source: "user" });
       }
       expect(send).toHaveBeenCalledTimes(uncertain ? 2 : 1);
       const sent = requireRecord(send.mock.calls.at(-1)?.[0], "retry request");
       expect(sent.message).toBe("Retry this");
-      if (uncertain || !reset) {
+      if (uncertain || held || !reset) {
         expect(sent.idempotencyKey).toBe(retained.sendRunId);
       }
       expect(host.chatMessage).toBe("Keep the draft");
+    },
+  );
+
+  it.each([false, true])(
+    "keeps an unconfirmed write for manual Retry after the matching error (first: %s)",
+    async (first) => {
+      const error = gatewayRequestError("UNAVAILABLE", "Check history", {
+        details: { code: "session_actor_reconciliation" },
+      });
+      const send = vi.fn((params: unknown) => sendAck(params, "retry", "started"));
+      send.mockRejectedValueOnce(error);
+      const history = first ? { messages: [] } : retryHistory("original", "Previous turn");
+      const host = makeChatHost({
+        chatMessage: "Review this",
+        requestHandlers: { "chat.startup": history, "chat.history": history, "chat.send": send },
+      });
+      await loadChatHistory(host, startupOptions);
+      await handleSendChat(host);
+      const item = expectDefined(host.chatQueue[0], "unconfirmed message");
+      handlePageGatewayEvent(asChatPageHost(host), {
+        type: "event",
+        event: "chat",
+        payload: { sessionKey: host.sessionKey, runId: item.sendRunId, state: "error" },
+      });
+      expect(host.chatMessages).not.toContainEqual(expect.objectContaining({ role: "user" }));
+      expectItems(host.chatQueue, { sendState: "held" });
+      await retryQueuedChatMessage(host, item.id, { source: "user" });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({ idempotencyKey: item.sendRunId });
     },
   );
 
