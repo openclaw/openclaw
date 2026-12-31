@@ -610,6 +610,17 @@ it.each([false, true, "native", "file"] as const)(
       expect(detail.aggregates.byProvider).toMatchObject([
         { provider: "unknown", count: 2, totals: { totalTokens: 100 } },
       ]);
+      const expectRecordedProvider = (report: SessionsUsageResult) => {
+        expect(
+          report.aggregates.byProvider.find((row) => row.provider === "unknown"),
+        ).toMatchObject({
+          provider: "unknown",
+          count: 2,
+          totals: { totalTokens: 100, totalCost: 0.02 },
+        });
+      };
+      expectRecordedProvider(detail);
+      expectRecordedProvider(overview);
       expect({
         providers: overview.aggregates.byProvider,
         models: overview.aggregates.byModel,
@@ -638,6 +649,7 @@ it.each([false, true, "native", "file"] as const)(
         using uncached = spyOnUncachedUsage();
         const stored = await readUsage({ ...request, projection: "overview" }, undefined, config);
         expect(stored.totals.totalTokens).toBe(107);
+        expectRecordedProvider(stored);
         expect(stored.totals.totalCost).toBeCloseTo(0.03);
         uncached.mockRestore();
         return;
@@ -657,6 +669,7 @@ it.each([false, true, "native", "file"] as const)(
         ).toMatchObject({ rollup_facts: null, applied: 1 });
         const updated = await readUsage({ ...request, projection: "overview" }, undefined, config);
         expect(updated.totals.totalTokens).toBe(130);
+        expectRecordedProvider(updated);
         expect(updated.partial).toBeUndefined();
         expect(updated.totals.totalCost).toBeCloseTo(0.03);
         return;
@@ -673,6 +686,7 @@ it.each([false, true, "native", "file"] as const)(
       expect(retained.sessions.map((row) => row.key)).toEqual(["agent:main:dashboard:model-only"]);
       expect(retained.totals.totalTokens).toBe(100);
       expect(retained.aggregates.byModel[0]?.totals.totalTokens).toBe(100);
+      expectRecordedProvider(retained);
     });
   },
 );
