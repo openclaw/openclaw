@@ -338,12 +338,12 @@ suite.define(() => {
       await pane.locator(".chat-history-boundary").waitFor({ state: "hidden" });
       expect(await gw.getRequests("chat.history", match)).toHaveLength(failedAttempts + 1);
       const selectedEntry = `[data-entry-id="${expected["__openclaw"].id}"]`;
-      if (source !== "replacement") {
-        await pane
-          .locator(`${selectedEntry}.chat-bubble--reply-target`)
-          .getByText(expected.content, { exact: true })
-          .waitFor({ timeout: 5_000 });
-      }
+      await pane
+        .locator(
+          source === "replacement" ? selectedEntry : `${selectedEntry}.chat-bubble--reply-target`,
+        )
+        .getByText(expected.content, { exact: true })
+        .waitFor({ timeout: 5_000 });
       const revealed = pane.locator(selectedEntry);
       await expect
         .poll(() =>
