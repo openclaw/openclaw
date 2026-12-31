@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { PluginConfigUiHint } from "../plugins/types.js";
@@ -111,10 +111,6 @@ describe("plugin configuration discovery", () => {
 });
 
 describe("setupPluginConfig", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   it("allows skipping plugin setup without prompting for fields", async () => {
     manifest({ enabled: { label: "Enable pairing" } });
     const config = pluginConfig();
@@ -346,7 +342,10 @@ describe("setupPluginConfig", () => {
     expect(choices[0]).toEqual({ flag: true, size: 1 });
   });
 
-  it("keeps skipped settings unset beside an environment reference", async () => {
+  it("keeps skipped settings unset beside an environment reference", async ({ onTestFinished }) => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     vi.stubEnv("FIXTURE_URL", "https://viewer.example.com");
     manifest(
       { url: {}, flag: {} },
