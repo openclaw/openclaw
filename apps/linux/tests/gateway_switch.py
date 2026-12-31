@@ -703,6 +703,12 @@ class GatewaySwitchFixture(GatewayFixture):
         # must not undo a local opt-out by creating another handler.
         preferences.write_bytes(only_package)
         (installed / binary.name).unlink()
+        local_package.unlink()
+        cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+        app = restart_for_registration()
+        expect_no_handler()
+        if generated.exists() or preferences.read_bytes() != only_package or launcher.name in cache.read_text():
+            raise RuntimeError("Uninstalling the package undid its saved removal")
         for contents in (package_bytes, link_package):
             local_package.write_bytes(contents)
             cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
@@ -1477,6 +1483,17 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("The quoted AppImage blocked the remaining router")
                 if cache.read_text() != f"[MIME Cache]\n{mime}={router.name};{generated.name};\n":
                     raise RuntimeError("The package withdrawal lost a fallback")
+            router.rename(system_router)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+            outer = outer.rename(outer.with_name("Third Copy.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer)
+            if mime in cache.read_text() or self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A quoted user slot masked the system router")
+            system_router.rename(router)
+            system_cache.unlink()
             cache.write_bytes(listed)
             local_package.unlink()
             record("restart retires the package and delivers the URL to the moved selection")
@@ -1495,9 +1512,23 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The shared GIO fallback masked the working XDG choice")
             router.write_text(direct)
             desktop.unlink()
+            # A shared default can name a handler whose association
+            # was separately removed in a lower preference file.
+            preferences.write_bytes(single_default)
+            withdrawal_file = applications / "mimeapps.list"
+            withdrawal_file.write_bytes(removed)
+            outer = outer.rename(outer.with_name("Explicit.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer, declaration="")
+            if generated.name in cache.read_text() or withdrawal_file.read_bytes() != removed:
+                raise RuntimeError("Repairing a named choice re-enabled its association")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The saved selection still used the old command")
+            withdrawal_file.unlink()
+            cache.write_bytes(listed)
             # Generic xdg-utils skip Tauri's quoted command and use the
             # lower saved router. GIO still honors the user's first choice.
-            preferences.write_bytes(single_default)
             lower = alternate / "mimeapps.list"
             lower.write_bytes(saved_router)
             generated.write_text(legacy_entry.replace(str(previous), str(outer)))

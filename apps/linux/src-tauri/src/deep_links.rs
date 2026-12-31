@@ -401,7 +401,7 @@ enum Registration {
         protect_backup: bool,
     },
     Removed {
-        desktop_only: bool,
+        selected: bool,
     },
     Selected {
         desktop_only: bool,
@@ -471,8 +471,8 @@ fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> 
 enum CacheAdjustment<'a> {
     Preserve(&'a str),
     FollowRouter {
-        through_router: &'a [String],
-        image: &'a str,
+        order: &'a [String],
+        router: usize,
     },
     Repair {
         missing: &'a [String],
@@ -557,15 +557,16 @@ fn update_cached_handler(
                     append = local;
                 }
             }
-            // Only reorder the prefix we checked before taking the lock.
-            // A concurrent choice still gets the package removal below.
-            Some(CacheAdjustment::FollowRouter {
-                through_router,
-                image,
-            }) if starts_with(through_router) => {
-                if let Some(router) = through_router.last() {
-                    skip = through_router.len();
-                    ids.extend([router.as_str(), image]);
+            // Recheck the full row under the lock. A new user entry can
+            // supersede a router we found in a lower directory.
+            Some(CacheAdjustment::FollowRouter { order, router }) => {
+                if !entries.clone().eq(order.iter().map(String::as_str)) {
+                    return Ok(());
+                }
+                skip = router;
+                if let Some(id) = order.get(router) {
+                    ids.extend([id.as_str(), handler]);
+                    skip += 1;
                 }
             }
             _ => {}
@@ -1261,13 +1262,16 @@ fn saved_registration(
     let mut higher_default = false;
     let mut check_association = true;
     let user_package = local_declaration.is_some();
-    let cached_package = user_package && user_cache.iter().any(|id| id == package);
+    // A removal outlives an uninstall. An absent package can leave a
+    // stale slot, but a different launcher with that ID owns its entry.
+    let cached_package = (user_package || matches!(launcher, PackageLauncher::Missing))
+        && user_cache.iter().any(|id| id == package);
     let mut index_package = local_declaration == Some(true)
         && matches!(launcher, PackageLauncher::ForwardsUrl(_))
         && user_cache.is_empty()
         && gio.is_empty()
         && (xdg == package || query_failed);
-    let mut check_package = !matches!(launcher, PackageLauncher::Other | PackageLauncher::Missing);
+    let mut check_package = !matches!(launcher, PackageLauncher::Other);
     let mut package_removed = false;
     let mut added = false;
     let mut removed = false;
@@ -1539,14 +1543,10 @@ fn saved_registration(
             .as_ref()
             .is_some_and(|old| old.removal == Some(true))
     {
+        // GIO follows explicit defaults independently of associations.
+        // A lower removal withdraws discovery, not the saved command.
         return resolve(Registration::Removed {
-            desktop_only: matches!(
-                selected,
-                Some(Registration::Selected {
-                    desktop_only: true,
-                    ..
-                })
-            ),
+            selected: matches!(selected, Some(Registration::Selected { .. })),
         });
     }
     if desktop_router {
@@ -2010,7 +2010,18 @@ fn register_handler(
     let package_removal = (evict_package && default.is_ok()).then(|| withdrawal(false));
     // Resolve the previous executable before any cache write. The
     // selected command can be on a disconnected drive.
-    let update_package = |adjustment| {
+    let update = |id: &str, position, adjustment| {
+        begin_write()?;
+        update_cached_handler(
+            &applications.join("mimeinfo.cache"),
+            &mime,
+            id,
+            position,
+            adjustment,
+            deadline,
+        )
+    };
+    let finish = || {
         let position = if matches!(action, Registration::IndexPackage) {
             Some(0)
         } else if evict_package {
@@ -2018,17 +2029,8 @@ fn register_handler(
         } else {
             return Ok(());
         };
-        begin_write()?;
-        update_cached_handler(
-            &applications.join("mimeinfo.cache"),
-            &mime,
-            &launcher,
-            position,
-            adjustment,
-            deadline,
-        )
+        update(&launcher, position, package_removal)
     };
-    let finish = || update_package(package_removal);
     if matches!(action, Registration::IndexPackage) {
         return finish();
     }
@@ -2068,10 +2070,7 @@ fn register_handler(
         _ => None,
     };
     let set_position = |position: Option<usize>| {
-        begin_write()?;
-        update_cached_handler(
-            &applications.join("mimeinfo.cache"),
-            &mime,
+        update(
             &generated,
             position,
             if position.is_none() {
@@ -2079,7 +2078,6 @@ fn register_handler(
             } else {
                 adjustment
             },
-            deadline,
         )
     };
     let keep = matches!(
@@ -2112,14 +2110,14 @@ fn register_handler(
     // MIME Applications §2 permits per-desktop defaults but reserves
     // associations for the shared list. GIO can open a selected desktop
     // ID without advertising the scheme in every session.
-    let desktop_only = matches!(
+    let explicit_only = matches!(
         action,
         Registration::Selected {
             desktop_only: true,
             ..
-        } | Registration::Removed { desktop_only: true }
+        } | Registration::Removed { selected: true }
     );
-    if !installed && (preserve_discovery || (removed && !desktop_only)) {
+    if !installed && (preserve_discovery || (removed && !explicit_only)) {
         // An orphan in the user index still blocks the next router. A
         // nested or system launcher can legitimately share this ID.
         let orphan = current.is_some()
@@ -2135,15 +2133,24 @@ fn register_handler(
     // XDG may still report the package we're removing. Look past it
     // and the quoted choice before deciding which route must survive.
     let surviving_route = if needs_quotes
-        && evict_package
+        && !prior_order.is_empty()
         && default.is_ok()
         && matches!(action, Registration::Selected { .. })
     {
-        let prefix = stale_prefix(true);
-        prior_order
-            .get(prefix.len())
-            .filter(|id| prefix.contains(&launcher) && generic_route(id).unwrap_or(false))
-            .map(|_| &prior_order[..=prefix.len()])
+        let first = stale_prefix(true).len();
+        // An empty user row lets XDG continue with the system index.
+        // Leave the lower route there so its next update takes effect.
+        let usable =
+            |id: &str| id != generated && id != launcher && generic_route(id).unwrap_or(false);
+        match prior_order.get(first) {
+            Some(id) => usable(id),
+            None => application_directories()
+                .skip(1)
+                .find_map(|dir| menu_leader(&dir, "", &mime))
+                .as_deref()
+                .is_some_and(usable),
+        }
+        .then_some(first)
     } else {
         None
     };
@@ -2174,7 +2181,7 @@ fn register_handler(
             }),
             _ => false,
         };
-    let selection_only = desktop_only || quoted_fallback;
+    let selection_only = explicit_only || quoted_fallback;
     // GIO can reach a saved backup while XDG sees an empty or
     // stale result. A failed query is not evidence of either.
     let missing_backup = matches!(
@@ -2417,11 +2424,15 @@ fn register_handler(
     // GIO can still launch the saved image. Generic xdg-open needs the
     // first runnable router ahead of it, even after a second launch.
     if !record_only && exec.starts_with('"') {
-        if let Some(through_router) = surviving_route.filter(|ids| ids.contains(&generated)) {
-            return update_package(Some(CacheAdjustment::FollowRouter {
-                through_router,
-                image: &generated,
-            }));
+        if let Some(router) = surviving_route.filter(|&i| prior_order[..i].contains(&generated)) {
+            update(
+                &generated,
+                None,
+                Some(CacheAdjustment::FollowRouter {
+                    order: &prior_order,
+                    router,
+                }),
+            )?;
         }
     }
     if removed || preserve_discovery || selection_only {
