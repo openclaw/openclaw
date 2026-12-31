@@ -8,6 +8,7 @@ import { readInstallOwner } from "../infra/install-owner.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { shellEscapeBackslash as quote } from "../shared/shell-quote.js";
 import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
+import { macosAppCliScripts } from "./macos-app-cli-scripts.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
 import {
@@ -16,42 +17,6 @@ import {
   runtimeCliPaths,
 } from "./service-path-policy.js";
 import type { GatewayServiceCommandSnapshot, GatewayServiceEnv } from "./service-types.js";
-
-export function macosAppCliScripts(state: string, profile: string) {
-  const current = path.join(state, "runtime/current");
-  const packageRoot = path.join(current, "lib/node_modules/openclaw");
-  const serviceBun = path.join(state, "runtime/service/bun");
-  const library = quote(path.join(current, "lib/libsqlite3.dylib"));
-  const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
-  const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
-  const releaseLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
-  const signature = "#!/bin/sh\n# OpenClaw.app managed CLI (bundled runtime)\n";
-  const profileLine = `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"\n`;
-  const terminal = `export OPENCLAW_SQLITE_LIBRARY=${library}
-exec ${quote(path.join(current, "bin/bun"))} ${quote(path.join(packageRoot, "openclaw.mjs"))} "$@"
-`;
-  const service = `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_LAUNCHER_IPC:-}" = 1 ] && [ -x ${quote(serviceBun)} ] && [ -f ${quote(releaseLauncher)} ]; then
-  if [ -z "\${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
-    export OPENCLAW_SQLITE_LIBRARY=${library}
-  fi
-  for entry in ${quote(selected)} ${quote(legacy)}; do
-    if [ -f "$entry" ]; then
-      OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${quote(serviceBun)} "$entry" "$@"
-    fi
-  done
-fi
-`;
-  const legacyProfile = profile === "default" ? "" : `export OPENCLAW_PROFILE=${quote(profile)}\n`;
-  return {
-    packageRoot,
-    serviceBun,
-    releaseLauncher,
-    selected,
-    legacy,
-    script: signature + profileLine + service + terminal,
-    previous: [signature + profileLine + terminal, signature + legacyProfile + terminal],
-  };
-}
 
 export function macosAppCliDispatch(root: string, env: NodeJS.ProcessEnv, dirs: readonly string[]) {
   const state = resolveGatewayStateDir(env);

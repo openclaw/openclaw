@@ -38,6 +38,7 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import { captureTurnHandoverRequest } from "./plugin-turn-handover.js";
 import type { PreparedModelRuntimeCatalogAccessParams } from "./prepared-model-runtime.catalog-contract.js";
 import { PreparedModelRuntimePluginGenerationRetiredError } from "./prepared-model-runtime.errors.js";
@@ -304,8 +305,11 @@ export function createPreparedModelRuntimeLease(
   const lifetime = ownPreparedPluginGeneration(pluginGeneration);
   const registryByInstance = lifetime.instances;
   const registry = registryByInstance?.values().next().value;
-  const work = createRuntimePluginWork("prepared-generation-lease", (pluginId, yieldHold) =>
-    handover(pluginId, yieldHold),
+  const refresh = captureAgentPluginRuntimeRefresh();
+  const work = createRuntimePluginWork(
+    "prepared-generation-lease",
+    (pluginId, yieldHold) => handover(pluginId, yieldHold),
+    () => scope?.canHandOver() === true,
   );
   const handover = captureTurnHandoverRequest(
     new Set(registryByInstance?.values()),
@@ -317,6 +321,7 @@ export function createPreparedModelRuntimeLease(
           retained: (instance) => instance.owner?.record.generationOverlap === true,
           work,
           parent: pluginInvocationContext.getStore(),
+          canHandOver: refresh.isOwned() ? refresh.canHandOver : undefined,
           registryByInstance,
         })
       : undefined;

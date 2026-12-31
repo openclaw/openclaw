@@ -32,7 +32,9 @@ import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtim
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { projectToolGrant } from "../../../shared/tool-grant.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
+import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createChatRunState } from "../../server-chat-state.js";
@@ -347,18 +349,22 @@ export function withNativePlugin(
           rpcSourceTesting,
         });
       } finally {
-        for (const voiceSessionId of voiceSessionIds) {
-          await closeTalkClientGatewayControlSession({
-            voiceSessionId,
-            sessionKey: SESSION_KEY,
-            connId: CONNECTION_ID,
-          });
+        try {
+          for (const voiceSessionId of voiceSessionIds) {
+            await closeTalkClientGatewayControlSession({
+              voiceSessionId,
+              sessionKey: SESSION_KEY,
+              connId: CONNECTION_ID,
+            });
+          }
+          cleanupTalkConnection(CONNECTION_ID, context.logGateway);
+          for (const lifecycle of lifecycles) {
+            await lifecycle.cleanup?.({ reason: "disable" });
+          }
+        } finally {
+          clientVoiceSessionTesting.reset();
+          restoreActivePluginRegistrySnapshot(previousRegistry);
         }
-        cleanupTalkConnection(CONNECTION_ID, context.logGateway);
-        for (const lifecycle of lifecycles) {
-          await lifecycle.cleanup?.({ reason: "disable" });
-        }
-        restoreActivePluginRegistrySnapshot(previousRegistry);
       }
     },
   ).finally(() => {
@@ -493,6 +499,7 @@ export async function withParkedNativeTask(
               stream = prepareEmbeddedAttemptStream({
                 attempt: {
                   ...prepared,
+                  ...projectToolGrant(prepared.toolsAllow),
                   admittedRunContext,
                   model,
                   modelRegistry: embeddedSession.modelRegistry,

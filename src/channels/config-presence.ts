@@ -52,13 +52,11 @@ export function listExplicitlyDisabledChannelIdsForConfig(cfg: OpenClawConfig): 
     .filter((channelId): channelId is string => Boolean(channelId));
 }
 
-function listChannelEnvPrefixes(
-  channelIds: readonly string[],
-): Array<[prefix: string, channelId: string]> {
-  return channelIds.map((channelId) => [
-    `${channelId.replace(/[^a-z0-9]+/gi, "_").toUpperCase()}_`,
+function listChannelEnvPrefixes(channelIds: readonly string[]) {
+  return channelIds.map((channelId) => ({
+    prefix: `${channelId.replace(/[^a-z0-9]+/gi, "_").toUpperCase()}_`,
     channelId,
-  ]);
+  }));
 }
 
 export function listPotentialConfiguredChannelIds(
@@ -115,17 +113,15 @@ export function listPotentialConfiguredChannelPresenceSignals(
     const officialExternalChannelEnvVars = listOfficialExternalChannelEnvVars().filter(
       ({ channelId }) => !scopedChannelIds || scopedChannelIds.has(channelId),
     );
-    for (const [key, value] of Object.entries(env)) {
-      if (!hasNonEmptyString(value)) {
-        continue;
-      }
-      for (const [prefix, channelId] of channelEnvPrefixes) {
-        if (key.startsWith(prefix)) {
+    for (const key of Object.keys(env)) {
+      let configured: boolean | undefined;
+      for (const { prefix, channelId } of channelEnvPrefixes) {
+        if (key.startsWith(prefix) && (configured ??= hasNonEmptyString(env[key]))) {
           addSignal(channelId, "env");
         }
       }
       for (const { channelId, envVars } of officialExternalChannelEnvVars) {
-        if (envVars.includes(key)) {
+        if (envVars.includes(key) && (configured ??= hasNonEmptyString(env[key]))) {
           addSignal(channelId, "env");
         }
       }

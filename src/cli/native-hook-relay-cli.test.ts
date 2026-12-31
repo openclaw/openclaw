@@ -111,6 +111,30 @@ describe("native hook relay CLI", () => {
     expect(call?.timeoutMs).toBeLessThanOrEqual(1234);
   });
 
+  it("forwards the exact digits of rounded PermissionRequest numbers", async () => {
+    const callGateway = vi.fn(async (_opts: unknown) => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const { run } = relayFixture();
+
+    await run(
+      { event: "permission_request" },
+      {
+        stdin: Readable.from([
+          '{"tool_name":"mcp__records__get","tool_input":{"ids":[1,9007199254740993],"exact":7}}',
+        ]),
+        invokeBridge: rejectMissingBridge,
+        callGateway: callGateway as never,
+      },
+    );
+
+    expect(callGateway.mock.calls[0]![0]).toMatchObject({
+      params: {
+        rawPayload: {
+          openclaw_inexact_number_sources: JSON.stringify([[["ids", "1"], "9007199254740993"]]),
+        },
+      },
+    });
+  });
+
   it.each(["", "5000ms"])(
     "rejects invalid timeout %j before reading relay input",
     async (timeout) => {

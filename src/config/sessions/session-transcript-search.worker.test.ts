@@ -10,6 +10,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveCliDatabaseProcessRole } from "../../cli/database-process-role.js";
 import * as processRole from "../../infra/database-engine/admission-scope.js";
 import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
@@ -31,9 +32,11 @@ import {
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { captureSessionStoreReadCandidate } from "./session-store-read-candidates.js";
+import * as transcriptMaintenance from "./session-transcript-index-maintenance.js";
 import { markSessionTranscriptIndexDirtyInTransaction } from "./session-transcript-index.js";
 import * as projectionWriter from "./session-transcript-projection-writer.js";
 import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
+import { seedScanBacklog } from "./session-transcript-reconcile.fixtures.test-support.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   waitForSessionTranscriptIndexReconcile,
@@ -386,6 +389,60 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
   });
 });
 
+it.for([false, true])(
+  "confirms a bounded search traversal only for unchanged hits (concurrent write: %s)",
+  async (writeDuringSearch, { signal }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { database, request, sessionKey } = await searchFixture(
+        state,
+        "zz-bounded",
+        "indexed",
+        "Committed needle",
+      );
+      expect(await projectionWriter.readSessionTranscriptIndexStatus(database)).toBe(false);
+      const before = await searchSessionTranscripts(request, database);
+      expect(before).toMatchObject({ hits: [{ messageId: "indexed" }], indexing: false });
+      runOpenClawAgentWriteTransaction(({ db }) => seedScanBacklog(db, sessionKey), database);
+      // Keep the preflight deadline under test control while the real worker finishes the scan.
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const deadline = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) => (ms === 150 ? signal : timeout(ms)));
+      const drain = vi
+        .spyOn(transcriptMaintenance, "drainTranscriptIndexStatus")
+        .mockImplementationOnce(async (maintain) => {
+          const batch = await maintain();
+          if (writeDuringSearch) {
+            runOpenClawAgentWriteTransaction(({ db }) => {
+              executeSqliteQuerySync(
+                db,
+                getNodeSqliteKysely<DB>(db)
+                  .updateTable("session_windows")
+                  .set({ updated_at: 2 })
+                  .where("session_id", "=", "a-000"),
+              );
+            }, database);
+          }
+          return batch;
+        });
+      try {
+        const result = await searchSessionTranscripts(request, database);
+        expect(drain).toHaveBeenCalled();
+        await expect(drain.mock.results[0]?.value).resolves.toMatchObject({
+          hasPending: false,
+          hasMore: true,
+          traversalComplete: false,
+        });
+        expect(result).toEqual({ ...before, indexing: writeDuringSearch });
+      } finally {
+        deadline.mockRestore();
+        drain.mockRestore();
+        await waitForSessionTranscriptIndexReconcile(database);
+      }
+    });
+  },
+);
+
 it("returns committed search hits with unconfirmed completeness while the writer is busy", async (test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { database, request } = await searchFixture(
@@ -542,7 +599,7 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
       .mockReturnValue(resolveCliDatabaseProcessRole(["node", "openclaw", "agent", "--local"]));
     const reading = createSessionTranscriptHistoryPool(1);
     const sibling = createSessionTranscriptHistoryPool(1);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     try {
       const warm = {
@@ -573,10 +630,7 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
           },
         },
       );
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, search, "Search ended before its host exchange"),
-        signal,
-      );
+      await entered.waitBefore(search, "Search ended before its host exchange", signal);
       await sibling.rotate();
       release.resolve();
       expect(await withinTest(search, signal)).toMatchObject({
@@ -648,7 +702,7 @@ it.for([false, true])(
         }
         return opened;
       };
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const delayed = withHistoryDatabase(database, "delayed", async () => {
         entered.resolve();
@@ -656,10 +710,7 @@ it.for([false, true])(
         return read ? borrow() : undefined;
       });
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, delayed, "First read ended early"),
-          signal,
-        );
+        await entered.waitBefore(delayed, "First read ended early", signal);
         const { value: sibling } = await withHistoryDatabase(database, "sibling", borrow);
         release.resolve();
         const completed = await withinTest(delayed, signal);

@@ -6,6 +6,7 @@ import * as sessionMembers from "../config/sessions/session-sharing-store.native
 import type { SessionEntry } from "../config/sessions/types.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
@@ -194,12 +195,9 @@ test("communication writes require the creator or admin and existing creates can
       key: f.targetKey,
       communication: { receive: "always" },
     });
-    expect(denied).toMatchObject({
-      ok: false,
-      error: {
-        code: "FORBIDDEN",
-        message: "Only the session creator or an admin can change communication settings.",
-      },
+    expectRpcFailure(denied, {
+      code: "FORBIDDEN",
+      message: "Only the session creator or an admin can change communication settings.",
     });
     expect(
       loadSessionEntry({ sessionKey: f.targetKey, storePath: f.storePath })?.communication,
@@ -211,12 +209,9 @@ test("communication writes require the creator or admin and existing creates can
     key: f.targetKey,
     communication: { receive: "always" },
   });
-  expect(overwrite).toMatchObject({
-    ok: false,
-    error: {
-      code: "INVALID_REQUEST",
-      message: "sessions.create communication requires a new session",
-    },
+  expectRpcFailure(overwrite, {
+    code: "INVALID_REQUEST",
+    message: "sessions.create communication requires a new session",
   });
   for (const client of [f.creatorClient, f.adminClient]) {
     const receive = client === f.creatorClient ? "ask" : "never";

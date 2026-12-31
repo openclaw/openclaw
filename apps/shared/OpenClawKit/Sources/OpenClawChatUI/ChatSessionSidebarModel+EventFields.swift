@@ -54,6 +54,7 @@ extension ChatSessionSidebarModel {
         merge("placementMove", \.placementMove)
         merge("classification", \.classification)
         merge("boardFace", \.boardFace)
+        merge("hasBoard", \.hasBoard)
         merge("agentId", \.agentId)
         merge("accountId", \.accountId)
         merge("peerKind", \.peerKind)
@@ -79,6 +80,7 @@ extension ChatSessionSidebarModel {
         merge("createdAt", \.createdAt)
         merge("createdActor", \.createdActor)
         merge("createdVia", \.createdVia)
+        merge("createdSurface", \.createdSurface)
         merge("updatedAt", \.updatedAt)
         merge("lastReadAt", \.lastReadAt)
         merge("markedUnreadAt", \.markedUnreadAt)
@@ -92,6 +94,9 @@ extension ChatSessionSidebarModel {
         merge("lastRunError", \.lastRunError)
         merge("hasActiveRun", \.hasActiveRun)
         merge("activeRunIds", \.activeRunIds)
+        merge("lastRunId", \.lastRunId)
+        merge("backgroundProcessCount", \.backgroundProcessCount)
+        merge("yieldWaitReasons", \.yieldWaitReasons)
         merge("hasActiveSubagentRun", \.hasActiveSubagentRun)
         merge("subagentRunState", \.subagentRunState)
         merge("swarmGroupId", \.swarmGroupId)
@@ -130,10 +135,12 @@ extension ChatSessionSidebarModel {
             merged.thinkingLevels = nil
             merged.thinkingOptions = nil
             merged.thinkingDefault = nil
+            merged.effectiveThinkingLevel = nil
         }
         merge("thinkingLevels", \.thinkingLevels)
         merge("thinkingOptions", \.thinkingOptions)
         merge("thinkingDefault", \.thinkingDefault)
+        merge("effectiveThinkingLevel", \.effectiveThinkingLevel)
         return merged
     }
 }

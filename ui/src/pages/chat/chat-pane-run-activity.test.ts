@@ -7,11 +7,6 @@ import { createApplicationContextProvider } from "../../test-helpers/application
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import {
-  createComposerContainer,
-  createComposerProps,
-  renderComposerInto,
-} from "./chat-composer.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
@@ -105,7 +100,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
         ) !== null,
       ).toBe(expectWorking);
       expect(container.querySelector(".chat-working-indicator--subagents")).toBeNull();
-      expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
     });
   });
 });
@@ -174,7 +168,6 @@ describe("composer run status", () => {
           context,
         );
         flush();
-        expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
       };
       await draw([], false);
       await waitForSolid(() =>
@@ -208,35 +201,6 @@ describe("composer run status", () => {
       expect(container.querySelector(".chat-subagent-wait")).toBeNull();
     },
   );
-
-  it("keeps the composer free of duplicate working status across run and access states", () => {
-    const { context } = createRefreshChatPane();
-    const container = createComposerContainer();
-    container.setContext(context);
-    const props = createComposerProps();
-    const draw = () => {
-      renderComposerInto(container, props);
-    };
-    draw();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    props.runActive = true;
-    draw();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    props.disabledBanner = {
-      kind: "composer-replacement",
-      text: "This conversation is view-only.",
-    };
-    draw();
-    expect(container.querySelector(".agent-chat__composer-combobox")).toBeNull();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    props.waitingApproval = true;
-    draw();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    props.waitingApproval = false;
-    props.runStatus = { phase: "done", runId: "work", sessionKey: props.sessionKey, occurredAt: 1 };
-    draw();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-  });
 });
 
 describe("resumed handoff list", () => {

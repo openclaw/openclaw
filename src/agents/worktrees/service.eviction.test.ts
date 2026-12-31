@@ -111,7 +111,10 @@ describe("managed worktree cap eviction", () => {
     await fs.mkdir(nested);
     await requireGit(nested, ["init", "-b", "main"]);
     await fs.writeFile(path.join(nested, "valuable.txt"), "inner work\n");
-    await expect(create("overflow")).rejects.toThrow("cap 1 reached");
+    await expect(create("overflow")).rejects.toMatchObject({
+      reason: "capacity-cleanup",
+      message: expect.stringMatching(/cap 1 reached.*worktrees gc/),
+    });
     expect(registry(record.id)?.gcRetry).toMatchObject({
       stage: "nested-repository",
       retryAt: null,

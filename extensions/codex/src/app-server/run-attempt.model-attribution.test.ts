@@ -30,8 +30,11 @@ import type { CodexPluginConfig } from "./config.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
+  createParams,
+  createStartedThreadHarness,
   createTestParams,
   getMockRuntimeIdentity,
+  runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
   tempDir,
   threadStartResult,
@@ -261,7 +264,21 @@ it("attributes completed models and refreshes their selection on warm reuse", as
       expect.objectContaining({
         terminal: { kind: "ok" },
         runtimeModelSelection: { provider: "openai", model: "gpt-5.5" },
+        systemPromptReport: expect.objectContaining({
+          provider: "openai",
+          model: "gpt-5.5",
+          modelProfile: expect.objectContaining({
+            status: "resolved",
+            profileId: "openclaw/openai-gpt-5",
+            selectionSource: "class",
+          }),
+        }),
         assistantTexts: ["Native answer."],
+        currentAttemptAssistant: expect.objectContaining({
+          provider: "openai",
+          model: "gpt-5.5",
+          responseModel: "rerouted-model",
+        }),
       }),
     );
     expect(
@@ -293,6 +310,15 @@ it("attributes completed models and refreshes their selection on warm reuse", as
         terminal: { kind: "ok" },
         assistantTexts: ["Second native answer."],
         runtimeModelSelection: { provider: "openai", model: nativeModel },
+        systemPromptReport: expect.objectContaining({
+          provider: "openai",
+          model: nativeModel,
+          modelProfile: expect.objectContaining({
+            status: "resolved",
+            profileId: "openclaw/base",
+            selectionSource: "baseline",
+          }),
+        }),
         currentAttemptAssistant: expect.objectContaining({
           provider: "openai",
           model: nativeModel,
@@ -313,6 +339,36 @@ it("attributes completed models and refreshes their selection on warm reuse", as
           method === "thread/inject_items" && !isCodexTurnContextHandoff(requestParams),
       ),
     ).toHaveLength(1);
+    const secondProfile = structuredClone(second.systemPromptReport?.modelProfile);
+    for (const interrupted of [false, true]) {
+      modelPublished = createDeferred<void>();
+      next = runInHarnessToolAuthorityForTest(
+        { ...params, runId: interrupted ? "native-warm-interrupted" : "native-warm-completed" },
+        "codex",
+        runAttempt,
+      );
+      await beforeResult(modelPublished.promise, next, "warm turn admission");
+      expect(requests.filter(({ method }) => method === "thread/resume")).toHaveLength(2);
+      expect(requests.some(({ method }) => method === "thread/start")).toBe(false);
+      if (interrupted) {
+        abort.abort("interrupted after native admission");
+      } else {
+        sendTurn("completed", [{ type: "agentMessage", id: "warm-answer", text: "Warm answer." }]);
+      }
+      const warm = await next;
+      expect(warm).toMatchObject({ terminal: { kind: interrupted ? "aborted" : "ok" } });
+      expect(warm.runtimeModelSelection).toEqual({ provider: "openai", model: nativeModel });
+      expect(warm.systemPromptReport).toMatchObject({
+        provider: "openai",
+        model: nativeModel,
+        modelProfile: secondProfile,
+      });
+      expect(second.systemPromptReport?.modelProfile).toEqual(secondProfile);
+    }
+    expect(requests.filter(({ method }) => method === "turn/start")).toHaveLength(4);
+    expect(requests.filter(({ method }) => method === "turn/interrupt")).toEqual([
+      { method: "turn/interrupt", params: { threadId: "native-thread", turnId: "turn-1" } },
+    ]);
   } finally {
     abort.abort("test cleanup");
     try {
@@ -325,3 +381,69 @@ it("attributes completed models and refreshes their selection on warm reuse", as
     }
   }
 });
+
+it.each([false, true])(
+  "reports fresh native admission only after its response (interrupted before admission: %s)",
+  async (interrupted) => {
+    const params = createParams(path.join(tempDir, "session.jsonl"), tempDir, {
+      provider: "openai",
+    });
+    const abort = new AbortController();
+    params.abortSignal = abort.signal;
+    const onAgentEvent = vi.fn();
+    params.onAgentEvent = onAgentEvent;
+    const startRequested = createDeferred<void>();
+    const admission = createDeferred<ReturnType<typeof threadStartResult>>();
+    const harness = createStartedThreadHarness(
+      async (method) => {
+        if (method === "thread/start") {
+          startRequested.resolve();
+          return await admission.promise;
+        }
+        return undefined;
+      },
+      { persistedThreads: [] },
+    );
+    const run = runCodexAppServerAttempt(params);
+    const settled = Promise.allSettled([run]);
+    try {
+      await beforeResult(startRequested.promise, run, "thread/start");
+      if (interrupted) {
+        abort.abort("interrupted before native admission");
+        const [outcome] = await settled;
+        expect(outcome).toMatchObject({
+          status: "rejected",
+          reason: { code: "CODEX_APP_SERVER_STARTUP_CANCELLED", reason: "aborted" },
+        });
+        expect(outcome).not.toHaveProperty("value");
+        expect(harness.requests.some(({ method }) => method === "turn/start")).toBe(false);
+        expect(
+          onAgentEvent.mock.calls.some(
+            ([event]) => event.stream === "lifecycle" && event.data.phase === "model",
+          ),
+        ).toBe(false);
+      } else {
+        admission.resolve(threadStartResult());
+        await run.waitForTurnAccepted();
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        const result = await run;
+        expect(result.terminal).toEqual({ kind: "ok" });
+        expect(result.systemPromptReport).toMatchObject({
+          provider: "openai",
+          model: "gpt-5.4-codex",
+          modelProfile: {
+            status: "resolved",
+            profileId: "openclaw/openai-gpt-5",
+            selectionSource: "class",
+          },
+        });
+        expect(harness.requests.filter(({ method }) => method === "thread/start")).toHaveLength(1);
+        expect(harness.requests.some(({ method }) => method === "thread/resume")).toBe(false);
+      }
+    } finally {
+      abort.abort("test cleanup");
+      harness.close();
+      await settled;
+    }
+  },
+);

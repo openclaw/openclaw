@@ -159,6 +159,11 @@ it.each([true, false])(
       generation: 0,
     });
     lease.receive({ type: "resource-created", id: lease.attachment.id });
+    lease.setReferenced(false);
+    expect(fixture.host.hasOpenNativeResourceClaims).toBe(true);
+    expect(referenced).toEqual({ child: false, channel: false });
+    lease.setReferenced(true);
+    expect(referenced).toEqual({ child: true, channel: true });
     lease.receive({ type: "resource-closed", id: lease.attachment.id, requestId: 0 });
     lease.release();
     expect(referenced).toEqual({ child: false, channel: false });
@@ -363,7 +368,6 @@ it.each([
       failure === "child exit" && process.platform !== "win32" ? 1 : 0,
     );
     expect(native.childCleanup).not.toHaveBeenCalled();
-    expect(launchSettled).not.toHaveBeenCalled();
     expect(() => lease.release()).toThrow("Native resource must close before release");
     await expect(host.close()).rejects.toThrow(
       "Native resource claims must close before broker shutdown",

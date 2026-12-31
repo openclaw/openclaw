@@ -78,9 +78,6 @@ const DesktopPanel = lazy(() => import("../components/desktop/desktop-panel-soli
 const BrowserDocument = lazy(() => import("../components/browser/browser-document.tsx"), {
   export: "BrowserDocument",
 });
-const BoardDocument = lazy(() => import("../components/board/board-document.tsx"), {
-  export: "OpenClawBoardDocument",
-});
 const ApprovalPage = lazy(() => import("../pages/approval/approval-page.tsx"), {
   export: "ApprovalPage",
 });
@@ -251,7 +248,10 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   }
 
   onSettled(() => {
-    const disconnectViewport = connectShellViewport();
+    const disconnectViewport = connectShellViewport(() => {
+      const route = context.router.getState();
+      return (route.pendingMatches[0] ?? route.matches[0])?.routeId === "chat";
+    });
     const disconnectTooltips = installTitleTooltips(host.ownerDocument);
     const embedHost = nativeEmbedHost();
     host.ownerDocument.documentElement.classList.toggle(
@@ -279,7 +279,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
         terminal: TerminalPanel,
         desktop: DesktopPanel,
         browser: BrowserDocument,
-        dashboard: BoardDocument,
+        dashboard: FocusDashboard,
       }[focusTarget.kind];
       void component.preload().catch(() => {});
     }
@@ -652,15 +652,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                 snapshot={snapshot()}
                 renderSplash={Splash}
                 renderEscape={() => <Escape label={t("dashboardDocument.close")} />}
-                renderDocument={(documentProps) => (
-                  <BoardDocument
-                    {...documentProps}
-                    gatewaySnapshot={snapshot()}
-                    sessions={context.sessions}
-                    onDocumentClose={isNativeWebChromeHost() ? null : closeDocument}
-                    ref={notifyMounted}
-                  />
-                )}
+                onClose={closeDocument}
+                onMounted={notifyMounted}
               />
             </LazyRootBoundary>
           </Match>

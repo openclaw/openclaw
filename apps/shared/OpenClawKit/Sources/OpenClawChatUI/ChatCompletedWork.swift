@@ -27,6 +27,27 @@ extension ChatTranscriptRow {
         }
     }
 
+    #if os(iOS)
+    /// Removes progress updates before rows are grouped, so one never bounds or joins the work around it.
+    /// A row the reader still sees stays, and counts as work only while its reasoning is shown.
+    static func hidingProgressUpdates(
+        in rows: [Self],
+        options: OpenClawChatDisplayOptions,
+        activeRunIDs: Set<String> = []) -> [Self]
+    {
+        rows.compactMap { row in
+            guard case var .message(message) = row, !row.startsTurn, message.recordsOnlyProgressUpdates
+            else { return row }
+            // A row that ended its run or resumed the turn still bounds the work on each side of it.
+            if !message.endsRunInFailure, !message.resumesProjectedTurn,
+               !options.isMessageVisible(message, activeRunIDs: activeRunIDs) { return nil }
+            message.presentationHidesWork = !options.contains(.reasoning) ||
+                !ChatMessageVisibleText.hasReasoning(in: message)
+            return .message(message)
+        }
+    }
+    #endif
+
     private var startsWorkTurn: Bool {
         if case let .historyDivider(divider) = self, case .projectMove = divider.kind { return true }
         return self.startsTurn
@@ -46,6 +67,9 @@ extension ChatTranscriptRow {
             switch row {
             case let .message(message): message.recordsWork || message.isNestedToolActivity
             case .completedWork: true
+            #if os(iOS)
+            case .pluginViews: false
+            #endif
             case .systemNotice, .historyDivider, .delegatedActivity: false
             }
         }) else { return rows }
@@ -84,7 +108,6 @@ extension ChatTranscriptRow {
         }
 
         return turns.enumerated().flatMap { index, turn -> [Self] in
-            let isFenced = ownership.fenced[index]
             // A handoff's closing line describes the whole request, not one run's work. Only OpenAI
             // models mark what they say between tool calls, so only their turns fold; every other
             // model's text stays where it was said (web isOpenAIWorkSegment, chat-turn-presentation.ts:219-243).
@@ -110,22 +133,24 @@ extension ChatTranscriptRow {
                         parts,
                         finished: false,
                         liveToolRunIDs: liveToolRunIDs,
-                        narratedRunID: narratedRunID,
+                        narratedRunID: index == turns.count - 1 ? narratedRunID : nil,
                         untaggedRunID: untaggedRunID,
                         onNarratedStretch: onNarratedStretch)
                 }
-                if isFenced, !liveTurns.contains(index), turn.last?.workMessage?.isFinalReply == true,
-                   terminalReplies[index] != nil || turn
-                       .contains(where: { $0.workMessage?.resumesProjectedTurn == true })
-                {
-                    // A nested turn outside an OpenAI work fold may still have consecutive, linked operations.
-                    return Self.coalescingActivityRuns(turn)
-                }
+                // Text saved beside tool calls keeps its own row; the calls group with the work after it
+                // (web coalesceToolActivityMessages, chat-tool-activity-coalesce.ts).
+                return Self.coalescingActivityRuns(turn.flatMap { row -> [Self] in
+                    guard case let .message(message) = row, !row.startsTurn,
+                          message.content.contains(where: { $0.isToolCall || $0.isToolResult })
+                    else { return [row] }
+                    return message.workPresentationParts.map(Self.message)
+                })
+                #else
+                return Self.coalescingActivityRuns(turn, finished: !liveTurns.contains(index))
                 #endif
-                return isFenced ? turn : Self.coalescingActivityRuns(turn, finished: !liveTurns.contains(index))
             }
             let continuationID = continuations[index].flatMap { turns[$0].first?.id }
-            if isFenced {
+            if ownership.fenced[index] {
                 return Self.foldingNestedWork(
                     in: turn,
                     finalIndex: finalIndexes[index],
@@ -160,11 +185,12 @@ extension ChatTranscriptRow {
         #if os(iOS)
         var parentCalls = Set<String>()
         var groupingLaunches = false
+        // Once finished, a nested call groups by its run: the dispatcher that made it has no row of its own.
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
             message.isActivityRow || (message.isNestedToolActivity &&
                 (runID(message).map(liveToolRunIDs.contains) == true ||
-                    (message.workRunID != nil && message.content
-                        .contains { $0.parentToolCallId.map(parentCalls.contains) == true })))
+                    (message.workRunID != nil && (finished || message.content
+                            .contains { $0.parentToolCallId.map(parentCalls.contains) == true }))))
         }
         #else
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
@@ -334,7 +360,8 @@ extension ChatTranscriptRow {
             // Only a later answer can put a failed result inside completed work (web :420-428).
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            // Launches and permission refusals stay beside the answers: a reader must see what started or is blocked.
+            // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
+            // started, is blocked or was reviewed.
             if canFold, cursor != finalIndex, source.foldsAsWork,
                !source.standsAlone
             {
@@ -381,6 +408,9 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
+            #if os(iOS)
+            case .pluginViews: []
+            #endif
             case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where !message.isForwardedTurnBoundary {
@@ -428,18 +458,22 @@ extension ChatTranscriptRow {
         let parts = (start...end).flatMap { cursor -> [(row: Self, kind: ChatWorkPartKind)] in
             let row = turn[cursor]
             guard let source = row.workMessage else { return [(row, .visible)] }
-            guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity),
-                  !source.standsAlone else { return [(row, .visible)] }
+            guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity) else {
+                return [(row, .visible)]
+            }
+            let standsAlone = source.standsAlone
             if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
                !source.content.contains(where: \.isWorkContent) { return [] }
-            if let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
+            if !standsAlone, let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
                source.hasWorkReplyContent, source.foldsAsWork
             {
                 return [(row, .work)]
             }
             let canFold = (finalIndex.map { cursor < $0 } ?? true) || !source.hasUnresolvedWork
+            // A standalone operation keeps its content position: narration around it still reads in order.
             return source.workPresentationParts.map { message in
-                let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork ? .work : .visible
+                let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork &&
+                    !(standsAlone && message.standsAlone) ? .work : .visible
                 return (.message(message), kind)
             }
         }
@@ -601,6 +635,9 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
+            #if os(iOS)
+            case .pluginViews: []
+            #endif
             case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where message.role.lowercased() == "assistant" &&
@@ -729,7 +766,10 @@ extension OpenClawChatMessage {
 
     /// A tool call or result, or a reasoning step: what makes a fold worth showing.
     fileprivate var recordsWork: Bool {
-        ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
+        #if os(iOS)
+        if self.presentationHidesWork { return false }
+        #endif
+        return ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
             self.content.contains(where: \.isWorkContent)
     }
 
@@ -752,6 +792,11 @@ extension OpenClawChatMessage {
               self.hasWorkReplyContent else { return false }
         let phase = self.workPhase
         return phase != "commentary" && (phase != nil || !self.stoppedForToolUse)
+    }
+
+    /// A saved `aborted` stop reason alone is ambiguous: ACP and embedded runs store timeouts that way too.
+    var isInterruptedReply: Bool {
+        self.role.lowercased() == "assistant" && self.isOwnerAborted
     }
 
     /// The row that ended its run in failure: an error, or an interruption by its owner, a cancel,

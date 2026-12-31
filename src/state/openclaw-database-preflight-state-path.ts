@@ -4,7 +4,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import type { SqliteSchemaIssue } from "../infra/sqlite-schema-contract.js";
 import {
   createNewerSqliteSchemaVersionError,
@@ -17,6 +16,7 @@ import type {
   DeferredStateSchemaPublication,
   OpenClawStateSchemaPreflightResult,
 } from "./openclaw-database-preflight.types.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -83,7 +83,10 @@ export async function preflightOpenClawStateDatabasePath(
       foundVersion > OPENCLAW_STATE_SCHEMA_VERSION
         ? foundVersion
         : readStateSchemaContentVersion(database);
-    if (contentVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (
+      contentVersion > OPENCLAW_STATE_SCHEMA_VERSION &&
+      contentVersion !== WITHDRAWN_STATE_SCHEMA_VERSION
+    ) {
       try {
         ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
       } catch {}
@@ -97,9 +100,11 @@ export async function preflightOpenClawStateDatabasePath(
         ).message,
       });
     }
-    assertSqliteIntegrity(database, resolvedPath);
     ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
-    if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (
+      readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION ||
+      contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
+    ) {
       return result("migration-required", { requiresWrite: true });
     }
     if (foundVersion < contentVersion) {

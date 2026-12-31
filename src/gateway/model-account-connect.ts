@@ -9,6 +9,7 @@ import type {
   UsersSelectModelAccountResult,
   UsersUnlinkAuthProfileResult,
 } from "../../packages/gateway-protocol/src/schema/users.js";
+import { personalSignInChanges } from "../agents/auth-profiles/personal-store.js";
 import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
 import {
   ensureAuthProfileStoreWithoutExternalProfiles,
@@ -139,6 +140,9 @@ export function createModelAccountConnectService(options: {
   getConfig: () => OpenClawConfig;
   onChanged?: () => void;
 }) {
+  const stopSignInChanges = options.onChanged
+    ? personalSignInChanges.subscribe(options.onChanged)
+    : undefined;
   const operations = new Map<string, ConnectOperation>();
   let stopped = false;
   const pendingWrites = new Set<Promise<unknown>>();
@@ -307,6 +311,7 @@ export function createModelAccountConnectService(options: {
   };
   const beginClose = () => {
     stopped = true;
+    stopSignInChanges?.();
     for (const operation of operations.values()) {
       if (operation.settlement) {
         operation.session?.cancel();

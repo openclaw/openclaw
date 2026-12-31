@@ -8,7 +8,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Control UI cyber policy notices" });
 
 suite.define(() => {
-  it("shows provider policy above the composer without sending another request", async () => {
+  it("keeps provider status in the composer but moves policy errors outside it", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, { historyMessages: [] });
       await page.goto(`${suite.server.baseUrl}chat`);
@@ -40,7 +40,8 @@ suite.define(() => {
         });
       await emitNotice(1, "buffering");
       await expect.poll(() => notice.textContent()).toContain("Cyber safety review");
-      const noticeNode = await notice.elementHandle();
+      const composerNotice = page.locator(".chat-footer .chat-provider-policy-notice");
+      expect(await composerNotice.count()).toBe(1);
       expect(await notice.getAttribute("role")).toBe("status");
       await expect
         .poll(async () => {
@@ -78,7 +79,10 @@ suite.define(() => {
       await emitNotice(2, "blocked");
       await expect.poll(() => notice.textContent()).toContain("Response blocked");
       expect(await notice.getAttribute("role")).toBe("alert");
-      expect(await notice.evaluate((element, first) => element === first, noticeNode)).toBe(true);
+      expect(await composerNotice.count()).toBe(0);
+      expect(
+        await page.locator(".chat-conversation-notices .chat-provider-policy-notice").count(),
+      ).toBe(1);
       await emitNotice(3, "cleared");
       expect(await notice.textContent()).toContain("Response blocked");
       if (artifactDir) {

@@ -20,6 +20,7 @@ import type {
 } from "../plugins/manifest-command-aliases.runtime.js";
 import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./argv-invocation.js";
 import { isSimpleCommandHelpInvocation, rewriteUpdateFlagArgv } from "./argv.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import {
   resolveCliCommandPathPolicy,
   resolveCliNetworkProxyPolicy,
@@ -33,8 +34,8 @@ import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors
 import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
 import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
 
-export const TUI_REQUIRES_TTY =
-  "OpenClaw TUI needs an interactive TTY. Use `openclaw agent --local ...` for automation.";
+export const formatTuiRequiresTty = () =>
+  `OpenClaw TUI needs an interactive TTY. Use \`${formatRecoveryCommand("openclaw agent --local ...")}\` for automation.`;
 
 export function requireInteractiveTty(message: string): boolean {
   if (process.stdin.isTTY && process.stdout.isTTY) {
@@ -68,7 +69,23 @@ export async function loadCliStartupDotEnv(
   }
 }
 
-export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
+export function shouldLoadCliStartupDotEnv(
+  invocation: ReturnType<typeof resolveCliArgvInvocation>,
+  opts: { loadGlobalEnv: boolean; offlineSetup: boolean; env?: NodeJS.ProcessEnv },
+): boolean {
+  return (
+    !invocation.hasHelpOrVersion &&
+    invocation.commandPath[0] !== "database" &&
+    !opts.offlineSetup &&
+    !isAgentExecInvocation(invocation.commandPath) &&
+    shouldLoadCliDotEnv(opts.loadGlobalEnv, opts.env)
+  );
+}
+
+export function shouldLoadCliDotEnv(
+  loadGlobalEnv: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   const cwd = tryProcessCwd();
   if (cwd && existsSync(path.join(cwd, ".env"))) {
     return true;
@@ -76,11 +93,11 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
   if (!loadGlobalEnv) {
     return false;
   }
-  const stateEnvPath = path.join(resolveStateDir(), ".env");
+  const stateEnvPath = path.join(resolveStateDir(env), ".env");
   if (existsSync(stateEnvPath)) {
     return true;
   }
-  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir());
+  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir(env));
   return gatewayEnvPath !== undefined && existsSync(gatewayEnvPath);
 }
 
@@ -125,7 +142,7 @@ export function isGatewayRunFastPathArgv(argv: string[]): boolean {
   return sawGateway;
 }
 
-export function isAgentExecInvocation(commandPath: string[]): boolean {
+function isAgentExecInvocation(commandPath: string[]): boolean {
   return commandPath[0] === "agent" && commandPath[1] === "exec";
 }
 
@@ -202,20 +219,19 @@ export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
 } {
   if (target.kind === "remote-gateway-inference") {
     return {
-      ttyMessage:
-        "Remote Gateway inference setup needs an interactive TTY. Re-run `openclaw` in a terminal connected to this Gateway.",
+      ttyMessage: `Remote Gateway inference setup needs an interactive TTY. Re-run \`${formatRecoveryCommand("openclaw")}\` in a terminal connected to this Gateway.`,
       startProxy: false,
     };
   }
   if (target.kind === "onboarding") {
     return {
       ttyMessage: target.classic
-        ? "OpenClaw config is invalid. Run `openclaw doctor --fix` before onboarding."
-        : "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation.",
+        ? `OpenClaw config is invalid. Run \`${formatRecoveryCommand("openclaw doctor --fix")}\` before onboarding.`
+        : `Onboarding needs an interactive TTY. Use \`${formatRecoveryCommand("openclaw onboard --non-interactive --accept-risk ...")}\` for automation.`,
       startProxy: true,
     };
   }
-  return { ttyMessage: TUI_REQUIRES_TTY, startProxy: target.local };
+  return { ttyMessage: formatTuiRequiresTty(), startProxy: target.local };
 }
 
 export function isDebugProxyCaptureEnvEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -288,12 +304,12 @@ export function resolveMissingPluginCommandMessage(
       return (
         `The \`openclaw ${normalizedPluginId}\` command is provided by the ` +
         `"${parentPluginId}" plugin, but that bundled plugin is disabled by default. Run ` +
-        `\`openclaw plugins enable ${parentPluginId}\` to enable that CLI surface.`
+        `\`${formatRecoveryCommand(`openclaw plugins enable ${parentPluginId}`)}\` to enable that CLI surface.`
       );
     }
     if (commandAlias.kind === "runtime-slash") {
       const cliHint = commandAlias.cliCommand
-        ? `Use \`openclaw ${commandAlias.cliCommand}\` for related CLI operations, or `
+        ? `Use \`${formatRecoveryCommand(`openclaw ${commandAlias.cliCommand}`)}\` for related CLI operations, or `
         : "Use ";
       return (
         `"${normalizedPluginId}" is a runtime slash command (/${normalizedPluginId}), not a CLI command. ` +
@@ -320,13 +336,13 @@ export function resolveMissingPluginCommandMessage(
         return (
           `"${normalizedPluginId}" may be provided by the "${toolOwner.pluginId}" plugin ` +
           `as an agent tool, not a CLI subcommand. ` +
-          "Run `openclaw --help` to see available CLI subcommands."
+          `Run \`${formatRecoveryCommand("openclaw --help")}\` to see available CLI subcommands.`
         );
       }
       return (
         `"${normalizedPluginId}" is an agent tool available from the "${toolOwner.pluginId}" plugin, ` +
         `not a CLI subcommand. Use it from an agent turn (model tool-use), not the CLI. ` +
-        "Run `openclaw --help` to see available CLI subcommands."
+        `Run \`${formatRecoveryCommand("openclaw --help")}\` to see available CLI subcommands.`
       );
     }
   }

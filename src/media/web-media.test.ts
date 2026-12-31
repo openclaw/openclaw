@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { expectDefined } from "@openclaw/normalization-core";
+import JSZip from "jszip";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer, createTinyJpegBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -26,6 +27,13 @@ type MediaOptions = Exclude<Parameters<typeof media.loadWebMedia>[1], number | u
 const suiteDirs = useAutoCleanupTempDirTracker(afterAll);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const TINY_PNG = createSolidPngBuffer(1, 1, { r: 255, g: 255, b: 255 });
+const GIT_DIFF =
+  "diff --git a/src/app.ts b/src/app.ts\nindex 1111111..2222222 100644\n" +
+  "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-const port = 80;\n+const port = 8080;\n";
+const FORMAT_PATCH_HEADER =
+  "From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\n" +
+  "From: Example Dev <dev@example.com>\nSubject: [PATCH] Use port 8080\n\n---\n";
+const CP932_CSV = Buffer.from("934597762c8be08a7a0d0a95db8caf97bf2c3130300d0a", "hex");
 const IMAGE_MODELS = [
   { maxSidePx: 32, preferredSidePx: 32 },
   { maxSidePx: 64, preferredSidePx: 64 },
@@ -421,14 +429,50 @@ describe("loadWebMedia", () => {
     ["notes.txt", ",,,,,,,,,,\n", "text/plain"],
     ["legacy.csv", Buffer.from("caf\xe9,ni\xf1o\n", "latin1"), "text/csv"],
     ["report.html", "<!doctype html><title>Report</title><h1>Report</h1>\n", "text/html"],
+    ["fix.diff", GIT_DIFF, "text/x-diff"],
+    ["0001-fix.patch", `${FORMAT_PATCH_HEADER}${GIT_DIFF}`, "text/x-diff"],
+    ["color.diff", "\u001b[32m+a\u001b[m\n\u001b[31m-b\u001b[m\n".repeat(40), "text/x-diff"],
+    ["feed.diff", `${GIT_DIFF}${"+\f\n-\f\n".repeat(40)}`, "text/x-diff"],
+    ["crlf.PATCH", `\ufeff${GIT_DIFF.replaceAll("\n", "\r\n")}`, "text/x-diff"],
+    ["japanese.csv", CP932_CSV, "text/csv"],
+    ["mostly-ascii.csv", Buffer.from("612c620d0a81402c310d0a", "hex"), "text/csv"],
+    [
+      "quoted.CSV",
+      Buffer.from(
+        "934597762c8be08a7a0d0a228a948eae89ef8ed02c938c8b9e222c3130300d0a2296bc8fcc222294f58d6c0a91b182ab222c3230300d0a",
+        "hex",
+      ),
+      "text/csv",
+    ],
+    [
+      "markup.csv",
+      Buffer.from(
+        "934597762c90e096be0d0a95db8caf97bf2c223c626f64793e8fa495698fda8dd73c2f626f64793e220d0a",
+        "hex",
+      ),
+      "text/csv",
+    ],
+    ["markup-utf8.csv", '摘要,説明\r\n保険料,"<body>商品詳細</body>"\r\n', "text/csv"],
   ] as const)("allows validated host-read %s", async (name, body, contentType) => {
-    const result = await loadWithHostRead(await writeFile(name, body));
+    const file = await writeFile(name, body);
+    const result = await loadWithHostRead(file);
     expect(result).toMatchObject({ kind: "document", contentType });
+    expect(result.buffer).toEqual(await fs.readFile(file));
+  });
+
+  it("keeps byte-verified ZIP data named .patch on the ZIP path", async () => {
+    const zip = new JSZip();
+    zip.file("update.bin", "payload");
+    const body = await zip.generateAsync({ type: "nodebuffer" });
+    const result = await loadWithHostRead(await writeFile("update.patch", body));
+    expect(result).toMatchObject({ kind: "document", contentType: "application/zip" });
   });
 
   it.each([
     ["debug.log", "plain text\n"],
     ["secret.pdf", "secret"],
+    ["binary.patch", Buffer.concat([Buffer.from(GIT_DIFF), Buffer.from([0x00, 0xff, 0x10, 0x80])])],
+    ["latin1.diff", Buffer.from(`${GIT_DIFF}+caf\u00e9\n`, "latin1")],
     ["report.html", "status,value\nok,1\n"],
     [
       "prefix-tail.csv",
@@ -439,6 +483,23 @@ describe("loadWebMedia", () => {
     ],
     ["bom-binary.csv", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.alloc(9000, 0xff)])],
     ["alternating-high.csv", Buffer.alloc(9000, Buffer.from([0x41, 0xff]))],
+    ["cp932.txt", CP932_CSV],
+    ["cp932.json", CP932_CSV],
+    ["truncated-cp932.csv", Buffer.concat([CP932_CSV, Buffer.from([0x81])])],
+    ["cp932-control.csv", Buffer.concat([CP932_CSV, Buffer.from([0x00])])],
+    ["renamed-image.csv", TINY_PNG],
+    [
+      "cp932-ragged.csv",
+      Buffer.from("934597762c8be08a7a0d0a95db8caf97bf2c3130302c3230300d0a", "hex"),
+    ],
+    [
+      "cp932-open-quote.csv",
+      Buffer.from("934597762c8be08a7a0d0a2295db8caf97bf2c3130300d0a", "hex"),
+    ],
+    [
+      "cp932-quote-tail.csv",
+      Buffer.from("934597762c8be08a7a0d0a2295db8caf97bf22782c3130300d0a", "hex"),
+    ],
   ] as const)("rejects unsafe host-read document %s", async (name, body) => {
     if (name === "prefix-tail.csv") {
       expect(body.length - 4).toBeGreaterThan(8192);
@@ -642,5 +703,105 @@ describe("loadWebMedia", () => {
         ),
       ),
     ).rejects.toThrow(/exceeds maxBytes/);
+  });
+
+  const tricklingRemoteFetch = (onCancel: () => void) =>
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (signal?.aborted) {
+              controller.error(signal.reason);
+              return;
+            }
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                controller.error(signal.reason);
+              },
+              { once: true },
+            );
+            const drip = () => {
+              controller.enqueue(new Uint8Array([1]));
+              timer = setTimeout(drip, 5_000);
+            };
+            timer = setTimeout(drip, 5_000);
+          },
+          cancel() {
+            clearTimeout(timer);
+            onCancel();
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/octet-stream" } },
+      );
+    });
+  const tricklingRemoteOptions = (
+    fetchImpl: ReturnType<typeof tricklingRemoteFetch>,
+    overrides: MediaOptions = {},
+  ): MediaOptions => ({
+    fetchImpl,
+    ssrfPolicy: { allowedHostnames: ["example.test"] },
+    maxBytes: 5 * 1024 * 1024,
+    readIdleTimeoutMs: 10_000,
+    ...overrides,
+  });
+
+  it("bounds a trickling remote load when the caller passes bodyTimeoutMs", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const fetchImpl = tricklingRemoteFetch(() => {
+        canceled = true;
+      });
+      const result = media
+        .loadWebMediaRaw(
+          "https://example.test/slow.jpg",
+          tricklingRemoteOptions(fetchImpl, { bodyTimeoutMs: 15 * 60_000 }),
+        )
+        .catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 5_000);
+
+      await expect(result).resolves.toBeInstanceOf(Error);
+      expect(canceled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a trickling remote load unbounded when the caller passes no budget", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const fetchImpl = tricklingRemoteFetch(() => {
+        canceled = true;
+      });
+      const controller = new AbortController();
+      const result = media
+        .loadWebMediaRaw(
+          "https://example.test/slow.jpg",
+          tricklingRemoteOptions(fetchImpl, { requestInit: { signal: controller.signal } }),
+        )
+        .catch((error: unknown) => error);
+
+      // Well past the 15-minute interactive-tool default: the loader adds no cap of its
+      // own, so channel sends and SDK plugins keep their idle-only transfer contract.
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      let settled = false;
+      void result.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      expect(canceled).toBe(false);
+
+      controller.abort(new Error("caller stopped"));
+      await expect(result).resolves.toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

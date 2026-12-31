@@ -163,7 +163,6 @@ function sharingFixture(state: OpenClawTestState, authorizations: DisposableStac
       return {
         scope,
         shared,
-        identityId,
         capture: async (
           method = "chat.send",
           expectedTarget?: Request["expectedTarget"],

@@ -1,5 +1,5 @@
 import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
-import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
+import { resolveAgentOperationAgentId } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   getActiveMemoryProvider,
   isActiveMemoryProviderNative,
@@ -30,7 +30,7 @@ export function resolveActiveMemoryAgentId(params: SharedMemoryCaller): string |
       config: params.appConfig,
     });
   }
-  return resolveDefaultAgentId(params.appConfig);
+  return resolveAgentOperationAgentId(params.appConfig);
 }
 
 export async function usesNativeMemoryProvider(params: SharedMemoryCaller): Promise<boolean> {
@@ -70,8 +70,9 @@ export async function withActiveMemoryProvider<T>(
     if (params.appConfig && agentId) {
       try {
         result = await getActiveMemoryProvider({ cfg: params.appConfig, agentId, context });
-      } catch {
+      } catch (error) {
         context.assertCurrent();
+        result = { provider: null, error: String(error) };
       }
     }
     value = await action(result);

@@ -306,6 +306,7 @@ enum ActivityPillsFixture {
         case "running":
             sessions[0].hasActiveRun = true
             sessions[0].activeRunIds = ["fixture-run-main"]
+            if ScreenshotFixtureMode.queueMenuOutbox != nil { sessions[0].effectiveQueueMode = "steer" }
         case "failed": sessions[0].status = "failed"
         case "stopped": sessions[0].status = "aborted"
         default: break

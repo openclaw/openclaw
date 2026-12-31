@@ -1,8 +1,10 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveNativeModelPrimary } from "./agent-scope.js";
+import { hasConfiguredProviderModelRef } from "./configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -251,6 +253,71 @@ function resolveUtilityRefs(params: {
     });
     return { raw, split, resolved };
   });
+}
+
+export function utilitySelectionInputs(
+  cfg: OpenClawConfig,
+  agentId: string | undefined,
+  setting: ReturnType<typeof readUtilityModelSetting>,
+  providerFallback: string,
+) {
+  if (setting.kind === "disabled" || !setting.fallbacks.length) {
+    return undefined;
+  }
+  const explicit = setting.kind === "explicit";
+  const refs = resolveUtilityRefs({
+    cfg,
+    agentId,
+    providerFallback,
+    plugins: undefined,
+    raws: explicit ? [setting.modelRef, ...setting.fallbacks] : setting.fallbacks,
+  });
+  const keys = new Set(
+    refs.map(({ resolved, split }) => {
+      if (!resolved) {
+        return undefined;
+      }
+      const key = buildModelCatalogRef(resolved.ref.provider, resolved.ref.model);
+      return explicit ? key : JSON.stringify([key, split.profile]);
+    }),
+  );
+  return explicit ? keys : [...keys];
+}
+
+export function declaredUtilityTargets(
+  cfg: OpenClawConfig,
+  ids: readonly (string | undefined)[],
+  plugins: PluginMetadataSnapshot["plugins"] | undefined,
+) {
+  const automatic = ids.filter((id) => readUtilityModelSetting(cfg, id).kind === "auto");
+  if (!automatic.length) {
+    return [];
+  }
+  const targets = [];
+  for (const plugin of plugins ?? []) {
+    for (const [provider, declaration] of Object.entries(plugin.modelCatalog?.providers ?? {})) {
+      const raws = [
+        declaration.defaultUtilityModel,
+        ...Object.values(declaration.defaultUtilityModels ?? {}),
+      ]
+        .flatMap((id) => (id?.trim() ? [`${provider}/${id.trim()}`] : []))
+        .filter((raw) => !hasConfiguredProviderModelRef(cfg, raw, true));
+      if (!raws.length) {
+        continue;
+      }
+      for (const agentId of automatic) {
+        const refs = resolveUtilityRefs({
+          cfg,
+          agentId,
+          raws,
+          plugins,
+          providerFallback: provider,
+        });
+        targets.push(refs.map(({ resolved }) => resolved?.ref));
+      }
+    }
+  }
+  return targets;
 }
 
 export function selectUtilityModel(params: UtilityModelSelectionParams): UtilityModelSelection {

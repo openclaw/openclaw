@@ -95,12 +95,6 @@
   line-height: 1.45;
 }
 
-.cron-error-details pre,
-.cron-run-entry__error {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .cron-error--clamped,
 .cron-run-entry:not(.cron-run-entry--expanded) .cron-run-entry__summary {
   display: -webkit-box;
@@ -168,7 +162,8 @@
   transition: color var(--duration-fast) var(--ease-out);
 }
 
-.cron-back:hover {
+.cron-back:hover,
+.cron-form-status__link:hover {
   color: var(--text-strong);
 }
 
@@ -204,7 +199,8 @@
   overflow-wrap: anywhere;
 }
 
-.cron-detail-meta {
+.cron-detail-meta,
+.cron-failure-details__line {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -221,6 +217,10 @@
   font-size: var(--control-ui-text-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.cron-detail-description .btn {
+  margin: var(--space-1);
 }
 
 .cron-detail-sub {
@@ -598,13 +598,6 @@
   font-size: 13.5px;
 }
 
-.cron-failure-details__line {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
 .cron-failure-details__dot {
   flex: 0 0 auto;
   width: 7px;
@@ -875,10 +868,6 @@ details[open] > .cron-advanced__summary > svg {
   cursor: var(--cursor-action);
 }
 
-.cron-form-status__link:hover {
-  color: var(--text-strong);
-}
-
 .cron-editor-actions {
   display: flex;
   align-items: center;
@@ -935,6 +924,20 @@ details[open] > .cron-advanced__summary > svg {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+
+.cron-review-offer__details {
+  margin-top: var(--space-2);
+}
+
+.cron-review-offer__details pre {
+  max-height: 320px;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  white-space: pre-wrap;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--border) 25%, transparent);
 }
 
 .cron-condition-activity {
@@ -1235,6 +1238,8 @@ details[open] > .cron-advanced__summary > svg {
 
 .cron-run-entry__error {
   color: var(--muted-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .cron-run-entry__details {
@@ -1376,7 +1381,8 @@ details[open] > .cron-advanced__summary > svg {
 }
 
 .cron-sentence__part:hover,
-.cron-sentence__part[aria-expanded="true"] {
+.cron-sentence__part[aria-expanded="true"],
+.cron-sentence__choice:hover {
   background: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
@@ -1423,10 +1429,6 @@ details[open] > .cron-advanced__summary > svg {
   font-size: 13px;
   text-align: start;
   cursor: var(--cursor-action);
-}
-
-.cron-sentence__choice:hover {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
 .cron-sentence__choice[aria-pressed="true"] {

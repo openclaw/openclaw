@@ -18,6 +18,7 @@ import {
   runUntilCompleted,
   testing,
 } from "./code-mode.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult } from "./tools/common.js";
@@ -47,10 +48,8 @@ it("retains command admission through Code Mode disposal, not detached external 
       sessionKey: target.sessionKey,
       runId: successorRunId,
     });
-    const rawStarted = createDeferred();
-    const releaseRaw = createDeferred();
-    const cleanupStarted = createDeferred();
-    const releaseCleanup = createDeferred();
+    const rawGate = createEnteredGate();
+    const cleanupGate = createEnteredGate();
     const waiting = createDeferred();
     const successorPrepared = createDeferred();
     const events: string[] = [];
@@ -61,8 +60,7 @@ it("retains command admission through Code Mode disposal, not detached external 
     const lifecycle = vi.spyOn(harness.subscription, "runToolLifecycle");
     const held = pluginToolWithExecute("held_target", "Ignore cancellation", async () => {
       rawWork = (async () => {
-        rawStarted.resolve();
-        await releaseRaw.promise;
+        await rawGate.hold();
         events.push("raw:settled");
         return jsonResult({ late: true });
       })();
@@ -117,12 +115,11 @@ it("retains command admission through Code Mode disposal, not detached external 
               const dispose = owner.continuation.dispose.bind(owner.continuation);
               vi.spyOn(owner.continuation, "dispose").mockImplementation(async () => {
                 events.push("cleanup:start");
-                cleanupStarted.resolve();
-                await releaseCleanup.promise;
+                await cleanupGate.hold();
                 await dispose();
                 events.push("cleanup:settled");
               });
-              await withinTest(rawStarted.promise, signal);
+              await withinTest(rawGate.entered, signal);
               const result = expectDefined(harness.tools[1], "wait").execute(
                 "first-wait",
                 { runId: parked.runId },
@@ -146,7 +143,7 @@ it("retains command admission through Code Mode disposal, not detached external 
       });
       void first.catch(() => {});
       await withinTest(waiting.promise, signal);
-      await withinTest(cleanupStarted.promise, signal);
+      await withinTest(cleanupGate.entered, signal);
       expect(events).toEqual(["command:cancel", "cleanup:start"]);
 
       next = execute(successorRunId, () =>
@@ -162,7 +159,7 @@ it("retains command admission through Code Mode disposal, not detached external 
       expect(effect.execute).not.toHaveBeenCalled();
       expect(createGatewayActiveWorkSnapshot().counts.sessionAdmissions).toBe(1);
 
-      releaseCleanup.resolve();
+      cleanupGate.release();
       expect(await withinTest(first, signal)).toMatchObject({ status: "failed", code: "aborted" });
       expect(await withinTest(next, signal)).toMatchObject({
         status: "completed",
@@ -175,7 +172,7 @@ it("retains command admission through Code Mode disposal, not detached external 
       expect(events.indexOf("cleanup:settled")).toBeLessThan(events.indexOf("successor:effect"));
 
       const publishedUpdates = updates.mock.calls.length;
-      releaseRaw.resolve();
+      rawGate.release();
       await withinTest(expectDefined(rawWork, "raw implementation"), signal);
       await Promise.allSettled(lifecycle.mock.results.map((result) => result.value));
       expect(held.execute).toHaveBeenCalledOnce();
@@ -185,8 +182,8 @@ it("retains command admission through Code Mode disposal, not detached external 
       expect([testing.activeRuns.size, testing.resumingRunIds.size]).toEqual([0, 0]);
     } finally {
       try {
-        releaseCleanup.resolve();
-        releaseRaw.resolve();
+        cleanupGate.release();
+        rawGate.release();
         harness.runAbortController.abort();
         harness.dispose();
         clearToolSearchCatalog(successor.ctx);

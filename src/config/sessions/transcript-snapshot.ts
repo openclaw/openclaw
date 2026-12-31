@@ -2,7 +2,6 @@ import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   freezeJsonSnapshot,
-  freezeTrustedJsonSnapshot,
   freezeTrustedTranscriptJsonTree,
   isDeeplyFrozenPlainData,
 } from "../../shared/immutable-data.js";
@@ -53,7 +52,15 @@ export function freezeTranscriptSnapshot<
     for (const map of [snapshot.opaqueParents, snapshot.parents, snapshot.firstKeptRanges]) {
       Object.freeze(Object.defineProperties(map, immutableMapMethods));
     }
-    freezeTrustedJsonSnapshot(snapshot.cacheTtlProjectionPrefixes);
+    const prefixes = snapshot.cacheTtlProjectionPrefixes;
+    if (prefixes) {
+      for (const prefix of prefixes) {
+        Object.freeze(prefix.anchorIds);
+        Object.freeze(prefix.entries);
+        Object.freeze(prefix);
+      }
+      Object.freeze(prefixes);
+    }
   } else {
     Object.freeze(snapshot.eventJson);
     Object.freeze(snapshot.eventSeqs);

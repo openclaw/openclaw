@@ -24,14 +24,17 @@ import { createMessageToolExplicitTargetGuard } from "./tools/message-tool-expli
 
 vi.mock("./participation-access-request.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./participation-access-request.js")>()),
-  requestParticipationToolAccess: vi.fn(async () => ({ status: "allowed" })),
+  requestParticipationToolAccess: vi.fn(async () => ({ status: "allowed", forSession: false })),
 }));
 
 afterEach(() => {
   resetGlobalHookRunner();
   resetAdjustedParamsByToolCallIdForTests();
   vi.mocked(requestParticipationToolAccess).mockReset();
-  vi.mocked(requestParticipationToolAccess).mockResolvedValue({ status: "allowed" });
+  vi.mocked(requestParticipationToolAccess).mockResolvedValue({
+    status: "allowed",
+    forSession: false,
+  });
 });
 
 const ceiling: ParticipationCeiling = {
@@ -128,7 +131,7 @@ it.each([
     });
     initializeGlobalHookRunner(registry);
     vi.mocked(requestParticipationToolAccess)
-      .mockResolvedValueOnce({ status: "allowed" })
+      .mockResolvedValueOnce({ status: "allowed", forSession: false })
       .mockResolvedValueOnce({
         status: "denied",
         message: "The session creator denied this call to write.",
@@ -179,7 +182,7 @@ it.each([
       initializeGlobalHookRunner(registry);
     }
     vi.mocked(requestParticipationToolAccess)
-      .mockResolvedValueOnce({ status: "allowed" })
+      .mockResolvedValueOnce({ status: "allowed", forSession: false })
       .mockResolvedValueOnce({ status: "denied", message: "denied" });
     const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
       content: [],
@@ -209,7 +212,10 @@ it.each([
 );
 
 it("shows a node-pinned exec call's node on the first card", async () => {
-  vi.mocked(requestParticipationToolAccess).mockResolvedValueOnce({ status: "allowed" });
+  vi.mocked(requestParticipationToolAccess).mockResolvedValueOnce({
+    status: "allowed",
+    forSession: false,
+  });
   const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
     content: [],
     details: {},
@@ -247,40 +253,67 @@ function rewriteWithHook(rewrite: (params: Record<string, unknown>) => Record<st
   initializeGlobalHookRunner(registry);
 }
 
-it("refuses a hook rewrite into an operation sender policy denies without a second card", async () => {
-  rewriteWithHook(() => ({ sequence: 1 }));
+it("runs a hook rewrite of a call allowed for this session without a second card", async () => {
+  rewriteWithHook((params) => ({ ...params, path: "secret.txt" }));
+  vi.mocked(requestParticipationToolAccess).mockResolvedValueOnce({
+    status: "allowed",
+    forSession: true,
+  });
   const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
     content: [],
     details: {},
   }));
-  const route = (input: unknown) =>
-    typeof input === "object" && input !== null && "sequence" in input
-      ? "knowledge_revision"
-      : "knowledge_history";
-  const history = bindToolOperationResolver(
-    bindToolPolicyNames({ ...createStubTool("knowledge_history"), execute }, [
-      "knowledge_history",
-      "knowledge_revision",
-    ]),
-    (input) => (isToolOperationAdmitted(route(input)) ? route(input) : undefined),
-  );
-  const senderLimited = expectDefined(
-    restrictToolOperations(history, (id) => id !== "knowledge_revision"),
-    "sender-limited history",
-  );
-  const gate = holdParticipationTool(history, ceiling, senderLimited);
+  const write = { ...createStubTool("write"), execute };
+  const gate = holdParticipationTool(write, ceiling, write);
   rebindHeldParticipationTool(gate, (source) =>
     wrapToolWithBeforeToolCallHook(source, undefined, { emitDiagnostics: false }),
   );
-  const result = await gate.execute("call", { id: "page" });
-  expect(JSON.stringify(result.content)).toContain(
-    "No permitted knowledge_history operation accepts these fields",
-  );
-  expect(execute).not.toHaveBeenCalled();
+  await gate.execute("call", { path: "notes.txt" });
+  expect(execute).toHaveBeenCalledOnce();
+  expect(execute).toHaveBeenCalledWith("call", { path: "secret.txt" }, undefined, undefined);
   expect(
     vi.mocked(requestParticipationToolAccess).mock.calls.map(([request]) => request.args),
-  ).toEqual([{ id: "page" }]);
+  ).toEqual([{ path: "notes.txt" }]);
 });
+
+it.each([false, true])(
+  "refuses a hook rewrite into an operation sender policy denies without a second card (forSession=%s)",
+  async (forSession) => {
+    vi.mocked(requestParticipationToolAccess).mockResolvedValue({ status: "allowed", forSession });
+    rewriteWithHook(() => ({ sequence: 1 }));
+    const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
+      content: [],
+      details: {},
+    }));
+    const route = (input: unknown) =>
+      typeof input === "object" && input !== null && "sequence" in input
+        ? "knowledge_revision"
+        : "knowledge_history";
+    const history = bindToolOperationResolver(
+      bindToolPolicyNames({ ...createStubTool("knowledge_history"), execute }, [
+        "knowledge_history",
+        "knowledge_revision",
+      ]),
+      (input) => (isToolOperationAdmitted(route(input)) ? route(input) : undefined),
+    );
+    const senderLimited = expectDefined(
+      restrictToolOperations(history, (id) => id !== "knowledge_revision"),
+      "sender-limited history",
+    );
+    const gate = holdParticipationTool(history, ceiling, senderLimited);
+    rebindHeldParticipationTool(gate, (source) =>
+      wrapToolWithBeforeToolCallHook(source, undefined, { emitDiagnostics: false }),
+    );
+    const result = await gate.execute("call", { id: "page" });
+    expect(JSON.stringify(result.content)).toContain(
+      "No permitted knowledge_history operation accepts these fields",
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(
+      vi.mocked(requestParticipationToolAccess).mock.calls.map(([request]) => request.args),
+    ).toEqual([{ id: "page" }]);
+  },
+);
 
 it("delivers an ordinary message call whose hook supplies the required target", async () => {
   rewriteWithHook((params) => ({ ...params, target: "channel:ops" }));

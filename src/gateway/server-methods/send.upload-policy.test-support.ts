@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
 import { assertOutboundHandoffCurrent } from "../../infra/outbound/deliver-handoff.js";
@@ -159,22 +160,20 @@ export function registerSendUploadPolicyTests({
         fixture.plugin.config.listAccountIds = () => ["primary", "secondary"];
         fixture.plugin.config.defaultAccountId = () => defaultAccountId;
         fixture.plugin.config.resolveAccount = (_cfg, accountId) => ({ accountId, enabled: true });
-        const entered = createDeferred();
-        const release = createDeferred();
+        const gate = createEnteredGate();
         const acceptedSend = vi.fn();
         const accepted = async (params: { assertDirectAdapterHandoff?: () => void }) => {
           assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
           acceptedSend();
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
         };
         await fixture.mockAdapter(accepted, false);
         const first = fixture.invoke({ viaRouter: true });
         try {
-          await Promise.race([entered.promise, first]);
+          await Promise.race([gate.entered, first]);
           expect(acceptedSend).toHaveBeenCalledTimes(1);
           if (!inflight) {
-            release.resolve();
+            gate.release();
             expect((await first)[0]).toBe(true);
           }
           const files = await fs.readdir(fixture.outboundDir);
@@ -189,7 +188,7 @@ export function registerSendUploadPolicyTests({
           fixture.setEnabled(false);
           const retry = fixture.invoke({ viaRouter: true });
           await Promise.race([replayReached.promise, retry]);
-          release.resolve();
+          gate.release();
           const [initial, replay] = await Promise.all([first, retry]);
           expect(initial[0]).toBe(true);
           expect(replay.slice(0, 3)).toEqual(initial.slice(0, 3));
@@ -207,7 +206,7 @@ export function registerSendUploadPolicyTests({
           ]);
           expect(acceptedSend).toHaveBeenCalledTimes(2);
         } finally {
-          release.resolve();
+          gate.release();
           await first;
         }
       },
@@ -219,14 +218,12 @@ export function registerSendUploadPolicyTests({
         const trusted = stage === "trusted runtime",
           reference = stage === "hosted reference";
         const fixture = uploadFixture();
-        const entered = createDeferred();
-        const release = createDeferred();
+        const gate = createEnteredGate();
         const platformSend = vi.fn();
         let prepared = false;
         const pause = async () => {
           prepared = true;
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
         };
         const originalMkdir = fs.mkdir;
         using _ =
@@ -263,7 +260,7 @@ export function registerSendUploadPolicyTests({
           ...(reference ? { mediaUrl: "https://example.com/already-hosted.png" } : {}),
         });
         try {
-          await Promise.race([entered.promise, request]);
+          await Promise.race([gate.entered, request]);
           expect(prepared).toBe(true);
           if (stage !== "directory" && !reference) {
             const files = await fs.readdir(fixture.outboundDir);
@@ -273,7 +270,7 @@ export function registerSendUploadPolicyTests({
             ).resolves.toBe(bytes);
           }
           fixture.setEnabled(false);
-          release.resolve();
+          gate.release();
           const response = await request;
           const allowed = trusted || reference;
           expect(response[0]).toBe(allowed);
@@ -287,7 +284,7 @@ export function registerSendUploadPolicyTests({
             expect(await fs.readdir(fixture.outboundDir)).toEqual([]);
           }
         } finally {
-          release.resolve();
+          gate.release();
           await request;
         }
       },

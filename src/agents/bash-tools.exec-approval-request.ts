@@ -2,6 +2,7 @@ import {
   asDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
@@ -64,13 +65,10 @@ type ExecApprovalRequestToolParams = RequestExecApprovalDecisionParams & {
 type ParsedDecision = { present: boolean; value: string | null };
 
 function parseDecision(value: unknown): ParsedDecision {
-  if (!value || typeof value !== "object") {
+  if (!isRecord(value) || !Object.hasOwn(value, "decision")) {
     return { present: false, value: null };
   }
-  if (!Object.hasOwn(value, "decision")) {
-    return { present: false, value: null };
-  }
-  const decision = (value as { decision?: unknown }).decision;
+  const { decision } = value;
   return { present: true, value: typeof decision === "string" ? decision : null };
 }
 

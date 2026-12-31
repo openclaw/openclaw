@@ -37,6 +37,8 @@ export function readCurrentUserInputProvenance(
 
 export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRunAttemptParams>) {
   return {
+    modelFallbacksOverride: attempt.modelFallbacksOverride,
+    skipPreparedUserTurnMessage: attempt.skipPreparedUserTurnMessage,
     githubPublicationAvailable: attempt.githubPublicationAvailable,
     sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
     recordedInputProvenance: attempt.inputProvenance

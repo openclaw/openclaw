@@ -6,7 +6,12 @@ import type {
   SpeechProviderPlugin,
   SpeechTelephonySynthesisRequest,
 } from "openclaw/plugin-sdk/speech-core";
-import { asOptionalRecord, filterStringRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  filterStringRecord,
+  normalizeLowercaseStringOrEmpty,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { TTS_LOCAL_CLI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const VALID_OUTPUT_FORMATS = ["mp3", "opus", "wav"] as const;
 const AUDIO_EXTENSIONS = new Set([".wav", ".mp3", ".opus", ".ogg", ".m4a"]);
@@ -18,11 +23,11 @@ const MAX_AUDIO_OUTPUT_BYTES = 50 * 1024 * 1024;
 const MAX_CLI_STDERR_BYTES = 1024 * 1024;
 
 function normalizeOutputFormat(value: unknown): OutputFormat {
-  if (typeof value !== "string") {
-    return "mp3";
-  }
-  const lower = value.toLowerCase().trim();
-  return VALID_OUTPUT_FORMATS.find((format) => format === lower) ?? "mp3";
+  const lower = normalizeLowercaseStringOrEmpty(value);
+  return (
+    VALID_OUTPUT_FORMATS.find((format) => format === lower) ??
+    TTS_LOCAL_CLI_SPEECH_DEFAULTS.outputFormat
+  );
 }
 
 function resolveCliProviderConfig(rawConfig: Record<string, unknown>): SpeechProviderConfig {

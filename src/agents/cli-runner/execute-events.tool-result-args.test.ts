@@ -107,6 +107,7 @@ function displayParser(handlers: ReturnType<typeof createCliEventHandlers>) {
 
 function recallFixture(runId: string) {
   const context = buildContext(runId);
+  context.turnTaint = { observed: false };
   const taint = vi.fn();
   context.params.onToolResultTaint = taint;
   const tracking = createCliToolTracking(context);
@@ -129,7 +130,7 @@ function recallFixture(runId: string) {
   };
   const { start, emitResult, data } = eventFixture(context, tracking);
   const sources = () => data("tool", "result").map((event) => event.resultContentSource);
-  return { start, emitResult, sources, tracking, taint, capture, finish };
+  return { context, start, emitResult, sources, tracking, taint, capture, finish };
 }
 
 describe("cli tool result events", () => {
@@ -150,6 +151,7 @@ describe("cli tool result events", () => {
       }
       expect(cli.sources()).toEqual([undefined, undefined]);
       expect(cli.taint).toHaveBeenCalledTimes(classified ? 1 : 0);
+      expect(cli.context.turnTaint).toEqual({ observed: classified });
     }
   });
 
@@ -255,6 +257,30 @@ describe("cli tool result events", () => {
       }
     },
   );
+
+  it.each([
+    { outcome: "blocked", deniedReason: "plugin-before-tool-call" },
+    { outcome: "failed" },
+  ] as const)("marks the turn only when a network call ran: $outcome", (outcome) => {
+    const context = buildContext(`network-${outcome.outcome}`);
+    context.turnTaint = { observed: false };
+    context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
+    const captureKey = context.params.runId;
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(captureKey, () => {});
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    const { start, emitResult } = eventFixture(context, tracking);
+    const call = { toolName: "web_fetch", args: {} };
+    start("fetch", "mcp__openclaw__web_fetch");
+    const captureHandle = expectDefined(
+      markMcpLoopbackToolCallStarted({ captureKey, ...call }),
+      "Missing loopback capture",
+    );
+    recordMcpLoopbackToolCallResult({ captureHandle, ...call, ...outcome });
+    markMcpLoopbackToolCallFinished(captureHandle);
+    emitResult("fetch", "mcp__openclaw__web_fetch", true);
+    expect(context.turnTaint.observed).toBe(outcome.outcome === "failed");
+  });
 
   it.each(["completed", "failed"] as const)(
     "restores a loopback sign-in action on the %s result Claude relays as text",
@@ -752,11 +778,29 @@ describe("CLI prepared live output", () => {
     ]);
   });
 
+  it("does not uppercase the whole reply again for every streamed delta", () => {
+    const { handlers, data } = eventFixture(buildContext("cli-long-reply"));
+    const delta = "Checking the output stream. ";
+    const deltas = 200;
+    const toUpperCase = vi.spyOn(String.prototype, "toUpperCase");
+    let text = "";
+    for (let i = 0; i < deltas; i += 1) {
+      text += delta;
+      handlers.emitCliAssistantDelta({ text, delta });
+    }
+    const uppercased = toUpperCase.mock.contexts.join("").length;
+    toUpperCase.mockRestore();
+    expect(data("assistant")).toHaveLength(deltas);
+    expect(data("assistant").at(-1)).toMatchObject({ text, delta });
+    expect(uppercased).toBeLessThan(deltas * 64);
+  });
+
   it("withholds possible controls before releasing the full leading-line suffix", () => {
     const token = "no_reply";
     const { handlers, events } = eventFixture(buildContext("cli-control-prefix"));
     handlers.emitCliAssistantDelta({ text: token.slice(0, 2), delta: token.slice(0, 2) });
     handlers.emitCliAssistantDelta({ text: token, delta: token.slice(2) });
+    handlers.emitCliAssistantDelta({ text: `\n${token}  \n`, delta: "  \n" });
     handlers.emitCliCompletedReply(token, 0);
     handlers.emitCliCommentaryText(` \t${token}\n`);
     expect(events).toEqual([]);

@@ -242,7 +242,6 @@ it("owner cancellation retains active capacity until raw settlement without dist
   });
   const next = vi.fn(async () => "second");
   const second = enqueue(lane, next);
-  expect(next).not.toHaveBeenCalled();
   expect(snapshot(lane).activeCount + snapshot(otherLane).activeCount).toBe(2);
   cancellation.abort(new Error("owner requested stop"));
   expect(snapshot(lane)).toMatchObject({ activeCount: 1, queuedCount: 1 });

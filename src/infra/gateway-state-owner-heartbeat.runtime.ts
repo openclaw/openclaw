@@ -18,6 +18,12 @@ export type GatewayStateOwnerHeartbeatLoss = { type: "lost"; lockPath: string; e
 
 type HeartbeatCommand = "stop" | [string, string] | { type: "verify"; id: number; paths: string[] };
 
+const HEARTBEAT_CLOCK_JITTER_MS = 1_000;
+
+export function remainingHeartbeatMs(age: number, limitMs: number): number {
+  return age < -HEARTBEAT_CLOCK_JITTER_MS ? 0 : limitMs - Math.max(age, 0);
+}
+
 export const heartbeatStartup = { pending: 0, active: 1, cancelled: 2 } as const;
 
 export type GatewayStateOwnerHeartbeatData = {
@@ -65,21 +71,22 @@ export function isGatewayStateOwnerLockSnapshotCurrent(
 
 function verifyGatewayStateOwnerLock(fd: number, lockPath: string, raw: string): boolean {
   const held = fs.fstatSync(fd, { bigint: true });
-  const current = fs.lstatSync(lockPath, { bigint: true });
   const bytes = Buffer.alloc(Buffer.byteLength(raw) + 1);
-  const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
-  if (
-    !isGatewayStateOwnerLockSnapshotCurrent(
-      held,
-      current,
-      raw,
-      bytes.subarray(0, length).toString("utf8"),
-    )
-  ) {
+  const readOwner = () => {
+    const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    return bytes.toString("utf8", 0, length);
+  };
+  const observed = readOwner();
+  const current = fs.lstatSync(lockPath, { bigint: true });
+  if (!isGatewayStateOwnerLockSnapshotCurrent(held, current, raw, observed)) {
     return false;
   }
-  const after = fs.lstatSync(lockPath, { bigint: true });
-  return after.isFile() && held.dev === after.dev && held.ino === after.ino;
+  if (held.size !== current.size) {
+    return false;
+  }
+  return (
+    (held.mtimeNs === current.mtimeNs && held.ctimeNs === current.ctimeNs) || readOwner() === raw
+  );
 }
 
 export function renewGatewayStateOwnerLock(fd: number, lockPath: string, raw: string, stamp: Date) {
@@ -106,10 +113,8 @@ export function runGatewayStateOwnerHeartbeat(
   }
   const now =
     clock === "epoch" ? () => BigInt(Date.now()) : () => process.hrtime.bigint() / 1_000_000n;
-  const remainingMs = () => {
-    const age = Number(now() - Atomics.load(lastBeat, 0));
-    return age < 0 ? 0 : data.failureMs - age;
-  };
+  const remainingMs = () =>
+    remainingHeartbeatMs(Number(now() - Atomics.load(lastBeat, 0)), data.failureMs);
   const descriptors = new Map<string, number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let backoff = 0;

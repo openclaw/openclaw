@@ -39,17 +39,55 @@ it.each([
       approval: { id: "plugin:1", presentation },
     },
   ],
-])("sends %s hasReviewEvidence only to clients that declared it", (event, payload, released) => {
-  const legacy = makeClient("legacy", "operator", ["operator.admin"]);
-  const current = makeClient("current", "operator", ["operator.admin"]);
-  current.client.connect.caps = ["approval-review-evidence"];
-  const broadcaster = createGatewayBroadcaster({
-    clients: new GatewayClientRegistry([legacy.client, current.client]),
-    canReceiveSessionEvent: () => true,
-  });
-  broadcaster.broadcastToConnIds(event, payload, new Set(["legacy", "current"]));
-  const sent = (socket: typeof legacy.socket) =>
-    socket.send.mock.calls.map(([raw]) => JSON.parse(raw).payload);
-  expect(sent(legacy.socket)).toEqual([released]);
-  expect(sent(current.socket)).toEqual([payload]);
-});
+  [
+    "plugin.approval.requested",
+    {
+      id: "plugin:2",
+      request: {
+        title: "Allow Pat to use write?",
+        scope: { kind: "participant-session-grant", participant: "Pat", tool: "write" },
+        allowedDecisions: ["allow-once", "allow-always", "deny"],
+      },
+    },
+    {
+      id: "plugin:2",
+      request: { title: "Allow Pat to use write?", allowedDecisions: ["allow-once", "deny"] },
+    },
+  ],
+  [
+    "plugin.approval.resolved",
+    {
+      id: "plugin:2",
+      decision: "allow-always",
+      request: {
+        title: "Allow Pat to use write?",
+        scope: { kind: "participant-session-grant", participant: "Pat", tool: "write" },
+        allowedDecisions: ["allow-once", "allow-always", "deny"],
+      },
+    },
+    {
+      id: "plugin:2",
+      decision: "allow-always",
+      request: {
+        title: "Allow Pat to use write?",
+        allowedDecisions: ["allow-once", "allow-always", "deny"],
+      },
+    },
+  ],
+])(
+  "sends %s participant extensions only to clients that declared them",
+  (event, payload, released) => {
+    const legacy = makeClient("legacy", "operator", ["operator.admin"]);
+    const current = makeClient("current", "operator", ["operator.admin"]);
+    current.client.connect.caps = ["approval-review-evidence"];
+    const broadcaster = createGatewayBroadcaster({
+      clients: new GatewayClientRegistry([legacy.client, current.client]),
+      canReceiveSessionEvent: () => true,
+    });
+    broadcaster.broadcastToConnIds(event, payload, new Set(["legacy", "current"]));
+    const sent = (socket: typeof legacy.socket) =>
+      socket.send.mock.calls.map(([raw]) => JSON.parse(raw).payload);
+    expect(sent(legacy.socket)).toEqual([released]);
+    expect(sent(current.socket)).toEqual([payload]);
+  },
+);

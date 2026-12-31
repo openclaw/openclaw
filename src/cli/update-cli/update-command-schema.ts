@@ -1,13 +1,17 @@
 import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
-import { resolveStateDir } from "../../config/paths.js";
+import { isNamedProfile, resolveStateDir } from "../../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import { NODE_SERVICE_KIND } from "../../daemon/constants.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
-import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
+import {
+  getScopedDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
@@ -35,8 +39,10 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
+import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { checkGatewayReleasePin } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
@@ -73,6 +79,20 @@ type UpdateDryRunFailure = {
   failureFacts?: readonly UpdateFailureFact[];
 };
 
+function previewPackageRestart(service?: PreManagedServiceStop): string {
+  if (service?.serviceUpdateVerdict?.kind === "absent") {
+    return "Run Doctor checks; skip the local Gateway restart (no service or listener)";
+  }
+  if (
+    service?.serviceUpdateVerdict?.kind === "owned" &&
+    service.running &&
+    service.serviceMutationAllowed !== false
+  ) {
+    return "Restart gateway service and run doctor checks";
+  }
+  return "Run Doctor checks; restart the local Gateway only if this installation can manage it";
+}
+
 export async function previewUpdateCommand(params: {
   target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>;
   prepared: Pick<
@@ -83,7 +103,7 @@ export async function previewUpdateCommand(params: {
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
     | "nodeSecurityWarning"
-  >;
+  > & { preparesRelease?: boolean };
   opts: UpdateCommandOptions;
   runId: string;
   invocationCwd?: string;
@@ -102,17 +122,23 @@ export async function previewUpdateCommand(params: {
       packageTargetVersion: target.targetVersion ?? undefined,
       opts,
       malformedConfig: params.malformedConfig,
+      preparesRelease: prepared.preparesRelease,
       expectedForeground:
         prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" || undefined,
     }));
   if (preflight) {
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
-    if (prepared.nodeSecurityWarning) {
-      preflight.preflightNotes.push(`SECURITY WARNING: ${prepared.nodeSecurityWarning}`);
+    const securityNote = `SECURITY WARNING: ${prepared.nodeSecurityWarning}`;
+    if (prepared.nodeSecurityWarning && !preflight.preflightNotes.includes(securityNote)) {
+      preflight.preflightNotes.push(securityNote);
     }
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
     }
+    const reportRefusal = (failure: UpdateDryRunFailure) => {
+      preflight.preflightFailures.push(failure);
+      preflight.preflightNotes.push(`Would refuse update: ${failure.message}`);
+    };
     if (
       target.packageInstallTarget &&
       !target.previewFrontend &&
@@ -125,7 +151,7 @@ export async function previewUpdateCommand(params: {
           DEFAULT_PACKAGE_NAME,
       );
       if (admission?.stderrTail) {
-        preflight.preflightFailures.push({
+        reportRefusal({
           reason:
             admission.name === "package-permissions"
               ? UPDATE_GLOBAL_PERMISSION_REASON
@@ -133,25 +159,50 @@ export async function previewUpdateCommand(params: {
           message: admission.stderrTail,
           failureFacts: admission.failureFacts,
         });
-        preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
     }
     const env = opts.run?.env ?? process.env;
-    if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
+    const owned = await hasReleaseUpdateOwner(env);
+    const gitRelease = prepared.installKind === "git" && target.updateInstallKind === "git";
+    const pin =
+      (target.previewFrontend && !target.packageAlreadyCurrent) || gitRelease
+        ? await checkGatewayReleasePin(resolvePrefix(env), env)
+        : undefined;
+    if (pin) {
+      reportRefusal(pin);
+    } else if (!target.packageAlreadyCurrent && owned) {
       await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
         (error: unknown) => {
           if (!(error instanceof UpdatePreMutationError)) {
             throw error;
           }
           const { reason, message, failureFacts } = error;
-          preflight.preflightFailures.push({ reason, message, failureFacts });
-          preflight.preflightNotes.push(`Would refuse update: ${message}`);
+          reportRefusal({ reason, message, failureFacts });
         },
       );
     }
     const mode = target.mode;
 
     const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
+    // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
+    const releaseConversion =
+      !owned &&
+      (prepared.installKind === "package" || target.updateInstallKind === "package") &&
+      !target.packageAlreadyCurrent &&
+      prepared.preparesRelease;
+    const firstRelease =
+      releaseConversion &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package";
+    const verdict = preflight.service?.serviceUpdateVerdict;
+    if (
+      releaseConversion &&
+      verdict?.kind === "owned" &&
+      verdict.root === target.root &&
+      verdict.definitionRefusal
+    ) {
+      reportRefusal({ reason: "service-definition", message: verdict.definitionRefusal });
+    }
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -162,20 +213,35 @@ export async function previewUpdateCommand(params: {
       actions.push(
         `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
       );
-    } else if (target.updateInstallKind === "git") {
+    } else if (gitRelease) {
+      const location = owned ? "beside the serving release" : "under the state directory";
       actions.push(
         preflight.gitPin
-          ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin}`
-          : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+          ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin} and prepare a separate release ${location} (leaving the source checkout unchanged)`
+          : `Prepare Git release on channel ${target.channel} ${location} (leaving the source checkout unchanged)`,
       );
+      if (!owned) {
+        actions.push(
+          "Make the openclaw command and Gateway forward to the managed release launcher",
+        );
+      }
+    } else if (params.malformedConfig && target.updateInstallKind === "package") {
+      actions.push("Determine the package update plan after repairing the configuration");
     } else if (currentRelease) {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
       );
-    } else if (target.previewFrontend) {
+    } else if (target.previewFrontend || firstRelease) {
       actions.push(
-        `Prepare package release ${target.packageInstallSpec ?? target.tag} beside the serving release`,
+        `Prepare package release ${target.packageInstallSpec ?? target.tag} ${firstRelease ? "under the state directory" : "beside the serving release"}`,
       );
+      if (firstRelease) {
+        actions.push(
+          process.platform === "linux" && isNamedProfile(env)
+            ? "Leave the global openclaw command unchanged if this profile’s service uses its own launcher"
+            : "Make the global openclaw command forward to the managed release launcher",
+        );
+      }
     } else if (target.packageAlreadyCurrent) {
       actions.push(
         `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
@@ -193,7 +259,9 @@ export async function previewUpdateCommand(params: {
     }
     const restartAction = currentRelease
       ? "Restart the running Gateway only if plugins change"
-      : "Restart gateway service and run doctor checks";
+      : target.previewFrontend || firstRelease || gitRelease
+        ? "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)"
+        : previewPackageRestart(preflight.service);
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
@@ -221,7 +289,7 @@ export async function previewUpdateCommand(params: {
     }
     if (target.updateInstallKind === "git") {
       notes.push(
-        "Git preview does not execute target scripts or select a build-tested development fallback. The real update repeats database admission before executing each update.",
+        "Git preview does not execute target scripts or select a build-tested development fallback. The real update repeats database admission before executing each update. When the serving build already matches the target, it normally prepares no release, updates plugins and restarts the Gateway only if plugins change.",
       );
     }
 
@@ -266,7 +334,7 @@ export async function previewUpdateCommand(params: {
       downgradeRisk: preflight.gitPin
         ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
         : target.downgradeRisk,
-      actions,
+      actions: pin ? [] : actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
     };
@@ -302,6 +370,9 @@ export async function previewUpdateCommand(params: {
       }
 
       const printSection = (heading: string, lines: string[], format = (line: string) => line) => {
+        if (lines.length === 0) {
+          return;
+        }
         defaultRuntime.log("");
         defaultRuntime.log(theme.heading(heading));
         for (const line of lines) {
@@ -309,9 +380,7 @@ export async function previewUpdateCommand(params: {
         }
       };
       printSection("Planned actions:", preview.actions);
-      if (preview.notes.length > 0) {
-        printSection("Notes:", preview.notes, theme.muted);
-      }
+      printSection("Notes:", preview.notes, theme.muted);
       await printResult(
         {
           runId: params.runId,
@@ -324,6 +393,7 @@ export async function previewUpdateCommand(params: {
         opts,
         {
           record: run,
+          printedWarning: prepared.nodeSecurityWarning,
           ...(!canReadHistory ? { readHistory: false } : {}),
         },
       );
@@ -350,6 +420,7 @@ export async function preflightUpdateCommandSchemas(params: {
   packageInstallSpec?: string | null;
   packageRuntimeTarget?: Parameters<typeof resolvePackageRuntimePreflight>[0]["target"];
   packageAlreadyCurrent?: boolean;
+  preparesRelease?: boolean;
   managedServiceNodeRunner?: string;
   expectedForeground?: true;
   candidateAdmissionChecks?: readonly string[];
@@ -386,16 +457,13 @@ export async function preflightUpdateCommandSchemas(params: {
   } = params;
   let releaseTag: string | undefined;
   let sha: string | undefined;
+  let gitPin: string | undefined;
   if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
     const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
     releaseTag = resolveGitReleaseTag(opts);
-    sha = localGitCommit({
-      restart: shouldRestart,
-      channel: params.requestedChannel,
-      sha: opts.sha,
-    });
+    sha = opts.sha;
+    gitPin = releaseTag ?? localGitCommit({ sha });
   }
-  const gitPin = releaseTag ?? sha;
   let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
@@ -421,6 +489,7 @@ export async function preflightUpdateCommandSchemas(params: {
         roots: switchToGit ? [root, resolveGitInstallDir()] : [root],
         updateInstallKind,
         packageAlreadyCurrent: params.packageAlreadyCurrent,
+        preparesRelease: params.preparesRelease,
         shouldRestart,
         jsonMode: Boolean(opts.json),
         timeoutMs: updateStepTimeoutMs,
@@ -453,6 +522,26 @@ export async function preflightUpdateCommandSchemas(params: {
           );
         }
       }
+      const installedContexts = candidateAdmissionChecks?.includes("database-schema")
+        ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
+        : admission.contexts;
+      if (opts.dryRun) {
+        const [{ discoverDatabases }, { resolveDatabaseEngineSelection }] = await Promise.all([
+          import("../../state/state-upgrade-databases.js"),
+          import("../../infra/database-engine/config.js"),
+        ]);
+        for (const context of installedContexts) {
+          await resolveDatabaseEngineSelection(context.config, context.env)
+            .then((selection) =>
+              withDatabaseEngineSelection(selection, () =>
+                discoverDatabases(resolveStateDir(context.env), context.config, context.env),
+              ),
+            )
+            .catch((error: unknown) =>
+              preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
+            );
+        }
+      }
       const target =
         updateInstallKind === "git"
           ? await inspectGitDryRunTargetSchemaVersions({
@@ -479,9 +568,6 @@ export async function preflightUpdateCommandSchemas(params: {
           "failureCode" in target && target.failureCode ? target.failureCode : undefined,
         );
       }
-      const installedContexts = candidateAdmissionChecks?.includes("database-schema")
-        ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
-        : admission.contexts;
       packageSchemaPreflight = await checkTargetDatabaseSchemasForContexts(
         target.schemaVersions,
         installedContexts,
@@ -580,25 +666,25 @@ export async function preflightUpdateCommandSchemas(params: {
         error.reason === "config-read-failed"
       ) {
         preflightNotes.push(error.message.replace(/^Update refused:/u, "Would refuse update:"));
-      } else {
-        await refuseUpdate(error.reason, error.message, error.failureFacts, error.recoverySteps);
-      }
-      packageSchemaPreflight = { incompatible: [], indeterminate: [] };
-      if (error instanceof UpdatePreMutationError && error.reason === "target-metadata-preflight") {
         preflightFailures.push({
           reason: error.reason,
           message: error.message,
           failureFacts: error.failureFacts,
+          ...(error.recoverySteps ? { recoverySteps: error.recoverySteps } : {}),
         });
+      } else {
+        await refuseUpdate(error.reason, error.message, error.failureFacts, error.recoverySteps);
       }
+      packageSchemaPreflight = { incompatible: [], indeterminate: [] };
     }
   }
-  if (!opts.dryRun && hasSchemaRefusal(packageSchemaPreflight)) {
-    await refuseUpdate(
-      "database-schema-preflight",
-      formatSchemaRefusalLines(packageSchemaPreflight).join("\n"),
-    );
-    return undefined;
+  if (hasSchemaRefusal(packageSchemaPreflight)) {
+    const message = formatSchemaRefusalLines(packageSchemaPreflight, opts.dryRun).join("\n");
+    if (!opts.dryRun) {
+      await refuseUpdate("database-schema-preflight", message);
+      return undefined;
+    }
+    preflightFailures.push({ reason: "database-schema-preflight", message });
   }
   return {
     packageSchemaPreflight,
@@ -632,6 +718,7 @@ export async function captureUpdateActivationSchemas(params: {
           env: params.env,
           timeoutMs: params.timeoutMs,
           includeRetainedAgentPaths: true,
+          preserveSourceArtifacts: isArtifactPreservingStateRead(),
           onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
         })
       : undefined;
@@ -690,7 +777,7 @@ export async function assertPendingMigrationsAdmitted(params: {
     .join(", ");
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
-    `A Gateway (PID ${owner.pid}) owns the state and this update does not stop it. Stop it via its service manager or Ctrl+C, then rerun ${formatCliCommand("openclaw update", params.env)}. Database: ${stores}`,
+    `A Gateway (PID ${owner.pid}) owns the state. Stop it with Ctrl+C or its service manager. Rerun your original update command. Then restart the Gateway. Database: ${stores}`,
   );
 }
 

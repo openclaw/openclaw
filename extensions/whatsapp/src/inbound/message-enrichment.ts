@@ -8,12 +8,14 @@ import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
 import {
   describeReplyContext,
+  extractAlbumId,
   extractContactContext,
   extractExternalAdReplyContext,
   extractLocationData,
   extractMediaKind,
   extractMentionedJids,
   extractText,
+  isForwardedMessage,
   projectWhatsAppInboundMessage,
 } from "./extract.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
@@ -66,6 +68,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   const locationText = location ? formatLocationText(location) : undefined;
   const contactContext = extractContactContext(messageProjection);
   const externalAdReplyContext = extractExternalAdReplyContext(messageProjection);
+  const albumId = extractAlbumId(msg.message ?? undefined, messageProjection);
   let mediaKind = extractMediaKind(messageProjection);
   let body = extractText(messageProjection);
   if (locationText) {
@@ -150,11 +153,13 @@ export async function enrichWhatsAppInboundMessage(params: {
     contactContext,
     externalAdReplyContext,
     replyContext,
+    forwarded: isForwardedMessage(messageProjection),
     mediaPath,
     mediaType,
     mediaFileName,
     mediaKind,
     nativeMedia,
+    album: albumId ? { id: albumId } : undefined,
     mentionedJids: extractMentionedJids(messageProjection),
   };
 }

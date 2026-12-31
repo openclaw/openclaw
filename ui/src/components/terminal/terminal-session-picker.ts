@@ -1,7 +1,14 @@
 import { createMemo, createSignal, isPending, onSettled } from "solid-js";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { TerminalGatewayClient, TerminalSessionInfo } from "./terminal-connection.ts";
-import type { TerminalSessionListOptions } from "./terminal-panel-session-types.ts";
+import type {
+  TerminalPanelSessionTab,
+  TerminalSessionListOptions,
+} from "./terminal-panel-session-types.ts";
+import {
+  observeTerminalRestoreInput,
+  type TerminalRestoreInput,
+} from "./terminal-restore-input.ts";
 
 export function createTerminalSessionPicker(deps: {
   client: () => TerminalGatewayClient | null;
@@ -9,7 +16,8 @@ export function createTerminalSessionPicker(deps: {
   hosted: () => boolean;
   connected: () => boolean;
   initialOpen: () => boolean;
-  soleChatShellId: () => string | undefined;
+  openingInput: () => TerminalRestoreInput | undefined;
+  soleChatShell: () => TerminalPanelSessionTab | undefined;
   standalone: () => boolean;
   presented: () => boolean;
   tabCount: () => number;
@@ -18,7 +26,12 @@ export function createTerminalSessionPicker(deps: {
   showError: (error: unknown) => void;
   attach: (sessionId: string, agentOwned: boolean) => Promise<void>;
 }) {
-  const [open, setOpen] = createSignal<false | "initial" | "explicit">(false);
+  const [open, setOpenState] = createSignal<false | "initial" | "explicit">(false);
+  let initialInput: TerminalRestoreInput | undefined;
+  function setOpen(next: false | "explicit") {
+    initialInput?.stop();
+    setOpenState(next);
+  }
   let acceptedSessions: TerminalSessionInfo[] = [];
   const [request, setRequest] = createSignal<{
     key: number;
@@ -45,7 +58,7 @@ export function createTerminalSessionPicker(deps: {
     }
     const isCurrent = () => key === generation && client === deps.client() && deps.available();
     reading = true;
-    const initialShell = open() === "initial" ? deps.soleChatShellId() : undefined;
+    const initialShell = open() === "initial" ? deps.soleChatShell() : undefined;
     let restoreFocus = false;
     const value = (async () => {
       try {
@@ -54,14 +67,24 @@ export function createTerminalSessionPicker(deps: {
           acceptedSessions = result;
           if (initialShell && open() === "initial") {
             const [only] = result;
-            setOpen(
+            const reveal =
               result.length === 1 &&
-                only?.attached &&
-                only.sessionId === initialShell &&
-                deps.soleChatShellId() === initialShell
-                ? false
-                : "explicit",
-            );
+              only?.attached &&
+              only.sessionId === initialShell.gatewaySessionId &&
+              deps.soleChatShell() === initialShell;
+            setOpen(reveal ? false : "explicit");
+            if (reveal && !initialInput?.interacted) {
+              onSettled(() => {
+                if (
+                  isCurrent() &&
+                  !open() &&
+                  deps.presented() &&
+                  deps.soleChatShell() === initialShell
+                ) {
+                  initialShell.controller.terminal.focus();
+                }
+              });
+            }
           }
           reconcileVisibility(result);
         }
@@ -118,7 +141,12 @@ export function createTerminalSessionPicker(deps: {
   }
 
   onSettled(() => {
-    setOpen(deps.initialOpen() ? "initial" : false);
+    if (deps.initialOpen()) {
+      initialInput = deps.openingInput() ?? observeTerminalRestoreInput(document);
+      setOpenState("initial");
+    } else {
+      deps.openingInput()?.stop();
+    }
     const stop = listen(
       document,
       "pointerdown",
@@ -135,6 +163,7 @@ export function createTerminalSessionPicker(deps: {
     );
     return () => {
       generation += 1;
+      initialInput?.stop();
       stop();
     };
   });

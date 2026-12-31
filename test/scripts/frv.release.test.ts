@@ -294,6 +294,48 @@ const DIAGNOSTIC_FILE = "release-postpublish-diagnostics.json";
 const PUBLISH_PATH = ".github/workflows/openclaw-release-publish.yml";
 const FRV_PATH = ".github/workflows/full-release-validation.yml";
 
+function evidenceJob(
+  runId: number,
+  id: number,
+  name: string,
+  conclusion = "success",
+  steps: [name: string, conclusion: string][] = [],
+) {
+  return {
+    ...job(name, conclusion),
+    id,
+    run_id: runId,
+    run_attempt: 1,
+    steps: steps.map(([stepName, outcome], index) => ({
+      number: index + 1,
+      name: stepName,
+      status: "completed",
+      conclusion: outcome,
+    })),
+  };
+}
+
+const waiverPath = "scripts/lib/release-validation-waivers.json";
+const waiverEndpoint = `repos/${REPOSITORY}/contents/${waiverPath}?ref=${SHA}`;
+
+function waiverFile(grant?: { jobName: string; reason: string }) {
+  const source = JSON.stringify({
+    schema: "openclaw.release-validation-waivers/v1",
+    waivers: grant ? [{ targetVersion: "2099.1.1", childRole: "normalCi", ...grant }] : [],
+  });
+  const size = Buffer.byteLength(source);
+  return {
+    type: "file",
+    path: waiverPath,
+    encoding: "base64",
+    size,
+    content: Buffer.from(source).toString("base64"),
+    sha: createHash("sha1")
+      .update("blob " + size + "\0" + source)
+      .digest("hex"),
+  };
+}
+
 function publicationFixture() {
   const executionPlan = executionPlanArtifact();
   const publisher = {
@@ -415,20 +457,9 @@ function publicationFixture() {
     stepOutcomes: { coreStart: "success", completion: "failure" },
   };
   const publisherJobs = [
-    {
-      ...job("Publish plugins, then OpenClaw", "failure"),
-      id: 8801,
-      run_id: 88,
-      run_attempt: 1,
-      steps: [
-        {
-          number: 1,
-          name: "Upload postpublish diagnostics",
-          status: "completed",
-          conclusion: "success",
-        },
-      ],
-    },
+    evidenceJob(88, 8801, "Publish plugins, then OpenClaw", "failure", [
+      ["Upload postpublish diagnostics", "success"],
+    ]),
   ];
   return { executionPlan, manifest, diagnostic, publisher, root, publisherJobs };
 }
@@ -465,22 +496,7 @@ async function runPublicationCli(
     });
     fixture.executionPlan.sha256 = releaseExecutionPlanSha256(fixture.executionPlan);
   }
-  const waiverSource = JSON.stringify({
-    schema: "openclaw.release-validation-waivers/v1",
-    waivers: [],
-  });
-  const responses: Record<string, unknown> = {
-    ["repos/" + REPOSITORY + "/contents/scripts/lib/release-validation-waivers.json?ref=" + SHA]: {
-      type: "file",
-      path: "scripts/lib/release-validation-waivers.json",
-      encoding: "base64",
-      size: Buffer.byteLength(waiverSource),
-      content: Buffer.from(waiverSource).toString("base64"),
-      sha: createHash("sha1")
-        .update("blob " + Buffer.byteLength(waiverSource) + "\0" + waiverSource)
-        .digest("hex"),
-    },
-  };
+  const responses: Record<string, unknown> = { [waiverEndpoint]: waiverFile() };
   const endpoint = (path: string) => `repos/${REPOSITORY}/${path}`;
   const artifactLists = new Map<number, unknown[]>();
   async function artifact(
@@ -777,35 +793,12 @@ describe("publication status real CLI", () => {
         fixture.manifest.executionPlanSha256 = fixture.executionPlan.sha256;
       }
       const result = await runPublicationCli(fixture, undefined, (responses) => {
-        const sourcePath = "scripts/lib/release-validation-waivers.json";
         const prefix = "repos/" + REPOSITORY + "/";
-        const contents = (path: string, source: string) => ({
-          type: "file",
-          path,
-          encoding: "base64",
-          size: Buffer.byteLength(source),
-          content: Buffer.from(source).toString("base64"),
-          sha: createHash("sha1")
-            .update("blob " + Buffer.byteLength(source) + "\0" + source)
-            .digest("hex"),
-        });
-        responses[prefix + "contents/" + sourcePath + "?ref=" + SHA] = failed
-          ? contents(
-              sourcePath,
-              JSON.stringify({
-                schema: "openclaw.release-validation-waivers/v1",
-                waivers:
-                  mode === "current grant"
-                    ? [
-                        {
-                          targetVersion: "2099.1.1",
-                          childRole: "normalCi",
-                          jobName: failedJob.name,
-                          reason: "Synthetic joined status grant",
-                        },
-                      ]
-                    : [],
-              }),
+        responses[waiverEndpoint] = failed
+          ? waiverFile(
+              mode === "current grant"
+                ? { jobName: failedJob.name, reason: "Synthetic joined status grant" }
+                : undefined,
             )
           : {
               failure:
@@ -857,13 +850,7 @@ describe("publication status real CLI", () => {
       fixture.diagnostic.stages.binding.state = "failure";
       fixture.diagnostic.stages.assets.state = "failure";
       fixture.publisher.conclusion = "success";
-      fixture.publisherJobs.push({
-        ...job("Finalize GitHub release", "skipped"),
-        id: 8802,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [],
-      });
+      fixture.publisherJobs.push(evidenceJob(88, 8802, "Finalize GitHub release", "skipped"));
     } else if (kind === "unattempted verification") {
       fixture.diagnostic.verification = "unattempted";
       fixture.diagnostic.stages.coreNpm.state = "unattempted";
@@ -1162,46 +1149,19 @@ describe("publication status real CLI", () => {
   it("keeps Docker-only readback and advisory VCR API step conclusions separate from writer receipts", async () => {
     const fixture = publicationFixture();
     fixture.publisherJobs.push(
-      {
-        ...job("Verify already-published core npm package"),
-        id: 8802,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [],
-      },
-      {
-        ...job("Publish Docker images / publish"),
-        id: 8803,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [],
-      },
-      {
-        ...job("Mirror Docker images to Vercel Container Registry / mirror", "failure"),
-        id: 8804,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [
-          {
-            number: 1,
-            name: "Copy and verify immutable release images",
-            status: "completed",
-            conclusion: "success",
-          },
-          {
-            number: 2,
-            name: "Run custom-image Sandbox smoke",
-            status: "completed",
-            conclusion: "failure",
-          },
-          {
-            number: 3,
-            name: "Promote and verify channel aliases",
-            status: "completed",
-            conclusion: "skipped",
-          },
+      evidenceJob(88, 8802, "Verify already-published core npm package"),
+      evidenceJob(88, 8803, "Publish Docker images / publish"),
+      evidenceJob(
+        88,
+        8804,
+        "Mirror Docker images to Vercel Container Registry / mirror",
+        "failure",
+        [
+          ["Copy and verify immutable release images", "success"],
+          ["Run custom-image Sandbox smoke", "failure"],
+          ["Promote and verify channel aliases", "skipped"],
         ],
-      },
+      ),
     );
     const result = await runPublicationCli(fixture);
     expect(result.status).toBe(0);
@@ -1441,20 +1401,11 @@ describe("publication status real CLI", () => {
     async (state) => {
       const failed = state !== "in_progress";
       const fixture = publicationFixture();
-      fixture.publisherJobs.push({
-        ...job("Dispatch Windows assets after publication"),
-        id: 8802,
-        run_id: 88,
-        run_attempt: 1,
-        steps: [
-          {
-            number: 1,
-            name: "Upload Windows dispatch evidence",
-            status: "completed",
-            conclusion: "success",
-          },
-        ],
-      });
+      fixture.publisherJobs.push(
+        evidenceJob(88, 8802, "Dispatch Windows assets after publication", "success", [
+          ["Upload Windows dispatch evidence", "success"],
+        ]),
+      );
       const native = {
         ...fixture.publisher,
         id: 909,
@@ -1494,25 +1445,15 @@ describe("publication status real CLI", () => {
           responses[`repos/${REPOSITORY}/actions/runs/909/attempts/1/jobs?per_page=100&page=1`] = {
             total_count: 1,
             jobs: [
-              {
-                ...job(
-                  state === "legacy-failure"
-                    ? "Promote signed Windows installers"
-                    : "Record detached Windows outcome",
-                  state === "legacy-failure" ? "failure" : "success",
-                ),
-                id: 9091,
-                run_id: 909,
-                run_attempt: 1,
-                steps: [
-                  {
-                    number: 1,
-                    name: "Upload Windows promotion evidence",
-                    status: "completed",
-                    conclusion: "success",
-                  },
-                ],
-              },
+              evidenceJob(
+                909,
+                9091,
+                state === "legacy-failure"
+                  ? "Promote signed Windows installers"
+                  : "Record detached Windows outcome",
+                state === "legacy-failure" ? "failure" : "success",
+                [["Upload Windows promotion evidence", "success"]],
+              ),
             ],
           };
         }
@@ -1548,23 +1489,15 @@ describe("publication status real CLI", () => {
     ["legacy-attempt", "request-attempt-unknown"],
   ])("correlates the Linux builder through its owner admission (%s)", async (kind, operation) => {
     const fixture = publicationFixture();
-    fixture.publisherJobs.push({
-      ...job(
+    fixture.publisherJobs.push(
+      evidenceJob(
+        88,
+        8810,
         "Request Linux assets after publication",
         kind === "unconfirmed" ? "failure" : "success",
+        [["Retain Linux request evidence", "success"]],
       ),
-      id: 8810,
-      run_id: 88,
-      run_attempt: 1,
-      steps: [
-        {
-          number: 1,
-          name: "Retain Linux request evidence",
-          status: "completed",
-          conclusion: "success",
-        },
-      ],
-    });
+    );
     const request = {
       ...fixture.publisher,
       id: 909,
@@ -1641,20 +1574,9 @@ describe("publication status real CLI", () => {
       responses[`repos/${REPOSITORY}/actions/runs/910/attempts/1/jobs?per_page=100&page=1`] = {
         total_count: 1,
         jobs: [
-          {
-            ...job("Validate release tag", builder.conclusion),
-            id: 9101,
-            run_id: 910,
-            run_attempt: 1,
-            steps: [
-              {
-                number: 1,
-                name: "Retain Linux builder admission",
-                status: "completed",
-                conclusion: "success",
-              },
-            ],
-          },
+          evidenceJob(910, 9101, "Validate release tag", builder.conclusion, [
+            ["Retain Linux builder admission", "success"],
+          ]),
         ],
       };
     });
@@ -2035,29 +1957,11 @@ describe("publication status real CLI", () => {
       ["status", "--run", "77", "--json"],
       (responses) => {
         const prefix = "repos/" + REPOSITORY + "/";
-        const source = JSON.stringify({
-          schema: "openclaw.release-validation-waivers/v1",
-          waivers: granted
-            ? [
-                {
-                  targetVersion: "2099.1.1",
-                  childRole: "normalCi",
-                  jobName: "synthetic failure",
-                  reason: "Synthetic Q status grant",
-                },
-              ]
-            : [],
-        });
-        responses[prefix + "contents/scripts/lib/release-validation-waivers.json?ref=" + SHA] = {
-          type: "file",
-          path: "scripts/lib/release-validation-waivers.json",
-          encoding: "base64",
-          size: Buffer.byteLength(source),
-          content: Buffer.from(source).toString("base64"),
-          sha: createHash("sha1")
-            .update("blob " + Buffer.byteLength(source) + "\0" + source)
-            .digest("hex"),
-        };
+        responses[waiverEndpoint] = waiverFile(
+          granted
+            ? { jobName: "synthetic failure", reason: "Synthetic Q status grant" }
+            : undefined,
+        );
         Object.assign(responses[prefix + "actions/runs/101"] as object, { conclusion: "failure" });
         responses[prefix + "actions/runs/101/attempts/1/jobs?per_page=100&page=1"] = {
           jobs: [
@@ -2157,6 +2061,36 @@ describe("publication status real CLI", () => {
     expect(result.calls.flat()).not.toContain("POST");
   });
 
+  it("shows the release tip and refuses continuation when original parent artifacts cannot survive", async () => {
+    const fixture = publicationFixture();
+    fixture.root.conclusion = "failure";
+    const tip = "d".repeat(40);
+    const result = await runPublicationCli(fixture, ["status", "--run", "77"], (responses) => {
+      responses[`repos/${REPOSITORY}/git/ref/heads/release/2026.9.9`] = {
+        ref: "refs/heads/release/2026.9.9",
+        object: { type: "commit", sha: tip },
+      };
+      responses[`repos/${REPOSITORY}/actions/runs/77/jobs?filter=all&per_page=100`] = {
+        jobs: [
+          { ...job("Diagnostic Drain"), run_attempt: fixture.root.run_attempt },
+          {
+            ...job("Prepare release Docker artifacts / Build"),
+            run_attempt: fixture.executionPlan.parentRunAttempt,
+          },
+        ],
+      };
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(
+      `candidate ${TARGET_SHA} is superseded by release/2026.9.9 tip ${tip}`,
+    );
+    expect(result.stdout).toContain(
+      "retry: parent-owned publication artifacts do not survive parent reruns; start a fresh all-group FRV",
+    );
+    expect(result.stdout).not.toContain("continue --failed");
+    expect(result.calls.flat()).not.toContain("POST");
+  });
+
   it.each(["superseded", "unavailable"] as const)(
     "labels a sealed candidate tip %s without claiming current-tip qualification",
     async (tipState) => {
@@ -2251,7 +2185,7 @@ describe("publication status real CLI", () => {
     const unsafe = "synthetic-secret /private/fixture/key \u001b[31m";
     Reflect.set(fixture.diagnostic, "rawError", unsafe);
     fixture.publisher.display_title = unsafe;
-    fixture.publisherJobs.push({ ...job(unsafe), id: 8899, run_id: 88, run_attempt: 1, steps: [] });
+    fixture.publisherJobs.push(evidenceJob(88, 8899, unsafe));
     const result = await runPublicationCli(fixture);
     expect(result.status).toBe(0);
     expect(

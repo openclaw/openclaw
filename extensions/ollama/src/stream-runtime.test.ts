@@ -2,6 +2,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import type { AssistantMessage, AssistantMessageEvent, Model } from "openclaw/plugin-sdk/llm";
+import { providerRequestObservation } from "openclaw/plugin-sdk/provider-stream-shared";
 import { withProviderAcceptanceObserver } from "openclaw/plugin-sdk/provider-transport-runtime";
 import type { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { createRequireRecord, makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
@@ -15,6 +16,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   fetchWithSsrFGuard: guardedFetch,
 }));
 
+import { makeTextToolResult } from "../../test-support/message-fixtures.test-support.js";
 import { cancelTrackedTextResponse } from "../../test-support/streaming-error-response.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./stream-contract.js";
 import { convertToOllamaMessages } from "./stream-messages.js";
@@ -362,6 +364,37 @@ const collectEvents = async (params: Parameters<typeof openStream>[0] = {}) =>
   Array.fromAsync(await openStream(params));
 const collectManaged = async (params: Parameters<typeof openManaged>[0]) =>
   Array.fromAsync(await openManaged(params));
+
+it("uses only guarded dispatch to report the last Ollama destination", async () => {
+  const onDispatch = vi.fn();
+  const onEndpoint = vi.fn();
+  const onResponse = vi.fn();
+  const finalUrl = "https://inference.example.test/api/chat";
+  guardedFetch.mockImplementationOnce(async (request: GuardedFetchCall) => {
+    request.onDispatch?.("https://router.example.test");
+    request.onResponse?.(302);
+    request.onDispatch?.("https://inference.example.test");
+    request.onResponse?.(200);
+    return {
+      response: new Response(ndjson({ content: "kept" }, { done: true }) + "\n"),
+      finalUrl,
+      release: async () => {},
+    };
+  });
+  const stream = await openStream({
+    baseUrl: "https://router.example.test",
+    options: providerRequestObservation.attach({ onResponse }, { onDispatch, onEndpoint }),
+  });
+  const events = await Array.fromAsync(stream);
+  expect(events.at(-1)?.type).toBe("done");
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: "kept" }]);
+  expect(onResponse).toHaveBeenCalledOnce();
+  expect(onDispatch.mock.calls).toEqual([
+    ["https://router.example.test"],
+    ["https://inference.example.test"],
+  ]);
+  expect(onEndpoint).not.toHaveBeenCalled();
+});
 
 it("attributes only a pre-header refusal by the original unmanaged local daemon", async () => {
   const url = "http://127.0.0.1:12001";
@@ -826,7 +859,21 @@ describe("createOllamaStreamFn streaming events", () => {
     expect(JSON.stringify(remaining)).not.toContain(hiddenReasoning);
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
   });
+  it("marks Kimi text held until final sanitization as buffered", async () => {
+    const events = await collectKimiEvents([{ content: "Hello" }]);
+    expect(events.find((event) => event.type === "text_delta")).toMatchObject({
+      delta: "Hello",
+      buffered: true,
+    });
+  });
   const bypassPrefix = "This Kimi cloud output has streamed past the sanitizer window. ".repeat(10);
+  it("marks text held across chunks when the Kimi sanitizer window is crossed", async () => {
+    const events = await collectKimiEvents([{ content: "Hello " }, { content: bypassPrefix }]);
+    expect(events.find((event) => event.type === "text_delta")).toMatchObject({
+      delta: "Hello " + bypassPrefix,
+      buffered: true,
+    });
+  });
   const visibleAnswer =
     "This visible answer is intentionally long enough to look like a reasoning prefix if it is sanitized a second time. ️ keep this marker visible.";
   it.each([
@@ -852,6 +899,7 @@ describe("createOllamaStreamFn streaming events", () => {
     const events = await collectKimiEvents(messages);
     if (appendOnly) {
       expectTextAppends(events, text);
+      expect(events.find((event) => event.type === "text_delta")).not.toHaveProperty("buffered");
     }
     expect(events.find((event) => event.type === "text_end")?.content).toBe(text);
     expect(events.at(-1)).toMatchObject({
@@ -875,7 +923,11 @@ describe("createOllamaStreamFn streaming events", () => {
     );
     expect(JSON.stringify(events)).not.toContain(hiddenReasoning);
     if (visible) {
-      expect(events[2]).toMatchObject({ type: "text_delta", delta: "Visible answer" });
+      expect(events[2]).toMatchObject({
+        type: "text_delta",
+        delta: "Visible answer",
+        buffered: true,
+      });
       expect(events[4]).toMatchObject({ type: "toolcall_start", contentIndex: 1 });
       expect(events[6]).toMatchObject({ type: "toolcall_end", contentIndex: 1 });
     }
@@ -889,6 +941,65 @@ describe("createOllamaStreamFn streaming events", () => {
 });
 
 describe("createOllamaStreamFn", () => {
+  it.each(["local-a", "local-b"])("keeps native thinking separate on replay to %s", async (id) => {
+    const messages = [
+      { role: "user", content: "Inspect", timestamp: 0 },
+      makeAgentAssistantMessage({
+        provider: "local",
+        api: "ollama",
+        model: "local-a",
+        stopReason: "toolUse",
+        content: [
+          { type: "thinking", thinking: "plan" },
+          { type: "thinking", thinking: "  " },
+          { type: "thinking", thinking: "hidden", redacted: true },
+          { type: "text", text: "answer" },
+          { type: "toolCall", id: "c1", name: "read", arguments: { path: "note" } },
+        ],
+      }),
+      makeTextToolResult("c1", "read", "ok", false, 1),
+    ];
+    const original = structuredClone(messages);
+    const { body } = await successfulOllamaRequest({
+      model: { provider: "local", api: "ollama", id, reasoning: true },
+      context: { messages },
+    });
+    expect(body.model).toBe(id);
+    expect(body.messages).toEqual([
+      { role: "user", content: "Inspect" },
+      {
+        role: "assistant",
+        content: "answer",
+        thinking: "plan",
+        tool_calls: [{ id: "c1", function: { name: "read", arguments: { path: "note" } } }],
+      },
+      { role: "tool", content: "ok", tool_call_id: "c1", tool_name: "read" },
+    ]);
+    expect(messages).toStrictEqual(original);
+  });
+
+  it.each([
+    ["other", "ollama", "local-a", undefined, "plananswer"],
+    ["local", "openai-completions", "local-a", undefined, "plananswer"],
+    ["local", "ollama", "local-a", "signed", "plananswer"],
+    ["local", "anthropic-messages", "claude-opus-4-7", undefined, "answer"],
+  ] as const)("keeps %s/%s/%s (%s) replay", async (provider, api, model, signature, expected) => {
+    const prior = makeAgentAssistantMessage({
+      provider,
+      api,
+      model,
+      content: [
+        { type: "thinking", thinking: "plan", thinkingSignature: signature },
+        { type: "text", text: "answer" },
+      ],
+    });
+    const { body } = await successfulOllamaRequest({
+      model: { provider: "local", api: "ollama", id: "local-b", reasoning: true },
+      context: { messages: [prior] },
+    });
+    expect(body.messages).toEqual([{ role: "assistant", content: expected }]);
+  });
+
   it("preserves user and tool images for a vision model", async () => {
     const imageContent = (text: string, data: string) => [
       { type: "text", text },
@@ -1019,6 +1130,7 @@ describe("createOllamaStreamFn", () => {
   it.each`
     name                        | numCtx   | options                          | context  | temperature | topP   | seed | frequency | presence | stop
     ${"configured options"}     | ${0}     | ${{ stop: [] }}                  | ${16384} | ${0.8}      | ${0.9} | ${7} | ${0.5}    | ${0.75}  | ${"MODEL"}
+    ${"fractional context"}     | ${0.5}   | ${{ stop: [] }}                  | ${16384} | ${0.8}      | ${0.9} | ${7} | ${0.5}    | ${0.75}  | ${"MODEL"}
     ${"runtime zero overrides"} | ${32768} | ${runtimeOptions}                | ${32768} | ${0.7}      | ${0}   | ${0} | ${0}      | ${0}     | ${"REQUEST"}
     ${"greedy normalization"}   | ${32768} | ${{ temperature: 0, topP: 0.6 }} | ${32768} | ${0}        | ${1}   | ${7} | ${0.5}    | ${0.75}  | ${"MODEL"}
   `(

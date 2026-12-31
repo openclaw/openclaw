@@ -128,6 +128,13 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     sendTrackedMessage,
     socketOperations,
   } = socketSession;
+  // Baileys resends whatever getMessage returns for a retry receipt, as this account.
+  // Only this account's own messages may be resent; other senders' messages stay out.
+  const rememberOwnBaileysMessage = (msg: WAMessage) => {
+    if (msg.key?.fromMe) {
+      rememberBaileysMessage(msg.key.remoteJid, msg.key.id, msg.message);
+    }
+  };
   const durableInboundQueue =
     options.durableInboundQueue ?? createWhatsAppDurableInboundQueue(options.accountId);
   const adoptedPhotos = createDedupeCache({ ttlMs: 60_000, maxSize: 1_000 });
@@ -277,7 +284,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     lifecycle: WhatsAppIngressLifecycle,
   ): Promise<"completed" | "deferred"> => {
     const { message: msg, ...context } = admission;
-    rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
+    rememberOwnBaileysMessage(msg);
     const remoteJid = msg.key?.remoteJid;
     const id = msg.key?.id;
     const durableId =
@@ -296,7 +303,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (prepared === null) {
       return "completed";
     }
-    const inbound = prepared ?? (await normalizeInboundMessage(msg));
+    const inbound =
+      prepared ??
+      (await normalizeInboundMessage(msg, context.skipStaleAppend ? "prepare" : "delivery"));
     if (!inbound) {
       return "completed";
     }
@@ -409,6 +418,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const channelStructuredContext = (
       [
         ["WhatsApp media", "media", enriched.nativeMedia],
+        ["WhatsApp album", "album", enriched.album],
         ["WhatsApp contact", enriched.contactContext?.kind, enriched.contactContext],
         ["WhatsApp external ad reply", "external_ad_reply", enriched.externalAdReplyContext],
       ] as const
@@ -440,11 +450,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         chatJid: inbound.remoteJid,
         recipientJid: self.e164 ?? "me",
         pushName: senderName,
-        sender: resolveComparableIdentity({
-          jid: inbound.participantJid,
-          e164: inbound.senderE164 ?? undefined,
-          name: senderName,
-        }),
+        sender: resolveComparableIdentity({ ...inbound.sender, name: senderName }),
         senderJid: inbound.participantJid,
         senderE164: inbound.senderE164 ?? undefined,
         senderName,
@@ -457,6 +463,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         reply,
         sendMedia,
       },
+      ...(enriched.forwarded ? { forwarded: true as const } : {}),
       quote: enriched.replyContext
         ? {
             context: enriched.replyContext,
@@ -539,7 +546,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
         continue;
       }
-      rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
+      rememberOwnBaileysMessage(msg);
 
       const receiveOrder = nextReceiveOrder++;
       const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);

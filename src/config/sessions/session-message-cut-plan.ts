@@ -6,8 +6,13 @@ import { assertModelSelectionUnlocked } from "../../sessions/model-overrides.js"
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
+import type {
+  SessionEditorMediaRef,
+  SessionMessageCutMutationResult,
+} from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
+import { buildSessionForkSource } from "./session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import { buildSessionCreationStamp } from "./session-entry-provenance.js";
 import { inheritSessionSelection } from "./session-entry-selection.js";
 import { extractEditorText } from "./session-message-cut-content.js";
@@ -18,6 +23,7 @@ import type {
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
+  relinkSelectedTranscriptEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
@@ -46,7 +52,6 @@ export type SessionMessageCutInPlacePlan =
   | {
       status: "prepared";
       leafEvent: TranscriptEvent;
-      leafTargetId: string | null;
       result: Extract<SessionMessageCutResult, { status: "created" }>;
     };
 
@@ -174,6 +179,63 @@ export function planSessionMessageCut(
   if (cut.status !== "cut") {
     return cut;
   }
+  const fork = prepareForkedMessageCut(currentEntry, params, {
+    cwd: readTranscriptHeaderCwd(events),
+    version: findSessionTranscriptHeader(events)?.version,
+    leafEventId: readLastEventId(cut.prefix),
+    message: cut.message,
+    degraded: () =>
+      hasDegradedCompaction
+        ? hasDegradedCompaction(cut.prefix)
+        : cut.prefix.some((event) => isDegradedCompactionEvent(event)),
+  });
+  return fork.status === "prepared" ? { ...fork, events: [fork.header, ...cut.prefix] } : fork;
+}
+
+export function planSharedSessionMessageCut(
+  currentEntry: SessionEntry,
+  reader: SessionMessageCutReader,
+  params: SessionMessageCutIntent & { mode: "fork" },
+  source: { header: TranscriptEvent; leafEventId: string },
+  sourceRepositoryWorkspaceId?: string,
+) {
+  const refusal = refuseUnselectableMessageCut(currentEntry, params, sourceRepositoryWorkspaceId);
+  if (refusal) {
+    return refusal;
+  }
+  const target = reader.readTarget(params.entryId);
+  const compactions = reader.selectedCompactions(source.leafEventId);
+  if (
+    target?.eventType !== "message" ||
+    target.messageRole !== "user" ||
+    !target.onActivePath ||
+    !compactions
+  ) {
+    return undefined;
+  }
+  const message = reader.readEditorMessage(params.entryId);
+  return message
+    ? prepareForkedMessageCut(currentEntry, params, {
+        cwd: readTranscriptHeaderCwd([source.header]),
+        version: findSessionTranscriptHeader([source.header])?.version,
+        leafEventId: source.leafEventId,
+        message,
+        degraded: () => compactions.degraded,
+      })
+    : undefined;
+}
+
+function prepareForkedMessageCut(
+  currentEntry: SessionEntry,
+  params: SessionMessageCutIntent,
+  source: {
+    cwd: string | undefined;
+    version: number | undefined;
+    leafEventId: string | null;
+    message: Record<string, unknown>;
+    degraded: () => boolean;
+  },
+) {
   if (
     currentEntry.repositoryWorkspaceId &&
     (!params.repositoryWorkspaceId ||
@@ -182,31 +244,22 @@ export function planSessionMessageCut(
     throw new Error("Repository session fork requires its own prepared workspace");
   }
   if (settledWorkspaceConflicts(currentEntry, params)) {
-    return { status: "conflict" };
+    return { status: "conflict" as const };
   }
-  const nextSessionId = randomUUID();
-  const header = createSessionTranscriptHeader({
-    cwd: readTranscriptHeaderCwd(events),
-    sessionId: nextSessionId,
-    version: findSessionTranscriptHeader(events)?.version ?? MIN_READABLE_SESSION_VERSION,
-    inheritedThrough: [readLastEventId(cut.prefix)].filter((id): id is string => id !== null),
-  });
+  const sessionId = randomUUID();
   return {
-    status: "prepared",
-    header,
-    events: [header, ...cut.prefix],
+    status: "prepared" as const,
+    header: createSessionTranscriptHeader({
+      cwd: source.cwd,
+      sessionId,
+      version: source.version ?? MIN_READABLE_SESSION_VERSION,
+      inheritedThrough: source.leafEventId === null ? [] : [source.leafEventId],
+    }),
     result: {
-      status: "created",
+      status: "created" as const,
       key: params.targetKey,
-      entry: buildMessageCutSessionEntry(
-        currentEntry,
-        params,
-        nextSessionId,
-        hasDegradedCompaction
-          ? hasDegradedCompaction(cut.prefix)
-          : cut.prefix.some((event) => isDegradedCompactionEvent(event)),
-      ),
-      ...readMessageCutEditorFields(cut.message),
+      entry: buildMessageCutSessionEntry(currentEntry, params, sessionId, source.degraded()),
+      ...readMessageCutEditorFields(source.message),
     },
   };
 }
@@ -257,7 +310,6 @@ export function planInPlaceSessionMessageCut(
   }
   return {
     status: "prepared",
-    leafTargetId: repointTargetId,
     leafEvent: {
       type: "leaf",
       id: reader.allocateEventId(),
@@ -356,12 +408,7 @@ function buildMessageCutSessionEntry(
     endedAt: undefined,
     runtimeMs: undefined,
     status: undefined,
-    inputTokens: undefined,
-    outputTokens: undefined,
-    cacheRead: undefined,
-    cacheWrite: undefined,
-    estimatedCostUsd: undefined,
-    promptCacheExpiresAt: undefined,
+    ...SESSION_RUN_USAGE_CLEAR_PATCH,
     idleSummary: undefined,
     totalTokens: undefined,
     totalTokensFresh: undefined,
@@ -385,12 +432,14 @@ function buildMessageCutSessionEntry(
     abortCutoffTimestamp: undefined,
     ...(forked
       ? {
-          forkSource: {
-            sessionKey: params.canonicalSourceKey,
-            sessionId: currentEntry.sessionId,
-            entryId: params.entryId,
-          },
+          forkSource: buildSessionForkSource(
+            { sessionKey: params.canonicalSourceKey, entry: currentEntry },
+            params.entryId,
+          ),
           parentSessionKey: params.canonicalSourceKey,
+          ...(currentEntry.communication
+            ? { communication: { ...currentEntry.communication } }
+            : {}),
           ...(currentEntry.visibility === "draft" ? { visibility: "draft" as const } : {}),
           ...params.forkWorkspace,
           ...(params.creation ? buildSessionCreationStamp(params.creation) : {}),
@@ -411,8 +460,10 @@ function readMessageCutEditorFields(message: Record<string, unknown> | undefined
   }
   const editorText = readMessageWorkContext(message)?.text ?? extractEditorText(message.content);
   const { attachments, incomplete } = extractEditorAttachments(message.content);
-  const media = asRecord(message["__openclaw"])?.media;
-  const editorMediaRefs = extractEditorMediaRefs(media);
+  const metadata = asRecord(message["__openclaw"]);
+  const media = metadata?.media;
+  const revision = asRecord(metadata?.chatSendRuntime)?.recordingRevision;
+  const editorMediaRefs = extractEditorMediaRefs(media, revision);
   return {
     ...(editorText ? { editorText } : {}),
     ...(attachments.length ? { editorAttachments: attachments } : {}),
@@ -445,11 +496,7 @@ function resolveForkPrefix(
   const prefix: TranscriptEvent[] = [];
   for (const node of activePath.slice(0, targetIndex)) {
     const entry = asRecord(node.entry);
-    prefix.push(
-      entry && entry.parentId !== node.parentId
-        ? { ...entry, parentId: node.parentId }
-        : node.entry,
-    );
+    prefix.push(entry ? relinkSelectedTranscriptEntry(entry, node.parentId) : node.entry);
   }
   return {
     status: "cut",
@@ -493,11 +540,12 @@ function extractEditorAttachments(content: unknown) {
 
 function extractEditorMediaRefs(
   media: unknown,
-): Array<{ path: string; contentType: string; fileName?: string }> | undefined {
+  revision: unknown,
+): SessionEditorMediaRef[] | undefined {
   if (!Array.isArray(media)) {
     return undefined;
   }
-  const refs = media.flatMap((entry) => {
+  const refs = media.flatMap<SessionEditorMediaRef>((entry) => {
     const record = asRecord(entry);
     const mediaUrl = typeof record?.url === "string" ? record.url.trim() : undefined;
     const mediaPath =
@@ -515,6 +563,15 @@ function extractEditorMediaRefs(
             path: mediaPath,
             contentType,
             ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+            ...(record?.origin === "file" || record?.origin === "paste"
+              ? { origin: record.origin }
+              : {}),
+            ...(record?.nativeAudio === true && record.audioUpload !== true
+              ? {
+                  nativeAudio: true as const,
+                  ...(typeof revision === "string" ? { recordingRevision: revision } : {}),
+                }
+              : {}),
           },
         ]
       : [];

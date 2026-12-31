@@ -5,6 +5,10 @@ import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  sqliteSessionIdWriteScope,
+} from "../../infra/sqlite-database-admission.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
@@ -163,6 +167,77 @@ function projectionFixture(seed = true) {
   db.exec("COMMIT");
   return db;
 }
+
+it.each(["claim", "delete", "append", "finalize"] as const)(
+  "rolls back projection %s data and write receipts",
+  (operation) => {
+    const db = projectionFixture();
+    const plan = prepareProjection(db, "target")!;
+    const claim = { sessionId: plan.sessionId, claimId: -1 };
+    if (operation !== "claim") {
+      runSqliteImmediateTransactionSync(db, () => {
+        expect(claimProjection(db, plan, claim.claimId)).toBe(true);
+        if (operation === "append" || operation === "finalize") {
+          deleteProjectionChunk(db, { ...claim, maxRowsPerTable: 512 });
+        }
+        if (operation === "finalize") {
+          appendProjectionChunk(db, {
+            ...claim,
+            activeRows: plan.activeRows,
+            ftsRows: plan.ftsRows,
+          });
+        }
+      });
+    }
+    const snapshot = () => ({
+      index: rows(db, "SELECT * FROM session_transcript_index_state ORDER BY session_id"),
+      active: rows(
+        db,
+        "SELECT * FROM session_transcript_active_events ORDER BY session_id, active_position",
+      ),
+      facts: rows(
+        db,
+        "SELECT * FROM session_transcript_active_event_facts ORDER BY session_id, seq",
+      ),
+      mappings: rows(db, "SELECT * FROM session_transcript_fts_rows ORDER BY id"),
+      search: hits(db),
+    });
+    const token = (id: string) =>
+      readSqliteDatabaseScopedWriteToken(db, [sqliteSessionIdWriteScope(id)]);
+    const before = snapshot();
+    const targetToken = token("target");
+    const siblingToken = token("sibling");
+    expect(targetToken).toBeTypeOf("string");
+    expect(siblingToken).toBeTypeOf("string");
+    expect(() =>
+      runSqliteImmediateTransactionSync(db, () => {
+        switch (operation) {
+          case "claim":
+            expect(claimProjection(db, plan, claim.claimId)).toBe(true);
+            break;
+          case "delete":
+            deleteProjectionChunk(db, { ...claim, maxRowsPerTable: 512 });
+            break;
+          case "append":
+            appendProjectionChunk(db, {
+              ...claim,
+              activeRows: plan.activeRows,
+              ftsRows: plan.ftsRows,
+            });
+            break;
+          case "finalize":
+            expect(finalizeProjection(db, plan, claim.claimId)).toBe(true);
+            break;
+        }
+        expect(snapshot()).not.toEqual(before);
+        throw new Error("roll back projection mutation");
+      }),
+    ).toThrow("roll back projection mutation");
+    expect(snapshot()).toEqual(before);
+    expect(token("target")).toBe(targetToken);
+    expect(token("sibling")).toBe(siblingToken);
+  },
+);
 
 it("bounds rebuild FTS batches by UTF-8 bytes without dropping oversized rows", () => {
   const db = projectionFixture(false);
