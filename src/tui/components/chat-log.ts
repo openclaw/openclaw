@@ -51,6 +51,12 @@ type TrackedAssistantRun = {
   latestText?: string;
 };
 
+function matchesSavedText(text: string, prefix: string): boolean {
+  return (
+    text === prefix || text.startsWith(prefix + "\n\n") || text.startsWith(prefix + "\r\n\r\n")
+  );
+}
+
 function restoreFrozenPrefix(run: TrackedAssistantRun): boolean {
   const first = run.savedPrefix?.firstFrozen;
   if (!first || !run.frozen.has(first.row)) {
@@ -130,8 +136,9 @@ export class ChatLog extends Container {
               restoreFrozenPrefix(run);
             } else if (run.streaming && run.latestText) {
               run.streaming.setText(run.latestText);
+            } else {
+              run.savedPrefix = undefined;
             }
-            run.savedPrefix = undefined;
           }
           run.frozen.delete(oldest);
           run.finalized.delete(oldest);
@@ -465,26 +472,33 @@ export class ChatLog extends Container {
     appendWithoutText: boolean,
     followingRows = 0,
   ) {
+    const saved = run.savedPrefix;
+    const matched = saved && matchesSavedText(text, saved.text) ? saved : undefined;
     const committed = run.committedText;
-    const continuation = committed && text.startsWith(committed);
-    if (committed && !continuation && run.frozen.size) {
+    const continuation =
+      committed && (saved ? matchesSavedText(text, committed) : text.startsWith(committed));
+    if (committed && !continuation) {
       for (const component of run.frozen) {
-        this.removeChild(component);
+        if (matched?.firstFrozen?.row === component) {
+          matched.firstFrozen.text = matched.text;
+          component.setText(matched.rows.size ? "" : matched.text);
+        } else {
+          this.removeChild(component);
+          run.frozen.delete(component);
+        }
       }
-      run.frozen.clear();
       if (run.streaming) {
         this.removeChild(run.streaming);
         run.streaming = undefined;
       }
-      run.committedText = undefined;
+      run.committedText = run.frozen.size ? matched?.text : undefined;
     }
-    const saved = run.savedPrefix;
-    const prefix = continuation ? committed : saved?.text;
-    if (!prefix || (!continuation && !text.startsWith(prefix))) {
+    const prefix = run.committedText || (matched?.rows.size ? matched.text : undefined);
+    if (!prefix) {
       return text;
     }
     const tail = text.slice(prefix.length).replace(/^(?:\r?\n)+/u, "");
-    if (!saved) {
+    if (!saved?.rows.size) {
       return tail;
     }
     const rowChange = Number(tail.length > 0 || appendWithoutText) - Number(Boolean(run.streaming));
@@ -492,7 +506,7 @@ export class ChatLog extends Container {
     if (overflow <= 0 || this.children.slice(overflow).some((row) => saved.rows.has(row))) {
       return tail;
     }
-    return continuation && restoreFrozenPrefix(run) ? tail : text;
+    return restoreFrozenPrefix(run) ? tail : text;
   }
 
   reserveAssistantSlot(runId = "default") {
@@ -519,11 +533,11 @@ export class ChatLog extends Container {
 
   private updateAssistantSegment(text: string, runId: string, reserveEmpty: boolean) {
     const run = this.getAssistantRun(runId);
-    if (!reserveEmpty && run.savedPrefix && !text.startsWith(run.savedPrefix.text)) {
-      run.savedPrefix = undefined;
-    }
     run.latestText = text;
     const segmentText = this.resolveAssistantSegment(run, text, reserveEmpty);
+    if (!reserveEmpty && run.savedPrefix && !matchesSavedText(text, run.savedPrefix.text)) {
+      run.savedPrefix = undefined;
+    }
     if (run.streaming) {
       run.streaming.setText(segmentText);
       return;

@@ -1546,7 +1546,7 @@ describe("tui session actions", () => {
         state: "error",
         errorMessage: "provider failed",
       });
-      expect(order()).toEqual(["tool-1.txt", "NOTE-1", "tool-2.txt", "provider failed"]);
+      expect(order()).toEqual(["NOTE-1", "tool-1.txt", "tool-2.txt", "provider failed"]);
     } finally {
       handlers.dispose();
     }
@@ -1561,12 +1561,22 @@ describe("tui session actions", () => {
     chatLog.updateAssistant("NOTE-1\n\nNOTE-2\n\nNOTE-3", "active");
     expect(order()).toEqual(["NOTE-1", "NOTE-2", "probe.txt", "NOTE-3"]);
     chatLog.finalizeAssistant("NOTE-1\n\nNOTE-5", "active");
-    expect(order()).toEqual(["probe.txt", "NOTE-1", "NOTE-5"]);
+    expect(order()).toEqual(["NOTE-1", "probe.txt", "NOTE-5"]);
   });
 
-  it.each(["", "Different draft"])(
-    "keeps the full new reply after replacing a saved draft with %j",
-    async (replacement) => {
+  it.each([
+    { replacement: undefined, answer: "Ready to ship.", expected: "Ready to ship.", copies: 2 },
+    { replacement: undefined, answer: "Ready\n\nto ship.", expected: "to ship.", copies: 1 },
+    { replacement: "", answer: "Ready to ship.", expected: "Ready to ship.", copies: 2 },
+    {
+      replacement: "Different draft",
+      answer: "Ready to ship.",
+      expected: "Ready to ship.",
+      copies: 2,
+    },
+  ])(
+    "matches whole saved notes for $answer after replacement $replacement",
+    async ({ replacement, answer, expected, copies }) => {
       const chatLog = new ChatLog();
       const { loadHistory, events } = createHarness({
         chatLog,
@@ -1581,14 +1591,24 @@ describe("tui session actions", () => {
       try {
         await loadHistory();
         expect(renderChat(chatLog)).toContain("Ready");
-        handlers.handleChatEvent({
-          ...assistantEvent("active", mainSession.key, 1, "delta", replacement),
-          replace: true,
-        });
+        if (replacement !== undefined) {
+          handlers.handleChatEvent({
+            ...assistantEvent("active", mainSession.key, 1, "delta", replacement),
+            replace: true,
+          });
+        }
         handlers.handleChatEvent(
-          assistantEvent("active", mainSession.key, 2, "delta", "Ready to ship."),
+          assistantEvent(
+            "active",
+            mainSession.key,
+            2,
+            replacement === undefined ? "final" : "delta",
+            answer,
+          ),
         );
-        expect(renderChat(chatLog)).toContain("Ready to ship.");
+        const rendered = renderChat(chatLog);
+        expect(rendered.match(/Ready/g)).toHaveLength(copies);
+        expect(rendered).toContain(expected);
       } finally {
         handlers.dispose();
       }
