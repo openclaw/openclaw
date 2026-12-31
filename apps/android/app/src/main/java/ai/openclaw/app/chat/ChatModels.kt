@@ -220,6 +220,10 @@ data class ChatToolActivity(
   val result: String?,
   val isError: Boolean,
   val arguments: kotlinx.serialization.json.JsonObject? = null,
+  val exitCode: Int? = null,
+  val durationMs: Long? = null,
+  /** An external session kept only part of this output. */
+  val catalogTruncated: Boolean = false,
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,

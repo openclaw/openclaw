@@ -31,13 +31,13 @@ internal fun completedToolDisplayName(name: String): String =
 internal val ChatToolActivity.isListed: Boolean
   get() = activity?.isVisible != false && completedToolKind(name) != CompletedToolKind.Progress
 
-private fun ChatToolActivity.target(): String? = listOf("file_path", "path", "filePath", "notebook_path").firstNotNullOfOrNull { arguments.nonBlankString(it) }
+internal fun ChatToolActivity.toolPath(): String? = listOf("file_path", "path", "filePath", "notebook_path").firstNotNullOfOrNull { arguments.nonBlankString(it) }
 
 /** One phrase for a stretch of work, such as "Read 2 files, ran 3 commands". Null when nothing can be counted. */
 internal fun toolGroupSummary(tools: List<ChatToolActivity>): String? {
   val phrases =
     tools.filter { it.isListed }.groupBy { completedToolKind(it.name) }.map { (kind, group) ->
-      val files = group.mapNotNull { it.target() }.toSet().size + group.count { it.target() == null }
+      val files = group.mapNotNull { it.toolPath() }.toSet().size + group.count { it.toolPath() == null }
       when (kind) {
         CompletedToolKind.Read -> if (files == 1) nativeString("Read 1 file") else nativeString("Read \$count files", files)
         CompletedToolKind.Edit -> if (files == 1) nativeString("Edited 1 file") else nativeString("Edited \$count files", files)
@@ -63,7 +63,7 @@ internal fun unansweredFailureLabel(
 
 /** Names the step in progress, for example "Reading launch notes.md". */
 internal fun runningToolLabel(tool: ChatToolActivity): String {
-  val file = tool.target()?.substringAfterLast('/')
+  val file = tool.toolPath()?.substringAfterLast('/')
   val fallback = tool.activity?.title ?: completedToolDisplayName(tool.name)
   return when (completedToolKind(tool.name)) {
     CompletedToolKind.Read -> file?.let { nativeString("Reading \$name", it) } ?: fallback
@@ -98,38 +98,8 @@ internal fun completedCommandText(
   }
 }
 
-internal data class CompletedToolResultPresentation(
-  val expandable: Boolean,
-  val output: String?,
-  val outputLabel: String?,
-  val outcome: String?,
-)
-
 internal val ChatToolActivity.hasFailedOutcome: Boolean
   get() = if (activity != null || activityPrepared) activity?.status == "failed" else isError
-
-internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedToolResultPresentation {
-  val result = tool.result?.takeIf { it.isNotBlank() }
-  val isError = tool.hasFailedOutcome
-  val hasDetail =
-    if (completedToolKind(tool.name) == CompletedToolKind.Command) {
-      completedCommandText(tool, singleLine = false)?.isNotBlank() == true
-    } else {
-      tool.detail?.isNotBlank() == true
-    }
-  return CompletedToolResultPresentation(
-    expandable = result != null || hasDetail || isError,
-    output = result ?: if (isError) nativeString("No output — tool failed.") else null,
-    outputLabel = if (isError) nativeString("Tool error") else null,
-    outcome =
-      when {
-        tool.activity?.status == "skipped" -> nativeString("Skipped")
-        tool.activity?.status == "blocked" -> nativeString("Blocked")
-        isError -> nativeString("Failed")
-        else -> null
-      },
-  )
-}
 
 internal fun progressReceiptLabel(tool: ChatToolActivity): String {
   if (tool.activity?.status == "skipped") return nativeString("Skipped")
