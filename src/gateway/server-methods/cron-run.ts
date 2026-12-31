@@ -3,7 +3,7 @@ import {
   errorShape,
   validateCronRunParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { readCronOwnerApprovedAccount } from "../../cron/owner-transfer-account.js";
+import { readCronOwnerApprovedAccount } from "../../cron/owner-account.js";
 import { isInvalidCronSessionTargetIdError } from "../../cron/session-target.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";

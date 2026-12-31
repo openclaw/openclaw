@@ -796,6 +796,52 @@ git update-index --add --cacheinfo 100644,${missing},cold.txt
 );
 
 it.skipIf(process.platform === "win32")(
+  "bounds two-object diff stats in shared blobless clones without repeating probes",
+  () =>
+    withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+      const { base, linked, invoke } = await reader();
+      const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+      const older = git(origin, ["rev-parse", `${tip}~3`]).trim();
+      const statArgs = ["diff", "--stat", older, tip];
+      const traceStat = async (name: string, command: string[], cwd = linked, offline = false) => {
+        const trace = path.join(root, `stat-${name}.trace`);
+        const result = await invoke(command, cwd, {
+          GIT_TRACE2_EVENT: trace,
+          GIT_NO_LAZY_FETCH: offline ? "1" : undefined,
+        });
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toBe(git(origin, command));
+        const starts = (await fs.readFile(trace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { event: string; sid: string; argv?: string[] })
+          .filter(({ event, sid }) => event === "start" && !sid.includes("/"))
+          .map(({ argv }) => argv ?? []);
+        const diff = starts.find((args) => args.includes("diff") && args.includes("--stat"));
+        expect(diff).toBeDefined();
+        return {
+          settings: diff?.filter((arg) => arg.startsWith("core.packedGit")),
+          probes: starts.filter((args) => args.some((arg) => arg.includes("partialclonefilter")))
+            .length,
+        };
+      };
+      const bounded = {
+        settings: ["core.packedGitLimit=256m", "core.packedGitWindowSize=32m"],
+        probes: 1,
+      };
+      expect(await traceStat("first", statArgs)).toEqual(bounded);
+      expect(await traceStat("warm", statArgs)).toEqual(bounded);
+      expect(await traceStat("offline", statArgs, linked, true)).toEqual(bounded);
+      expect((await traceStat("path", [...statArgs, "--", file])).settings).toEqual([]);
+      expect((await traceStat("ordinary", statArgs, origin)).settings).toEqual([]);
+      git(base, ["config", "core.packedGitLimit", "96m"]);
+      expect((await traceStat("local", statArgs)).settings).toEqual([
+        "core.packedGitWindowSize=32m",
+      ]);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
   "bounds zero-context show patches for one full object ID in shared blobless clones",
   () =>
     withHistoryFixture(async ({ root, origin, seed, file, git, reader }) => {

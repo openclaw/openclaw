@@ -64,11 +64,13 @@ test.for([
   { patch: { fastMode: true }, count: 1, stale: false, noop: false },
   { patch: { fastMode: null }, count: 1, stale: false, noop: false },
   { patch: { unread: false }, count: 2, stale: false, noop: false },
+  { patch: { unread: false }, count: 2, stale: false, noop: false, mixed: true },
   { patch: { unread: false }, count: 2, stale: true, noop: false },
   { patch: { unread: false, expectedMarkedUnreadAt: 0 }, count: 1, stale: false, noop: true },
+  { patch: { unread: false, expectedMarkedUnreadAt: 1 }, count: 1, stale: false, noop: false },
 ])(
   "prepares archived metadata %j from committed state while a writer is pending",
-  async ({ patch, count, stale, noop }, { signal }) => {
+  async ({ patch, count, stale, noop, mixed }, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       await captureRuntimeConfigAsyncReader()();
       const keys = Array.from({ length: count }, (_, index) => `agent:main:contended-${index}`);
@@ -91,6 +93,7 @@ test.for([
           fastMode: patch.fastMode !== true,
           agentStatus: { note: "Synthetic status", expiresAt: Date.now() + 60_000 },
           skillsSnapshot,
+          systemPromptReport: promptReport(1, 30_000, 30_000),
           sessionDiffBaseline: baseline(key, "before"),
         });
       }
@@ -99,13 +102,18 @@ test.for([
       const release = createDeferredCore();
       const projected = createDeferredCore();
       const reserved = createDeferredCore();
-      let snapshotHasSkills = false;
+      const newerMessage = patch.expectedMarkedUnreadAt === 1;
+      let coldProjections = 0;
       const project = patchProjection.prepareSessionsPatchEntry;
       let projectedCount = 0;
       using projection = vi
         .spyOn(patchProjection, "prepareSessionsPatchEntry")
         .mockImplementation((input) => {
-          snapshotHasSkills = Object.hasOwn(input.existingEntry ?? {}, "skillsSnapshot");
+          for (const field of ["skillsSnapshot", "systemPromptReport", "sessionDiffBaseline"]) {
+            if (Object.hasOwn(input.existingEntry ?? {}, field)) {
+              coldProjections++;
+            }
+          }
           if (++projectedCount === count) {
             projected.resolve();
           }
@@ -130,8 +138,8 @@ test.for([
                 ...loadSessionEntry(sessionScope(key))!,
                 inputTokens: 123,
                 updatedAt: 100,
-                agentStatus: undefined,
-                lastReadAt: 77,
+                ...(newerMessage || (mixed && index === 1) ? { lastActivityAt: 100 } : {}),
+                ...(!newerMessage && !mixed ? { agentStatus: undefined, lastReadAt: 77 } : {}),
                 sessionDiffBaseline: baseline(key, "after"),
                 lifecycleRevision: stale && index === 1 ? "after" : "before",
               });
@@ -152,8 +160,9 @@ test.for([
           count === 1
             ? { key: keys[0], ...patch }
             : {
-                targets: keys.map((key) => ({
+                targets: keys.map((key, index) => ({
                   key,
+                  ...(mixed && index === 0 ? { expectedMarkedUnreadAt: 1 } : {}),
                   expectedSessionId: key,
                   expectedLifecycleRevision: "before",
                 })),
@@ -182,7 +191,22 @@ test.for([
       expect(
         reservation.mock.calls.filter((args) => args[2] === "session.entry-replacements"),
       ).toHaveLength(0);
-      expect(snapshotHasSkills).toBe(false);
+      expect(coldProjections).toBe(0);
+      if (newerMessage) {
+        expect(respond.mock.calls[0]).toMatchObject([
+          false,
+          undefined,
+          { code: "UNAVAILABLE", retryable: true },
+        ]);
+        const committed = loadSessionEntry(sessionScope(keys[0]!));
+        expect(committed).toMatchObject({
+          markedUnreadAt: 1,
+          lastActivityAt: 100,
+          agentStatus: { note: "Synthetic status" },
+        });
+        expect(committed?.lastReadAt).toBeUndefined();
+        return;
+      }
       expect(respond.mock.calls[0]?.[0]).toBe(true);
       if (count > 1) {
         expect(respond.mock.calls[0]?.[1].outcomes).toEqual(
@@ -199,6 +223,9 @@ test.for([
             ? { updatedAt: 100, lastReadAt: expect.any(Number) }
             : { lastReadAt: 77 }),
         });
+        if (mixed && index === 1) {
+          expect(committed?.lastActivityAt).toBe(100);
+        }
         expect(committed?.agentStatus).toBeUndefined();
         expect(committed?.fastMode).toBe(patch.fastMode === null ? undefined : true);
         expect(committed?.lifecycleRevision).toBe(stale && index === 1 ? "after" : "before");
@@ -499,7 +526,11 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
         client: humanClient(),
       } as never);
       const outcomes = targets.map(({ key }) => ({ ok: true, key }));
-      expect(respond).toHaveBeenCalledWith(true, { outcomes }, undefined);
+      expect(respond).toHaveBeenCalledWith(
+        true,
+        { outcomes, automationPause: { status: "completed", paused: 0 } },
+        undefined,
+      );
       expect(statements.counts).toEqual({
         "whole-store-projection": 0,
         "transcript-full-hydration": 0,

@@ -48,6 +48,7 @@ import {
 import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
+import { SerializedJsonField } from "../serialized-json.js";
 import { readPreparedGatewayModelMetadata } from "../server-model-catalog-view.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
@@ -74,6 +75,7 @@ import {
   buildUnsavedHistoryRow,
   prepareChatHistorySessionRead,
   readChatHistoryRequestPage,
+  referenceKnownHistoryRows,
 } from "./chat-history-session-read.js";
 import { handleChatMetadataRequest } from "./chat-metadata-handler.js";
 import { withChatStartupDiagnostics } from "./chat-server-timing.js";
@@ -305,7 +307,16 @@ export async function handleChatHistoryRequest({
           client?.connect.caps,
           GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
         );
+      const rowReferences =
+        projected.messages &&
+        cursor === undefined &&
+        !offset &&
+        !messageId &&
+        !("deltaCursor" in projected)
+          ? referenceKnownHistoryRows(projected.messages, knownState.messages)
+          : undefined;
       const stateRevision = {
+        messages: rowReferences?.digests,
         commands:
           startupMetadata && !deferCommands ? startupProjection?.commandsRevision : undefined,
         pendingInputs: sha256StableValue(projected.pendingInputs).digest,
@@ -315,6 +326,7 @@ export async function handleChatHistoryRequest({
       };
       return {
         ...projected,
+        ...(rowReferences && { messages: rowReferences.messages }),
         stateRevision,
         ...(deferCommands ||
         (stateRevision.commands && knownState.commands === stateRevision.commands)
@@ -622,6 +634,28 @@ export async function handleChatHistoryRequest({
           Object.assign(sessionInfo, { silentReplyRunId });
         }
       }
+      const returnedRun =
+        boundedInFlightRun instanceof SerializedJsonField
+          ? boundedInFlightRun.value
+          : boundedInFlightRun;
+      const unclippedRun =
+        inFlightRun &&
+        returnedRun === inFlightRun &&
+        inFlightRun.textFromMessage === undefined &&
+        method === "chat.history" &&
+        maxBytes !== undefined &&
+        !cursor &&
+        !messageId &&
+        !offset &&
+        !omission &&
+        responseHistoryBytes === maxResponseBytes &&
+        responseFields.hasMore === false &&
+        !responseFields.olderCursor &&
+        !responseFields.newerCursor &&
+        !historyPage.windowReset &&
+        supportsDelta &&
+        historyPage.deltaCursor &&
+        hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_HISTORY_UNCLIPPED_RUN);
       const payload = {
         sessionKey,
         sessionId,
@@ -644,6 +678,7 @@ export async function handleChatHistoryRequest({
             : structuredClone(entry.toolOverrides),
         verboseLevel,
         ...(boundedInFlightRun ? { inFlightRun: boundedInFlightRun } : {}),
+        ...(unclippedRun ? { inFlightRunUnclipped: true } : {}),
         ...(startupMetadata ? { metadata: startupMetadata } : {}),
       };
       if (retainedTranscript) {

@@ -8,11 +8,11 @@ const ERROR_PAYLOAD_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
 const HTTP_STATUS_DELIMITER_RE = /(?:\s*:\s*|\s+)/;
 const HTTP_STATUS_PREFIX_RE = new RegExp(
-  `^(?:http\\s*)?(\\d{3})${HTTP_STATUS_DELIMITER_RE.source}(.+)$`,
+  `^(?:http(?:/\\d(?:\\.\\d)?\\s+|\\s*))?(\\d{3})${HTTP_STATUS_DELIMITER_RE.source}(.+)$`,
   "i",
 );
 const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
-  `^(?:http\\s*)?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
+  `^(?:http(?:/\\d(?:\\.\\d)?\\s+|\\s*))?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
   "i",
 );
 const PROVIDER_WRAPPED_HTTP_STATUS_RE =
@@ -285,7 +285,33 @@ export function linkProviderFailure(error: Error, failure: object) {
   return error;
 }
 
+// The host's reading of a message that redaction later altered. Like the
+// selected failure, it lasts for the current turn and never holds raw text.
+const messageVerdict = Symbol.for("openclaw.ai.providerMessageVerdict");
+
+export function readProviderMessageVerdict(source: { errorMessage?: string }): unknown {
+  // SAFETY: Only recordProviderMessageVerdict installs this frozen record.
+  const record = (source as { [messageVerdict]?: { message: string; verdict: object } })[
+    messageVerdict
+  ];
+  return record && record.message === source.errorMessage ? record.verdict : undefined;
+}
+
+export function recordProviderMessageVerdict(target: { errorMessage?: string }, verdict: unknown) {
+  if (verdict) {
+    Object.assign(target, {
+      [messageVerdict]: Object.freeze({ message: target.errorMessage, verdict }),
+    });
+  }
+}
+
 export function copyProviderFailure(target: { errorMessage?: string }, source: object) {
+  if (target.errorMessage) {
+    recordProviderMessageVerdict(
+      target,
+      readProviderMessageVerdict({ ...source, errorMessage: target.errorMessage }),
+    );
+  }
   const failure = target.errorMessage && readProviderFailure(source, target.errorMessage);
   if (failure) {
     Object.assign(target, { [selectedFailure]: failure });

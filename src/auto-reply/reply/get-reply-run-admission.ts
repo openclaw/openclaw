@@ -17,7 +17,7 @@ import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../../cron/inference-binding.js";
-import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
+import { cronOwnerAuthContext } from "../../cron/owner-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -448,7 +448,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     if (authSessionStore && authSessionEntry && authSessionKey !== undefined) {
       authSessionStore[authSessionKey] = authSessionEntry;
     }
-    const selectAuth = (selectedProfileId: string | undefined) =>
+    const selectAuth = (selectedProfileId: string | undefined, hasJobPin = false) =>
       resolveSessionAuthSelection({
         cfg,
         provider,
@@ -467,15 +467,18 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         isNewSession,
         assertCommitAllowed: assertPreparationActive,
         requesterProfileId: readSessionInputProfileId(ctx),
-        ...transferredCronAuthContext(
+        ...cronOwnerAuthContext(
           job,
-          opts?.operatorAuthority,
           preparedSessionState.sessionEntry,
           authSessionKey,
           selectedProfileId,
+          hasJobPin,
         ),
       });
-    const selection = await selectAuth(configuredProfileId).catch((error: unknown) => {
+    const selection = await selectAuth(
+      configuredProfileId,
+      Boolean(jobPin ?? legacyProfileId),
+    ).catch((error: unknown) => {
       if (isMissingCronPinnedProfile(error, legacyProfileId)) {
         logWarn(
           `[cron:${job?.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,

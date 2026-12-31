@@ -26,6 +26,7 @@ import {
 } from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
+  isRestartRecoveryPending,
   reconcileInterruptedShellCalls,
   resolveInterruptedShellNoticeRoute,
 } from "../config/sessions/session-restart-recovery.js";
@@ -255,6 +256,7 @@ async function persistRunningSessions(
               operatorSource: recoverRetainedRequester
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
+              sourcePolicy: recoverRetainedRequester ? undefined : session.sourcePolicy,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =
@@ -754,12 +756,23 @@ async function resumeRestartStore(
               parked = undefined;
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
+            const retained =
+              skip === "subagent" || selected.createdIndependently
+                ? findRestartRetainedSubagentRun(sessionKey)
+                : undefined;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
               parked,
               skip,
               windows: context.restartLoopBreakerTripped ? undefined : windows,
               retained:
-                skip === "subagent" ? findRestartRetainedSubagentRun(sessionKey) : undefined,
+                skip === "subagent" ||
+                (retained &&
+                  isRestartRecoveryPending(selected, {
+                    runId: retained.runId,
+                    sessionId: retained.childSessionIdentity?.sessionId,
+                  }))
+                  ? retained
+                  : undefined,
             });
             const { orphanedRun, marker, reason } = resolved;
             const childResume =
@@ -866,6 +879,7 @@ async function resumeRestartStore(
               operatorAuthority: authority?.authority,
               // A run started by a restricted session resumes within that session's ceiling.
               permissionCeiling: operatorSource.permissionCeiling,
+              restored: { policy: marker.sourcePolicy ?? pendingShell?.notice?.sourcePolicy },
               requiredQueuedStartScope,
               assertCurrent: assertWanted,
             });

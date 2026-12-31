@@ -170,7 +170,7 @@ type RoomRule = {
   deny: (room: Room) => boolean;
   allow?: true;
   runs: boolean;
-  thread?: false;
+  thread?: false | "unknown parent";
   parentPolicy?: { deny: string[] };
   producer?: { groupSpace?: string; groupParentId: string };
   account?: string;
@@ -210,6 +210,13 @@ it.for<RoomRule>([
     label: "name allow, where only a thread's own title has that name,",
     deny: (room: Room) => room.groupChannel !== "#ops",
     parentPolicy: { deny: ["read"] },
+    runs: false,
+  },
+  {
+    label: "name allow, in a thread whose parent is unknown,",
+    thread: "unknown parent",
+    deny: (room: Room) => room.groupChannel !== "#ops",
+    allow: true,
     runs: false,
   },
   {
@@ -319,7 +326,9 @@ it.for<RoomRule>([
           SenderId: "alice",
           GroupSpace: "server",
           GroupChannel: "#ops",
-          ThreadParentId: thread === false ? undefined : "parent",
+          ...(thread === "unknown parent"
+            ? { GroupPolicyChannel: "", MessageThreadId: "thread" }
+            : { ThreadParentId: thread === false ? undefined : "parent" }),
           ConversationToolPolicy: parentPolicy,
           ConversationRoutePeerId: "thread",
           ConversationRouteContextObserved: true,

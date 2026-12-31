@@ -382,6 +382,34 @@ describe("connect cli", () => {
     await expect(fs.readFile(targetFile)).resolves.toEqual(contents);
   });
 
+  it("rejects an explicit empty --target-file during option parsing before target resolution", async () => {
+    await expect(runConnect(["--target-file="])).rejects.toThrow(
+      "--target-file must not be empty.",
+    );
+    expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.runNodeJoin).not.toHaveBeenCalled();
+    expect(mocks.loadResumableNodeHostGateway).not.toHaveBeenCalled();
+  });
+
+  it("reads and removes a relative whitespace-only --target-file without trimming its name", async () => {
+    const root = tempDirs.make("openclaw-connect-space-only-file-");
+    const realFile = path.join(root, "actual-setup-code");
+    await fs.writeFile(realFile, setupCode(), { mode: 0o600 });
+    const realpathSpy = vi
+      .spyOn(fs, "realpath")
+      .mockImplementation(async (file) => (file === "   " ? realFile : String(file)));
+    const rmSpy = vi.spyOn(fs, "rm").mockResolvedValue(undefined);
+    try {
+      await runConnect(["--target-file", "   ", "--ephemeral"]);
+      expect(realpathSpy).toHaveBeenCalledWith("   ");
+      expect(rmSpy).toHaveBeenCalledWith("   ", { force: true });
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
+    } finally {
+      rmSpy.mockRestore();
+      realpathSpy.mockRestore();
+    }
+  });
+
   it.each(["--service", "--session-host"])("rejects --ephemeral with %s", async (flag) => {
     await runConnect([setupCode(), "--ephemeral", flag]);
     expectFailure(`--ephemeral cannot be combined with ${flag}.`);
@@ -437,6 +465,21 @@ describe("connect cli", () => {
     expect(mocks.runNodeHost).not.toHaveBeenCalled();
     expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["saves command access only", undefined, false],
+    ["keeps hosting that was already enabled", true, true],
+  ])("%s when a service is installed without --session-host", async (_, enabled, saved) => {
+    await runConnect([setupCode(), "--service"]);
+
+    const mutation = mocks.mutateConfigFileWithRetry.mock.calls[0]?.[0] as {
+      mutate: (draft: OpenClawConfig) => void;
+    };
+    const draft: OpenClawConfig = { nodeHost: { workerRuns: { enabled, capacity: 2 } } };
+    mutation.mutate(draft);
+    expect(draft).toEqual({ nodeHost: { workerRuns: { enabled: saved, capacity: 2 } } });
+    expect(mocks.runNodeDaemonInstall).toHaveBeenCalledOnce();
   });
 
   it("authenticates before persisting hosting consent and installing the service", async () => {

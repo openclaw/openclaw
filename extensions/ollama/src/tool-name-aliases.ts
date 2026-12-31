@@ -1,6 +1,7 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { streamSimple, type Context, type ProviderStreamOptions } from "openclaw/plugin-sdk/llm";
 import {
+  copyAssistantEventTimes,
   mapAssistantMessageStream,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -63,26 +64,33 @@ function restoreStreamNames(
   fromWire: ReadonlyMap<string, string>,
 ): Awaited<ReturnType<StreamFn>> {
   const mapName = (name: string) => fromWire.get(name) ?? name;
+  const restoreTool = (tool: { name: string }) => {
+    tool.name = mapName(tool.name);
+  };
   const result = stream.result.bind(stream);
   stream.result = async () => mapAssistantNames(await result(), mapName);
   const iterate = stream[Symbol.asyncIterator].bind(stream);
   stream[Symbol.asyncIterator] = async function* () {
     for await (const event of { [Symbol.asyncIterator]: iterate }) {
+      let restored: typeof event;
       if (event.type === "done") {
-        yield { ...event, message: mapAssistantNames(event.message, mapName) };
+        restored = { ...event, message: mapAssistantNames(event.message, mapName) };
       } else if (event.type === "error") {
-        yield { ...event, error: mapAssistantNames(event.error, mapName) };
+        restored = { ...event, error: mapAssistantNames(event.error, mapName) };
       } else if (event.type === "toolcall_end") {
-        yield {
+        restored = {
           ...event,
           toolCall: { ...event.toolCall, name: mapName(event.toolCall.name) },
           partial: mapAssistantNames(event.partial, mapName),
         };
+      } else if (event.partial) {
+        restored = { ...event, partial: mapAssistantNames(event.partial, mapName) };
       } else {
-        yield event.partial
-          ? { ...event, partial: mapAssistantNames(event.partial, mapName) }
-          : event;
+        yield event;
+        continue;
       }
+      copyAssistantEventTimes(event, restored, false, restoreTool);
+      yield restored;
     }
   };
   return stream;

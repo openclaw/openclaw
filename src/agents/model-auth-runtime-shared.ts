@@ -102,6 +102,18 @@ export function isMissingProviderAuthError(err: unknown): err is MissingProvider
   return typeof err === "object" && err !== null && authErrorInstances.missing.has(err);
 }
 
+export class InlineProviderApiKeyCooldownError extends Error {
+  readonly waitMinutes: number;
+
+  constructor(provider: string, waitMinutes: number) {
+    super(
+      `Inline API key for provider "${provider}" is temporarily disabled after a provider auth/billing failure. Retry after about ${waitMinutes} minute${waitMinutes === 1 ? "" : "s"}, or switch to a different auth profile/API key.`,
+    );
+    this.name = "InlineProviderApiKeyCooldownError";
+    this.waitMinutes = waitMinutes;
+  }
+}
+
 export function resolveAwsSdkEnvVarName(env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (env[AWS_BEARER_ENV]?.trim()) {
     return AWS_BEARER_ENV;

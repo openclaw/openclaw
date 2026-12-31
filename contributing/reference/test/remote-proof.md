@@ -261,7 +261,7 @@ See [runner limits](https://github.com/openclaw/openclaw/blob/main/contributing/
 
 ## Crabbox repository setup
 
-The [Crabbox skill](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md)
+The [Crabbox skill](https://github.com/openclaw/crabbox/blob/main/skills/crabbox/SKILL.md)
 owns portable lease, trust, sync, and cleanup procedures. This section owns the
 OpenClaw wrapper and workflow inputs. Routine task-needed Crabbox/Testbox use
 and task-owned worktrees do not require another confirmation; preserve unrelated
@@ -464,6 +464,12 @@ After a successful Linux command exit, the wrapper waits up to two minutes for t
 independent staging writer to finish and record its closure receipt. It returns
 as soon as the writer closes. A timeout or receipt failure leaves the source
 protected. If the receipt arrives later, use the per-ID recovery command below.
+
+After a failed Linux command, or one ended by a signal, the writer asks processes
+the command left behind to stop, then ends any that remain within a short limit.
+Once the closure receipt is recorded, the wrapper preserves artifacts and cleans
+up the source as after a successful command. Unconfirmed closure still leaves the
+source protected.
 
 When that writer runs a provider with SSH transport to a non-Windows target, the
 wrapper first starts the selected Crabbox binary's SSH transport owner outside

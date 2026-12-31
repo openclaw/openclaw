@@ -20,6 +20,7 @@ import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 type OwedOriginFacts = Readonly<{
   operatorSource?: QueuedOperatorRecoverySource;
+  sourcePolicy?: unknown;
   sourceRunId?: string;
   mcpTask?: true;
   execDelivery?: ExecExitDelivery;
