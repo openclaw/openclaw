@@ -8,7 +8,7 @@ import { sliceUtf16Safe } from "openclaw/plugin-sdk/string-normalization-runtime
 type RecordRange = { start: number; end: number };
 type NativeMessage = RecordRange & { id: string; type: unknown; terminalMatches: boolean };
 
-export type GeminiCliHistoryRequest = {
+type GeminiCliHistoryRequest = {
   homeDir: string;
   cliSessionId: string;
   terminalText?: string;
@@ -18,7 +18,7 @@ export type GeminiCliHistoryRequest = {
   abortSignal?: AbortSignal;
 };
 
-export type GeminiCliHistoryResult = {
+type GeminiCliHistoryResult = {
   terminalMessageId?: string;
   toolResults: {
     externalId: string;

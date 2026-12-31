@@ -172,7 +172,7 @@ it("checks full JSONL identities during discovery without an unrelated-entry cut
     for (const [name, sessionId] of [
       [collisionName, "12345678-different"],
       [exactName, cliSessionId],
-    ]) {
+    ] as const) {
       await fs.writeFile(
         path.join(chats, name),
         `${JSON.stringify({ sessionId, projectHash: "hash" })}\n${JSON.stringify({ id: "reply", type: "gemini", content: "Recorded.", timestamp })}\n`,
@@ -186,7 +186,7 @@ it("checks full JSONL identities during discovery without an unrelated-entry cut
       const directory = await opendir(...args);
       if (args[0] === chats) {
         Object.defineProperty(directory, Symbol.asyncIterator, {
-          value: async function* () {
+          async *value() {
             try {
               yield entries.get(staleName)!;
               yield entries.get(collisionName)!;

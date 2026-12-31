@@ -216,9 +216,7 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 **Fork.** Forking a conversation branches the parent's CLI session. A changed auth profile or environment, or a backend without fork support, starts fresh. If a Claude fork uses a different account, send a regular message before running `/compact`.
 
-**History.** A fresh CLI session recovers saved history, including tool-result text, subject to the account boundary below. It does not run past tools. See [History after a switch](/concepts/model-failover#history-after-a-switch).
-
-Same-agent Gemini CLI forks can recover native tool-result text from newly completed parent turns using a persistent profile, while Gemini's saved history remains available. They start fresh native sessions, not resumes of the parent. Older replies without a saved native message identity, temporary or restricted profiles, and results from a tool batch still in progress are not recovered. Isolated children receive no parent history.
+**History.** Fresh CLI sessions replay bounded saved history, including tool-result text, without rerunning tools; account boundaries below apply. Same-agent Gemini forks additionally recover native results for newly completed persistent-profile turns while recordings remain available, without resuming the parent. Old unlinked replies, temporary/restricted profiles and in-progress batches are excluded; isolated children get no parent history. See [History after a switch](/concepts/model-failover#history-after-a-switch).
 
 ### History account boundaries
 

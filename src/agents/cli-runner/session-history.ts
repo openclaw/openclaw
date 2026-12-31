@@ -1186,7 +1186,7 @@ export async function loadCliSessionPromptContext(
       }),
     );
     const visibility = classifyTranscriptForModel(transcriptHistory, currentTurn);
-    const replies = new Map<string, Map<string, number>>();
+    const geminiReplies = new Map<string, Map<string, number>>();
     transcriptHistory.forEach((message, index) => {
       if (
         message.role !== "assistant" ||
@@ -1205,9 +1205,9 @@ export async function loadCliSessionPromptContext(
       ) {
         return;
       }
-      const selected = replies.get(meta.cliSessionId) ?? new Map<string, number>();
+      const selected = geminiReplies.get(meta.cliSessionId) ?? new Map<string, number>();
       selected.set(meta.externalId, index);
-      replies.set(meta.cliSessionId, selected);
+      geminiReplies.set(meta.cliSessionId, selected);
     });
     const recovered = new BoundedBuffer<
       { index: number; text: string } & Pick<
@@ -1222,7 +1222,7 @@ export async function loadCliSessionPromptContext(
       },
       (result) => result.text.length,
     );
-    for (const [cliSessionId, selected] of replies) {
+    for (const [cliSessionId, selected] of geminiReplies) {
       assertActive?.();
       const native = await readGeminiCliNativeHistory({
         homeDir: params.geminiForkHistoryHome,
