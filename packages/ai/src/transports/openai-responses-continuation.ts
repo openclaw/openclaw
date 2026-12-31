@@ -971,34 +971,34 @@ export class PersistentResponsesTurn {
     }
     const round = this.#previous.lastResponseItems.filter((item) => item.type !== "reasoning");
     const callOffset = round.findLastIndex((item) => item.type === "function_call");
+    if (callOffset < 0 || !round.slice(callOffset + 1).some((item) => item.type === "message")) {
+      return undefined;
+    }
     const activeRound = (payload: ResponsesContinuationRequest) => {
       const input = payload.input ?? [];
-      const start = input.findLastIndex((item) => item.type === "function_call") - callOffset;
-      if (start < 0 || callOffset < 0) {
+      let start = input.findLastIndex((item) => item.type === "function_call") - callOffset;
+      if (start < 0) {
         throw persistentChainLostError();
       }
-      const items = input
-        .slice(start)
-        .filter(
-          (item) => item.type === "function_call" || ("role" in item && item.role === "assistant"),
-        );
-      const historyReplies = input
-        .slice(0, start)
-        .filter((item) => "role" in item && item.role === "assistant").length;
-      const preceding = input[start - 1];
-      return {
-        items: projectJsonObject(items),
-        historyReplies,
-        adjacentReply: preceding && "role" in preceding && preceding.role === "assistant",
-      };
+      while (start > 0) {
+        const preceding = input[start - 1];
+        if (!preceding || !("role" in preceding) || preceding.role !== "assistant") {
+          break;
+        }
+        start--;
+      }
+      return projectJsonObject(
+        input
+          .slice(start)
+          .filter(
+            (item) =>
+              item.type === "function_call" || ("role" in item && item.role === "assistant"),
+          ),
+      );
     };
     const original = activeRound(request);
     return (payload: ResponsesContinuationRequest) => {
-      const current = activeRound(payload);
-      if (
-        (current.adjacentReply && current.historyReplies > original.historyReplies) ||
-        !projectedJsonEqual(original.items, current.items)
-      ) {
+      if (!projectedJsonEqual(original, activeRound(payload))) {
         throw persistentChainLostError();
       }
     };

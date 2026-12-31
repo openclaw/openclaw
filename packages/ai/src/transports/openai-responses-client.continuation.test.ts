@@ -1831,6 +1831,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "remove",
       "hook",
       "hook with prefix removal",
+      "hook with prior reply removal",
       "lost state",
       "lost with guidance",
       "lost with queued context",
@@ -1888,6 +1889,9 @@ describe("native OpenAI Responses SSE continuation", () => {
                   payload.input.splice(callIndex, 0, wireMessage("msg_inserted", "Extra."));
                   if (change === "hook with prefix removal") {
                     payload.input.splice(0, 1);
+                  } else if (change === "hook with prior reply removal") {
+                    expect(payload.input[1]).toMatchObject({ role: "assistant" });
+                    payload.input.splice(1, 1);
                   }
                 }
               }
@@ -1957,6 +1961,19 @@ describe("native OpenAI Responses SSE continuation", () => {
       const snapshot = structuredClone(round);
       state.persistentReasoning?.recordCompaction(round);
       const messages: Context["messages"] = [userMessage("checkpoint"), ...round];
+      if (change === "hook with prior reply removal") {
+        messages.splice(
+          1,
+          0,
+          {
+            ...original,
+            responseId: "resp_previous",
+            stopReason: "stop",
+            content: [{ type: "text", text: "Previous reply." }],
+          },
+          userMessage("Look it up."),
+        );
+      }
       if (change.startsWith("lost ") || change === "new input") {
         delete state.persistentReasoning;
         if (change === "lost with queued context") {
@@ -2068,6 +2085,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "remove previous reply",
     "remove previous user",
     "rewrite previous history",
+    "insert previous reply",
     "unstored",
     "unmarked",
     "other response",
@@ -2121,7 +2139,13 @@ describe("native OpenAI Responses SSE continuation", () => {
                     expect(payload.input[index + 1]).toMatchObject({ role: "user" });
                     payload.input.splice(index + 1, 1);
                   }
-                  if (scenario === "remove previous reply") {
+                  if (scenario === "insert previous reply") {
+                    const start = payload.input.findIndex(
+                      (item: unknown) => isRecord(item) && item.type === "function_call",
+                    );
+                    expect(start).toBeGreaterThan(index);
+                    payload.input.splice(start, 0, wireMessage("msg_history", "Earlier reply."));
+                  } else if (scenario === "remove previous reply") {
                     payload.input.splice(index, 1);
                   } else if (scenario !== "remove previous user") {
                     payload.input[index] = wireMessage("msg_previous", "Normalized.");
@@ -2241,6 +2265,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         "remove previous reply",
         "remove previous user",
         "rewrite previous history",
+        "insert previous reply",
         "unstored",
         "rate limited",
         "async reversed",
