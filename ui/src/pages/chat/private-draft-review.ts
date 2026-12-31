@@ -25,10 +25,7 @@ import {
   type PrivateComposerDraft,
   reviewPrivateComposerDraft,
 } from "./components/private-composer-recovery-dialog.tsx";
-import {
-  updateStoredChatComposerQueueItems,
-  verifyStoredChatQueueItem,
-} from "./composer-queue-persistence.ts";
+import { verifyStoredChatQueueItem } from "./composer-queue-persistence.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 
 registerChatPrivateDraftReviewEnglish();
@@ -158,11 +155,6 @@ function releaseReviewedAttachments(
   releaseChatAttachmentPayloads(attachments.filter((attachment) => !retained.has(attachment.id)));
 }
 
-const unverifiedDiscards = new WeakMap<
-  ReturnType<typeof chatOutboxOwner>,
-  { scope: StoredChatOutboxScope; item: ChatQueueItem }
->();
-
 export async function reviewPausedOutboxDraft(
   binding: ChatOutboxReloadBinding,
   current: () => boolean,
@@ -172,22 +164,18 @@ export async function reviewPausedOutboxDraft(
   const { gateway } = binding;
   const host = { client: gateway.snapshot.client, connected: false, settings: gateway.connection };
   const owner = chatOutboxOwner(host);
-  const pending = unverifiedDiscards.get(owner);
-  if (pending) {
-    const { scope, item } = pending;
-    const result = verifyStoredChatQueueItem(host, scope, item);
-    if (result === "unverified") {
-      showToast({ severity: "error", message: t("chat.queue.discardFailed") });
-      return;
-    }
-    unverifiedDiscards.delete(owner);
-    if (result === "missing") {
-      const reload = createGatewayControlUiReloadOptions(gateway);
-      owner.finishPausedDiscard(host, scope, item);
+  const { removed, pending } = owner.settlePausedDiscards(host);
+  if (removed.length) {
+    const reload = createGatewayControlUiReloadOptions(gateway);
+    for (const item of removed) {
       releaseReviewedAttachments(binding, item, retainedIds);
-      await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reload });
-      return;
     }
+    await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reload });
+    return;
+  }
+  if (pending) {
+    showToast({ severity: "error", message: t("chat.queue.discardFailed") });
+    return;
   }
   const result = listStoredChatOutboxesResult(host);
   if (result.status !== "ready") {
@@ -255,18 +243,8 @@ export async function reviewPausedOutboxDraft(
         controller.signal,
         () => {
           stop();
-          const outcome = updateStoredChatComposerQueueItems(
-            host,
-            scope.sessionKey,
-            [{ expected: item, next: null }],
-            scope.agentId,
-            true,
-          );
+          const outcome = owner.removeStored(host, scope, item, true);
           if (outcome !== "committed") {
-            if (outcome === "unverified") {
-              const { sessionKey, agentId } = scope;
-              unverifiedDiscards.set(owner, { scope: { sessionKey, agentId }, item });
-            }
             return null;
           }
           owner.finishPausedDiscard(host, scope, item);

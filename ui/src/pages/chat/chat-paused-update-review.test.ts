@@ -6,19 +6,25 @@ import * as payload from "../../lib/chat/outbox-payload-read.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,
+  readStoredOutboxStore,
   storageTargetForComposer,
+  storedChatOutboxScopeKey,
+  writeStoredOutboxStore,
 } from "../../lib/chat/outbox-store.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { readParkedChatQueueRows } from "./chat-queue-parked.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
+import { clearChatQueue } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
@@ -430,6 +436,247 @@ it.each(["refused", "unverified"] as const)(
     expect(reload).toHaveBeenCalledOnce();
     expect(rows()).toEqual([]);
     expect(canReloadControlUiDocument()).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+function holdPausedRemovalReadback(
+  host: Awaited<ReturnType<typeof stoppedUpload>>["host"],
+  id: string,
+  refused = false,
+) {
+  const key = storageTargetForComposer(host).key;
+  const read = sessionStorage.getItem.bind(sessionStorage);
+  const write = sessionStorage.setItem.bind(sessionStorage);
+  const remove = sessionStorage.removeItem.bind(sessionStorage);
+  let writes = 0;
+  const commit = (name: string, effect: () => void) => {
+    if (name === key) {
+      writes += 1;
+      if (refused) {
+        throw new Error("Storage refused removal");
+      }
+    }
+    effect();
+  };
+  const set = vi
+    .spyOn(sessionStorage, "setItem")
+    .mockImplementation((name, value) => commit(name, () => write(name, value)));
+  const del = vi
+    .spyOn(sessionStorage, "removeItem")
+    .mockImplementation((name) => commit(name, () => remove(name)));
+  const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((name) => {
+    if (name === key && writes && !refused) {
+      throw new Error("Removal readback unavailable");
+    }
+    return read(name);
+  });
+  onTestFinished(() => {
+    get.mockRestore();
+    set.mockRestore();
+    del.mockRestore();
+    const owner = chatOutboxOwner(host);
+    owner.syncHost(host);
+    removeQueuedMessage(host, id, { discard: true });
+    setChatQueuePaused(host, false);
+  });
+  return { recover: () => get.mockRestore(), writes: () => writes, raw: () => read(key) };
+}
+
+it.each([
+  ["Clear paused", "after", "attached"],
+  ["Clear paused", "before", "detached"],
+  ["Discard", "after", "replacement pane"],
+  ["Discard", "before", "attached"],
+] as const)(
+  "settles shelf paused removal from %s with update %s and %s",
+  async (entry, update, presentation) => {
+    const fixture = await stoppedUpload();
+    const { host, client, owner, events, item, warning, review, reload, send } = fixture;
+    const scope = { sessionKey: item.sessionKey!, agentId: item.agentId };
+    const discarded = vi.fn();
+    if (update === "after") {
+      host.connected = true;
+      events.publish({ ...events.gateway.snapshot, phase: "connected", hello: host.hello });
+    }
+    if (presentation === "attached") {
+      onTestFinished(owner.subscribe(host, discarded));
+    }
+    const fault = holdPausedRemovalReadback(host, item.id);
+    if (entry === "Clear paused") {
+      clearChatQueue(host, [item.id]);
+    } else {
+      expect(removeQueuedMessage(host, item.id, { discard: true })).toBe("rejected");
+    }
+    expect(fault.writes()).toBe(1);
+    expect(fault.raw() ?? "").not.toContain(item.id);
+    owner.syncHost(host);
+    owner.syncHost(host);
+    expect(readParkedChatQueueRows(owner.ownerGatewayKey, scope)?.has(item.id)).toBe(true);
+    expect(canReloadControlUiDocument()).toBe(false);
+    expect(discarded).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    fault.recover();
+    host.connected = false;
+    events.publish({ ...events.gateway.snapshot, phase: "reload-required", hello: null });
+    let target: Parameters<typeof handleSendChat>[0] = host;
+    if (presentation === "replacement pane") {
+      client.retireOfflineRecoveryScope();
+      target = makeChatHost({
+        client: createTestGatewayClient(host.request),
+        settings: host.settings,
+        sessionKey: host.sessionKey,
+        chatMessage: "Keep this newer draft",
+        outboxRecovery: host.outboxRecovery,
+      });
+      events.publish({ ...events.gateway.snapshot, client: target.client });
+      expect(chatOutboxOwner(target)).toBe(owner);
+      onTestFinished(owner.subscribe(target, discarded));
+    } else if (presentation === "detached") {
+      const action = warning()?.onAction;
+      expect(action).toBeTypeOf("function");
+      action?.();
+      await vi.dynamicImportSettled();
+      expect(reload).toHaveBeenCalledOnce();
+      action?.();
+      await vi.dynamicImportSettled();
+      expect(reload).toHaveBeenCalledOnce();
+    } else {
+      owner.syncHost(target);
+      expect(reload).not.toHaveBeenCalled();
+    }
+    owner.syncHost(target);
+    owner.syncHost(target);
+    expect(listStoredChatOutboxes(target)).toEqual([]);
+    expect(target.chatQueue).toEqual([]);
+    expect(readParkedChatQueueRows(owner.ownerGatewayKey, scope)?.has(item.id)).not.toBe(true);
+    expect(canReloadControlUiDocument()).toBe(true);
+    expect(removeQueuedMessage(target, item.id, { discard: true })).toBe("absent");
+    expect(fault.writes()).toBe(1);
+    expect(discarded).toHaveBeenCalledTimes(presentation === "detached" ? 0 : 1);
+    if (presentation === "replacement pane") {
+      expect(target.chatMessage).toBe("Keep this newer draft");
+    }
+    expect(review).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["same", "other"] as const)(
+  "settles shelf paused removal without selecting the %s conversation sibling",
+  async (conversation) => {
+    const fixture = await stoppedUpload();
+    const { host, owner, item, rows, warning, review, reload, send } = fixture;
+    const siblingSession = conversation === "same" ? host.sessionKey : "agent:main:appendix";
+    const sibling = addPausedSibling(fixture, siblingSession);
+    const fault = holdPausedRemovalReadback(host, item.id);
+    clearChatQueue(host, [item.id]);
+    expect(fault.writes()).toBe(1);
+    expect(canReloadControlUiDocument()).toBe(false);
+    fault.recover();
+    warning()?.onAction?.();
+    await vi.dynamicImportSettled();
+    expect(review).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(rows()).toMatchObject([sibling]);
+    expect(
+      readParkedChatQueueRows(owner.ownerGatewayKey, {
+        sessionKey: siblingSession,
+        agentId: item.agentId,
+      })?.has(sibling.id),
+    ).toBe(true);
+    expect(canReloadControlUiDocument()).toBe(false);
+    expect(fault.writes()).toBe(1);
+    review.mockResolvedValueOnce(false);
+    warning()?.onAction?.();
+    await vi.dynamicImportSettled();
+    expect(review).toHaveBeenCalledOnce();
+    expect(review.mock.lastCall?.[0].text).toBe(sibling.text);
+    expect(rows()).toMatchObject([sibling]);
+    expect(reload).toHaveBeenCalledOnce();
+    expect(fault.writes()).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["refused", "changed", "moved", "foreign owner"] as const)(
+  "keeps shelf paused removal fenced for a %s outcome",
+  async (outcome) => {
+    const fixture = await stoppedUpload();
+    const { host, client, owner, events, item, rows, warning, open, review, reload, send } =
+      fixture;
+    const scope = { sessionKey: item.sessionKey!, agentId: item.agentId };
+    const fault = holdPausedRemovalReadback(host, item.id, outcome === "refused");
+    clearChatQueue(host, [item.id]);
+    expect(fault.writes()).toBe(1);
+    expect(canReloadControlUiDocument()).toBe(false);
+    fault.recover();
+    if (outcome === "foreign owner") {
+      const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("other-account");
+      try {
+        events.publish({ ...events.gateway.snapshot });
+        owner.syncHost(host);
+        expect(readParkedChatQueueRows(owner.ownerGatewayKey, scope)?.has(item.id)).toBe(true);
+        expect(canReloadControlUiDocument()).toBe(false);
+        expect(warning()?.onAction).toBeUndefined();
+        expect(fault.writes()).toBe(1);
+      } finally {
+        account.mockRestore();
+      }
+      events.publish({ ...events.gateway.snapshot });
+      owner.syncHost(host);
+      expect(rows()).toEqual([]);
+      expect(canReloadControlUiDocument()).toBe(true);
+      expect(fault.writes()).toBe(1);
+    } else if (outcome === "refused") {
+      owner.syncHost(host);
+      expect(rows()).toEqual([item]);
+      expect(readParkedChatQueueRows(owner.ownerGatewayKey, scope)?.has(item.id)).toBe(true);
+      const keep = await open();
+      await keep.finish(false);
+      expect(rows()).toEqual([item]);
+      expect(canReloadControlUiDocument()).toBe(false);
+      expect(fault.writes()).toBe(1);
+    } else {
+      const target = storageTargetForComposer(host);
+      const store = readStoredOutboxStore(sessionStorage, target);
+      const replacementScope =
+        outcome === "moved" ? { ...scope, sessionKey: "agent:main:replacement" } : scope;
+      const replacement = {
+        ...item,
+        ...replacementScope,
+        routingSessionKey: replacementScope.sessionKey,
+        text: "Replacement input",
+        sendRunId: "replacement-run",
+        attachments: undefined,
+        attachmentPayload: undefined,
+      };
+      store.sessions[storedChatOutboxScopeKey(replacementScope)] = {
+        queue: [replacement],
+        updatedAt: item.createdAt + 1,
+      };
+      writeStoredOutboxStore(sessionStorage, target, store);
+      const writes = fault.writes();
+      const replacedStore = sessionStorage.getItem(target.key);
+      owner.syncHost(host);
+      warning()?.onAction?.();
+      await vi.dynamicImportSettled();
+      expect(rows()).toMatchObject([
+        {
+          id: item.id,
+          text: "Replacement input",
+          sendRunId: "replacement-run",
+          sessionKey: replacementScope.sessionKey,
+        },
+      ]);
+      expect(sessionStorage.getItem(target.key)).toBe(replacedStore);
+      expect(readParkedChatQueueRows(owner.ownerGatewayKey, scope)?.has(item.id)).toBe(true);
+      expect(canReloadControlUiDocument()).toBe(false);
+      expect(fault.writes()).toBe(writes);
+      expect(review).not.toHaveBeenCalled();
+    }
+    expect(reload).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   },
 );

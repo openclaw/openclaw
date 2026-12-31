@@ -56,11 +56,16 @@ import {
   type ChatOutboxReloadBinding,
   type CapturedChatOutboxInput,
 } from "./chat-outbox-reload-recovery.ts";
-import { forgetParkedChatQueueItem, hasParkedChatQueueRows } from "./chat-queue-parked.ts";
+import {
+  forgetParkedChatQueueItem,
+  hasParkedChatQueueRows,
+  readParkedChatQueueRows,
+} from "./chat-queue-parked.ts";
 import {
   type StoredChatQueueReplacement,
   admitStoredChatComposerQueueItemResult,
   updateStoredChatComposerQueueItems,
+  verifyStoredChatQueueItem,
 } from "./composer-queue-persistence.ts";
 import {
   captureOutboxPayloadOwner,
@@ -146,6 +151,7 @@ class ChatOutboxGatewayOwner {
   private readonly volatile = new Map<string, VolatileInput>();
   private readonly staged = new WeakMap<ChatQueueItem, { active: boolean }>();
   private readonly hydrating = new Set<string>();
+  private readonly unverifiedDiscards = new Map<string, { scope: Scope; item: ChatQueueItem }>();
   private unsubscribe: (() => void) | null = null;
   readonly reloadRecovery = protectChatOutboxFromReload({
     ownerKey: () => this.ownerGatewayKey,
@@ -223,6 +229,7 @@ class ChatOutboxGatewayOwner {
     return listOutboxes(host).find(({ queue }) => queue.some((item) => item.id === id));
   }
   private locateResult(host: Host, id: string) {
+    this.settlePausedDiscards(host);
     const result = listStoredChatOutboxesResult(host);
     if (result.status === "unavailable") {
       const local = this.locateFromOutbox(host, id);
@@ -334,6 +341,7 @@ class ChatOutboxGatewayOwner {
       return;
     }
     readOfflineStorageScope(host);
+    this.settlePausedDiscards(host);
     try {
       this.savedInputs.forEach((saved, id) => saved.removed?.() && this.savedInputs.delete(id));
     } catch {}
@@ -838,6 +846,56 @@ class ChatOutboxGatewayOwner {
       !this.findPane((pane) => pane.chatQueuedEdit?.id === item.id)
     );
   }
+  removeStored(
+    host: Composer,
+    scope: Scope,
+    item: ChatQueueItem,
+    discard?: boolean,
+    retirement?: Pick<PromptReceipt, "removed">,
+  ) {
+    if (this.ownerGatewayKey !== outboxOwnerKey(host) || !outboxPayloadMatchesOwner(host, item)) {
+      return "failed" as const;
+    }
+    const outcome = updateStoredChatComposerQueueItems(
+      host,
+      scope.sessionKey,
+      [{ expected: item, next: null }],
+      scope.agentId,
+      discard ? true : undefined,
+      undefined,
+      retirement,
+    );
+    const key = JSON.stringify([storedChatOutboxScopeKey(scope), item.id]);
+    if (
+      outcome === "unverified" &&
+      discard &&
+      readParkedChatQueueRows(this.ownerGatewayKey, scope)?.has(item.id)
+    ) {
+      const { sessionKey, agentId } = scope;
+      this.unverifiedDiscards.set(key, { scope: { sessionKey, agentId }, item });
+    } else if (outcome === "committed") {
+      this.unverifiedDiscards.delete(key);
+    }
+    return outcome;
+  }
+  settlePausedDiscards(host: Composer) {
+    const removed: Array<{ scope: Scope; item: ChatQueueItem }> = [];
+    if (this.ownerGatewayKey === outboxOwnerKey(host)) {
+      for (const [key, entry] of this.unverifiedDiscards) {
+        const result = verifyStoredChatQueueItem(host, entry.scope, entry.item);
+        if (result !== "unverified") {
+          this.unverifiedDiscards.delete(key);
+          if (result === "missing") {
+            removed.push(entry);
+          }
+        }
+      }
+      for (const { scope, item } of removed) {
+        this.finishPausedDiscard(host, scope, item);
+      }
+    }
+    return { removed: removed.map(({ item }) => item), pending: this.unverifiedDiscards.size > 0 };
+  }
   finishPausedDiscard(host: Composer, scope: Scope, item: ChatQueueItem): void {
     forgetParkedChatQueueItem(this.ownerGatewayKey, scope, item.id);
     this.admissions.release(item.id);
@@ -900,13 +958,11 @@ class ChatOutboxGatewayOwner {
       return null;
     }
     if (located?.durable) {
-      const outcome = updateStoredChatComposerQueueItems(
+      const outcome = this.removeStored(
         host,
-        located.scope.sessionKey,
-        [{ expected: located.item, next: null }],
-        located.scope.agentId,
-        options?.discard ? true : undefined,
-        undefined,
+        located.scope,
+        located.item,
+        options?.discard,
         this.savedInputs.get(id) ?? projectedPrompts.get(located.item),
       );
       // The row can disappear before failed verification; retirement needs the recorded outcome.
@@ -1138,6 +1194,7 @@ class ChatOutboxGatewayOwner {
       !this.hosts.size &&
       !this.volatile.size &&
       !this.admissions.hasRequests &&
+      !this.unverifiedDiscards.size &&
       !hasParkedChatQueueRows(this.ownerGatewayKey);
     if (empty()) {
       queueMicrotask(() => {
