@@ -39,6 +39,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,9 +70,14 @@ internal fun SessionRow(
   use24Hour: Boolean,
   expanded: Boolean,
   onToggleExpanded: () -> Unit,
+  endsFamily: Boolean,
   onClick: () -> Unit,
   onOpenActions: () -> Unit,
 ) {
+  if (entry.depth > 0) {
+    SessionChildRow(entry, request, needsDecision, expanded, onToggleExpanded, endsFamily, onClick, onOpenActions)
+    return
+  }
   val session = entry.session
   val signal = session.signal(needsDecision) ?: entry.descendantState.signal.takeUnless { expanded && entry.hasChildren }
   val unread = session.unread == true
@@ -104,7 +112,7 @@ internal fun SessionRow(
             onLongClick = onOpenActions,
             onClick = onClick,
           ).heightIn(min = 74.dp)
-          .padding(start = 20.dp + 18.dp * entry.depth.coerceAtMost(3), top = 13.dp, end = 20.dp, bottom = 13.dp),
+          .padding(horizontal = 20.dp, vertical = 13.dp),
       verticalArrangement = Arrangement.spacedBy(if (largeText) 4.dp else 3.dp, Alignment.CenterVertically),
     ) {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -165,14 +173,77 @@ internal fun SessionRow(
       }
       if (largeText) timeText()
     }
-    if (entry.hasChildren) {
-      ClawPlainIconButton(
-        icon = ImageVector.vectorResource(if (expanded) R.drawable.ic_symbol_expand_less else R.drawable.ic_symbol_expand_more),
-        contentDescription = nativeString(if (expanded) "Collapse child sessions" else "Expand child sessions"),
-        onClick = onToggleExpanded,
-        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp),
-        tint = ClawTheme.colors.textMuted,
+    if (entry.hasChildren) SessionFamilyToggle(expanded, onToggleExpanded, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+  }
+}
+
+@Composable
+private fun SessionFamilyToggle(
+  expanded: Boolean,
+  onToggle: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  ClawPlainIconButton(
+    icon = ImageVector.vectorResource(if (expanded) R.drawable.ic_symbol_expand_less else R.drawable.ic_symbol_expand_more),
+    contentDescription = nativeString(if (expanded) "Collapse child sessions" else "Expand child sessions"),
+    onClick = onToggle,
+    modifier = modifier,
+    tint = ClawTheme.colors.textMuted,
+  )
+}
+
+@Composable
+private fun SessionChildRow(
+  entry: SessionTreeEntry,
+  request: SidebarAttention?,
+  needsDecision: Boolean,
+  expanded: Boolean,
+  onToggleExpanded: () -> Unit,
+  endsFamily: Boolean,
+  onClick: () -> Unit,
+  onOpenActions: () -> Unit,
+) {
+  val session = entry.session
+  val signal = session.signal(needsDecision) ?: entry.descendantState.signal.takeUnless { expanded && entry.hasChildren }
+  val state = request?.status ?: signal?.let(::sessionSignalLabel)
+  val line = ClawTheme.colors.border
+  Box(
+    Modifier
+      .fillMaxWidth()
+      .padding(bottom = if (endsFamily) 8.dp else 0.dp)
+      .drawBehind {
+        val width = 2.dp.toPx()
+        val start = 24.dp.toPx()
+        drawRect(line, Offset(if (layoutDirection == LayoutDirection.Ltr) start else size.width - start - width, 0f), Size(width, size.height))
+      }.padding(start = 42.dp + 16.dp * (entry.depth - 1).coerceAtMost(2), end = 16.dp)
+      .swipeToOpen(onOpenActions),
+  ) {
+    Row(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(ClawTheme.radii.card))
+          .semantics { if (state != null) stateDescription = state }
+          .combinedClickable(
+            role = Role.Button,
+            onLongClickLabel = nativeString("Session actions"),
+            onLongClick = onOpenActions,
+            onClick = onClick,
+          ).heightIn(min = ClawTheme.spacing.touchTarget)
+          .padding(start = 12.dp, end = if (entry.hasChildren) 0.dp else 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+      Text(
+        text = sessionPresentationTitle(session) { session.key },
+        modifier = Modifier.weight(1f).padding(vertical = 7.dp),
+        style = if (session.unread == true) ClawTheme.type.body.copy(fontWeight = FontWeight.Bold) else ClawTheme.type.body,
+        color = ClawTheme.colors.text,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
+      signal?.let { SessionSignalMark(it, request) }
+      if (entry.hasChildren) SessionFamilyToggle(expanded, onToggleExpanded)
     }
   }
 }

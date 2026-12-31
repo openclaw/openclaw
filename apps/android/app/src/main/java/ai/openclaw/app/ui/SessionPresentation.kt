@@ -86,11 +86,12 @@ internal fun SessionSignalMark(
   spinnerSize: Dp = 20.dp,
   spinnerStroke: Dp = 2.5.dp,
   dotSize: Dp = 9.dp,
+  decisionTint: Color = ClawTheme.colors.warning,
 ) {
   when (signal) {
     SessionSignal.Decision -> {
       val question = request?.first?.kind == SidebarAttentionKind.Question
-      SignalIcon(if (question) R.drawable.ic_symbol_help_outline else R.drawable.ic_symbol_approval, iconSize, ClawTheme.colors.warning)
+      SignalIcon(if (question) R.drawable.ic_symbol_help_outline else R.drawable.ic_symbol_approval, iconSize, decisionTint)
     }
 
     SessionSignal.Failed -> {

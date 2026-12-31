@@ -3,6 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.ui.chat.rememberChatOfflineNotice
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
@@ -132,7 +133,8 @@ fun ShellScreen(
           ) &&
             nav.activeTab != Tab.Overview,
       ) {
-        nav.back()
+        val parent = nav.returnToParent(chatSessionKey, chatSessions, activeGatewayStableId)
+        if (parent == null) nav.back() else viewModel.switchChatSession(parent.key, parent.ownerAgentId)
       }
 
       BackHandler(enabled = commandOpen) {
@@ -157,6 +159,10 @@ fun ShellScreen(
       }
 
       val sessionActions = rememberSessionActions(viewModel)
+      val openSession: (ChatSessionEntry) -> Unit = { session ->
+        viewModel.switchChatSession(session.key, session.ownerAgentId)
+        nav.openSession(session, chatSessions, activeGatewayStableId)
+      }
       val selectedAgentId = chatSessionOwnerAgentId ?: gatewayDefaultAgentId
       val homeSessionKey = viewModel.homeSessionKey()
       val activeSidebarDestination =
@@ -209,8 +215,8 @@ fun ShellScreen(
                 openChat()
               },
               onSelectSession = { session ->
-                viewModel.switchChatSession(session.key, session.ownerAgentId)
-                openChat()
+                openSession(session)
+                closeSidebar()
               },
               onSelectCatalogSession = { session ->
                 viewModel.continueSessionCatalogEntry(session) { continued ->
@@ -229,6 +235,7 @@ fun ShellScreen(
             viewModel = viewModel,
             nav = nav,
             sessionActions = sessionActions,
+            onOpenSession = openSession,
             offlineNotice = offlineNotice,
             tabletopPanes = foldBounds.tabletop,
             features = features,

@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.chat.ChatSessionEntry
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
@@ -17,6 +18,8 @@ internal class ShellNavigation(
   settingsRouteFromHome: Boolean = false,
   dashboardSessionKey: String = "main",
   sessionFilter: SessionFilter = SessionFilter.Recent,
+  sessionBoard: Boolean = false,
+  childChat: OpenedChild? = null,
 ) {
   var activeTab by mutableStateOf(activeTab)
     private set
@@ -25,6 +28,8 @@ internal class ShellNavigation(
   var dashboardSessionKey by mutableStateOf(dashboardSessionKey)
     private set
   var sessionFilter by mutableStateOf(sessionFilter)
+  var sessionBoard by mutableStateOf(sessionBoard)
+  private var childChat by mutableStateOf(childChat)
 
   // Single-slot origin: Back from a cross-tab detail (settings route, Sessions,
   // Providers) returns to the tab that opened it; deeper history intentionally
@@ -38,7 +43,11 @@ internal class ShellNavigation(
   /** Tab-bar-style switch: Back from the selected tab returns to Overview. */
   fun selectTab(tab: Tab) {
     if (tab == Tab.Settings) settingsRoute = SettingsRoute.Home
-    if (tab == Tab.Sessions) sessionFilter = SessionFilter.Recent
+    if (tab == Tab.Sessions) {
+      sessionFilter = SessionFilter.Recent
+      sessionBoard = false
+    }
+    childChat = null
     settingsRouteFromHome = false
     returnTab = null
     activeTab = tab
@@ -61,6 +70,27 @@ internal class ShellNavigation(
   fun openDetailTab(tab: Tab) {
     if (activeTab != tab) returnTab = activeTab
     activeTab = tab
+  }
+
+  fun openSession(
+    session: ChatSessionEntry,
+    sessions: List<ChatSessionEntry>,
+    gatewayId: String?,
+  ) {
+    if (activeTab == Tab.Sessions) openDetailTab(Tab.Chat) else selectTab(Tab.Chat)
+    childChat = OpenedChild(gatewayId, session.key).takeIf { session.key in navigationParentLinks(sessions) }
+  }
+
+  fun returnToParent(
+    sessionKey: String,
+    sessions: List<ChatSessionEntry>,
+    gatewayId: String?,
+  ): ChatSessionEntry? {
+    if (activeTab != Tab.Chat || childChat != OpenedChild(gatewayId, sessionKey)) return null
+    val links = navigationParentLinks(sessions)
+    val parent = sessions.firstOrNull { it.key == links[sessionKey] }
+    childChat = parent?.let { OpenedChild(gatewayId, it.key) }?.takeIf { it.key in links }
+    return parent
   }
 
   /** Opens the web dashboard for the chat session that initiated navigation. */
@@ -101,6 +131,9 @@ internal class ShellNavigation(
             nav.settingsRouteFromHome.toString(),
             nav.dashboardSessionKey,
             "sessions=${nav.sessionFilter.name}".takeIf { nav.sessionFilter != SessionFilter.Recent },
+            "board=true".takeIf { nav.sessionBoard },
+            nav.childChat?.let { "child=${it.key}" },
+            nav.childChat?.gatewayId?.let { "childGateway=$it" },
           )
         },
         restore = { saved ->
@@ -111,8 +144,15 @@ internal class ShellNavigation(
             settingsRouteFromHome = saved[3].toBoolean(),
             dashboardSessionKey = saved.getOrNull(4) ?: "main",
             sessionFilter = saved.named("sessions")?.let { name -> SessionFilter.entries.firstOrNull { it.name == name } } ?: SessionFilter.Recent,
+            sessionBoard = saved.named("board") == "true",
+            childChat = saved.named("child")?.let { OpenedChild(saved.named("childGateway"), it) },
           )
         },
       )
   }
 }
+
+internal data class OpenedChild(
+  val gatewayId: String?,
+  val key: String,
+)

@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -11,6 +12,7 @@ internal fun ShellDestination(
   viewModel: MainViewModel,
   nav: ShellNavigation,
   sessionActions: SessionActions,
+  onOpenSession: (ChatSessionEntry) -> Unit,
   offlineNotice: ChatOfflineNoticeKind,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
@@ -63,7 +65,9 @@ internal fun ShellDestination(
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
           sessionActions = sessionActions,
-          onOpenChat = { nav.openDetailTab(Tab.Chat) },
+          boardOpen = nav.sessionBoard,
+          onBoardOpenChange = { nav.sessionBoard = it },
+          onOpenSession = onOpenSession,
           onNewChat = {
             viewModel.startNewChat(worktree = false)
             nav.openDetailTab(Tab.Chat)
