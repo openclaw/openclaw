@@ -114,7 +114,7 @@ it("cancels a newer watcher buffer when an older queued batch starts during clos
     enqueue("agent:main:third");
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.enqueue).toHaveBeenCalledOnce();
-    expect(mocks.enqueue.mock.calls[0]![1].visibleGatewayOwners?.size ?? 0).toBe(0);
+    expect(mocks.enqueue.mock.calls[0]![1].visibleGatewayOwners).toEqual([new Set()]);
     await mocks.enqueue.mock.calls[0]![1].onAdopted?.();
     await secondEnqueued.promise;
     firstSettled.resolve(done);
@@ -188,7 +188,11 @@ it("keeps the first deadline and FIFO across Gateways but requeues only each tar
       sessionStorePath: watcherStorePath,
     })),
   });
-  expect(options.visibleGatewayOwners).toEqual(owners);
+  expect(options.visibleGatewayOwners).toEqual([
+    new Set([first]),
+    new Set([second]),
+    new Set([first]),
+  ]);
   expect(text).toBe(mocks.pending.map((event) => event.text).join("\n"));
   expect(text).toContain("reply exactly NO_REPLY");
   expect(mocks.acknowledge).not.toHaveBeenCalled();
@@ -212,7 +216,7 @@ it("keeps the first deadline and FIFO across Gateways but requeues only each tar
       queueOnly: false,
     });
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(mocks.enqueue.mock.calls.at(-1)?.[1].visibleGatewayOwners).toEqual(expected);
+    expect(mocks.enqueue.mock.calls.at(-1)?.[1].visibleGatewayOwners).toEqual([expected]);
   }
   expect(mocks.enqueue).toHaveBeenCalledTimes(3);
 });

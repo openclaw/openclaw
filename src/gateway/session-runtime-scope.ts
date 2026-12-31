@@ -9,13 +9,14 @@ import type { SessionRuntimeScope } from "./server-methods/shared-types.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 export type { SessionRuntimeScope } from "./server-methods/shared-types.js";
 
-const visibleGatewayOwners = new WeakMap<object, ReadonlySet<object>>();
+type GatewayOwnerGroups = readonly ReadonlySet<object>[];
+const visibleGatewayOwners = new WeakMap<object, GatewayOwnerGroups>();
 
 export function setReplyOperationVisibleGatewayOwners(
   operation: ReplyOperation,
-  owners: ReadonlySet<object> | undefined,
+  owners: GatewayOwnerGroups | undefined,
 ): void {
-  if (owners?.size) {
+  if (owners?.length) {
     visibleGatewayOwners.set(operation, owners);
   }
 }
@@ -29,7 +30,7 @@ export function captureGatewayScopeMatcher(
       ? Boolean(
           gatewayOwner &&
           (hasGatewayContextOwner(owner, gatewayOwner) ||
-            visibleGatewayOwners.get(owner)?.has(gatewayOwner)),
+            visibleGatewayOwners.get(owner)?.some((group) => group.has(gatewayOwner))),
         )
       : getGatewayContextResolver(owner) === undefined;
 }

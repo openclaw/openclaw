@@ -60,7 +60,10 @@ import {
   createRuntimeBuilder,
 } from "../../plugins/registry-runtime.channel-ingress.test-support.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
-import { registerSessionStateWatch } from "../../sessions/session-state-events.js";
+import {
+  recordSessionHumanDirectMessage,
+  registerSessionStateWatch,
+} from "../../sessions/session-state-events.js";
 import { readCursor } from "../../sessions/session-state-events.test-support.js";
 import { enqueueSessionStateNotice } from "../../sessions/session-state-notices.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
@@ -707,6 +710,8 @@ const noticeScenarios = [
   "failed",
   "retired",
   "two owners",
+  "same target",
+  "late owners",
   "stop",
   "followup",
   "acknowledged",
@@ -718,8 +723,16 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
     const client = identifiedClient(profileId);
     const owner = noticeGateway(config);
     const other = noticeGateway(config);
-    const second = scenario === "two owners" ? noticeGateway(config) : undefined;
+    const sameTarget = scenario === "same target";
+    const lateOwners = scenario === "late owners";
+    const recordsChanges = sameTarget || lateOwners || scenario === "acknowledged";
+    const second =
+      scenario === "two owners" || sameTarget || lateOwners ? noticeGateway(config) : undefined;
+    let turn = 0;
     const check = async (running: boolean) => {
+      if (running) {
+        turn++;
+      }
       for (const context of second ? [owner, second, other] : [owner, other]) {
         const { sessions } = await listSessions({
           context,
@@ -735,9 +748,16 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
                 activeRunIds: [],
                 status: expect.not.stringMatching(/^running$/u),
               };
-        expect.soft(sessions.find((row) => row.key === key)).toMatchObject(expected);
+        const role = context === owner ? "first" : context === other ? "other" : "second";
+        const phase = running ? "turn " + turn : "idle";
         expect
-          .soft(await sessionReader(context, client, key)())
+          .soft(
+            sessions.find((row) => row.key === key),
+            role + " list " + phase,
+          )
+          .toMatchObject(expected);
+        expect
+          .soft(await sessionReader(context, client, key)(), role + " describe " + phase)
           .toMatchObject({ session: expected });
       }
     };
@@ -769,7 +789,7 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
     });
     let first: EventReceipt | undefined;
     try {
-      if (scenario === "followup") {
+      if (scenario === "followup" || lateOwners) {
         first = handoff.enqueueSessionEventForHost("First admitted work", {
           ...watcher,
           source: "task",
@@ -778,7 +798,7 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
         });
         await withinTest(started.promise, signal);
       }
-      if (scenario === "acknowledged") {
+      if (recordsChanges) {
         expect(
           await registerSessionStateWatch({ watcherSessionKey: key, targetSessionKey: watched }),
         ).toBe(true);
@@ -803,38 +823,69 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
           expect(scoped()).toBeUndefined();
         };
       }
-      let events: Awaited<ReturnType<typeof recordWatchEvents>> | undefined;
+      let firstSequence: number | undefined;
+      const recordChange = () =>
+        recordSessionHumanDirectMessage({
+          sessionKey: watched,
+          agentId: "main",
+          actor: { actorType: "human" },
+        });
       const produce = async () => {
+        if (lateOwners) {
+          firstSequence = expectDefined(await recordChange(), "initial change").sequence;
+          return;
+        }
         await withPluginRuntimeGatewayContextResolver(resolver, async () => {
-          if (scenario === "acknowledged") {
-            events = await recordWatchEvents(watched, "watched");
+          if (recordsChanges) {
+            firstSequence = (await recordWatchEvents(watched, "watched")).frozen.sequence;
           } else {
             produceNotice(config);
           }
         });
         if (second) {
-          withPluginRuntimeGatewayContextResolver(second.resolveGatewayContext, () =>
-            produceNotice(config, "agent:main:second"),
-          );
+          await withPluginRuntimeGatewayContextResolver(second.resolveGatewayContext, async () => {
+            if (sameTarget) {
+              await recordWatchEvents(watched, "watched");
+            } else {
+              produceNotice(config, "agent:main:second");
+            }
+          });
         }
       };
       const receipt = await flushNotices(signal, produce, () => {
         retire?.();
         return check(false);
       });
-      const followup = events
-        ? await flushNotices(
-            signal,
-            () => receipt.settled,
-            () => check(false),
-          )
-        : undefined;
-      await expect(receipt.accepted).resolves.toEqual({ ok: true });
       if (first) {
+        await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      }
+      if (lateOwners) {
+        for (const gateway of [owner, expectDefined(second, "second gateway")]) {
+          const change = await withPluginRuntimeGatewayContextResolver(
+            gateway.resolveGatewayContext,
+            recordChange,
+          );
+          expect(change).toBeDefined();
+        }
         expect(active).not.toHaveBeenCalled();
-        release.resolve();
-        const preceding = await first.settled;
-        expect(preceding, preceding.error).toMatchObject({ status: "completed" });
+        expect(peekSystemEventEntries(key)).toMatchObject([{ id: receipt.id }]);
+      }
+      const completePrecedingTurn = async () => {
+        if (first) {
+          expect(active).not.toHaveBeenCalled();
+          release.resolve();
+          const preceding = await first.settled;
+          expect(preceding, preceding.error).toMatchObject({ status: "completed" });
+        }
+        return receipt.settled;
+      };
+      const followup = recordsChanges
+        ? await flushNotices(signal, completePrecedingTurn, () => check(false))
+        : undefined;
+      if (!first) {
+        await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      } else if (!followup) {
+        await completePrecedingTurn();
       }
       if (scenario === "stop") {
         const abort = await withinTest(started.promise, signal);
@@ -862,9 +913,12 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
           status: "completed",
           executionStarted: true,
         });
-        expect(runEmbeddedAgentMock.mock.calls[1]?.[0].prompt).toContain(
-          `changesSince ${events?.frozen.sequence}`,
+        expect(runEmbeddedAgentMock.mock.calls.at(-1)?.[0].prompt).toContain(
+          `changesSince ${firstSequence}`,
         );
+      }
+      if (lateOwners) {
+        expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
       }
       expect(active).toHaveResolvedTimes(followup ? 2 : 1);
       await check(false);

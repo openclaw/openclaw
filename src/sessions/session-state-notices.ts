@@ -30,7 +30,7 @@ import { sessionStateNoticeText } from "./session-state-notice-text.js";
 const SESSION_STATE_CONTEXT_PREFIX = "session-state:";
 const log = createSubsystemLogger("sessions/state-notices");
 type PendingNotice = {
-  owners: readonly GatewayContextResolver[];
+  owners: ReadonlySet<GatewayContextResolver>;
   sessionKey: string;
   changedSessionKey: string;
   agentId: string;
@@ -80,14 +80,13 @@ const notices = resolveGlobalSingleton(
             if (selected.length > 0) {
               const target = combineSessionEventTargetsForHost(selected.map((item) => item.target));
               const occurrences = selected.map((item) => item.occurrence);
-              const visibleGatewayOwners = new Set(selected.flatMap((item) => item.owners));
               const receipt = enqueueSessionEventForHost(
                 occurrences.map((event) => event.text).join("\n"),
                 {
                   agentId: latest.agentId,
                   sessionKey: latest.sessionKey,
                   source: "session_state",
-                  visibleGatewayOwners,
+                  visibleGatewayOwners: selected.map((item) => item.owners),
                   replyExpectation: "optional",
                   expectedTarget: target,
                   occurrences,
@@ -104,7 +103,9 @@ const notices = resolveGlobalSingleton(
                         enqueueSessionStateNotice({
                           ...notice,
                           visibleGatewayOwners: selected.flatMap((item) =>
-                            item.changedSessionKey === notice.targetSessionKey ? item.owners : [],
+                            item.changedSessionKey === notice.targetSessionKey
+                              ? [...item.owners]
+                              : [],
                           ),
                         }),
                       { assertCurrent: () => assertSessionEventTargetCurrent(target) },
@@ -178,6 +179,12 @@ export function enqueueSessionStateNotice(params: {
     )
       ? enqueueDeferredSystemEventEntry
       : enqueueSystemEventEntry;
+  const active = !params.queueOnly && !isSubagentSessionKey(params.watcherSessionKey);
+  const resolver = active && getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+  const owner = resolver && getCanonicalGatewayContextResolver(resolver);
+  const owners = active
+    ? new Set(params.visibleGatewayOwners ?? (owner ? [owner] : []))
+    : undefined;
   const occurrence = enqueue(
     sessionStateNoticeText(params.targetSessionKey, params.lastSeenSequence),
     {
@@ -186,8 +193,9 @@ export function enqueueSessionStateNotice(params: {
       contextKey: `${SESSION_STATE_CONTEXT_PREFIX}${Buffer.from(params.targetSessionKey, "utf8").toString("hex")}`,
       ...(params.queueOnly ? { replace: true } : {}),
     },
+    owners ? { contributors: owners } : undefined,
   );
-  if (!occurrence || params.queueOnly || isSubagentSessionKey(params.watcherSessionKey)) {
+  if (!occurrence || !owners) {
     return;
   }
   const assertCurrent = () => {
@@ -195,8 +203,6 @@ export function enqueueSessionStateNotice(params: {
       throw new Error("Session state notice watcher store was replaced");
     }
   };
-  const resolver = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-  const owner = resolver && getCanonicalGatewayContextResolver(resolver);
   void captureSessionEventTargetForHost(agentId, params.watcherSessionKey, { assertCurrent })
     .then((target) => {
       assertCurrent();
@@ -204,7 +210,7 @@ export function enqueueSessionStateNotice(params: {
         peekSystemEventEntries(params.watcherSessionKey).some((event) => event.id === occurrence.id)
       ) {
         return notices.enqueue({
-          owners: params.visibleGatewayOwners ?? (owner ? [owner] : []),
+          owners,
           sessionKey: params.watcherSessionKey,
           changedSessionKey: params.targetSessionKey,
           agentId,
