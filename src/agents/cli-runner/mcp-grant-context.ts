@@ -214,7 +214,6 @@ export function buildCliMcpGrantContext(params: {
         ? { recordedInputProvenance: factoryInputProvenance }
         : {}),
     runtimePolicySessionKey,
-    sessionReadScopeKey: normalizeOptionalString(params.run.sessionReadScopeKey),
     // The grant's eventual toolsAllow can be a generated inventory. Only the
     // original run policy can explicitly preserve optional tools in Lean mode.
     localModelLeanPreserveToolNames: resolveLocalModelLeanPreserveToolNames({

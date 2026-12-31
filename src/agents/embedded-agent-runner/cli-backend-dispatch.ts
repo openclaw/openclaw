@@ -1,9 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  isKnownCliHistoryBoundary,
-  forkCliHistoryBoundary,
-} from "../../config/sessions/cli-history-boundary.js";
-import {
   getCliSessionBinding,
   resolveCliTranscriptEndCheckpoint,
 } from "../../config/sessions/cli-session-binding.js";
@@ -19,7 +15,6 @@ import {
   cliBackendSupportsSessionFork,
   resolveCliRuntimeCanonicalProvider,
 } from "../cli-backends.js";
-import { isNativeCliLoginAttestationEnabled } from "../cli-credentials.js";
 import { resolveCliSessionAuthMismatch } from "../cli-session.js";
 import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
@@ -167,13 +162,10 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
               : {}),
         })
       : params.authProfileId;
-  const nativeHistoryOwner = policySessionEntry
-    ? forkCliHistoryBoundary(policySessionEntry, policySessionEntry.sessionId)
-    : undefined;
   if (
     params.selectedCliBackend &&
     nativeFork &&
-    (resolveCliSessionAuthMismatch({
+    resolveCliSessionAuthMismatch({
       binding: nativeFork.binding,
       authProfileId,
       authEpoch: await resolveCliAuthEpoch({
@@ -182,10 +174,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
         authProfileId,
       }),
       authEpochVersion: CLI_AUTH_EPOCH_VERSION,
-    }) ||
-      (!authProfileId &&
-        isNativeCliLoginAttestationEnabled(eligibility.provider, config) &&
-        !isKnownCliHistoryBoundary(nativeHistoryOwner)))
+    })
   ) {
     nativeFork = undefined;
   }
@@ -285,7 +274,6 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     const result = await runCliAgent({
       admittedRunContext,
       sessionManager: params.sessionManager,
-      sessionReadScopeKey: params.sessionReadScopeKey,
       cliForkHistorySource: params.sessionForkRequest?.cliHistorySource,
       disableTrajectory: params.disableTrajectory,
       sessionId: params.sessionId,

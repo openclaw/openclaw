@@ -30,6 +30,10 @@ const cliBackends = vi.hoisted(() =>
     }[]
   >(() => []),
 );
+const sideAuthStore = vi.hoisted(() => ({
+  version: 1,
+  profiles: {} as Record<string, { provider: string; type: "api_key"; key: string }>,
+}));
 const sessionAuthSelection = vi.hoisted(() =>
   vi.fn<() => Promise<{ profileId: string; source: "auto" | "user" } | undefined>>(
     async () => undefined,
@@ -43,6 +47,10 @@ vi.mock("./model-runtime-aliases.js", async (importOriginal) => ({
 vi.mock("../plugins/cli-backends.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/cli-backends.runtime.js")>()),
   resolveRuntimeCliBackends: cliBackends,
+}));
+vi.mock("./auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profiles/store-runtime.js")>()),
+  ensureAuthProfileStoreAsync: async () => sideAuthStore,
 }));
 vi.mock("./auth-profiles/session-override.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./auth-profiles/session-override.js")>()),
@@ -97,8 +105,6 @@ vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
 const { createTestOperatorAuthority } = await import("./admitted-run-context.test-support.js");
 const { runSessionSideFork, SideQuestionUnavailableError } = await import("./session-side-fork.js");
 const { SessionForkNoContextError } = await import("./session-fork-run.js");
-const { resolveEmbeddedCliBackendDispatchEligibilityAsync } =
-  await import("./embedded-agent-runner/cli-backend-dispatch-eligibility.js");
 
 const sideQuestion = (
   cfg: OpenClawConfig = {},
@@ -374,23 +380,56 @@ describe("runSessionSideFork", () => {
     },
   );
 
-  it("agrees with CLI dispatch when a directly registered provider has a CLI alias", async () => {
+  it.each([
+    { source: "auto", provider: "openai", expected: undefined },
+    { source: "user", provider: "openai", expected: undefined },
+    { source: "user", provider: "anthropic", expected: "source:account" },
+    { source: "user", provider: undefined, expected: "source:account" },
+  ] as const)(
+    "filters only the side question’s incompatible $source pin for $provider",
+    async ({ source, provider, expected }) => {
+      const entry = {
+        sessionId: "source-session",
+        updatedAt: 1,
+        authProfileOverride: "source:account",
+        authProfileOverrideSource: source,
+        agentRuntimeOverride: "claude-cli",
+      };
+      const before = structuredClone(entry);
+      sideAuthStore.profiles = provider
+        ? { "source:account": { provider, type: "api_key", key: "synthetic" } }
+        : {};
+      sessionAuthSelection.mockResolvedValue({ profileId: "source:account", source });
+      cliBackends.mockReturnValue([{ id: "claude-cli", subscriptionAuthDispatch: true }]);
+      forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "answer" } });
+      try {
+        await expect(
+          sideQuestion({}, { provider: "anthropic", sessionEntry: entry }),
+        ).resolves.toEqual({ text: "answer" });
+        expect(forkLatestTurn.mock.lastCall?.[0].currentModel).toMatchObject({
+          cliBackend: "claude-cli",
+          auth: { profileId: expected, source: expected ? source : undefined },
+        });
+        expect(entry).toEqual(before);
+      } finally {
+        sideAuthStore.profiles = {};
+        sessionAuthSelection.mockResolvedValue(undefined);
+        cliBackends.mockReturnValue([]);
+      }
+    },
+  );
+
+  it("uses the run-entry CLI alias when the provider is also registered directly", async () => {
     activePrompt.mockReturnValue(undefined);
     forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
     cliBackends.mockReturnValue([
-      { id: "fixture-cli" },
+      { id: "fixture-cli", subscriptionAuthDispatch: true },
       { id: "fixture", subscriptionAuthDispatch: true },
     ]);
     cliExecutionProvider.mockReturnValue("fixture-cli");
     try {
       await expect(sideQuestion()).resolves.toEqual({ text: "ok" });
-      await expect(
-        resolveEmbeddedCliBackendDispatchEligibilityAsync({
-          provider: "fixture",
-          model: "model",
-          preparedAuthStore: { version: 1, profiles: {} },
-        }),
-      ).resolves.toEqual({ provider: "fixture" });
+      expect(forkLatestTurn.mock.lastCall?.[0].currentModel.cliBackend).toBe("fixture-cli");
     } finally {
       cliBackends.mockReturnValue([]);
       cliExecutionProvider.mockReturnValue(undefined);

@@ -1,12 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockClaudeManagedSettings } from "../../../test/helpers/claude-managed-settings.js";
-import {
-  loadSessionEntryReadOnly,
-  patchSessionEntryCore,
-} from "../../config/sessions/session-accessor.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
@@ -15,7 +11,6 @@ import {
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackServer,
 } from "../cli-runner.test-helpers.js";
-import { SessionManager } from "../sessions/session-manager.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
 import {
   mockCliMcpPreparation,
@@ -41,16 +36,16 @@ const attestNativeLogin: OpenClawConfig = {
 
 describe("native Claude login history on preparation", () => {
   let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
-  const login = (expiresAt = Date.parse("2030-01-01T00:00:00Z"), account = "account-a") => {
+  const login = (expiresAt = Date.parse("2030-01-01T00:00:00Z")) => {
     const dir = path.join(fixture.session.dir, "claude-config");
     const writeJson = (name: string, value: unknown) =>
       fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
     vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
     fs.mkdirSync(dir, { recursive: true });
     fs.rmSync(path.join(dir, ".credentials.json"), { force: true });
-    writeJson(".claude.json", { oauthAccount: { accountUuid: `uuid:${account}` } });
+    writeJson(".claude.json", { oauthAccount: { accountUuid: "uuid:account-a" } });
     writeJson(".credentials.json", {
-      claudeAiOauth: { accessToken: `synthetic-token-for-uuid:${account}-${expiresAt}`, expiresAt },
+      claudeAiOauth: { accessToken: `synthetic-token-for-uuid:account-a-${expiresAt}`, expiresAt },
     });
   };
   const profile = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -96,17 +91,11 @@ describe("native Claude login history on preparation", () => {
     await fixture.cleanup();
   });
 
-  async function prepareAfterTurn({
-    nextConfig = attestNativeLogin,
-    expiresAt,
-    firstConfig = attestNativeLogin,
-    forkAccount,
-  }: {
-    nextConfig?: OpenClawConfig;
-    expiresAt?: number;
-    firstConfig?: OpenClawConfig;
-    forkAccount?: string;
-  } = {}) {
+  async function prepareAfterTurn(
+    nextConfig: OpenClawConfig = attestNativeLogin,
+    expiresAt?: number,
+    firstConfig: OpenClawConfig = attestNativeLogin,
+  ) {
     const { dir, sessionTarget } = fixture.session;
     const runId = "native-history-run";
     const params = {
@@ -141,33 +130,12 @@ describe("native Claude login history on preparation", () => {
         timestamp: "2020-01-01T00:00:00.000Z",
         message: { role: "user", content: "native canary", timestamp: 1 },
       });
-      const sessionManager = forkAccount ? SessionManager.inMemory(dir) : undefined;
-      if (sessionManager) {
-        await sessionManager.appendMessageAsync({
-          role: "user",
-          content: "native canary",
-          timestamp: 1,
-        });
-      }
-      login(expiresAt, forkAccount);
+      login(expiresAt);
       profile.mockClear();
       const context = await fixture.prepare({
         config: nextConfig,
         ...params,
         preparedRunAdmission: admission,
-        ...(sessionManager
-          ? {
-              sessionManager,
-              cliForkHistorySource: expectDefined(
-                loadSessionEntryReadOnly(sessionTarget),
-                "source session",
-              ),
-              controlOperation: "fork" as const,
-              cliSessionBinding: { sessionId: "native-session" },
-              forkCliSessionOnResume: true,
-              cliSessionResumeAt: "native-reply",
-            }
-          : {}),
       });
       await context.preparedBackend.cleanup?.();
       return context;
@@ -183,38 +151,16 @@ describe("native Claude login history on preparation", () => {
   });
 
   it("seeds saved history for a native login that was never identified", async () => {
-    const context = await prepareAfterTurn({ nextConfig: {}, firstConfig: {} });
+    const context = await prepareAfterTurn({}, undefined, {});
     expect(context.cliHistoryAdmission?.replaysHistory).toBe(true);
     expect(context.openClawHistoryPrompt).toContain("native canary");
     expect(profile).not.toHaveBeenCalled();
   });
 
   it("never sends the native token to Anthropic unless the operator opted in", async () => {
-    const context = await prepareAfterTurn({
-      nextConfig: {},
-      expiresAt: Date.parse("2031-01-01T00:00:00Z"),
-    });
+    const context = await prepareAfterTurn({}, Date.parse("2031-01-01T00:00:00Z"));
     expect(context.cliHistoryAdmission?.replaysHistory).toBe(false);
     expect(context.openClawHistoryPrompt).toBeUndefined();
     expect(profile).not.toHaveBeenCalled();
   });
-
-  it("keeps a native fork on its attested account without a saved profile", async () => {
-    const context = await prepareAfterTurn({ forkAccount: "account-a" });
-    expect(context.cliHistoryAdmission?.replaysHistory).toBe(true);
-    expect(context.reusableCliSession).toEqual({ mode: "reuse", sessionId: "native-session" });
-    expect(context.effectiveAuthProfileId).toBeUndefined();
-  });
-
-  it.each([
-    { account: "account-b", config: attestNativeLogin },
-    { account: "account-a", config: {} },
-  ])(
-    "refuses a native fork when its current account cannot read the history ($account)",
-    async ({ account, config }) => {
-      await expect(prepareAfterTurn({ forkAccount: account, nextConfig: config })).rejects.toThrow(
-        "current Claude account cannot read",
-      );
-    },
-  );
 });

@@ -32,7 +32,6 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
-import { persistAuthProfileBatch } from "../auth-profiles/upsert-with-lock.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
 import {
@@ -316,10 +315,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   ).rejects.toThrow("The current Claude account cannot read the selected conversation.");
 
   const currentScreenshot = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
-  const recover = async (
-    boundary?: CliHistoryBoundary,
-    overrides?: Parameters<typeof fixture.prepare>[0],
-  ) => {
+  const recover = async (boundary?: CliHistoryBoundary) => {
     const context = await prepare(boundary, {
       controlOperation: "fork",
       images: [
@@ -329,7 +325,6 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
       cliSessionBinding: { sessionId: nativeSessionId, resumeCheckpointId: "missing-picture" },
       forkCliSessionOnResume: true,
       cliSessionResumeAt: "missing-picture",
-      ...overrides,
     });
     return runPreparedCliAgent({
       ...context,
@@ -353,35 +348,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   await expect(recover({ sessionId, version: 1, state: "mixed" })).rejects.toThrow(
     "current Claude account cannot read",
   );
-  expect(sent.map((input) => input.useResume)).toEqual([true, false]);
-
-  const agentDir = path.join(dir, "agents", "main", "agent");
-  const authProfileId = "anthropic:current";
-  await persistAuthProfileBatch({
-    agentDir,
-    stateDir: dir,
-    profiles: [
-      {
-        profileId: authProfileId,
-        credential: { type: "token", provider: "anthropic", token: "synthetic-current-account" },
-      },
-    ],
-  });
-  const current = await prepare(undefined, { agentDir, authProfileId });
-  const binding = {
-    sessionId: nativeSessionId,
-    authProfileId,
-    authEpoch: current.authEpoch,
-    authEpochVersion: current.authEpochVersion,
-  };
-  const mixed: CliHistoryBoundary = { sessionId, version: 1, state: "mixed" };
-  const verified = { agentDir, authProfileId, cliSessionBinding: binding };
-  const resumed = await recover(mixed, { ...verified, cliSessionResumeAt: "verified-current" });
-  expect(resumed.payloads?.some((payload) => payload.text === "ok")).toBe(true);
-  expect(sent.at(-1)?.useResume).toBe(true);
-  expect(sent.at(-1)?.prompt).not.toContain("Partial caption");
-  await expect(recover(mixed, verified)).rejects.toThrow("current Claude account cannot read");
-  expect(sent.slice(2).map((input) => input.useResume)).toEqual([true, true]);
+  expect(sent.map((input) => input.useResume)).toEqual([true, false, true]);
 
   await fs.promises.unlink(saved.path);
   expect((await prepare()).resumeContext).toBe("[Some requester images could not be included.]");

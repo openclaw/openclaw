@@ -434,7 +434,6 @@ export async function resolveGatewayScopedTools(
     gatewayManagementActionsAllowed,
     requesterIsSubagent: subagentPolicy !== undefined,
     agentSessionKey: params.sessionKey,
-    sessionReadScopeKey: params.sessionReadScopeKey,
     loopbackTurnCapability:
       surface === "loopback" && params.messageActionTurnCapability
         ? { token: params.messageActionTurnCapability, sessionKey: runtimePolicySessionKey }

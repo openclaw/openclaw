@@ -78,11 +78,7 @@ import {
   resolveCliBackendConfig,
 } from "../cli-backends.js";
 import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
-import {
-  hashCliSessionText,
-  resolveCliSessionAuthMismatch,
-  resolveCliSessionReuse,
-} from "../cli-session.js";
+import { hashCliSessionText, resolveCliSessionReuse } from "../cli-session.js";
 import {
   claudeCliSessionTranscriptHasContent,
   claudeCliSessionTranscriptHasOrphanedToolUse,
@@ -1582,20 +1578,7 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
-    const verifiedNativeFork =
-      params.controlOperation === "fork" &&
-      reusableCliSessionId &&
-      effectiveAuthProfileId &&
-      authEpoch &&
-      params.cliSessionBinding?.authEpoch &&
-      params.cliSessionBinding.authEpochVersion === CLI_AUTH_EPOCH_VERSION &&
-      !resolveCliSessionAuthMismatch({
-        binding: params.cliSessionBinding,
-        authProfileId: effectiveAuthProfileId,
-        authEpoch,
-        authEpochVersion: CLI_AUTH_EPOCH_VERSION,
-      });
-    if (forkSource && !cliHistoryAdmission?.replaysHistory && !verifiedNativeFork) {
+    if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
       throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
     const rawTranscriptReseedReason = !(params.sessionManager || cliHistoryAdmission?.target)

@@ -69,7 +69,6 @@ export type McpLoopbackRequestContext = {
   recordedInputProvenance?: InputProvenance;
   sessionKey: string;
   runtimePolicySessionKey?: string;
-  sessionReadScopeKey?: string;
   runtimePolicyAgentId?: string;
   agentId?: string;
   sessionId?: string;

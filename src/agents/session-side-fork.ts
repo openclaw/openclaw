@@ -11,9 +11,12 @@ import {
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js";
+import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import { CLI_FORK_HISTORY_REFUSAL } from "./cli-runner/history-boundary.js";
 import { resolveCliBackendForDispatch } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
+import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { getActiveEmbeddedRunPrompt } from "./embedded-agent-runner/runs.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
@@ -33,7 +36,6 @@ import type {
   AgentHarnessSideQuestionParamsV2,
 } from "./harness/types.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
-import { isCliProvider } from "./model-selection.js";
 import { preparedModelRuntimeConfigsMatch } from "./prepared-model-runtime.js";
 import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress.js";
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
@@ -88,39 +90,6 @@ export class SideQuestionUnavailableError extends Error {
   ) {
     super(message);
   }
-}
-
-async function resolveSideForkCliSelection(params: SessionSideForkParams & { agentId: string }) {
-  const runtime = resolveSessionRuntimeOverrideForProvider({
-    provider: params.provider,
-    entry: params.sessionEntry,
-    cfg: params.cfg,
-  });
-  if (
-    runtime &&
-    (runtime === resolveSessionPinnedHarnessId(params.sessionEntry) ||
-      !isCliProvider(runtime, params.cfg))
-  ) {
-    return undefined;
-  }
-  const authSelection = await resolveSessionAuthSelection({
-    cfg: params.cfg,
-    provider: params.provider,
-    modelId: params.model,
-    agentId: params.agentId,
-    agentDir: params.agentDir,
-    sessionEntry: params.sessionEntry,
-    sessionKey: params.sessionKey,
-    isNewSession: params.isNewSession,
-  });
-  const backend = resolveCliBackendForDispatch({
-    provider: runtime ?? params.provider,
-    model: params.model,
-    agentId: params.agentId,
-    authProfileId: authSelection?.profileId,
-    config: params.cfg,
-  });
-  return backend ? { backend, authSelection } : undefined;
 }
 
 const SIDE_QUESTION_NO_TASK =
@@ -310,13 +279,56 @@ export async function runSessionSideFork(
       provider: preparedModelRef.provider,
       model: preparedModelRef.model,
     };
-    const cliSelection =
+    let authSelection =
       typeof params.prompt === "string"
         ? undefined
-        : await resolveSideForkCliSelection({ ...params, agentId: sessionAgentId });
-    const undeclaredCliBackend = !cliSelection?.backend.subscriptionAuthDispatch
-      ? cliSelection?.backend.id
-      : undefined;
+        : await resolveSessionAuthSelection({
+            cfg: params.cfg,
+            provider: params.provider,
+            modelId: params.model,
+            agentId: sessionAgentId,
+            agentDir: params.agentDir,
+            sessionEntry: params.sessionEntry,
+            sessionKey: params.sessionKey,
+            isNewSession: params.isNewSession,
+          });
+    if (authSelection && authSelection.profileId === params.sessionEntry.authProfileOverride) {
+      const store = await ensureAuthProfileStoreAsync(params.agentDir, {
+        allowKeychainPrompt: false,
+        profileId: authSelection.profileId,
+      });
+      const profile =
+        store.profiles[authSelection.profileId] ??
+        params.cfg.auth?.profiles?.[authSelection.profileId];
+      if (
+        profile &&
+        !isStoredCredentialCompatibleWithAuthProvider({
+          cfg: params.cfg,
+          provider: params.provider,
+          credential: profile,
+        })
+      ) {
+        authSelection = undefined;
+      }
+    }
+    const cliRuntime = resolveRunEntryCliRuntime({
+      config: params.cfg,
+      provider: params.provider,
+      model: params.model,
+      agentId: sessionAgentId,
+      authProfileId: authSelection?.profileId,
+      sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+        provider: params.provider,
+        entry: params.sessionEntry,
+        cfg: params.cfg,
+      }),
+      pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
+    });
+    const cliBackend =
+      typeof params.prompt !== "string" && cliRuntime.useCliExecution
+        ? resolveCliBackendForDispatch({ provider: cliRuntime.cliExecutionProvider })
+        : undefined;
+    const undeclaredCliBackend = !cliBackend?.subscriptionAuthDispatch ? cliBackend?.id : undefined;
     if (undeclaredCliBackend) {
       throw new SideQuestionUnavailableError(
         "runtime-unsupported",
@@ -378,13 +390,13 @@ export async function runSessionSideFork(
       return harness;
     };
     const harness = await prepareHarness(params.provider, params.model);
-    if (cliSelection?.backend.subscriptionAuthDispatch && !harness.runSideQuestion) {
+    if (cliBackend?.subscriptionAuthDispatch && !harness.runSideQuestion) {
       return await fork(
         {
-          profileId: cliSelection.authSelection?.profileId,
-          source: cliSelection.authSelection?.source,
+          profileId: authSelection?.profileId,
+          source: authSelection?.source,
         },
-        cliSelection.backend.provider,
+        cliBackend.provider,
       );
     }
     const runHarnessSideFork = async (
