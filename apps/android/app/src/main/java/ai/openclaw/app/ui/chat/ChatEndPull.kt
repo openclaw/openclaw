@@ -29,6 +29,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -50,8 +53,8 @@ private val revealDistance = 48.dp
 private val openDistance = 144.dp
 
 /**
- * Watches a drag without consuming it. Only a drag that starts at the last message counts, so a fling or a
- * drag that runs into the end opens nothing, and Android can still take the gesture for itself.
+ * Watches a drag without consuming it. Only a drag that starts at the last message counts, and only the part no
+ * scrolling area used, so reading a long command output or selecting text opens nothing.
  */
 @Stable
 internal class ChatEndPullState {
@@ -60,6 +63,18 @@ internal class ChatEndPullState {
     internal set
   var modifier: Modifier = Modifier
     internal set
+  internal var unused = 0f
+  internal val connection =
+    object : NestedScrollConnection {
+      override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+      ): Offset {
+        if (source == NestedScrollSource.UserInput && available.y < 0f) unused -= available.y
+        return Offset.Zero
+      }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -77,12 +92,13 @@ internal fun rememberChatEndPull(
     if (!active) {
       Modifier
     } else {
-      Modifier.pointerInput(listState) {
+      Modifier.nestedScroll(state.connection).pointerInput(listState) {
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
           // The conversation is laid out from its end, so nothing lies "backward" at the last message.
           if (listState.canScrollBackward) return@awaitEachGesture
           var vertical = false
+          state.unused = 0f
           try {
             while (true) {
               val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -98,7 +114,8 @@ internal fun rememberChatEndPull(
                 if (state.progress >= 1f) target?.open()
                 break
               }
-              val next = if (vertical) ((pull.y - revealDistance.toPx()) / (openDistance - revealDistance).toPx()).coerceIn(0f, 1f) else 0f
+              val distance = if (vertical) minOf(pull.y, state.unused + viewConfiguration.touchSlop) else 0f
+              val next = ((distance - revealDistance.toPx()) / (openDistance - revealDistance).toPx()).coerceIn(0f, 1f)
               if (next >= 1f && state.progress < 1f) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
               state.progress = next
             }
