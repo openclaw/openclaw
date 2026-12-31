@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginLogger, PluginRuntime } from "../api.js";
 import { VisitorAccessError } from "./errors.js";
 import type { ActiveVisitorInvitation, VisitorOnboarding } from "./grant-record.js";
-import { resolveVisitorRole } from "./roles.js";
+import { resolveVisitorRole, VisitorRoleError } from "./roles.js";
 import type { VisitorAccessService } from "./visitors.js";
 
 export const WELCOME_ENSURE_METHOD = "visitor-access.welcome.ensure";
@@ -163,29 +163,31 @@ export class VisitorWelcome {
         : { status: "pending", retryAfterMs: RETRY_AFTER_MS };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      const warning = error instanceof GuestRoleError ? error.diagnostic : detail;
-      this.logger.warn(`visitor-access: welcome setup failed: ${warning}`);
+      this.logger.warn(`visitor-access: welcome setup failed: ${detail}`);
+      const failure = failed(error);
       if (reservation) {
         const recordedFailure = await advance(reservation, {
           state: "failed",
           welcomeSessionKey: reservation.welcomeSessionKey,
-          error: detail,
+          error: error instanceof VisitorAccessError ? failure.message : detail,
         }).catch(() => undefined);
         if (recordedFailure && !recordedFailure.applied && recordedFailure.reason === "inactive") {
           return { status: "not_applicable" };
         }
       }
-      return failed(error);
+      return failure;
     }
   }
 }
 
-function failed(error: unknown): WelcomeEnsureResult {
+function failed(error: unknown) {
   const message =
-    error instanceof VisitorAccessError
-      ? error.message
-      : "Your welcome session could not be set up yet. Reload to try again.";
-  return { status: "failed", retryable: true, message };
+    error instanceof VisitorRoleError
+      ? "Guest access is not configured correctly. Ask your Gateway administrator to check the guest role."
+      : error instanceof VisitorAccessError
+        ? error.message
+        : "Your welcome session could not be set up yet. Reload to try again.";
+  return { status: "failed", retryable: true, message } as const;
 }
 
 function agentFromKey(sessionKey: string): string {
@@ -196,32 +198,8 @@ function agentFromKey(sessionKey: string): string {
   return agentId;
 }
 
-class GuestRoleError extends VisitorAccessError {
-  constructor(readonly diagnostic: string) {
-    super(
-      "Guest access is not configured correctly. Ask your Gateway administrator to check the guest role.",
-    );
-  }
-}
-
-function guestRole(config: OpenClawConfig) {
-  try {
-    const name = resolveVisitorRole(config);
-    const role = config.gateway?.roles?.definitions[name];
-    if (role) {
-      return role;
-    }
-  } catch (error) {
-    if (error instanceof VisitorAccessError) {
-      throw new GuestRoleError(error.message);
-    }
-    throw error;
-  }
-  throw new GuestRoleError("The guest role is not configured.");
-}
-
 function chooseGuestAgent(config: OpenClawConfig): string {
-  const { agents } = guestRole(config);
+  const { agents } = resolveVisitorRole(config).role;
   const permitted = agents === "*" ? listAgentIds(config) : agents;
   const preferred = tryResolveDefaultAgentId(config);
   const agentId = preferred && permitted.includes(preferred) ? preferred : permitted[0];
@@ -241,7 +219,7 @@ function utcMinute(epochMs: number): string {
 }
 
 function guestCapabilities(config: OpenClawConfig, agentId: string): string[] {
-  const role = guestRole(config);
+  const { role } = resolveVisitorRole(config);
   const agents =
     role.agents === "*"
       ? undefined
