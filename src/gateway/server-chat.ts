@@ -1189,9 +1189,10 @@ export function createAgentEventHandler({
       if (!hasRawText) {
         broadcastChatDelta(chatDelivery, "");
       } else if (run.deltaSentAt !== undefined && !input.replace) {
-        const growth = input.delta
-          ? { deltaChars: input.delta.length, textChars: run.rawBuffer?.length ?? 0 }
-          : undefined;
+        const growth =
+          input.delta && !run.assistantScopeOffset
+            ? { deltaChars: input.delta.length, textChars: run.rawBuffer?.length ?? 0 }
+            : undefined;
         scheduleLiveTextFlush(run, "chat", run.deltaSentAt, growth, () => {
           if (run.bufferIsCurrent?.() === false) {
             chatRunState.clearRun(clientRunId);

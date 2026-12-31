@@ -100,7 +100,7 @@ export type ChatRunPlanSnapshot = {
 
 type ChatRunAgentTextState = {
   lastSentAt?: number;
-  assistantChars?: number;
+  openingItem?: { id: unknown };
   bufferedEvent?: BufferedAgentEvent;
   snapshot?: { text: string; itemId?: string };
 };

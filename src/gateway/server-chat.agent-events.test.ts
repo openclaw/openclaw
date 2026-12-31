@@ -1054,6 +1054,30 @@ describe("agent event handler", () => {
     await h.end(runId, 4);
   });
 
+  it("batches both appends to a later item after a short opening on both streams", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    h.registerNamed("short-first");
+    const runId = "run-short-first";
+    const first = "a".repeat(20);
+    await h.emit(runId, "assistant", { itemId: "a", text: first, delta: first });
+    await h.emit(runId, "assistant", { itemId: "b", text: "start", delta: "start" }, { seq: 2 });
+    vi.advanceTimersByTime(75);
+    const delta = "x".repeat(192);
+    const text = "start" + delta;
+    await h.emit(runId, "assistant", { itemId: "b", text, delta }, { seq: 3 });
+    vi.advanceTimersByTime(55);
+    await h.emit(runId, "assistant", { itemId: "b", text: text + "!", delta: "!" }, { seq: 4 });
+    expect(h.agent()).toHaveLength(2);
+    expect(h.deltas()).toHaveLength(2);
+    vi.advanceTimersByTime(20);
+    expect(h.agent()).toHaveLength(3);
+    expect(h.deltas()).toHaveLength(3);
+    expect(h.deltas().at(-1)).toBe(delta + "!");
+    expect(h.agent().at(-1)?.[1].data.delta).toBe(delta + "!");
+    await h.end(runId, 5);
+  });
+
   it("keeps the normal frame budget after an opening burst", async () => {
     vi.useFakeTimers();
     const h = createHarness();
