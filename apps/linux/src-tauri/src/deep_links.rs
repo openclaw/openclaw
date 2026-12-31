@@ -817,13 +817,18 @@ fn generic_handler(path: &Path) -> std::io::Result<UriDelivery> {
     if !path.is_file() || !read_desktop(path, &mut bytes, 1024 * 1024)? {
         return Err(std::io::Error::other("Incomplete desktop command"));
     }
-    Ok(generic_program(&String::from_utf8_lossy(&bytes))
-        .and_then(|(cmd, support)| glib::find_program_in_path(cmd).map(|_| support))
-        .unwrap_or(UriDelivery::Missing))
+    Ok(generic_delivery(&String::from_utf8_lossy(&bytes)))
 }
 
 #[cfg(target_os = "linux")]
-fn generic_route(id: &str) -> std::io::Result<UriDelivery> {
+fn generic_delivery(entry: &str) -> UriDelivery {
+    generic_program(entry)
+        .and_then(|(cmd, support)| glib::find_program_in_path(cmd).map(|_| support))
+        .unwrap_or(UriDelivery::Missing)
+}
+
+#[cfg(target_os = "linux")]
+fn generic_route(id: &str, mut planned: Option<UriDelivery>) -> std::io::Result<UriDelivery> {
     // 1.1.3 stops at the first readable file. 1.2.1 can still
     // use a lower copy after a missing executable or a file-only field.
     let mut first = None;
@@ -842,8 +847,16 @@ fn generic_route(id: &str) -> std::io::Result<UriDelivery> {
     // Both openers finish each root before moving to the next. A nested
     // user command can shadow a direct system entry with the same ID.
     for dir in application_directories() {
-        if let Some(path) = generic_desktop(&dir, id)? {
-            let support = generic_handler(&path)?;
+        // Replace only the user copy. Later roots still participate
+        // when the new command is quoted or unavailable.
+        let direct = match planned.take() {
+            Some(support) => Some(support),
+            None => generic_desktop(&dir, id)?
+                .as_deref()
+                .map(generic_handler)
+                .transpose()?,
+        };
+        if let Some(support) = direct {
             if let Some(route) = delivery(support) {
                 return Ok(route);
             }
@@ -945,24 +958,25 @@ fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn menu_leader(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
+fn generic_leader(file: &Path, mime: &str) -> Option<String> {
     // Both generic resolvers use grep, then cut at '=' and ';'. Parsing
     // this as a key file accepts "type =id" and can hide the real winner.
+    if !file.is_file() {
+        return None;
+    }
     let key = format!("{mime}=");
-    ["defaults.list", "mimeinfo.cache"]
-        .into_iter()
-        .find_map(|name| {
-            let file = dir.join(format!("{prefix}{name}"));
-            if !file.is_file() {
-                return None;
-            }
-            let text = std::fs::read_to_string(file).ok()?;
-            let row = text.split('\n').find(|line| line.contains(&key))?;
-            Some(row.split('=').nth(1)?.split(';').next()?.to_owned())
-        })
-        .filter(|id| !id.is_empty())
+    let text = std::fs::read_to_string(file).ok()?;
+    let row = text.split('\n').find(|line| line.contains(&key))?;
+    Some(row.split('=').nth(1)?.split(';').next()?.to_owned())
 }
 
+#[cfg(target_os = "linux")]
+fn menu_leader(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
+    ["defaults.list", "mimeinfo.cache"]
+        .into_iter()
+        .find_map(|name| generic_leader(&dir.join(format!("{prefix}{name}")), mime))
+        .filter(|id| !id.is_empty())
+}
 #[cfg(target_os = "linux")]
 fn indexed_route(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
     // The menu pair and then the plain pair in this directory both
@@ -2083,6 +2097,13 @@ fn register_handler(
     // leaves PATH. Verify its command on disk, even when GIO skips it.
     let applications = app.path().data_dir()?.join("applications");
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
+    let index = applications.join("mimeinfo.cache");
+    let visible = std::cell::LazyCell::new(|| generic_leader(&index, &mime).is_some());
+    let planned = std::cell::Cell::new(None);
+    let generic_route = |id: &str| {
+        let user = if id == generated { planned.get() } else { None };
+        generic_route(id, user)
+    };
     // A quoted user command can still lead 1.2.1 to a working
     // copy of the selected ID in a later data directory.
     let selected_route = || {
@@ -2267,6 +2288,7 @@ fn register_handler(
                     // The package-only write must keep a restored launcher.
                     return update_generated
                         || (!installed
+                            && planned.get().is_none()
                             && matches!(action, Registration::Keep | Registration::RepairCommand)
                             && missing_launcher(id));
                 }
@@ -2279,14 +2301,7 @@ fn register_handler(
     };
     let update = |id: &str, position, adjustment: Option<CacheAdjustment<'_>>| {
         begin_write()?;
-        update_cached_handler(
-            &applications.join("mimeinfo.cache"),
-            &mime,
-            id,
-            position,
-            adjustment,
-            deadline,
-        )
+        update_cached_handler(&index, &mime, id, position, adjustment, deadline)
     };
     let removed = matches!(action, Registration::Removed { .. });
     let lower = std::cell::LazyCell::new(lower_route);
@@ -2300,19 +2315,23 @@ fn register_handler(
     // while GIO resolves the same ID to a different system command.
     let handlers = std::cell::LazyCell::new(|| AppInfo::all_for_type(&mime));
     let accepts_uri = |id: &str| {
+        if id == generated && planned.get().is_some() {
+            return Some(true);
+        }
         handlers
             .iter()
             .find(|app| app.id().as_deref() == Some(id))
             .map(gio_accepts_uri)
     };
-    let gio_position = std::cell::LazyCell::new(|| {
+    let gio_position = || {
         prior_order
             .iter()
             .position(|id| !excluded(id, removed) && accepts_uri(id) == Some(true))
-    });
+    };
     // A session backend can fail even though the generic opener reads
     // this row. Choose from the surviving files, after command repair.
     let route = |skip: usize, exclude_generated: bool| {
+        let gio_position = std::cell::LazyCell::new(gio_position);
         let mut leader = None;
         let mut best = UriDelivery::ProgramOnly;
         for (i, id) in prior_order.iter().enumerate().skip(skip) {
@@ -2386,8 +2405,13 @@ fn register_handler(
             let expose = lower
                 .as_ref()
                 .is_none_or(|id| id.is_empty() || excluded(id, omit));
+            // A hidden row cannot change generic delivery. Keep the
+            // working GIO choice when another index serves XDG.
+            if !expose && !*visible && gio_position() == Some(skip) {
+                return arrange(skip, skip, false);
+            }
             let retained =
-                gio_position.filter(|&i| expose && i >= skip && !excluded(&prior_order[i], omit));
+                gio_position().filter(|&i| expose && i >= skip && !excluded(&prior_order[i], omit));
             if let Some(i) = route(skip, omit).or(retained) {
                 // A partial replacement would break a working opener
                 // on another menu. Preserve visibility in that case.
@@ -2422,35 +2446,29 @@ fn register_handler(
         route(skip, true).map(|i| (skip, i))
     });
     let follow_router = || {
-        let Some((skip, i)) = *surviving_route else {
-            return Ok(false);
-        };
-        if !prior_order[..skip].contains(&generated) || selected_route() {
-            return Ok(false);
+        let (skip, i) = (*surviving_route)?;
+        if !*visible || !prior_order[..skip].contains(&generated) || selected_route() {
+            return None;
         }
         let keep = i < prior_order.len() || advertises && !shared_selection;
-        update(&generated, keep.then_some(1), Some(arrange(skip, i, false))).map(|()| true)
+        Some((keep.then_some(1), Some(arrange(skip, i, false))))
     };
-    let update_package = || {
-        if matches!(action, Registration::IndexPackage) {
-            update(&launcher, Some(0), None)
-        } else if evict_package {
-            update(&launcher, None, Some(withdraw(false)))
-        } else {
-            Ok(())
-        }
-    };
-    let update_generated = || -> Result<(), Box<dyn std::error::Error>> {
+    // Resolve every route before the first write. An executable on a
+    // stalled mount must not make startup join an admitted lookup.
+    let local = std::cell::OnceCell::new();
+    let mut clear_first = None;
+    let mut save = false;
+    let mut placement = None;
+    let prepared = (|| -> Result<(), Box<dyn std::error::Error>> {
         let mut cached = prior_order.contains(&generated);
-        // Clearing a slot can follow a removed declaration or an explicit
-        // opt-out. Match the original prefix before either ID disappears.
+        // Match the original prefix before either ID disappears.
         let clear =
             || (removed || evict_package || !advertises && default.is_ok()).then(|| withdraw(true));
         // Removal names a desktop ID. We can retire its slot even when
         // we cannot read or do not own the file behind that ID.
         if linked || commands.is_err() {
             if removed && cached {
-                update(&generated, None, clear())?;
+                clear_first = Some(clear());
             }
             return commands.map(|_| ()).map_err(Into::into);
         }
@@ -2458,7 +2476,6 @@ fn register_handler(
         if matches!(action, Registration::IndexPackage) {
             return Ok(());
         }
-        let mut local = Vec::new();
         let gio_only = matches!(action, Registration::Repair | Registration::RecoverXdg)
             && drops_url
             && needs_quotes;
@@ -2491,28 +2508,18 @@ fn register_handler(
                 ..
             } if default.is_ok() => {
                 let missing = stale_prefix(true);
+                let mut extra = Vec::new();
                 if !prior_order.is_empty() {
-                    local = local_fallbacks(&applications, &mime, &[&generated, &launcher])?;
-                    local.retain(|id| !local_opt_out(id));
+                    extra = local_fallbacks(&applications, &mime, &[&generated, &launcher])?;
+                    extra.retain(|id| !local_opt_out(id));
                 }
                 Some(CacheAdjustment::Repair {
                     missing,
-                    local: &local,
+                    local: local.get_or_init(|| extra),
                     expose: true,
                 })
             }
             _ => None,
-        };
-        let set_position = |position: Option<usize>| {
-            update(
-                &generated,
-                position,
-                if position.is_none() {
-                    clear()
-                } else {
-                    adjustment
-                },
-            )
         };
         let keep = matches!(
             action,
@@ -2558,7 +2565,7 @@ fn register_handler(
                 && prior_order.first() == Some(&generated)
                 && default.as_deref().map_or(true, |id| id == generated);
             if (removed || orphan) && cached && owns_entry(&generated, None, None)? {
-                set_position(None)?;
+                clear_first = Some(clear());
             }
             return Ok(());
         }
@@ -2765,18 +2772,15 @@ fn register_handler(
             } else {
                 None
             };
-            if changed {
-                begin_write()?;
-                entry.save_to_file(&file)?;
-            }
+            save = changed;
             if clear_slot {
-                set_position(None)?;
+                placement = Some((None, clear()));
             }
             if !track {
                 return Ok(());
             }
             if position.is_some() {
-                set_position(position)?;
+                placement = Some((position, adjustment));
             }
             let Some(exec) = exec else {
                 return Ok(());
@@ -2803,8 +2807,6 @@ fn register_handler(
             if !owns_entry(&generated, Some(&file), None)? {
                 return Ok(());
             }
-            begin_write()?;
-            std::fs::create_dir_all(&applications)?;
             entry.set_string("Desktop Entry", "Type", "Application");
             entry.set_string("Desktop Entry", "Name", product);
             entry.set_boolean("Desktop Entry", "NoDisplay", true);
@@ -2816,7 +2818,7 @@ fn register_handler(
                 // GIO will follow a stale slot as soon as the target
                 // reappears, even without a MimeType declaration.
                 if cached {
-                    set_position(None)?;
+                    clear_first = Some(clear());
                 }
                 entry.set_value("Desktop Entry", "MimeType", "");
                 entry.set_string("Desktop Entry", WITHDRAWN, &mime);
@@ -2828,13 +2830,13 @@ fn register_handler(
             }
             if !record_only {
                 entry.set_string("Desktop Entry", "Exec", &exec);
+                planned.set(Some(generic_delivery(&entry.to_data())));
             }
             entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
             if let Some(version) = image_version {
                 entry.set_string("Desktop Entry", IMAGE_VERSION, version);
             }
-            begin_write()?;
-            entry.save_to_file(&file)?;
+            save = true;
         }
         // Once the router leads, reusing the old bare package's position
         // would put the quoted command back in front of it.
@@ -2849,16 +2851,18 @@ fn register_handler(
                 action,
                 Registration::Selected { .. } | Registration::RepairCommand
             )
-            && follow_router()?
         {
-            return Ok(());
+            if let Some(route) = follow_router() {
+                placement = Some(route);
+                return Ok(());
+            }
         }
         if removed || preserve_discovery || selection_only {
             return Ok(());
         }
         if offer {
             if !cached {
-                set_position(Some(usize::MAX))?;
+                placement = Some((Some(usize::MAX), adjustment));
             }
             return Ok(());
         }
@@ -2870,7 +2874,7 @@ fn register_handler(
                     && exec.starts_with('"')
                     && prior_order.first() != Some(&generated))
             {
-                set_position(Some(0))?;
+                placement = Some((Some(0), adjustment));
             }
             return Ok(());
         }
@@ -2885,14 +2889,40 @@ fn register_handler(
             None
         };
         if let Some(index) = position.or((!cached).then_some(usize::MAX)) {
-            set_position(Some(index))?;
+            placement = Some((Some(index), adjustment));
+        }
+        Ok(())
+    })();
+    let package_change = evict_package.then(|| withdraw(false));
+    let write_generated = || -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(change) = clear_first {
+            update(&generated, None, change)?;
+        }
+        prepared?;
+        if save {
+            begin_write()?;
+            if !installed {
+                std::fs::create_dir_all(&applications)?;
+            }
+            entry.save_to_file(&file)?;
+        }
+        if let Some((position, change)) = placement {
+            update(&generated, position, change)?;
         }
         Ok(())
     };
-    // Both decisions are already resolved. A malformed or read-only
-    // generated launcher must not cancel the independent package change.
-    // Finish it last so both updates can check the original cache order.
-    update_generated().and(update_package())
+    // A malformed or read-only generated launcher must not cancel
+    // the independent withdrawal. Match the original order in both edits.
+    let write_package = || {
+        if matches!(action, Registration::IndexPackage) {
+            update(&launcher, Some(0), None)
+        } else if let Some(change) = package_change {
+            update(&launcher, None, Some(change))
+        } else {
+            Ok(())
+        }
+    };
+    write_generated().and(write_package())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -1416,9 +1416,30 @@ class GatewaySwitchFixture(GatewayFixture):
             system_router.write_text(direct)
             cache.unlink()
             generated.unlink()
+            preferences.unlink()
+            # The hidden user row serves GIO outside XFCE. Moving a
+            # fallback to its front cannot help either generic opener.
+            desktop.write_bytes(single_default)
+            alternate_router.write_text(direct.replace("router %u", "local %u"))
+            generated.write_text(legacy_entry.replace(str(previous), str(spaced_image)))
+            hidden = f"[MIME Cache]\n{mime} ={generated.name};{alternate_router.name};\n"
+            cache.write_text(hidden)
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration(inner)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            expect_handler(generated.name)
+            if desktop.read_bytes() != single_default or cache.read_text() != hidden:
+                raise RuntimeError("An XFCE-only restart reordered a shared GIO choice")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The quoted image lost its shared URL")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A hidden user row displaced the system router")
+            alternate_router.unlink()
+            generated.unlink()
+            cache.unlink()
+            desktop.unlink()
             # Legacy packages without %u still receive URLs in generic
             # XDG. A quoted image must not take the package's working slot.
-            preferences.unlink()
             package_binary.unlink()
             package_binary.symlink_to("/usr/bin/echo")
             legacy_package = alternate / launcher.name
