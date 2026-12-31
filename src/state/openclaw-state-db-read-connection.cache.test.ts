@@ -233,7 +233,7 @@ it("rejects a replacement content marker with a newer version after warm reads",
       .prepare(
         "INSERT INTO config_machine_state VALUES (?, ?, 1) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json",
       )
-      .run(CONTENT_VERSION_KEY, String(OPENCLAW_STATE_SCHEMA_VERSION + 1));
+      .run(CONTENT_VERSION_KEY, String(OPENCLAW_STATE_SCHEMA_VERSION + 2));
   }
   fs.renameSync(replacement, pathname);
   expect(version).toThrow(/newer schema version/iu);

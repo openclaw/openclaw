@@ -4,6 +4,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { planManifestModelCatalogSuppressions } from "../model-catalog/index.js";
 import { isExplicitPluginDisableMarker, normalizePluginId } from "../plugins/config-state.js";
@@ -96,6 +97,7 @@ export function validatePreparedConfigWithPlugins(
     installedPluginRecordIds?: ReadonlySet<string>;
   },
 ): ValidateConfigWithPluginsResult {
+  const doctorFix = () => formatRecoveryCommand("openclaw doctor --fix", opts.env);
   const workshopPolicy = projectSkillWorkshopPluginPolicy(authoredRaw);
   const raw = workshopPolicy.config;
   const parsedConfig = projectSkillWorkshopPluginPolicy(authoredParsedConfig).config;
@@ -126,8 +128,7 @@ export function validatePreparedConfigWithPlugins(
   if (workshopPolicy.ignored) {
     warnings.push({
       path: "plugins",
-      message:
-        'skill-workshop plugin policy written while Skill Workshop was built in is ignored. Run "openclaw doctor --fix" to remove it.',
+      message: `skill-workshop plugin policy written while Skill Workshop was built in is ignored. Run "${doctorFix()}" to remove it.`,
     });
   }
   const config = opts.applyDefaults
@@ -161,7 +162,7 @@ export function validatePreparedConfigWithPlugins(
     opts.deferredPluginMigrations?.map(({ pluginId }) => normalizePluginId(pluginId)),
   );
   warnings.push(
-    ...collectRedactPatternWarnings(config),
+    ...collectRedactPatternWarnings(config, opts.env),
     ...collectUtilityModelWarnings(config, () => ({
       plugins: ensureLoadedRegistryInfo().registry.plugins,
     })),
@@ -362,13 +363,13 @@ export function validatePreparedConfigWithPlugins(
     if (installCatalogEntry) {
       const issue = {
         path: issuePath,
-        message: `web_search provider is not available: ${trimmed} (install or enable plugin "${installCatalogEntry.pluginId}", then run openclaw doctor --fix)`,
+        message: `web_search provider is not available: ${trimmed} (install or enable plugin "${installCatalogEntry.pluginId}", then run ${doctorFix()})`,
         allowedValues: collectKnownWebSearchProviderIds(),
       };
       if (hasPluginEvidence(trimmed, installCatalogEntry.pluginId)) {
         warnings.push({
           ...issue,
-          message: `web_search provider is not available: ${trimmed} (configured plugin "${installCatalogEntry.pluginId}" is unavailable; Gateway will ignore this optional provider until the plugin is installed/enabled or openclaw doctor --fix repairs the config)`,
+          message: `web_search provider is not available: ${trimmed} (configured plugin "${installCatalogEntry.pluginId}" is unavailable; Gateway will ignore this optional provider until the plugin is installed/enabled or ${doctorFix()} repairs the config)`,
         });
       } else {
         issues.push(issue);
@@ -387,7 +388,7 @@ export function validatePreparedConfigWithPlugins(
     if (hasStalePluginEvidence(trimmed)) {
       warnings.push({
         ...issue,
-        message: `${issue.message} (stale web search plugin config ignored; run openclaw doctor --fix to remove stale config, or install the plugin)`,
+        message: `${issue.message} (stale web search plugin config ignored; run ${doctorFix()} to remove stale config, or install the plugin)`,
       });
     } else {
       issues.push(issue);
@@ -535,7 +536,7 @@ export function validatePreparedConfigWithPlugins(
           continue;
         }
         const hint = hasStalePluginEvidence(trimmed)
-          ? "stale channel plugin config ignored; run openclaw doctor --fix to remove stale config, or install the plugin"
+          ? `stale channel plugin config ignored; run ${doctorFix()} to remove stale config, or install the plugin`
           : isExplicitPluginDisableMarker(config.channels[key])
             ? "disabled channel marker preserved; install the plugin to validate it"
             : undefined;

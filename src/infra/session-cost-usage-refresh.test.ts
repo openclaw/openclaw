@@ -1012,3 +1012,20 @@ test("keeps same-agent refreshes owned by independent scopes", async ({
   await second.drain();
   expect(completed).toEqual(["first", "second"]);
 });
+
+it("reports refreshing when the second read still selects work for handoff", async () => {
+  await withRefreshFixture(
+    async ({ agentId, refresh, scope, files }) => {
+      refresh.mockResolvedValue("refreshed");
+      const onPendingRefresh = vi.fn();
+      const result = await scope.track(() =>
+        loadSummary({ config, agentId, startMs: 0, endMs: Date.now(), onPendingRefresh }),
+      );
+      expect(onPendingRefresh).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ agentId, sessionFiles: expect.arrayContaining(files) }),
+      );
+      expect(result.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: files.length });
+    },
+    { fakeTimers: false },
+  );
+});

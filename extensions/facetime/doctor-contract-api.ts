@@ -97,16 +97,17 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
     if (added.length > 0) {
       nextConfig.commands = { ...nextConfig.commands, ownerAllowFrom: [...current, ...added] };
       changes.push(
-        `Added FaceTime callers to commands.ownerAllowFrom (${added.join(", ")}), because ${sourcePath} gave every caller owner tools. ${targetPath} only lists who may call; remove an entry from commands.ownerAllowFrom to take away owner tools.`,
+        `Added ${added.length} FaceTime caller(s) to commands.ownerAllowFrom, because ${sourcePath} gave every caller owner tools. ${targetPath} only lists who may call; remove an entry from commands.ownerAllowFrom to take away owner tools.`,
       );
     }
   }
 
-  for (const { policies, key, policy, path } of collectFaceTimeSenderPolicyRepairs(nextConfig)) {
+  const senderRepairs = collectFaceTimeSenderPolicyRepairs(nextConfig);
+  for (const { policies, key, policy } of senderRepairs) {
     policies[key] = structuredClone(policy);
-    changes.push(
-      `Copied ${path}.toolsBySender policy to ${key} for the canonical FaceTime sender.`,
-    );
+  }
+  for (const [path, repairs] of Map.groupBy(senderRepairs, (repair) => repair.path)) {
+    changes.push(`Copied ${path}.toolsBySender policies for ${repairs.length} FaceTime caller(s).`);
   }
 
   for (const key of retiredKeys) {

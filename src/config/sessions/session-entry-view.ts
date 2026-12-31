@@ -73,6 +73,55 @@ export function selectBySessionId<T extends { sessionId?: string }>(
   return sessionId && candidate?.sessionId === sessionId ? candidate : undefined;
 }
 
+function belongsToRecoveryExecution(
+  id: string | undefined,
+  runId: string,
+  successorRunId?: string,
+) {
+  return id === runId || (successorRunId !== undefined && id === successorRunId);
+}
+
+export function resolveRecoveryRunView(
+  runId: string,
+  displayedRunId: string | undefined,
+  source: { runId: string; successorRunId: string } | { priorRunId: string },
+) {
+  if ("priorRunId" in source) {
+    return source.priorRunId !== runId && (!displayedRunId || displayedRunId === runId)
+      ? "predecessor"
+      : undefined;
+  }
+  if (
+    !source.successorRunId ||
+    source.runId === source.successorRunId ||
+    (displayedRunId &&
+      !belongsToRecoveryExecution(displayedRunId, source.runId, source.successorRunId))
+  ) {
+    return undefined;
+  }
+  if (runId === source.runId) {
+    return "current";
+  }
+  return runId === source.successorRunId ? "predecessor" : undefined;
+}
+
+export function matchesRecoveryExecution(
+  session: Pick<InternalSessionEntry, "lifecycleRunId" | "lastRunId" | "activeWriterRunId">,
+  runId: string,
+  undispatched: boolean,
+  dispatching?: string,
+  displayedRunId?: string,
+) {
+  const matches = (id: string | undefined) => belongsToRecoveryExecution(id, runId, dispatching);
+  return (
+    (displayedRunId === undefined || displayedRunId === runId) &&
+    (matches(session.lifecycleRunId) || (undispatched && session.lifecycleRunId === undefined)) &&
+    (session.lastRunId === undefined || matches(session.lastRunId)) &&
+    (session.activeWriterRunId === undefined ||
+      (!undispatched && matches(session.activeWriterRunId)))
+  );
+}
+
 export function omitPendingSessionFailure(messages: unknown[], pending: { runId: string }) {
   return messages.filter((message) => readRunFailureNotice(message)?.runId !== pending.runId);
 }

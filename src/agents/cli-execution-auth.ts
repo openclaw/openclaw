@@ -1,11 +1,14 @@
 import type { CliSessionBinding } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
+import type { SavedSubscription } from "./provider-model-route-auth.js";
 
 const GOOGLE_GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
 const GOOGLE_PROVIDER_ID = "google";
@@ -35,11 +38,13 @@ export function selectCliExecutionAuthProfile(params: {
     authProfileId?: string;
     authProfileIdSource?: "auto" | "user";
   };
+  savedSubscription?: SavedSubscription;
+  modelId?: string;
   sessionBinding?: CliSessionBinding;
   readinessMode?: "execution" | "read-only";
   metadataSnapshot?: PluginMetadataSnapshot;
 }):
-  | { kind: "stored"; profileId: string; provider: string }
+  | { kind: "stored"; profileId: string; provider: string; pendingSubscriptionId?: string }
   | { kind: "native"; profileId: string }
   | undefined {
   const { store } = params;
@@ -47,9 +52,8 @@ export function selectCliExecutionAuthProfile(params: {
   const hasExplicitSelection =
     selectedAuthProfileId && params.selected?.authProfileIdSource !== "auto";
   const sessionAuthProfileId = params.sessionBinding?.authProfileId?.trim();
-  const nativeAuthProfileIds = resolveBundledCliBackendAuthPolicy(
-    params.cliExecutionProvider,
-  )?.nativeAuthProfileIds;
+  const policy = resolveBundledCliBackendAuthPolicy(params.cliExecutionProvider);
+  const nativeAuthProfileIds = policy?.nativeAuthProfileIds;
   if (!hasExplicitSelection && params.sessionBinding && !sessionAuthProfileId) {
     return undefined;
   }
@@ -101,6 +105,8 @@ export function selectCliExecutionAuthProfile(params: {
   ) {
     providers.push(canonicalProvider);
   }
+  const saved = params.savedSubscription;
+  let key: { kind: "stored"; profileId: string; provider: string } | undefined;
   for (const provider of providers) {
     const order = resolveAuthProfileOrderWithMetadata({
       cfg: params.config,
@@ -117,14 +123,32 @@ export function selectCliExecutionAuthProfile(params: {
         acceptsCredential(credential, false) &&
         !nativeAuthProfileIds?.includes(profileId)
       ) {
-        return { kind: "stored", profileId, provider: credential.provider };
+        const candidate = { kind: "stored" as const, profileId, provider: credential.provider };
+        if (!key && (saved?.authRequirement !== "subscription" || credential.type !== "api_key")) {
+          return candidate;
+        }
+        if (
+          profileId === saved?.profileId &&
+          credential.type !== "api_key" &&
+          !isProfileInCooldown(store, profileId, undefined, params.modelId)
+        ) {
+          if (
+            key &&
+            (credential.type === "token" ||
+              (policy?.oauthRefreshOwner === "core" && !hasUsableOAuthCredential(credential)))
+          ) {
+            return { ...key, pendingSubscriptionId: profileId };
+          }
+          return candidate;
+        }
+        key ??= candidate;
       }
     }
     if (order.hasExplicitOrder) {
-      return undefined;
+      break;
     }
   }
-  return undefined;
+  return key;
 }
 
 export async function readCliExecutionAuthSelection(
@@ -149,15 +173,31 @@ export async function readCliExecutionAuthSelection(
   return { selection: selectCliExecutionAuthProfile({ ...params, store }), store };
 }
 
-export async function resolveCliExecutionAuthSelection(
-  params: Parameters<typeof readCliExecutionAuthSelection>[0],
-) {
-  return (await readCliExecutionAuthSelection(params)).selection;
-}
-
 export async function resolveCliExecutionAuthProfileId(
-  params: Parameters<typeof resolveCliExecutionAuthSelection>[0],
+  params: Parameters<typeof readCliExecutionAuthSelection>[0] & {
+    signal?: AbortSignal;
+    assertRefreshAdmission?: () => void;
+  },
 ): Promise<string | undefined> {
-  const selection = await resolveCliExecutionAuthSelection(params);
-  return selection?.kind === "stored" ? selection.profileId : undefined;
+  const { selection, store } = await readCliExecutionAuthSelection(params);
+  if (selection?.kind !== "stored") {
+    return undefined;
+  }
+  const profileId = selection.pendingSubscriptionId;
+  if (profileId) {
+    const { canUseSavedSubscription } = await import("./auth-profiles/oauth.js");
+    if (
+      await canUseSavedSubscription({
+        cfg: params.config,
+        agentDir: params.agentDir,
+        store,
+        profileId,
+        signal: params.signal,
+        assertRefreshAdmission: params.assertRefreshAdmission,
+      })
+    ) {
+      return profileId;
+    }
+  }
+  return selection.profileId;
 }

@@ -9,6 +9,9 @@ struct ChatReplyPreview: View {
         HStack(spacing: 6) {
             Image(systemName: "message")
                 .foregroundStyle(.secondary)
+            if let avatar = target.avatar {
+                ChatReplyAvatar(source: avatar, name: self.target.senderLabel)
+            }
             Text(String(format: String(localized: "Replying to %@"), self.target.senderLabel))
                 .font(OpenClawChatTypography.captionSemiBold)
                 .lineLimit(1)
@@ -42,6 +45,9 @@ struct ChatReplyPill: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
+            if let avatar = target.avatar {
+                ChatReplyAvatar(source: avatar, name: self.target.senderLabel)
+            }
             Text(String(format: String(localized: "Replying to %@"), self.target.senderLabel))
                 .font(OpenClawChatTypography.footnoteSemiBold)
                 .lineLimit(1)

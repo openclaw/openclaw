@@ -359,6 +359,119 @@ it("records an oversized file before capacity cleanup can retry it", async () =>
   expect((await fs.stat(file)).size).toBe(64 * 1024 * 1024 + 1);
 });
 
+async function createRejectedProjection() {
+  const { creator, record, owner, projection } = await createCleanupProjection("rejected");
+  const draft = path.join(projection, "draft.txt");
+  await fs.writeFile(draft, "pending edit\n");
+  const stage = workerWorkspaceResultStaging.stageWorkerWorkspaceResult;
+  const reject = vi
+    .spyOn(workerWorkspaceResultStaging, "stageWorkerWorkspaceResult")
+    .mockImplementation(async (input) => {
+      if (input.blobsOnly) {
+        return stage(input);
+      }
+      throw Object.assign(new Error("Workspace result exceeds the byte limit"), {
+        code: "WORKSPACE_RESULT_LIMIT",
+      });
+    });
+  await expect(checkpointLocalWorkspace(owner)).rejects.toThrow("byte limit");
+  reject.mockRestore();
+  const pending = await readLocalWorkspaceProjection(record.id, env);
+  expect(pending?.rejectedResult?.ref).toBeTruthy();
+  return { creator, record, owner, projection, draft, pending };
+}
+
+it("preserves a rejected checkpoint during capacity eviction without retrying", async () => {
+  const { creator, record, draft, projection, pending, owner } = await createRejectedProjection();
+  // Keep Git clean so both lossless paths reach the guest checkpoint protection.
+  await fs.unlink(path.join(record.path, ".gitignore"));
+  const getConfig = () => ({ worktreeMaxCount: 0, worktreeAcceleration: false });
+  for (let pass = 0; pass < 2; pass++) {
+    const result = await new ManagedWorktreeService({ env, getConfig }).gc();
+    expect(result).toMatchObject({
+      failedCount: 0,
+      protectedCount: 1,
+      limitsSatisfied: false,
+      removed: [],
+    });
+    const retained = getRegistryWorktree(env, record.id);
+    expect(retained?.gcRetry).toMatchObject({
+      stage: "rejected-workspace-checkpoint",
+      attempts: 1,
+      retryAt: null,
+    });
+    expect(retained?.gcProtection).toContain("checkpoint");
+    expect(retained?.gcProtection).not.toContain("--retry-");
+    expect(formatWorktreeGcResult(result)).toContain("openclaw worktrees gc --retry-deferred");
+    expect(retained?.gcProtection).not.toContain(projection);
+    expect(formatWorktreeGcResult(result)).not.toContain(projection);
+  }
+  const reasons: (string | undefined)[] = [];
+  for (const ownerCleanup of [undefined, { terminalBefore: now - 2 * 86_400_000 }]) {
+    const removed = await creator.removeIfLossless(record.id, {
+      ownerCleanup,
+      onCleanup: (cleanup) => reasons.push(cleanup.reason),
+    });
+    expect(removed).toBe(false);
+  }
+  expect(reasons).toEqual([
+    expect.stringContaining("checkpoint"),
+    expect.stringContaining("checkpoint"),
+  ]);
+  expect(reasons.join(" ")).not.toContain("--retry-");
+  expect((await readLocalWorkspaceProjection(record.id, env))?.rejectedResult).toEqual(
+    pending?.rejectedResult,
+  );
+  expect(await fs.readFile(draft, "utf8")).toBe("pending edit\n");
+  await fs.writeFile(draft, "corrected edit\n");
+  await checkpointLocalWorkspace(owner);
+  const service = new ManagedWorktreeService({ env, getConfig });
+  expect(await service.gc({ retryDeferred: true })).toMatchObject({
+    removed: [record.id],
+    limitsSatisfied: true,
+  });
+});
+
+it.each(["manual-delete", "session-delete", "session-reset"])(
+  "preserves a rejected checkpoint after a Git timeout during %s",
+  async (reason) => {
+    const { creator, record, owner, projection, draft, pending } = await createRejectedProjection();
+    await retirement.deferWorktreeCleanup(env, {
+      observed: getRegistryWorktree(env, record.id)!,
+      reason: "Git removal timed out",
+      retry: { stage: "snapshot", attempts: 2, elapsedMs: 1, retryAt: now + 60_000 },
+    });
+
+    const options = { id: record.id, reason };
+    await expect(creator.remove(options)).rejects.toThrow("byte limit");
+    const cleanup = getRegistryWorktree(env, record.id)?.cleanup;
+    expect(cleanup).toMatchObject({
+      state: "preserved",
+      reason: expect.stringContaining("checkpoint"),
+      attempts: 1,
+      nextAttemptAt: null,
+    });
+    expect(cleanup?.reason).not.toContain(projection);
+    expect(cleanup?.reason).not.toContain("--retry-deferred");
+    expect(cleanup?.reason).toContain("explicit retry");
+    await closeOpenClawStateDatabaseAsync();
+    const service = new ManagedWorktreeService({ env });
+    expect(await service.remove(options)).toEqual({ removed: false, preserved: cleanup });
+    expect((await readLocalWorkspaceProjection(record.id, env))?.rejectedResult).toEqual(
+      pending?.rejectedResult,
+    );
+    expect(await fs.readFile(draft, "utf8")).toBe("pending edit\n");
+
+    await fs.writeFile(draft, "corrected edit\n");
+    await checkpointLocalWorkspace(owner);
+    expect((await service.remove({ ...options, retryPreserved: true })).removed).toBe(true);
+    const restored = await service.restore({ id: record.id });
+    expect(await fs.readFile(path.join(restored.path, "draft.txt"), "utf8")).toBe(
+      "corrected edit\n",
+    );
+  },
+);
+
 it("keeps the Git timeout delay when removal advances to a different phase", async () => {
   const record = (await fixtures(["timeout"]))[0]!;
   await fs.writeFile(path.join(record.path, "README.md"), "pending change\n");

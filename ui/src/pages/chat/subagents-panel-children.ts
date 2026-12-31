@@ -7,7 +7,7 @@ import type { SessionCapability, SessionListSnapshot } from "../../lib/sessions/
 import { isShallowEqualSessionRow } from "../../lib/sessions/session-row-equality.ts";
 import { isSubagentsPanelSession } from "./chat-spawned-subagent.ts";
 
-type ChildQuery = ReturnType<typeof childSessionListQuery> & { agentId?: string };
+type ChildQuery = ReturnType<typeof childSessionListQuery> & { subagentRequesterAgentId?: string };
 export type ChildView = "working" | "finished";
 type ChildList = {
   query: ChildQuery & { subagentView: ChildView };

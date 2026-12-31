@@ -39,6 +39,7 @@ import type {
 } from "./pending-final-delivery-types.js";
 import type {
   SessionCreatedActor,
+  SessionCreatorSource,
   SessionActor,
   SessionCreatedVia,
   SessionEntryProvenance,
@@ -299,6 +300,7 @@ type SessionEntryCore = SessionEntryProvenance &
     parentSessionLifecycleRevision?: string;
     createdVia?: SessionCreatedVia;
     createdIndependently?: true;
+    readonly $creatorSession?: Readonly<SessionCreatorSource>;
     createdSurface?: SessionRow["createdSurface"];
     createdActor?: SessionCreatedActor;
     sandbox?: "required";
@@ -315,6 +317,7 @@ type SessionEntryCore = SessionEntryProvenance &
     blindPrompt?: true;
     inheritedToolPolicyVersion?: 1;
     inheritedToolPolicySource?: "sender";
+    inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     inheritedToolDeny?: string[];
     inheritedTelegramPostingRestrictions?: readonly TelegramPostingRestriction[];
@@ -564,6 +567,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
       sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];
     };
     operatorSource?: QueuedOperatorRecoverySource;
+    sourcePolicy?: unknown;
     scope?: string;
   };
   operatorSources?: Record<
@@ -704,6 +708,7 @@ function mergeSessionEntryWithPolicy(
   }
   next.createdSurface = existing.createdSurface;
   next.createdIndependently = existing.createdIndependently;
+  next.$creatorSession = existing.$creatorSession;
   if (existing.createdActor !== undefined) {
     next.createdActor = existing.createdActor;
   }
