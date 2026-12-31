@@ -474,6 +474,7 @@ internal fun ChatScreen(
       viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
     }
   val connectorCatalog by viewModel.chatConnectors.collectAsState()
+  var connectorsFromAccess by remember { mutableStateOf(false) }
   val contextPicker =
     rememberChatPicker(viewModel) {
       viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
@@ -1189,6 +1190,7 @@ internal fun ChatScreen(
           if (gatewayConnectionDisplay.isConnected && operatorScopesAllowRead(operatorScopes) && connectorCatalog != ChatConnectorCatalog.NoAccess) {
             {
               attachmentPicker.retire(opening)
+              connectorsFromAccess = false
               connectorPicker.open(composerOwner, sessionKey)
             }
           } else {
@@ -1281,7 +1283,7 @@ internal fun ChatScreen(
         onBack = {
           if (connectorPicker.admit(opening)) {
             connectorPicker.retire(opening)
-            attachmentPicker.open(composerOwner, sessionKey)
+            if (connectorsFromAccess) accessPicker.open(composerOwner, sessionKey) else attachmentPicker.open(composerOwner, sessionKey)
           }
         },
         onDismiss = { connectorPicker.retire(opening) },
@@ -1291,51 +1293,18 @@ internal fun ChatScreen(
   }
 
   accessPicker.visible?.let { opening ->
-    fun currentSession() =
-      viewModel.chatSessions.value.firstOrNull {
-        isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value)
-      }
-
-    fun admitPermissions(): Boolean =
-      accessPicker.admit(opening) &&
-        viewModel.chatPermissionSettingsAvailable.value &&
-        currentSession()?.let { !it.sessionId.isNullOrBlank() && it.permissionModePending != true } == true &&
-        opening.sessionKey !in viewModel.chatPendingSessionSettingsKeys.value
-
     key(opening) {
-      ChatComposerPopover(
-        geometry = opening.geometry,
-        title = nativeString("Permissions"),
-        composerAnchor = composerAnchor,
+      ChatAccessSheet(
+        viewModel = viewModel,
+        opening = opening,
         admit = { accessPicker.admit(opening) },
         onDismiss = { accessPicker.retire(opening) },
-        maximumWidth = 340.dp,
-      ) { admitAction ->
-        Column {
-          val notice =
-            when {
-              permissionModePending -> nativeString("Applying permissions…")
-              !permissionSettingsAvailable -> nativeString("Update the Gateway to change session permissions.")
-              activeSession?.sessionId.isNullOrBlank() -> nativeString("Refresh this chat before changing permissions.")
-              else -> null
-            }
-          notice?.let { Text(it, style = ClawTheme.type.caption, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) }
-          ChatPermissionPicker(
-            selectedMode = activeSession?.permissionMode,
-            canSelectFull = canAdminSessionSettings,
-            enabled =
-              permissionSettingsAvailable && !activeSession?.sessionId.isNullOrBlank() &&
-                gatewayConnectionDisplay.isConnected && canWriteSessionSettings && !permissionModePending && !sessionSettingsPending,
-            onBack = { if (admitAction()) accessPicker.retire(opening) },
-            onSelect = { mode ->
-              if (admitAction() && admitPermissions() && canSelectChatPermissionMode(mode, operatorScopesAllowAdmin(viewModel.operatorScopes.value))) {
-                viewModel.setChatSessionPermissionMode(opening.sessionKey, mode)
-                accessPicker.retire(opening)
-              }
-            },
-          )
-        }
-      }
+        onOpenTools = {
+          accessPicker.retire(opening)
+          connectorsFromAccess = true
+          connectorPicker.open(composerOwner, sessionKey)
+        },
+      )
     }
   }
 

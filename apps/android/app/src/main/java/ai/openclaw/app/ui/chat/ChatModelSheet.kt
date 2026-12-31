@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.ChatFastMode
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.ui.AppModalBottomSheet
 import ai.openclaw.app.ui.design.ClawPageTitle

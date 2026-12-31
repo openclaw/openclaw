@@ -4348,11 +4348,8 @@ class ChatComposerLayoutTest {
     openPermissionPicker()
     val permissionSheet = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).getUnclippedBoundsInRoot()
     assertTrue("Permissions stay inside the native window", permissionSheet.left >= window.left && permissionSheet.right <= window.right && permissionSheet.top >= window.top && permissionSheet.bottom <= window.bottom)
-    val sheetList = composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
-    sheetList.performScrollToNode(hasText(nativeString("Full access")) and hasClickAction())
-    composeRule.onNode(hasText(nativeString("Full access")) and hasClickAction()).assertIsDisplayed()
-    sheetList.performScrollToNode(hasText(nativeString("Back")) and hasClickAction())
-    composeRule.onNodeWithText(nativeString("Back")).performClick()
+    composeRule.onNode(hasText(nativeString("Full access")) and hasClickAction()).performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     modelButton().performClick()
     val modelSheet = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).getUnclippedBoundsInRoot()
@@ -4597,11 +4594,10 @@ class ChatComposerLayoutTest {
       )
 
     updatePermissions(null, pending = false)
-    accessButton("Policy default").performClick()
+    accessButton("Agent default").performClick()
     composeRule.onNodeWithContentDescription(nativeString("Search models")).assertDoesNotExist()
     composeRule.onNode(isPopup()).assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("Back")).assert(hasAnyAncestor(isDialog()))
-    composeRule.onNode(hasText(nativeString("Policy default")) and hasClickAction()).assertIsSelected()
+    composeRule.onNode(hasText(nativeString("Agent default")) and hasClickAction()).assertIsSelected()
     val initialOwner = composeRule.runOnIdle { sheetBackOwner() }
     composeRule.runOnIdle { fontScale.value = 1.2f }
     composeRule.waitForIdle()
@@ -4614,11 +4610,11 @@ class ChatComposerLayoutTest {
     }
     composeRule.onNode(isDialog()).assertDoesNotExist()
     openPermissionPicker()
-    composeRule.onNode(hasText(nativeString("Policy default")) and hasClickAction()).performClick()
+    composeRule.onNode(hasText(nativeString("Agent default")) and hasClickAction()).performClick()
     composeRule.onNode(isDialog()).assertDoesNotExist()
 
     modelButton().performClick()
-    composeRule.onNodeWithText(nativeString("Policy default")).assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("Agent default")).assertDoesNotExist()
     modelRow("GPT-5.2").assertIsDisplayed()
   }
 
@@ -5165,7 +5161,7 @@ class ChatComposerLayoutTest {
       composeRule.onNode(hasText("GPT-5.2") and hasClickAction()).assertDoesNotExist()
       composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { dismiss -> assertTrue(dismiss()) }
       composeRule.onNode(accessButton).assertIsEnabled().performClick()
-      composeRule.onNodeWithText(nativeString("Back")).performClick()
+      composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
       openContextPicker()
       composeRule.onNodeWithText(nativeString("Latest run tokens").uppercase()).assertIsDisplayed()
       composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { assertTrue(it()) }
@@ -6147,14 +6143,13 @@ class ChatComposerLayoutTest {
 
     updatePermissions("read-only", pending = true)
     accessButton("Applying permissions…").assertIsEnabled().performClick()
-    composeRule.onNodeWithText(nativeString("Back")).assert(hasAnyAncestor(isDialog()))
     composeRule.onNode(hasText(nativeString("Read only")) and hasClickAction()).assertIsSelected().assertIsNotEnabled()
     composeRule.onNodeWithText(nativeString("Applying permissions…"), useUnmergedTree = true).assertIsDisplayed()
 
     updatePermissions("read-only", pending = false)
     composeRule.onNode(hasText(nativeString("Read only")) and hasClickAction()).assertIsSelected().assertIsEnabled()
     composeRule.onNodeWithText(nativeString("Applying permissions…"), useUnmergedTree = true).assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("Back")).performClick()
+    composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     accessButton("Read only").assertIsEnabled()
   }
@@ -6179,7 +6174,7 @@ class ChatComposerLayoutTest {
       .performScrollTo()
       .assertIsDisplayed()
       .assertIsNotEnabled()
-    composeRule.onNodeWithText(nativeString("You don’t have permission to turn on Full access."), useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onAllNodesWithText(nativeString("Requires an admin"), useUnmergedTree = true)[0].assertIsDisplayed()
   }
 
   @Test
@@ -6199,7 +6194,7 @@ class ChatComposerLayoutTest {
     openPermissionPicker()
     composeRule.onNodeWithText(nativeString("Update the Gateway to change session permissions.")).assertIsDisplayed()
     composeRule.onNode(hasText(nativeString("Guarded")) and hasClickAction()).performScrollTo().assertIsNotEnabled()
-    composeRule.onNodeWithText(nativeString("Back")).performScrollTo().performClick()
+    composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
     modelButton().assertIsEnabled().performClick()
     composeRule.onNodeWithContentDescription(nativeString("Search models")).assertIsEnabled()
   }
