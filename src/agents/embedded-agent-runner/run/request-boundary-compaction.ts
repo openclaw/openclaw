@@ -34,6 +34,7 @@ import {
   readsForeignIdleSummary,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
+import { persistAppliedIdleSummary } from "../../prompt-cache-idle-summary-store.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -353,7 +354,11 @@ export function createRequestBoundaryCompaction(params: {
     ) => {
       if (idle) {
         if (idleKey) {
-          promptCacheKeepWarmState.held.discard(idleKey, idle);
+          const owesNotes = !active && idle.notesDue === "return";
+          promptCacheKeepWarmState.held.discard(idleKey, idle, owesNotes);
+          if (owesNotes) {
+            await persistAppliedIdleSummary(idle);
+          }
         }
         log.info(active ? "Early compaction summary applied" : "Idle compaction applied", {
           precomputed: true,

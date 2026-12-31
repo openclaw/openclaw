@@ -451,6 +451,7 @@ describe("QA gateway fixture error composition", () => {
       const bodies: Array<
         (context: Pick<TestContext, "signal" | "onTestFinished">) => Promise<void>
       > = [];
+      const setups: Array<() => Promise<void>> = [];
       const cleanups: Array<() => Promise<void>> = [];
       const finished: Array<Parameters<TestContext["onTestFinished"]>[0]> = [];
       const registry = Object.assign(new EventEmitter(), {
@@ -466,6 +467,7 @@ describe("QA gateway fixture error composition", () => {
       let receiverCount = 0;
       vi.doMock("vitest", () => ({
         afterAll: (cleanup: () => Promise<void>) => cleanups.push(cleanup),
+        beforeAll: (setup: () => Promise<void>) => setups.push(setup),
         describe: (_name: string, body: () => void) => body(),
         test: (
           _name: string,
@@ -491,8 +493,8 @@ describe("QA gateway fixture error composition", () => {
         mkdir: async () => {},
         mkdtemp: vi
           .fn()
-          .mockResolvedValueOnce("/qa-fixture/scratch")
-          .mockResolvedValueOnce("/qa-fixture/seed"),
+          .mockResolvedValueOnce("/qa-fixture/seed")
+          .mockResolvedValueOnce("/qa-fixture/scratch"),
         readdir: async () => ["diagnostics-otel.tgz"],
         readFile: async () => JSON.stringify({ version: "1.0.0" }),
         rm: async (target: string) => {
@@ -539,6 +541,9 @@ describe("QA gateway fixture error composition", () => {
       let failure: unknown;
       const finishErrors: unknown[] = [];
       try {
+        for (const setup of setups) {
+          await setup();
+        }
         failure = await bodies[0]!({
           signal: context.signal,
           onTestFinished: (hook) => {

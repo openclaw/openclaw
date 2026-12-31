@@ -43,3 +43,16 @@ it.each([
   );
   expect(entry?.text).toBe(expected);
 });
+
+it.each([
+  ["internal_system", "exec", false],
+  ["internal_system", "restart", false],
+  ["internal_system", "cron_failure_repair", false],
+  ["internal_system", "tool_handoff", false],
+  ["internal_system", "plugin:fixture", true],
+  ["external_user", "exec", true],
+] as const)("search index: %s input from %s", (kind, sourceTool, visible) => {
+  const message = { role: "user", content: "receipt", provenance: { kind, sourceTool } };
+  const entry = extractTranscriptIndexEntry({ type: "message", id: "event-1", message }, 1);
+  expect(entry?.text).toBe(visible ? "receipt" : undefined);
+});
