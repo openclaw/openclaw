@@ -15,7 +15,11 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { formatSlackFileReference } from "../file-reference.js";
 import type { SlackAttachment, SlackFile } from "../types.js";
 import { formatSlackForwardedMessage } from "./block-text.js";
-import { MAX_SLACK_MEDIA_FILES, type SlackMediaResult } from "./media-types.js";
+import {
+  MAX_SLACK_MEDIA_FILES,
+  markReferencedSlackAudio,
+  type SlackMediaResult,
+} from "./media-types.js";
 import {
   type FetchLike,
   captureChannelReadAuthority,
@@ -464,7 +468,11 @@ export async function resolveSlackAttachmentContent(params: {
           if (textBlocks.length) {
             textByAttachment.set(att, textBlocks.join("\n\n"));
           }
-          attachmentMedia.push(...((await resolveFiles(att.files)) ?? []));
+          attachmentMedia.push(
+            ...((await resolveFiles(att.files)) ?? []).map((entry) =>
+              markReferencedSlackAudio(entry, "share"),
+            ),
+          );
         }
         return attachmentMedia;
       },

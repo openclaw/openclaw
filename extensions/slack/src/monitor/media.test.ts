@@ -588,6 +588,28 @@ describe("Slack message file intake", () => {
     });
   }
 
+  it("distinguishes shared audio from direct recordings in one message", async () => {
+    const direct = { ...file("F1"), id: "F1", name: "own.ogg", mimetype: "audio/ogg" };
+    const shared = { ...file("F2"), id: "F2", name: "shared.ogg", mimetype: "audio/ogg" };
+    const result = await resolveMessageFiles({
+      direct: [direct],
+      forwarded: [[shared]],
+      preloadedMedia: new Map(
+        [direct, shared].map((item) => [
+          item,
+          { ...preloadedFile(item.name, item.id), contentType: item.mimetype },
+        ]),
+      ),
+    });
+    expect(result?.effectiveDirectMedia).toHaveLength(2);
+    expect(result?.effectiveDirectMedia?.[0]).not.toHaveProperty("source");
+    expect(result?.effectiveDirectMedia?.[1]).toMatchObject({
+      forwardedMedia: true,
+      source: "quote",
+      fileName: "shared.ogg",
+    });
+  });
+
   it("names the cap and the key to raise when a file is over the media limit", async () => {
     saveRemoteMediaMock.mockRejectedValueOnce(
       new MediaFetchError("max_bytes", "payload exceeds maxBytes 20971520"),

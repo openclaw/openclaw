@@ -170,6 +170,12 @@ it("readmits persisted participant work after restart without substituting the c
         { signal },
       );
       await withinTest(resumeReached.promise, signal);
+      expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject({
+        resumeAfterRestart: {
+          sourceRunId: "participant-supported-resume",
+          sourcePolicy: { sender: { messageProvider: "webchat", senderId: carol.id } },
+        },
+      });
       await fixture.invited.request(
         "chat.send",
         {

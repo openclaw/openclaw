@@ -291,6 +291,7 @@ export function jobToForm(job: CronJob, prev: CronFormState): CronFormState {
     sessionKey: job.sessionKey ?? "",
     clearAgent: false,
     enabled: job.enabled,
+    lifetime: job.lifetime,
     deleteAfterRun: job.deleteAfterRun === true,
     scheduleKind: job.schedule.kind,
     eventSource: "mcp-events",

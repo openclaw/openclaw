@@ -42,6 +42,8 @@ A transcript loses tone and background sound. If your `openai-responses` endpoin
 
 That model then gets the original Ogg voice note along with the transcript.
 
+Before rolling back to a release without this setting, remove `mediaInput.audio` from each model where you added it. Setting `ogg` to `false` still leaves a field that older releases reject. Keep any existing `mediaInput.image` settings.
+
 - The recording goes only with the message it arrived in. Later messages send the transcript.
 - Models without the setting get the transcript only.
 - The Gateway must still hold the note in its own media store. When a session copies attachments into a sandbox or remote workspace, the model can get the transcript only.

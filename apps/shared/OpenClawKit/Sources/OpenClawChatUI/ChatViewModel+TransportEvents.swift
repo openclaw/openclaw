@@ -779,8 +779,8 @@ extension OpenClawChatViewModel {
             // Another client's completion refreshes durable history, but cannot
             // erase singleton activity owned by this client's selected run.
             if isTerminal {
-                if releasedByGap, chat.state == "error", let explicitRunID {
-                    self.presentRunFailure(chat, runID: explicitRunID)
+                if chat.state == "error", let explicitRunID {
+                    self.presentSettledRunFailure(chat, runID: explicitRunID, releasedByGap: releasedByGap)
                 }
                 if self.liveLocalRunIDs.isEmpty {
                     self.updateStreamingAssistantText(nil)
@@ -805,6 +805,16 @@ extension OpenClawChatViewModel {
         let context = self.beginHistoryRequest()
         self.applyDeferredExternalStateIfReady()
         return self.clearStreamingActivityAfterHistory(context, endedRun: terminalRunID)
+    }
+
+    private func presentSettledRunFailure(_ chat: OpenClawChatEventPayload, runID: String, releasedByGap: Bool) {
+        if releasedByGap {
+            self.presentRunFailure(chat, runID: runID)
+            return
+        }
+        #if os(iOS)
+        if ChatRunBlockingFailure(chat) == .replyNotSaved { _ = self.postRunBlockingFailure(chat) }
+        #endif
     }
 
     private func presentRunFailure(_ chat: OpenClawChatEventPayload, runID: String) {

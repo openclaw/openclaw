@@ -741,7 +741,6 @@ final class TranscriptImageShareTests: XCTestCase {
         let sendOriginal = try XCTUnwrap(original)
         let sendThumbnail = try XCTUnwrap(thumbnail)
         let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
-        await sendOriginal(.unavailable)
         await sendThumbnail(.image(pixels))
         XCTAssertNotNil(page.image)
         XCTAssertNil(viewer.chrome.shareImage)

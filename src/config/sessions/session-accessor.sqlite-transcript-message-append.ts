@@ -73,6 +73,10 @@ import {
 import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { TranscriptPathSelection } from "./session-transcript-index.js";
+import {
+  restoreAttachmentSources,
+  separateAttachmentSources,
+} from "./transcript-attachment-sources.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import { normalizeTranscriptJsonValue } from "./transcript-json-normalize.js";
 import { messagesMatchForIdempotentReplay } from "./transcript-message-equality.js";
@@ -118,7 +122,7 @@ function persistRequesterRecovery(
   scope: ResolvedTranscriptScope,
   recovery: NonNullable<SessionPendingInputAppend["requesterRecovery"]>,
 ): void {
-  const { runId, originSourceJson } = recovery;
+  const { runId, originSourceJson, sourcePolicy } = recovery;
   const selected = readSessionEntryRow(database, scope.sessionKey);
   const entry = selected?.entry;
   if (
@@ -139,6 +143,7 @@ function persistRequesterRecovery(
     return;
   }
   const now = Date.now();
+  const saved = entry.resumeAfterRestart;
   const lifecycle =
     entry.lifecycleRunId === runId
       ? undefined
@@ -153,7 +158,11 @@ function persistRequesterRecovery(
     {
       ...entry,
       ...lifecycle,
-      resumeAfterRestart: createRestartResumeMarker({ sourceRunId: runId, admittedSource }),
+      resumeAfterRestart: createRestartResumeMarker({
+        sourceRunId: runId,
+        admittedSource,
+        sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
+      }),
     },
     { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
   );
@@ -592,8 +601,9 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     now,
     message: storedMessage,
   });
+  const separated = separateAttachmentSources(storedMessage);
   let eventJson: string | undefined;
-  if (eventPreparation) {
+  if (eventPreparation && !separated) {
     const { message: _message, ...envelope } = event;
     eventJson = serializePreparedMessageEvent(envelope, eventPreparation.messageJson);
   }
@@ -601,12 +611,12 @@ export function appendTranscriptMessageInTransaction<TMessage>(
   const appended = appendTranscriptEventInTransaction(
     database,
     resolved,
-    event,
+    separated ? { ...event, ...separated } : event,
     {
       ...projection,
       ...(turn ? { touchMutation: false, independentMessageProjection: true } : {}),
       eventJson,
-      preparedPayload: eventPreparation?.physicalPayload,
+      preparedPayload: separated ? undefined : eventPreparation?.physicalPayload,
       idempotencyKeyMode:
         options.idempotencyLookup === "caller-checked"
           ? "relocate-owner"
@@ -637,10 +647,11 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     }
     throw new Error(`SQLite transcript append did not insert message ${messageId}.`);
   }
-  const persistedMessage =
-    eventPreparation?.persistedMessage ??
-    // SAFETY: Receipt custody comes from this event's exact committed JSON after storage normalization.
-    (JSON.parse(appended) as typeof event).message;
+  const persistedEvent =
+    eventPreparation && !separated ? undefined : (JSON.parse(appended) as typeof event);
+  const persistedMessage = persistedEvent
+    ? restoreAttachmentSources(persistedEvent, persistedEvent.message)
+    : eventPreparation!.persistedMessage;
   const invitations = pending
     ? pending.mentionInvitations
     : options.mentionInvitation

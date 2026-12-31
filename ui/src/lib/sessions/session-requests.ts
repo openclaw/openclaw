@@ -125,6 +125,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
   }
   for (const key of [
     "agentId",
+    "subagentRequesterAgentId",
     "spawnedBy",
     "search",
     "ownerId",

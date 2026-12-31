@@ -99,6 +99,7 @@ public struct OpenClawChatView: View {
     private let composerChrome: ComposerChrome
     private let showsComposer: Bool
     private let isComposerEnabled: Bool
+    private let allowsOfflineDraft: Bool
     private let isAttachmentInputEnabled: Bool
     private let messagePlaceholder: String?
     private let compactMessagePlaceholder: String?
@@ -142,6 +143,7 @@ public struct OpenClawChatView: View {
         composerChrome: ComposerChrome = .full,
         showsComposer: Bool = true,
         isComposerEnabled: Bool = true,
+        allowsOfflineDraft: Bool = false,
         isAttachmentInputEnabled: Bool? = nil,
         messagePlaceholder: String? = nil,
         compactMessagePlaceholder: String? = nil,
@@ -174,6 +176,7 @@ public struct OpenClawChatView: View {
         self.composerChrome = composerChrome
         self.showsComposer = showsComposer
         self.isComposerEnabled = isComposerEnabled
+        self.allowsOfflineDraft = allowsOfflineDraft
         self.isAttachmentInputEnabled = isAttachmentInputEnabled ?? isComposerEnabled
         self.messagePlaceholder = messagePlaceholder
         self.compactMessagePlaceholder = compactMessagePlaceholder
@@ -529,6 +532,7 @@ extension OpenClawChatView {
             composerChrome: self.composerChrome,
             // The attachments a send took left the composer at the tap; it stays open for the next message.
             isComposerEnabled: self.isComposerEnabled,
+            allowsOfflineDraft: self.allowsOfflineDraft,
             isAttachmentInputEnabled: self.isAttachmentInputEnabled && !self.viewModel.usesSuggestionComposer,
             messagePlaceholder: self.viewModel.usesSuggestionComposer ? String(localized: "Suggest a message") : self
                 .messagePlaceholder,
@@ -1071,7 +1075,6 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs) -> some View
     {
         let key = ChatReadingRowKey(cell)
-        let bottom = spacing.bottom(cell)
         let working = cell.id == .live && self.showsWorkingIndicator
         return Group {
             if cell.group.runID != nil || cell.isTurnLine {
@@ -1090,7 +1093,7 @@ extension OpenClawChatView {
             }
         }
         .padding(.top, spacing.top(cell))
-        .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
+        .padding(.bottom, spacing.bottom(cell) - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
         .background(ChatReadingRowMarker(
             key: key,
             owner: self.scroll.readingPosition,
@@ -2193,6 +2196,9 @@ extension OpenClawChatView {
         if self.showsComposer, content.canReply {
             Button {
                 self.viewModel.setReplyTarget(message, assistantName: self.assistantName)
+                #if os(iOS)
+                self.composerFocusRequest += 1
+                #endif
             } label: {
                 chatActionLabel(Text(String(localized: "Reply")), systemImage: "arrowshape.turn.up.left")
             }

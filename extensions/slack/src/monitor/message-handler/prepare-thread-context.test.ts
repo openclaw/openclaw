@@ -156,6 +156,44 @@ describe("resolveSlackThreadContextData", () => {
     },
   ];
 
+  it("keeps thread starter audio out of the replying user's direct recordings", async () => {
+    const note = { ...starterMedia[0]!, path: "/tmp/root.ogg", contentType: "audio/ogg" };
+    vi.spyOn(mediaModule, "resolveSlackAttachmentContent").mockResolvedValue({
+      textByAttachment: new Map(),
+      media: [note],
+      unavailableMediaCount: 0,
+    });
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [],
+      threadStarter: {
+        text: "starter",
+        userId: "U1",
+        files: [{ ...starterFiles[0]!, name: "root.ogg", mimetype: "audio/ogg" }],
+      },
+      sessionState: "missing",
+    });
+    expect(result.threadStarterMedia).toEqual([{ ...note, source: "quote" }]);
+  });
+
+  it("does not echo a previous share as a new forward in a thread", async () => {
+    const note = { ...starterMedia[0]!, path: "/tmp/root.ogg", contentType: "audio/ogg" };
+    vi.spyOn(mediaModule, "resolveSlackAttachmentContent").mockResolvedValue({
+      textByAttachment: new Map(),
+      media: [{ ...note, source: "quote", forwardedMedia: true }],
+      unavailableMediaCount: 0,
+    });
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [],
+      threadStarter: {
+        text: "starter",
+        userId: "U1",
+        files: [{ ...starterFiles[0]!, name: "root.ogg", mimetype: "audio/ogg" }],
+      },
+      sessionState: "missing",
+    });
+    expect(result.threadStarterMedia).toEqual([{ ...note, source: "quote" }]);
+  });
+
   it.each([
     {
       title: "hydrates starter media for a new thread session",

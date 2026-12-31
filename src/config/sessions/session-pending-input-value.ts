@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
@@ -17,6 +18,22 @@ import type {
   SessionPendingInputRow,
 } from "./session-pending-input.types.js";
 
+export function withoutPolicy(messageJson: string): string {
+  const message = safeParseJsonRecord(messageJson);
+  delete asOptionalRecord(message?.originFacts)?.sourcePolicy;
+  return message ? JSON.stringify(message) : messageJson;
+}
+
+export function encodePendingMedia(message: PersistedUserTurnMessage): string {
+  const meta = message["__openclaw"];
+  if (meta?.mediaSourceRecorded !== true || !Array.isArray(meta.media) || !meta.media.length) {
+    return JSON.stringify(message);
+  }
+  const { mediaSourceRecorded: _marker, media, ...other } = meta;
+  const items = media.map((entry) => Object.assign({}, entry, { sourceRecorded: true }));
+  return JSON.stringify({ ...message, __openclaw: { ...other, media: items } });
+}
+
 export function parseSessionPendingInputMessage(
   messageJson: string,
   locations?: SessionPendingInputWorkerFacts["redeliveredMedia"],
@@ -24,6 +41,18 @@ export function parseSessionPendingInputMessage(
   const value: unknown = JSON.parse(messageJson);
   if (asOptionalRecord(value)?.role !== "user") {
     throw new Error("Pending input has an invalid persisted user message");
+  }
+  const meta = asOptionalRecord(asOptionalRecord(value)?.["__openclaw"]);
+  if (
+    meta &&
+    Array.isArray(meta.media) &&
+    meta.media.length &&
+    meta.media.every((item) => asOptionalRecord(item)?.sourceRecorded === true)
+  ) {
+    for (const item of meta.media) {
+      delete item.sourceRecorded;
+    }
+    meta.mediaSourceRecorded = true;
   }
   if (locations) {
     const media = asOptionalRecord(asOptionalRecord(value)?.["__openclaw"])?.media;

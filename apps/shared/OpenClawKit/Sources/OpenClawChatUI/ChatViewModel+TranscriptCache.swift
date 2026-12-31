@@ -274,6 +274,31 @@ extension OpenClawChatViewModel {
         return nil
     }
 
+    func saveFetchedSessions(
+        _ sessions: [OpenClawChatSessionEntry],
+        isWholeRoster: Bool,
+        isCutOff: Bool,
+        session: SessionSnapshot) async
+    {
+        guard isWholeRoster else { return }
+        #if os(iOS)
+        if isCutOff, let transcriptCache {
+            await self.pendingCacheWriteTask?.value
+            var saved = await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+            if saved.isEmpty {
+                self.persistSessionsToCache(sessions, agentID: session.deliveryAgentID)
+                await self.pendingCacheWriteTask?.value
+                saved = await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+            }
+            if !saved.isEmpty {
+                await self.fetchSessions(limit: Self.sessionListFetchLimit, sessionSnapshot: session)
+            }
+            return
+        }
+        #endif
+        self.persistSessionsToCache(sessions, agentID: session.deliveryAgentID)
+    }
+
     func persistSessionsToCache(_ sessions: [OpenClawChatSessionEntry], agentID: String?) {
         guard let transcriptCache else { return }
         let durableSessions = sessions.map(Self.durableSessionCacheProjection)
