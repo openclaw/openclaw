@@ -302,12 +302,19 @@ describe("user turn transcript persistence", () => {
     it.each([
       { name: "text", runtimeContent: "runtime prompt", expectedContent: "display prompt" },
       { name: "multimodal", runtimeContent: multimodal, expectedContent: multimodal },
+      {
+        name: "uploaded image",
+        runtimeContent: [{ type: "text", text: "[media attached: /tmp/image.png]" }, multimodal[1]],
+        mediaImageLayout: { slots: [{ kind: "inline" as const, factIndex: 0 }] },
+        expectedContent: [{ type: "text", text: "display prompt" }, multimodal[1]],
+      },
     ])(
       "merges prepared metadata while preserving $name content rules",
-      ({ runtimeContent, expectedContent }) => {
+      ({ runtimeContent, expectedContent, mediaImageLayout }) => {
         const prepared = record({
           ...userInput("display prompt"),
           media: [image],
+          mediaImageLayout,
           sender: { id: "user-42", name: "Ada" },
         }).message;
         const provenance = { sourceChannel: "telegram" };

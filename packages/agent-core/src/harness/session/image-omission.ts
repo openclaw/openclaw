@@ -55,27 +55,43 @@ export function omitMessageImages(
 ): AgentMessage {
   if (
     (message.role !== "user" && message.role !== "toolResult") ||
-    typeof message.content === "string" ||
-    !message.content.some((block) => block.type === "image")
+    (typeof message.content === "string" && !omission.mediaFactIndexes?.length)
   ) {
     return message;
   }
   const { id, mediaFactIndexes, omittedAt } = omission;
+  const content =
+    typeof message.content === "string"
+      ? [{ type: "text" as const, text: message.content }]
+      : message.content;
+  const inlineImages = content.filter((block) => block.type === "image").length;
+  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  const suppressed = asOptionalRecord(metadata?.mediaImageLayout)?.suppressedFactIndexes;
+  const loadedFacts = (mediaFactIndexes ?? []).filter(
+    (index) => !Array.isArray(suppressed) || !suppressed.includes(index),
+  );
+  const attachedImages = Math.max(0, loadedFacts.length - inlineImages);
+  if (inlineImages + attachedImages === 0) {
+    return message;
+  }
+  const notice = {
+    type: "text" as const,
+    text: `[image omitted${id ? `, message ${id}` : ""}]`,
+  };
   return {
     ...message,
     ...(omittedAt === undefined ? {} : { imagesOmittedAt: omittedAt }),
     ...(mediaFactIndexes
       ? {
           __openclaw: {
-            ...asOptionalRecord(Reflect.get(message, "__openclaw")),
+            ...metadata,
             mediaImageLayout: { slots: [], suppressedFactIndexes: mediaFactIndexes },
           },
         }
       : {}),
-    content: message.content.map((block) =>
-      block.type === "image"
-        ? { type: "text" as const, text: `[image omitted${id ? `, message ${id}` : ""}]` }
-        : block,
-    ),
+    content: [
+      ...content.map((block) => (block.type === "image" ? notice : block)),
+      ...Array.from({ length: attachedImages }, () => notice),
+    ],
   };
 }

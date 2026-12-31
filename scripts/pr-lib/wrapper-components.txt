@@ -582,6 +582,7 @@ src/auto-reply/commands-registry.shared.ts
 src/auto-reply/group-activation.ts
 src/auto-reply/heartbeat-filter.ts
 src/auto-reply/heartbeat.ts
+src/auto-reply/media-note.ts
 src/auto-reply/reply/commands-slash-parse.ts
 src/auto-reply/reply/delivery-hints.ts
 src/auto-reply/reply/display-text-sanitize.ts
@@ -3036,6 +3037,7 @@ src/config/sessions/session-prior-workspace-boundary.ts
 src/config/sessions/session-actor-memory-fork.ts
 src/config/sessions/session-actor-memory-goals.ts
 src/config/sessions/session-actor-memory-history-anchors.ts
+src/config/sessions/session-actor-memory-history-batch.ts
 src/config/sessions/session-actor-memory-history-context.ts
 src/config/sessions/session-actor-memory-history-facts.ts
 src/config/sessions/session-actor-memory-history-navigation.ts

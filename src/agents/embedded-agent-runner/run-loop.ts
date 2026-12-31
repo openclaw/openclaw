@@ -590,6 +590,9 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
+          if (attempt.requestBoundaryCompacted && attempt.answerSegments?.length) {
+            refresh.retainAttempt(attempt);
+          }
           if (recovery.authRetryPending) {
             recordAuthRefresh(lastProfileId);
           }
