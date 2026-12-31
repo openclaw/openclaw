@@ -382,7 +382,8 @@ struct ChatTranscriptTypographyTests {
         let visit = ChatSideChatVisit(key: "agent:main:main", appModel: app, incognito: false)
         let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
         let window = try self.window(ChatSideChatSheet(
-            visit: visit, assistantName: "Molty", userAccent: blue, options: [])
+            visit: visit, assistantName: "Molty", userAccent: blue, options: [],
+            dictationControl: nil, voiceNoteControl: nil, onClose: {})
             .environment(app))
         defer { self.close(window) }
         for _ in 0..<50 where visit.model.messages.isEmpty {

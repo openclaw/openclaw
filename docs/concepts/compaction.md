@@ -93,7 +93,7 @@ Your saved history is not deleted. If a detail matters, ask the agent to [look i
 
 ## Configuration
 
-These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account, and its fallback models only [when a checkpoint fails](#when-the-checkpoint-fails).
+These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account, and its fallback models only [when a checkpoint fails](#when-the-checkpoint-fails). The exception is a session that returns after its prompt cache expired without a ready summary: there a [utility model](/gateway/config-agents/models#utility-model) from the same provider and account writes it. See [Idle summary](/reference/prompt-caching#idle-summary).
 
 | Key                                     | Default   | Meaning                                                                                                                                                                                                                                                                        |
 | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

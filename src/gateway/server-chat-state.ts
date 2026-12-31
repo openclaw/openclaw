@@ -407,6 +407,34 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
       return () => projectBuffer(snapshot, { final: true });
     },
+    captureStoppedBuffer: (runId: string) => {
+      const record = store.runs.get(runId);
+      const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
+      const items = Array.from(record?.assistantItems ?? [], ([id, item]) => ({ id, ...item }));
+      return (savedItemIds: readonly string[] = []) =>
+        projectBuffer(
+          snapshot && {
+            ...snapshot,
+            assistantItems: new Map(
+              items.map(({ id, source, start, end, scope, committed }) => [
+                id,
+                {
+                  source,
+                  start,
+                  end,
+                  scope,
+                  ...(committed ||
+                  source?.committedMessageSeq !== undefined ||
+                  (typeof id === "string" && savedItemIds.includes(id))
+                    ? { committed: true as const }
+                    : {}),
+                },
+              ]),
+            ),
+          },
+          { final: true },
+        );
+    },
     updateBuffer: (
       runId: string,
       input: Parameters<typeof assistantText.updateBuffer>[1],
