@@ -157,7 +157,8 @@ export async function minimaxUnderstandImage(params: {
     const baseResp = isRecord(json.base_resp) ? (json.base_resp as MinimaxBaseResp) : {};
     const code = typeof baseResp.status_code === "number" ? baseResp.status_code : -1;
     if (code !== 0) {
-      const msg = redactErrorText((baseResp.status_msg ?? "").trim());
+      const rawMsg = typeof baseResp.status_msg === "string" ? baseResp.status_msg.trim() : "";
+      const msg = redactErrorText(rawMsg);
       throw new Error(`MiniMax VLM API error (${code})${msg ? `: ${msg}` : ""}.${trace}`);
     }
 

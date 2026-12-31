@@ -3205,6 +3205,7 @@ src/config/sessions/session-actor-memory-message-rewrite.ts
 src/config/sessions/session-actor-memory-visible-delta.ts
 src/config/sessions/session-manual-compact-entry.ts
 src/config/sessions/session-manual-compact-selection.ts
+src/config/sessions/session-touched-file-tools.ts
 src/config/sessions/store-maintenance-plan.ts
 src/config/sessions/store-maintenance-preserve-snapshot.ts
 src/agents/auth-profiles/authorization-lifetime.ts

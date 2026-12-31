@@ -489,6 +489,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     memoryAudience,
     conversationRecall: params.conversationRecall,
     promptCacheKey: params.promptCacheKey,
+    promptCacheLifecycleRevision: entry?.lifecycleRevision,
     sandboxSessionKey: params.sandboxSessionKey,
     sandboxAgentId: params.sandboxAgentId,
     trigger: params.trigger,
