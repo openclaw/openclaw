@@ -60,8 +60,8 @@ import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
-const UPDATE_TIMEOUT_MESSAGE =
-  "The update did not finish in time. Run `openclaw update status` to see it.";
+const UPDATE_STATUS_COMMAND = `\`${formatCliCommand("openclaw update status")}\``;
+const UPDATE_TIMEOUT_MESSAGE = `The update did not finish in time. Run ${UPDATE_STATUS_COMMAND} to see it.`;
 
 type ReleaseUpdateDeadline = { at: number; expired: Error };
 
@@ -569,7 +569,7 @@ async function requestLocalGatewayRestart(
   } catch (error) {
     if (error === deadline.expired && reason === "plugins") {
       throw new Error(
-        "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
+        `Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run ${UPDATE_STATUS_COMMAND} before retrying the restart.`,
         { cause: error },
       );
     }
@@ -593,7 +593,7 @@ async function requestGatewayUpdate(
     ? {
         ...deadline,
         expired: new Error(
-          `Capability consent could not be confirmed before the update timeout. Run \`openclaw update status\` before retrying. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` to retry."}`,
+          `Capability consent could not be confirmed before the update timeout. Run ${UPDATE_STATUS_COMMAND} before retrying. ${consentRetry.origin.nextAction ?? `Run \`${formatCliCommand("openclaw update --accept-capabilities")}\` to retry.`}`,
         ),
       }
     : deadline;

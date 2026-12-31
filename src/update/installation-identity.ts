@@ -79,7 +79,7 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
 
   constructor(pid: number) {
     super(
-      `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`openclaw update\`), or stop the Gateway through its owner and rerun this command.`,
+      `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`${formatCliCommand("openclaw update")}\`), or stop the Gateway through its owner and rerun this command.`,
     );
   }
 }

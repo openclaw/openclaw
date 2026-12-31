@@ -1666,6 +1666,29 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
+it("keeps the selected profile in update recovery hints", async () => {
+  const trial = await createTrialPending({
+    runId: "adopted-run",
+    target: "releases/new/openclaw",
+    previous: "releases/old/openclaw",
+    version: "2026.11.10",
+  });
+  const now = Date.now();
+  await writeTrial({ ...trial, createdAt: now - TRIAL_BUDGET_MS - 1 });
+  vi.stubEnv("OPENCLAW_PROFILE", "lab");
+  vi.resetModules();
+  const selected = await import("./cli.js");
+  vi.spyOn(Date, "now")
+    .mockReturnValueOnce(now)
+    .mockReturnValue(now + TRIAL_BUDGET_MS);
+  expect(await selected.waitForReleaseUpdateFailure()).toContain(
+    "`openclaw --profile lab update status`",
+  );
+  expect(new installationIdentity.UnverifiedForegroundUpdateOwnerError(123).message).toContain(
+    "`openclaw --profile lab update`",
+  );
+});
+
 it("waits for activation of an old pending trial instead of expiring its preparation clock", async () => {
   const trial = await createTrialPending({
     runId: "delayed-adoption",
