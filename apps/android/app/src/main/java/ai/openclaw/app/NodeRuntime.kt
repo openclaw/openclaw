@@ -1994,19 +1994,14 @@ class NodeRuntime internal constructor(
       ingressAuthorizationProvider = ::gatewayIngressAuthorization,
     )
 
-  /**
-   * Wakes gateway retries when Android attaches an app-visible network.
-   * Each session keeps ownership of desired-connection, auth-pause, and readiness decisions.
-   */
-  private val networkMonitor = NetworkMonitor(appContext, ::retryGatewaySessionsAfterNetworkRestore)
-
-  private fun retryGatewaySessionsAfterNetworkRestore() {
-    launchGatewayLifecycle {
-      operatorSession.retryAfterNetworkRestore()
-      nodeSession.retryAfterNetworkRestore()
-      secondaryOperatorSessions.values.toList().forEach { it.session.retryAfterNetworkRestore() }
+  private val networkMonitor =
+    NetworkMonitor(appContext) { available ->
+      launchGatewayLifecycle {
+        operatorSession.onNetworkAvailabilityChanged(available)
+        nodeSession.onNetworkAvailabilityChanged(available)
+        secondaryOperatorSessions.values.toList().forEach { it.session.onNetworkAvailabilityChanged(available) }
+      }
     }
-  }
 
   private val notificationOutbox: NotificationNodeEventOutbox by lazy {
     NotificationNodeEventOutbox(
