@@ -102,6 +102,24 @@ describe.skipIf(process.platform === "win32")("singleValue secret files", () => 
     );
   });
 
+  it("tells root to run as the owner instead of taking the file over", async () => {
+    await fs.chmod(target, 0o644);
+    const uid = process.getuid!();
+    vi.spyOn(process, "getuid").mockReturnValue(0);
+    vi.spyOn(process, "geteuid").mockReturnValue(0);
+    const lstat = fs.lstat.bind(fs);
+    let foreign = target;
+    vi.spyOn(fs, "lstat").mockImplementation((async (file: string, options?: { bigint: true }) => {
+      const stat = await lstat(file, options);
+      return options ? stat : Object.assign(stat, { uid: file === foreign ? uid + 1 : 0 });
+    }) as typeof fs.lstat);
+    for (foreign of [target, root]) {
+      await expect(read(target)).rejects.toThrow(
+        `${foreign}. Run OpenClaw as the user who owns it (${uid + 1})`,
+      );
+    }
+  });
+
   it("does not follow a link swapped in after the check", async () => {
     await fs.chmod(target, 0o644);
     const other = path.join(root, "other");

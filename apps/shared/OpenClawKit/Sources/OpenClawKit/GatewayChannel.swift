@@ -306,7 +306,10 @@ public actor GatewayChannelActor {
                 if self.networkPathProbeGeneration == generation { self.networkPathProbeGeneration = nil }
             }
             do {
-                try await task.sendPing(timeout: self.networkPathProbeTimeout)
+                let before = self.inboundFrameCount
+                try await task.sendPing(timeout: self.networkPathProbeTimeout) {
+                    await self.inboundFrameCount != before
+                }
             } catch {
                 guard self.shouldReconnect, !self.reconnectPausedForAuthFailure,
                       self.isConnected(connectionGeneration: generation)
@@ -600,9 +603,9 @@ public actor GatewayChannelActor {
             }
         }
         let ping = Task {
-            try await task.sendPing(timeout: WebSocketTaskBox.pingTimeout) { [weak self] in
+            try await task.sendPing(timeout: WebSocketTaskBox.pingTimeout, onLatePong: { [weak self] in
                 Task { await self?.recordPong(generation: generation) }
-            }
+            })
         }
         self.activePing = (generation, self.inboundFrameCount, ping)
         defer {

@@ -68,7 +68,6 @@ import {
 } from "./run-main-options.js";
 import { withCliPluginInvocation } from "./run-main-plugin-cache.js";
 import {
-  isAgentExecInvocation,
   isGatewayRunFastPathArgv,
   loadCliStartupDotEnv,
   resolveBareRootLaunchPolicy,
@@ -76,7 +75,7 @@ import {
   shouldHandleBareRoot,
   shouldBootstrapCliProxyBeforeFastPath,
   shouldEnsureCliPath,
-  shouldLoadCliDotEnv,
+  shouldLoadCliStartupDotEnv,
   shouldStartProxyForCli,
   shouldUseRootHelpFastPath,
   shouldUseSetupOnboardConfigureHelpFastPath,
@@ -791,13 +790,7 @@ async function runCliWithPreparedOutputMode(
     await initializeSqliteRuntime();
   }
 
-  if (
-    !isHelpOrVersionInvocation &&
-    !isDatabaseInvocation &&
-    !offlineSetup &&
-    !isAgentExecInvocation(normalizedInvocation.commandPath) &&
-    shouldLoadCliDotEnv(loadGlobalEnv)
-  ) {
+  if (shouldLoadCliStartupDotEnv(normalizedInvocation, { loadGlobalEnv, offlineSetup })) {
     await startupTrace.measure("dotenv", () =>
       loadCliStartupDotEnv(normalizedInvocation, loadGlobalEnv),
     );

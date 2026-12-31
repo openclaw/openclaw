@@ -37,8 +37,10 @@ struct ChatReplyAttributionTests {
         let more = try self.agent("Clearing it fixes the run.")
         let lines = self.lines([victor, reply, obviyus, answer, more])
         #expect(lines[reply.presentationID] == ChatReplyLine(
-            name: "Victor", targetID: victor.presentationID, avatar: .profile(id: "victor", revision: "3")))
-        #expect(lines[answer.presentationID] == ChatReplyLine(name: "obviyus", targetID: obviyus.presentationID))
+            name: "Victor", targetID: victor.presentationID, preview: "Ship it",
+            avatar: .profile(id: "victor", revision: "3")))
+        #expect(lines[answer.presentationID] == ChatReplyLine(
+            name: "obviyus", targetID: obviyus.presentationID, preview: "Why does the build fail?"))
         // One line per turn, over its first answer.
         #expect(lines[more.presentationID] == nil)
     }
@@ -81,9 +83,8 @@ struct ChatReplyAttributionTests {
             extra: #","replyToId":"m-1","replyToPreview":{"text":"Check the cache key","senderLabel":"Victor"}"#)
         let lines = self.lines([original, answer])
         #expect(lines[answer.presentationID] == ChatReplyLine(
-            name: "obviyus", targetID: original.presentationID, avatar: .profile(
-                id: "obviyus",
-                revision: "abc123-png")))
+            name: "obviyus", targetID: original.presentationID, preview: "Check the cache key",
+            avatar: .profile(id: "obviyus", revision: "abc123-png")))
     }
 
     @Test
@@ -92,8 +93,10 @@ struct ChatReplyAttributionTests {
         let question = try self.person("second", "Blair", "Which route is open?", extra: #","replyToId":"trail""#)
         let answer = try self.agent("Take the river path.")
         let lines = self.lines([original, question, answer])
-        #expect(lines[question.presentationID] == ChatReplyLine(name: "Alex", targetID: original.presentationID))
-        #expect(lines[answer.presentationID] == ChatReplyLine(name: "Blair", targetID: question.presentationID))
+        #expect(lines[question.presentationID] == ChatReplyLine(
+            name: "Alex", targetID: original.presentationID, preview: "The trail is closed"))
+        #expect(lines[answer.presentationID] == ChatReplyLine(
+            name: "Blair", targetID: question.presentationID, preview: "Which route is open?"))
     }
 
     @Test
@@ -120,7 +123,7 @@ struct ChatReplyAttributionTests {
 
         #expect(self.lines([reply])[reply.presentationID] == ChatReplyLine(name: "Recorded name", targetID: nil))
         #expect(self.lines([original, reply])[reply.presentationID] == ChatReplyLine(
-            name: "Recorded name", targetID: original.presentationID))
+            name: "Recorded name", targetID: original.presentationID, preview: "Earlier"))
     }
 
     @Test
@@ -130,13 +133,19 @@ struct ChatReplyAttributionTests {
         let reply = try self.person("victor", "Second name", "Done", extra: #","replyToId":"duplicate""#)
 
         #expect(self.lines([original, duplicate, reply])[reply.presentationID] == ChatReplyLine(
-            name: "First name", targetID: original.presentationID))
+            name: "First name", targetID: original.presentationID, preview: "Earlier"))
     }
 
     @Test
-    func `an explicit reply that names nobody shows nothing`() throws {
-        let reply = try self.person("victor", "Victor", "Done", extra: #","replyToId":"gone""#)
-        #expect(self.lines([reply]).isEmpty)
+    func `an unavailable or hidden original is never quoted`() throws {
+        let reply = try self.person(
+            "victor", "Victor", "Done", extra: #","replyToId":"m-1","replyToPreview":{"text":"Stored"}"#)
+        let unavailable = ChatReplyLine(name: nil, targetID: nil)
+        #expect(self.lines([reply])[reply.presentationID] == unavailable)
+        let hidden = try self.agent("<think>Private</think>", extra: #","__openclaw":{"id":"m-1"}"#)
+        #expect(self.lines([hidden, reply])[reply.presentationID] == unavailable)
+        let shown = try self.agent(#"<think>Private</think>One\n two"#, extra: #","__openclaw":{"id":"m-1"}"#)
+        #expect(self.lines([shown, reply])[reply.presentationID]?.preview == "One two")
     }
 
     @Test

@@ -211,11 +211,11 @@ export function cronFailureDetailLines(
 }
 
 const OWNER_ACCESS_ENDED =
-  "The owner no longer has access. Restore their access or choose another owner on the Automations page.";
+  "The owner no longer has access. Restore their access, or have an administrator take it over on the Automations page.";
 
 const OWNER_REFUSAL_DETAIL: Partial<Record<OperatorRefusalCause, string>> = {
   "role-denies":
-    "The owner's role no longer allows this automation. Ask a Gateway administrator to change the role, or choose another owner on the Automations page.",
+    "The owner's role no longer allows this automation. Ask a Gateway administrator to change the role or take it over on the Automations page.",
   "requester-access-ended": OWNER_ACCESS_ENDED,
   "sign-in-ended": OWNER_ACCESS_ENDED,
 };

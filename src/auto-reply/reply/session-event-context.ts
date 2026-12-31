@@ -248,6 +248,7 @@ export function buildSessionEventContext(params: {
     | "memoryImport"
     | "recoverScriptWake"
     | "recoverQueuedInput"
+    | "recoveredInputProvenance"
     | "groupSpace"
     | "groupParentId"
     | "groupChannel"
@@ -281,7 +282,7 @@ export function buildSessionEventContext(params: {
     CommandBody: "",
     RawBody: "",
     CommandAuthorized: false,
-    InputProvenance: {
+    InputProvenance: options.recoveredInputProvenance ?? {
       kind: "internal_system",
       sourceTool: automation ? CRON_EXECUTION_SOURCE_TOOL : options.source,
       ...(options.source === "plugin" && options.internalPluginId

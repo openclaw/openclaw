@@ -82,9 +82,9 @@ Each run checks the owner's current sign-in, role, and access-policy plugin:
 - To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
 - If a role limits which models a person may use, that also applies to the jobs they saved while signed in. To choose an allowed model, use `--model`.
 
-People [invited to a session](/gateway/operator-scopes#invited-participation) can schedule messages to the agent and change their own jobs if their role allows it. Those jobs stay within the limits of the invitation and do not run after it ends.
+People [invited to a session](/gateway/operator-scopes#invited-participation) cannot create new jobs. Jobs they created before that changed keep running, and they can still edit them if their role allows it. Those jobs stay within the limits of the invitation and do not run after it ends.
 
-After an upgrade, existing jobs keep running. Only jobs with no known owner, or guest jobs whose saved limits cannot be read, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
+After an upgrade, existing jobs keep running. Only jobs with no known owner, or guest jobs whose saved limits cannot be read, are switched off and show the reason. An administrator can review the job, choose **Take over**, and turn it on.
 
 ## Suggested reminders
 

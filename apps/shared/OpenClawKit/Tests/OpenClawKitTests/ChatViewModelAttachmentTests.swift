@@ -194,8 +194,8 @@ private struct AttachmentProcessingTransport: OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestHistoryWithReceipts: { sessionKey, _, ids in
-                try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: ids)
+            requestHistoryWithReceipts: { sessionKey, _, cursor, ids in
+                try await transport.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: ids)
             }))
     }
 

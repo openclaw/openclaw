@@ -55,6 +55,7 @@ public final class OpenClawChatViewModel {
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
+    public var agentPresentation: (@MainActor (String) -> (name: String?, image: OpenClawPlatformImage?)?)?
     public var openNewChat: (@MainActor () -> Void)?
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
@@ -753,6 +754,7 @@ public final class OpenClawChatViewModel {
     /// Rows prepended from older pages. A newest-page refresh does not contain them, so it keeps them.
     @ObservationIgnored var olderHistoryMessageIDs: Set<UUID> = []
     @ObservationIgnored var olderHistoryDepth = 0
+    @ObservationIgnored var isReplacingPagedHistory = false
     /// Source identities of the loaded rows, seeded only when paging needs them.
     @ObservationIgnored var olderHistorySourceCounts: [String: Int]?
     @ObservationIgnored var olderHistoryLoad: (id: UInt64, cursor: String, task: Task<Bool, Never>)?
@@ -1681,6 +1683,7 @@ extension OpenClawChatViewModel {
         self.historyRouteLocalUserEchoIDs = []
         self.historyRequiresCanonicalReplacement = false
         self.historyCutsTranscript = false
+        self.isReplacingPagedHistory = false
         self.resetOlderHistory()
         self.resetSessionReactions()
         self.sessionPresence.resetChat()

@@ -185,6 +185,7 @@ export type SessionEventOptions = {
     converted: boolean;
   };
   recoverQueuedInput?: SessionPendingInputRow;
+  recoveredInputProvenance?: InputProvenance;
 };
 
 export type SessionEventSourcePolicy = Readonly<
