@@ -3,10 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, test, vi } from "vitest";
+import { captureMethodCall } from "../../../test/helpers/capture-method-call.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as repositorySetup from "../../agents/worktrees/repository-setup.js";
 import { ManagedWorktreeService, managedWorktrees } from "../../agents/worktrees/service.js";
 import {
+  deleteSessionEntryLifecycle,
   loadSessionEntry,
   loadTranscriptEventsSync,
   patchSessionEntryCore,
@@ -17,6 +19,7 @@ import * as cloneRuntime from "../../projects/project-clone-runtime.js";
 import { refreshProjectClone } from "../../projects/project-clone.js";
 import { registerProjectRegistry, removeProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
@@ -28,6 +31,7 @@ import {
 } from "../server.sessions.create.projects.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { sessionTitleRequests } from "../session-title-state.js";
+import * as sessionStore from "../session-utils-store-worker.js";
 import { dispatchInboundMessageMock, testState } from "../test-helpers.js";
 import {
   directSessionReq,
@@ -35,6 +39,7 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
 import type { GatewayClient } from "./client-types.js";
+import * as sessionProject from "./session-create-project.js";
 
 const tempDirs = createTempDirTracker();
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
@@ -171,6 +176,101 @@ test.each([
   },
 );
 
+function dashboardClient(scopes = ["operator.admin"]): GatewayClient {
+  return { connId: "dashboard", connect: gatewayConnect(scopes) };
+}
+
+test.each(["ready", "deleted", "disconnected"] as const)(
+  "blank project chat opens before checkout finishes (%s)",
+  async (outcome) => {
+    const { workspace, storePath } = await workspaceFixture("blank-project");
+    const projectRoot = await initializeRepository(workspace, "app");
+    const project = await registerProjectRegistry({ path: projectRoot });
+    const key = "agent:main:dashboard:blank-project";
+    const context = runContext();
+    const connection = new AbortController();
+    const client = { ...dashboardClient(), connectionSignal: connection.signal };
+    const options = { client, context };
+    const allocated = createDeferredCore<string>();
+    const release = createDeferredCore();
+    const create = captureMethodCall("createWithOutcome")(ManagedWorktreeService.prototype);
+    using checkout = vi
+      .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+      .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
+        const result = await create(this, params);
+        allocated.resolve(result.record.path);
+        await release.promise;
+        return result;
+      });
+    using preparation = vi.spyOn(sessionProject, "prepareSessionWorkspaceForRun");
+    using reads = vi.spyOn(sessionStore, "loadGatewaySessionEntryReadOnlyInWorker");
+    try {
+      const created = await createRun(
+        { key, projectId: project.id, worktreeBaseRef: "main" },
+        options,
+      );
+      expect(created.key).toBe(key);
+      expect(reads.mock.calls.filter(([request]) => request.key === key)).toHaveLength(1);
+      expect(readSession(storePath, key)).toMatchObject({
+        projectId: project.id,
+        pendingWorktree: { baseRef: "main" },
+      });
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      expect(preparation).toHaveBeenCalledOnce();
+      const ready: Promise<void> = preparation.mock.results[0]!.value;
+      const directory = await Promise.race([allocated.promise, ready]);
+      if (!directory) {
+        throw new Error("Workspace preparation finished without allocating a checkout");
+      }
+      if (outcome === "deleted") {
+        await deleteSessionEntryLifecycle({
+          agentId: "main",
+          storePath,
+          target: { canonicalKey: key, storeKeys: [key] },
+          archiveTranscript: false,
+          expectedSessionId: created.sessionId,
+        });
+        expect(readSession(storePath, key)).toBeUndefined();
+      } else if (outcome === "disconnected") {
+        connection.abort();
+      }
+      release.resolve();
+      if (outcome !== "ready") {
+        await expect(ready).rejects.toThrow();
+        expect(await managedWorktrees.findLiveByOwner("session", key)).toBeUndefined();
+        await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+        if (outcome === "deleted") {
+          expect(readSession(storePath, key)).toBeUndefined();
+        } else {
+          expect(readSession(storePath, key)?.pendingWorktree?.baseRef).toBe("main");
+        }
+        return;
+      }
+      await ready;
+      const saved = readSession(storePath, key);
+      expect(saved?.pendingWorktree).toBeUndefined();
+      expect(saved?.spawnedCwd).toBe(directory);
+      expect(saved?.worktree?.id).toBeTruthy();
+      expect(checkout).toHaveBeenCalledWith(
+        expect.objectContaining({
+          checkoutCommit: (await git(projectRoot, "rev-parse", "main")).stdout.trim(),
+          checkoutFromRef: true,
+          runSetupScript: false,
+        }),
+      );
+      await sendRun(key, "start", "blank-project-first-send", options);
+      await settleWorkspaceRuns(context, storePath, key);
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+      expect(checkout).toHaveBeenCalledOnce();
+      expect(readSession(storePath, key)?.spawnedCwd).toBe(directory);
+    } finally {
+      release.resolve();
+      await preparation.mock.results[0]?.value?.catch(() => undefined);
+      await removeOwnedSessionWorktree(key);
+    }
+  },
+);
+
 test.each([
   { id: "openclaw-control-ui", mode: "webchat" },
   { id: "openclaw-linux", mode: "ui" },
@@ -216,6 +316,7 @@ test.each([
       originUrl: gitUrl,
     });
     const key = "agent:main:dashboard:shared-clone";
+    using preparation = vi.spyOn(sessionProject, "prepareSessionWorkspaceForRun");
     using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
     try {
       const created = await requestOk(
@@ -232,6 +333,7 @@ test.each([
             : operatorClient(),
         },
       );
+      await preparation.mock.results[0]?.value;
       expect(created).not.toHaveProperty("warnings");
       expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
       const entry = readSession(storePath, key);
@@ -435,6 +537,37 @@ test("remote retry refresh does not mutate a registered project checkout", async
   await expect(
     git(projectRoot, "rev-parse", "--verify", "refs/remotes/origin/operator"),
   ).rejects.toBeDefined();
+});
+
+test("blank project chat rejects unavailable projects and invalid selections before commit", async () => {
+  const { workspace, storePath } = await workspaceFixture("blank-invalid");
+  const projectRoot = await initializeRepository(workspace, "app");
+  const project = await registerProjectRegistry({ path: projectRoot });
+  const key = "agent:main:dashboard:blank-invalid";
+  using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+  for (const [client, selection, code, error] of [
+    [dashboardClient(), { projectId: "missing" }, "INVALID_REQUEST", "unknown project id"],
+    [dashboardClient(["operator.read"]), {}, "INVALID_REQUEST", "unknown project id"],
+    [dashboardClient(), { worktreeBaseRef: "126887" }, "INVALID_REQUEST", "does not resolve"],
+    [
+      dashboardClient(["operator.write"]),
+      { permissionMode: "full" },
+      "FORBIDDEN",
+      "operator.admin",
+    ],
+  ] as const) {
+    const result = await directSessionReq(
+      "sessions.create",
+      { agentId: "main", key, projectId: project.id, worktree: true, ...selection },
+      { client },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code, message: expect.stringContaining(error) },
+    });
+    expect(readSession(storePath, key)).toBeUndefined();
+  }
+  expect(checkout).not.toHaveBeenCalled();
 });
 
 test("sessions.create rejects an invalid worktree base before persisting the session", async () => {

@@ -37,12 +37,14 @@ export function slugifyWorktreeTitle(
     .replace(/&/g, " and ")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  if (slug.length <= maxLength) {
-    return slug || undefined;
+  if (!slug || !(maxLength >= 1)) {
+    return undefined;
   }
-  const truncated = slug.slice(0, maxLength);
-  const wordBoundary = truncated.lastIndexOf("-");
-  return wordBoundary > 0 ? truncated.slice(0, wordBoundary) : truncated;
+  if (slug.length <= maxLength) {
+    return slug;
+  }
+  const wordBoundary = slug.lastIndexOf("-", maxLength);
+  return wordBoundary > 0 ? slug.slice(0, wordBoundary) : slug.slice(0, maxLength);
 }
 
 export function isFallbackWorktreeBranch(worktree: { id: string; branch: string }): boolean {

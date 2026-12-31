@@ -1,4 +1,5 @@
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -568,7 +569,10 @@ export function buildCliRunResult(params: {
         ? undefined
         : text
           ? textParts.flatMap((partText, assistantMessageIndex) =>
-              !partText
+              !partText ||
+              (preparedReply.finalMessageText !== undefined &&
+                assistantMessageIndex < textParts.length - 1 &&
+                isSilentReplyText(partText))
                 ? []
                 : independentInputAnswer || assistantTranscriptOwned || output.textParts
                   ? setReplyPayloadMetadata(

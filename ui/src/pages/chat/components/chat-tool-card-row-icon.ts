@@ -11,7 +11,6 @@ const TOOL_ROW_ICONS: Partial<Record<ToolCallView["kind"], string>> = {
 };
 
 const operationIcons = new Map<string, IconName>([
-  ["openclaw", "settings"],
   ["structured_output", "braces"],
   ["dispatch_action", "zap"],
   ["tool_call", "puzzle"],

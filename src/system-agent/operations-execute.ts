@@ -578,7 +578,7 @@ export async function executeSystemAgentOperation(
         }
         const result = await ctx.commit(() => runGatewayLifecycle(action));
         if (result === false) {
-          throw new Error("Gateway restart did not complete");
+          throw new Error(`Gateway ${action} did not complete`);
         }
         return {
           summary:

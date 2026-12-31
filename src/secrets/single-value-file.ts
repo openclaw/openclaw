@@ -18,6 +18,9 @@ function assertTrusted(target: string, stat: Stats, kind: "directory" | "file" |
   if (failure) {
     const uid = process.getuid?.();
     const writable = failure.includes("writable");
+    if (uid === 0 && !writable) {
+      throw new Error(`${failure}: ${target}. Run OpenClaw as the user who owns it (${stat.uid})`);
+    }
     const sudo = writable && stat.uid === uid ? "" : "sudo ";
     const command = writable ? "chmod go-w" : `chown -h ${uid}`;
     const run = `Run: ${sudo}${command} ${shellEscape(target)}`;
@@ -117,7 +120,7 @@ export async function inspectSingleValueSecretFiles(
         timeoutMs: entry.timeoutMs ?? DEFAULT_FILE_TIMEOUT_MS,
       });
       const writeError = await fs.access(realPath, fs.constants.W_OK).catch(extractErrorCode);
-      const canRestrict = stat.uid === process.getuid?.() && writeError !== "EROFS";
+      const canRestrict = stat.uid !== 0 && writeError !== "EROFS";
       if (canRestrict && (stat.mode & 0o044) !== 0) {
         const message = `Other users can read ${realPath}. Run: chmod 600 ${shellEscape(realPath)}`;
         issues.push({ provider, message, readable: true });

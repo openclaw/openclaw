@@ -772,6 +772,7 @@ export function resolveSessionPendingInputAppend(
       ? {
           runId: row.run_id,
           originSourceJson: row.origin_source_json,
+          independentSessionOnly: sourceTool === "sessions_send",
           sourcePolicy: captureSourcePolicy({}, input["__openclaw"]?.requesterOrigin),
         }
       : undefined;

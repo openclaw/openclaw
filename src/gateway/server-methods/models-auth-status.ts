@@ -832,6 +832,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             usage && usageKey
               ? {
                   providerId: usageKey,
+                  ...(usage.updatedAt ? { updatedAt: usage.updatedAt } : {}),
                   windows: usage.windows,
                   ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
                   ...(usage.summary ? { summary: usage.summary } : {}),

@@ -121,7 +121,14 @@ suite.define(() => {
           },
         });
         await state.writeConfig(config);
-        const { startGatewayServer } = await import("../../../src/gateway/server.js");
+        const [{ startGatewayServer }] = await Promise.all([
+          import("../../../src/gateway/server.js"),
+          import("../../../src/gateway/server-cron.js"),
+          import("../../../src/auto-reply/dispatch.js"),
+          import("../../../src/auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
+            runtime.prewarmConfigDrivenReplyRuntime(),
+          ),
+        ]);
         gateway = await startGatewayServer(port, {
           auth: { mode: "trusted-proxy", trustedProxy },
           bind: "loopback",
