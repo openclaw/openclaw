@@ -104,9 +104,7 @@ If `--from` is a project directory, OpenClaw imports only that project's Claude 
 
   </Step>
   <Step title="Run doctor">
-    ```bash
-    openclaw doctor
-    ```
+    Run the Doctor command printed by the import so you check the same profile or container.
 
   </Step>
   <Step title="Restart and verify">

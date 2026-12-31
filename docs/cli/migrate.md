@@ -19,8 +19,9 @@ Stop the Gateway first. The command does not start while the Gateway runs.
 openclaw migrate list
 openclaw migrate hermes --dry-run
 openclaw migrate hermes
-openclaw doctor
 ```
+
+Run the Doctor command printed by the import.
 
 ## Commands
 
@@ -186,7 +187,7 @@ These are copied to the migration report for review and are not used: `plugins/`
 
 <a id="after-applying" />
 
-After the import, run `openclaw doctor`.
+Run the Doctor command printed by the import. It includes the profile or container you selected.
 
 ## Onboarding integration
 

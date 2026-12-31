@@ -562,6 +562,61 @@ it.each([
   },
 );
 
+it.each(["", "work", "default"])(
+  "keeps provider retry guidance when resuming a pending import saved with profile '%s'",
+  async (profile) => {
+    delete process.env.OPENCLAW_CONTAINER_HINT;
+    if (profile) {
+      process.env.OPENCLAW_PROFILE = profile;
+    } else {
+      delete process.env.OPENCLAW_PROFILE;
+    }
+    const prefix =
+      "Some post-promotion migration activation steps are still pending. Retry only those steps with ";
+    const warning = prefix + "the account reconnected.";
+    const step = prefix + "the provider console open.";
+    const host = (selector: string) =>
+      prefix + `openclaw${selector} onboard --flow import --import-from claude.`;
+    let attempts = 0;
+    const plugin = fixture.install({
+      deferred: true,
+      onDeferredApply: async () => (++attempts < 3 ? "error" : "migrated"),
+    });
+    mocks.provider = {
+      ...plugin,
+      async apply(ctx, plan) {
+        const result = await plugin.apply(ctx, plan);
+        return attempts === 1 ? { ...result, warnings: [warning], nextSteps: [step] } : result;
+      },
+    };
+    await fixture.run();
+    const saved = (await readImportReport(fixture.root)).report;
+    expect(saved.warnings).toEqual([warning, host(profile ? ` --profile ${profile}` : "")]);
+    expect(saved.nextSteps).toEqual([host(profile ? ` --profile ${profile}` : ""), step]);
+
+    process.env.OPENCLAW_PROFILE = profile || "work";
+    await fixture.run();
+    const pending = (await readImportReport(fixture.root)).report;
+    const retry = host(` --profile ${profile || "work"}`);
+    expect.soft(pending.warnings).toEqual([warning, retry]);
+    expect.soft(pending.nextSteps).toEqual([retry, step]);
+
+    const ui = prompter();
+    await fixture.run(ui, { importFrom: "claude", nonInteractive: true });
+    const { report, journal } = await readImportReport(fixture.root);
+    expect(journal.status).toBe("completed");
+    expect.soft(report.warnings).toEqual([warning]);
+    expect.soft(report.nextSteps).toEqual([step]);
+    const output = vi
+      .mocked(ui.note)
+      .mock.calls.map(([text]) => text)
+      .join("\n");
+    expect.soft(output).toContain(warning);
+    expect.soft(output).toContain(step);
+    expect(output).not.toContain(retry);
+  },
+);
+
 it("routes deferred writes through the canonical runtime and retries only failed activations", async () => {
   const { root } = fixture;
   process.env.OPENCLAW_PROFILE = "work";

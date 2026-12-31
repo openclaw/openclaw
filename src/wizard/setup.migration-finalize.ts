@@ -38,12 +38,11 @@ export function assertDeferredMigrationApplyContract(
   }
 }
 
-const DEFERRED_RETRY_PREFIX =
-  "Some post-promotion migration activation steps are still pending. Retry only those steps with ";
-
-function deferredRetryInstruction(providerId: string): string {
-  const command = formatRecoveryCommand("openclaw onboard --flow import --import-from");
-  return `${DEFERRED_RETRY_PREFIX}${command} ${providerId}.`;
+function deferredRetryInstruction(
+  providerId: string,
+  cli = formatRecoveryCommand("openclaw"),
+): string {
+  return `Some post-promotion migration activation steps are still pending. Retry only those steps with ${cli} onboard --flow import --import-from ${providerId}.`;
 }
 
 function deferredMigrationFailure(plan: MigrationPlan, error: unknown): MigrationApplyResult {
@@ -101,7 +100,9 @@ function mergeDeferredMigrationResults(
   if (!previous) {
     return next;
   }
-  const keepPrevious = (message: string) => !message.startsWith(DEFERRED_RETRY_PREFIX);
+  const retry = deferredRetryInstruction(previous.providerId);
+  const legacyRetry = deferredRetryInstruction(previous.providerId, "openclaw");
+  const keepPrevious = (message: string) => message !== retry && message !== legacyRetry;
   const previousById = new Map(previous.items.map((item) => [item.id, item]));
   const items = next.items.map((item) =>
     item.status === "skipped" && item.reason === COMPLETED_AFTER_PROMOTION_REASON

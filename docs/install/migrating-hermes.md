@@ -107,9 +107,7 @@ Move what you need by hand.
 
   </Step>
   <Step title="Run doctor">
-    ```bash
-    openclaw doctor
-    ```
+    Run the Doctor command printed by the import so you check the same profile or container.
 
   </Step>
   <Step title="Restart and verify">
