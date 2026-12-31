@@ -23,7 +23,11 @@ import { PendingMessageQueue, type SteeringTiming } from "./pending-message-queu
 import { resolveAgentReasoningOption } from "./reasoning.js";
 import { type AgentCoreStreamRuntimeDeps, resolveAgentCoreStreamFn } from "./runtime-deps.js";
 import { ToolInterruptions, type ToolInterruptionResult } from "./tool-interruption.js";
-import { createToolRepeatState, type ToolRepeatState } from "./tool-repeat-guard.js";
+import {
+  createToolRepeatState,
+  toolRepeatGuidanceId,
+  type ToolRepeatState,
+} from "./tool-repeat-guard.js";
 import {
   appendInterruptedTurnMessage,
   canResumeSplitAnswer,
@@ -343,6 +347,7 @@ export class Agent {
     if (
       lastMessage.role === "assistant" ||
       lastMessage.role === "toolResult" ||
+      toolRepeatGuidanceId(lastMessage) ||
       (recovery?.pendingGuidance && isOpenClawSystemUpdateMessage(lastMessage))
     ) {
       const queuedSteering = this.steeringQueue.drain();

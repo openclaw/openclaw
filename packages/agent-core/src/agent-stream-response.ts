@@ -1,7 +1,7 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import {
   resolvePostToolReply,
-  unfinishedReplyDisplayContent,
+  splitReplyDisplayContent,
   hasFinalAnswerAfterToolCalls,
   hasUnphasedAnswerBesideCommentary,
   isUnphasedText,
@@ -974,7 +974,7 @@ export async function streamAgentResponse(
             ) {
               return {
                 ...message,
-                openclawDisplayContent: unfinishedReplyDisplayContent(message.content),
+                openclawDisplayContent: splitReplyDisplayContent(message.content, "commentary"),
               };
             }
             if (
@@ -990,10 +990,20 @@ export async function streamAgentResponse(
             if (answer === "silent") {
               return { ...message, display: false };
             }
-            if (!projection.displayContent) {
-              return message;
+            if (projection.displayContent) {
+              return { ...message, openclawDisplayContent: projection.displayContent };
             }
-            return { ...message, openclawDisplayContent: projection.displayContent };
+            if (
+              answer === "unphased" &&
+              message.openclawSplitAnswer &&
+              hasUnphasedAnswerBesideCommentary(message)
+            ) {
+              return {
+                ...message,
+                openclawDisplayContent: splitReplyDisplayContent(message.content, "final_answer"),
+              };
+            }
+            return message;
           };
           if (split) {
             commitAnswer = (message) => {

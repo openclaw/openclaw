@@ -34,16 +34,22 @@ export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): bo
   return commentary && answer;
 }
 
-export function unfinishedReplyDisplayContent(content: AssistantMessage["content"]) {
+export function splitReplyDisplayContent(
+  content: AssistantMessage["content"],
+  phase: "commentary" | "final_answer",
+) {
   return content.map((block) => {
-    if (block.type !== "text") {
+    if (block.type !== "text" || readAnthropicProgressUpdateSignature(block.textSignature)) {
       return block;
     }
-    const id = parseOpenAIResponsesTextSignature(block.textSignature)?.id;
+    const signature = parseOpenAIResponsesTextSignature(block.textSignature);
+    if (signature?.phase === "commentary") {
+      return block;
+    }
     return {
       type: "text" as const,
       text: block.text,
-      textSignature: JSON.stringify({ v: 1, id, phase: "commentary" }),
+      textSignature: JSON.stringify({ v: 1, id: signature?.id, phase }),
     };
   });
 }

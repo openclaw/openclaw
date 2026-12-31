@@ -1210,6 +1210,35 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it("keeps the confirmed answer visible beside progress for earlier Chat readers", async () => {
+    const note = {
+      type: "text" as const,
+      text: "Checking.",
+      textSignature: JSON.stringify({ v: 1, id: "note", phase: "commentary" }),
+    };
+    const result = {
+      type: "text" as const,
+      text: "Confirmed.",
+      textSignature: JSON.stringify({ v: 1, id: "answer" }),
+    };
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [
+      Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+      [makeCall("read", "denied"), note, result],
+    ]);
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("Check.");
+    expect(requests).toHaveLength(2);
+    expect(executed).toHaveLength(19);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      content: [note, result],
+      openclawDisplayContent: [
+        note,
+        { ...result, textSignature: JSON.stringify({ v: 1, id: "answer", phase: "final_answer" }) },
+      ],
+    });
+  });
+
   it("accepts a restored custom prompt only once recovery has settled", async () => {
     const executed: string[] = [];
     const tools = [makeTool("read", executed)];
@@ -1227,6 +1256,15 @@ describe("agent loop repeat guard", () => {
     restored.agent.state.messages = structuredClone(saved.slice(0, -1));
     await expect(restored.agent.prompt(customPrompt)).rejects.toMatchObject({ role: "custom" });
     expect(restored.requests).toHaveLength(0);
+    for (const queue of ["steer", "followUp"] as const) {
+      const fresh = captureAgent(tools, {}, [answer]);
+      fresh.agent.state.messages = structuredClone(saved.slice(0, -1));
+      const question = { role: "user" as const, content: "New question.", timestamp: 10 };
+      fresh.agent[queue](question);
+      await fresh.agent.continue();
+      expect(fresh.requests).toHaveLength(1);
+      expect(fresh.requests[0]?.at(-1)).toEqual(question);
+    }
     restored.agent.state.messages = structuredClone(saved);
     await restored.agent.prompt(customPrompt);
     expect(restored.requests).toHaveLength(1);
