@@ -1094,7 +1094,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
 
     static func requiresDefaultOpeningHistoryWindow(_ payload: OpenClawChatHistoryPayload) -> Bool {
         // Keep the former window when the cap clips live text, a complete display group, or unpageable rows.
-        payload.inFlightRun != nil || self.clipsUnpageableHistory(payload)
+        guard payload.inFlightRun != nil else { return self.clipsUnpageableHistory(payload) }
+        return payload.inFlightRunUnclipped != true || payload.hasMore != false ||
+            payload.olderCursor != nil || payload.deltaCursor == nil || payload.windowReset == true ||
+            self.clipsUnpageableHistory(payload)
     }
 
     static func clipsUnpageableHistory(_ payload: OpenClawChatHistoryPayload) -> Bool {
