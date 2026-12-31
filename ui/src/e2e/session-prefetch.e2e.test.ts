@@ -207,7 +207,9 @@ suite.define(() => {
           const result = <T>(request: IDBRequest<T>) =>
             new Promise<T>((resolve, reject) => {
               request.addEventListener("success", () => resolve(request.result));
-              request.addEventListener("error", () => reject(request.error));
+              request.addEventListener("error", () =>
+                reject(request.error ?? new Error("Saved chat read failed")),
+              );
             });
           const database = await result(indexedDB.open("openclaw-chat-snapshots"));
           try {

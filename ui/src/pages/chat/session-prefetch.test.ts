@@ -319,12 +319,13 @@ describe("saved chat refresh", () => {
         row(`agent:main:recent-${index}`, NOW - index),
       );
       updatePrefetch(prefetchState(request, rows));
-      for (let index = 0; index < rows.length; index += 1) {
+      const refreshed = rows.slice(0, 4).map(({ key }) => key);
+      for (const key of refreshed) {
         await advancePrefetch();
+        expect(request.mock.calls.map(sessionKeyFromCall).at(-1)).toBe(key);
       }
-      expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(
-        rows.slice(0, 4).map(({ key }) => key),
-      );
+      await advancePrefetch();
+      expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(refreshed);
     } finally {
       Reflect.deleteProperty(navigator, "connection");
     }

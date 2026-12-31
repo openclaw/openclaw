@@ -454,7 +454,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     return this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey) ?? null;
   }
 
-  // Eviction drops the oldest savedAt first, so a background save keeps the time of the last open.
   saveInBackground(save: () => void): void {
     this.savingInBackground = true;
     try {
