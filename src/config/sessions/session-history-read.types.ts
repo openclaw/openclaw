@@ -102,6 +102,7 @@ export type SessionTranscriptContextSnapshot = {
 export type SessionContextSeedRequest = {
   maxBytes: number;
   tokenBudget: number;
+  enforceTokenBudget?: boolean;
   admittedKey?: string;
   beforeAdmittedUser: boolean;
 };
