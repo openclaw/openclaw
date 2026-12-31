@@ -12,8 +12,6 @@ import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
-import { continuesAutomationStart } from "../config/sessions/session-entry-provenance.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
@@ -509,11 +507,6 @@ export async function continueSessionQueuedInputs(
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
-  const captureSystemTarget = (policy: unknown) =>
-    captureSessionEventTargetForHost(target.agentId, target.sessionKey, {
-      assertCurrent,
-      restored: { policy },
-    });
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
@@ -521,18 +514,12 @@ export async function continueSessionQueuedInputs(
     const owedText = message.content;
     const originFacts = asOptionalRecord(asOptionalRecord(message)?.originFacts);
     const owedSource = originFacts?.operatorSource;
-    const withoutRequester =
-      isMissingOwedExecRequester(owedSource) && row.origin_source_json === null;
     if (
       isOwedExecOutputForRetirement(message) &&
       typeof owedText === "string" &&
-      withoutRequester &&
-      (options.endCause === "restart-unrecoverable" ||
-        (options.endCause === undefined &&
-          !(
-            owedKind &&
-            continuesAutomationStart(await readSessionEntryReadOnlyInWorker(target, assertCurrent))
-          )))
+      isMissingOwedExecRequester(owedSource) &&
+      row.origin_source_json === null &&
+      (options.endCause === undefined || options.endCause === "restart-unrecoverable")
     ) {
       await retireLegacyOwedOutput(target, row, assertCurrent);
       return undefined;
@@ -557,10 +544,8 @@ export async function continueSessionQueuedInputs(
         const admitRequester =
           admitOwed.get(access) ??
           (() =>
-            run(async () =>
-              withoutRequester
-                ? { target: await captureSystemTarget(sourcePolicy), release() {} }
-                : captureOwedRequesterTarget(chatRef(target), originFacts, context, assertCurrent),
+            run(() =>
+              captureOwedRequesterTarget(chatRef(target), originFacts, context, assertCurrent),
             ));
         admitOwed.set(access, admitRequester);
         owedResults.push({

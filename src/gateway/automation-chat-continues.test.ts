@@ -1,12 +1,11 @@
 import { expect, it, vi } from "vitest";
 import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { assignSessionOwner } from "../config/sessions/session-accessor.sqlite-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe } from "../sessions/owed.js";
-import * as wakeOwner from "../sessions/wake.js";
 import { setUserProfileRole, syncGitHubIdentity } from "../state/user-profile-writes.worker.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
@@ -163,12 +162,9 @@ it.each<Case>([
   });
 });
 
-it.each([
-  { name: "started by an automation", creator: automationRun, wakes: 1 },
-  { name: "started from another chat", creator: "agent:main:dashboard:other", wakes: 0 },
-])("a command result from before a restart wakes a chat $name $wakes times", async (chat) => {
+it("shows a command result from before a restart without starting a turn", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    const { fixture, target } = await startedChat(stateDir, chat);
+    const { fixture, target } = await startedChat(stateDir, {});
     await owe({
       id: "exec:finished",
       to: chatRef(target),
@@ -176,18 +172,19 @@ it.each([
       text: "Exec completed (finished, code 0)",
       originFacts: { operatorSource: { kind: "unavailable", reason: "no-source" } },
     });
-    using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockReturnValue({
-      id: "stopped-turn",
-      cancel: () => false,
-      accepted: Promise.resolve({ ok: true }),
-      settled: Promise.resolve({ status: "cancelled", executionStarted: false, delivered: false }),
-    });
-    using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+    using turns = vi.spyOn(handoff, "enqueueSessionEventForHost");
     await continueSessionQueuedInputs(fixture.context, target, {
       signal: new AbortController().signal,
       assertCurrent() {},
     });
-    await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
-    expect(turns).toHaveBeenCalledTimes(chat.wakes);
+    expect(await loadTranscriptEvents(target)).toContainEqual(
+      expect.objectContaining({
+        type: "custom_message",
+        content: expect.stringContaining("Exec completed (finished, code 0)"),
+        display: true,
+        excludeFromContext: true,
+      }),
+    );
+    expect(turns).not.toHaveBeenCalled();
   });
 });

@@ -5,7 +5,7 @@ import { assert, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { getRuntimeConfig } from "../config/config.js";
-import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import {
   loadCronJobsStore,
   resolveCronJobsStorePathFromConfigAsync,
@@ -282,18 +282,59 @@ it(
   },
 );
 
-it.for(["an automation", "a person"] as const)(
-  "a chat started by %s continues after a Gateway restart",
+it(
+  "a chat started by a person continues after a Gateway restart",
   { timeout: 120_000 },
-  async (starter, { signal }) => {
+  async ({ signal }) => {
     await withinTest(
       withAutomationChat(
-        { creatorEnds: "before", ...(starter === "a person" ? { startedBy: "person" } : {}) },
+        { creatorEnds: "before", startedBy: "person" },
         async ({ fixture, turns, finish, reached }) => {
           await finish(1);
           await reached(2);
           await fixture.restart();
           await reached(3);
+          await finish(3);
+          await reached(4);
+          expect(turns[3]?.body).toContain("COMMAND_3_42");
+        },
+      ),
+      signal,
+    );
+  },
+);
+
+it(
+  "a chat started by an automation shows a result from before a Gateway restart and continues with a message",
+  { timeout: 120_000 },
+  async ({ signal }) => {
+    await withinTest(
+      withAutomationChat(
+        { creatorEnds: "before" },
+        async ({ fixture, key, turns, finish, reached }) => {
+          await finish(1);
+          await reached(2);
+          await fixture.restart();
+          const sessionId = loadSessionEntry({ agentId: "main", sessionKey: key })?.sessionId;
+          assert(sessionId);
+          await vi.waitFor(
+            async () =>
+              expect(
+                await loadTranscriptEvents({ agentId: "main", sessionKey: key, sessionId }),
+              ).toContainEqual(
+                expect.objectContaining({
+                  type: "custom_message",
+                  content: expect.stringContaining("Exec "),
+                  display: true,
+                  excludeFromContext: true,
+                }),
+              ),
+            { timeout: 30_000, interval: 50 },
+          );
+          expect(turns).toHaveLength(2);
+          await sendChatAndWait(fixture.client, key, "Continue with the work.");
+          await reached(3);
+          expect(turns).toHaveLength(3);
           await finish(3);
           await reached(4);
           expect(turns[3]?.body).toContain("COMMAND_3_42");
