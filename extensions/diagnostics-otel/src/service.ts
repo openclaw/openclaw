@@ -217,6 +217,7 @@ function traceRouteKey(
     ),
     ...headers,
     "Content-Type": "application/x-protobuf",
+    "User-Agent": "OTel-OTLP-Exporter-JavaScript",
   };
   const fields = new Map<string, string>();
   for (const [name, value] of Object.entries(effective)) {

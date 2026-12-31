@@ -1255,7 +1255,7 @@ test.each(["retry", "exhausted"] as const)(
 test.each(["before", "after"] as const)(
   "links a late delivery when the exporter reloads %s processing",
   async (when) => {
-    const receiver = startLocalOtlpReceiver();
+    const receiver = startLocalOtlpReceiver([], ["user-agent"]);
     const port = await receiver.listen();
     onTestFinished(() => receiver.close());
     releasePreloadedOtelGlobals();
@@ -1266,11 +1266,15 @@ test.each(["before", "after"] as const)(
       traces: true,
       flushIntervalMs: 1000,
       configure: (initial) => {
-        initial.config.diagnostics!.otel!.headers = { "x-one": "a", "x-two": "b" };
+        initial.config.diagnostics!.otel!.headers = {
+          "x-one": "a",
+          "x-two": "b",
+          "User-Agent": "first",
+        };
       },
     });
     const next = createOtelContext(endpoint, { traces: true, flushIntervalMs: 2000 });
-    next.config.diagnostics!.otel!.headers = { "X-Two": "b", "x-one": "a" };
+    next.config.diagnostics!.otel!.headers = { "X-Two": "b", "x-one": "a", "User-Agent": "second" };
     const metricsOnly = createOtelContext(endpoint, { metrics: true });
     await sendOtelChannelReply("telegram", "late", {
       when,
@@ -1282,6 +1286,12 @@ test.each(["before", "after"] as const)(
       },
     });
     await service.stop?.(next);
+    const agents = receiver.capturedRequests
+      .filter((r) => r.signal === "traces")
+      .map((r) => r.headerValues?.["user-agent"]);
+    expect(agents.length).toBeGreaterThanOrEqual(2);
+    expect(agents[0]).toMatch(/^OTel-OTLP-Exporter-JavaScript/);
+    expect(new Set(agents).size).toBe(1);
     const completedTurns = receiver.capturedSpans.filter(
       (s) =>
         s.name === "openclaw.message.processed" && s.attributes["openclaw.outcome"] === "completed",
