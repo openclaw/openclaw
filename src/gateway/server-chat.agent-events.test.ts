@@ -1162,6 +1162,59 @@ describe("agent event handler", () => {
     expect(h.deltas()).toEqual(["start", delta + "!"]);
   });
 
+  it.each([
+    ["sparse tail", false, "!", 115],
+    ["replacement", true, "y".repeat(192), 125],
+    ["paused dense stream", false, "y".repeat(192), 150],
+  ] as const)(
+    "paces a %s after an early send through settlement",
+    async (_, replace, tail, due) => {
+      vi.useFakeTimers();
+      const h = createHarness();
+      h.registerNamed("post-burst");
+      const runId = "run-post-burst";
+      const burst = "x".repeat(192);
+      const initial = "start" + burst;
+      await h.emit(runId, "assistant", { itemId: "a", text: "start", delta: "start" });
+      await h.emit(runId, "assistant", { itemId: "a", text: initial, delta: burst }, { seq: 2 });
+      vi.advanceTimersByTime(40);
+      expect(h.deltas()).toEqual(["start", burst]);
+      expect(h.agent()).toHaveLength(2);
+      vi.advanceTimersByTime(10);
+      if (replace) {
+        await h.emit(
+          runId,
+          "assistant",
+          { itemId: "b", text: "Next", replace: true, replaceable: true },
+          { seq: 3 },
+        );
+      }
+      vi.advanceTimersByTime(10);
+      const before = h.deltas();
+      const count = replace ? 3 : 2;
+      expect(h.chat()).toHaveLength(count);
+      expect(h.agent()).toHaveLength(count);
+      await h.emit(
+        runId,
+        "assistant",
+        { itemId: replace ? "b" : "a", text: (replace ? "Next" : initial) + tail, delta: tail },
+        { seq: count + 1 },
+      );
+      vi.advanceTimersByTime(due - 61);
+      expect(h.chat()).toHaveLength(count);
+      expect(h.agent()).toHaveLength(count);
+      vi.advanceTimersByTime(1);
+      expect(h.deltas()).toEqual([...before, tail]);
+      expect(h.agent().at(-1)?.[1].data.delta).toBe(tail);
+      await h.end(runId, count + 2);
+      vi.advanceTimersByTime(100);
+      expect(h.deltas()).toEqual([...before, tail]);
+      expect(h.agent().filter(([, payload]) => payload.stream === "assistant")).toHaveLength(
+        count + 1,
+      );
+    },
+  );
+
   it("keeps the normal frame budget after an opening burst", async () => {
     vi.useFakeTimers();
     const h = createHarness();

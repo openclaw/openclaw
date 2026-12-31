@@ -366,6 +366,7 @@ export function cancelPendingLiveTextFlush(
   stream: LiveTextStream,
 ): void {
   const pending = run?.pendingTextFlushes?.[stream];
+  delete run?.openingSlot?.[stream];
   if (!run || !pending) {
     return;
   }
@@ -390,11 +391,12 @@ export function scheduleLiveTextFlush(
   const pendingFlushes = (run.pendingTextFlushes ??= {});
   const existing = pendingFlushes[stream];
   const pendingChars = (existing?.pendingChars ?? 0) + (growth?.deltaChars ?? 0);
-  const openingBurst =
-    growth !== undefined &&
-    pendingChars >= BURST_CHARS &&
-    growth.textChars - pendingChars < BURST_CHARS;
-  if (existing && existing.openingBurst === openingBurst) {
+  const dense = growth !== undefined && pendingChars >= BURST_CHARS;
+  const openingBurst = dense && growth.textChars - pendingChars < BURST_CHARS;
+  const anchor = existing?.lastSentAt ?? lastSentAt;
+  const ordinaryAnchor = dense ? Math.max(anchor, run.openingSlot?.[stream] ?? anchor) : anchor;
+  const dueAt = openingBurst ? anchor + BURST_PACING_MS : ordinaryAnchor + LIVE_TEXT_PACING_MS;
+  if (existing && existing.dueAt === dueAt && existing.openingBurst === openingBurst) {
     existing.pendingChars = pendingChars;
     existing.flush = flush;
     return;
@@ -402,19 +404,16 @@ export function scheduleLiveTextFlush(
   if (existing) {
     clearTimeout(existing.timer);
   }
-  const anchor =
-    existing?.lastSentAt ?? Math.max(lastSentAt, run.openingSlot?.[stream] ?? lastSentAt);
-  const dueAt = anchor + (openingBurst ? BURST_PACING_MS : LIVE_TEXT_PACING_MS);
   const timer = setSafeTimeout(() => {
     const pending = run.pendingTextFlushes?.[stream];
     if (!pending || pending.timer !== timer) {
       return;
     }
     cancelPendingLiveTextFlush(run, stream);
+    pending.flush();
     if (pending.openingBurst) {
       (run.openingSlot ??= {})[stream] = pending.lastSentAt + LIVE_TEXT_PACING_MS;
     }
-    pending.flush();
   }, dueAt - Date.now()).unref();
-  pendingFlushes[stream] = { timer, pendingChars, lastSentAt: anchor, openingBurst, flush };
+  pendingFlushes[stream] = { timer, pendingChars, lastSentAt: anchor, dueAt, openingBurst, flush };
 }

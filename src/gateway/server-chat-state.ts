@@ -109,6 +109,7 @@ type PendingLiveTextFlush = {
   timer: NodeJS.Timeout;
   pendingChars: number;
   lastSentAt: number;
+  dueAt: number;
   openingBurst: boolean;
   flush: () => void;
 };
