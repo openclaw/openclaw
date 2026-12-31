@@ -3,8 +3,12 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { expect, it, type TestContext, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import {
   readAdmittedRunOperatorAuthority,
   readRunExecutionGrant,
@@ -597,12 +601,17 @@ const watcher = { agentId: "main", sessionKey: "agent:main:notice-watcher" };
 const watched = "agent:main:watched";
 
 async function flushNotices(signal: AbortSignal, produce: () => unknown, pending?: () => unknown) {
-  using capture = vi.spyOn(handoff, "captureSessionEventTargetForHost");
+  const captureTarget = handoff.captureSessionEventTargetForHost;
+  using capture = vi
+    .spyOn(handoff, "captureSessionEventTargetForHost")
+    .mockImplementationOnce((...args) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      return captureTarget(...args);
+    });
   const enqueued = createDeferred<EventReceipt>();
   using observer = observeEnqueue("session_state", enqueued.resolve);
   try {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    await produce();
+    await withinTest(Promise.resolve(produce()), signal);
     expect(capture).toHaveBeenCalled();
     for (const result of capture.mock.results) {
       if (result.type === "return") {
@@ -632,9 +641,10 @@ function produceNotice(config: OpenClawConfig, targetSessionKey = watched) {
 
 async function withWatcher(
   policy: OpenClawConfig,
+  onTestFinished: TestContext["onTestFinished"],
   run: (config: OpenClawConfig, profileId: string) => Promise<void>,
 ) {
-  await withOpenClawTestState(
+  const work = withOpenClawTestState(
     { label: "notice-watcher", env: { OPENCLAW_TEST_FAST: "0" }, prepareProfileCatalog: true },
     async (state) => {
       const config = await configureEventState(state, {
@@ -661,6 +671,10 @@ async function withWatcher(
       }
     },
   );
+  onTestFinished(async () => {
+    await Promise.allSettled([work]);
+  });
+  await work;
 }
 
 function silentNoticeReply() {
@@ -706,7 +720,7 @@ async function checkNoticeAuthority(
   }
 }
 
-const noticeScenarios = [
+const scenarios = [
   "failed",
   "retired",
   "two owners",
@@ -717,8 +731,8 @@ const noticeScenarios = [
   "acknowledged",
 ] as const;
 
-it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal }) => {
-  await withWatcher(rolePolicyConfig(), async (config, profileId) => {
+it.for(scenarios)("watch notice visibility: %s", async (scenario, { signal, onTestFinished }) => {
+  await withWatcher(rolePolicyConfig(), onTestFinished, async (config, profileId) => {
     const key = watcher.sessionKey;
     const client = identifiedClient(profileId);
     const owner = noticeGateway(config);
@@ -788,6 +802,12 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
       return silentNoticeReply();
     });
     let first: EventReceipt | undefined;
+    const pending: EventReceipt[] = [];
+    const waitForStart = (receipt: EventReceipt) =>
+      withinTest(
+        awaitGateBeforeSettlement(started.promise, receipt.settled, "turn settled before start"),
+        signal,
+      );
     try {
       if (scenario === "followup" || lateOwners) {
         first = handoff.enqueueSessionEventForHost("First admitted work", {
@@ -796,7 +816,8 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
           deliver: false,
           abortSignal: signal,
         });
-        await withinTest(started.promise, signal);
+        pending.push(first);
+        await waitForStart(first);
       }
       if (recordsChanges) {
         expect(
@@ -856,6 +877,7 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
         retire?.();
         return check(false);
       });
+      pending.push(receipt);
       if (first) {
         await expect(receipt.accepted).resolves.toEqual({ ok: true });
       }
@@ -882,13 +904,16 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
       const followup = recordsChanges
         ? await flushNotices(signal, completePrecedingTurn, () => check(false))
         : undefined;
+      if (followup) {
+        pending.push(followup);
+      }
       if (!first) {
         await expect(receipt.accepted).resolves.toEqual({ ok: true });
       } else if (!followup) {
         await completePrecedingTurn();
       }
       if (scenario === "stop") {
-        const abort = await withinTest(started.promise, signal);
+        const abort = await waitForStart(receipt);
         const stop = async (context: typeof owner) => {
           const respond = vi.fn();
           const admin = { connect: { scopes: ["operator.admin"] } };
@@ -924,13 +949,14 @@ it.for(noticeScenarios)("watch notice visibility: %s", async (scenario, { signal
       await check(false);
     } finally {
       release.resolve();
+      await Promise.allSettled(pending.map((notice) => notice.settled));
     }
   });
 });
 
 it.for(["owner rights", "restricted"] as const)(
   "watch notice authority: %s",
-  async (kind, { signal }) => {
+  async (kind, { signal, onTestFinished }) => {
     const policy: OpenClawConfig = {
       gateway: {
         roles: {
@@ -945,7 +971,7 @@ it.for(["owner rights", "restricted"] as const)(
         },
       },
     };
-    await withWatcher(policy, async (config) => {
+    await withWatcher(policy, onTestFinished, async (config) => {
       const context = noticeGateway(config);
       if (kind === "owner rights") {
         context.startupRequiredAgentId = "main";
