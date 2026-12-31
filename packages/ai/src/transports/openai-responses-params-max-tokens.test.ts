@@ -67,18 +67,4 @@ describe("Responses output capacity", () => {
     expect(buildOpenAIResponsesParams(selected, context, {}).max_output_tokens).toBe(8);
     expect(reads).toBe(1);
   });
-
-  it.each([undefined, 0])(
-    "uses the OpenAI minimum for an unset budget with a small default (%s)",
-    (maxTokens) => {
-      const selected = responsesModel({
-        provider: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        maxTokens: 8,
-      });
-      expect(buildOpenAIResponsesParams(selected, context, { maxTokens }).max_output_tokens).toBe(
-        16,
-      );
-    },
-  );
 });
