@@ -616,10 +616,6 @@ async function preparedRegistryFixture(pluginEntry = plugin("demo")) {
     outputDir: join(root, "verified"),
     fetchImpl: artifactFetch(artifact, bytes),
   };
-  const result = await consumePreparedNpmPackage(consumeParams);
-  expect(readFileSync(result.tarballPath)).toEqual(readFileSync(tarballPath));
-  expect(result.producerRunId).toBe(producer.runId);
-  expect(result.producerRunAttempt).toBe(producer.runAttempt);
   const registry = npmRegistryPackument(
     entry.packageName,
     entry.version,
@@ -669,6 +665,7 @@ async function preparedRegistryFixture(pluginEntry = plugin("demo")) {
     verify,
     deferral,
     consumeParams,
+    tarballPath,
     onFirstRead: (fn: () => void) => {
       firstPackumentRead = fn;
     },
@@ -697,8 +694,12 @@ it("prunes a qualified stable plugin with lagging beta only after exact latest a
 });
 
 it("consumes the original qualified package in another run without a source install or pack", async () => {
-  const { root, entry, registry, verify, deferral, consumeParams, onFirstRead } =
+  const { root, entry, registry, verify, deferral, consumeParams, tarballPath, onFirstRead } =
     await preparedRegistryFixture();
+  const result = await consumePreparedNpmPackage(consumeParams);
+  expect(readFileSync(result.tarballPath)).toEqual(readFileSync(tarballPath));
+  expect(result.producerRunId).toBe(producer.runId);
+  expect(result.producerRunAttempt).toBe(producer.runAttempt);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const firstRead = Promise.withResolvers<void>();
   onFirstRead(firstRead.resolve);

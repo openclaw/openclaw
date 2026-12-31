@@ -425,7 +425,6 @@ export function resolveNpmPublishPlan(version, _currentBetaVersion, publishTagOv
     };
   }
 
-  // Beta promotion is a separate manual operation, never a stable readback gate.
   return {
     channel: "stable",
     publishTag: "latest",
