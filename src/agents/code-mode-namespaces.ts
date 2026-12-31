@@ -143,7 +143,6 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
-
 function schemaAcceptsNull(descriptor: Record<string, unknown>): boolean {
   if (descriptor.nullable === true) {
     return true;
