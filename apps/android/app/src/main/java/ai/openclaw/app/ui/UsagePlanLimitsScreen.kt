@@ -106,6 +106,7 @@ private fun UsageProviderCard(
         text = nativeString("Limits unavailable"),
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         icon = if (refreshing) null else ImageVector.vectorResource(R.drawable.ic_symbol_error_outline),
+        status = ClawStatus.Danger,
         actionLabel = nativeString("Retry"),
         onAction = onRetry,
       )

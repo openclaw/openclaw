@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
@@ -95,6 +96,7 @@ internal fun LazyListScope.usageReportItems(
       item {
         ClawEmptyState(
           title = nativeString("Usage totals unavailable"),
+          modifier = Modifier.heightIn(min = 350.dp),
           icon = ImageVector.vectorResource(R.drawable.ic_symbol_bar_chart),
           action = { ClawSecondaryButton(nativeString("Refresh"), onRetry) },
         )
@@ -178,8 +180,8 @@ private fun RowScope.UsageStat(
       .clip(shape)
       .background(if (selected) ClawTheme.colors.canvas else ClawTheme.colors.surface)
       .then(if (onSelect == null) Modifier else Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onSelect))
-      .padding(8.dp),
-    verticalArrangement = Arrangement.spacedBy(2.dp),
+      .padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 6.5.dp),
+    verticalArrangement = Arrangement.spacedBy(1.dp),
   ) {
     Text(
       label,
@@ -207,7 +209,9 @@ private fun UsageRanking(
 ) {
   if (rows.isEmpty()) return
   WorkSectionLabel(title)
-  rows.sortedByDescending { it.totals.value(metric) ?: -1.0 }.forEach { row(it) }
+  Column(Modifier.padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    rows.sortedByDescending { it.totals.value(metric) ?: -1.0 }.forEach { row(it) }
+  }
 }
 
 @Composable
@@ -220,7 +224,7 @@ private fun UsageRankRow(
   leading: @Composable () -> Unit,
 ) {
   val value = row.totals.value(metric)
-  Box(Modifier.padding(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 4.dp)) {
+  Box {
     WorkRow(
       title = title,
       detail = usageShareText(row, report, metric, marksPartialCost),
