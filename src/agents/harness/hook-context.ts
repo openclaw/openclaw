@@ -65,6 +65,7 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
         }
       : {}),
     ...(params.inputProvenance ? { inputProvenance: params.inputProvenance } : {}),
+    turnTainted: false,
     ...(params.channelId ? { channelId: params.channelId } : {}),
     ...(params.contextTokenBudget ? { contextTokenBudget: params.contextTokenBudget } : {}),
     ...(params.contextWindowSource ? { contextWindowSource: params.contextWindowSource } : {}),
