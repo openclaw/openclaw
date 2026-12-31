@@ -243,7 +243,7 @@ private struct ChatDelegatedLine: View {
     var detail: String?
     var marksFailure = false
     private var iconColumn = ChatTranscriptIconColumn()
-    @ScaledMetric(relativeTo: .body) private var bodySize = OpenClawChatTypography.transcriptBodySize
+    @ScaledMetric(relativeTo: .body) private var bodySize = OpenClawChatTypography.transcriptWorkSize
 
     init(icon: Icon, title: String, chevron: Angle? = nil, detail: String? = nil, marksFailure: Bool = false) {
         self.icon = icon
@@ -284,7 +284,7 @@ private struct ChatDelegatedLine: View {
                     .layoutPriority(1)
                 }
             }
-            .font(OpenClawChatTypography.transcriptBody)
+            .font(OpenClawChatTypography.transcriptWork)
         }
         .foregroundStyle(Color(uiColor: .secondaryLabel))
         .chatActionRow()

@@ -118,7 +118,7 @@ struct ChatRowSpacing {
         if cell.group.runID == nil, case let .row(.message(message))? = cell.part,
            message.role == "assistant", message.isForwardedTurnBoundary
         {
-            return 0
+            return cell.position > 0 ? OpenClawChatView.Layout.messageSpacing : 0
         }
         guard cell.position > 0 else { return Self.firstTop }
         let previous = self.cells[cell.position - 1]
@@ -126,7 +126,7 @@ struct ChatRowSpacing {
         if before == after, before != "unattributed" { return before == "agent" ? Self.half : 3 }
         let frames = (previous.group.runID != nil ? Self.runFrameInset : 0) +
             (cell.group.runID != nil ? Self.runFrameInset : 0)
-        return 18 - Self.half - frames
+        return 24 - Self.half - frames
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {
