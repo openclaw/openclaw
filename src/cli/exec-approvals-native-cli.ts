@@ -2,7 +2,6 @@ import type { Command } from "commander";
 import { validateExecApprovalsNativeRequest } from "../../packages/gateway-protocol/src/index.js";
 import { parsePersistedExecApprovals } from "../infra/exec-approvals-config.js";
 import { defaultRuntime } from "../runtime.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { formatCliError, readStdin } from "./exec-approvals-cli.shared.js";
 import {
   commitNativeExecLocal,
@@ -24,19 +23,18 @@ export function registerNativeExecApprovalsCli(approvals: Command): void {
         if (!validateExecApprovalsNativeRequest(input)) {
           throw new Error("Invalid native exec approval owner request.");
         }
-        const lockTimeoutMs = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS;
         let result;
         if (input.operation === "get") {
-          result = await loadSnapshotLocal(lockTimeoutMs);
+          result = await loadSnapshotLocal();
         } else if (input.operation === "set") {
           const policy = parsePersistedExecApprovals(JSON.stringify(input.file));
           if (!policy.ok) {
             throw new Error(`Invalid native exec approval policy: ${policy.error}`);
           }
-          result = await saveSnapshotLocal(policy.value, input.baseHash, lockTimeoutMs);
+          result = await saveSnapshotLocal(policy.value, input.baseHash);
         } else {
           const { operation: _operation, ...authorization } = input;
-          result = await commitNativeExecLocal(authorization, lockTimeoutMs);
+          result = await commitNativeExecLocal(authorization);
         }
         defaultRuntime.writeJson(result, 0);
       } catch (error) {

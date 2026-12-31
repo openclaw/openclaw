@@ -517,15 +517,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   it.each([
     [
       "cwd-unavailable",
-      "SYSTEM_RUN_DENIED",
       "Working directory does not exist, is inaccessible, or is not a directory.",
     ],
     [
       "approval-store-unavailable",
-      "UNAVAILABLE",
-      "Exec policy unavailable: The local approval helper timed out after 60 seconds (get).",
+      "SYSTEM_RUN_DENIED: Exec policy unavailable: The local approval helper timed out after 60 seconds (get).",
     ],
-  ] as const)("reports %s before execution", async (reason, code, message) => {
+  ] as const)("reports %s before execution", async (reason, message) => {
     const result = await runMac({
       runViaResponse: {
         ok: false,
@@ -535,7 +533,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectExecDeniedEvent(result.sendNodeEvent, reason);
     expect(invokeResult(result.sendInvokeResult)).toMatchObject({
       ok: false,
-      error: { code, message },
+      error: { code: "SYSTEM_RUN_DENIED", message },
     });
     expect(result.runCommand).not.toHaveBeenCalled();
   });

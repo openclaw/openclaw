@@ -18,10 +18,9 @@ import { runWithLocalStateOwner } from "./local-state-owner.js";
 
 type LocalExecApprovalsSnapshot = Pick<ExecApprovalsSnapshot, "path" | "exists" | "hash" | "file">;
 
-export function loadSnapshotLocal(lockTimeoutMs?: number): Promise<LocalExecApprovalsSnapshot> {
+export function loadSnapshotLocal(): Promise<LocalExecApprovalsSnapshot> {
   return runWithLocalStateOwner({
     method: "exec.approvals.get",
-    lockTimeoutMs,
     params: {},
     target: "default exec approvals",
     databaseEngine: "configured",
@@ -46,7 +45,6 @@ export function loadSnapshotLocal(lockTimeoutMs?: number): Promise<LocalExecAppr
 export function saveSnapshotLocal(
   file: ExecApprovalsFile,
   baseHash: string,
-  lockTimeoutMs?: number,
 ): Promise<LocalExecApprovalsSnapshot> {
   const legacyAgentError = getLegacyExecApprovalsAgentError(file);
   if (legacyAgentError) {
@@ -55,7 +53,6 @@ export function saveSnapshotLocal(
   const normalized = normalizeExecApprovals(file);
   return runWithLocalStateOwner({
     method: "exec.approvals.set",
-    lockTimeoutMs,
     params: { file: normalized, baseHash },
     target: "default exec approvals",
     databaseEngine: "configured",
@@ -82,11 +79,9 @@ export function saveSnapshotLocal(
 
 export function commitNativeExecLocal(
   input: NativeExecAuthorization,
-  lockTimeoutMs: number,
 ): Promise<{ authorized: true }> {
   return runWithLocalStateOwner({
     method: "exec.approvals.native.commit",
-    lockTimeoutMs,
     params: input,
     target: "native exec authorization",
     databaseEngine: "configured",

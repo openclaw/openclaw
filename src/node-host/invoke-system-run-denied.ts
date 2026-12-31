@@ -12,6 +12,7 @@ export type SystemRunDeniedReason =
   | "approval-required"
   | "auto-review-denied"
   | "approval-state-write-failed"
+  | "approval-read-failed"
   | "approval-store-unavailable"
   | "allowlist-miss"
   | "execution-plan-miss"
@@ -23,7 +24,7 @@ export type SystemRunDeniedReason =
   | "permission:screenRecording";
 
 const transportErrorCodes: Partial<Record<SystemRunDeniedReason, string>> = {
-  "approval-store-unavailable": "UNAVAILABLE",
+  "approval-read-failed": "APPROVAL_READ_FAILED",
   "companion-unavailable": "UNAVAILABLE",
   timeout: "TIMEOUT",
   "response-lost": "UNKNOWN",
@@ -34,6 +35,7 @@ export function normalizeDeniedReason(reason: string | null | undefined): System
   switch (reason) {
     case "security=deny":
     case "approval-required":
+    case "approval-read-failed":
     case "approval-store-unavailable":
     case "allowlist-miss":
     case "execution-plan-miss":

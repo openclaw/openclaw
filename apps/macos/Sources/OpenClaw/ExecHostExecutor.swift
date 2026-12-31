@@ -32,7 +32,7 @@ enum ExecHostExecutor {
             return self.errorResponse(
                 code: "UNAVAILABLE",
                 message: reason,
-                reason: "approval-store-unavailable")
+                reason: "approval-read-failed")
         }
         let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
             context.allowlistResolutions + [ExecCommandResolution.resolve(
@@ -141,7 +141,7 @@ enum ExecHostExecutor {
         if case let .failure(error) = await ExecApprovalsStore.commitExecution(executionCommit) {
             return self.errorResponse(
                 code: "UNAVAILABLE",
-                message: error.localizedDescription,
+                message: "SYSTEM_RUN_DENIED: \(error.localizedDescription)",
                 reason: "approval-store-unavailable")
         }
 
