@@ -43,13 +43,13 @@ extension OpenClawChatViewModel {
     }
 
     var canChooseSendMode: Bool {
-        !self.usesSuggestionComposer && self.hasBlockingRunActivity && self.canSend &&
+        !self.usesSuggestionComposer && self.sendsFollowUp && self.canSend &&
             !Self.isSlashCommandDraft(self.input.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     var sendModeChoices: [OpenClawChatQueueMode] {
         guard self.canChooseSendMode else { return [] }
-        switch defaultFollowUpMode?.rawValue ?? currentSessionEntry()?.effectiveQueueMode {
+        switch defaultFollowUpMode?.rawValue ?? activeSessionEntry()?.effectiveQueueMode {
         case "steer": return [.followup]
         case "followup": return [.steer]
         // Other Gateway modes and older Gateways do not have a single opposite.
@@ -62,8 +62,16 @@ extension OpenClawChatViewModel {
         return !trimmed.isEmpty || !self.composerAttachments.isEmpty
     }
 
+    var sendsFollowUp: Bool {
+        self.hasBlockingRunActivity || self.outbox != nil && self.awaitsPromisedResult
+    }
+
     var hasBlockingRunActivity: Bool {
-        pendingRunCount > 0 || self.hasAdvertisedLiveRun ||
+        self.hasPendingRunActivity && !self.hasOnlyHeldRuns
+    }
+
+    var hasPendingRunActivity: Bool {
+        pendingRunCount > 0 || !self.liveAdvertisedRunIDs.isEmpty ||
             hasActiveSessionRunWithoutChatSnapshot || isSwitchingSessionBranch
     }
 
@@ -76,7 +84,7 @@ extension OpenClawChatViewModel {
     }
 
     var hasAbortableRun: Bool {
-        !self.abortableRunIDs.isEmpty
+        !self.abortableRunIDs.isEmpty && !self.hasOnlyHeldRuns
     }
 
     /// Runs known to be replying. Nil when queued inputs may be advertised too and nothing seen here
@@ -165,7 +173,7 @@ extension OpenClawChatViewModel {
             trimmed: text.trimmingCharacters(in: .whitespacesAndNewlines),
             session: session,
             replyTarget: nil,
-            queueMode: self.hasBlockingRunActivity ? self.defaultFollowUpMode : nil,
+            queueMode: self.sendsFollowUp ? self.defaultFollowUpMode : nil,
             composerSessionKey: self.visibleComposerKey,
             composerRevision: self.composerRevision(for: session.key),
             optimisticMessageID: nil,
@@ -505,9 +513,10 @@ extension OpenClawChatViewModel {
                     durationSeconds: tile.durationSeconds)
             }
         self.optimisticSendMessageID = messageID
-        let mode = draft.queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
+        let mode = draft.queueMode?.rawValue ?? self.activeSessionEntry()?.effectiveQueueMode
         let outboxBacklog = mode != "steer" && mode != "interrupt" &&
             self.outboxStatesByMessageID.values.contains { !$0.isFailed }
+        self.optimisticSendQueueMode = draft.queueMode
         self.optimisticSendWaitsForReply = outbox != nil &&
             (!healthOK || outboxBacklog || self.sendWaitsForReply(runID: draft.sendID, queueMode: draft.queueMode))
         appendMessage(OpenClawChatMessage(
@@ -656,7 +665,7 @@ extension OpenClawChatViewModel {
             session: currentSessionSnapshot(),
             replyTarget: Self.isSlashCommandDraft(trimmed) ? nil : replyTarget,
             queueMode: queueMode ?? (
-                self.hasBlockingRunActivity && self.canSendDuringRun && !Self.isSlashCommandDraft(trimmed)
+                self.sendsFollowUp && self.canSendDuringRun && !Self.isSlashCommandDraft(trimmed)
                     ? defaultFollowUpMode : nil),
             composerSessionKey: visibleComposerKey,
             composerRevision: composerRevision(for: sessionKey),
@@ -749,7 +758,7 @@ extension OpenClawChatViewModel {
         // session-scoped: other sessions are separate conversations with no
         // ordering contract.
         if outbox != nil,
-           draft.queueMode != nil || self.hasBlockingRunActivity ||
+           draft.queueMode != nil || self.sendsFollowUp ||
            self.unappliedNewChatDraft(for: draft.session)?.settings ?? .init() != .init() ||
            shouldPersistAttachmentDraft || mustPreserveOutboxOrder
         {

@@ -13,7 +13,10 @@ import {
   resolveChannelResetConfig,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { ResolvedSlackAccount } from "../../accounts.js";
+import { SLACK_READ_TIMEOUT_MS } from "../../client-options.js";
+import { createSlackLookupClient } from "../../client.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { resolveSlackUserAllowed } from "../allow-list.js";
 import type { SlackMonitorContext } from "../context.js";
@@ -265,10 +268,11 @@ export async function resolveSlackThreadContextData(params: {
   if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
     const currentBotRootTs = starter?.ts ?? params.threadTs;
     let historyOmitted = false;
-    const threadHistory = await resolveSlackThreadHistory({
+    const threadClient = params.eventScope?.client ?? params.ctx.app.client;
+    const historyRequest: Parameters<typeof resolveSlackThreadHistory>[0] = {
       channelId: params.message.channel,
       threadTs: params.threadTs,
-      client: params.eventScope?.client ?? params.ctx.app.client,
+      client: threadClient,
       currentMessageTs: params.message.ts,
       limit: threadInitialHistoryLimit,
       excludedMessageIds: params.excludedMessageIds,
@@ -286,7 +290,8 @@ export async function resolveSlackThreadContextData(params: {
           "Slack automatic thread history omitted",
         );
       },
-    });
+    };
+    const threadHistory = await resolveSlackThreadHistory(historyRequest);
     if (historyOmitted && !includeRoomBotRoot) {
       return readThreadContextData();
     }
@@ -425,11 +430,11 @@ export async function resolveSlackThreadContextData(params: {
 
       const historyParts: Array<{
         body: string;
-        messageId: string | undefined;
+        entry: SlackThreadStarter;
+        format: (body: string) => string;
         retained: boolean;
         hasMedia: boolean;
       }> = [];
-      let formatStarter: ((body: string) => string) | undefined;
       const resolveHistoryMedia =
         params.historyLimit !== undefined &&
         params.ctx.threadHistoryScope === "thread" &&
@@ -468,10 +473,7 @@ export async function resolveSlackThreadContextData(params: {
         );
         const excluded = excludedBotRootTs !== undefined && historyMsg.ts === excludedBotRootTs;
         const retained = !excluded && Boolean(hasMedia || remainingMessageIds?.has(historyMsg.ts));
-        historyParts.push({ body: formatted, messageId: historyMsg.ts, retained, hasMedia });
-        if (!excluded && historyMsg.ts === params.threadTs) {
-          formatStarter = format;
-        }
+        historyParts.push({ body: formatted, entry: historyMsg, format, retained, hasMedia });
       }
       if (historyParts.length > 0) {
         threadHistoryBody = historyParts.map((part) => part.body).join("\n\n");
@@ -483,33 +485,61 @@ export async function resolveSlackThreadContextData(params: {
         }
         if (params.forceInitialHistory) {
           renderQueuedHistory = async (text, signal) => {
-            const remaining = await filterAnsweredHistory(visibleThreadHistory, (entry) =>
-              entry.ts === params.threadTs && typeof text === "string" ? text : historyBody(entry),
+            const refreshSignal = AbortSignal.any([
+              signal,
+              AbortSignal.timeout(SLACK_READ_TIMEOUT_MS),
+            ]);
+            const remaining = await racePromiseWithAbortSignal(
+              () => filterAnsweredHistory(visibleThreadHistory, historyBody),
+              refreshSignal,
             ).catch(() => undefined);
             signal.throwIfAborted();
+            const token = threadClient.token?.trim();
+            const latestHistory =
+              token && visibleThreadHistory.some((entry) => entry.ts !== params.threadTs)
+                ? await racePromiseWithAbortSignal(
+                    () =>
+                      resolveSlackThreadHistory({
+                        ...historyRequest,
+                        assertCurrent: () => refreshSignal.throwIfAborted(),
+                        client: createSlackLookupClient(token, {
+                          fetch: params.ctx.app.webClientOptions?.fetch,
+                          slackApiUrl: threadClient.slackApiUrl,
+                          teamId: params.eventScope?.teamId ?? params.ctx.teamId,
+                        }),
+                      }),
+                    refreshSignal,
+                  ).catch(() => [])
+                : [];
+            signal.throwIfAborted();
+            const latestById = new Map(latestHistory.map((entry) => [entry.ts, entry]));
+            const readBody = (entry: SlackThreadStarter) => {
+              if (entry.ts === params.threadTs) {
+                return typeof text === "string" ? text : historyBody(entry);
+              }
+              const latest = latestById.get(entry.ts);
+              return latest && latest.userId === entry.userId && latest.botId === entry.botId
+                ? latest.text
+                : historyBody(entry);
+            };
             const remainingIds = remaining && new Set(remaining.map((entry) => entry.messageId));
             return (
               historyParts
                 .flatMap((part) => {
-                  if (part.messageId === params.threadTs && formatStarter) {
-                    const edited = typeof text === "string" && text !== starter?.text;
-                    if (
-                      text === null ||
-                      (!part.retained && !edited) ||
-                      (!part.hasMedia && remainingIds?.has(part.messageId) === false)
-                    ) {
-                      return [];
-                    }
-                    return [
-                      text === undefined || text === starter?.text
-                        ? part.body
-                        : formatStarter(text),
-                    ];
+                  const isStarter = part.entry.ts === params.threadTs;
+                  const body = readBody(part.entry);
+                  const edited = isStarter
+                    ? typeof text === "string" && text !== starter?.text
+                    : body !== historyBody(part.entry);
+                  if (
+                    (excludedBotRootTs !== undefined && part.entry.ts === excludedBotRootTs) ||
+                    (isStarter && text === null) ||
+                    (!part.retained && !edited) ||
+                    (!part.hasMedia && !edited && remainingIds?.has(part.entry.ts) === false)
+                  ) {
+                    return [];
                   }
-                  return part.retained &&
-                    (part.hasMedia || remainingIds?.has(part.messageId) !== false)
-                    ? [part.body]
-                    : [];
+                  return [edited ? part.format(body) : part.body];
                 })
                 .join("\n\n") || null
             );

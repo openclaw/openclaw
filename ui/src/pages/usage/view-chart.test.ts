@@ -328,6 +328,31 @@ describe("DailyChartCompact", () => {
     expect(all.getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("clears Today at UTC midnight without moving the selected dates", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-05-14T23:59:45.000Z"));
+    const { usage, onDatesChange } = usageState({ timeZone: "utc" });
+    const { container } = mountView(() => renderUsage(usage));
+    try {
+      const today = container.querySelector<HTMLButtonElement>(".usage-presets button")!;
+      today.click();
+      flush();
+      expect(today.getAttribute("aria-pressed")).toBe("true");
+      vi.advanceTimersByTime(60_000);
+      flush();
+      expect(today.getAttribute("aria-pressed")).toBe("false");
+      expect(onDatesChange).toHaveBeenCalledTimes(1);
+      today.click();
+      flush();
+      expect(onDatesChange).toHaveBeenLastCalledWith({
+        startDate: "2026-05-15",
+        endDate: "2026-05-15",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a range preset focused while applying its dates", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-05-14T12:00:00.000Z"));

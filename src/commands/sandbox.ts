@@ -184,10 +184,16 @@ export async function sandboxRecreateCommand(
   },
   runtime: RuntimeEnv,
 ): Promise<void> {
-  if (opts.runtime !== undefined && !opts.runtime.trim()) {
-    runtime.error("--runtime requires a non-empty name.");
-    runtime.exit(1);
-    return;
+  for (const [flag, value] of [
+    ["--runtime", opts.runtime],
+    ["--session", opts.session],
+    ["--agent", opts.agent],
+  ] as const) {
+    if (value !== undefined && !value.trim()) {
+      runtime.error(`${flag} must not be blank.`);
+      runtime.exit(1);
+      return;
+    }
   }
   if (
     opts.originalDockerDaemon !== undefined &&

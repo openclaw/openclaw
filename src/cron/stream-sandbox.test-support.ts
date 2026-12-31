@@ -17,7 +17,6 @@ export function makeCronStreamSandboxTarget(
     workspaceAccess: "rw",
     containerWorkdir: "/workspace",
     configLabel: "sandbox-config-v1",
-    operatorSource: { kind: "gateway", snapshot: makeCronStreamOperatorSnapshot() },
     ...overrides,
   };
 }
