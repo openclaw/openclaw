@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   type CommandPaletteItem,
   filterCommandPaletteItems,
@@ -108,4 +108,131 @@ it("keeps a named setting before the catalog cap excludes loose matches", () => 
   const items = mergeCommandPaletteItems(commands, []);
   expect(items[0]?.id).toBe("named");
   expect(items.filter((item) => catalogItems.some(({ id }) => id === item.id))).toHaveLength(10);
+});
+
+it("preserves exact rank and stable label order across >10 ties, NFC/NFD queries, and mutated items", () => {
+  const catalogItems: CommandPaletteItem[] = [
+    {
+      id: "nfd-cafe",
+      label: "Cafe\u0301 settings",
+      icon: "settings",
+      category: "settings",
+      action: "nav:cafe",
+    },
+    ...Array.from({ length: 15 }, (_, index) => ({
+      id: `sub-${index}`,
+      label: `Run ${String(15 - index).padStart(2, "0")} alpha`,
+      icon: "settings" as const,
+      category: "settings" as const,
+      action: `nav:sub-${index}`,
+    })),
+    {
+      id: "tie-first",
+      label: "Alpha",
+      icon: "settings",
+      category: "settings",
+      action: "nav:tie-1",
+    },
+    {
+      id: "tie-second",
+      label: "Alpha",
+      icon: "settings",
+      category: "settings",
+      action: "nav:tie-2",
+    },
+    {
+      id: "prefix-a",
+      label: "Alpha beta",
+      icon: "settings",
+      category: "settings",
+      action: "nav:prefix-a",
+    },
+    {
+      id: "model-hit",
+      label: "Workspace",
+      primaryModel: "alpha-pro",
+      icon: "settings",
+      category: "models",
+      action: "nav:model",
+    },
+  ];
+  const nfcResult = filterCommandPaletteItems({
+    query: "caf\u00e9",
+    includeSlashCommands: false,
+    catalogItems,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  expect(nfcResult.named.map((item) => item.id)).toEqual(["nfd-cafe"]);
+
+  const alphaResult = filterCommandPaletteItems({
+    query: "alpha",
+    includeSlashCommands: false,
+    catalogItems,
+    desktopAvailable: false,
+    custodianAvailable: false,
+    primaryModelSearch: true,
+  });
+  expect(alphaResult.named.map((item) => item.id)).toEqual([
+    "tie-first",
+    "tie-second",
+    "prefix-a",
+    "sub-14",
+    "sub-13",
+    "sub-12",
+    "sub-11",
+    "sub-10",
+    "sub-9",
+    "sub-8",
+  ]);
+  expect(alphaResult.more).toEqual([]);
+
+  // Mutating an item label invalidates its cached normalized search fields
+  catalogItems[0]!.label = "Renamed target";
+  const mutatedResult = filterCommandPaletteItems({
+    query: "renamed",
+    includeSlashCommands: false,
+    catalogItems,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  expect(mutatedResult.named.map((item) => item.id)).toEqual(["nfd-cafe"]);
+});
+
+it("caches Unicode NFC normalization across repeated keystrokes on large catalogs", () => {
+  const catalogItems: CommandPaletteItem[] = Array.from({ length: 500 }, (_, index) => ({
+    id: `item-${index}`,
+    label: `Tool ${index} command`,
+    description: `Runs workflow ${index}`,
+    searchText: `alias-${index}`,
+    primaryModel: "gpt-default",
+    icon: "settings",
+    category: "skills",
+    action: `skill:${index}`,
+  }));
+  // Prime cache
+  filterCommandPaletteItems({
+    query: "t",
+    includeSlashCommands: false,
+    catalogItems,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  const normalizeSpy = vi.spyOn(String.prototype, "normalize");
+  try {
+    for (const query of ["to", "too", "tool", "tool 42"]) {
+      const result = filterCommandPaletteItems({
+        query,
+        includeSlashCommands: false,
+        catalogItems,
+        desktopAvailable: false,
+        custodianAvailable: false,
+      });
+      expect(result.named.length).toBeGreaterThan(0);
+    }
+    // Only the 4 query strings + small static base item set should normalize, not 500 * 4 * 4 = 8,000 calls
+    expect(normalizeSpy.mock.calls.length).toBeLessThan(120);
+  } finally {
+    normalizeSpy.mockRestore();
+  }
 });
