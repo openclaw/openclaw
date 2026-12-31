@@ -277,7 +277,7 @@ it.each([
   "inactive client",
   "unready account",
   "paused work",
-  "missing method",
+  "missing hello",
   "blocked participation",
   "detached pane",
 ] as const)("keeps local Retry verification fenced for a %s", async (boundary) => {
@@ -314,8 +314,8 @@ it.each([
     vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
   } else if (boundary === "paused work") {
     host.gatewayWorkPaused = true;
-  } else if (boundary === "missing method") {
-    host.hello = gatewayHelloForMethods([], ["operator.read"]);
+  } else if (boundary === "missing hello") {
+    host.hello = null;
     publish({ ...gateway.snapshot, hello: host.hello });
   } else if (boundary === "blocked participation") {
     host.sessionsResult = {
@@ -750,6 +750,83 @@ it.each([
       expect(removeQueuedMessage(replacement, row!.id, { discard: true })).toBe("removed");
     }
     expect(canReloadControlUiDocument()).toBe(true);
+    expect(host.request).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["reconnect", "operator.read", ["chat.history"]],
+  ["reconnect", "operator.write", []],
+  ["replacement pane", "operator.read", []],
+  ["replacement pane", "operator.write", ["chat.history"]],
+] as const)(
+  "settles local Retry with partial methods after %s (%s)",
+  async (transition, permission, methods) => {
+    const { host, owner, failed, gateway, publish, detach, scope } = failedRetryFixture();
+    const recover = interruptQueueReadback(host, failed.text);
+    await retryQueuedChatMessage(host, failed.id, { source: "user" });
+    expect(owner.admissions.pending(failed.id)).toBeDefined();
+    expect(canReloadControlUiDocument()).toBe(false);
+    host.connectionEpoch += 1;
+    host.chatMessage = "Unrelated draft";
+    const pane =
+      transition === "replacement pane"
+        ? makeChatHost({
+            client: createTestGatewayClient(host.request),
+            settings: host.settings,
+            outboxRecovery: host.outboxRecovery,
+            sessionKey: scope.sessionKey,
+            chatMessage: "Unrelated draft",
+          })
+        : host;
+    if (pane !== host) {
+      detach();
+      expect(chatOutboxOwner(pane)).toBe(owner);
+      onTestFinished(owner.subscribe(pane));
+      noteRecoveryPane(pane, owner);
+    }
+    onTestFinished(() => {
+      recover();
+      pane.hello = sessionMutationGatewayHello();
+      publish({ ...gateway.snapshot, client: pane.client, hello: pane.hello });
+      owner.syncHost(pane);
+      removeQueuedMessage(pane, failed.id, { discard: true });
+    });
+    pane.hello = null;
+    publish({ ...gateway.snapshot, client: pane.client, hello: null });
+    recover();
+    const key = storageTargetForComposer(pane).key;
+    const stored = sessionStorage.getItem(key);
+    expect(stored).not.toBeNull();
+    const write = vi.spyOn(sessionStorage, "setItem");
+    owner.syncHost(pane);
+    expect(owner.admissions.pending(failed.id)).toBeDefined();
+    expect(canReloadControlUiDocument()).toBe(false);
+    expect(host.request).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    pane.hello = gatewayHelloForMethods(methods, [permission]);
+    publish({ ...gateway.snapshot, hello: pane.hello });
+    owner.syncHost(pane);
+    expect(owner.admissions.pending(failed.id)).toBeUndefined();
+    expect(owner.admissions.hasWaitingInput).toBe(false);
+    expect(owner.failedDraft(failed.id)).toBeUndefined();
+    expect(canReloadControlUiDocument()).toBe(true);
+    expect(pane.chatQueue).toMatchObject([
+      { id: failed.id, text: failed.text, sendRunId: failed.sendRunId, sendState: "failed" },
+    ]);
+    expect(sessionStorage.getItem(key)).toBe(stored);
+    expect(pane.chatMessage).toBe("Unrelated draft");
+    expect(host.request).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    if (permission === "operator.read") {
+      await retryQueuedChatMessage(pane, failed.id, { source: "user" });
+      expect(host.request).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem(key)).toBe(stored);
+    }
+    expect(removeQueuedMessage(pane, failed.id, { discard: true })).toBe("removed");
+    expect(listStoredChatOutboxes(pane)).toEqual([]);
+    expect(pane.chatQueue).toEqual([]);
     expect(host.request).not.toHaveBeenCalled();
   },
 );

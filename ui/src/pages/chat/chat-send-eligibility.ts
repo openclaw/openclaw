@@ -1,11 +1,7 @@
 import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
-import {
-  readSessionMethodAccess,
-  readSessionMethodScopeAccess,
-} from "../../lib/session-method-access.ts";
+import { readSessionMethodScopeAccess } from "../../lib/session-method-access.ts";
 import {
   visibleDeliverySessionMatches,
   visibleSessionMatches,
@@ -40,7 +36,7 @@ function chatSaveContext(
       pane.gatewayWorkPaused ||
       pane.client?.recoveryScopeReady !== true ||
       snapshot.phase !== "connected" ||
-      isGatewayMethodAdvertised(snapshot, "chat.send") !== true ||
+      !snapshot.hello ||
       (session && sessionParticipationBlocked(session)))
   ) {
     return undefined;
@@ -65,7 +61,7 @@ export function canVerifyChatSave(
   return (
     context !== undefined &&
     (originalConnection ||
-      readSessionMethodAccess(context.snapshot, {
+      readSessionMethodScopeAccess(context.snapshot.hello?.auth, {
         method: "chat.send",
         requiredScope: "operator.write",
         sessionScope: true,

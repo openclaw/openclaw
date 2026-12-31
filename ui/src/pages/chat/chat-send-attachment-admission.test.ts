@@ -3077,8 +3077,9 @@ it.each(["committed", "missing"] as const)(
     expect(wire()).toEqual([]);
     expect(activeQueuedMessageEdit(next)).toBeNull();
     next.sessionKey = host.sessionKey;
-    for (const hello of [null, gatewayHelloForMethods([])]) {
-      next.hello = hello;
+    for (const connected of [false, true]) {
+      next.connected = connected;
+      next.hello = connected ? null : gatewayHelloForMethods([]);
       await drain();
       expect(wire()).toEqual([]);
       expect(activeQueuedMessageEdit(next)).toBeNull();
@@ -6315,5 +6316,154 @@ it.each(["caption", "reply", "mentions", "file", "goal", "detached"] as const)(
       listStoredChatOutboxes(host).flatMap(({ queue }) => queue.map((item) => item.text)),
     ).toEqual(["Waiting text"]);
     expect(host.request).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["same-account reconnect", "replacement pane"] as const)(
+  "settles ordinary Send with partial methods after a %s",
+  async (scenario) => {
+    const { host, owner, wire, dataUrls, recover, followUp, hold } = await uncertainFollowUp();
+    host.connectionEpoch += 1;
+    let next: Parameters<typeof resumeStoredChatOutboxes>[0] = host;
+    if (scenario === "replacement pane") {
+      expectDefined(host.client, "submitting client").retireOfflineRecoveryScope();
+      next = makeChatHost({
+        client: createTestGatewayClient(host.request),
+        settings: host.settings,
+        sessionKey: host.sessionKey,
+        currentSessionId: host.currentSessionId,
+        chatMessage: "Replacement draft",
+      });
+      expect(chatOutboxOwner(next)).toBe(owner);
+      onTestFinished(owner.subscribe(next));
+    }
+    next.hello = gatewayHelloForMethods(["chat.history"], ["operator.read"]);
+    onTestFinished(() => {
+      recover();
+      next.hasPendingInitialTurn = () => true;
+      next.hello = sessionMutationGatewayHello();
+      owner.syncHost(next);
+      for (const item of next.chatQueue) {
+        removeQueuedMessage(next, item.id, { discard: true });
+      }
+    });
+    recover();
+    hold(false);
+    next.chatRunId = null;
+    const saved = listStoredChatOutboxes(next).flatMap(({ queue }) => queue);
+    expect(saved.map(({ text }) => text)).toEqual(["Read the file", "Then summarize"]);
+    expect(owner.admissions.pending(followUp.id)).toBeDefined();
+    const settingsWrites = host.request.mock.calls.filter(
+      ([method]) => method === "sessions.patch",
+    ).length;
+    const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    await drain();
+    expect(owner.admissions.pending(followUp.id)).toBeUndefined();
+    expect(owner.admissions.hasWaitingInput).toBe(false);
+    expect(wire()).toEqual([]);
+    expect(host.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+      settingsWrites,
+    );
+    expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toMatchObject(saved);
+    await expectPayload(next, saved[0], [dataUrls[0]!]);
+    expect(next.chatMessage).toBe(
+      scenario === "replacement pane" ? "Replacement draft" : "Newer draft",
+    );
+    next.hello = gatewayHelloForMethods([], ["operator.write"]);
+    await drain();
+    await drain();
+    expect(wire().map(({ message, idempotencyKey }) => [message, idempotencyKey])).toEqual(
+      saved.map(({ text, sendRunId }) => [text, sendRunId]),
+    );
+    expect(wire()[0]?.attachments).toMatchObject([{ content: dataUrls[0]!.split(",")[1] }]);
+    expect(owner.allItems(next)).toEqual([]);
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(next.chatMessage).toBe(
+      scenario === "replacement pane" ? "Replacement draft" : "Newer draft",
+    );
+  },
+);
+
+it.each(["committed", "missing", "revised"] as const)(
+  "recovers a correction with partial methods after replacement: %s",
+  async (outcome) => {
+    const { host, wire, owner, failed, correction, recover, detach } = await failedTextEdit(
+      outcome === "missing",
+    );
+    const revised = "Later correction";
+    if (outcome === "revised") {
+      expect(updateQueuedMessageEdit(host, revised)).toBe(true);
+    }
+    detach();
+    expectDefined(host.client, "submitting client").retireOfflineRecoveryScope();
+    const next = makeChatHost({
+      client: createTestGatewayClient(host.request),
+      settings: host.settings,
+      sessionKey: host.sessionKey,
+      chatMessage: "Another draft",
+      hello: gatewayHelloForMethods(["chat.history"], ["operator.read"]),
+    });
+    expect(chatOutboxOwner(next)).toBe(owner);
+    onTestFinished(owner.subscribe(next));
+    onTestFinished(() => {
+      recover();
+      next.hasPendingInitialTurn = () => true;
+      next.sessionsResult = null;
+      next.hello = sessionMutationGatewayHello();
+      owner.syncHost(next);
+      cancelQueuedMessageEdit(next);
+      for (const item of next.chatQueue) {
+        removeQueuedMessage(next, item.id, { discard: true });
+      }
+    });
+    recover();
+    const saved = listStoredChatOutboxes(next).flatMap(({ queue }) => queue);
+    const settingsWrites = host.request.mock.calls.filter(
+      ([method]) => method === "sessions.patch",
+    ).length;
+    const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    await drain();
+    expect(wire()).toEqual([]);
+    expect(activeQueuedMessageEdit(next)).toBeNull();
+    expect(owner.admissions.hasWaitingInput).toBe(outcome !== "committed");
+    expect(owner.failedDraft(failed.id)?.draftText).toBe(
+      outcome === "committed" ? undefined : "Original text",
+    );
+    expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toMatchObject(saved);
+    next.hello = gatewayHelloForMethods([], ["operator.write"]);
+    next.sessionsResult = sessionsResult([
+      sessionRow(next.sessionKey, { sharingRole: "viewer", invitedAccess: "read" }),
+    ]);
+    await drain();
+    expect(wire()).toEqual([]);
+    expect(activeQueuedMessageEdit(next)).toBeNull();
+    expect(owner.admissions.hasWaitingInput).toBe(outcome !== "committed");
+    expect(host.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+      settingsWrites,
+    );
+    expect(listStoredChatOutboxes(next).flatMap(({ queue }) => queue)).toMatchObject(saved);
+    expect(next.chatMessage).toBe("Another draft");
+    expect(host.chatMessage).toBe("Newer draft");
+    next.sessionsResult = null;
+    await drain();
+    if (outcome === "committed") {
+      expect(wire()).toMatchObject([{ message: correction, idempotencyKey: saved[0]?.sendRunId }]);
+    } else {
+      expect(wire()).toEqual([]);
+      const edit = expectDefined(activeQueuedMessageEdit(next), "recovered correction");
+      expect(edit.id).toBe(outcome === "missing" ? failed.id : saved[0]?.id);
+      expect(edit.draftText).toBe(outcome === "missing" ? correction : revised);
+      await handleSendChat(next, edit.draftText, { resumeQueuedMessageEditId: edit.id });
+    }
+    await drain();
+    expect(wire().map(({ message }) => message)).toEqual([
+      outcome === "revised" ? revised : correction,
+    ]);
+    expect(owner.admissions.hasWaitingInput).toBe(false);
+    expect(owner.failedDraft(failed.id)).toBeUndefined();
+    expect(next.chatQueue.map(({ text }) => text)).toEqual(["Missing upload"]);
+    expect(listStoredChatOutboxes(next)).toEqual([]);
+    expect(next.chatMessage).toBe("Another draft");
+    expect(host.chatMessage).toBe("Newer draft");
   },
 );
