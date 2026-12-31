@@ -39,6 +39,17 @@ import {
 } from "./session-transcript-reconcile.js";
 import { useReconcileWorkerObserver } from "./session-transcript-reconcile.test-support.js";
 
+const gatewayYield = vi.hoisted(() => ({ wait: async () => {} }));
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...actual,
+    setImmediate: async (value?: unknown) => {
+      await gatewayYield.wait();
+      return await actual.setImmediate(value);
+    },
+  };
+});
 vi.mock("node:worker_threads", async () =>
   (await import("./session-transcript-reconcile.test-support.js")).createObservedWorkerThreads(),
 );
@@ -239,27 +250,31 @@ it("reconciles a dirty projection while the parent retains serving Gateway owner
   }
 }, 30_000);
 
-it("finishes a rebuild that keeps advancing past the stall deadline", async () => {
-  const { stateDir, options } = fixture("slow-commits");
+it("finishes a rebuild whose cleanup and saves each outlast the stall deadline", async () => {
+  const { stateDir, options } = fixture("slow-writes");
+  const total = 1_100;
   try {
-    await seed(options, "slow-commits", "still advancing");
+    await persistSessionTranscriptTurn(
+      { ...options, sessionId: "slow-writes", sessionKey: "agent:main:slow-writes" },
+      {
+        messages: Array.from({ length: total }, (_, index) => ({
+          eventId: `message-${index}`,
+          message: { role: "user", content: "still advancing" },
+        })),
+        touchSessionEntry: false,
+      },
+    );
+    await waitForReconcile(options);
     const { database } = await openDirtyDatabase(options);
-    observer.onTask = ({ port }) => {
-      const post = port.postMessage.bind(port);
-      port.postMessage = (message: unknown, transferList) =>
-        void vi
-          .advanceTimersByTimeAsync(70_000)
-          .then(() =>
-            post(message, Array.isArray(transferList) ? { transfer: transferList } : transferList),
-          );
-    };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    gatewayYield.wait = async () => void (await vi.advanceTimersByTimeAsync(70_000));
     await expectReconciled(options, 1);
-    vi.useRealTimers();
-    expectFts(database, "seed", "still advancing");
+    expect(
+      database.db.prepare("SELECT count(*) AS rows FROM session_transcript_fts").get(),
+    ).toEqual({ rows: total });
   } finally {
+    gatewayYield.wait = async () => {};
     vi.useRealTimers();
-    observer.onTask = undefined;
     await cleanup(stateDir);
   }
 }, 30_000);
@@ -343,6 +358,8 @@ it.each(["complete", "native-exit", "pool-timeout", "task-timeout", "stalled-ret
   "joins transcript lease settlement before closing an agent (%s)",
   async (ending) => {
     const { stateDir, env, options } = fixture("agent-close");
+    const stallMs = ending === "task-timeout" ? 60_000 : 180_000;
+    setRuntimeConfigSnapshot({ timeouts: { "sessions.transcript-rebuild-stall": stallMs } });
     const events: string[] = [];
     using recovery = vi
       .spyOn(nativeWorkerRecovery, "requestGatewayNativeWorkerRecovery")
@@ -413,7 +430,7 @@ it.each(["complete", "native-exit", "pool-timeout", "task-timeout", "stalled-ret
           terminate.mockReturnValue(retirement.promise);
         }
         expect(terminate).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(180_000);
+        await vi.advanceTimersByTimeAsync(stallMs);
         expect(terminate).toHaveBeenCalledOnce();
         expect(recovery).not.toHaveBeenCalled();
         if (ending === "stalled-retirement") {

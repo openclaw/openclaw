@@ -15,6 +15,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import {
   SQLITE_ARCHIVE_TASK_TIMEOUT_MS,
   SQLITE_WORKER_RETIREMENT_GRACE_MS,
@@ -307,18 +308,23 @@ async function startReconcileWorkerTask(
           abort[Symbol.dispose]();
           controller.signal.throwIfAborted();
           const execution = createDeferredCore();
+          const stallTimeoutMs = resolveTimeoutMs(
+            "sessions.transcript-rebuild-stall",
+            SQLITE_ARCHIVE_TASK_TIMEOUT_MS,
+          );
           let stallDeadline: NodeJS.Timeout | undefined;
+          restartStallDeadline = () => {
+            clearTimeout(stallDeadline);
+            stallDeadline = setTimeout(() => {
+              restartStallDeadline = undefined;
+              watchSqliteWorkerSettlement(execution.promise);
+              controller.abort(new WorkerTaskError("worker task timed out", "timeout"));
+            }, stallTimeoutMs);
+          };
+          restartStallDeadline();
           return pool.run(
             () => {
-              restartStallDeadline = () => {
-                clearTimeout(stallDeadline);
-                stallDeadline = setTimeout(() => {
-                  restartStallDeadline = undefined;
-                  watchSqliteWorkerSettlement(execution.promise);
-                  controller.abort(new WorkerTaskError("worker task timed out", "timeout"));
-                }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
-              };
-              restartStallDeadline();
+              restartStallDeadline?.();
               return {
                 input,
                 port: port2,
@@ -377,5 +383,6 @@ async function startReconcileWorkerTask(
     }
     return { released, releaseFailed, failure };
   });
-  return { port, controller, completion, closed, leaseRelease };
+  const noteProgress = () => restartStallDeadline?.();
+  return { port, controller, completion, closed, leaseRelease, noteProgress };
 }
