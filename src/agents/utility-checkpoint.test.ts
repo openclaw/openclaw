@@ -26,12 +26,13 @@ async function writerFor(utilityModel?: AgentModelConfig) {
   const provider = {
     api: "openai-completions" as const,
     baseUrl: "http://127.0.0.1:9",
-    models: [model("large"), model("small")],
+    models: [model("large"), model("small"), model("cli")],
   };
   const config: OpenClawConfig = {
     agents: {
       defaults: {
         model: "fixture/large@personal",
+        models: { "fixture/cli": { agentRuntime: { id: "claude-cli" } } },
         ...(utilityModel === undefined ? {} : { utilityModel }),
       },
     },
@@ -67,6 +68,10 @@ it.each<[string, AgentModelConfig | undefined]>([
   [
     "fallback when the utility model is on another provider",
     { primary: "elsewhere/small", fallbacks: ["fixture/large", "fixture/small"] },
+  ],
+  [
+    "fallback when the utility model has its own runtime",
+    { primary: "fixture/cli", fallbacks: ["fixture/small"] },
   ],
 ])("sends the history with the chat's provider and account: %s", async (_name, utilityModel) => {
   const run = vi

@@ -1,8 +1,9 @@
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import { OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
+import { AUTO_AGENT_RUNTIME_ID, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import { resolveContextTokensForModel } from "./context.js";
+import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { SAFETY_MARGIN } from "./sessions/context-token-pressure.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 import type { UtilityCheckpointWriter } from "./utility-checkpoint.types.js";
@@ -47,7 +48,15 @@ export function resolveUtilityCheckpointRoute(params: {
       selection &&
       selection.provider === route.provider &&
       selection.modelId !== route.model &&
-      (selection.profileId ?? route.authProfileId) === route.authProfileId
+      (selection.profileId ?? route.authProfileId) === route.authProfileId &&
+      [AUTO_AGENT_RUNTIME_ID, OPENCLAW_AGENT_RUNTIME_ID].includes(
+        resolveAgentHarnessPolicy({
+          config,
+          agentId,
+          provider: selection.provider,
+          modelId: selection.modelId,
+        }).runtime,
+      )
     ) {
       return { provider: selection.provider, model: selection.modelId, modelRef };
     }

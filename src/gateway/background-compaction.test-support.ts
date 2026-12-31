@@ -98,6 +98,7 @@ export function createBackgroundCompactionHarness() {
   const summaryBodies: string[] = [];
   const notesBodies: string[] = [];
   const summaryKeys: unknown[] = [];
+  const answerKeys: unknown[] = [];
   const held: Array<() => void> = [];
   const helperReplies = new Map<number, () => void>();
   const pendingEarlySummaries = new Set<Promise<unknown>>();
@@ -387,6 +388,7 @@ export function createBackgroundCompactionHarness() {
       }
       requests.push("answer");
       answers.push(body);
+      answerKeys.push(response.req.headers["x-api-key"] ?? response.req.headers.authorization);
       if (fx.overflows > 0) {
         fx.overflows -= 1;
         response.writeHead(400, { "content-type": "application/json" });
@@ -501,6 +503,7 @@ export function createBackgroundCompactionHarness() {
     summaryBodies.length = 0;
     notesBodies.length = 0;
     summaryKeys.length = 0;
+    answerKeys.length = 0;
     compactionPhases.length = 0;
     held.length = 0;
     helperReplies.clear();
@@ -889,6 +892,7 @@ export function createBackgroundCompactionHarness() {
     summaryBodies,
     notesBodies,
     summaryKeys,
+    answerKeys,
     held,
     pendingEarlySummaries,
     helperReplies,

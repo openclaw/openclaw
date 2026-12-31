@@ -3812,6 +3812,19 @@ describe("idle summary held by keep-warm", () => {
     expect(compactionEntries(f.manager)).toEqual([]);
   });
 
+  it("asks for no late summary while a ready one is kept after a failed append", async () => {
+    const createLateSummaryWriter = vi.fn(async () => undefined);
+    const f = await idleSession({ createLateSummaryWriter });
+    vi.spyOn(f.manager, "appendCompactionAsync").mockRejectedValueOnce(new Error("disk is busy"));
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(heldFor(f.manager)).toBeDefined();
+    expect(compactionEntries(f.manager)).toEqual([]);
+    expect(createLateSummaryWriter).not.toHaveBeenCalled();
+  });
+
   it("keeps the notes of a late summary that was saved although its append failed", async () => {
     const f = await idleSession({
       createLateSummaryWriter: async () => ({

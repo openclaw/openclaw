@@ -765,6 +765,11 @@ export function createRequestBoundaryCompaction(params: {
     if (endHeldSummaryWait(params.runId)) {
       if (
         !vetoed &&
+        !(
+          heldSummaryTried &&
+          idleKey &&
+          promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
+        ) &&
         params.session.agent.state.pendingToolCalls.size === 0 &&
         params.isToolBoundarySafe?.() === true
       ) {

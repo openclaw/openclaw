@@ -39,6 +39,8 @@ const {
   summaryReady,
   compact,
   prefix,
+  summaryKeys,
+  answerKeys,
 } = createBackgroundCompactionHarness();
 
 describe("shared memory idle gateway (400k)", () => {
@@ -557,6 +559,8 @@ describe("late return with a utility model (400k)", () => {
     await send(key, "Asked two hours later", 20_000);
     expect(requests.slice(0, 2)).toEqual(["summary", "answer"]);
     expect(summaryModels()).toEqual([OTHER_MODEL]);
+    expect(summaryKeys).toEqual([expect.any(String)]);
+    expect(answerKeys[0]).toBe(summaryKeys[0]);
     expect(summaryBodies[0]).toContain("end-of-oldest");
     expect(summaryBodies[0]).toContain("Second question");
     expect(answers[0]).toContain("carried-by-checkpoint");
