@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -158,8 +159,20 @@ describe("plugins build --json", () => {
     const manifestPath = path.join(root, "openclaw.plugin.json");
     const packagePath = path.join(root, "package.json");
     const manifestBefore = fs.readFileSync(manifestPath, "utf8");
-    const controlUiEntry = JSON.parse(manifestBefore).controlUi.entry as string;
-    const assetPath = path.join(root, controlUiEntry);
+    const parsedManifest: unknown = JSON.parse(manifestBefore);
+    expect(
+      isRecord(parsedManifest) &&
+        isRecord(parsedManifest.controlUi) &&
+        typeof parsedManifest.controlUi.entry === "string",
+    ).toBe(true);
+    if (
+      !isRecord(parsedManifest) ||
+      !isRecord(parsedManifest.controlUi) ||
+      typeof parsedManifest.controlUi.entry !== "string"
+    ) {
+      throw new Error("generated manifest lacks controlUi.entry");
+    }
+    const assetPath = path.join(root, parsedManifest.controlUi.entry);
     const assetsBefore = fs.readFileSync(assetPath);
     const pkgBefore = fs.readFileSync(packagePath, "utf8");
 
@@ -174,7 +187,9 @@ describe("plugins build --json", () => {
         pluginId: "feature-json-drift",
         error: {
           type: "cli_error",
-          message: "Control UI build is missing or stale. Run openclaw plugins build.",
+          message: expect.stringMatching(
+            /^Control UI build asset index\.js is missing from (dist\/control-ui\/[0-9a-f]+)\. Remove \1 and run openclaw plugins build\.$/,
+          ),
         },
       },
     ]);
@@ -194,6 +209,44 @@ describe("plugins build --json", () => {
     ).rejects.toThrow();
     expect(writeJsonSpy).not.toHaveBeenCalled();
     expect(plainPayloads).toEqual([]);
+  });
+
+  it("reports how to clear an incomplete Control UI generation before rebuilding", async () => {
+    const root = createFeatureProject("feature-json-incomplete");
+    await runPlainBuild(root);
+
+    const manifestPath = path.join(root, "openclaw.plugin.json");
+    const manifestBefore = fs.readFileSync(manifestPath, "utf8");
+    const parsedManifest: unknown = JSON.parse(manifestBefore);
+    if (
+      !isRecord(parsedManifest) ||
+      !isRecord(parsedManifest.controlUi) ||
+      typeof parsedManifest.controlUi.entry !== "string"
+    ) {
+      throw new Error("generated manifest lacks controlUi.entry");
+    }
+    const assetPath = path.join(root, parsedManifest.controlUi.entry);
+    const generationDir = path.dirname(assetPath);
+    const pkgBefore = fs.readFileSync(path.join(root, "package.json"), "utf8");
+
+    fs.writeFileSync(path.join(generationDir, "index.css"), "body{}");
+    fs.unlinkSync(assetPath);
+
+    const payloads = await captureFailingCheckJson(root);
+    expect(payloads).toEqual([
+      {
+        ok: false,
+        check: true,
+        upToDate: false,
+        pluginId: "feature-json-incomplete",
+        error: {
+          type: "cli_error",
+          message: `Control UI build asset ${path.basename(assetPath)} is missing from ${path.relative(root, generationDir)}. Remove ${path.relative(root, generationDir)} and run openclaw plugins build.`,
+        },
+      },
+    ]);
+    expect(fs.readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
+    expect(fs.readFileSync(path.join(root, "package.json"), "utf8")).toBe(pkgBefore);
   });
 
   it("keeps plain text output unchanged without --json", async () => {

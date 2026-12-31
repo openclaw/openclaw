@@ -118,13 +118,13 @@ export async function buildPluginControlUi(params: {
           }
           throw error;
         });
+      const generationDir = path.relative(rootDir, outputDir);
       if (!existing) {
         throw new ControlUiAssetStaleError(
-          "Control UI build is missing or stale. Run openclaw plugins build.",
+          `Control UI build asset ${file.name} is missing from ${generationDir}. Remove ${generationDir} and run openclaw plugins build.`,
         );
       }
       if (!existing.equals(Buffer.from(file.contents))) {
-        const generationDir = path.relative(rootDir, outputDir);
         throw new ControlUiAssetStaleError(
           `Control UI build asset ${file.name} differs from the expected generation. Remove ${generationDir} and run openclaw plugins build.`,
         );
