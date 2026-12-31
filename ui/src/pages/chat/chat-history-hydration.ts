@@ -78,6 +78,7 @@ import {
   reduceChatSessionProjection,
   publishChatSessionProjection,
 } from "./history-merge.ts";
+import { restoreSavedRecordings } from "./saved-recordings.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
 import {
@@ -804,6 +805,9 @@ export async function hydrateChatHistory(
         );
       }
       state.currentSessionId = sessionId;
+      if (startup || !requests.acceptedHistory || sessionId !== previousSessionId) {
+        void restoreSavedRecordings(state, response).catch(() => {});
+      }
     };
     const applyInputs = () => {
       state.chatQueueModeOverride = response.sessionInfo?.queueMode;
