@@ -964,7 +964,7 @@ export async function runAcpHarnessAttempt(params: {
   async function retryStaleHandle<A, T>(
     operation: (arg: A) => Promise<T>,
     arg: A,
-    refresh: () => Promise<unknown> | undefined,
+    refreshStaleHandle: () => Promise<unknown> | undefined,
   ): Promise<T> {
     try {
       return await operation(arg);
@@ -980,7 +980,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       staleRetried = true;
       await abandonPreflight();
-      await refresh();
+      await refreshStaleHandle();
       assertActive();
       return await operation(arg);
     }

@@ -166,7 +166,7 @@ async function withAcpxHarnessFixture(
           isAuthorizedSender: true,
           senderIsOwner: true,
           assertOwnerCurrent: assertCurrent,
-          runtimeContext: { withIdleSession: async (run) => run(assertCurrent) },
+          runtimeContext: { withIdleSession: async (mutate) => mutate(assertCurrent) },
         } as PluginCommandContext)
       ).text;
     };
