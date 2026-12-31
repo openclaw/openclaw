@@ -97,8 +97,13 @@ export function resolveCliRestartRows(
   }
   const rows: (CliNativeReply | CliRestartText)[] = [];
   const written = new Set<string>();
+  let deliveredHeld: number | undefined;
   for (const [index, segment] of output.restartSegments.entries()) {
+    if (segment.heldIndex !== undefined && segment.heldIndex === deliveredHeld) {
+      continue;
+    }
     if (receipts.size && consume(applyPluginTextReplacements(segment.text, replacements))) {
+      deliveredHeld = segment.heldIndex ?? deliveredHeld;
       continue;
     }
     const ranges = segment.ranges;

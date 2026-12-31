@@ -101,6 +101,10 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   const link = [claudeMessageStart("link"), claudeTextDelta("Details"), record("Details", "link")];
   const formatted = "Opening.\n\n[Details](https://example.test)";
   const inline = "Opening. [Details](https://example.test)";
+  const linkedAnswer = "See [Details](https://example.test).";
+  const separated = "[Details](https://example.test)\n\nDone.";
+  const repeated = "No errors found.";
+  const repeatedAnswer = "No errors found.\n\nAll checks passed.";
   const fence = "```xml";
   const example = "<invoke>example</invoke>\n```";
   const code = [
@@ -110,6 +114,42 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     claudeTextDelta("\n" + example),
   ];
   it.each([
+    {
+      name: "an exact native answer after an independent link label",
+      frames: [
+        ...link,
+        claudeMessageStart("answer"),
+        claudeTextDelta(linkedAnswer),
+        record(linkedAnswer, "answer"),
+        held(linkedAnswer),
+      ],
+      expected: ["Details", linkedAnswer],
+    },
+    {
+      name: "a whole receipt across a working note",
+      frames: [
+        ...link,
+        claudeMessageStart("note"),
+        claudeTextDelta(note),
+        nativeNote(note),
+        held(separated),
+      ],
+      receipt: separated,
+      commentary: true,
+      expected: [note],
+    },
+    {
+      name: "a live note identical to the first answer paragraph",
+      frames: [
+        claudeMessageStart("note"),
+        claudeTextDelta(repeated),
+        ...tool,
+        claudeMessageStart("answer"),
+        held(repeatedAnswer),
+      ],
+      live: repeated,
+      expected: [repeated, repeatedAnswer],
+    },
     {
       name: "a later answer after a rejected tool suffix",
       frames: [

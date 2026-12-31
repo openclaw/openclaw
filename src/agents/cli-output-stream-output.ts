@@ -49,13 +49,14 @@ type ObservedRange = CliReplyRange & { detached?: true; noteMessageId?: string }
 function heldSegments(
   ranges: ObservedRange[],
   result: string,
+  heldIndex: number,
   tainted?: boolean,
 ): CliReplySegment[] {
   const segments: CliReplySegment[] = [];
   let answer: CliReplyRange[] = [];
   const emitAnswer = () => {
     if (answer.length) {
-      segments.push({ text: result, ranges: answer });
+      segments.push({ text: result, ranges: answer, heldIndex });
       answer = [];
     }
   };
@@ -64,7 +65,7 @@ function heldSegments(
     boundaries.push(separator.index + separator[0].length);
   }
   let formatted: { end: number; labels: Set<string> }[] | undefined;
-  const formattedEnd = (text: string) => {
+  const formattedEnd = (text: string, limit: number) => {
     formatted ??= boundaries.map((offset, index) => {
       const end = boundaries[index + 1] ?? result.length;
       const paragraph = result.slice(offset, end).trimEnd();
@@ -77,7 +78,8 @@ function heldSegments(
       }
       return { end, labels };
     });
-    return formatted.find(({ end, labels }) => end > cursor && labels.has(text))?.end;
+    return formatted.find(({ end, labels }) => end > cursor && end <= limit && labels.has(text))
+      ?.end;
   };
   let cursor = 0;
   const gap = (end: number) => {
@@ -95,6 +97,28 @@ function heldSegments(
         tainted,
       });
     }
+  };
+  const unmatched: { group: ObservedRange[]; text: string }[] = [];
+  const flushBefore = (limit: number) => {
+    for (const { group, text } of unmatched) {
+      const end =
+        group[0]!.kind !== "commentary" && cursor < limit ? formattedEnd(text, limit) : undefined;
+      if (end !== undefined) {
+        gap(end);
+        cursor = end;
+        continue;
+      }
+      emitAnswer();
+      for (const range of group) {
+        segments.push({
+          text: range.text,
+          ranges: [{ ...range, start: 0, end: range.text.length }],
+        });
+      }
+    }
+    unmatched.length = 0;
+    gap(limit);
+    cursor = limit;
   };
   for (let i = 0; i < ranges.length;) {
     const first = ranges[i]!;
@@ -121,36 +145,24 @@ function heldSegments(
       : boundaries.find((offset) => {
           const end = offset + text.length;
           return (
+            !(first.detached && first.kind === "commentary") &&
             offset >= cursor &&
             (end === result.length || result.slice(end, end + 2) === "\n\n") &&
             result.slice(offset, end) === text
           );
         });
     if (start === undefined) {
-      const end = first.kind !== "commentary" ? formattedEnd(text) : undefined;
-      if (end !== undefined) {
-        gap(end);
-        cursor = end;
-        continue;
-      }
-      emitAnswer();
-      for (const range of group) {
-        segments.push({
-          text: range.text,
-          ranges: [{ ...range, start: 0, end: range.text.length }],
-        });
-      }
+      unmatched.push({ group, text });
       continue;
     }
-    gap(start);
-    cursor = start;
+    flushBefore(start);
     for (const range of group) {
       const end = cursor + range.text.length;
       answer.push({ ...range, start: cursor, end });
       cursor = end;
     }
   }
-  gap(result.length);
+  flushBefore(result.length);
   emitAnswer();
   return segments;
 }
@@ -297,7 +309,9 @@ export function createClaudeReplyRanges() {
     },
     hold(stream: string, result: string, tainted?: boolean) {
       flush(stream, "pending", tainted);
-      settled.push(...heldSegments(acceptedRanges(stream, ranges), result, tainted));
+      settled.push(
+        ...heldSegments(acceptedRanges(stream, ranges), result, settled.length, tainted),
+      );
       ranges = [];
       origin = stream.length;
       advance(origin);

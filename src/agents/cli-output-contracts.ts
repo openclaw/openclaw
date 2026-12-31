@@ -63,6 +63,7 @@ export type CliReplyRange = {
 
 export type CliReplySegment = {
   text: string;
+  heldIndex?: number;
   ranges: CliReplyRange[];
 };
 
