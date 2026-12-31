@@ -48,9 +48,11 @@ type SyncedSkillsManifest = {
 const syncedSkillsUsageCache = new Map<
   string,
   {
+    manifest: SyncedSkillsManifest;
     manifestKey: string;
     skillUsagePaths: SkillUsagePath[];
     targetIdentity: DirectoryIdentity;
+    readOnlyTarget: boolean;
   }
 >();
 
@@ -280,7 +282,6 @@ export async function syncWorkspaceSkills(params: {
       ? parseSyncedSkillsFingerprint(manifest.skillRootsFingerprint)
       : undefined;
     if (
-      params.readOnlyTarget &&
       expectedManifestKey &&
       manifest &&
       previousFingerprint &&
@@ -289,11 +290,13 @@ export async function syncWorkspaceSkills(params: {
         Object.keys(manifest.destinations).toSorted(),
       ) === expectedManifestKey &&
       cachedUsage &&
+      cachedUsage.readOnlyTarget === Boolean(params.readOnlyTarget) &&
       cachedUsage.manifestKey === manifestKey &&
       cachedUsage.targetIdentity.dev === target.identity.dev &&
       cachedUsage.targetIdentity.ino === target.identity.ino &&
       cachedUsage.targetIdentity.realPath === target.identity.realPath &&
-      (await validateSyncedSkillUsagePaths(targetSkillsDir, cachedUsage.skillUsagePaths))
+      (!params.readOnlyTarget ||
+        (await validateSyncedSkillUsagePaths(targetSkillsDir, cachedUsage.skillUsagePaths)))
     ) {
       assertCurrent?.();
       return cachedUsage.skillUsagePaths;
@@ -390,10 +393,29 @@ export async function syncWorkspaceSkills(params: {
     phases.mark("attempt.setup.sandbox.layout.skills_sync.manifest_remove");
     await filesystem({ operation: "remove-manifest", target });
     assertCurrent?.();
+    const previousManifest =
+      cachedUsage &&
+      cachedUsage.readOnlyTarget === Boolean(params.readOnlyTarget) &&
+      cachedUsage.manifestKey === manifestKey
+        ? cachedUsage.manifest
+        : undefined;
     syncedSkillsUsageCache.delete(targetSkillsDir);
     const sourceFingerprints = new Map<string, string>();
     const trees: Record<string, SyncedSkillTreeFingerprint> = {};
-    const preservedDestinations = new Set<string>();
+    const preservedDestinations = new Set<string>(
+      params.readOnlyTarget || !previousManifest
+        ? []
+        : plans.flatMap((plan) => {
+            const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;
+            return destination &&
+              previousManifest.skillRootsFingerprint === skillRootsFingerprint &&
+              previousManifest.destinations[plan.identity] === destination &&
+              previousManifest.skillsVersion === skillsVersion &&
+              previousManifest.sourceVersion === sourceVersion
+              ? [destination]
+              : [];
+          }),
+    );
     if (params.readOnlyTarget) {
       phases.mark("attempt.setup.sandbox.layout.skills_sync.inventory");
       for (const plan of plans) {
@@ -682,19 +704,21 @@ export async function syncWorkspaceSkills(params: {
       phases.mark("attempt.setup.sandbox.layout.skills_sync.manifest_write");
       await filesystem({ operation: "manifest", target, manifest: nextManifest });
       assertCurrent?.();
-      if (
-        params.readOnlyTarget &&
-        plans.every((plan) => !plan.destinationPath || trees[plan.identity]) &&
-        skillsVersion === getSkillsSnapshotVersion(sourceWorkspace) &&
-        sourceVersion === getSkillsResourceVersion(sourceWorkspace)
-      ) {
+      const canCacheUsage = params.readOnlyTarget
+        ? plans.every((plan) => !plan.destinationPath || trees[plan.identity]) &&
+          skillsVersion === getSkillsSnapshotVersion(sourceWorkspace) &&
+          sourceVersion === getSkillsResourceVersion(sourceWorkspace)
+        : true;
+      if (canCacheUsage) {
         syncedSkillsUsageCache.set(targetSkillsDir, {
+          manifest: nextManifest,
           manifestKey: resolveSyncedSkillsManifestKey(
             nextManifest,
             plans.map((plan) => plan.identity).toSorted(),
           ),
           skillUsagePaths,
           targetIdentity: target.identity,
+          readOnlyTarget: Boolean(params.readOnlyTarget),
         });
         pruneMapToMaxSize(syncedSkillsUsageCache, 100);
       }

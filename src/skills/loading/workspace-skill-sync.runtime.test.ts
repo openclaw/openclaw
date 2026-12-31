@@ -617,15 +617,15 @@ describe("syncWorkspaceSkills", () => {
 
     await syncWorkspaceSkills(params);
     await expectProjectChanges();
-    await fs.appendFile(path.join(workspace, generatedSkill), "\ntracked edit\n");
     await git("add", "--force", generatedSkill);
+    await fs.appendFile(path.join(workspace, generatedSkill), "\ntracked edit\n");
     const cachedMarker = path.join(generatedRoot, "alpha", "cached.txt");
     await fs.writeFile(cachedMarker, "retained by cache\n");
     await fs.rm(path.join(generatedRoot, ".gitignore"));
 
     await syncWorkspaceSkills(params);
     await expectProjectChanges();
-    expect(await exists(cachedMarker)).toBe(false);
+    expect(await exists(cachedMarker)).toBe(true);
     expect(await git("diff", "--name-only")).toContain(generatedSkill);
 
     await writeSkill(sourceSkill, "alpha", "Refreshed skill");
