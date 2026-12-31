@@ -3577,9 +3577,6 @@ resolve_package_install_spec() {
 
 install_openclaw() {
     local package_name="openclaw"
-    if [[ -z "${OPENCLAW_VERSION}" ]]; then
-        OPENCLAW_VERSION="latest"
-    fi
 
     if is_openclaw_source_package_install_spec "${OPENCLAW_VERSION}"; then
         ui_error "npm installs do not support OpenClaw GitHub source targets like '${OPENCLAW_VERSION}'."

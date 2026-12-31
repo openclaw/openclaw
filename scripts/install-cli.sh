@@ -1182,7 +1182,7 @@ commit_wrapper_backup() {
 }
 
 install_openclaw() {
-  local requested="${OPENCLAW_VERSION:-latest}"
+  local requested="$OPENCLAW_VERSION"
   if is_openclaw_source_package_install_spec "$requested"; then
     if [[ "$(os_detect)" == "freebsd" ]]; then
       fail_freebsd_source_install
