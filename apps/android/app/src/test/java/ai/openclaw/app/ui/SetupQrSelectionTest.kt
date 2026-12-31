@@ -842,7 +842,6 @@ class SetupQrSelectionTest {
     composeRule.onNodeWithTag("proxy-password").performTextReplacement("discarded")
     composeRule.onNodeWithText("Cancel").performClick()
     assertFalse(prefs.hasGatewayProxyCredentials(endpoint.stableId))
-    composeRule.onNodeWithText("HTTP Basic").performClick()
     composeRule.onNodeWithText("Configure").performClick()
     composeRule.onNodeWithTag("proxy-username").performTextReplacement("alice")
     composeRule.onNodeWithTag("proxy-save").assertIsNotEnabled()
