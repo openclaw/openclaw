@@ -171,6 +171,36 @@ it("generates config-only cache policy without adding a selectable model profile
   );
 });
 
+it.each(["medium", "high"])(
+  "projects a %s chat default to the host without changing profile applicability",
+  async (level) => {
+    const profile = {
+      ...leaf("synthetic-thinking", thinkingClass, { reasoning: { level } }),
+      appliesTo: { providers: [provider], runtimes: ["embedded"], tasks: ["chat"] },
+    };
+    put(thinkingSource, profile);
+    const outputs = await generateModelProfileModules([
+      [
+        "DEEP",
+        thinkingSource,
+        {
+          provider,
+          selector: { classId: thinkingClass },
+          fallback: "defaultThinkingLevel",
+          target: "host",
+        },
+      ],
+    ]);
+    expect(
+      outputs.get("src/agents/model-profiles/synthetic-thinking-defaults.generated.ts"),
+    ).toContain(`export const DEEP_DEFAULT_THINKING_LEVEL = "${level}" as const;`);
+    expect(outputs.get("src/agents/model-profiles/synthetic-thinking.generated.ts")).toContain(
+      JSON.stringify(profile),
+    );
+    expect(outputs.has("extensions/synthetic/model-profiles/thinking.generated.ts")).toBe(false);
+  },
+);
+
 it("checks transport-only effort without installing a host binding", async () => {
   const source = [
     thinking[0],

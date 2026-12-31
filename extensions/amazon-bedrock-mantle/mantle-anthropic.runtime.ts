@@ -1,6 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { resolveClaudeOpusSonnet56ModelIdentity } from "openclaw/plugin-sdk/claude-model-runtime";
+import {
+  requiresClaudeMandatoryAdaptiveThinking,
+  resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
+  resolveClaudeThinkingProfile,
+} from "openclaw/plugin-sdk/claude-model-runtime";
 import {
   stream,
   adjustMaxTokensForThinking,
@@ -35,14 +40,14 @@ function isClaudeMythosPreviewModel(model: Model): boolean {
 
 function resolveMantleReasoning(
   model: Model,
-  options: SimpleStreamOptions | undefined,
-): NonNullable<SimpleStreamOptions["reasoning"]> | undefined {
+  requested: SimpleStreamOptions["reasoning"],
+): SimpleStreamOptions["reasoning"] {
   const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
   const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
   const mythosPreview = isClaudeMythosPreviewModel(model);
   const mandatoryMythos = resolveClaudeMythos5ModelIdentity(model) !== undefined || mythosPreview;
   const reasoning =
-    options?.reasoning ??
+    requested ??
     (mandatoryMythos || opus5 || sonnet5 ? MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL : undefined);
   if (opus5) {
     return reasoning === "minimal" ? "low" : reasoning;
@@ -60,17 +65,33 @@ function resolveMantleReasoning(
 }
 
 export function resolveMantleReply(model: Model, options?: SimpleStreamOptions) {
-  if (resolveClaudeOpusSonnet56ModelIdentity(model)) {
+  const opus55 =
+    resolveClaudeOpus55ModelIdentity(model) !== undefined && supportsClaudeAdaptiveThinking(model);
+  if (opus55 || resolveClaudeOpusSonnet56ModelIdentity(model)) {
+    const maxTokens = options?.maxTokens || model.maxTokens;
+    let reasoning = options?.reasoning;
+    if (opus55 && (reasoning === undefined || reasoning === "off")) {
+      if (reasoning === "off" && !requiresClaudeMandatoryAdaptiveThinking(model)) {
+        return { maxTokens, thinkingEnabled: false };
+      }
+      const defaultLevel = resolveClaudeThinkingProfile(model.id, model.params).defaultLevel;
+      if (
+        defaultLevel === "adaptive" ||
+        defaultLevel === "ultra" ||
+        defaultLevel === "persistent"
+      ) {
+        reasoning = undefined;
+      } else {
+        reasoning = defaultLevel ?? undefined;
+      }
+    }
     return {
-      maxTokens: options?.maxTokens || model.maxTokens,
+      maxTokens,
       thinkingEnabled: true,
-      effort: resolveAnthropicThinkingEffort(
-        { ...model, api: "anthropic-messages" },
-        options?.reasoning,
-      ),
+      effort: resolveAnthropicThinkingEffort({ ...model, api: "anthropic-messages" }, reasoning),
     };
   }
-  const reasoning = resolveMantleReasoning(model, options);
+  const reasoning = resolveMantleReasoning(model, options?.reasoning);
   const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
   const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
   const mythos5 = resolveClaudeMythos5ModelIdentity(model) !== undefined;
@@ -78,6 +99,13 @@ export function resolveMantleReply(model: Model, options?: SimpleStreamOptions) 
   const maxTokens =
     options?.maxTokens || (nativeEffort ? model.maxTokens : Math.min(model.maxTokens, 32_000));
   if (!reasoning || reasoning === "off") {
+    if (requiresClaudeMandatoryAdaptiveThinking(model) && supportsClaudeAdaptiveThinking(model)) {
+      return {
+        maxTokens,
+        thinkingEnabled: true,
+        effort: resolveAnthropicThinkingEffort({ ...model, api: "anthropic-messages" }, undefined),
+      };
+    }
     return { maxTokens, thinkingEnabled: false };
   }
   if (nativeEffort) {
