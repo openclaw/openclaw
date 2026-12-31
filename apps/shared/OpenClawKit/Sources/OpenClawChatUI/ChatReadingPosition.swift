@@ -159,6 +159,8 @@ struct ChatReadingWrite: Equatable {
 /// position alone, which would count List's compensation twice.
 struct ChatReadingPolicy {
     static let turnAnchor: CGFloat = 0.18
+    /// Space between the top inset and a row brought into view.
+    static let revealGap: CGFloat = 8
     /// Layout passes a prepend may wait for its rows before it is abandoned.
     static let prependPassLimit = 30
     /// Passes after the rows land that still hold the position while List settles their sizes.
@@ -272,6 +274,17 @@ struct ChatReadingPolicy {
     private(set) var jump: Jump?
     private(set) var sentTurn: SentTurn?
     private(set) var glide: Glide?
+    /// A row the reader asked for that the list has not laid out yet. Nothing is held meanwhile:
+    /// holding the row they left would undo the scroll there.
+    private(set) var sought: ChatReadingRowKey?
+
+    mutating func seek(_ key: ChatReadingRowKey) {
+        self.setMode(nil)
+        self.anchor = nil
+        self.disclosure = nil
+        self.prepend = nil
+        self.sought = key
+    }
 
     /// Send, session open, a turn leaving the transcript, the reader's scroll starting.
     mutating func setMode(_ mode: ScrollFollowTarget?) {
@@ -283,6 +296,7 @@ struct ChatReadingPolicy {
         self.prepend = nil
         self.jump = nil
         self.glide = nil
+        self.sought = nil
     }
 
     /// A send: the turn rests at once (`glides` false) or glides there, and keeps the reply's room
@@ -359,6 +373,7 @@ struct ChatReadingPolicy {
         } else {
             self.mode = nil
             self.disclosure = nil
+            self.sought = nil
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
         }
     }
@@ -540,7 +555,10 @@ struct ChatReadingPolicy {
             let desired = Self.restOffset(.anchor, turn: turn.frame, geometry: geometry)
             return self.glided(geometry.clamped(desired), .turn, from: geometry)
         case nil:
-            if interacting { self.disclosure = nil }
+            if interacting {
+                self.disclosure = nil
+                self.sought = nil
+            }
             if let prepend = self.prepend {
                 // The insert can block the main thread for a few hundred ms; a finger that comes down
                 // meanwhile was aimed at the rows the reader saw. Until the first corrected frame is
@@ -678,6 +696,14 @@ struct ChatReadingPolicy {
         topRow: () -> ChatReadingRow?) -> ChatReadingWrite?
     {
         guard var anchor else {
+            if let sought {
+                guard let target = row(sought) else { return nil }
+                self.sought = nil
+                let y = geometry.clamped(target.frame.minY - geometry.insetTop - Self.revealGap)
+                let write = Self.write(y, .jump, from: geometry)
+                self.anchor = Anchor(target, offsetY: write?.y ?? geometry.offsetY)
+                return write
+            }
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
             return nil
         }
@@ -1069,14 +1095,19 @@ final class ChatReadingPosition {
     /// Shows a loaded message just under the top inset, for a reply line's original. False when
     /// its cell is not realized; the list then scrolls to it by identity.
     func reveal(_ id: UUID) -> Bool {
-        guard let collection = self.scroller, let geometry = self.geometry(collection),
-              let row = self.row(.cell(.row(id)), in: collection) else { return false }
         self.jumpClock?.stop()
         self.jumpClock = nil
+        let key = self.rowKey(id)
+        guard let collection = self.scroller, let geometry = self.geometry(collection),
+              let row = self.row(key, in: collection)
+        else {
+            self.policy.seek(key)
+            return false
+        }
         self.policy.setMode(nil)
         let top = -geometry.insetTop
         let bottom = max(top, geometry.contentHeight + geometry.insetBottom - geometry.viewportHeight)
-        let y = min(max(row.frame.minY - geometry.insetTop - 8, top), bottom)
+        let y = min(max(row.frame.minY - geometry.insetTop - ChatReadingPolicy.revealGap, top), bottom)
         collection.setContentOffset(
             CGPoint(x: collection.contentOffset.x, y: y),
             animated: !UIAccessibility.isReduceMotionEnabled)
@@ -1410,6 +1441,7 @@ final class ChatReadingPosition {
             awaited = true
         }
         if case let .turn(id) = self.policy.mode, key == .cell(.row(id)) { awaited = true }
+        if key == self.policy.sought { awaited = true }
         if awaited { self.sentinel?.setNeedsLayout() }
     }
 
@@ -1423,7 +1455,12 @@ final class ChatReadingPosition {
 
     func isTurnRealized(_ id: UUID) -> Bool {
         guard let collection = self.scroller else { return false }
-        return self.row(.cell(.row(id)), in: collection) != nil
+        return self.row(self.rowKey(id), in: collection) != nil
+    }
+
+    /// A run's answer is laid out under the run's key, not its own.
+    private func rowKey(_ id: UUID) -> ChatReadingRowKey {
+        self.listHistory?.cells.first { $0.id == .row(id) }.map(ChatReadingRowKey.init) ?? .cell(.row(id))
     }
 
     private func row(_ key: ChatReadingRowKey, in collection: UICollectionView) -> ChatReadingRow? {

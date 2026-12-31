@@ -138,6 +138,50 @@ it("checks complete child membership in one pass on a parent update", () => {
   expect(canApply([...keys, "main"])).toBe(false);
 });
 
+it("separates global requester windows from worker filters and rechecks cross-agent events", async () => {
+  const base = { spawnedBy: "global", subagentView: "working", limit: 5 } as const;
+  const requester = { ...base, subagentRequesterAgentId: "research" };
+  const local = { ...base, agentId: "research" };
+  const worker = { ...base, agentId: "worker" };
+  const delegated = sessionRow("agent:worker:subagent:review", {
+    agentId: "worker",
+    spawnedBy: "global",
+    childOwnerSessionKeys: ["global"],
+  });
+  const other = sessionRow("agent:worker:subagent:other", {
+    agentId: "worker",
+    spawnedBy: "global",
+  });
+  const { sessions, watch, listRows, request } = rosterReadFixture((params) => {
+    const rows =
+      params.agentId === "worker"
+        ? [other, delegated]
+        : params.subagentRequesterAgentId === "research"
+          ? [delegated]
+          : [];
+    return { ...sessionsResult(rows), hasMore: false, totalCount: rows.length };
+  });
+  for (const query of [local, worker, requester]) {
+    watch(query);
+    await sessions.refreshList(query);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(listRows(local)).toEqual([]);
+  expect(listRows(worker)).toEqual([other, delegated]);
+  expect(listRows(requester)).toEqual([delegated]);
+  const event = {
+    reason: "run-end",
+    sessionKey: delegated.key,
+    session: delegated,
+    ancestorSessions: [],
+  };
+  const matches = sessionListEventMatcher(event);
+  expect(matches(local)).toBe(false);
+  expect(matches(worker)).toBe(true);
+  expect(matches(requester)).toBe(true);
+  expect(canApplySessionListSnapshot(sessionsResult([delegated]), event, requester)).toBe(false);
+});
+
 it("skips certified unrelated child changes while revalidating working and finished membership", () => {
   const parent = "agent:main:parent";
   const held = row("subagent:held", { childOwnerSessionKeys: [parent], updatedAt: 12 });

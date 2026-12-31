@@ -51,7 +51,7 @@ own sandboxed work, under their own permissions and model restrictions. See [Ope
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Model       | `agents.entries.*.subagents.model` or `agents.defaults.subagents.model`, else the caller's active model (same agent, ID kept exactly) or the target agent's configured model (cross-agent) | The same configured sub-agent model when present, else the ACP harness default                                                                                            |
 | Thinking    | Hidden children use [spawn precedence](/gateway/config-agents/entries-and-multi-agent#sub-agents-and-other-agents). For `visible: true`, set `thinking` explicitly.                        | Also the target agent's `thinkingDefault`, then `agents.entries.*.models["provider/model"].params.thinking` or `agents.defaults.models["provider/model"].params.thinking` |
-| Run timeout | `agents.defaults.subagents.runTimeoutSeconds`, else `0` (no timeout)                                                                                                                       | Same                                                                                                                                                                      |
+| Run timeout | `agents.defaults.subagents.runTimeoutSeconds`, else `0` (no timeout)                                                                                                                       | Same, but `0` uses `agents.defaults.timeoutSeconds` for ACP turns.                                                                                                        |
 
 - **Account:** native children do not inherit the caller's selected account (a `/model ...@profile` pin or personal account), including with `context="fork"`. An `@<profile>` suffix on the resolved child model pins a shared auth profile; without one, the child uses its target agent's [auth order](/tools/subagents/nesting#authentication). Personal accounts cannot be selected this way, and `visible: true` creation rejects them. Pin fallback follows the [pin rules](/concepts/multi-user#pin-and-default-rules). ACP spawns reject an `@<profile>` suffix on `model`.
 - **Fast mode:** with swarm enabled, `sessions_spawn.fastMode` (`true`, `false`, `"auto"`, or `"ultrafast"`) applies to native children from their first turn. When omitted, hidden children inherit the requester's setting only if the resolved provider and model match.
@@ -169,7 +169,7 @@ uses `suggest`.
   Override the sub-agent model. Invalid values are skipped and the sub-agent runs on the default model with a warning in the tool result.
 </ParamField>
 <ParamField path="runTimeoutSeconds" type="integer">
-  Run timeout for this child (native, ACP, or visible). Non-negative; `0` disables the timeout.
+  Workers see the initial limit and can return partial work. `0` disables the native timeout.
 </ParamField>
 <ParamField path="thinking" type="string">
   Override the thinking level, from the first turn.
@@ -307,14 +307,11 @@ and `acknowledgment` text. Resume the child with one of:
 
 ### Pending children from earlier turns
 
-When children from an earlier turn are still running, yield returns
-`status: "already_pending"` with those children and their state (`running`,
-`completing`, or `paused`). End the turn
-normally; their completions arrive later. Do not re-spawn, re-send, or poll. A `paused`
-child waits for a continuation; send one with `sessions_send` if this session owns it.
-
-A non-subagent requester with nothing for the user yet may end the turn with exactly
-`NO_REPLY`; each remaining result wakes it again.
+For earlier children, `status: "already_pending"` lists each child's state and whether
+a wake is registered. End the turn normally without re-spawning or polling. A wake
+does not confirm a parent turn; a result may be [saved to history](/tools/subagents/announce)
+instead. A paused child waits for a continuation from its owner. A non-subagent
+requester with nothing to report may end the turn with exactly `NO_REPLY`.
 
 ## Tool: `subagents`
 

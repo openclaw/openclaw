@@ -120,11 +120,6 @@ export type QueuedFollowupReplyDelivery = ((
 ) => Promise<void> | void) & {
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
   onYielded?: (runId: string) => void;
-  /**
-   * Called when the run yields for one background command of its own. The returned function gets the
-   * command's answer, or nothing when no turn answered, and resolves true when it kept the answer.
-   */
-  onCommandWait?: () => (answer?: ReplyPayload) => Promise<boolean>;
   createSourceRetry?: () => QueuedFollowupReplyDelivery;
 };
 

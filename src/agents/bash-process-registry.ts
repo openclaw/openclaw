@@ -109,6 +109,7 @@ export interface ProcessSession {
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
+  sourcePolicy?: unknown;
   /** The unit of a restored service whose record doesn't say who started it. */
   unitWithoutRequester?: string;
   exitWakeAfterYield?: true;
@@ -483,20 +484,6 @@ export function listOwnedYieldWaits(runId: string): ProcessSession[] {
       session.resumeOwnerRunId !== undefined &&
       yieldWaiters.get(session.resumeOwnerRunId)?.has(session),
   );
-}
-
-/** The command that the run yielded for, when the run started and awaits no other command. */
-export function findSoleYieldCommand(runId: string): ProcessSession | undefined {
-  // A command that ended before the yield settled has left the waiters, but its result still counts.
-  const [command, ...others] = [...runningSessions.values(), ...finishedSessions.values()].filter(
-    (session) => session.backgrounded && session.startedByRunId === runId,
-  );
-  return others.length === 0 &&
-    command?.yieldWaiterRunId === runId &&
-    yieldWaiters.get(runId)?.size === 1 &&
-    !command.independentService
-    ? command
-    : undefined;
 }
 
 export function onYieldWaitReleased(

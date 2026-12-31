@@ -321,13 +321,12 @@ suite.define(() => {
             samePage: true,
           });
         }
-        const errors = await page.locator(".callout.danger").allTextContents();
+        expect(await page.locator(".callout.danger").count()).toBe(0);
+        const notices = await page.locator('.callout[role="status"]').allTextContents();
         if (!goBack && outcome === "conflict") {
-          expect(errors.join(" ")).toContain(
-            "This automation changed before your edits could be saved.",
-          );
+          expect(notices.join(" ")).toContain("Your text is still here.");
         } else {
-          expect(errors).toEqual([]);
+          expect(notices).toEqual([]);
         }
         const toasts = page
           .locator(".app-toast--error")
@@ -389,7 +388,7 @@ suite.define(() => {
               if (isRecord(params) && params.expectedConfigRevision === latest.configRevision) {
                 return { ...latest, configRevision: "revision-saved", name: draft };
               }
-              readsUnavailable = readFails;
+              readsUnavailable = readFails && updates.length === 1;
               return {
                 __mockError: {
                   code: "INVALID_REQUEST",
@@ -408,14 +407,14 @@ suite.define(() => {
       const name = page.locator("#cron-name");
       const save = page.locator('[data-test-id="cron-submit"]');
       const error = page.locator(".callout.danger");
+      const notice = page.locator('.callout[role="status"]');
       await edit.click();
       await expect.poll(() => name.inputValue()).toBe(initial.name);
       const match = { id: initial.id };
       const earlierReads = (await gateway.getRequests("cron.get", match)).length;
       await name.fill(draft);
       await save.click();
-      await error.waitFor();
-      expect(page.url()).toBe(editorUrl);
+      await (readFails ? error : notice).waitFor();
       await gateway.waitForRequest("cron.get", { match, after: earlierReads });
       expect(updates).toEqual([
         expect.objectContaining({
@@ -424,30 +423,30 @@ suite.define(() => {
           patch: expect.objectContaining({ name: draft }),
         }),
       ]);
-      expect(await name.inputValue()).toBe(readFails ? draft : latest.name);
-      const message = (await error.textContent())?.trim();
       if (readFails) {
+        expect((await error.textContent())?.trim()).toBe(
+          "This automation changed, but the latest version couldn’t load. Your edits are still here. Try again.",
+        );
+        expect(await name.inputValue()).toBe(draft);
         readsUnavailable = false;
-        await page.reload();
-        await page.waitForURL(editorUrl);
-        await gateway.waitForRequest("cron.get", { match });
+        await save.click();
       }
-      await expect.poll(() => name.inputValue()).toBe(latest.name);
-      await name.fill(draft);
+      await notice.waitFor();
+      expect((await notice.textContent())?.trim()).toBe(
+        "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
+      );
+      expect(await name.inputValue()).toBe(draft);
+      expect(page.url()).toBe(editorUrl);
       await save.click();
       await edit.waitFor();
       expect(await error.count()).toBe(0);
-      expect(updates).toHaveLength(2);
-      expect(updates[1]).toMatchObject({
+      expect(await notice.count()).toBe(0);
+      expect(updates).toHaveLength(readFails ? 3 : 2);
+      expect(updates.at(-1)).toMatchObject({
         id: initial.id,
         expectedConfigRevision: latest.configRevision,
-        patch: { name: draft, description: latest.description },
+        patch: { name: draft },
       });
-      expect(message).toBe(
-        readFails
-          ? "This automation changed before your edits could be saved. Copy your edits before reloading the page, then review the latest settings in Edit before reapplying them."
-          : "This automation changed before your edits could be saved. Review the latest settings shown here, then reapply your edits.",
-      );
     });
   });
 

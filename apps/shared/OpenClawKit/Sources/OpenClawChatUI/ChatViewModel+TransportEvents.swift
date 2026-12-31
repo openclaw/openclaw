@@ -737,7 +737,7 @@ extension OpenClawChatViewModel {
             guard self.pendingRuns.isEmpty || self.pendingRuns.contains(runID) else { return nil }
             self.invalidateRunSnapshots()
             let text = OpenClawChatEventText.assistantText(from: chat) ?? ""
-            self.adoptRun(runId: runID, bufferedText: text)
+            self.adoptRun(runId: runID, bufferedText: text, replacing: chat.replace == true)
             if !text.isEmpty {
                 self.reconcileRunStartup(ChatRunStartup(runID: runID, state: .answering, seq: nil))
             }

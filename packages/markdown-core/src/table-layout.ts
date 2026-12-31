@@ -6,8 +6,12 @@ export function renderMarkdownTableBullets<T extends { text: string }>(
   writeText: (text: string) => void,
   writeCell: (cell: T, rowLabel: boolean) => void,
 ) {
-  const labeled = headers.length > 1;
-  for (const row of rows) {
+  const headerOnly = rows.length === 0;
+  if (headerOnly && !headers.some((cell) => cell.text)) {
+    return;
+  }
+  const labeled = !headerOnly && headers.length > 1;
+  for (const row of headerOnly ? [headers] : rows) {
     if (labeled && row[0]?.text) {
       writeCell(row[0], true);
       writeText("\n");
@@ -18,7 +22,7 @@ export function renderMarkdownTableBullets<T extends { text: string }>(
         continue;
       }
       writeText("• ");
-      const header = headers[index];
+      const header = headerOnly ? undefined : headers[index];
       if (header?.text) {
         writeCell(header, false);
         writeText(": ");

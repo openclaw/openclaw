@@ -67,8 +67,6 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
-  /** Gives the answer to the request that waits for this command. False: use the route. */
-  answerWaitingRequest?: (payload: ReplyPayload) => Promise<boolean>;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -123,18 +121,6 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
-      if (
-        terminalAnswer &&
-        !isHostNoticePayload(payload) &&
-        !metadata?.precedingInputAnswer &&
-        payload.text?.trim() &&
-        (await params.answerWaitingRequest?.(payload))
-      ) {
-        state.delivered = true;
-        state.answerConfirmed = true;
-        params.onDelivered?.();
-        return;
-      }
       const saved = params.options.execDelivery;
       if (saved?.reportRoute !== undefined) {
         const target = params.target();

@@ -59,10 +59,7 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
-import {
-  hasSteeredUserInput,
-  hasUnansweredSteeredUserInput,
-} from "../../sessions/reply-operation-steered-input.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
@@ -117,6 +114,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
@@ -129,7 +127,6 @@ import {
   settleSessionEventAttempt,
   type SessionEventReadmission,
 } from "./session-event-terminal.js";
-import { answerHeldReply } from "./yielded-command-reply.js";
 
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
@@ -708,12 +705,6 @@ export function enqueueSessionEventForHost(
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
         !hasUnansweredSteeredUserInput(operation)),
-    answerWaitingRequest: async (payload) =>
-      options.source === "exec" &&
-      options.resumesRunId !== undefined &&
-      options.sourceRunId !== undefined &&
-      !hasSteeredUserInput(operation) &&
-      (await answerHeldReply(options.sourceRunId, payload)),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliveredReplies: ReplyPayload[] = [];
@@ -864,7 +855,7 @@ export function enqueueSessionEventForHost(
     const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
     const stored =
       !(options.groupSpace || options.groupParentId || options.groupChannel) &&
-      resolveSessionKeyConversationScope(sessionKey) &&
+      (options.source === "restart" || resolveSessionKeyConversationScope(sessionKey)) &&
       (await resolveCurrentSessionPrimaryConversation(scope));
     const sameChat =
       stored &&
@@ -1010,6 +1001,7 @@ export function enqueueSessionEventForHost(
           privateParentCompletion: exec.parent ? true : undefined,
           replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
+          turnSender: readSessionEventTargetTurnSender(target),
           ...(requesterOrigin
             ? {
                 requesterOrigin,

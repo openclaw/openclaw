@@ -85,7 +85,7 @@ export function bindGatewayLifecycleRequest(
   const context = resolver ? resolver() : scope?.context;
   const runtime = context?.lifecycleRuntime;
   const hosted = Boolean(resolver || context);
-  return async <T>(request: Parameters<typeof callGateway>[0]): Promise<T> => {
+  return async <T>(request: Parameters<typeof callGateway<T>>[0]): Promise<T> => {
     const assertCurrent = () => {
       if (hosted && (!runtime || (resolver && resolver() !== context))) {
         throw lifecycleUnavailable(request.method);

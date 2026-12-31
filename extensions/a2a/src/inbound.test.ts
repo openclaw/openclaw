@@ -184,29 +184,6 @@ describe("A2A channel inbound dispatch", () => {
     expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
   });
 
-  it.each([
-    [{ text: "command answer" }, "command answer"],
-    [undefined, "waiting"],
-    [{ text: "notice", isStatusNotice: true }, "waiting"],
-  ])("ends a command wait with the answer, or else with its waiting text", async (answer, text) => {
-    let released: Promise<boolean> | undefined;
-    fixture.dispatch.mockImplementation(async (turn) => {
-      const settle = turn.replyOptions!.onQueuedFollowupReplyBatch!.onCommandWait!();
-      if (answer) {
-        expect(await settle(answer)).toBe(text !== "waiting");
-      }
-      released = settle();
-      await turn.delivery.deliver({ text: "waiting" }, { kind: "final" });
-      return dispatched(turn);
-    });
-    await fixture.run();
-    await released;
-    expect(fixture.task).toMatchObject({
-      status: { state: "TASK_STATE_COMPLETED" },
-      artifacts: [{ parts: [{ text }] }],
-    });
-  });
-
   it.each(["hermes", "crew"])(
     "correlates interleaved same-context replies from %s",
     async (peerName) => {
