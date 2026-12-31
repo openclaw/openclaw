@@ -9,6 +9,9 @@ title: "Daytona"
 Run an OpenClaw Gateway in a [Daytona](https://www.daytona.com) cloud sandbox and open the
 Control UI through a private preview URL. Do not make the Gateway port public.
 
+This page is for Daytona CLI 2.20 or later. If you created your sandbox with CLI 0.x, see
+[Older Daytona sandboxes](#older-daytona-sandboxes).
+
 ## What you need
 
 - [Daytona account](https://app.daytona.com)
@@ -333,6 +336,9 @@ daytona secret delete ANTHROPIC_API_KEY
 
 ### Preview URL does not open the Control UI
 
+This table is for sandboxes from CLI 2.x. For CLI 0.x, get a new preview URL and allow it as shown in
+[Older Daytona sandboxes](#older-daytona-sandboxes).
+
 | Message                                | Fix                                                                                                            |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `sandbox not running`                  | [Start the sandbox and the Gateway](#stop-and-resume-the-sandbox).                                             |
@@ -362,7 +368,7 @@ to it. A self-hosted Daytona also needs the 0.x CLI.
 
 After a start, connect via SSH and [start the Gateway](#start-the-gateway). Preview URLs expire
 after an hour by default, and each one has a different host. Set `gateway.controlUi.allowedOrigins`
-to the new URL and restart the Gateway.
+to the new URL and restart the Gateway, or the Control UI cannot connect.
 
 In these sandboxes, `openclaw update` fails because root owns the npm directory. Stop the Gateway
 and update from the sandbox SSH session instead. On npm 11.15 and earlier, omit
