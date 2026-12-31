@@ -289,6 +289,7 @@ export async function navigateViaPlaywright(
   }> => {
     const downloadCapture = createDownloadCaptureForPage(page, pageState, timeout, {
       mode: "passive",
+      callerTimeoutMs: opts.timeoutMs && timeout,
       timeoutMessage: "Timeout waiting for navigation download",
       signal: opts.signal,
       beforeSave: async (download) => {

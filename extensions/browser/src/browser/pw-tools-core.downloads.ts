@@ -69,6 +69,7 @@ function createExplicitDownloadCapture(
     page: Page;
     state: ReturnType<typeof ensurePageState>;
     timeoutMs: number;
+    callerTimeoutMs?: number;
     outPath?: string;
     rootDir?: string;
     signal?: AbortSignal;
@@ -84,6 +85,7 @@ function createExplicitDownloadCapture(
   return createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
     mode: "explicit",
     pendingDownload: params.pendingDownload,
+    callerTimeoutMs: params.callerTimeoutMs,
     outputPath: params.outPath,
     outputRoot: params.rootDir,
     signal: params.signal,
@@ -339,6 +341,7 @@ export async function waitForDownloadViaPlaywright(
       page,
       state,
       timeoutMs: timeout,
+      callerTimeoutMs: opts.timeoutMs && timeout,
       outPath: opts.path,
       rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
       signal,
@@ -418,6 +421,7 @@ export async function downloadViaPlaywright(
     page,
     state,
     timeoutMs: timeout,
+    callerTimeoutMs: opts.timeoutMs && timeout,
     outPath,
     rootDir: opts.rootDir,
     signal: opts.signal,
@@ -508,6 +512,7 @@ export async function downloadCurrentDocumentViaPlaywright(
       page,
       state: ensurePageState(page),
       timeoutMs: timeout,
+      callerTimeoutMs: opts.timeoutMs && timeout,
       rootDir: opts.rootDir ?? resolveImplicitDownloadRoot(),
       signal,
       beforeSave: async (download) => {

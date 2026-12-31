@@ -42,6 +42,8 @@ export type BrowserDownloadCaptureOptions = {
   pendingDownload?: PendingBrowserDownload;
   cancelOnBeforeSaveError?: (error: unknown) => boolean;
   claimableLater?: boolean;
+  /** The timeout that the caller asked for, unset when it asked for none. */
+  callerTimeoutMs?: number;
   mode?: "passive" | "explicit";
   outputPath?: string;
   outputRoot?: string;
@@ -88,12 +90,26 @@ async function isBrowserFileGone(
   return (await send("Runtime.callFunctionOn", request)).result.value === true;
 }
 
-async function* readBrowserFile(send: CDPSession["send"], file: string, signal?: AbortSignal) {
+// A caller's timeout raises these defaults. A tab switch gets a third of it, so that all three tries fit.
+function readerLimits(callerTimeoutMs = 0) {
+  return {
+    setupMs: Math.max(SETUP_TIMEOUT_MS, Math.floor(callerTimeoutMs / 3)),
+    chunkMs: Math.max(30_000, callerTimeoutMs),
+    probeMs: Math.max(SETUP_TIMEOUT_MS, callerTimeoutMs),
+  };
+}
+
+async function* readBrowserFile(
+  send: CDPSession["send"],
+  file: string,
+  limits: ReturnType<typeof readerLimits>,
+  signal?: AbortSignal,
+) {
   const open = async () => {
     signal?.throwIfAborted();
     return await openBrowserFile(send, file);
   };
-  const opening = withTimeout(open().catch(open), 5_000);
+  const opening = withTimeout(open().catch(open), limits.setupMs);
   const { handle, objectId } = await racePromiseWithAbortSignal(opening, signal).catch(
     (cause: unknown) => {
       signal?.throwIfAborted();
@@ -103,9 +119,9 @@ async function* readBrowserFile(send: CDPSession["send"], file: string, signal?:
   try {
     for (let eof = false; !eof;) {
       signal?.throwIfAborted();
-      const read = withTimeout(send("IO.read", { handle, size: 1024 * 1024 }), 30_000);
+      const read = withTimeout(send("IO.read", { handle, size: 1024 * 1024 }), limits.chunkMs);
       const chunk = await racePromiseWithAbortSignal(read, signal).catch(async (cause: unknown) => {
-        const gone = () => withTimeout(isBrowserFileGone(send, objectId, file), 5_000);
+        const gone = () => withTimeout(isBrowserFileGone(send, objectId, file), limits.probeMs);
         const probe = async () => await racePromiseWithAbortSignal(gone(), signal);
         if (!signal?.aborted && (await probe().catch(() => false))) {
           throw new DownloadGoneError("The browser lost the file. Download it again.", { cause });
@@ -120,19 +136,26 @@ async function* readBrowserFile(send: CDPSession["send"], file: string, signal?:
   }
 }
 
-async function copyFromBrowser(page: Page, file: string, target: string, signal?: AbortSignal) {
+async function copyFromBrowser(
+  page: Page,
+  file: string,
+  target: string,
+  signal?: AbortSignal,
+  callerTimeoutMs?: number,
+) {
+  const limits = readerLimits(callerTimeoutMs);
   const context = page.context();
   const source = browserSidePath(context.browser(), file);
   const copy = async (reader: Page) => {
     const setup = new AbortController();
-    const timer = setTimeout(() => setup.abort(), SETUP_TIMEOUT_MS);
+    const timer = setTimeout(() => setup.abort(), limits.setupMs);
     try {
       await withPageScopedCdpClient({
         page: reader,
         signal: setup.signal,
         fn: async (send) => {
           clearTimeout(timer);
-          await fs.writeFile(target, readBrowserFile(send, source, signal), { signal });
+          await fs.writeFile(target, readBrowserFile(send, source, limits, signal), { signal });
         },
       });
     } catch (error) {
@@ -156,7 +179,7 @@ async function copyFromBrowser(page: Page, file: string, target: string, signal?
   const opening = context.newPage({ background: true });
   const spare = await withTimeout(
     racePromiseWithAbortSignal(opening, signal),
-    SETUP_TIMEOUT_MS,
+    limits.setupMs,
   ).catch((error: unknown) => {
     void opening.then((late) => late.close()).catch(() => {});
     throw error;
@@ -230,7 +253,8 @@ export async function saveBrowserDownload(
           throw error;
         }
         browserDownloads.add(download);
-        const reading = copyFromBrowser(download.page(), file, tempPath, signal);
+        const limit = opts.callerTimeoutMs;
+        const reading = copyFromBrowser(download.page(), file, tempPath, signal, limit);
         await racePromiseWithAbortSignal(reading, signal, (aborted) => aborted.reason).catch(
           (cause: unknown) => {
             if (cause instanceof DownloadGoneError) {

@@ -390,6 +390,31 @@ describe("downloads that finish on the browser's own filesystem", () => {
     },
   );
 
+  it.each([{ callerTimeoutMs: undefined }, { callerTimeoutMs: 60_000 }])(
+    "waits for a chunk as long as the caller asked: %o",
+    async ({ callerTimeoutMs }) => {
+      const reading = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { page, state, emit, rootDir } = await openRemotePage(async () => {
+        reading.resolve();
+        await release.promise;
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      const options = { outputRoot: rootDir, callerTimeoutMs };
+      const saving = createDownloadCaptureForPage(page, state, 60_000, options).promise;
+      const outcome = saving.then(
+        async (saved) => await fs.readFile(saved.path),
+        (error: unknown) => String(error),
+      );
+      emit();
+      await reading.promise;
+      await vi.advanceTimersByTimeAsync(32_000);
+      release.resolve();
+      await expect(outcome).resolves.toEqual(callerTimeoutMs ? contents : expect.any(String));
+    },
+  );
+
   it("reads nothing when a cancel arrives while the download is being opened", async () => {
     const opening = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
