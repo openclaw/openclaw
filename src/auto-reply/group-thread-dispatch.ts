@@ -17,7 +17,7 @@ import {
 } from "../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { observeAgentRunStart } from "./agent-run-start.js";
-import { receiptFailure, withReplyDispatcher } from "./dispatch-dispatcher.js";
+import { withReplyDispatcher } from "./dispatch-dispatcher.js";
 import { resolveGroupThreadConfig } from "./group-thread-config.js";
 import {
   adoptGroupThreadRoot,
@@ -50,7 +50,6 @@ import {
   mapReplyDispatchCounts,
   type ReplyDispatchKind,
   type ReplyDispatchOperation,
-  type ReplyDispatchReceipt,
   type ReplyDispatcher,
 } from "./reply/reply-dispatcher.types.js";
 import { REPLY_OPERATION_RUN_STATE } from "./reply/reply-operation-run-state.js";
@@ -59,7 +58,11 @@ import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./reply/source
 import { withReplySystemEventContext } from "./reply/system-event-session-key.js";
 import type { FinalizedMsgContext } from "./templating.js";
 
-type ParticipantDelivery = { pending?: boolean; receipt?: ReplyDispatchReceipt };
+type ParticipantDelivery = {
+  failedBeforeSend?: boolean;
+  failedAfterSend?: boolean;
+  delivered?: boolean;
+};
 
 function participantDispatcher(
   parent: ReplyDispatcher,
@@ -84,8 +87,10 @@ function participantDispatcher(
     }
     const settle = (result: Awaited<typeof outcome.promise>, tracked = false) => {
       counts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[result]]++;
-      if (delivery && tracked && outcome.hasPendingDelivery()) {
-        delivery.pending = true;
+      if (delivery) {
+        delivery.delivered ||= result === "delivered";
+        delivery.failedBeforeSend ||= result === "failed-before-deliver";
+        delivery.failedAfterSend ||= result === "failed-deliver";
       }
       const delivered = tracked ? (outcome.getDeliveredPayload() ?? payload) : payload;
       if (kind !== "tool" && result === "delivered" && isReplyPayloadTerminalContent(delivered)) {
@@ -324,28 +329,21 @@ export async function dispatchGroupThread(
       };
       try {
         const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
-          () =>
-            withReplyDispatcher({
-              dispatcher: child.dispatcher,
-              run: () => dispatch(child),
-              onSettledReceipt: (receipt) => {
-                delivery.receipt = receipt;
-              },
-            }),
+          () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
           sink,
         );
-        const failure = receiptFailure(
-          delivery.receipt,
-          result.observedReplyDelivery || delivery.pending,
-        );
-        if (
-          failure ||
+        if (delivery.failedBeforeSend && !delivery.delivered && !result.observedReplyDelivery) {
+          recordFailure({ outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" });
+        } else if (
+          delivery.failedAfterSend ||
           processedOutcome?.outcome === "error" ||
           readAgentRunTerminalOutcome(result) === "failed"
         ) {
-          recordFailure(failure ?? processedOutcome);
+          recordFailure(processedOutcome);
         }
-        lastOutcome = processedOutcome;
+        if (lastOutcome?.outcome !== "completed") {
+          lastOutcome = processedOutcome;
+        }
         return result;
       } catch (error) {
         if (

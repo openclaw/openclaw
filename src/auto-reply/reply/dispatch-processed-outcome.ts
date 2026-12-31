@@ -4,19 +4,11 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 export type DispatchProcessedNote = {
   outcome: "completed" | "skipped" | "error";
   reason?: string;
-  errorType?:
-    | "CHANNEL_DELIVERY_FAILED"
-    | "CHANNEL_DELIVERY_UNCONFIRMED"
-    | "CHANNEL_PARTIAL_DELIVERY"
-    | "REPLY_SETTLEMENT_FAILED";
+  errorType?: "CHANNEL_DELIVERY_FAILED" | "CHANNEL_PARTIAL_DELIVERY" | "REPLY_SETTLEMENT_FAILED";
   agentId?: string;
 };
 
-export type DispatchTraceOutcome = Partial<DispatchProcessedNote> & { afterSequence?: number };
-export type DispatchProcessedOutcomeSink = {
-  current?: DispatchProcessedNote;
-  afterSequence?: number;
-};
+export type DispatchProcessedOutcomeSink = { current?: DispatchProcessedNote };
 
 const DISPATCH_PROCESSED_OUTCOME_SINK_KEY: unique symbol = Symbol.for(
   "openclaw.dispatchProcessedOutcomeSink",
@@ -34,19 +26,8 @@ export async function withDispatchProcessedOutcomeSink<T>(
   return { result, processedOutcome: sink.current };
 }
 
-export function resetDispatchProcessedOutcome(afterSequence: number): void {
-  const sink = dispatchProcessedOutcomeSink.getStore();
-  if (sink) {
-    sink.current = undefined;
-    sink.afterSequence = afterSequence;
-  }
-}
-
-export function readDispatchProcessedOutcome(): DispatchTraceOutcome | undefined {
-  const sink = dispatchProcessedOutcomeSink.getStore();
-  return sink?.afterSequence === undefined
-    ? sink?.current
-    : { ...sink.current, afterSequence: sink.afterSequence };
+export function readDispatchProcessedOutcome(): DispatchProcessedNote | undefined {
+  return dispatchProcessedOutcomeSink.getStore()?.current;
 }
 
 export function noteDeliverySettlementFailure(): void {

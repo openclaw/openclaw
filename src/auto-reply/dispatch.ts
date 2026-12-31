@@ -18,7 +18,7 @@ import { observeAgentRunStart } from "./agent-run-start.js";
 import { resolveCommandTurnContext } from "./command-turn-context.js";
 import { resolveDetectedCommandTurnContext } from "./command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "./commands-registry.js";
-import { receiptFailure, withReplyDispatcher } from "./dispatch-dispatcher.js";
+import { withReplyDispatcher } from "./dispatch-dispatcher.js";
 import { dispatchGroupThread } from "./group-thread-dispatch.js";
 import { getReplyPayloadMetadata } from "./reply-payload.js";
 import type { CommandSessionMetadataChange } from "./reply/command-session-metadata.js";
@@ -27,11 +27,7 @@ import type {
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
-import {
-  noteDeliverySettlementFailure,
-  noteDispatchProcessedOutcome,
-  readDispatchProcessedOutcome,
-} from "./reply/dispatch-processed-outcome.js";
+import { noteDeliverySettlementFailure } from "./reply/dispatch-processed-outcome.js";
 import type {
   InternalGetReplyFromConfig,
   InternalGetReplyOptions,
@@ -265,10 +261,6 @@ export async function dispatchInboundMessage(params: {
       settledReceipt = receipt;
     },
   });
-  const failure = receiptFailure(settledReceipt, result.observedReplyDelivery);
-  if (failure && !readDispatchProcessedOutcome()?.agentId) {
-    noteDispatchProcessedOutcome(failure);
-  }
   return settledReceipt ? { ...result, settledReceipt } : result;
 }
 

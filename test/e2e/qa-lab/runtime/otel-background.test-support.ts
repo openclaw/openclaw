@@ -146,7 +146,16 @@ export async function sendReplyWithDiagnosticsOff() {
 
 export async function sendOtelGroupThreadReply(
   delivered: string[],
-  failure: "throw" | "reported" | "both" | "handoff" | "partial" | "unsent" | "repeat" | "reset",
+  failure:
+    | "throw"
+    | "reported"
+    | "both"
+    | "handoff"
+    | "partial"
+    | "unsent"
+    | "repeat"
+    | "reset"
+    | "skip-last",
 ) {
   const channel = "telegram";
   const routeSessionKey = "agent:routed:telegram:group:example";
@@ -207,7 +216,17 @@ export async function sendOtelGroupThreadReply(
               trackSessionState: false,
             });
             lifecycle.markProcessing();
-            if (ctx.AgentId === "alice" && ctx.MessageSid === "group-message") {
+            if (failure === "skip-last" && ctx.AgentId === "bob") {
+              const reason = "reply-operation-active";
+              lifecycle.markProcessed("skipped", { reason });
+              noteDispatchProcessedOutcome({ outcome: "skipped", reason });
+              return { queuedFinal: false, counts: dispatcher.getQueuedCounts() };
+            }
+            if (
+              failure !== "skip-last" &&
+              ctx.AgentId === "alice" &&
+              ctx.MessageSid === "group-message"
+            ) {
               if (failure === "reset") {
                 const reason = "reply_operation_aborted";
                 lifecycle.markProcessed("skipped", { reason });
@@ -270,10 +289,7 @@ function queueStatusHandoff(
   });
 }
 
-export async function sendOtelStatusReply(
-  events: string[],
-  phase: "handoff" | "unsent" | "ambiguous",
-) {
+export async function sendOtelStatusReply(events: string[]) {
   const channel = "telegram";
   const routeSessionKey = "agent:main:telegram:direct:example";
   const { dispatchInboundMessageWithBufferedDispatcher } =
@@ -290,19 +306,9 @@ export async function sendOtelStatusReply(
           cfg: {},
           ctx: { SessionKey: routeSessionKey, Provider: channel, ChatType: "direct" },
           dispatcherOptions: {
-            beforeDeliver: async (payload) => {
-              if (phase === "unsent") {
-                throw new Error("synthetic rejection");
-              }
-              return payload;
-            },
             deliver: async () => {
-              if (phase === "ambiguous") {
-                return { visibleReplySent: true, ambiguous: true };
-              }
               await deliverTestPayload(channel);
               events.push("delivered");
-              return undefined;
             },
           },
           dispatchReplyFromConfig: async ({ dispatcher }) => {
@@ -337,8 +343,6 @@ export async function sendOtelChannelReply(
     | "deferred-after-error"
     | "reported-error"
     | "recovered"
-    | "recovered-lifecycle"
-    | "recovered-no-event"
     | "refused",
 ) {
   if (phase === "untracked") {
@@ -374,11 +378,7 @@ export async function sendOtelChannelReply(
         source: "dispatch",
         trackSessionState: Boolean(sessionKey),
       });
-      if (
-        phase === "recovered" ||
-        phase === "recovered-lifecycle" ||
-        phase === "recovered-no-event"
-      ) {
+      if (phase === "recovered") {
         let attempts = 0;
         return runWithSessionInitConflictRetry(
           async () => {
@@ -390,14 +390,9 @@ export async function sendOtelChannelReply(
               throw new ReplySessionInitConflictError(routeSessionKey);
             }
             await deliverTestPayload(channel);
-            if (phase !== "recovered-no-event") {
-              lifecycle.markProcessed("completed");
-            }
+            lifecycle.markProcessed("completed");
             lifecycle.markIdle();
-            if (phase === "recovered") {
-              noteDispatchProcessedOutcome({ outcome: "completed" });
-            }
-            await waitForDiagnosticEventsDrained();
+            noteDispatchProcessedOutcome({ outcome: "completed" });
             return result;
           },
           { retryDelaysMs: [0], sleep: async () => {} },
