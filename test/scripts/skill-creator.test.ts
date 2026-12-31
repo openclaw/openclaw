@@ -87,6 +87,16 @@ describe("detached skill-creator CLI", () => {
   });
 
   const cases: [string, boolean, string][] = [
+    [
+      "name: sample\ndescription: Useful\nmetadata:\n  nested:\n    pairs: !!pairs [&entry {<<: !!set {1}}]\n  copied: {<<: *entry}",
+      true,
+      "valid",
+    ],
+    [
+      "name: sample\ndescription: Useful\nmetadata:\n  nested:\n    pairs: !!omap [&entry {<<: !!set {1: nonnull}}]\n  copied: {<<: *entry}",
+      true,
+      "valid",
+    ],
     ["<<: !!set {name: valid, description: useful}", true, "valid"],
     ["name: valid\ndescription: useful\nmetadata: !!set {field: value}", true, "valid"],
     [

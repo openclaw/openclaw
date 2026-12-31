@@ -256,6 +256,14 @@ function isMergeKey(node) {
   return typeof node?.value === "symbol" && !!node.addToJSMap;
 }
 
+// Convert the entries selected during construction. Leave the parsed items
+// intact so aliases still resolve against the original document in source order.
+function useConstructedItems(collection, items) {
+  const receiver = Object.create(collection);
+  receiver.items = items;
+  collection.toJSON = collection.toJSON.bind(receiver);
+}
+
 function constructedNodes(doc, targets, projected) {
   const live = new Set();
   const strings = new Set();
@@ -347,6 +355,7 @@ function constructedNodes(doc, targets, projected) {
   // mapping turns its value-tagged keys into strings before constructing values.
   for (const coll of pending) {
     if (isSeq(coll) && pairSequenceTags.has(coll.tag)) {
+      const tuples = [];
       for (const child of coll.items) {
         const item = targets.get(child) ?? child;
         const view = flattened.get(item);
@@ -357,18 +366,14 @@ function constructedNodes(doc, targets, projected) {
         const [entry] = view?.entries ?? item.items;
         construct(entry.key);
         construct(entry.value);
+        tuples.push([entry.key, entry.value]);
       }
+      useConstructedItems(coll, tuples);
       continue;
     }
     if (isMap(coll)) {
       const view = flattenMapping(coll);
-      if (view.output) {
-        // The receiving map constructs the merged entries directly. Keep the
-        // original nodes in place so aliases can still resolve in source order.
-        const receiver = Object.create(coll);
-        receiver.items = view.output;
-        coll.toJSON = coll.toJSON.bind(receiver);
-      }
+      if (view.output) useConstructedItems(coll, view.output);
       for (const entry of view.entries) {
         const key = targets.get(entry.key) ?? entry.key;
         if (isCollection(key) && !projected.has(key)) throw new Error("Unhashable mapping key");
