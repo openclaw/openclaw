@@ -2,6 +2,7 @@ import {
   resolveAgentWorkspaceDir,
   tryResolveAmbientOwnerAgentId,
 } from "../../agents/agent-scope.js";
+import { hasChannelMessageSender } from "../../channels/message/adapter.js";
 import { findChannelRegistration } from "../../channels/plugins/registry-loader.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
@@ -21,15 +22,21 @@ import { hasChannelMessageActionHandler } from "./channel-action-support.js";
 
 function resolveSendCapableRegistry(
   registry: PluginRegistry | null | undefined,
-  channel: string,
-  action?: ChannelMessageActionName,
+  params: OutboundChannelBootstrapParams,
 ): PluginRegistry | undefined {
-  const entry = findChannelRegistration(registry, channel);
-  return registry &&
-    (hasChannelMessageActionHandler(entry?.plugin, action) ||
-      (entry?.plugin?.outbound?.sendText ?? entry?.plugin?.message?.send?.text))
-    ? registry
-    : undefined;
+  const plugin = findChannelRegistration(registry, params.channel)?.plugin;
+  if (
+    hasChannelMessageActionHandler(plugin, params.action) ||
+    (params.action
+      ? hasChannelMessageSender(plugin)
+      : (plugin?.outbound?.sendText ?? plugin?.message?.send?.text))
+  ) {
+    return registry ?? undefined;
+  }
+  if (params.action && plugin?.actions?.handleAction) {
+    params.onActionDeclined?.();
+  }
+  return undefined;
 }
 
 type OutboundChannelBootstrapParams = {
@@ -37,6 +44,7 @@ type OutboundChannelBootstrapParams = {
   cfg?: OpenClawConfig;
   agentId?: string;
   action?: ChannelMessageActionName;
+  onActionDeclined?: () => void;
 };
 
 type OutboundChannelBootstrapPlan =
@@ -45,7 +53,6 @@ type OutboundChannelBootstrapPlan =
       kind: "cold";
       cfg: OpenClawConfig;
       agentId: string | undefined;
-      action?: ChannelMessageActionName;
     };
 
 function resolveBootstrapPlan(
@@ -59,21 +66,17 @@ function resolveBootstrapPlan(
   const scopedRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const scopedEntry = findChannelRegistration(scopedRegistry, params.channel);
   const activeRegistry = scopedEntry ? scopedRegistry : getActivePluginRegistry();
-  const activeSendRegistry = resolveSendCapableRegistry(
-    activeRegistry,
-    params.channel,
-    params.action,
-  );
+  const activeSendRegistry = resolveSendCapableRegistry(activeRegistry, params);
   if (activeSendRegistry) {
     return { kind: "resolved", registry: activeSendRegistry };
   }
 
   const agentId = tryResolveAmbientOwnerAgentId(cfg, params.agentId);
-  return { kind: "cold", cfg, agentId, action: params.action };
+  return { kind: "cold", cfg, agentId };
 }
 
 function loadBootstrapPlan(
-  channel: string,
+  params: OutboundChannelBootstrapParams,
   plan: Extract<OutboundChannelBootstrapPlan, { kind: "cold" }>,
   discovery?: { env: NodeJS.ProcessEnv; workspaceDir: string | undefined },
 ): PluginRegistry | undefined {
@@ -88,16 +91,16 @@ function loadBootstrapPlan(
   const pluginIds = resolveDiscoverableScopedChannelPluginIds({
     config: autoEnabled.config,
     activationSourceConfig: cfg,
-    channelIds: [channel],
+    channelIds: [params.channel],
     workspaceDir,
     env: env ?? process.env,
   });
   const activatedConfig =
     withActivatedPluginIds({ config: autoEnabled.config, pluginIds }) ?? autoEnabled.config;
   const activatedSourceConfig = withActivatedPluginIds({ config: cfg, pluginIds }) ?? cfg;
-  let sendRegistry: PluginRegistry | undefined;
+  let registry: PluginRegistry;
   try {
-    const registry = loadPluginRegistryHandle({
+    registry = loadPluginRegistryHandle({
       config: activatedConfig,
       activationSourceConfig: activatedSourceConfig,
       autoEnabledReasons: autoEnabled.autoEnabledReasons,
@@ -108,16 +111,17 @@ function loadBootstrapPlan(
         allowGatewaySubagentBinding: true,
       },
     });
-    sendRegistry = resolveSendCapableRegistry(registry, channel, plan.action);
-  } catch {}
-  return sendRegistry;
+  } catch {
+    return undefined;
+  }
+  return resolveSendCapableRegistry(registry, params);
 }
 
 export function bootstrapOutboundChannelPlugin(
   params: OutboundChannelBootstrapParams,
 ): PluginRegistry | undefined {
   const plan = resolveBootstrapPlan(params);
-  return plan.kind === "resolved" ? plan.registry : loadBootstrapPlan(params.channel, plan);
+  return plan.kind === "resolved" ? plan.registry : loadBootstrapPlan(params, plan);
 }
 
 export async function bootstrapOutboundChannelPluginAsync(
@@ -143,6 +147,6 @@ export async function bootstrapOutboundChannelPluginAsync(
     await preparePersistedInstalledPluginIndexCacheEntry({ env });
     params.assertCurrent?.();
     activateDiscovery();
-    return loadBootstrapPlan(params.channel, initial, discovery);
+    return loadBootstrapPlan(params, initial, discovery);
   });
 }

@@ -31,6 +31,7 @@ vi.mock("../../plugins/plugin-metadata-state-worker.js", () => ({
   readPluginMetadataStateRow: vi.fn(async () => undefined),
 }));
 
+const { resolveMessageChannelSelection } = await import("./channel-selection.js");
 const { bootstrapOutboundChannelPlugin } = await import("./channel-bootstrap.runtime.js");
 const { createChannelHandler, resolveOutboundDurableFinalDeliverySupport: checkDurable } =
   await import("./deliver-channel.js");
@@ -161,6 +162,36 @@ describe("bootstrapOutboundChannelPlugin", () => {
     loaderMocks.loadPluginRegistryHandle.mockReturnValue(active);
     expect(bootstrapOutboundChannelPlugin({ ...discordParams, action: "react" })).toBeUndefined();
     expect(bootstrapOutboundChannelPlugin(discordParams)).toBeUndefined();
+  });
+
+  it("preserves a cold action refusal before considering the current group", async () => {
+    const fallback = { ...createChannelTestPluginBase({ id: "fallback" }), outbound };
+    setActivePluginRegistry(registry(fallback, "fallback"));
+    const actions = { supportsAction: vi.fn(() => false), handleAction: vi.fn() };
+    loadDiscord({ actions });
+    const selection = { ...discordParams, action: "send", fallbackChannel: fallback.id } as const;
+
+    await expect(resolveMessageChannelSelection(selection)).rejects.toThrow(
+      "Message action send not supported for channel discord.",
+    );
+    expect(actions.supportsAction).toHaveBeenCalledWith({ action: "send" });
+    expect(getActivePluginRegistry()?.channels[0]?.plugin).toBe(fallback);
+
+    loadDiscord({
+      actions: {
+        ...actions,
+        supportsAction: () => {
+          throw new Error("action unavailable");
+        },
+      },
+    });
+    await expect(resolveMessageChannelSelection(selection)).rejects.toThrow("action unavailable");
+
+    loadDiscord({ actions, outbound });
+    await expect(resolveMessageChannelSelection(selection)).resolves.toMatchObject({
+      channel: "discord",
+      plugin: { outbound },
+    });
   });
 
   it("keeps an activated plugin-owned legacy action without a supportsAction predicate", () => {

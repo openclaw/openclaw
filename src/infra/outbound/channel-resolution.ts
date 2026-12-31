@@ -3,7 +3,6 @@ import type { ChannelMessageAdapterShape } from "../../channels/message/types.js
 import { getChannelPlugin, getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -28,15 +27,9 @@ function getOutboundRuntimeRegistry(): PluginRegistry | null {
   return getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
 }
 
-type OutboundChannelResolutionParams = {
-  channel: string;
-  cfg?: OpenClawConfig;
-  agentId?: string;
-  allowBootstrap?: boolean;
-  action?: ChannelMessageActionName;
-};
-
 type BootstrapRequest = Parameters<typeof bootstrapOutboundChannelPlugin>[0];
+
+type OutboundChannelResolutionParams = BootstrapRequest & { allowBootstrap?: boolean };
 
 function resolveSendCapableMessageAdapter(
   plugin: ChannelPlugin | undefined,
@@ -103,12 +96,7 @@ function* resolveOutboundChannelPluginSteps(
     if (active) {
       normalized = active.id;
     } else if (params.allowBootstrap === true) {
-      bootstrapRegistry = yield {
-        channel,
-        cfg: params.cfg,
-        agentId: params.agentId,
-        action: params.action,
-      };
+      bootstrapRegistry = yield { ...params, channel };
       normalized =
         resolveOutboundPluginFromRuntimeRegistry(channel, bootstrapRegistry, true, params.action)
           ?.id ?? channel;
@@ -167,12 +155,7 @@ function* resolveOutboundChannelPluginSteps(
     return undefined;
   }
 
-  const registry = yield {
-    channel: normalized,
-    cfg: params.cfg,
-    agentId: params.agentId,
-    action: params.action,
-  };
+  const registry = yield { ...params, channel: normalized };
   return resolveRuntimeOutboundPluginCandidate({
     loaded: getLoadedChannelPlugin(normalized),
     runtime: resolveOutboundPluginFromRuntimeRegistry(normalized, registry, true, params.action),

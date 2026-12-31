@@ -172,17 +172,24 @@ export async function resolveMessageChannelSelection(params: {
       continue;
     }
     assertChannelEnabled(cfg, channel);
+    let actionDeclined = false;
     const selectedPlugin = resolveOutboundChannelPlugin({
       channel,
       cfg,
       agentId,
       allowBootstrap: params.allowBootstrap ?? true,
       action: params.action,
+      onActionDeclined: () => {
+        actionDeclined = true;
+      },
     });
     if (selectedPlugin) {
       return { channel: selectedPlugin.id, plugin: selectedPlugin };
     }
-    if (params.action && getRuntimeVisibleChannelPlugin(channel)?.actions?.handleAction) {
+    if (
+      params.action &&
+      (actionDeclined || getRuntimeVisibleChannelPlugin(channel)?.actions?.handleAction)
+    ) {
       throw new Error(`Message action ${params.action} not supported for channel ${channel}.`);
     }
   }
