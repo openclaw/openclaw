@@ -9,6 +9,7 @@ import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,11 +104,13 @@ internal fun GatewayTrustDialog(
             placeholder = "12:34:56:78:9A:BC:…",
             modifier = Modifier.testTag("gateway-fingerprint"),
           )
-          ClawTextButton(
-            text = nativeString("Paste"),
-            icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste),
-            onClick = { typed = context.clipboardText().orEmpty() },
-          )
+          Row {
+            ClawTextButton(
+              text = nativeString("Paste"),
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste),
+              onClick = { typed = context.clipboardText().orEmpty() },
+            )
+          }
         }
       }
       if (previous != null) ConnectFingerprint(nativeString("Saved SHA-256"), previous)
