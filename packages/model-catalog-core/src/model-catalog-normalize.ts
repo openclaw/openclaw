@@ -556,6 +556,9 @@ function normalizeCatalogRecords<T>(
   const records: Record<string, T> = {};
   for (const [rawKey, rawValue] of Object.entries(value)) {
     const key = normalizeKey(rawKey);
+    if (!key || isBlockedObjectKey(key)) {
+      continue;
+    }
     const normalized = normalize(key, rawValue);
     if (normalized !== undefined) {
       records[key] = normalized;

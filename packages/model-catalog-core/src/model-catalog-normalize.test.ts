@@ -84,6 +84,24 @@ it("keeps only explicit owned models.dev mappings without creating provider rows
   ).toEqual({ modelsDev: { example: "Upstream-ID" }, aliases });
 });
 
+it("skips blocked prototype keys across providers, aliases and discovery records", () => {
+  const raw = JSON.parse(
+    '{"providers":{"OpenAI":{"models":[{"id":"m"}]}," __PROTO__ ":{"models":[{"id":"bad"}]},"prototype":{"models":[{"id":"bad"}]},"constructor":{"models":[{"id":"bad"}]}},"aliases":{"fast":{"provider":"OpenAI"},"__proto__":{"provider":"OpenAI"},"Prototype":{"provider":"OpenAI"},"constructor":{"provider":"OpenAI"}},"discovery":{"OpenAI":"static","__proto__":"runtime","prototype":"runtime","Constructor":"runtime"}}',
+  );
+  const catalog = normalizeModelCatalog(raw, {
+    ownedProviders: new Set(["openai", "__proto__", "prototype", "constructor"]),
+  });
+  expect(catalog).toEqual({
+    providers: { openai: { models: [{ id: "m" }] } },
+    aliases: { fast: { provider: "openai" } },
+    discovery: { openai: "static" },
+  });
+  expect("provider" in (catalog?.aliases ?? {})).toBe(false);
+  for (const map of [catalog?.providers, catalog?.aliases, catalog?.discovery]) {
+    expect(Object.getPrototypeOf(map)).toBe(Object.prototype);
+  }
+});
+
 it("sorts rows, drops invalid ids and upstream ids, merges transport and fills defaults", () => {
   const transport = { api: "openai-responses", baseUrl: "https://api.test" } as const;
   const image = { maxBytes: 4096, maxPixels: 1024, maxSidePx: 64, preferredSidePx: 32 };
