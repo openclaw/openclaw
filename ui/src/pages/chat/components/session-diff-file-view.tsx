@@ -30,7 +30,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     wordDiffs,
     selectedPath,
     motionInstant,
-    gapRevision,
+    sourceGapRevision,
     pairedRows,
     effectiveSplit,
     toggleFile,
@@ -45,7 +45,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     const gap = () => gapProps.line.gap;
     const chunkCount = () => (gap()!.count <= 25 ? gap()!.count : 20);
     const expanded = () => {
-      gapRevision();
+      sourceGapRevision(gapProps.view.source);
       return gapProps.view.source.expandedGaps?.get(gapProps.line);
     };
     const label = () => {
@@ -163,8 +163,12 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
         return props.active !== false && !collapsed();
       },
       get lines() {
-        gapRevision();
-        return source().parsed?.lines ?? [];
+        const current = source();
+        if (collapsed() && current.hasParsed === false) {
+          return [];
+        }
+        sourceGapRevision(current);
+        return current.parsed?.lines ?? [];
       },
       get file() {
         return fileProps.view.file;
@@ -180,7 +184,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     });
     const path = () => splitPath(file().path);
     const intrinsicSize = () => {
-      gapRevision();
+      sourceGapRevision(source());
       return `auto ${Math.max(80, Math.min(12_000, (source().parsed?.lines.length ?? 2) * 19))}px`;
     };
     const statusLabel = () => FILE_STATUS_LABELS[file().status] ?? FILE_STATUS_LABELS.modified;

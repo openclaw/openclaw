@@ -419,7 +419,12 @@ struct ChatProviderAccountActions: View {
         self.key = ""
         self.editingKey = false
         self.message = String(localized: "Saving API key…")
-        self.message = await self.model.setAPIKey(provider: self.account.id, key: value)
+        let result = await self.model.setAPIKey(provider: self.account.id, key: value)
+        self.message = result.message
+        if result.needsRetry {
+            self.key = value
+            self.editingKey = true
+        }
     }
 
     private func check() async {

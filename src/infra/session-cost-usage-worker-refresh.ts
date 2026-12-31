@@ -57,12 +57,14 @@ export class UsageReplayBudgetDeferredError extends Error {
   }
 }
 
+type ReplayBudget = { remainingBytes: number; allowOversize: boolean };
+
 type ConsumeUsageEvent = (
   seq: number,
   event: unknown,
-  usage?: ParsedTranscriptEntry | null,
-  anchorHash?: string,
-  size?: number,
+  usage: ParsedTranscriptEntry | null | undefined,
+  anchorHash: string | undefined,
+  size: number,
 ) => void;
 
 export function createUsageCostTranscriptReader(params: {
@@ -132,7 +134,7 @@ export function createUsageCostTranscriptReader(params: {
     afterSeq: number,
     throughSeq: number,
     consume: ConsumeUsageEvent,
-    maxReplayBytes?: number,
+    budget?: ReplayBudget,
   ): Promise<number> => {
     if (throughSeq <= afterSeq) {
       return afterSeq;
@@ -141,6 +143,18 @@ export function createUsageCostTranscriptReader(params: {
     const startedAt = performance.now();
     let bytes = 0;
     let deferred = false;
+    const admit = (size: number) => {
+      if (!budget) {
+        return true;
+      }
+      const charge = size + Number(afterSeq >= 0 || bytes > 0);
+      if (!budget.allowOversize && charge > budget.remainingBytes) {
+        deferred = true;
+        return false;
+      }
+      budget.remainingBytes -= charge;
+      return true;
+    };
     const append = (seq: number, json: string, size: number) => {
       const rawAnchor = seq === throughSeq && size > USAGE_REPLAY_BYTES;
       if (size > USAGE_FIELD_PROJECTION_BYTES && (seq !== throughSeq || rawAnchor)) {
@@ -169,8 +183,7 @@ export function createUsageCostTranscriptReader(params: {
                   record.row.seq <= throughSeq
                 ) {
                   const size = Buffer.byteLength(record.row.event_json);
-                  if (maxReplayBytes !== undefined && bytes + size > maxReplayBytes) {
-                    deferred = true;
+                  if (!admit(size)) {
                     break;
                   }
                   append(record.row.seq, record.row.event_json, size);
@@ -209,19 +222,18 @@ export function createUsageCostTranscriptReader(params: {
             .limit(1_024);
           let lastSeq = afterSeq;
           for (const row of iterateSqliteQuerySync(opened.db, query)) {
+            const size = row.event_utf8_bytes ?? row.text_bytes ?? 0;
             if (
               row.text_bytes > USAGE_LEGACY_RECORD_BYTES ||
               row.compressed_bytes > MAX_COMPRESSED_EVENT_BYTES
             ) {
+              if (!admit(Math.max(size, row.text_bytes ?? 0, row.compressed_bytes ?? 0))) {
+                break;
+              }
               throw new UsageMemoryLimitError();
             }
-            const size = row.event_utf8_bytes ?? row.text_bytes ?? 0;
-            if (maxReplayBytes !== undefined && bytes + size > maxReplayBytes) {
-              deferred = true;
-              break;
-            }
             const large = size > USAGE_REPLAY_BYTES;
-            if (!large && lastSeq > afterSeq && bytes + size > 8 * 1024 * 1024) {
+            if ((!large && lastSeq > afterSeq && bytes + size > 8 * 1024 * 1024) || !admit(size)) {
               break;
             }
             append(row.seq, readTranscriptPayload(row), size);
@@ -495,14 +507,32 @@ type RollupScanInput = {
     afterSeq: number,
     throughSeq: number,
     consume: ConsumeUsageEvent,
-    maxReplayBytes?: number,
+    budget?: ReplayBudget,
   ) => Promise<number>;
-  maxReplayBytes?: number;
+  replayBudget?: ReplayBudget;
+  verifyReplay?: (
+    marker: SqliteSessionFileMarker,
+    maxSeq: number,
+    rewrite: { generation: string | null; rewriteUpdatedAtMs: number | null },
+    options?: { empty?: boolean; cold?: boolean },
+  ) => Promise<boolean>;
+  refreshReplay?: (marker: SqliteSessionFileMarker) => Promise<
+    | {
+        maxSeq: number;
+        mtimeMs: number;
+        generation: string | null;
+        rewriteUpdatedAtMs?: number;
+        empty: boolean;
+        cold: boolean;
+      }
+    | undefined
+  >;
   checkProgress?: () => void;
 };
 
 async function scanJsonlUsageRollup(
   params: RollupScanInput,
+  size: number,
   database?: DatabaseSync,
 ): Promise<UsageCostRollupEntry> {
   const previousCheckpoint =
@@ -514,8 +544,8 @@ async function scanJsonlUsageRollup(
     previousCheckpoint &&
     previousCheckpoint.device === params.file.device &&
     previousCheckpoint.inode === params.file.inode &&
-    previousCheckpoint.parsedOffset <= params.file.size &&
-    params.file.size > previousCheckpoint.observedSize;
+    previousCheckpoint.parsedOffset <= size &&
+    size > previousCheckpoint.observedSize;
   const previousAnchor = identityMatches
     ? await readJsonlAnchorHash(readPath, previousCheckpoint.parsedOffset)
     : undefined;
@@ -531,7 +561,7 @@ async function scanJsonlUsageRollup(
     filePath: readPath,
     archive,
     startOffset,
-    endOffset: params.file.size,
+    endOffset: size,
     checkProgress: params.checkProgress,
     onRecord: (entry) => {
       pendingEntries.push(entry);
@@ -545,12 +575,12 @@ async function scanJsonlUsageRollup(
   });
   await scan.addEntries(pendingEntries, undefined, fold?.add);
   fold?.finish();
-  const processedOffset = archive ? params.file.size : scannedOffset;
+  const processedOffset = archive ? size : scannedOffset;
   const postStats = await fs.promises.stat(readPath);
   if (
     postStats.dev !== params.file.device ||
     postStats.ino !== params.file.inode ||
-    postStats.size < params.file.size
+    postStats.size < size
   ) {
     throw new Error(`transcript changed identity while scanning: ${readPath}`);
   }
@@ -561,7 +591,7 @@ async function scanJsonlUsageRollup(
   return scan.finish({
     kind: "jsonl",
     parsedOffset: processedOffset,
-    observedSize: params.file.size,
+    observedSize: size,
     observedMtimeMs: params.file.mtimeMs,
     device: params.file.device ?? 0,
     inode: params.file.inode ?? 0,
@@ -578,119 +608,162 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
   if (!scope) {
     throw new Error(`invalid SQLite transcript marker: ${params.file.filePath}`);
   }
-  const maxSeq = params.file.maxSeq ?? 0;
-  const eventCount = params.file.eventCount ?? 0;
-  const generation = await params.readGeneration(scope);
+  let maxSeq = params.file.maxSeq ?? 0;
+  let mtimeMs = params.file.mtimeMs;
+  let generation = await params.readGeneration(scope);
+  let rewriteUpdatedAtMs = params.file.rewriteUpdatedAtMs;
+  let isEmpty = params.file.eventCount === 0;
+  let isCold = false;
+  const uncachedReplay = params.file.size === undefined;
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "sqlite" ? params.previous.checkpoint : undefined;
-  const appendCandidate = Boolean(
-    params.previous &&
-    previousCheckpoint &&
-    generation !== undefined &&
-    previousCheckpoint.generation === generation &&
-    (params.file.rewriteUpdatedAtMs === undefined ||
-      previousCheckpoint.rewriteUpdatedAtMs === params.file.rewriteUpdatedAtMs) &&
-    previousCheckpoint.maxSeq < maxSeq,
-  );
-  const afterSeq = appendCandidate ? (previousCheckpoint?.maxSeq ?? 0) : eventCount > 0 ? -1 : 0;
-  return withTranscriptSelectionScratch(async (database) => {
-    const selection = createSqliteUsageSelection(database, params.checkProgress);
-    let anchorHash = sha256Base64Url("");
-    let scannedEvents = 0;
-    let scannedRawBytes = 0;
-    const readRange = async (startSeq: number, endSeq: number) => {
-      let after = startSeq;
-      while (after < endSeq) {
-        params.checkProgress?.();
-        const remainingReplayBytes =
-          params.maxReplayBytes !== undefined
-            ? Math.max(0, params.maxReplayBytes - scannedRawBytes)
-            : undefined;
-        const lastSeq = await params.readRows(
-          scope,
-          after,
-          endSeq,
-          (seq, event, usage, rawAnchor, size) => {
-            selection.append(seq, event, usage);
-            scannedEvents += 1;
-            scannedRawBytes += size ?? 0;
-            if (seq === maxSeq) {
-              anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const appendCandidate = Boolean(
+      !isCold &&
+      params.previous &&
+      previousCheckpoint &&
+      generation !== undefined &&
+      previousCheckpoint.generation === generation &&
+      (rewriteUpdatedAtMs === undefined ||
+        previousCheckpoint.rewriteUpdatedAtMs === rewriteUpdatedAtMs) &&
+      previousCheckpoint.eventCount > 0 &&
+      previousCheckpoint.maxSeq < maxSeq,
+    );
+    const afterSeq = appendCandidate ? (previousCheckpoint?.maxSeq ?? 0) : isEmpty ? 0 : -1;
+    const outcome = await withTranscriptSelectionScratch(
+      async (
+        database,
+      ): Promise<{ retry: true } | { retry: false; entry: UsageCostRollupEntry }> => {
+        const selection = createSqliteUsageSelection(database, params.checkProgress);
+        let anchorHash = sha256Base64Url("");
+        let scannedEvents = 0;
+        let scannedRawBytes = 0;
+        const readRange = async (startSeq: number, endSeq: number): Promise<boolean> => {
+          let after = startSeq;
+          while (after < endSeq) {
+            params.checkProgress?.();
+            const lastSeq = await params.readRows(
+              scope,
+              after,
+              endSeq,
+              (seq, event, usage, rawAnchor, size) => {
+                selection.append(seq, event, usage);
+                scannedEvents += 1;
+                scannedRawBytes += size;
+                if (seq === maxSeq) {
+                  anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
+                }
+              },
+              params.replayBudget,
+            );
+            params.checkProgress?.();
+            if (lastSeq <= after) {
+              if (uncachedReplay && attempt === 0 && params.refreshReplay) {
+                return false;
+              }
+              throw new Error(
+                uncachedReplay
+                  ? "Chat history changed while reading usage statistics"
+                  : "SQLite transcript changed while scanning: " + params.file.filePath,
+              );
             }
-          },
-          remainingReplayBytes,
-        );
-        params.checkProgress?.();
-        if (lastSeq <= after) {
-          throw new Error("SQLite transcript changed while scanning: " + params.file.filePath);
+            after = lastSeq;
+          }
+          return true;
+        };
+        if (!(await readRange(afterSeq, maxSeq))) {
+          return { retry: true };
         }
-        after = lastSeq;
-      }
-    };
-    await readRange(afterSeq, maxSeq);
-    const continuation = appendCandidate
-      ? selection.continuation(previousCheckpoint?.visibleLeafId)
-      : undefined;
-    if (!continuation && appendCandidate && afterSeq >= 0) {
-      await readRange(-1, afterSeq);
-    }
-    const finalEventCount =
-      continuation !== undefined && previousCheckpoint
-        ? previousCheckpoint.eventCount + scannedEvents
-        : scannedEvents > 0
-          ? scannedEvents
-          : eventCount;
-    const finalSize =
-      continuation !== undefined && previousCheckpoint
-        ? scannedRawBytes > 0
-          ? previousCheckpoint.size +
-            scannedRawBytes +
-            scannedEvents -
-            (previousCheckpoint.eventCount === 0 ? 1 : 0)
-          : params.file.size
-        : scannedRawBytes > 0
-          ? scannedRawBytes + scannedEvents - 1
-          : params.file.size;
-    const { entries, timing, visibleLeafId } = continuation
-      ? { ...continuation, timing: undefined }
-      : selection.select("rollup");
-    const scan = createUsageRollupScan({ ...params, appendOnly: continuation !== undefined });
-    const mode = params.sqliteRollup;
-    if (mode.kind === "quarters") {
-      const fold = createSqliteUsageQuarterFold(database, scan.rollup, params.checkProgress);
-      await scan.addEntries(entries, timing, fold.add);
-      fold.finish();
-    } else {
-      await scan.addEntries(entries, timing, (contribution) => {
-        const timestamp = contribution.timestamp;
-        if (timestamp === undefined || (timestamp >= mode.startMs && timestamp <= mode.endMs)) {
-          appendSessionUsageRollupContribution(scan.rollup, contribution);
+        const continuation = appendCandidate
+          ? selection.continuation(previousCheckpoint?.visibleLeafId)
+          : undefined;
+        if (!continuation && appendCandidate && afterSeq >= 0) {
+          if (!(await readRange(-1, afterSeq))) {
+            return { retry: true };
+          }
         }
-      });
+        if (uncachedReplay && params.verifyReplay) {
+          const valid = await params.verifyReplay(
+            scope,
+            maxSeq,
+            {
+              generation: generation ?? null,
+              rewriteUpdatedAtMs: rewriteUpdatedAtMs ?? null,
+            },
+            { empty: isEmpty, cold: isCold },
+          );
+          if (!valid) {
+            if (attempt === 0 && params.refreshReplay) {
+              return { retry: true };
+            }
+            throw new Error("Chat history changed while reading usage statistics");
+          }
+        }
+        const prefix = continuation ? previousCheckpoint : undefined;
+        const finalEventCount = (prefix?.eventCount ?? 0) + scannedEvents;
+        const finalSize =
+          (prefix?.size ?? 0) + scannedRawBytes + Math.max(0, scannedEvents - (prefix ? 0 : 1));
+        const { entries, timing, visibleLeafId } = continuation
+          ? { ...continuation, timing: undefined }
+          : selection.select("rollup");
+        const scan = createUsageRollupScan({ ...params, appendOnly: continuation !== undefined });
+        const mode = params.sqliteRollup;
+        if (mode.kind === "quarters") {
+          const fold = createSqliteUsageQuarterFold(database, scan.rollup, params.checkProgress);
+          await scan.addEntries(entries, timing, fold.add);
+          fold.finish();
+        } else {
+          await scan.addEntries(entries, timing, (contribution) => {
+            const timestamp = contribution.timestamp;
+            if (timestamp === undefined || (timestamp >= mode.startMs && timestamp <= mode.endMs)) {
+              appendSessionUsageRollupContribution(scan.rollup, contribution);
+            }
+          });
+        }
+        return {
+          retry: false,
+          entry: scan.finish({
+            kind: "sqlite",
+            maxSeq,
+            eventCount: finalEventCount,
+            size: finalSize,
+            mtimeMs,
+            anchorHash,
+            ...(generation !== undefined ? { generation } : {}),
+            rewriteUpdatedAtMs,
+            ...(visibleLeafId ? { visibleLeafId } : {}),
+          }),
+        };
+      },
+    );
+    if (!outcome.retry) {
+      return outcome.entry;
     }
-    return scan.finish({
-      kind: "sqlite",
-      maxSeq,
-      eventCount: finalEventCount,
-      size: finalSize,
-      mtimeMs: params.file.mtimeMs,
-      anchorHash,
-      ...(generation !== undefined ? { generation } : {}),
-      rewriteUpdatedAtMs: params.file.rewriteUpdatedAtMs,
-      ...(visibleLeafId ? { visibleLeafId } : {}),
-    });
-  });
+    const refreshed = await params.refreshReplay?.(scope);
+    if (!refreshed) {
+      throw new Error("Chat history changed while reading usage statistics");
+    }
+    maxSeq = refreshed.maxSeq;
+    mtimeMs = refreshed.mtimeMs;
+    generation = refreshed.generation;
+    rewriteUpdatedAtMs = refreshed.rewriteUpdatedAtMs;
+    isEmpty = refreshed.empty;
+    isCold = refreshed.cold;
+  }
+  throw new Error("Chat history changed while reading usage statistics");
 }
 
 export async function scanUsageCostRollupInWorker(
   params: RollupScanInput,
 ): Promise<UsageCostRollupEntry> {
   params.checkProgress?.();
-  return params.file.kind === "sqlite"
-    ? scanSqliteUsageRollup(params)
-    : params.sqliteRollup.kind === "quarters"
-      ? withTranscriptSelectionScratch((db) => scanJsonlUsageRollup(params, db))
-      : scanJsonlUsageRollup(params);
+  const { file } = params;
+  if (file.kind === "sqlite") {
+    return scanSqliteUsageRollup(params);
+  }
+  return params.sqliteRollup.kind === "quarters"
+    ? withTranscriptSelectionScratch((db) => scanJsonlUsageRollup(params, file.size, db))
+    : scanJsonlUsageRollup(params, file.size);
 }
 
 const JSONL_TAIL_CHUNK_BYTES = 64 * 1024;
