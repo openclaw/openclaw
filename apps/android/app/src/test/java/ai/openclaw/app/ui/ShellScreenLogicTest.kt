@@ -151,18 +151,21 @@ class ShellScreenLogicTest {
     assertEquals(Tab.Settings, restored.activeTab)
     assertEquals(SettingsRoute.CronJobs, restored.settingsRoute)
 
-    nav.selectTab(Tab.Overview)
+    nav.selectTab(Tab.Settings)
+    nav.openSettingsRouteFromHome(SettingsRoute.Gateway)
     nav.openDashboardPages()
     nav.openDashboardPage(DashboardPage("/systems", "Systems"))
     nav.openDetailTab(Tab.Chat)
-    nav.back()
-    assertEquals(Tab.DashboardPages, nav.activeTab)
-    assertEquals("/systems", nav.dashboardPage?.path)
-    nav.back()
-    assertEquals(Tab.DashboardPages, nav.activeTab)
-    assertNull(nav.dashboardPage)
-    nav.back()
-    assertEquals(Tab.Overview, nav.activeTab)
+    val behindChat = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!)!!
+    behindChat.back()
+    assertEquals(Tab.DashboardPages, behindChat.activeTab)
+    assertEquals("/systems", behindChat.dashboardPage?.path)
+    behindChat.back()
+    assertEquals(Tab.DashboardPages, behindChat.activeTab)
+    assertNull(behindChat.dashboardPage)
+    behindChat.back()
+    assertEquals(Tab.Settings, behindChat.activeTab)
+    assertEquals(SettingsRoute.Gateway, behindChat.settingsRoute)
   }
 
   @Test

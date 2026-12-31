@@ -18,6 +18,7 @@ internal class ShellNavigation(
   dashboardSessionKey: String = "main",
   dashboardPage: DashboardPage? = null,
   dashboardPageFromIndex: Boolean = false,
+  dashboardPagesReturnTab: Tab? = null,
 ) {
   var activeTab by mutableStateOf(activeTab)
     private set
@@ -35,6 +36,9 @@ internal class ShellNavigation(
   // Providers) returns to the tab that opened it; deeper history intentionally
   // collapses to Overview so the shell never accumulates a navigation stack.
   private var returnTab by mutableStateOf(returnTab)
+
+  /** Where Back leaves [Tab.DashboardPages], kept while a detail opened from a page is visible. */
+  private var dashboardPagesReturnTab by mutableStateOf(dashboardPagesReturnTab)
 
   // Distinguishes a detail reached from the Settings Home list (Back unwinds to
   // Home) from one opened cross-tab (Back leaves the Settings tab entirely).
@@ -64,7 +68,10 @@ internal class ShellNavigation(
 
   /** Opens a detail tab (Sessions, Providers) from another tab, remembering the origin for Back. */
   fun openDetailTab(tab: Tab) {
-    if (activeTab != tab) returnTab = activeTab
+    if (activeTab != tab) {
+      if (activeTab == Tab.DashboardPages) dashboardPagesReturnTab = returnTab
+      returnTab = activeTab
+    }
     activeTab = tab
   }
 
@@ -101,7 +108,8 @@ internal class ShellNavigation(
     }
     if (activeTab == Tab.Dashboard) dashboardSessionKey = "main"
     activeTab = returnTab ?: Tab.Overview
-    returnTab = null
+    returnTab = dashboardPagesReturnTab.takeIf { activeTab == Tab.DashboardPages }
+    dashboardPagesReturnTab = null
   }
 
   companion object {
@@ -124,6 +132,7 @@ internal class ShellNavigation(
             nav.dashboardPage?.let { "dashboardPage=${it.path}" },
             nav.dashboardPage?.let { "dashboardPageTitle=${it.title}" },
             "dashboardPageFromIndex".takeIf { nav.dashboardPageFromIndex },
+            nav.dashboardPagesReturnTab?.let { "dashboardPagesReturn=${it.name}" },
           )
         },
         restore = { saved ->
@@ -135,6 +144,7 @@ internal class ShellNavigation(
             dashboardSessionKey = saved.getOrNull(4) ?: "main",
             dashboardPage = saved.named("dashboardPage")?.let { DashboardPage(it, saved.named("dashboardPageTitle").orEmpty()) },
             dashboardPageFromIndex = "dashboardPageFromIndex" in saved.drop(5),
+            dashboardPagesReturnTab = saved.named("dashboardPagesReturn")?.let(::restoreTab),
           )
         },
       )
