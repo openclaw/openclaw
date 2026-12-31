@@ -113,14 +113,14 @@ const scope = (sessionId: string) => ({
 beforeEach(async () => {
   state = await createOpenClawTestState({ scenario: "minimal" });
   await captureRuntimeConfigAsyncReader()();
-  for (const [sessionId, count] of [
-    ["first", 1],
-    ["second", 2],
-  ] as const) {
-    await upsertSessionEntryCore(scope(sessionId), { sessionId, updatedAt: 1 });
-    await replaceTranscriptEvents(scope(sessionId), transcriptMessages(count));
-  }
 });
+
+async function seed(sessionId: "first" | "second") {
+  await upsertSessionEntryCore(scope(sessionId), { sessionId, updatedAt: 1 });
+  const count = sessionId === "first" ? 1 : 2;
+  await replaceTranscriptEvents(scope(sessionId), transcriptMessages(count));
+  return scope(sessionId);
+}
 
 afterEach(async () => {
   for (const restore of cleanup.splice(0).toReversed()) {
@@ -130,8 +130,10 @@ afterEach(async () => {
 });
 
 it("binds each session again after appends, rewrites, and missing-session reads", async () => {
-  const first = readWatermark(scope("first"));
-  const second = readWatermark(scope("second"));
+  const firstTarget = await seed("first");
+  const secondTarget = await seed("second");
+  const first = readWatermark(firstTarget);
+  const second = readWatermark(secondTarget);
   await appendTranscriptMessage(scope("first"), {
     eventId: "appended",
     parentId: "message-0",
@@ -152,8 +154,8 @@ it("binds each session again after appends, rewrites, and missing-session reads"
   expect(readWatermark(scope("first"))).toEqual(rewritten);
 });
 
-it("shares projection facts until a native write changes their snapshot", () => {
-  const target = scope("first");
+it("shares projection facts until a native write changes their snapshot", async () => {
+  const target = await seed("first");
   const database = openOpenClawAgentDatabase(target);
   const resolved = resolveSqliteTranscriptReadScope(target);
   const reads = trackQueries(database, (sql) => sql.toLowerCase().startsWith("select"));
@@ -182,8 +184,8 @@ it("shares projection facts until a native write changes their snapshot", () => 
   );
 });
 
-it("reads raw page watermarks once without recompiling tiny or empty reads", () => {
-  const targets = [scope("first"), scope("second")];
+it("reads raw page watermarks once without recompiling tiny or empty reads", async () => {
+  const targets = [await seed("first"), await seed("second")];
   const pages = targets.map((target) => {
     const page = rawPage(target);
     expect(page).toMatchObject({ kind: "page", hasMore: false });
@@ -214,7 +216,8 @@ it("reads raw page watermarks once without recompiling tiny or empty reads", () 
 });
 
 it("keeps a raw empty frontier distinct from a missing transcript after replacement", async () => {
-  const target = scope("first");
+  const target = await seed("first");
+  await seed("second");
   expect(readTranscriptRawDelta(scope("missing"))).toEqual({ kind: "missing" });
   const populated = rawPage(target);
   await replaceTranscriptEvents(target, []);
@@ -240,39 +243,42 @@ it("keeps a raw empty frontier distinct from a missing transcript after replacem
   });
 });
 
-it.each([false, true])("keeps public reads committed through writer rollback=%s", (rollback) => {
-  const target = scope("first");
-  const before = readWatermark(target);
-  const database = openOpenClawAgentDatabase(target);
-  const failure = new Error("rollback watermark generation");
-  let generation = before.generation;
-  const write = () =>
-    runOpenClawAgentWriteTransaction((writer) => {
-      generation = rotateGeneration(writer, target.sessionId);
-      expect(readHot(writer, target.sessionId)).toEqual({
-        ...before,
-        generation,
-      });
-      expect(readWatermark(target)).toEqual(before);
-      if (rollback) {
-        throw failure;
-      }
-    }, target);
-  if (rollback) {
-    expect(write).toThrow(failure);
-  } else {
-    write();
-  }
-  expect(generation).not.toBe(before.generation);
-  expect(database.db.isTransaction).toBe(false);
-  expect(readWatermark(target)).toEqual({
-    ...before,
-    generation: rollback ? before.generation : generation,
-  });
-});
+it.each([false, true])(
+  "keeps public reads committed through writer rollback=%s",
+  async (rollback) => {
+    const target = await seed("first");
+    const before = readWatermark(target);
+    const database = openOpenClawAgentDatabase(target);
+    const failure = new Error("rollback watermark generation");
+    let generation = before.generation;
+    const write = () =>
+      runOpenClawAgentWriteTransaction((writer) => {
+        generation = rotateGeneration(writer, target.sessionId);
+        expect(readHot(writer, target.sessionId)).toEqual({
+          ...before,
+          generation,
+        });
+        expect(readWatermark(target)).toEqual(before);
+        if (rollback) {
+          throw failure;
+        }
+      }, target);
+    if (rollback) {
+      expect(write).toThrow(failure);
+    } else {
+      write();
+    }
+    expect(generation).not.toBe(before.generation);
+    expect(database.db.isTransaction).toBe(false);
+    expect(readWatermark(target)).toEqual({
+      ...before,
+      generation: rollback ? before.generation : generation,
+    });
+  },
+);
 
-it("reads hot and cold watermarks once while preserving a WAL snapshot and foreign commits", () => {
-  const target = scope("second");
+it("reads hot and cold watermarks once while preserving a WAL snapshot and foreign commits", async () => {
+  const target = await seed("second");
   const database = openOpenClawAgentDatabase(target);
   const before = readWatermark(target);
   const peer = new (requireNodeSqlite().DatabaseSync)(database.path);
@@ -328,7 +334,7 @@ it("reads hot and cold watermarks once while preserving a WAL snapshot and forei
 });
 
 it("prepares for the reopened native handle and rejects the closed one", async () => {
-  const target = scope("first");
+  const target = await seed("first");
   const database = openOpenClawAgentDatabase(target);
   const before = readWatermark(target);
   await closeOpenClawAgentDatabaseByPathAsync(database.path, target.agentId);

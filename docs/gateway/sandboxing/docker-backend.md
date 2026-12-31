@@ -176,14 +176,13 @@ If you confirm this denial, keep sandboxing enabled and
 The browser runs in its own container and starts when the browser tool needs it. These keys
 are under `agents.defaults.sandbox.browser`:
 
-| Key                                                                | Default                    | Meaning                                                                                                                                |
-| ------------------------------------------------------------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `autoStart`                                                        | `true`                     | Start the browser when needed.                                                                                                         |
-| `autoStartTimeoutMs`                                               | 12 seconds                 | How long to wait for it.                                                                                                               |
-| `network`                                                          | `openclaw-sandbox-browser` | Docker network. `"none"` does not work; `openclaw doctor --fix` then restores the default network and turns the sandboxed browser off. |
-| `cdpSourceRange`                                                   | none                       | Addresses that may control the browser, as a range such as `172.21.0.1/32`.                                                            |
-| `allowHostControl`                                                 | `false`                    | Let sandboxed sessions use the browser on the host.                                                                                    |
-| `allowedControlUrls`, `allowedControlHosts`, `allowedControlPorts` | none                       | Limit what `target: "custom"` can reach.                                                                                               |
+| Key                  | Default                    | Meaning                                                                                                                                |
+| -------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `autoStart`          | `true`                     | Start the browser when needed.                                                                                                         |
+| `autoStartTimeoutMs` | 12 seconds                 | How long to wait for it.                                                                                                               |
+| `network`            | `openclaw-sandbox-browser` | Docker network. `"none"` does not work; `openclaw doctor --fix` then restores the default network and turns the sandboxed browser off. |
+| `cdpSourceRange`     | none                       | Addresses that may control the browser, as a range such as `172.21.0.1/32`.                                                            |
+| `allowHostControl`   | `false`                    | Let sandboxed sessions use the browser on the host.                                                                                    |
 
 You can watch the browser through noVNC. It is protected by a password, and OpenClaw gives you
 a short-lived link.

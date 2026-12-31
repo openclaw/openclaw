@@ -59,6 +59,7 @@ import {
   readPersistedMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
+import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import {
   extractObservedOverflowInputLimit,
@@ -656,9 +657,18 @@ export function fitColdHistory(
   const costs = messages.map((message) => estimateMessageTokenPressure(message));
   const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
   let tokens = totalCost();
+  const leadTokens = estimateMessageTokenPressure({
+    role: "user",
+    content: EARLIER_OMITTED,
+    timestamp: 0,
+  });
+  const historyBudget = maxTokens - (messages[0]?.role === "assistant" ? leadTokens : 0);
   const replaceMessage = (index: number, message: AgentMessage) => {
     const cost = estimateMessageTokenPressure(message);
     const delta = cost - costs[index]!;
+    if (delta >= 0) {
+      return 0;
+    }
     costs[index] = cost;
     messages[index] = message;
     return delta;
@@ -674,7 +684,7 @@ export function fitColdHistory(
       }
     }
   };
-  if (tokens > maxTokens) {
+  if (tokens > historyBudget) {
     const openToolCall = findOpenToolCall(messages);
     for (const [index, message] of messages.entries()) {
       if (
@@ -689,7 +699,7 @@ export function fitColdHistory(
       }
     }
   }
-  for (let index = 0; index < messages.length && tokens > maxTokens; index += 1) {
+  for (let index = 0; index < messages.length && tokens > historyBudget; index += 1) {
     const message = messages[index]!;
     if (!keepWhole.has(message)) {
       const stripped = withoutImages(message, history[index]!.id);
@@ -698,8 +708,8 @@ export function fitColdHistory(
       }
     }
   }
-  shortenRole("toolResult", SHORTENED_TOOL_RESULT_CHARS, maxTokens);
-  for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
+  shortenRole("toolResult", SHORTENED_TOOL_RESULT_CHARS, historyBudget);
+  for (let index = 0; index < history.length && tokens > historyBudget; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
       continue;
@@ -715,12 +725,6 @@ export function fitColdHistory(
     };
     tokens += replaceMessage(index, stub);
   }
-  const leadTokens = estimateMessageTokenPressure({
-    role: "user",
-    content: EARLIER_OMITTED,
-    timestamp: 0,
-  });
-  const historyBudget = maxTokens - (messages[0]?.role === "assistant" ? leadTokens : 0);
   for (let index = 0; index < messages.length && tokens > historyBudget; index += 1) {
     const message = messages[index]!;
     if (message.role !== "assistant" || !Array.isArray(message.content)) {
@@ -971,7 +975,12 @@ export function createColdCheckpointRequest(params: {
     (selected) => {
       const message = projectSessionContextMessage(selected);
       return message && message.role !== "compactionSummary"
-        ? [{ id: selected.entry.id, message: withoutImages(message, selected.entry.id) }]
+        ? [
+            {
+              id: selected.entry.id,
+              message: withoutImages(projectRecordedModelPrompt(message), selected.entry.id),
+            },
+          ]
         : [];
     },
   );

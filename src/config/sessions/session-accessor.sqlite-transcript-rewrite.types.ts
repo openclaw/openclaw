@@ -20,4 +20,5 @@ export type TranscriptRewriteOptions = {
   projectionCurrent?: boolean;
   touchMutation?: boolean;
   previousGeneration?: string | null;
+  onProjectionReconcileNeeded?: () => void;
 };

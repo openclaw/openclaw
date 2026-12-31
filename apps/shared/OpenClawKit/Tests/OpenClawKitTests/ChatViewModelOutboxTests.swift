@@ -593,8 +593,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                         idempotencyKey: idempotencyKey,
                         attachments: attachments)
                 },
-                requestHistoryWithReceipts: { sessionKey, _, ids in
-                    try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: ids)
+                requestHistoryWithReceipts: { sessionKey, _, cursor, ids in
+                    try await transport.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: ids)
                 }))
         }
         let expectedRoute = await state.routeGeneration
@@ -625,7 +625,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                     replyToId: target.replyToId,
                     expectedRoute: expectedRoute)
             },
-            requestHistoryWithReceipts: { sessionKey, agentID, ids in
+            requestHistoryWithReceipts: { sessionKey, agentID, _, ids in
                 let history = try await transport.requestHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
@@ -2905,8 +2905,14 @@ struct ChatViewModelOutboxTests {
             var edits = 0
             var returnLists = 0
             var restored = false
-            func accept() { self.edits += 1 }
-            func restore() { self.restored = true }
+            func accept() {
+                self.edits += 1
+            }
+
+            func restore() {
+                self.restored = true
+            }
+
             func list() -> (accepted: Bool, restored: Bool) {
                 if self.edits > 0 { self.returnLists += 1 }
                 return (self.edits > 0, self.restored)
@@ -2914,11 +2920,24 @@ struct ChatViewModelOutboxTests {
         }
         let source = Source()
         func row(_ id: String, _ key: String, _ state: String) -> [String: Any] {
-            ["id": id, "sessionKey": key, "agentId": "main", "state": state, "createdAt": 1,
-             "text": id == "s" ? "Proposal" : "Another idea", "author": ["type": "human", "id": "guest"]]
+            [
+                "id": id,
+                "sessionKey": key,
+                "agentId": "main",
+                "state": state,
+                "createdAt": 1,
+                "text": id == "s" ? "Proposal" : "Another idea",
+                "author": ["type": "human", "id": "guest"],
+            ]
         }
-        let offer = try JSONSerialization.data(withJSONObject: ["role": "owner", "suggestions": [row("s", a, "pending")]])
-        let other = try JSONSerialization.data(withJSONObject: ["role": "owner", "suggestions": [row("b", b, "pending")]])
+        let offer = try JSONSerialization.data(withJSONObject: [
+            "role": "owner",
+            "suggestions": [row("s", a, "pending")],
+        ])
+        let other = try JSONSerialization.data(withJSONObject: [
+            "role": "owner",
+            "suggestions": [row("b", b, "pending")],
+        ])
         let receipt = try JSONSerialization.data(withJSONObject: ["suggestion": row("s", a, "accepted")])
         let empty = Data(#"{"role":"owner","suggestions":[]}"#.utf8)
         let viewer = Data(#"{"role":"viewer","suggestions":[]}"#.utf8)
@@ -2947,8 +2966,13 @@ struct ChatViewModelOutboxTests {
             }
         }
         func lease(_ user: String, write: Bool) -> OpenClawChatCollaborationRouteLease {
-            .init(routeID: route, methods: ["session.suggestions.resolve", "session.suggestions.list"],
-                  userID: user, hasOperatorWriteAccess: write, isCurrent: { true }, send: send)
+            .init(
+                routeID: route,
+                methods: ["session.suggestions.resolve", "session.suggestions.list"],
+                userID: user,
+                hasOperatorWriteAccess: write,
+                isCurrent: { true },
+                send: send)
         }
         let original = lease("manager", write: true)
         await transport.state.update { $0.collaborationLease = original }

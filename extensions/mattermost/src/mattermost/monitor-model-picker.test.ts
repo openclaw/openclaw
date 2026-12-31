@@ -59,9 +59,12 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
 
 import { resolveMattermostAccount } from "./accounts.js";
 import { createMattermostClient } from "./client.js";
+import * as interactions from "./interactions.js";
+import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
+import * as runtimeApi from "./runtime-api.js";
 
 const scenarios = [
   { action: "providers", catalogStatus: "ready" },
@@ -90,7 +93,9 @@ it.each(scenarios)(
       content: "model updated",
     });
     mocks.buildEventPlan.mockResolvedValue({
+      cfg: {},
       channelId: "channel-1",
+      channelInfo: { id: "channel-1", team_id: "team-1", type: "O" },
       channelDisplay: "Lifecycle",
       kind: "channel",
       roomLabel: "#lifecycle",
@@ -307,13 +312,19 @@ it.each([
   expect(mocks.dispatch).not.toHaveBeenCalled();
 });
 
-it("records a DM picker against its conversation's agent", async () => {
+it("records a DM picker against its conversation's agent after a channel lookup recovers", async () => {
   vi.clearAllMocks();
   const state = await createOpenClawTestState({
     label: "mattermost-picker-route",
     applyEnv: false,
   });
   onTestFinished(() => state.cleanup());
+  const handlerSpy = vi.spyOn(interactions, "createMattermostInteractionHandler");
+  const routeSpy = vi.spyOn(runtimeApi, "registerPluginHttpRoute").mockReturnValue(() => {});
+  onTestFinished(() => {
+    handlerSpy.mockRestore();
+    routeSpy.mockRestore();
+  });
   const cfg: MattermostMonitorContext["cfg"] = {
     agents: { ownership: "explicit", entries: { chat: {}, ops: {} } },
     session: { store: state.path("{agentId}", "sessions.json") },
@@ -337,7 +348,10 @@ it("records a DM picker against its conversation's agent", async () => {
     saveRemoteMedia: async () => ({ path: state.path("media") }),
     mediaKindFromMime: () => null,
   });
-  resources.resolveChannelInfo = async () => ({ id: "dm-1", type: "D" });
+  resources.resolveChannelInfo = vi
+    .fn<MattermostMonitorContext["resources"]["resolveChannelInfo"]>()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValue({ id: "dm-1", type: "D" });
   resources.updateModelPickerPost = async () => ({});
   const monitor: MattermostMonitorContext = {
     account: resolveMattermostAccount({ cfg }),
@@ -358,12 +372,40 @@ it("records a DM picker against its conversation's agent", async () => {
     await vi.importActual<typeof import("./monitor-event-plan.js")>("./monitor-event-plan.js");
   mocks.buildEventPlan.mockImplementationOnce(buildMattermostEventPlan);
   mocks.buildPreparedModelsProviderData.mockResolvedValueOnce({ providers: [] });
-  await createMattermostModelPickerInteractionHandler(monitor)({
-    payload: { channel_id: "dm-1", post_id: "picker-1", team_id: "team-1", user_id: "user-1" },
-    userName: "tester",
-    context: {},
-    post: { id: "picker-1", channel_id: "dm-1", message: "picker" },
+  registerMattermostInteractions({
+    monitor,
+    interactionPath: "/mattermost/interactions/default",
+    allowedSourceIps: ["127.0.0.1"],
+    handleModelPickerInteraction: createMattermostModelPickerInteractionHandler(monitor),
   });
+  const callbacks = handlerSpy.mock.calls[0]?.[0];
+  if (!callbacks?.authorizeButtonClick || !callbacks.handleInteraction) {
+    throw new Error("Interaction callbacks were not registered");
+  }
+  const payload = {
+    channel_id: "dm-1",
+    post_id: "picker-1",
+    team_id: "team-1",
+    user_id: "user-1",
+  };
+  const post = { id: "picker-1", channel_id: "dm-1", message: "picker" };
+  const authorization = await callbacks.authorizeButtonClick({
+    payload,
+    post,
+    actionId: "models",
+  });
+  expect(authorization.ok).toBe(true);
+  const response = await callbacks.handleInteraction({
+    payload,
+    userName: "tester",
+    actionId: "models",
+    actionName: "Models",
+    originalMessage: post.message,
+    context: {},
+    post,
+    admitted: authorization.ok ? authorization.admitted : undefined,
+  });
+  expect(response).toEqual({});
   expect(mocks.recordDeliveredCommandExchange).toHaveBeenCalledWith(
     expect.objectContaining({
       agentId: "chat",

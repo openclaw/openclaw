@@ -121,7 +121,7 @@ export async function resolveSlackMessageContent(params: {
   const batch = params.message[slackBatch];
   const textParts =
     batch && forwards?.size
-      ? batch.flatMap(({ text, attachments }) => [
+      ? batch.parts.flatMap(({ text, attachments }) => [
           text,
           attachments
             ?.map((attachment) => forwards.get(attachment))
@@ -149,20 +149,26 @@ export async function resolveSlackMessageContent(params: {
   const mentionStripPatterns = [...renderedMentions.values()].flatMap((rendered) =>
     rendered ? [rendered] : [],
   );
-  for (const part of batch ?? []) {
-    const forwarded = part.attachments
-      ?.map((attachment) => forwards?.get(attachment))
-      .filter(Boolean)
-      .join("\n\n");
-    const renderedText = [render(part.text), render(forwarded)].filter(Boolean).join("\n");
-    const files = attachmentContent?.unavailableFilesForAttachments?.(part.attachments ?? []);
-    part.renderedText = files?.length
-      ? formatSlackUnavailableMedia({
-          body: renderedText,
-          files,
-          unavailableMediaCount: files.length,
-        })
-      : renderedText;
+  if (batch) {
+    batch.render = (parts) => {
+      const text = parts.flatMap((part) => [
+        render(part.text),
+        render(
+          part.attachments
+            ?.map((attachment) => forwards?.get(attachment))
+            .filter(Boolean)
+            .join("\n\n"),
+        ),
+      ]);
+      const unavailable = attachmentContent?.unavailableMediaForAttachments?.(
+        parts.flatMap((part) => part.attachments ?? []),
+      );
+      return formatSlackUnavailableMedia({
+        body: [...text, mediaPlaceholder].filter(Boolean).join("\n"),
+        files: unavailable?.files,
+        unavailableMediaCount: unavailable?.unavailableMediaCount ?? 0,
+      });
+    };
   }
   return rawBody
     ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }

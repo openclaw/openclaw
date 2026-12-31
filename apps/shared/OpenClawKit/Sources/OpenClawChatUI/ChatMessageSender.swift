@@ -9,9 +9,22 @@ struct ChatMessageSender: Hashable, Sendable {
 }
 
 extension OpenClawChatMessage {
+    var openingAgentID: String? {
+        #if os(iOS)
+        guard self.role == "user", let origin = self.provenance, origin.kind == "inter_session",
+              origin.sourceTool == "sessions_spawn" || origin.sourceTool == "sessions_create" else { return nil }
+        if let id = OpenClawChatSessionKey.agentID(from: origin.sourceSessionKey) { return id.lowercased() }
+        guard let sender = self.sourceMetadata?.senderId, sender.hasPrefix("agent:") else { return nil }
+        let id = sender.dropFirst("agent:".count)
+        return id.isEmpty || id.contains(":") ? nil : id.lowercased()
+        #else
+        return nil
+        #endif
+    }
+
     /// Nil for agent rows, rows another agent or session sent in, and rows without any author.
     var chatSender: ChatMessageSender? {
-        guard self.role.lowercased() == "user" else { return nil }
+        guard self.role.lowercased() == "user", self.openingAgentID == nil else { return nil }
         let source = self.sourceMetadata
         let identity = source?.senderIdentity?.dictionaryValue
         let type = ChatPayloadDecoding.trimmedNonEmptyString(identity?["type"]?.stringValue)
