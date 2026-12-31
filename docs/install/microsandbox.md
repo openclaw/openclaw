@@ -123,35 +123,42 @@ Keep your Gateway token private. See [Gateway remote access](/gateway/remote).
 
 ## Stop, start, and clean up
 
-Run these from your local terminal:
+Run these from your local terminal. Passing `--remote` (with `MSB_API_KEY` set) keeps each command on the hosted backend instead of targeting a same-named local sandbox or volume if you open a fresh shell; if you use a saved cloud profile instead, pass `MSB_PROFILE=<your-cloud-profile>` and confirm the active backend with `msb context` before deleting anything ([backend selection](https://docs.microsandbox.dev/cloud/overview#explicit-cli-selection)).
 
 ```bash
 # Stop compute billing while keeping the disk and volume
-msb stop openclaw
+msb stop --remote openclaw
 
 # Start the sandbox again later
-msb start openclaw
+msb start --remote openclaw
 ```
 
-Stopping ends running processes and stops CPU and memory billing while keeping the root disk and `openclaw-data` volume (storage billing still applies). After `msb start openclaw`, reconnect with `msb ssh openclaw`, start the Gateway again, and reopen your SSH tunnel:
+Stopping ends running processes and stops CPU and memory billing while keeping the root disk and `openclaw-data` volume (storage billing still applies). After `msb start --remote openclaw`, reconnect with `msb ssh --remote openclaw`, start the Gateway again, and reopen your SSH tunnel:
 
 ```bash
 setsid openclaw gateway run </dev/null >/tmp/gateway.log 2>&1 &
 ```
 
-Before deleting anything, create a backup ([Backups](/install/backups)) and copy the archive off the VM before removing the sandbox or volume. Running `openclaw backup create --output ~/Backups/openclaw --verify` inside the VM writes to `/root/Backups/openclaw` on the root disk, which is deleted when you remove the sandbox:
+Before deleting anything, create a verified archive inside a directory with a trailing slash ([Backups](/install/backups)) while connected via `msb ssh --remote openclaw`:
 
 ```bash
-# Copy backups off the VM to your computer and verify the local copy first
-msb copy openclaw:/root/Backups/openclaw ./openclaw-backups
+mkdir -p /root/Backups/openclaw
+openclaw backup create --output /root/Backups/openclaw/ --verify
 ```
 
-Once your backup is verified outside the sandbox, stop the sandbox and remove both resources (`msb volume rm openclaw-data` permanently deletes your saved OpenClaw workspace, sessions, and credentials):
+Note the exact `.tar.gz` archive path printed by `openclaw backup create` (do not continue if backup creation or verification fails). That archive lives on the VM root disk and is deleted when you remove the sandbox. From your local terminal, copy that exact archive off the VM and verify the local copy before deleting either resource:
 
 ```bash
-msb stop openclaw
-msb rm openclaw
-msb volume rm openclaw-data
+msb copy --remote openclaw:/root/Backups/openclaw/<archive-name>.tar.gz ./<archive-name>.tar.gz
+tar -tzf ./<archive-name>.tar.gz
+```
+
+Only after the backup succeeds and the copied archive lists cleanly, stop the hosted sandbox and remove both hosted resources (`msb volume rm --remote openclaw-data` permanently deletes your saved OpenClaw workspace, sessions, and credentials; if you use a saved cloud profile instead of `--remote`, confirm the active backend with `msb context` first):
+
+```bash
+msb stop --remote openclaw
+msb rm --remote openclaw
+msb volume rm --remote openclaw-data
 ```
 
 <Note>
