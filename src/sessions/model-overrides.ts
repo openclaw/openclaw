@@ -72,11 +72,8 @@ export function applyAuthProfileOverrideToSessionEntry(params: {
   } else {
     changed = clearDefinedFields(entry, "authProfileOverride", "authProfileOverrideSource");
   }
-  if (changed) {
-    delete entry.modelFallback;
-    if (params.markLiveSwitchPending) {
-      entry.liveModelSwitchPending = true;
-    }
+  if (changed && params.markLiveSwitchPending) {
+    entry.liveModelSwitchPending = true;
   }
   return clearDefinedFields(entry, "authProfileOverrideCompactionCount") || changed;
 }
@@ -94,6 +91,7 @@ export function applyModelOverrideToSessionEntry(params: {
   const { entry, selection, profileOverride } = params;
   assertModelSelectionUnlocked(entry);
   const selectionSource = params.selectionSource ?? "user";
+  const previousProfile = entry.authProfileOverride;
   let updated: boolean;
   let selectionUpdated: boolean;
 
@@ -153,7 +151,7 @@ export function applyModelOverrideToSessionEntry(params: {
       }) || updated;
   }
 
-  if (selectionUpdated) {
+  if (selectionUpdated || entry.authProfileOverride !== previousProfile) {
     delete entry.modelFallback;
   }
   if (updated) {
