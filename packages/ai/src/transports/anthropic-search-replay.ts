@@ -30,13 +30,40 @@ type Entry = { index: number; block: SearchBlock | CitedText };
 const replayType = "anthropic-web-search";
 const resetId = "discard-prior-search";
 const compactedId = "discard-through-search";
-export function markCompactedSearchReplay<T extends AssistantHistoryMessage>(message: T): T {
-  return message.providerReplay?.type === replayType
-    ? { ...message, providerReplay: { ...message.providerReplay, id: compactedId } }
+function searchRouteKey(state: ProviderReplayState) {
+  return shortHash(
+    JSON.stringify([
+      state.provider,
+      state.api,
+      state.model,
+      state.resolvedModel,
+      state.baseUrlHash,
+      state.sessionHash,
+      state.authProfileHash,
+    ]),
+  );
+}
+export function markCompactedSearchReplay<T extends AssistantHistoryMessage>(
+  message: T,
+  cutoffs: unknown,
+): T {
+  const state = message.providerReplay;
+  if (state?.type !== replayType || !isRecord(cutoffs)) {
+    return message;
+  }
+  const through = cutoffs[searchRouteKey(state)];
+  return typeof through === "number" && message.timestamp <= through
+    ? { ...message, providerReplay: { ...state, id: compactedId } }
     : message;
 }
-export function isAnthropicSearchReset(state: ProviderReplayState | undefined): boolean {
-  return state?.type === replayType && state.id === resetId;
+export function anthropicSearchRecovery(reply: {
+  providerReplay?: ProviderReplayState;
+  timestamp?: number;
+}) {
+  const state = reply.providerReplay;
+  return state?.type === replayType && state.id === resetId && reply.timestamp !== undefined
+    ? { [searchRouteKey(state)]: reply.timestamp }
+    : undefined;
 }
 const errors = new Set<string>([
   "invalid_tool_input",
@@ -350,7 +377,7 @@ export function searchReplayWindow(
     : messages.findLastIndex(
         (msg) =>
           msg.role === "assistant" &&
-          (isAnthropicSearchReset(msg.providerReplay) || msg.providerReplay?.id === compactedId) &&
+          (msg.providerReplay?.id === resetId || msg.providerReplay?.id === compactedId) &&
           restoreSearchReplay(msg, model, options) !== undefined,
       );
   const last = messages[boundary];

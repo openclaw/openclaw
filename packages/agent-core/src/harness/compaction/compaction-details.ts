@@ -9,7 +9,7 @@ export interface CompactionDetails {
   qualityDegraded?: true;
   summaryRefused?: true;
   historyDropped?: true;
-  discardSearchReplayThrough?: number;
+  searchReplayCutoffs?: Record<string, number>;
 }
 
 export function parseCompactionDetails(value: unknown): CompactionDetails | undefined {
@@ -17,6 +17,14 @@ export function parseCompactionDetails(value: unknown): CompactionDetails | unde
   if (!details || !isStringArray(details.readFiles) || !isStringArray(details.modifiedFiles)) {
     return undefined;
   }
+  const searchReplayCutoffs = Object.fromEntries(
+    Object.entries(asOptionalRecord(details.searchReplayCutoffs) ?? {}).filter(
+      (entry): entry is [string, number] =>
+        /^[a-z0-9]{2,16}$/.test(entry[0]) &&
+        typeof entry[1] === "number" &&
+        Number.isSafeInteger(entry[1]),
+    ),
+  );
   const request = details.latestUnresolvedUserRequest;
   const latestUnresolvedUserRequest =
     typeof request === "string" && request.length <= MAX_LATEST_USER_REQUEST_CHARS
@@ -29,9 +37,6 @@ export function parseCompactionDetails(value: unknown): CompactionDetails | unde
     ...(details.qualityDegraded === true ? { qualityDegraded: true as const } : {}),
     ...(details.summaryRefused === true ? { summaryRefused: true as const } : {}),
     ...(details.historyDropped === true ? { historyDropped: true as const } : {}),
-    ...(typeof details.discardSearchReplayThrough === "number" &&
-    Number.isSafeInteger(details.discardSearchReplayThrough)
-      ? { discardSearchReplayThrough: details.discardSearchReplayThrough }
-      : {}),
+    ...(Object.keys(searchReplayCutoffs).length ? { searchReplayCutoffs } : {}),
   };
 }

@@ -6,7 +6,7 @@ import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
-  isAnthropicSearchReset,
+  anthropicSearchRecovery,
   matchesContextOverflowMessage,
   projectProviderError,
   resolveFailedAssistantReplay,
@@ -975,12 +975,12 @@ export function createColdCheckpointRequest(params: {
   onResponse?: (response: AssistantMessage) => void;
   rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
-  let discardSearchReplayThrough: unknown;
+  let searchReplayCutoffs: unknown;
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
       const message = projectSessionContextMessage(selected);
       if (message?.role === "compactionSummary") {
-        discardSearchReplayThrough = asOptionalRecord(message.details)?.discardSearchReplayThrough;
+        searchReplayCutoffs = asOptionalRecord(message.details)?.searchReplayCutoffs;
         return [];
       }
       return message
@@ -988,9 +988,7 @@ export function createColdCheckpointRequest(params: {
             {
               id: selected.entry.id,
               message: withoutImages(
-                projectRecordedModelPrompt(
-                  applySearchReplayCutoff(message, discardSearchReplayThrough),
-                ),
+                projectRecordedModelPrompt(applySearchReplayCutoff(message, searchReplayCutoffs)),
                 selected.entry.id,
               ),
             },
@@ -1121,6 +1119,12 @@ export function createColdCheckpointRequest(params: {
       undefined,
       onProgress,
     );
+    const recovery = anthropicSearchRecovery(response);
+    if (recovery) {
+      for (const row of history) {
+        row.message = applySearchReplayCutoff(row.message, recovery);
+      }
+    }
     params.onResponse?.(response);
     const tooLong =
       response.stopReason === "error" &&
@@ -1293,7 +1297,7 @@ export async function runCheckpointCompaction(params: {
     additional: params.additionalInstructions,
     budgetTokens,
   });
-  let discardSearchReplayThrough = preparation.previousSummaryDetails?.discardSearchReplayThrough;
+  const searchReplayCutoffs = { ...preparation.previousSummaryDetails?.searchReplayCutoffs };
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
     return {
       summary: renderCheckpointSummary({
@@ -1314,7 +1318,7 @@ export async function runCheckpointCompaction(params: {
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
         ...(source.historyDropped ? { historyDropped: true } : {}),
-        ...(discardSearchReplayThrough !== undefined ? { discardSearchReplayThrough } : {}),
+        ...(Object.keys(searchReplayCutoffs).length ? { searchReplayCutoffs } : {}),
       },
     };
   };
@@ -1337,8 +1341,9 @@ export async function runCheckpointCompaction(params: {
     }
     const request: CheckpointRequest = async (...args) => {
       const reply = await summarize(...args);
-      if (isAnthropicSearchReset(reply.providerReplay) && reply.timestamp !== undefined) {
-        discardSearchReplayThrough = reply.timestamp;
+      const recovery = anthropicSearchRecovery(reply);
+      if (recovery) {
+        Object.assign(searchReplayCutoffs, recovery);
       }
       const { usage } = reply;
       if (usage && isBilledUsage(usage)) {

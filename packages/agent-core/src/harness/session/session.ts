@@ -67,9 +67,9 @@ export function projectSessionEntryMessage(entry: SessionTreeEntry): AgentMessag
         entry.tokensBefore,
         entry.timestamp,
       );
-      const through = parseCompactionDetails(entry.details)?.discardSearchReplayThrough;
-      if (through !== undefined) {
-        message.details = { discardSearchReplayThrough: through };
+      const searchReplayCutoffs = parseCompactionDetails(entry.details)?.searchReplayCutoffs;
+      if (searchReplayCutoffs) {
+        message.details = { searchReplayCutoffs };
       }
       return message;
     }

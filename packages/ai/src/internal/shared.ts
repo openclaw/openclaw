@@ -3,7 +3,7 @@ export * from "../providers/simple-options.js";
 export { iterateSseFrames } from "../transports/transport-stream-shared.js";
 export { isMessagesWebSearchTool } from "../transports/anthropic-messages-api.js";
 export {
-  isAnthropicSearchReset,
+  anthropicSearchRecovery,
   markCompactedSearchReplay,
   sanitizeAnthropicSearchReplay,
 } from "../transports/anthropic-search-replay.js";

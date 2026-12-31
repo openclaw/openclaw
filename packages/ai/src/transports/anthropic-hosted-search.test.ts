@@ -5,7 +5,11 @@ import {
   captureAnthropicExchange,
   context as clientToolContext,
 } from "../provider-transport-parity.test-support.js";
-import { markCompactedSearchReplay, restorePausedSearchReplay } from "./anthropic-search-replay.js";
+import {
+  anthropicSearchRecovery,
+  markCompactedSearchReplay,
+  restorePausedSearchReplay,
+} from "./anthropic-search-replay.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
   anthropicContentBlockDelta as delta,
@@ -400,10 +404,17 @@ it.each(["provider", "transport"] as const)(
       { role: "user", content: question.content },
       { role: "assistant", content: [unfinished, { type: "text", text: "Searching." }] },
     ]);
+    const cutoffs = anthropicSearchRecovery(resumed.terminal);
+    const otherRoute = structuredClone(paused.terminal);
+    if (!otherRoute.providerReplay) {
+      throw new Error("Missing paused search replay");
+    }
+    otherRoute.providerReplay.authProfileHash = "other";
+    expect(markCompactedSearchReplay(otherRoute, cutoffs)).toBe(otherRoute);
     const retained = await captureAnthropicExchange(profile, {
       cacheRetention: "none",
       onPayloadPatch,
-      context: { messages: [question, markCompactedSearchReplay(paused.terminal)] },
+      context: { messages: [question, markCompactedSearchReplay(paused.terminal, cutoffs)] },
     });
     expect(retained.requests[0]?.payload.messages).toEqual(resumed.requests[1]?.payload.messages);
     const ordinary = await captureAnthropicExchange(profile, {

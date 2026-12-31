@@ -4,10 +4,8 @@ import { stripStaleAssistantUsageBeforeLatestCompaction } from "./compaction-usa
 import { dropStaleThinking } from "./embedded-agent-runner/thinking-replay.js";
 import type { AgentMessage } from "./runtime/index.js";
 
-export function applySearchReplayCutoff(message: AgentMessage, through: unknown): AgentMessage {
-  return typeof through === "number" && message.role === "assistant" && message.timestamp <= through
-    ? markCompactedSearchReplay(message)
-    : message;
+export function applySearchReplayCutoff(message: AgentMessage, cutoffs: unknown): AgentMessage {
+  return message.role === "assistant" ? markCompactedSearchReplay(message, cutoffs) : message;
 }
 
 export function sanitizeCompactionReplayMessages(
@@ -15,11 +13,11 @@ export function sanitizeCompactionReplayMessages(
   options?: { preserveSignedThinking?: boolean },
 ): AgentMessage[] {
   const summary = messages.findLast((message) => message.role === "compactionSummary");
-  const through = asOptionalRecord(summary?.details)?.discardSearchReplayThrough;
+  const cutoffs = asOptionalRecord(summary?.details)?.searchReplayCutoffs;
   const visible =
-    through === undefined
+    cutoffs === undefined
       ? messages
-      : messages.map((message) => applySearchReplayCutoff(message, through));
+      : messages.map((message) => applySearchReplayCutoff(message, cutoffs));
   return dropStaleThinking(stripStaleAssistantUsageBeforeLatestCompaction(visible), {
     preserveSigned: options?.preserveSignedThinking,
   });
