@@ -20,10 +20,6 @@ import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-respon
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
-  providerResponseMatchesRequestOrigin,
-  recordSelectedProviderRequestCredential,
-} from "../utils/provider-failure.js";
-import {
   createFirstStreamEventAbortController,
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
@@ -207,42 +203,17 @@ function createResponsesTransportExecutor(config: {
           options?.sessionId,
           cacheRetention,
         );
-        const trackCredentialContinuity =
-          config.trackCredentialContinuity && Boolean(options?.apiKey);
-        const requestFetch = createResponsesRequestFetch(model, {
-          stream: config.streamRequest,
-          trackCredentialContinuity,
-          lifecycle: requestLifecycle,
-          onSseComment: () =>
-            notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
-        });
         const fetchOverride = withOpenAIErrorResponseHook(
-          async (input, init) => {
-            let selectedBearer = false;
-            if (trackCredentialContinuity) {
-              const requestHeaders =
-                init?.headers ?? (input instanceof Request ? input.headers : undefined);
-              const headers =
-                requestHeaders instanceof Headers ? requestHeaders : new Headers(requestHeaders);
-              const bearer = headers.get("authorization");
-              selectedBearer =
-                bearer?.slice(0, 7).toLowerCase() === "bearer " &&
-                bearer.slice(7) === apiKey &&
-                !headers.has("api-key") &&
-                !headers.has("x-api-key");
-            }
-            const response = await requestFetch(input, init);
-            if (
-              selectedBearer &&
-              providerResponseMatchesRequestOrigin(
-                response,
-                input instanceof Request ? input.url : input.toString(),
-              )
-            ) {
-              recordSelectedProviderRequestCredential(response.headers);
-            }
-            return response;
-          },
+          createResponsesRequestFetch(model, {
+            stream: config.streamRequest,
+            matchesSelectedBearer:
+              config.trackCredentialContinuity && options?.apiKey
+                ? (bearer) => bearer === getAiTransportHost().resolveSecretSentinel(apiKey)
+                : undefined,
+            lifecycle: requestLifecycle,
+            onSseComment: () =>
+              notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
+          }),
           options?.onResponse,
           model,
         );

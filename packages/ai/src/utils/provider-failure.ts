@@ -261,27 +261,8 @@ export type ApiRejection = {
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
 const selectedRequestCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
-const configuredRequestOrigin = Symbol.for("openclaw.ai.configuredProviderRequestOrigin");
 
-type GuardedProviderResponse = Response & { [configuredRequestOrigin]?: boolean };
 type SelectedProviderFailure = ApiRejection & { [selectedRequestCredential]?: true };
-
-export function recordProviderResponseOrigin(response: GuardedProviderResponse, matched: boolean) {
-  response[configuredRequestOrigin] = matched;
-  return response;
-}
-
-export function providerResponseMatchesRequestOrigin(
-  response: GuardedProviderResponse,
-  requestUrl: string,
-): boolean {
-  const guarded = response[configuredRequestOrigin];
-  if (guarded !== undefined) {
-    return guarded;
-  }
-  const origin = URL.parse(requestUrl)?.origin;
-  return !response.redirected && origin !== undefined && URL.parse(response.url)?.origin === origin;
-}
 
 export function recordSelectedProviderRequestCredential(headers: Headers): void {
   Object.assign(headers, { [selectedRequestCredential]: true });

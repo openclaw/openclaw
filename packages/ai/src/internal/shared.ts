@@ -31,7 +31,7 @@ export {
   parseApiErrorPayload,
   readDiagnostic,
   readProviderMessageVerdict,
-  recordProviderResponseOrigin,
+  recordSelectedProviderRequestCredential,
   stripRetryTiming,
   type ApiRejection,
   type ErrorPayload,

@@ -83,9 +83,41 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
       }
       throw new Error("Missing Gateway import: " + local);
     });
+    const managedBindings = await Promise.all(
+      [
+        ["ai-transport-host-", "configureAiTransportBaseHost"],
+        ["provider-request-config-", "attachModelProviderRequestTransport"],
+        ["sentinel-", "mintSecretSentinel"],
+      ].map(async ([prefix, name]) => {
+        const chunk = chunks.find((file) => file.startsWith(prefix) && file.endsWith(".mjs"));
+        assert(chunk);
+        const url = pathToFileURL(join(dist, chunk)).href;
+        const source = await fs.readFile(join(dist, chunk), "utf8");
+        const program = parse(source, { ecmaVersion: "latest", sourceType: "module" });
+        for (const statement of program.body) {
+          if (statement.type !== "ExportNamedDeclaration") {
+            continue;
+          }
+          const binding = statement.specifiers.find(
+            (entry) => entry.local.type === "Identifier" && entry.local.name === name,
+          );
+          if (binding) {
+            const exported = binding.exported;
+            return {
+              url,
+              name: exported.type === "Identifier" ? exported.name : exported.value,
+            };
+          }
+        }
+        throw new Error("Missing managed Gateway export: " + name);
+      }),
+    );
     const subprocess = spawnNodeEvalSync(
       `
         import assert from "node:assert/strict";
+        import { createServer } from "node:http";
+        import { getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+        import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
         import { APIError } from "openai";
         import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
         import * as owner from "@openclaw/ai/internal/shared";
@@ -116,6 +148,63 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
         }
         assert.equal(project, owner.projectProviderError, "Gateway projection owner");
         assert.equal(capture, owner.captureApiRejection, "Gateway capture owner");
+
+        const read = async ({ url, name }) => (await import(url))[name];
+        const [configureHost, allowPrivateNetwork, mintSentinel] =
+          await Promise.all(${JSON.stringify(managedBindings)}.map(read));
+        configureHost();
+        const managed = getAiTransportHost();
+        const key = "fixture-built-selected";
+        const override = "fixture-built-override";
+        const requests = [];
+        let eventStream = false;
+        const server = createServer((request, response) => {
+          request.resume();
+          const auth = request.headers.authorization;
+          requests.push([request.method, auth === "Bearer " + key ? "A" : auth === "Bearer " + override ? "B" : "other"]);
+          if (eventStream) {
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            response.end('event: error\\ndata: "Fixture reasoning effort rejected."\\n\\n');
+          } else {
+            response.writeHead(400, { "content-type": "application/json" });
+            response.end(JSON.stringify({ error: { message: "Fixture reasoning effort rejected.", param: "reasoning_effort" } }));
+          }
+        });
+        await new Promise((resolve, reject) => server.listen(0, "127.0.0.1", resolve).once("error", reject));
+        const model = allowPrivateNetwork({
+          id: "fixture", name: "fixture", provider: "loopback", api: "openai-responses",
+          baseUrl: "http://127.0.0.1:" + server.address().port,
+          reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 16_000, maxTokens: 4_096,
+        }, { allowPrivateNetwork: true });
+        const sendWithOverride = (fetch) => (input, init) => {
+          const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+          headers.set("authorization", "Bearer " + override);
+          return fetch(input, { ...init, headers });
+        };
+        const sentinel = mintSentinel(key, { label: "fixture:selected" });
+        try {
+          for (const { label, host, apiKey, sse, matched } of [
+            { label: "managed 400", host: managed, apiKey: sentinel, matched: true },
+            { label: "managed SSE", host: managed, apiKey: sentinel, sse: true, matched: true },
+            { label: "custom override", host: { ...managed, buildModelFetch: () => sendWithOverride(globalThis.fetch) }, apiKey: key, matched: false },
+            { label: "global fallback", host: { ...managed, buildModelFetch: () => undefined }, apiKey: key, matched: false },
+            { label: "managed override", host: { ...managed, buildModelFetch: (...args) => sendWithOverride(managed.buildModelFetch(...args)) }, apiKey: key, matched: false },
+          ]) {
+            eventStream = sse === true;
+            const output = await runWithAiTransportHost(host, async () => {
+              const stream = createOpenClawTransportStreamFnForModel(model);
+              return (await stream(model, {
+                messages: [{ role: "user", content: "Fixture.", timestamp: 1 }],
+              }, { apiKey })).result();
+            });
+            assert.equal(output.stopReason, "error", label);
+            assert.equal(capture(output.errorMessage, output)[receipt] === true, matched, label);
+          }
+          assert.deepEqual(requests, [["POST", "A"], ["POST", "A"], ["POST", "B"], ["POST", "A"], ["POST", "B"]]);
+        } finally {
+          await new Promise((resolve) => server.close(resolve));
+        }
       `,
       { cwd: repoRoot, timeout: 20_000 },
     );
@@ -218,7 +307,7 @@ it("preserves only the managed sender's credential evidence through Responses fa
         {
           ...getAiTransportHost(),
           buildModelFetch: (requestModel, timeoutMs, options) => {
-            expect(options?.trackCredentialContinuity).toBe(true);
+            expect(options?.matchesSelectedBearer).toEqual(expect.any(Function));
             const fetch = buildGuardedModelFetch(requestModel, timeoutMs, options);
             return async (input, init) => {
               const response = await fetch(input, init);
@@ -401,7 +490,7 @@ it("leaves credential continuity inactive for Azure Responses", async () => {
     {
       ...getAiTransportHost(),
       buildModelFetch: (_model, _timeout, options) => {
-        expect(options?.trackCredentialContinuity).toBeUndefined();
+        expect(options?.matchesSelectedBearer).toBeUndefined();
         return fetch;
       },
     },
