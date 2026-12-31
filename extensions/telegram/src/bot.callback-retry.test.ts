@@ -150,6 +150,7 @@ it("requires a current matching Telegram receipt and authorized sender for discl
       command: "/bin/sh -lc 'echo ok'",
       agentId: "reports-east",
       warningText,
+      cwd: "/home/dev/work",
       loginOperation: "a".repeat(64),
     },
   };

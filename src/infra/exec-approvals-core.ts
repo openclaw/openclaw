@@ -236,15 +236,25 @@ export function hasCompleteLoginApprovalWarning(value: string | null | undefined
 export const LOGIN_WARNING_INCOMPLETE =
   "Deny this request and ask for a shorter warning for full review.";
 
-export function loginReviewError(warningText: string | null | undefined, reviewed: boolean) {
-  if (!hasCompleteLoginApprovalWarning(warningText)) {
+type LoginDisclosure = Pick<ExecApprovalRequestPayload, "warningText" | "cwd">;
+
+export function loginDisclosureError(request: LoginDisclosure) {
+  if (!hasCompleteLoginApprovalWarning(request.warningText)) {
     return `This request is still pending. ${LOGIN_WARNING_INCOMPLETE}`;
   }
-  return reviewed ? null : LOGIN_REVIEW_REQUIRED;
+  if (!completeApprovalText(request.cwd)) {
+    return "This request is still pending. Deny it and request the full working directory before approving.";
+  }
+  return null;
+}
+
+export function loginReviewError(request: LoginDisclosure, reviewed: boolean) {
+  return loginDisclosureError(request) ?? (reviewed ? null : LOGIN_REVIEW_REQUIRED);
 }
 
 export function resolveLoginReview(params: {
   command: string;
+  cwd?: string | null;
   host?: string | null;
   nodeId?: string | null;
   loginOperation?: string | null;
@@ -256,7 +266,7 @@ export function resolveLoginReview(params: {
     (params.host === "gateway" ||
       (params.host === "node" && completeApprovalText(params.nodeId))) &&
     completeApprovalText(params.command) &&
-    hasCompleteLoginApprovalWarning(params.warningText) &&
+    !loginDisclosureError(params) &&
     params.expiresAtMs !== undefined &&
     params.expiresAtMs > (params.nowMs ?? Date.now())
     ? ("dynamic-login" as const)
@@ -285,7 +295,6 @@ export type ExecApprovalLookup = Pick<
 export function canReviewLogin(details: ExecApprovalLookup, id: string) {
   return (
     details.id === id &&
-    completeApprovalText(details.cwd) &&
     Number.isFinite(details.expiresAtMs) &&
     Array.isArray(details.allowedDecisions) &&
     details.allowedDecisions.includes("deny") &&

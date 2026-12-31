@@ -336,6 +336,7 @@ export function createExecApprovalHandlers(
                   : {}),
               }
             : null;
+        const cwd = effectiveCwd ? sanitizeExecApprovalDisplayText(effectiveCwd) : null;
         const request = {
           command: sanitizedCommandText,
           commandPreview:
@@ -349,7 +350,7 @@ export function createExecApprovalHandlers(
           systemRunBinding: systemRunBinding?.binding ?? null,
           systemRunPlan: approvalContext.plan,
           ...(loginOperation ? { loginOperation } : {}),
-          cwd: effectiveCwd ? sanitizeExecApprovalDisplayText(effectiveCwd) : null,
+          cwd,
           nodeId: host === "node" ? nodeId : null,
           host: host ? sanitizeExecApprovalDisplayText(host) : null,
           security: normalizeExecSecurity(p.security) ?? null,
@@ -360,6 +361,7 @@ export function createExecApprovalHandlers(
           commandSpans,
           unavailableDecisions: unavailableDecisions.length > 0 ? unavailableDecisions : undefined,
           allowedDecisions: resolveExecApprovalRequestAllowedDecisions({
+            cwd,
             loginOperation,
             warningText,
             ask: p.ask ?? null,
@@ -572,7 +574,7 @@ export function createExecApprovalHandlers(
         validateDecision: (snapshot) => {
           if (snapshot.request.loginOperation && decision !== "deny") {
             const message = loginReviewError(
-              snapshot.request.warningText,
+              snapshot.request,
               params.reviewedOperation === "dynamic-login" &&
                 (client?.internal?.approvalRuntime !== true ||
                   (Boolean(reviewer) && !client.internal.agentRuntimeIdentity)),

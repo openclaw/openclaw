@@ -332,6 +332,9 @@ function buildApprovalReactionPromptText(params: {
   requiresLoginReview?: boolean;
 }): string {
   const { view } = params;
+  const reviewed = view.actions.some(
+    ({ action }) => action?.type === "approval" && action.reviewedOperation,
+  );
   const display = loginApprovalDisplay(view);
   const scopeSummary = view.scope
     ? summarizeApprovalScope(view.scope, display?.offersAlways)
@@ -359,7 +362,8 @@ function buildApprovalReactionPromptText(params: {
     );
     const info: string[] = [];
     if (view.cwd) {
-      info.push(`**CWD:** ${formatApprovalDisplayPath(sanitizeForPromptLiteral(view.cwd))}`);
+      const cwd = sanitizeForPromptLiteral(view.cwd);
+      info.push(`**CWD:** ${reviewed ? cwd : formatApprovalDisplayPath(cwd)}`);
     }
     if (view.host) {
       info.push(`**Host:** ${view.host}`);
@@ -422,9 +426,6 @@ function buildApprovalReactionPromptText(params: {
   if (commandInstructions.length > 0) {
     sections.push(commandInstructions.join("\n"));
   }
-  const reviewed = view.actions.some(
-    ({ action }) => action?.type === "approval" && action.reviewedOperation,
-  );
   if (params.requiresLoginReview && !reviewed) {
     sections.push("Review the full request in OpenClaw to approve.");
   }

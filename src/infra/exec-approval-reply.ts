@@ -403,7 +403,7 @@ export function buildExecApprovalPendingReplyPayload(
     info.push(`Node: ${params.nodeId}`);
   }
   if (params.cwd) {
-    info.push(`CWD: ${formatApprovalDisplayPath(params.cwd)}`);
+    info.push(`CWD: ${review ? params.cwd : formatApprovalDisplayPath(params.cwd)}`);
   }
   if (params.scope) {
     info.push(

@@ -1315,16 +1315,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "checks the named script in a login command at approval and immediately before use",
-    async () => {
+  it.skipIf(process.platform === "win32").each(["script", "interpreter"])(
+    "checks the named %s in a login command at approval and immediately before use",
+    async (target) => {
       const cwd = fixtureDir("login-nested-script-");
+      const shell = path.join(cwd, "sh");
+      fs.copyFileSync("/bin/sh", shell);
       const script = path.join(cwd, "report.sh");
       fs.writeFileSync(script, "echo first\n");
       approvalsStore.saveExecApprovals(
         policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
       );
-      const text = "/bin/sh " + script;
+      const text = shell + " " + script;
       const command = buildNodeShellCommand(text, "linux");
       const prepared = await buildSystemRunApprovalPlan({
         command,
@@ -1344,7 +1346,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         ...request,
         commitExecAuthorization: async (input) => {
           const assertCurrent = await commitExecAuthorizationLocked(input);
-          fs.writeFileSync(script, "echo replaced\n");
+          fs.writeFileSync(target === "script" ? script : shell, "echo replaced\n");
           return assertCurrent;
         },
       });

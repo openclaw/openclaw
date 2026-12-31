@@ -111,6 +111,7 @@ it("uses reviewed text for login and binds only a denial reaction", () => {
           ...request.request,
           host,
           nodeId,
+          cwd: "/home/dev/work",
           loginOperation: "a".repeat(64),
           warningText:
             "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",

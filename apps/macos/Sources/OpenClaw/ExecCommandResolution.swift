@@ -226,7 +226,7 @@ struct ExecCommandResolution {
             options: .regularExpression) != nil
     }
 
-    static func literalShellScript(_ command: [String]) -> String? {
+    static func literalShellScriptArgv(_ command: [String]) -> [String]? {
         let flags = ExecShellWrapperParser.posixInlineFlags
         guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true),
               self.isStaticShellPayload(text) else { return nil }
@@ -234,7 +234,7 @@ struct ExecCommandResolution {
         guard let executable = words.first,
               ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(executable))
         else { return nil }
-        return ExecInlineCommandParser.posixLoginStartup(words, flags: flags).script
+        return ExecInlineCommandParser.posixLoginStartup(words, flags: flags).script == nil ? nil : words
     }
 
     private static func isStaticShellPayload(_ payload: String) -> Bool {

@@ -331,6 +331,7 @@ it.each([LOGIN_APPROVAL_WARNING, "partial"])(
       expect(payload.text).not.toContain("/approve exec-approval-123 allow");
       expect(payload.text).toContain("/approve exec-approval-123 deny");
       if (warningText === LOGIN_APPROVAL_WARNING) {
+        expect(payload.text).toContain("/Users/test/project");
         expect(payload.text).toContain("/approve --reviewed-login exec-approval-123 allow-once");
         expect(payload.text).toContain("/approve --reviewed-login exec-approval-123 allow-always");
         expect(payload.text).not.toContain("Allow Always is unavailable");

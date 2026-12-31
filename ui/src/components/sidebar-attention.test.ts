@@ -866,7 +866,7 @@ describe("sidebar attention refresh ownership", () => {
     ["none", {}],
     ["node", { nodeId: "node-lab-west" }],
     ["agent", { agentId: "reports-west" }],
-    ["directory", { cwd: "/work/prod" }],
+    ["directory", { cwd: "/home/prod/work" }],
     ["environment", { envKeys: ["REPORT_DATE"] }],
   ] as const)(
     "keeps the displayed sidebar login offer when replaced=%s",
@@ -893,7 +893,7 @@ ${"detail".repeat(60)}  end"`,
           warningText: LOGIN_APPROVAL_WARNING,
           host: "node",
           nodeId: "node-lab-east",
-          cwd: "/work/dev",
+          cwd: "/home/dev/work",
           envKeys: ["REGION", "REPORT_DATE"],
           agentId: "reports-east",
           scope: {
@@ -915,7 +915,7 @@ ${"detail".repeat(60)}  end"`,
           element.querySelector(".sidebar-approval-row__message--warning strong")?.textContent,
         ).toBe("Always allow");
         expect(element.textContent).toContain("node-lab-east");
-        expect(element.textContent).toContain("/work/dev");
+        expect(element.textContent).toContain("/home/dev/work");
         expect(element.textContent).toContain("REGION, REPORT_DATE");
         expect(element.textContent).toContain("reports-east");
         expect(element.textContent).toContain("Nightly report");

@@ -228,6 +228,13 @@ describe("exec approval signed agent runtime", () => {
 
   it.for([
     { method: "approval.resolve", extra: "A separate warning", complete: true },
+    { method: "approval.resolve", extra: LOGIN_APPROVAL_WARNING, cwd: undefined, complete: false },
+    {
+      method: "exec.approval.resolve",
+      extra: LOGIN_APPROVAL_WARNING,
+      cwd: undefined,
+      complete: false,
+    },
     { method: "exec.approval.resolve", extra: LOGIN_APPROVAL_WARNING, complete: true },
     {
       method: "approval.resolve",
@@ -237,13 +244,15 @@ describe("exec approval signed agent runtime", () => {
     { method: "exec.approval.resolve", extra: "w".repeat(300_000), complete: false },
   ] as const)(
     "requires complete disclosure and review via $method (complete=$complete)",
-    async ({ method, extra, complete }, testContext) => {
+    async (input, testContext) => {
+      const { method, extra, complete } = input;
+      const cwd = "cwd" in input ? input.cwd : "/work";
       await withApproval(testContext, async (fixture) => {
         const opts = requestOptions(identity(false));
         Object.assign(opts.params, {
           host: "gateway",
           command: "/bin/sh -lc 'echo ok'",
-          cwd: "/work",
+          cwd,
           loginOperation: "a".repeat(64),
           warningText: extra,
           timeoutMs: 60_000,
@@ -255,8 +264,10 @@ describe("exec approval signed agent runtime", () => {
           expect(record.request.warningText).toContain(extra);
         } else {
           expect(record.request.allowedDecisions).toEqual(["deny"]);
-          expect(record.request.warningText).toContain("full review");
-          expect(record.request.warningText).toContain("full text suppressed");
+          if (cwd) {
+            expect(record.request.warningText).toContain("full review");
+            expect(record.request.warningText).toContain("full text suppressed");
+          }
         }
         const handlers =
           method === "approval.resolve"
@@ -293,7 +304,7 @@ describe("exec approval signed agent runtime", () => {
             id: record.id,
             loginOperation: record.request.loginOperation,
             commandText: record.request.command,
-            cwd: "/work",
+            cwd: cwd ?? null,
             warningText: record.request.warningText,
             allowedDecisions: record.request.allowedDecisions,
             expiresAtMs: record.expiresAtMs,
@@ -330,7 +341,9 @@ describe("exec approval signed agent runtime", () => {
           for (const decision of ["allow-once", "allow-always"]) {
             expect(await decide(true, decision)).toMatchObject({
               0: false,
-              2: { message: expect.stringContaining("shorter warning") },
+              2: {
+                message: expect.stringContaining(cwd ? "shorter warning" : "working directory"),
+              },
             });
             expect((await pendingRecord(fixture)).id).toBe(record.id);
           }

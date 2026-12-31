@@ -56,7 +56,11 @@ describe("exec approval reply helpers", () => {
       nowMs: 100,
       approvalCommandId: "req-1",
     };
-    const offer = typedPending(params);
+    const missing = typedPending(params);
+    expect(missing.text).not.toContain("allow-once");
+    expect(missing.text).toContain("Review the full request");
+    const offer = typedPending({ ...params, cwd: "/home/dev/work" });
+    expect(offer.text).toContain("/home/dev/work");
     expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
     expect(offer.presentation).toMatchObject(approvalButtons("req-1", ["deny"]));
     expect(offer.text).toContain(LOGIN_APPROVAL_WARNING);
@@ -64,6 +68,7 @@ describe("exec approval reply helpers", () => {
       const reply = typedPending({
         ...params,
         ...limited,
+        cwd: "/home/prod/work",
         warningText: LOGIN_APPROVAL_WARNING + "\nExtra caution",
         scope: {
           kind: "standing-grant",
@@ -77,8 +82,8 @@ describe("exec approval reply helpers", () => {
       expect(reply.text).toContain("7 days");
       expect(reply.text).not.toMatch(/always allow|allow always|allow-always/i);
     }
-    expect(typedPending({ ...params, nowMs: 200 }).text).not.toContain("allow-once");
-    expect(typedPending({ ...params, warningText: "partial" }).text).toContain(
+    expect(typedPending({ ...params, cwd: "/work", nowMs: 200 }).text).not.toContain("allow-once");
+    expect(typedPending({ ...params, cwd: "/work", warningText: "partial" }).text).toContain(
       "Review the full request",
     );
   });

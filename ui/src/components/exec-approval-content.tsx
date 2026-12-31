@@ -199,7 +199,9 @@ export function ExecApprovalBody(props: {
             <Show when={props.request.cwd}>
               <span class="exec-approval-cwd muted">
                 <span class="sr-only">{t("execApproval.labels.directory")}: </span>
-                {formatApprovalDisplayPath(props.request.cwd!)}
+                {hasLoginApprovalWarning(props.request.warningText)
+                  ? props.request.cwd
+                  : formatApprovalDisplayPath(props.request.cwd!)}
               </span>
             </Show>
           </div>
@@ -311,7 +313,9 @@ export function MobileExecApprovalBody(props: {
                 nodeDisplayName={props.nodeDisplayName}
               />
             </div>
-            {renderMetaRow(t("execApproval.labels.directory"), props.request.cwd, { path: true })}
+            {renderMetaRow(t("execApproval.labels.directory"), props.request.cwd, {
+              path: !hasLoginApprovalWarning(props.request.warningText),
+            })}
             <ExecApprovalDetailRows request={props.request} lastError={props.lastError} />
           </div>
         </Show>

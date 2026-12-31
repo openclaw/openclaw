@@ -28,7 +28,12 @@ function approvalAction(
 
 describe("buildPendingApprovalView", () => {
   it("marks only affirmative actions for a disclosed login offer", () => {
-    const view = (warningText?: string, expiresAtMs = Date.now() + 60_000, nodeId = "node-1") =>
+    const view = (
+      warningText?: string,
+      expiresAtMs = Date.now() + 60_000,
+      nodeId = "node-1",
+      cwd: string | null = "/work",
+    ) =>
       buildPendingApprovalView({
         ...approvalRequestBase,
         expiresAtMs,
@@ -37,7 +42,7 @@ describe("buildPendingApprovalView", () => {
           loginOperation: "a".repeat(64),
           host: "node",
           nodeId,
-          cwd: "/work",
+          cwd,
           warningText,
         },
       });
@@ -61,6 +66,9 @@ describe("buildPendingApprovalView", () => {
     for (const limited of [
       view(),
       view("changed"),
+      view(LOGIN_APPROVAL_WARNING, undefined, undefined, null),
+      view(LOGIN_APPROVAL_WARNING, undefined, undefined, "   "),
+      view(LOGIN_APPROVAL_WARNING, undefined, undefined, "/home/dev/…[truncated]"),
       view(LOGIN_APPROVAL_WARNING.split("\n\n")[0]),
       view(LOGIN_APPROVAL_WARNING.slice(0, -1)),
       view(LOGIN_APPROVAL_WARNING + "\nOther…[truncated]"),

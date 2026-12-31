@@ -243,6 +243,14 @@ async function inspectShellPayload(
   return Array.isArray(segments) ? segments : [];
 }
 
+async function resolveLoginLauncher(argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const resolution = await resolveCommandResolutionFromArgv(argv, cwd, env, process.platform, {
+    useCache: false,
+    literalArgv: true,
+  });
+  return resolution?.execution.resolvedPath && !resolution.policyBlocked ? resolution : undefined;
+}
+
 export async function prepareLoginOperation(params: {
   host: "gateway" | "node";
   payload?: SystemRunMutableFileBindingCommand;
@@ -274,15 +282,20 @@ export async function prepareLoginOperation(params: {
     } else if (params.host === "node") {
       const script = await loginScriptArgv(inline, cwd);
       if (script) {
-        payload = { kind: "argv", argv: script };
+        const resolution = await resolveLoginLauncher(script, cwd, env);
+        if (!resolution) {
+          return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+        }
+        payload = {
+          kind: "segments",
+          segments: [{ argv: script, raw: inline, resolution }],
+          shellCommand: false,
+        };
       }
     }
   }
-  const resolution = await resolveCommandResolutionFromArgv(argv, cwd, env, process.platform, {
-    useCache: false,
-    literalArgv: true,
-  });
-  if (!resolution?.execution.resolvedPath || resolution.policyBlocked) {
+  const resolution = await resolveLoginLauncher(argv, cwd, env);
+  if (!resolution) {
     return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   resolution.shellLaunch = await resolveExternalLaunchers({ argv, cwd, env, shellCommand: false });

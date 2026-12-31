@@ -663,9 +663,13 @@ describe("exec approval forwarder", () => {
     expect(deliver.mock.calls.every(([v]) => !v.formatting)).toBe(true);
   });
 
-  it.each([LOGIN_APPROVAL_WARNING, "partial"])(
-    "separates login review instructions from generic buttons with warning %s",
-    async (warningText) => {
+  it.each([
+    [LOGIN_APPROVAL_WARNING, "/home/dev/work"],
+    [LOGIN_APPROVAL_WARNING, undefined],
+    ["partial", "/work"],
+  ] as const)(
+    "separates login review instructions from generic buttons with warning %s and cwd %s",
+    async (warningText, cwd) => {
       vi.useFakeTimers();
       const { deliver, forwarder } = createForwarder({ cfg: TARGETS_CFG });
       await forwarder.handleRequested({
@@ -677,6 +681,7 @@ describe("exec approval forwarder", () => {
           nodeId: "device-west",
           scope: { kind: "message-send", target: "email", recipientCount: 3, audience: "external" },
           loginOperation: "a".repeat(64),
+          cwd,
           warningText,
         },
       });
@@ -687,7 +692,8 @@ describe("exec approval forwarder", () => {
       });
       expect(text).toContain(warningText.split("\n\n")[0]);
       expect(text).not.toMatch(/always allow|allow always|allow-always/i);
-      if (warningText === LOGIN_APPROVAL_WARNING) {
+      if (warningText === LOGIN_APPROVAL_WARNING && cwd) {
+        expect(text).toContain(cwd);
         expect(text).toContain("Scope: Send to 3 recipients via email (external)");
         expect(text.indexOf("Scope:")).toBeLessThan(text.indexOf("/approve --reviewed-login"));
         expect(text).toContain("/approve --reviewed-login req-1 allow-once|deny");

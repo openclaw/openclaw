@@ -101,7 +101,7 @@ describe("openclaw-exec-approval", () => {
       const shown = createExecRequest({
         request: {
           command: "echo shown",
-          cwd: "/work",
+          cwd: "/home/dev/work",
           host: "node",
           nodeId: "node-lab-east",
           warningText: LOGIN_APPROVAL_WARNING,
@@ -117,6 +117,7 @@ describe("openclaw-exec-approval", () => {
         "Always allow",
       );
       expect(modal.textContent).toContain("node-lab-east");
+      expect(modal.textContent).toContain("/home/dev/work");
       decide();
       expect(onDecision).toHaveBeenLastCalledWith(shown, "allow-once");
       const changed = { ...shown, request: { ...shown.request, command: "echo changed" } };

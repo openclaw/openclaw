@@ -234,7 +234,11 @@ enum ExecLoginApproval {
         depth: Int = 0) -> [ExecCommandResolution]?
     {
         if self.applies(to: command) {
-            return self.resolveLaunchers(command: command, cwd: cwd, env: env)
+            let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
+            guard depth == 0, let shell = outer.last?.argv,
+                  let script = ExecCommandResolution.literalShellScriptArgv(shell) else { return outer }
+            let inner = self.resolveLaunchers(command: script, cwd: cwd, env: env)
+            return inner.isEmpty ? [] : outer + inner
         }
         let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil)
         for step in nested where step != command {
@@ -308,8 +312,7 @@ enum ExecLoginApproval {
         }
         if let inner = launchers.last?.argv,
            let script = ExecInlineCommandParser.posixLoginStartup(
-               inner, flags: ExecShellWrapperParser.posixInlineFlags).script ??
-           (self.applies(to: command) ? ExecCommandResolution.literalShellScript(inner) : nil)
+               inner, flags: ExecShellWrapperParser.posixInlineFlags).script
         {
             let outer = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
             let path = (script as NSString).isAbsolutePath ? script : (cwd as NSString).appendingPathComponent(script)

@@ -132,11 +132,15 @@ struct ExecHostRequestEvaluatorTests {
 
     @Test(arguments: ["direct", "nested", "inline"])
     func `login approval binds the reviewed script on fresh requests`(mode: String) throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("report.sh")
+        let shell = dir.appendingPathComponent("bash")
+        try FileManager.default.copyItem(atPath: "/bin/bash", toPath: shell.path)
         let command = switch mode {
         case "nested": ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
-        case "inline": ["/bin/sh", "-lc", "/bin/bash -e '\(file.path)'"]
+        case "inline": ["/bin/sh", "-lc", "'\(shell.path)' -e '\(file.path)'"]
         default: ["/bin/bash", "-l", file.path]
         }
         let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
@@ -150,6 +154,12 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation() == reviewed)
         try Data("echo second".utf8).write(to: file)
         #expect(operation() != reviewed)
+        if mode == "inline" {
+            try Data("echo first".utf8).write(to: file)
+            #expect(operation() == reviewed)
+            try Data("echo replacement".utf8).write(to: shell)
+            #expect(operation() != reviewed)
+        }
     }
 
     @Test func `host policy rejects permanent approvals but permits one-time execution`() {

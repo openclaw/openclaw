@@ -56,6 +56,7 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
     command,
     host: request.request.host,
     nodeId: request.request.nodeId,
+    cwd: request.request.cwd,
     loginOperation,
     warningText,
     expiresAtMs: request.expiresAtMs,

@@ -134,6 +134,7 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
     command: base.approvalKind === "exec" ? base.commandText : "",
     host: exec?.host,
     nodeId: exec?.nodeId,
+    cwd: exec?.cwd,
     loginOperation,
     warningText: exec?.warningText,
     expiresAtMs: normalizedRequest.expiresAtMs,

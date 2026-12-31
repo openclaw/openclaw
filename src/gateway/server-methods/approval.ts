@@ -422,7 +422,7 @@ export function createApprovalHandlers(
           : undefined;
       if (execRequest?.loginOperation) {
         const message = loginReviewError(
-          execRequest.warningText,
+          execRequest,
           resolveParams?.reviewedOperation === "dynamic-login" &&
             (client?.internal?.approvalRuntime !== true ||
               (Boolean(custody) && !client.internal.agentRuntimeIdentity)),
