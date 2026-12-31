@@ -28,7 +28,10 @@ type UsageLocalHours = {
   precise: boolean;
 };
 
-export type UsageOverviewSessionSummary = SessionCostSummary & { localHours?: UsageLocalHours };
+export type UsageOverviewSessionSummary = SessionCostSummary & {
+  localHours?: UsageLocalHours;
+  singleCallGroups?: ReadonlySet<SessionModelUsage | SessionDailyModelUsage>;
+};
 
 export type SessionUsageEntry = {
   key: string;

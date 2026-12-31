@@ -1,3 +1,4 @@
+import { usageModelGroup } from "../shared/usage-aggregates.js";
 import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import { ROW, type createUsageOverviewBatchBuilder } from "./session-cost-usage-overview-batch.js";
 import {
@@ -129,6 +130,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
   let tools = new Float64Array(toolCapacity);
   const touchedDays = new TouchedSet();
   const touchedModels = new TouchedSet();
+  const repeated = new Map<number, Set<number>>();
   let touchedDayModels = new TouchedSet();
   const touchedTools = new TouchedSet();
   const extraTotals = new Float64Array(TOTALS_WIDTH);
@@ -191,6 +193,14 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
     return (missing ??= { days: new Map(), models: new Map() });
   }
 
+  function recordCalls(model: number, day: number, calls: number) {
+    if (calls > 1 && ids.models[model]!.some((id) => id === null || id === "unknown")) {
+      const dates = repeated.get(model) ?? new Set<number>();
+      dates.add(day);
+      repeated.set(model, dates);
+    }
+  }
+
   function addModels(block: UsageCostQuarterBlock, rows: number) {
     const length = block.rows[MODELS]!;
     if (length === 0) {
@@ -208,6 +218,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
     const modelRows = readColumn(block, TABLE_OFFSETS[MODELS]!, length, scratch.columns[0]!);
     const modelIds = readColumn(block, TABLE_OFFSETS[MODELS]! + 1, length, scratch.columns[1]!);
     const owned = readColumn(block, TABLE_OFFSETS[MODELS]! + 3, length, scratch.columns[2]!);
+    const calls = readColumn(block, TABLE_OFFSETS[MODELS]! + 2, length, scratch.columns[3]!);
     quarterModel.fill(-1, 0, rows);
     quarterModelDay.fill(-1, 0, rows);
     let ownedCount = 0;
@@ -222,6 +233,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         key = day * modelCapacity + model;
         touchedModels.add(model);
         touchedDayModels.add(key);
+        recordCalls(model, day, calls[index]!);
       }
       modelSlot[index] = model;
       modelDaySlot[index] = key;
@@ -493,6 +505,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         const id = ids.model(model.provider || null, model.model || null);
         reserve();
         touchedModels.add(id);
+        recordCalls(id, day ?? -1, model.calls);
         const modelBase = id * MODEL_WIDTH;
         models[modelBase + MODEL_COUNT] = models[modelBase + MODEL_COUNT]! + model.calls;
         for (const [field, column] of TOTAL_COLUMNS.entries()) {
@@ -566,6 +579,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         const id = ids.model(entry.provider ?? null, entry.model ?? null);
         reserve();
         touchedModels.add(id);
+        recordCalls(id, -1, entry.count);
         const base = id * MODEL_WIDTH;
         models[base + MODEL_COUNT] = models[base + MODEL_COUNT]! + entry.count;
         for (const [index, field] of TOTAL_FIELDS.entries()) {
@@ -580,23 +594,39 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       const dayOrder = touchedDays.list.toSorted((a, b) =>
         range.dates[a]! < range.dates[b]! ? -1 : 1,
       );
-      const modelOrder = touchedModels.list
-        .filter((model) => {
-          const base = model * MODEL_WIDTH;
-          return (
-            models[base + MODEL_COUNT] !== 0 ||
-            models[base + TOKENS] !== 0 ||
-            models[base + COST] !== 0
-          );
-        })
-        .toSorted((a, b) => {
-          const left = a * MODEL_WIDTH;
-          const right = b * MODEL_WIDTH;
-          return (
-            models[right + COST]! - models[left + COST]! ||
-            models[right + TOKENS]! - models[left + TOKENS]!
-          );
-        });
+      const modelKeys = touchedModels.list.filter((model) => {
+        const base = model * MODEL_WIDTH;
+        return (
+          models[base + MODEL_COUNT] !== 0 ||
+          models[base + TOKENS] !== 0 ||
+          models[base + COST] !== 0
+        );
+      });
+      const ordinaryOrder = (keys: number[], daily: boolean) => {
+        if (keys.length < 2) {
+          return keys;
+        }
+        const cost = (key: number) =>
+          daily ? dayModels[key * DM_WIDTH + 1]! : models[key * MODEL_WIDTH + COST]!;
+        const tokens = (key: number) => (daily ? 0 : models[key * MODEL_WIDTH + TOKENS]!);
+        if (!keys.some((key) => ids.models[key % modelCapacity]!.includes(null))) {
+          return keys.toSorted((a, b) => cost(b) - cost(a) || tokens(b) - tokens(a));
+        }
+        const groups = new Map<string, { cost: number; tokens: number; keys: number[] }>();
+        for (const key of keys) {
+          const [provider, model] = ids.models[key % modelCapacity]!;
+          const id = usageModelGroup(provider ?? undefined, model ?? undefined);
+          const group = groups.get(id) ?? { cost: 0, tokens: 0, keys: [] };
+          group.cost += cost(key);
+          group.tokens += tokens(key);
+          group.keys.push(key);
+          groups.set(id, group);
+        }
+        return Array.from(groups.values())
+          .toSorted((a, b) => b.cost - a.cost || b.tokens - a.tokens)
+          .flatMap((group) => group.keys);
+      };
+      const modelOrder = ordinaryOrder(modelKeys, false);
       const dayModelsByDay = new Map<number, number[]>();
       for (const key of touchedDayModels.list) {
         const base = key * DM_WIDTH;
@@ -611,12 +641,9 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
           dayModelsByDay.set(day, [key]);
         }
       }
-      const dayModelOrder = dayOrder.flatMap((day) => {
-        const keys = dayModelsByDay.get(day) ?? [];
-        return keys.length > 1
-          ? keys.toSorted((a, b) => dayModels[b * DM_WIDTH + 1]! - dayModels[a * DM_WIDTH + 1]!)
-          : keys;
-      });
+      const dayModelOrder = dayOrder.flatMap((day) =>
+        ordinaryOrder(dayModelsByDay.get(day) ?? [], true),
+      );
       const toolOrder = touchedTools.list.toSorted(
         (a, b) => tools[b]! - tools[a]! || ids.tools[a]!.localeCompare(ids.tools[b]!),
       );
@@ -671,6 +698,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         values[cursor + 1] = batch.intern(name);
         values[cursor + 2] = models[offset + MODEL_COUNT]!;
         values.set(models.subarray(offset, offset + TOTALS_WIDTH), cursor + 3);
+        values[cursor + ROW.MODEL_WIDTH - 1] = repeated.has(model) ? 0 : 1;
         cursor += ROW.MODEL_WIDTH;
       }
       for (const tool of toolOrder) {
@@ -687,6 +715,9 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         values[cursor + 3] = dayModels[offset]!;
         values[cursor + 4] = dayModels[offset + 1]!;
         values[cursor + 5] = dayModels[offset + 2]!;
+        values[cursor + 6] = repeated.get(key % modelCapacity)?.has(Math.floor(key / modelCapacity))
+          ? 0
+          : 1;
         cursor += ROW.DAY_MODEL_WIDTH;
       }
       if (quarters > 0) {
@@ -723,6 +754,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       }
       touchedDays.clear();
       touchedModels.clear();
+      repeated.clear();
       touchedDayModels.clear();
       touchedTools.clear();
       ids = createIds();

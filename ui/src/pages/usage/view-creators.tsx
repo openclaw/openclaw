@@ -207,7 +207,24 @@ function CreatorModelPicker(
 
 export function UsageCreators(props: UsageCreatorsProps) {
   let picker: HTMLElement | undefined;
-  let focusedCreator: { key: string; button: HTMLButtonElement } | undefined;
+  let focusTarget: { key?: string; element: HTMLElement } | undefined;
+  function rankingFocus(key?: string) {
+    return {
+      ref(element: HTMLElement) {
+        if (focusTarget && focusTarget.key === key) {
+          focusTarget.element = element;
+        }
+      },
+      onFocus(event: FocusEvent & { currentTarget: HTMLElement }) {
+        focusTarget = { key, element: event.currentTarget };
+      },
+      onBlur() {
+        if (!refreshing()) {
+          focusTarget = undefined;
+        }
+      },
+    };
+  }
   const scopedTokens = createMemo(() =>
     props.modelScope ? new Map(props.modelScope.rows?.map((row) => [row.key, row.tokens])) : null,
   );
@@ -260,19 +277,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                 <button
                   type="button"
                   class="usage-creator-select"
-                  ref={(button) => {
-                    if (focusedCreator?.key === group().key) {
-                      focusedCreator.button = button;
-                    }
-                  }}
-                  onFocus={(event) => {
-                    focusedCreator = { key: group().key, button: event.currentTarget };
-                  }}
-                  onBlur={() => {
-                    if (!refreshing()) {
-                      focusedCreator = undefined;
-                    }
-                  }}
+                  {...rankingFocus(group().key)}
                   aria-pressed={group().key === props.selectedKey ? "true" : "false"}
                   onClick={() => props.onSelect(group().key)}
                 >
@@ -342,20 +347,20 @@ export function UsageCreators(props: UsageCreatorsProps) {
   function RefreshingRanking() {
     onSettled(() => {
       const trigger = picker;
-      if (!trigger || !focusedCreator) {
+      if (!trigger || !focusTarget) {
         return;
       }
       trigger.focus({ preventScroll: true });
       return () =>
         queueMicrotask(() => {
-          const target = focusedCreator;
-          focusedCreator = undefined;
+          const target = focusTarget;
+          focusTarget = undefined;
           if (
-            target?.button.isConnected &&
+            target?.element.isConnected &&
             trigger.ownerDocument.activeElement === trigger &&
             trigger.getAttribute("aria-expanded") !== "true"
           ) {
-            target.button.focus({ preventScroll: true });
+            target.element.focus({ preventScroll: true });
           }
         });
     });
@@ -435,7 +440,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
               <Show when={hasMore() || props.modelScope?.loading}>
                 <details class="usage-creators-more" hidden={!hasMore()} inert={!hasMore()}>
                   <Show when={hasMore()}>
-                    <summary>
+                    <summary {...rankingFocus()}>
                       {t("usage.creators.more", { count: String(groups().length - 8) })}
                     </summary>
                     <CreatorTable rows={groups().slice(8)} />

@@ -37,9 +37,9 @@ export const ROW = {
   DAY_WIDTH: 1 + TOTALS_WIDTH + 6 + LATENCY_WIDTH,
   DAY_MESSAGES: 1 + TOTALS_WIDTH,
   DAY_LATENCY: 1 + TOTALS_WIDTH + 6,
-  MODEL_WIDTH: 3 + TOTALS_WIDTH,
+  MODEL_WIDTH: 4 + TOTALS_WIDTH,
   TOOL_WIDTH: 2,
-  DAY_MODEL_WIDTH: 6,
+  DAY_MODEL_WIDTH: 7,
   HOUR_VALUES: 79,
 } as const;
 const {
@@ -289,6 +289,7 @@ export function readUsageOverviewBatch(
       cursor += DAY_WIDTH;
     }
     const modelUsage: SessionModelUsage[] = [];
+    let singleCallGroups: Set<SessionModelUsage | SessionDailyModelUsage> | undefined;
     for (let model = 0; model < modelCount; model += 1) {
       const provider = name(values[cursor]!);
       const modelName = name(values[cursor + 1]!);
@@ -298,6 +299,13 @@ export function readUsageOverviewBatch(
         count: values[cursor + 2]!,
         totals: withMissing(readTotals(values, cursor + 3), row, "m", model),
       });
+      if (
+        values[cursor + 2]! > 1 &&
+        values[cursor + MODEL_WIDTH - 1] === 1 &&
+        (!provider || !modelName || provider === "unknown" || modelName === "unknown")
+      ) {
+        (singleCallGroups ??= new Set()).add(modelUsage.at(-1)!);
+      }
       cursor += MODEL_WIDTH;
     }
     const tools: Array<{ name: string; count: number }> = [];
@@ -320,6 +328,13 @@ export function readUsageOverviewBatch(
         cost: values[cursor + 4]!,
         count: values[cursor + 5]!,
       });
+      if (
+        values[cursor + 5]! > 1 &&
+        values[cursor + 6] === 1 &&
+        (!provider || !modelName || provider === "unknown" || modelName === "unknown")
+      ) {
+        (singleCallGroups ??= new Set()).add(dailyModelUsage.at(-1)!);
+      }
       cursor += DAY_MODEL_WIDTH;
     }
     const hours = values[base + HOURS]!;
@@ -352,6 +367,7 @@ export function readUsageOverviewBatch(
       },
       toolUsage: tools.length ? { totalCalls, uniqueTools: tools.length, tools } : undefined,
       modelUsage: modelUsage.length ? modelUsage : undefined,
+      ...(singleCallGroups ? { singleCallGroups } : {}),
       latency: latencyCount > 0 ? latency(base + LATENCY) : undefined,
       ...(hours > 0
         ? {

@@ -431,9 +431,12 @@ it("reloads a keyed read after any session is created, since a new exact key can
   );
 });
 
-it.each([false, true])(
-  "keeps the dominant measured session group while comparing exact recorded models (same-quarter rebuild: %s)",
-  async (rebuild) => {
+it.each(["separate", "same", "tie", "repeated"] as const)(
+  "keeps the dominant measured session group while comparing exact recorded models (%s)",
+  async (scenario) => {
+    const rebuild = scenario !== "separate";
+    const tied = scenario === "tie";
+    const repeated = scenario === "repeated";
     await withOpenClawTestState({ label: "usage-measured-model" }, async (state) => {
       await state.writeConfig({ plugins: { enabled: false } });
       const config = await captureRuntimeConfigAsyncReader()();
@@ -444,16 +447,23 @@ it.each([false, true])(
       const start = Math.floor(Date.now() / 900_000) * 900_000 - 3_600_000 + 10_000;
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: start });
       const entries = [
-        ["cloud", "unknown", 80],
-        ["cloud", undefined, 20],
-        ["local", "Atlas", 90],
+        ["cloud", tied ? undefined : "unknown", 80],
+        ["cloud", tied || repeated ? "unknown" : undefined, 20],
+        ["local", "Atlas", tied ? 100 : 90],
       ] as const;
       await persistSessionTranscriptTurn(target, {
         cwd: state.workspaceDir,
         updateMode: "none",
         messages: entries.map(([provider, model, tokens], index) => {
-          const now = start + index * (rebuild ? 1_000 : 900_000);
-          const message = { ...usageMessage(tokens, now), provider };
+          const now =
+            start +
+            (tied && index === 2
+              ? 900_000
+              : index * (scenario === "same" || tied ? 1_000 : 900_000));
+          const message = {
+            ...usageMessage(tokens, now, tied && index === 2 ? 0.02 : 0.01),
+            provider,
+          };
           if (model === undefined) {
             Reflect.deleteProperty(message, "model");
           } else {
@@ -475,7 +485,7 @@ it.each([false, true])(
               "SELECT count(DISTINCT quarter_time) AS quarters, count(*) AS models FROM session_usage_models",
             )
             .get(),
-        ).toMatchObject({ quarters: 1, models: 3 });
+        ).toMatchObject({ quarters: tied ? 2 : repeated ? 3 : 1, models: 3 });
       }
       const detail = await readUsage(params, undefined, config);
       expect(detail.sessions).toMatchObject([
@@ -483,10 +493,15 @@ it.each([false, true])(
           modelProvider: "cloud",
           model: "unknown",
           usage: {
-            totalTokens: 190,
+            totalTokens: tied ? 200 : 190,
             modelUsage: [
               { provider: "cloud", model: "unknown", count: 2, totals: { totalTokens: 100 } },
-              { provider: "local", model: "Atlas", count: 1, totals: { totalTokens: 90 } },
+              {
+                provider: "local",
+                model: "Atlas",
+                count: 1,
+                totals: { totalTokens: tied ? 100 : 90 },
+              },
             ],
           },
         },
@@ -501,12 +516,36 @@ it.each([false, true])(
       );
       expect(sorted.comparisonRevision).toBe(baseline.comparisonRevision);
       using detailReads = vi.spyOn(sessionCostUsage, "loadSessionCostSummariesFromCache");
+      if (repeated) {
+        const selectedDays = [
+          ...new Set(
+            entries.map((_, index) => new Date(start + index * 900_000).toISOString().slice(0, 10)),
+          ),
+        ];
+        const selected = await readUsage(
+          {
+            ...overview,
+            query: "provider:cloud",
+            selectedDays,
+            creatorModel: { provider: "cloud", model: "unknown" },
+          },
+          undefined,
+          config,
+        );
+        expect(selected.overview?.creatorModelUsage?.rows).toEqual([
+          { key: '["unknown"]', tokens: 100 },
+        ]);
+        expect(JSON.stringify(selected)).not.toContain("singleCallGroups");
+      }
       for (const query of [undefined, "provider:cloud"]) {
         const ordinary = await readUsage({ ...overview, query }, undefined, config);
+        expect(ordinary.sessions[0]?.usage?.modelUsage).toEqual(
+          detail.sessions[0]?.usage?.modelUsage,
+        );
         expect(ordinary.aggregates.byModel).toEqual(detail.aggregates.byModel);
         expect(ordinary.aggregates.modelDaily).toEqual(detail.aggregates.modelDaily);
         expect(ordinary.sessions).toMatchObject([
-          { modelProvider: "cloud", model: "unknown", usage: { totalTokens: 190 } },
+          { modelProvider: "cloud", model: "unknown", usage: { totalTokens: tied ? 200 : 190 } },
         ]);
       }
       for (const query of [undefined, "provider:cloud"]) {
@@ -516,9 +555,9 @@ it.each([false, true])(
             undefined,
             config,
           );
-          expect(report.totals.totalTokens).toBe(190);
+          expect(report.totals.totalTokens).toBe(tied ? 200 : 190);
           expect(report.overview?.creatorModelUsage?.rows).toEqual([
-            { key: '["unknown"]', tokens },
+            { key: '["unknown"]', tokens: repeated && provider === "cloud" ? 100 : tokens },
           ]);
         }
       }
