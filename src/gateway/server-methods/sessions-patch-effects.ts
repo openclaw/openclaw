@@ -166,21 +166,31 @@ export async function publishSessionPatchEffects(params: {
         guards.set(sessionKey, guard);
         return guard;
       };
-      const { paused, skipped, failures } = await disableCronJobsBoundToSessions({
+      const { paused, retired, skipped, failures } = await disableCronJobsBoundToSessions({
         cron: params.context.cron,
         cfg: params.cfg,
-        sessionKeys: [...archivedSessions.keys()],
+        sessions: new Map(
+          [...archivedSessions].map(([key, { target, entry }]) => [
+            key,
+            {
+              agentId: target.targetAgentId,
+              sessionId: entry.sessionId,
+              lifecycleRevision: entry.lifecycleRevision,
+            },
+          ]),
+        ),
         prepareGuard,
       });
+      const counts = { paused, ...(retired ? { retired } : {}) };
       if (failures) {
-        automationPause = { status: "failed", reason: "update", paused, skipped, failures };
+        automationPause = { status: "failed", reason: "update", ...counts, skipped, failures };
         sessionLog.warn(
           `sessions.patch: failed to pause ${failures.enabled + failures.disabled + failures.unknown} automation(s)`,
         );
       } else if (skipped) {
-        automationPause = { status: "skipped", reason: "changed", paused, skipped };
+        automationPause = { status: "skipped", reason: "changed", ...counts, skipped };
       } else {
-        automationPause = { status: "completed", paused };
+        automationPause = { status: "completed", ...counts };
       }
     } catch {
       automationPause = { status: "failed", reason: "list" };

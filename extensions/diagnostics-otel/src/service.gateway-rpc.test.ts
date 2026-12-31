@@ -660,6 +660,55 @@ test("keeps parentless Gateway RPC spans out of unrelated ambient OpenTelemetry 
   }
 });
 
+test("groups each callerless RPC under its own dispatch, including a late response", async () => {
+  await startOtelService({ traces: true });
+  const list = { ...chatRpc, method: "node.pair.list", trace: createDiagnosticTraceContext() };
+  const result = {
+    ...chatRpc,
+    method: "node.invoke.result",
+    trace: createDiagnosticTraceContext(),
+  };
+  const response = { phase: "response", outcome: "ok", durationMs: 10 } as const;
+  const handler = {
+    phase: "handler",
+    outcome: "returned",
+    durationMs: 20,
+    admissionMs: 2,
+  } as const;
+  emit({ ...list, phase: "received" });
+  emit({ ...result, phase: "received" });
+  emitDiagnosticEvent({ ...list, ...handler });
+  emit({ ...list, ...response });
+  emit({ ...list, ...handler });
+  emit({ ...list, ...dispatched(25) });
+  emit({ ...result, ...handler });
+  emit({ ...result, ...dispatched(25), response: "none" });
+  emit({ ...result, ...response, durationMs: 30 });
+  await waitForDiagnosticEventsDrained();
+
+  const traces = [list, result].map(({ method }) => {
+    const spans = finishedSpans().filter(
+      (span) => span.attributes["openclaw.gateway.rpc.method"] === method,
+    );
+    const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+    const { traceId, spanId } = dispatch.spanContext();
+    expect(dispatch.parentSpanContext).toBeUndefined();
+    expect(spans.map((span) => span.name).toSorted()).toEqual([
+      "openclaw.gateway.rpc.dispatch",
+      "openclaw.gateway.rpc.handler",
+      "openclaw.gateway.rpc.response",
+    ]);
+    expect(new Set(spans.map((span) => span.spanContext().traceId))).toEqual(new Set([traceId]));
+    for (const span of spans) {
+      if (span !== dispatch) {
+        expect(span.parentSpanContext?.spanId).toBe(spanId);
+      }
+    }
+    return traceId;
+  });
+  expect(traces[0]).not.toBe(traces[1]);
+});
+
 test("keeps callerless node and client traffic in metrics without exporting RPC roots", async () => {
   const { reader } = installTestMeter();
   const { service, ctx } = await startOtelService({ traces: true, metrics: true });
@@ -1310,6 +1359,7 @@ test("nests request phases and SQLite worker requests under the live Gateway RPC
     "openclaw.diagnostic.phase chat.send.dispatch",
     "openclaw.diagnostic.phase chat.send.dispatch",
     "openclaw.diagnostic.phase chat.send.persist",
+    "openclaw.gateway.rpc.handler undefined",
     "openclaw.sqlite.request undefined",
   ]);
   for (const child of children) {
@@ -1706,7 +1756,7 @@ test("keeps dispatch and handler span durations equal to the measured RPC timing
   expect(ms(dispatch.endTime) - ms(dispatch.startTime)).toBeCloseTo(0.6, 3);
   const handler = spanNamed(spans, "openclaw.gateway.rpc.handler")!;
   expect(ms(handler.endTime) - ms(handler.startTime)).toBeCloseTo(7, 3);
-  expect(handler.parentSpanContext).toBeUndefined();
+  expect(handler.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
 });
 
 test("ends the oldest live dispatch span at its start when its completion never arrives", async () => {

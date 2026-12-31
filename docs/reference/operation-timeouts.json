@@ -996,7 +996,7 @@
     {"surface":"operation","key":"plugin.novita.video-request","unit":"ms","fallback":120000,"locations":["extensions/novita/video-generation-provider.ts:294"]},
     {"surface":"operation","key":"plugin.nvidia.featured-model-discovery","unit":"ms","fallback":10000,"locations":["extensions/nvidia/provider-catalog.ts:115"]},
     {"surface":"operation","key":"plugin.ollama.chat-error-body-idle","unit":"ms","fallback":10000,"locations":["extensions/ollama/src/stream-chat-http.ts:32"]},
-    {"surface":"operation","key":"plugin.ollama.cloud-auth-check","unit":"ms","fallback":5000,"locations":["extensions/ollama/src/setup.runtime.ts:104"]},
+    {"surface":"operation","key":"plugin.ollama.cloud-auth-check","unit":"ms","fallback":5000,"locations":["extensions/ollama/src/setup.runtime.ts:107"]},
     {"surface":"operation","key":"plugin.ollama.embedding-batch","unit":"ms","fallback":600000,"locations":["extensions/ollama/src/memory-embedding-adapter.ts:125"]},
     {"surface":"operation","key":"plugin.ollama.embedding-model-digest","unit":"ms","fallback":5000,"locations":["extensions/ollama/src/memory-embedding-adapter.ts:31"]},
     {"surface":"operation","key":"plugin.ollama.model-inspect","unit":"ms","fallback":3000,"locations":["extensions/ollama/src/provider-models.ts:274"]},
