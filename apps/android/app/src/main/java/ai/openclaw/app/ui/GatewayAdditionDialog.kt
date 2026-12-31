@@ -32,7 +32,7 @@ internal fun GatewayAdditionDialog(
       val pickImage = request.start == SetupMethodPage.Image
       GatewaySetupMethodsState(listOf(if (pickImage) SetupMethodPage.Methods else request.start), pickImage)
     }
-  val form = remember(request) { ManualGatewayFormState() }
+  val form = remember(request) { ManualGatewayFormState(secureByDefault = true) }
   var step by remember(request) { mutableStateOf(GatewayAdditionStep.Methods) }
   var reviewed by remember(request) { mutableStateOf<GatewayConnectConfig?>(null) }
   val review = reviewed?.let { rememberGatewayDestinationReview(viewModel, it) }

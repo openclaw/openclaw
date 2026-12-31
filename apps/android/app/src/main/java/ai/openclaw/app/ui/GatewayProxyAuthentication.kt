@@ -160,7 +160,9 @@ internal fun GatewayDestinationReview(
       modifier = Modifier.testTag("gateway-destination"),
     )
     if (destination == null) {
-      ConnectNote(nativeString("Traffic on this connection is not encrypted."))
+      ConnectNote(
+        if (endpoint.tlsEnabled) nativeString("Proxy sign-in isn’t available for this address.") else nativeString("Traffic on this connection is not encrypted."),
+      )
     } else {
       ConnectLabel(nativeString("Proxy login"))
       ConnectChoices(
@@ -228,7 +230,7 @@ internal fun GatewayProxyLoginScreen(
       ClawPrimaryButton(text = saveLabel, onClick = save, modifier = it.testTag("proxy-save"), enabled = !saving && supported && credentials != null, loading = saving)
     },
   ) {
-    ConnectLabel(nativeString("Verified origin"))
+    ConnectLabel(nativeString("Proxy address"))
     ConnectPanel(
       ImageVector.vectorResource(if (supported) R.drawable.ic_symbol_lock else R.drawable.ic_symbol_lock_open),
       gatewayDisplayAddress(endpoint),
