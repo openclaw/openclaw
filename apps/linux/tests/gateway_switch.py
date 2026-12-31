@@ -1667,7 +1667,11 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             image.unlink()
         # Restart outside the other menu. Its command can disappear
         # during startup and return before the next link is opened.
-        for active, reconnect in product(("", "xfce-"), (False, True)):
+        menu_entry = installed / "menu-entry.desktop"
+        away = installed / "disconnected"
+        quoted.rename(menu_entry)
+        quoted.symlink_to(menu_entry)
+        for active, outage in product(("", "xfce-"), (None, menu_command, menu_entry)):
             other = "" if active else "xfce-"
             for prefix, handler in ((active, launcher), (other, quoted)):
                 system_index.with_name(prefix + system_index.name).write_text(
@@ -1680,11 +1684,13 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             for phase in ("before", "after"):
                 if phase == "after":
                     os.environ["XDG_MENU_PREFIX"] = active
-                    if reconnect:
-                        menu_command.unlink()
-                    links.restart_for_registration()
-                    if reconnect:
-                        menu_command.symlink_to("/usr/bin/echo")
+                    if outage:
+                        outage.rename(away)
+                    try:
+                        links.restart_for_registration()
+                    finally:
+                        if outage:
+                            away.rename(outage)
                     if cache.read_text() != f"[MIME Cache]\n{mime} ={remaining.name};\n":
                         raise RuntimeError("Package withdrawal exposed the shared row to another menu")
                 os.environ["XDG_MENU_PREFIX"] = other
@@ -1736,6 +1742,7 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             os.environ["XDG_MENU_PREFIX"] = old_prefix
         menu.unlink()
         quoted.unlink()
+        menu_entry.unlink()
         menu_command.unlink()
         target.unlink()
         # GIO calls Open on an activatable service even without Exec.

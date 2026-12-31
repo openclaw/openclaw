@@ -836,35 +836,48 @@ fn generic_desktop(dir: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
 }
 
 #[cfg(target_os = "linux")]
-fn generic_handler(path: &Path) -> std::io::Result<Option<UriDelivery>> {
-    use std::io::ErrorKind;
-
-    // xdg-open tests readability, not existence, before choosing between
-    // vendor-app.desktop and vendor/app.desktop. Ownership still sees both.
-    let mut bytes = Vec::new();
-    let read = path.metadata().and_then(|metadata| {
-        if !metadata.is_file() {
-            return Ok(false);
-        }
-        read_desktop(path, &mut bytes, 1024 * 1024)
-    });
-    match read {
-        Ok(true) => Ok(Some(generic_delivery(&String::from_utf8_lossy(&bytes)))),
-        Ok(false) => Err(std::io::Error::other("Incomplete desktop command")),
-        Err(e) => match e.kind() {
-            ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied => {
-                Ok(None)
-            }
-            _ => Err(e),
-        },
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RouteCheck {
+    Candidate,
+    Selected,
+    Menu,
 }
 
 #[cfg(target_os = "linux")]
-fn generic_command(dir: &Path, id: &str) -> std::io::Result<Option<UriDelivery>> {
+fn generic_handler(path: &Path) -> std::io::Result<UriDelivery> {
+    let mut bytes = Vec::new();
+    if !path.metadata()?.is_file() || !read_desktop(path, &mut bytes, 1024 * 1024)? {
+        return Err(std::io::Error::other("Incomplete desktop command"));
+    }
+    Ok(generic_delivery(&String::from_utf8_lossy(&bytes)))
+}
+
+#[cfg(target_os = "linux")]
+fn generic_command(
+    dir: &Path,
+    id: &str,
+    check: RouteCheck,
+) -> std::io::Result<Option<UriDelivery>> {
+    use std::io::ErrorKind;
+
+    // xdg-open tries the first readable direct or vendor entry. Before
+    // overriding another menu, leave an unavailable launcher its place
+    // until we can tell whether its command accepts URLs.
     for path in generic_paths(dir, id) {
-        if let Some(command) = generic_handler(&path)? {
-            return Ok(Some(command));
+        match generic_handler(&path) {
+            Ok(command) => return Ok(Some(command)),
+            Err(e) => match e.kind() {
+                ErrorKind::PermissionDenied if check != RouteCheck::Menu => {}
+                ErrorKind::NotFound | ErrorKind::NotADirectory => {
+                    if check == RouteCheck::Menu
+                        && (path.is_symlink()
+                            || path.parent().is_some_and(|p| p.is_symlink() && !p.exists()))
+                    {
+                        return Err(e);
+                    }
+                }
+                _ => return Err(e),
+            },
         }
     }
     Ok(None)
@@ -890,7 +903,7 @@ fn generic_delivery(entry: &str) -> UriDelivery {
 fn generic_route(
     id: &str,
     mut planned: Option<UriDelivery>,
-    selected: bool,
+    check: RouteCheck,
 ) -> std::io::Result<UriDelivery> {
     // 1.1.3 stops at the first readable file. 1.2.1 can still
     // use a lower copy after a missing executable or a file-only field.
@@ -923,7 +936,7 @@ fn generic_route(
         // when the new command is quoted or unavailable.
         let direct = match planned.take() {
             Some(support) => Some(support),
-            None => generic_command(&dir, id)?,
+            None => generic_command(&dir, id, check)?,
         };
         if let Some(support) = direct {
             if let Some(route) = delivery(support) {
@@ -938,9 +951,9 @@ fn generic_route(
         // promote a fallback that works in every directory order.
         let mut found = None;
         if nested_match(std::iter::once(dir), id, |child| {
-            if let Some(value) = generic_command(child, id)? {
+            if let Some(value) = generic_command(child, id, check)? {
                 let previous = found.unwrap_or(value);
-                found = Some(if selected {
+                found = Some(if check != RouteCheck::Candidate {
                     // A name-only sibling must not erase a returning URL route.
                     std::cmp::max_by_key(previous, value, |s| (s.can_forward(), *s))
                 } else {
@@ -993,7 +1006,7 @@ fn resolved_handler(id: &str) -> bool {
     // below a user launcher whose command is unavailable.
     installed_handler(id)
         || application_directories().any(|dir| {
-            generic_command(&dir, id).map_or(true, |found| {
+            generic_command(&dir, id, RouteCheck::Selected).map_or(true, |found| {
                 found.is_some_and(|support| support >= UriDelivery::ProgramOnly)
             })
         })
@@ -2238,13 +2251,17 @@ fn register_handler(
     let index = applications.join("mimeinfo.cache");
     let visible = std::cell::LazyCell::new(|| generic_leader(&index, &mime).is_some());
     let planned = std::cell::Cell::new(None);
-    let lookup = |id: &str, selected| {
+    let lookup = |id: &str, check| {
         let user = if id == generated { planned.get() } else { None };
-        generic_route(id, user, selected)
+        generic_route(id, user, check)
     };
     let generic_route = |id: &str| {
-        let selected = prior_order.first().is_some_and(|first| first == id) && *visible;
-        lookup(id, selected)
+        let check = if prior_order.first().is_some_and(|first| first == id) && *visible {
+            RouteCheck::Selected
+        } else {
+            RouteCheck::Candidate
+        };
+        lookup(id, check)
     };
     // A quoted user command can still lead 1.2.1 to a working
     // copy of the selected ID in a later data directory.
@@ -2599,7 +2616,7 @@ fn register_handler(
     // Protect an existing menu selection through an outage. A launcher
     // that consumes only a name or icon cannot forward the URL on return.
     let competes = |id: &str, omit| {
-        !excluded(id, omit) && lookup(id, true).map_or(true, UriDelivery::can_forward)
+        !excluded(id, omit) && lookup(id, RouteCheck::Menu).map_or(true, UriDelivery::can_forward)
     };
     let may_expose = |id: &str, omit| {
         *visible
@@ -3499,7 +3516,10 @@ mod tests {
         let backup = vendor.join("backup.desktop");
         let generic = declaration.replace("Exec=/missing", "TryExec=/missing\nExec=/usr/bin/echo");
         std::fs::write(&backup, format!("{generic}invalid line\n")).unwrap();
-        let works = |id| generic_command(&applications, id).unwrap() == Some(UriDelivery::Explicit);
+        let works = |id| {
+            generic_command(&applications, id, RouteCheck::Selected).unwrap()
+                == Some(UriDelivery::Explicit)
+        };
         assert!(works("vendor-backup.desktop"));
         let nested = |id| nested_launcher(std::iter::once(applications.clone()), id).unwrap();
         assert!(nested("backup.desktop"));
