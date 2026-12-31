@@ -202,7 +202,7 @@ export type TuiBackend = {
   loadImage?: (opts: TuiImageRequest) => Promise<TuiImageData>;
   listSessions: (opts?: SessionsListParams) => Promise<TuiSessionList>;
   describeSession: (
-    opts: Pick<ChatSendOptions, "sessionKey" | "agentId">,
+    opts: Pick<TuiHistoryRequest, "sessionKey" | "agentId" | "signal">,
   ) => Promise<TuiSessionDescription>;
   listAgents: () => Promise<TuiAgentsList>;
   patchSession: (opts: SessionsPatchParams) => Promise<SessionsPatchResult>;

@@ -5,7 +5,7 @@ import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/in
 import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { isAbortError } from "../infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
 import {
   normalizeAgentId,
@@ -351,12 +351,14 @@ export function createSessionActions(context: SessionActionContext) {
       sessionGeneration === (state.sessionGeneration ?? 0) &&
       matchesTuiSessionSelection(state, selection);
     try {
-      const result = await client.describeSession({
+      const description = client.describeSession({
+        signal,
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) && selection.sessionKey !== "unknown"
           ? { agentId: selection.agentId }
           : {}),
       });
+      const result = await racePromiseWithAbortSignal(description, signal);
       if (!isCurrentRefresh()) {
         return;
       }

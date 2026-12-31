@@ -55,9 +55,13 @@ export function isLegacyParameterError(err: unknown, method: string, parameter: 
 export class GatewayChatRequests {
   private readonly lifetime = new AbortController();
   private readonly pendingWrites = new Set<TuiRequestScope & { controller: AbortController }>();
-  readonly signal = this.lifetime.signal;
 
   constructor(private readonly client: Pick<GatewayClient, "request">) {}
+
+  signalFor(caller?: AbortSignal): AbortSignal {
+    const { signal } = this.lifetime;
+    return caller ? AbortSignal.any([signal, caller]) : signal;
+  }
 
   stop(): void {
     this.lifetime.abort();
@@ -85,7 +89,7 @@ export class GatewayChatRequests {
       agentId: scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId,
       controller: new AbortController(),
     };
-    const signal = AbortSignal.any([this.signal, pending.controller.signal]);
+    const signal = this.signalFor(pending.controller.signal);
     const deadline = performance.now() + GATEWAY_STARTUP_ADMISSION_WAIT_MS;
     this.pendingWrites.add(pending);
     try {
@@ -160,7 +164,7 @@ export class GatewayChatRequests {
   }
 
   async loadHistory({ signal: caller, recovery, ...opts }: TuiHistoryRequest) {
-    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const signal = this.signalFor(caller);
     const history = await this.requestHistory(opts, signal, recovery);
     const sessionId = readStringField(asOptionalRecord(history), "sessionId");
     return await loadFullTextForCappedHistory(

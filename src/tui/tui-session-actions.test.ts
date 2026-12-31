@@ -593,6 +593,7 @@ describe("tui session actions", () => {
     await nextEventLoopTurn();
     expect(describeSession).toHaveBeenCalledTimes(1);
     expect(describeSession).toHaveBeenNthCalledWith(1, {
+      signal: expect.any(AbortSignal),
       sessionKey: "agent:main:main",
     });
 
@@ -1185,7 +1186,7 @@ describe("tui session actions", () => {
         .fn()
         .mockImplementationOnce(() => historyA.promise)
         .mockImplementationOnce(() => historyB.promise);
-      const describeSession = vi.fn();
+      const describeSession = vi.fn<TuiBackend["describeSession"]>();
       if (outcome === "description success") {
         describeSession
           .mockReturnValueOnce(sessionInfoA.promise)
@@ -1209,9 +1210,12 @@ describe("tui session actions", () => {
         historyB.resolve(
           historyResult([{ role: "user", content: "message from B" }], { sessionId: "session-b" }),
         );
-        sessionInfoA.resolve(description(switchSession("A")));
         await vi.waitFor(() => expect(describeSession).toHaveBeenCalledTimes(2));
+        expect(describeSession.mock.calls[0]?.[0].signal?.aborted).toBe(true);
         sessionInfoB.resolve(description(switchSession("B")));
+        await secondSwitch;
+        expect(state.historyLoaded).toBe(true);
+        sessionInfoA.resolve(description(switchSession("A")));
       } else {
         historyB.resolve(switchHistory("B"));
       }

@@ -820,6 +820,21 @@ const oldListing = makeTuiSessionList({ defaults: oldDescription.defaults });
 const currentListing = makeTuiSessionList({ defaults: currentDescription.defaults });
 
 describe("GatewayChatClient session description lifetime", () => {
+  it("retires both metadata reads with the selected history", async () => {
+    const { request, client } = mockClient();
+    const controller = new AbortController();
+    const read = client.describeSession({
+      sessionKey: metadataSessionKey,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(read).rejects.toMatchObject({ name: "AbortError" });
+    expect(request.mock.calls.map(([, , options]) => options?.signal?.aborted)).toEqual([
+      true,
+      true,
+    ]);
+  });
+
   it.each([
     { heldMethod: "sessions.describe", transition: "stop", failure: false },
     { heldMethod: "sessions.describe", transition: "reconnect", failure: true },
