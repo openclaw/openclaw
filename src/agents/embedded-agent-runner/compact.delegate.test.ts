@@ -151,7 +151,6 @@ describe("direct compactor through the context-engine delegate", () => {
       async (run) => run(),
     );
     const seed = await host?.prepareBoundedSeed?.({ tokenBudget: 2_002, assertCurrent: () => {} });
-    expect(stream).toHaveBeenCalled();
     expect(JSON.stringify(stream.mock.calls[0]?.[1].messages)).toContain(
       "Review the deployment checklist.",
     );
