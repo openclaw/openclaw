@@ -155,6 +155,20 @@ struct RootSidebarShellInvalidationTests {
 
     private final class Positions {
         var leading: [CGFloat] = []
+        var barEdge: HorizontalEdge?
+    }
+
+    private struct PositionReader: View {
+        @Environment(\.openClawVerticalToolbarEdge) private var barEdge
+        let positions: Positions
+
+        var body: some View {
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: {
+                    self.positions.leading.append($0)
+                }
+                .onChange(of: self.barEdge, initial: true) { _, edge in self.positions.barEdge = edge }
+        }
     }
 
     private struct SlideHarness<Detail: View>: View {
@@ -263,9 +277,7 @@ struct RootSidebarShellInvalidationTests {
         let host = UIHostingController(rootView: SlideHarness(
             presentation: presentation,
             isRightToLeft: isRightToLeft,
-            detail: Color.clear.onGeometryChange(for: CGFloat.self) { geometry in
-                geometry.frame(in: .global).minX
-            } action: { positions.leading.append($0) }))
+            detail: PositionReader(positions: positions)))
         let window = try Self.present(host)
         defer {
             window.isHidden = true
@@ -274,6 +286,9 @@ struct RootSidebarShellInvalidationTests {
         let card = try #require(Self.descendant(RootSidebarCardContainerView.self, of: window)?.subviews.last)
         // Beside the iPhone Duo's vertical bar, the covered card keeps a sliver under the bar.
         let open = 316 - RootSideRail.coveredCardOverlap...316
+        // The card slides toward that bar in either reading direction; without a bar it follows the reading direction.
+        let slidesRight = positions.barEdge.map { ($0 == .leading) == isRightToLeft } ?? !isRightToLeft
+        let direction: CGFloat = slidesRight ? 1 : -1
 
         for isPresented in [true, false] {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
@@ -281,9 +296,9 @@ struct RootSidebarShellInvalidationTests {
             }
             // SwiftUI's own update keeps the transaction's animation; a forced layout pass would not.
             try await Task.sleep(for: .milliseconds(50))
-            let offset = card.transform.tx * (isRightToLeft ? -1 : 1)
+            let offset = card.transform.tx * direction
             #expect(isPresented ? open.contains(offset) : offset == 0)
-            let visible = try #require(card.layer.presentation()).affineTransform().tx * (isRightToLeft ? -1 : 1)
+            let visible = try #require(card.layer.presentation()).affineTransform().tx * direction
             #expect(visible > 0 && visible < open.lowerBound, "\(visible)")
             #expect(presentation.isSettledPresented != isPresented)
 
@@ -291,8 +306,10 @@ struct RootSidebarShellInvalidationTests {
             #expect((card.layer.animationKeys() ?? []).isEmpty)
             #expect(presentation.isSettledPresented == isPresented)
         }
-        #expect(!positions.leading.isEmpty)
-        #expect(positions.leading.allSatisfy { $0 == 0 || open.contains(abs($0)) }, "\(positions.leading)")
+        let rest = try #require(positions.leading.first)
+        #expect(
+            positions.leading.allSatisfy { $0 == rest || open.contains(abs($0 - rest)) },
+            "\(positions.leading)")
     }
 
     @Test func `a page keeps the touches it still covers while a persistent sidebar opens`() async throws {
