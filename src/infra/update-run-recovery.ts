@@ -72,12 +72,12 @@ export function assertUpdateRecoveryAdmissionFacts(
       return false;
     }
     const continuation = options.pluginCohort;
-    const pair =
-      continuation?.runId === entry.record.runId
-        ? facts.cohorts.find(({ cohort }) => cohort.runId === entry.record.runId)
-        : undefined;
-    if (!continuation || !pair) {
+    const pair = facts.cohorts.find(({ cohort }) => cohort.runId === entry.record.runId);
+    if (!pair) {
       return true;
+    }
+    if (continuation?.runId !== entry.record.runId) {
+      return !entry.runStatus || entry.runStatus === "running";
     }
     assertPluginCohortRecoveryContinuation(pair, continuation, options);
     admittedCohort = pair;

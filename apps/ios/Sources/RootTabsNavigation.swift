@@ -137,28 +137,19 @@ extension RootTabs {
         layoutMode == .split ? (splitPreference ?? true) : false
     }
 
-    static func sidebarWidth(containerWidth: CGFloat, isDrawerLayout: Bool) -> CGFloat {
+    static func sidebarWidth(
+        containerWidth: CGFloat,
+        isDrawerLayout: Bool,
+        fillsWindow: Bool = false) -> CGFloat
+    {
         if isDrawerLayout {
+            if fillsWindow { return containerWidth }
             return min(self.sidebarDrawerMaximumWidth, containerWidth * 0.86)
         }
         return min(
             self.sidebarSplitMaximumWidth,
             max(self.sidebarSplitIdealWidth, containerWidth * 0.25),
             max(0, containerWidth - self.sidebarDetailMinimumWidth))
-    }
-
-    static func sidebarContentOffset(
-        sidebarWidth: CGFloat,
-        isVisible: Bool,
-        dragOffset: CGFloat,
-        reduceMotion: Bool) -> CGFloat
-    {
-        guard !reduceMotion else { return 0 }
-        if isVisible {
-            return max(0, sidebarWidth + min(0, dragOffset))
-        }
-        // Closed: a positive drag is the interactive edge-open follow.
-        return max(0, min(sidebarWidth, dragOffset))
     }
 
     /// The destination header's sidebar control hides the sidebar only beside a visible
@@ -273,6 +264,10 @@ extension RootTabs {
             else { return nil }
             return destination
         }
+    }
+
+    static func visiblePinnedSidebarPages(from storage: String, isDesktopAvailable: Bool) -> [SidebarDestination] {
+        self.pinnedSidebarPages(from: storage).filter { $0 != .desktop || isDesktopAvailable }
     }
 
     static func pinnedSidebarPagesStorage(_ pages: [SidebarDestination]) -> String {

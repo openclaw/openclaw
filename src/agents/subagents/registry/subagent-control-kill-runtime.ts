@@ -117,6 +117,7 @@ export async function mutateSubagentRunForKill(
     stateContext,
     stopAcceptance,
     suppressTaskDelivery: params.suppressTaskDelivery,
+    keepUndeliveredResults: params.keepUndeliveredResults,
     withdrawQueuedReservation: params.withdrawQueuedReservation,
   });
   const initial = currentEntry();

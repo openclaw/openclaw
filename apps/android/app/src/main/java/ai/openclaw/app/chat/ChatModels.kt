@@ -64,6 +64,7 @@ data class ChatMessage(
   /** Display phase supplied by the Gateway, including signed text blocks. */
   val phase: String? = null,
   val isError: Boolean = false,
+  val interrupted: Boolean = false,
   /** Derived from current history; not retained by the offline transcript cache. */
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
@@ -525,6 +526,8 @@ data class ChatSessionEntry(
   val spawnedBy: String? = null,
   val hasActiveSubagentRun: Boolean? = null,
   val subagentRunState: String? = null,
+  val waitingForBackgroundProcess: Boolean? = null,
+  val hasWaitingForBackgroundProcessMetadata: Boolean = false,
   val swarmGroupId: String? = null,
   val swarmPhase: String? = null,
   val swarmPhaseRank: Int? = null,
@@ -539,6 +542,7 @@ data class ChatSessionEntry(
     inputTokens != null || outputTokens != null || estimatedCostUsd != null,
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
+  internal val snapshotAtMs: Long? = null,
 ) {
   val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
 
@@ -656,6 +660,7 @@ data class ChatHistory(
   internal val loadedOlder: Boolean = false,
   internal val pendingInputIds: Set<String> = emptySet(),
   internal val consumedInputIds: Set<String> = emptySet(),
+  internal val knownInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
     val first = messages.firstOrNull() ?: return null

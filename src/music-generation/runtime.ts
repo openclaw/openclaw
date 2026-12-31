@@ -16,6 +16,7 @@ import {
 import { withAcquiredPluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
 import { createCapabilityProviderLookup } from "../plugins/provider-registry-shared.js";
 import {
+  getOwnModelEntry,
   resolveMusicGenerationModeCapabilities,
   validateMusicGenerationDuration,
 } from "./capabilities.js";
@@ -74,7 +75,7 @@ async function runMusicGeneration(
     },
     prepareCandidate(candidate, provider) {
       const edit = provider.capabilities.edit;
-      const maxInputImages = edit?.maxInputImagesByModel?.[candidate.model];
+      const maxInputImages = getOwnModelEntry(edit?.maxInputImagesByModel, candidate.model);
       const referenceImageError = resolveReferenceImageCapabilityError({
         candidateRef: `${candidate.provider}/${candidate.model}`,
         inputImageCount: params.inputImages?.length ?? 0,
@@ -96,7 +97,10 @@ async function runMusicGeneration(
         if (caps) {
           if (
             lyrics?.trim() &&
-            !(caps.supportsLyricsByModel?.[candidate.model] ?? caps.supportsLyrics === true)
+            !(
+              getOwnModelEntry(caps.supportsLyricsByModel, candidate.model) ??
+              caps.supportsLyrics === true
+            )
           ) {
             ignoredOverrides.push({ key: "lyrics", value: lyrics });
             lyrics = undefined;
@@ -104,7 +108,7 @@ async function runMusicGeneration(
           if (
             typeof instrumental === "boolean" &&
             !(
-              caps.supportsInstrumentalByModel?.[candidate.model] ??
+              getOwnModelEntry(caps.supportsInstrumentalByModel, candidate.model) ??
               caps.supportsInstrumental === true
             )
           ) {
@@ -137,7 +141,9 @@ async function runMusicGeneration(
           }
           if (format) {
             const supportedFormats =
-              caps.supportedFormatsByModel?.[candidate.model] ?? caps.supportedFormats ?? [];
+              getOwnModelEntry(caps.supportedFormatsByModel, candidate.model) ??
+              caps.supportedFormats ??
+              [];
             if (
               !caps.supportsFormat ||
               (supportedFormats.length > 0 && !supportedFormats.includes(format))

@@ -9,6 +9,8 @@ import "./openclaw-mascot.tsx";
 afterEach(() => {
   document.body.replaceChildren();
   delete document.documentElement.dataset.themeMascot;
+  delete document.documentElement.dataset.windowBlurred;
+  delete document.documentElement.dataset.nativeWindowActive;
   setCurrentThemeBranding(resolveThemeBranding({ mascot: "claw", critters: [] }));
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -180,5 +182,11 @@ it("draws while hidden and retains the same canvas when motion first starts and 
   expect(cancelFrame).toHaveBeenCalledOnce();
   setVisible(true);
   expect(requestFrame).toHaveBeenCalledTimes(2);
+  document.documentElement.dataset.windowBlurred = "";
+  await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledTimes(2));
+  document.documentElement.dataset.nativeWindowActive = "true";
+  await waitForSolid(() => expect(requestFrame).toHaveBeenCalledTimes(3));
+  document.documentElement.dataset.nativeWindowActive = "false";
+  await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledTimes(3));
   expect(mascot.querySelector("canvas")).toBe(canvas);
 });

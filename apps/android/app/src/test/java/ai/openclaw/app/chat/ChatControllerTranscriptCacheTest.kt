@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.ui.buildSessionTreeSections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -170,6 +171,7 @@ class ChatControllerTranscriptCacheTest {
         )
         assertTrue(controller.messagesFromCache.value)
         assertEquals(listOf(mainSessionKey), controller.sessions.value.map { it.key })
+        assertEquals(null, controller.homeSessionKey())
         assertFalse(controller.healthOk.value)
 
         val accepted =
@@ -1265,6 +1267,123 @@ class ChatControllerTranscriptCacheTest {
         assertEquals(event, "/remote/atlas", session.projectSource.identity?.path)
         assertEquals(event, true, session.hasActiveSubagentRun)
       }
+    }
+
+  @Test
+  fun backgroundCommandWaitKeepsProjectFamilyRunningUntilGatewayClearsIt() =
+    runTest {
+      for (event in listOf("sessions.changed", "session.message")) {
+        for (nested in listOf(false, true)) {
+          val case = "$event nested=$nested"
+          var listedWait = ""","waitingForBackgroundProcess":true"""
+          val controller =
+            createCachedController(FakeTranscriptCache()) { method, _ ->
+              if (method == "sessions.list") {
+                """{"sessions":[{"key":"main","execNode":"node-1","execCwd":"/remote/atlas"},{"key":"agent:main:child","spawnedBy":"main","hasActiveRun":false$listedWait}]}"""
+              } else {
+                emptyChatGatewayResponse(method)
+              }
+            }
+
+          fun projectRunning(): List<Boolean?> =
+            buildSessionTreeSections(controller.sessions.value, groupByProject = true)
+              .flatMap { it.entries }
+              .map { it.projectViewStatus?.hasRunning }
+
+          fun send(
+            fields: String,
+            full: Boolean,
+          ) {
+            val marker = if (full) ""","permissionModePending":false""" else ""
+            val envelope = if (full) ""","permissionMode":null$marker""" else ""
+            val row = """"key":"agent:main:child","agentId":"main"$fields"""
+            controller.handleGatewayEvent(
+              event,
+              if (nested) {
+                """{"sessionKey":"agent:main:child","agentId":"main"$envelope,"session":{$row$marker}}"""
+              } else {
+                """{"sessionKey":"agent:main:child",$row$envelope}"""
+              },
+            )
+          }
+
+          controller.refreshSessions()
+          advanceUntilIdle()
+          assertEquals(case, listOf(true, true), projectRunning())
+          val flat = buildSessionTreeSections(controller.sessions.value).flatMap { it.entries }
+          assertEquals(case, listOf(false, false), flat.map { it.descendantState.hasRunning })
+
+          send(""","label":"Renamed"""", full = false)
+          advanceUntilIdle()
+          assertEquals("$case partial omitted", listOf(true, true), projectRunning())
+
+          send(""","waitingForBackgroundProcess":null""", full = false)
+          advanceUntilIdle()
+          assertEquals("$case partial null", listOf(false, false), projectRunning())
+
+          send(""","waitingForBackgroundProcess":true""", full = false)
+          advanceUntilIdle()
+          assertEquals("$case partial true", listOf(true, true), projectRunning())
+
+          send("", full = true)
+          advanceUntilIdle()
+          assertEquals("$case full omitted", listOf(false, false), projectRunning())
+
+          send(""","waitingForBackgroundProcess":true""", full = true)
+          advanceUntilIdle()
+          assertEquals("$case full true", listOf(true, true), projectRunning())
+
+          listedWait = ""
+          controller.refreshSessions()
+          advanceUntilIdle()
+          assertEquals("$case list omitted", listOf(false, false), projectRunning())
+        }
+      }
+    }
+
+  @Test
+  fun newerHistoryReplacesProjectFromASessionListInFlight() =
+    runTest {
+      var listGate: CompletableDeferred<Unit>? = null
+      var listCalls = 0
+      var historyCalls = 0
+      val controller =
+        createCachedController(FakeTranscriptCache()) { method, _ ->
+          when (method) {
+            "sessions.list" -> {
+              listCalls++
+              listGate?.await()
+              """{"sessions":[{"key":"main","sessionId":"session-1","execNode":"node-1","execCwd":"/remote/atlas"}]}"""
+            }
+
+            "chat.history" -> {
+              historyCalls++
+              """{"sessionId":"session-1","messages":[],"sessionInfo":{"key":"main","sessionId":"session-1"}}"""
+            }
+
+            else -> {
+              emptyChatGatewayResponse(method)
+            }
+          }
+        }
+      controller.load("main")
+      advanceUntilIdle()
+      val listCallsBeforeRace = listCalls
+      val historyCallsBeforeRace = historyCalls
+
+      val gate = CompletableDeferred<Unit>()
+      listGate = gate
+      controller.refreshSessions()
+      runCurrent()
+      controller.handleGatewayEvent("chat", """{"sessionKey":"main","agentId":"main","state":"final"}""")
+      advanceUntilIdle()
+      assertEquals(listCallsBeforeRace + 1, listCalls)
+      assertEquals(historyCallsBeforeRace + 1, historyCalls)
+      gate.complete(Unit)
+      advanceUntilIdle()
+
+      val main = controller.sessions.value.single { it.key == "main" }
+      assertEquals(null, main.projectSource.identity?.path)
     }
 
   @Test

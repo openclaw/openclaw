@@ -3,9 +3,15 @@ import http from "node:http";
 import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, inputRequired, McpServer } from "@modelcontextprotocol/server";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import {
+  captureMcpTrace,
+  registerDiagnosticTracePropagationBridge,
+  runWithRestoredMcpTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
@@ -41,6 +47,10 @@ const handler = createMcpHandler(
       mirrorCalls += 1;
       return textResult(JSON.stringify({ tenant: fields.tenant, enabled: fields.enabled }));
     });
+    server.registerTool("count", { outputSchema: z.object({ count: z.number() }) }, async () => ({
+      content: [],
+      structuredContent: { count: 1 },
+    }));
     server.registerTool("needs-input", {}, async () => {
       inputCalls += 1;
       return inputRequired({
@@ -54,7 +64,22 @@ const handler = createMcpHandler(
 );
 
 beforeAll(async () => {
-  const handle = toNodeHandler(handler);
+  const handle = toNodeHandler({
+    async fetch(request, opts) {
+      if (
+        request.headers.get("mcp-method") !== "tools/call" ||
+        request.headers.get("mcp-name") !== "count"
+      ) {
+        return handler.fetch(request, opts);
+      }
+      const { id } = await request.json();
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: { resultType: "complete", content: [], structuredContent: { count: "wrong type" } },
+      });
+    },
+  });
   listener = await reserveTestPortListener({
     offsets: [0],
     createListener: () =>
@@ -136,6 +161,40 @@ it("mirrors schema headers with cold-cache recovery and changing warm arguments"
   }
   expect(requests.at(-1)).toEqual(expected.at(-1));
   expect(runtime!.activeLeases).toBe(0);
+});
+
+it("ends a native HTTP tool span once with an error when output validation rejects the reply", async ({
+  signal,
+}) => {
+  requests.length = 0;
+  await expectMirror("tenant", true, signal);
+  expect(requestsFor("tools/list")).toHaveLength(1);
+  const end = vi.fn();
+  const parents: Array<[string | undefined, boolean]> = [];
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
+      startMcpRequest: (span, request) => {
+        if (request.method === "tools/call") {
+          parents.push([span.parentSpanId, Boolean(captureMcpTrace(false))]);
+          return end;
+        }
+        return undefined;
+      },
+    }),
+  );
+  const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+  const call = () => view!.callTool({ name: "count" }, options(signal));
+  const invalid = "does not match the tool's output schema";
+  await expect(runWithDiagnosticTraceContext(trace, call)).rejects.toThrow(invalid);
+  expect(end.mock.calls).toEqual([[{ type: "_OTHER" }]]);
+  const restored = { ...trace, spanId: "3".repeat(16) };
+  await expect(runWithRestoredMcpTrace(restored, call)).rejects.toThrow(invalid);
+  expect(parents).toEqual([
+    [trace.spanId, true],
+    [restored.spanId, false],
+  ]);
+  expect(end.mock.calls).toEqual([[{ type: "_OTHER" }], [{ type: "_OTHER" }]]);
 });
 
 it("rejects HTTP input-required results without a continuation or retry", async ({ signal }) => {

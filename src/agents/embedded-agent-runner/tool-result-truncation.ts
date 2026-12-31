@@ -511,6 +511,9 @@ export function truncateToolResultMessage<T extends object>(
       minKeepChars: blockMinKeepChars,
       minimumRawWeight: options.minimumRawWeight,
     });
+    if (truncatedText === block.text && typeof block.content !== "string") {
+      return block;
+    }
     const nextBlock = Object.assign({}, block, { text: truncatedText });
     if (typeof block.content === "string") {
       nextBlock.content = truncatedText;

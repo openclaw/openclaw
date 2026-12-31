@@ -422,6 +422,22 @@ describe("respawnGatewayProcessForUpdate", () => {
     });
   });
 
+  it("does not pass a dev reset to the updated Gateway", () => {
+    setupUpdate("linux", 7272, import.meta.filename);
+    process.argv.splice(2, 2, "--dev", "gateway", "--reset", "--password", "--reset");
+    const replace = vi.fn((): never => {
+      throw new Error("process replaced");
+    });
+    setExecve(replace);
+
+    respawnGatewayProcessForUpdate();
+    expect(replace).toHaveBeenCalledExactlyOnceWith(
+      process.execPath,
+      [process.execPath, import.meta.filename, "--dev", "gateway", "--password", "--reset"],
+      expect.anything(),
+    );
+  });
+
   it("registers a no-op detached child error listener before unref", () => {
     const child = setupUpdate("linux", 9191);
 

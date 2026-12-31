@@ -35,7 +35,7 @@ detect_downloader() {
         DOWNLOADER="wget"
         return 0
     fi
-    installer_error "Missing downloader (curl or wget required)"
+    installer_error "Missing downloader (curl or wget required). Install curl or wget with your system package manager, then rerun the installer."
     exit 1
 }
 

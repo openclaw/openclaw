@@ -4,6 +4,7 @@ import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import { OVERRIDE_CODES } from "../../shared/provider-run-failure-shape.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
@@ -67,6 +68,13 @@ describe("renderAssistantRequestFailureCopy", () => {
       expect(text).not.toContain("credential gateway");
     }
   };
+  it("explains a missing history summary in the live and reopened chat", () => {
+    const text = `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`;
+    expect(copies(makeAssistant({ errorMessage: HISTORY_SUMMARY_FAILED_MESSAGE }))).toEqual([
+      text,
+      text,
+    ]);
+  });
   it.each(["no_service", "not_in_session", "credential_not_found"])(
     "does not treat a provider SDK code as a credential gateway response: %s",
     (code) => {
@@ -1563,6 +1571,36 @@ it("keeps only the public Claude usage address in billing details", () => {
   const detail = `${raw} See claude.ai/settings/usage?account=private`;
   expect(appendProviderErrorDetail("Failed.", detail, "billing")).toBe(
     `Failed.\n\nError details: ${raw} See [host][path]`,
+  );
+});
+
+it("keeps only OpenRouter's public settings pages in provider details", () => {
+  const detail = (raw: string) =>
+    appendProviderErrorDetail("Failed.", raw, "rate_limit").split("\n\nError details: ")[1];
+  expect(
+    detail("Add 10 credits: https://openrouter.ai/settings/credits?utm_source=api&account=private"),
+  ).toBe("Add 10 credits: https://openrouter.ai/settings/credits");
+  expect(detail("See https://openrouter.ai/settings/keys/private")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai.example/settings/credits")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai/settings/privacy-preview")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai/settings/privacy/private")).toBe("See [url]");
+  expect(detail("Change https://openrouter.ai/settings/privacy, then retry")).toBe(
+    "Change https://openrouter.ai/settings/privacy, then retry",
+  );
+});
+
+it.each([
+  [
+    "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?account=private",
+    "You have used today's free requests. Try again after the daily limit resets, add credits at https://openrouter.ai/settings/credits, or connect another provider.",
+  ],
+  [
+    "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy?account=private",
+    "Your privacy settings with this provider block this model. Change them at https://openrouter.ai/settings/privacy and try again, or choose another model.",
+  ],
+])("explains a free account's refusal in plain words: %s", (raw, detail) => {
+  expect(appendProviderErrorDetail("Failed.", raw, "route_unavailable")).toBe(
+    `Failed.\n\nError details: ${detail}`,
   );
 });
 

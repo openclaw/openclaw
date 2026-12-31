@@ -1241,6 +1241,7 @@ internal fun canSnoozeSession(session: ChatSessionEntry): Boolean {
 }
 
 private fun isAutomationSession(session: ChatSessionEntry): Boolean {
+  if (session.isMain == true) return false
   val key = session.key.trim().lowercase()
   if (
     cronSessionDisplayKey.containsMatchIn(key) ||
@@ -1521,7 +1522,12 @@ internal fun buildSessionTreeSections(
     if (!groupByProject) return null
     val members = family(session)
     return SessionDescendantState(
-      hasRunning = members.any { it.hasActiveSubagentRun == true || (it.hasActiveRun == true && isSessionRunActive(it.hasActiveRun, it.status)) },
+      hasRunning =
+        members.any {
+          it.hasActiveSubagentRun == true ||
+            it.waitingForBackgroundProcess == true ||
+            (it.hasActiveRun == true && isSessionRunActive(it.hasActiveRun, it.status))
+        },
       hasFailure = members.any { unseenSessionFailure(it) != null },
       hasAttention = members.any { ownState(it).hasAttention || hasPendingRequest(it) },
     )

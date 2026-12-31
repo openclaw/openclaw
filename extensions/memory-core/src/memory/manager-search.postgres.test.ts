@@ -333,7 +333,7 @@ describe.skipIf(!connection)("PostgreSQL memory search worker", () => {
     expect((await regular.vector(vectorQuery({ candidateIds: [] }))).rows).toEqual([]);
   });
 
-  it("excludes session paths before keyword, path, and vector limits without excluding ordinary memory", async () => {
+  it("excludes session or memory paths before keyword, path, and vector limits without excluding the other source", async () => {
     using fixture = admitted(() => createFixture(root, "session-exclusions", connection!));
     admitted(() => {
       expect(fixture.ensureVector()).toMatchObject({ ok: true });
@@ -369,6 +369,16 @@ describe.skipIf(!connection)("PostgreSQL memory search worker", () => {
     expect(
       result.rows.some((row) => row.source === "sessions" && row.path === "memory/recall.md"),
     ).toBe(false);
+
+    const memoryExclusion = { sql: "", params: [], excludedMemoryPaths: excludedSessionPaths };
+    const query = keywordQuery("recall", { limit: 2 });
+    query.body.sourceFilter = memoryExclusion;
+    query.path.sourceFilter = memoryExclusion;
+    const keyword = await fixture.keyword(query);
+    const vector = await fixture.vector(vectorQuery({ sourceFilter: memoryExclusion, limit: 2 }));
+    for (const rows of [keyword.body.rows, keyword.path.rows, vector.rows]) {
+      expect(rows.map((row) => row.source)).toEqual(["sessions", "sessions"]);
+    }
   });
 
   it("uses unaccented full text with source filtering and calibrated 0.7/0.3 hybrid scores", async () => {

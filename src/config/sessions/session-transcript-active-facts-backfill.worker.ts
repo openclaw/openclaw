@@ -2,7 +2,6 @@ import { sql } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
@@ -20,6 +19,8 @@ import {
   transcriptEventDependencyNavigationSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
+import { transcriptRowOwner } from "./transcript-v2-ranges.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type TranscriptActiveFactsBackfillSession = {
   sessionId: string;
@@ -57,7 +58,7 @@ export function discoverTranscriptActiveFactsBackfillSessions(
 ): TranscriptActiveFactsBackfillSession[] {
   return executeSqliteQuerySync(
     database,
-    getNodeSqliteKysely<DB>(database)
+    getTranscriptKysely<DB>(database)
       .selectFrom("session_transcript_index_state as state")
       .select([
         "state.session_id as sessionId",
@@ -97,7 +98,7 @@ export function probeTranscriptActiveFactsBackfill(
   cursor: TranscriptActiveFactsBackfillCursor,
 ): TranscriptActiveFactsBackfillProbe {
   const started = performance.now();
-  const db = getNodeSqliteKysely<DB>(database);
+  const db = getTranscriptKysely<DB>(database);
   const active = () =>
     db
       .selectFrom("session_transcript_active_events as active")
@@ -166,7 +167,7 @@ export function backfillTranscriptActiveFactsBatchInTransaction(
     bytesRead: 0,
     elapsedMs: 0,
   };
-  const db = getNodeSqliteKysely<DB>(database);
+  const db = getTranscriptKysely<DB>(database);
   const cold = executeSqliteQueryTakeFirstSync(
     database,
     db
@@ -246,7 +247,7 @@ export function backfillTranscriptActiveFactsBatchInTransaction(
       executeSqliteQuerySync(
         database,
         db.insertInto("session_transcript_active_event_facts").values({
-          session_id: cursor.sessionId,
+          session_id: transcriptRowOwner(database, cursor.sessionId, identity.event_seq),
           seq: identity.event_seq,
           serialized_bytes: bytes + 1,
           dependency_navigation_json: navigation,

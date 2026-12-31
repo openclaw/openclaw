@@ -356,7 +356,7 @@ export function analyzePluginRuntimeCompatibility(
     allowReturnOutsideFunction: true,
     allowUndeclaredExports: true,
     plugins: [
-      "typescript",
+      ...(/\.[cm]?tsx?$/u.test(filename) ? ["typescript" as const] : []),
       "decorators-legacy",
       ...(/\.[cm]?[jt]sx$/u.test(filename) ? ["jsx" as const] : []),
     ],
