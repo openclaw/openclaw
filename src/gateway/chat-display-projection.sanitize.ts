@@ -279,10 +279,16 @@ function projectAssistantMixedToolContent(content: unknown[], maxChars: number):
       projectedContent.push(block);
       continue;
     }
-    if (parseAssistantTextSignature(entry)?.phase === "commentary") {
+    const signature = parseAssistantTextSignature(entry);
+    if (signature?.phase === "commentary" && signature.derived !== true) {
       continue;
     }
     if (typeof entry.text !== "string" || !entry.text.trim()) {
+      continue;
+    }
+    if (signature?.derived === true) {
+      projectedContent.push(block);
+      hasVisibleText = true;
       continue;
     }
     const truncated = truncateChatHistoryText(entry.text, maxChars);

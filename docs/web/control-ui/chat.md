@@ -208,9 +208,10 @@ A tool shows **Running**, then its outcome. **Outcome unknown** means OpenClaw c
 confirm the result, so check before you repeat the action.
 
 After a reply with a final answer, the work folds into one **Worked for…** line above the
-answer on any model provider. Explicit commentary, reasoning, and tool activity fold; assistant
-text without a commentary label stays visible below it, even when the reasoning shares its
-message.
+answer on any model provider. Explicit commentary, reasoning, and tool activity fold, and
+narration that shares a message with a tool call is treated as commentary even when the
+provider does not label it. Assistant text without a tool call or commentary label stays
+visible below it, including when the reasoning shares its message.
 
 #### Inline command trail
 

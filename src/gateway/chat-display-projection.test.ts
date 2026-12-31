@@ -1049,6 +1049,40 @@ it("drops invisible assistant attempts without pending recovery", () => {
   ).toEqual([user]);
 });
 
+it("marks unlabelled narration beside a tool call as commentary work", () => {
+  const interim = assistant(
+    [
+      text("Let me check the repo."),
+      { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+    ],
+    {
+      stopReason: "toolUse",
+      provider: "opencode-go",
+      model: "deepseek-v4.1-flash",
+      api: "openai-completions",
+      timestamp: 2,
+      __openclaw: { id: "interim-1", seq: 2, runId: "run-1" },
+    },
+  );
+  const projected = projectStable([user, interim]);
+  expect(projected[1]).toMatchObject({
+    content: [
+      {
+        type: "text",
+        text: "Let me check the repo.",
+        textSignature: JSON.stringify({ v: 1, phase: "commentary", derived: true }),
+      },
+      { type: "toolCall", id: "call-1", name: "read" },
+    ],
+  });
+  expect(
+    projectChatDisplayMessagesWithState(projected, { includeCommentaryFallbacks: true }).messages,
+  ).toEqual(projected);
+  expect(
+    sanitizeChatHistoryMessages(projected, 2000, { includeCommentaryFallbacks: true }),
+  ).toEqual(projected);
+});
+
 it.each([false, true])(
   "retains completed material without settling pending recovery (earlier page=%s)",
   (assistantErrorPending) => {

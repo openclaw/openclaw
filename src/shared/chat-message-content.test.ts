@@ -3,6 +3,7 @@ import {
   extractAssistantTextForPhase as extract,
   extractAssistantPhaseText as phaseText,
   extractFirstTextBlock as firstText,
+  labelUnphasedToolCallCommentary as labelCommentary,
   parseAssistantTextSignature as signature,
   resolveAssistantMessagePhase as messagePhase,
 } from "./chat-message-content.js";
@@ -86,4 +87,67 @@ it("retains selected phase source", () => {
   const text = "\n\n    code";
   expectPhaseText(text, text);
   expect(phaseText({ ...assistant([{ type: "text", text }]), phase: "final_answer" })).toBe(text);
+});
+
+it("labels unlabelled narration beside a tool call as commentary", () => {
+  const message = {
+    role: "assistant",
+    content: [
+      { type: "text", text: "Let me check the repo." },
+      { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+    ],
+    stopReason: "toolUse",
+  };
+  const labelled = labelCommentary(message);
+  expect(messagePhase(labelled)).toBe("commentary");
+  expect(extract(labelled, { phase: "commentary" })).toBe("Let me check the repo.");
+  expect(labelled.content[1]).toBe(message.content[1]);
+  expect(labelCommentary(labelled)).toBe(labelled);
+});
+
+it.each([
+  ["final text", { ...assistant([{ type: "text", text: "Done." }]), stopReason: "stop" }],
+  [
+    "explicit commentary",
+    {
+      ...assistant([
+        {
+          type: "text",
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, phase: "commentary" }),
+        },
+        { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+      ]),
+      stopReason: "toolUse",
+    },
+  ],
+  [
+    "stopped partial reply",
+    {
+      ...assistant([
+        { type: "text", text: "I started checking." },
+        { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+      ]),
+      stopReason: "aborted",
+    },
+  ],
+  [
+    "blank narration",
+    {
+      ...assistant([
+        { type: "text", text: "  " },
+        { type: "toolCall", id: "call-1", name: "read", arguments: {} },
+      ]),
+      stopReason: "toolUse",
+    },
+  ],
+  [
+    "tool call only",
+    {
+      ...assistant([{ type: "toolCall", id: "call-1", name: "read", arguments: {} }]),
+      stopReason: "toolUse",
+    },
+  ],
+])("leaves %s unchanged", (_name, message) => {
+  expect(labelCommentary(message)).toBe(message);
 });

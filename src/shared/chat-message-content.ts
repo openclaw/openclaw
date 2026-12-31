@@ -9,6 +9,7 @@ import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
+import { isToolCallBlockType } from "./tool-block-contract.js";
 
 export function extractFirstTextBlock(message: unknown): string | undefined {
   const content = asOptionalObjectRecord(message)?.content;
@@ -25,7 +26,7 @@ export type AssistantPhase = "commentary" | "final_answer";
 type AssistantTextBlock = AssistantTextSignatureBlock &
   Record<string, unknown> & { type: string; text: string };
 
-type AssistantTextSignature = { id?: string; phase?: AssistantPhase } | null;
+type AssistantTextSignature = { id?: string; phase?: AssistantPhase; derived?: boolean } | null;
 type AssistantTextSignatureBlock = { textSignature?: unknown };
 
 const assistantTextSignatureCache = new WeakMap<
@@ -56,13 +57,19 @@ export function parseAssistantTextSignature(
     result = { id: value };
   } else {
     try {
-      const parsed = JSON.parse(value) as { id?: unknown; phase?: unknown; v?: unknown };
+      const parsed = JSON.parse(value) as {
+        id?: unknown;
+        phase?: unknown;
+        v?: unknown;
+        derived?: unknown;
+      };
       const phase = normalizeAssistantPhase(parsed.phase);
       result =
         parsed.v === 1
           ? {
               ...(typeof parsed.id === "string" ? { id: parsed.id } : {}),
               ...(phase ? { phase } : {}),
+              ...(parsed.derived === true ? { derived: true } : {}),
             }
           : null;
     } catch {
@@ -100,6 +107,69 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
     }
   }
   return explicitPhase;
+}
+
+/**
+ * Providers that do not annotate text phases send the narration leading into tool calls as
+ * unlabelled assistant text. Give that text the commentary phase so transcripts fold it into
+ * the turn's work instead of drawing it as a reply. Failure replies, messages without tool
+ * calls, and messages carrying any provider phase are left untouched.
+ */
+export function labelUnphasedToolCallCommentary<T>(message: T): T {
+  const entry = asOptionalObjectRecord(message);
+  if (!entry || entry.role !== "assistant" || !Array.isArray(entry.content)) {
+    return message;
+  }
+  if (resolveAssistantMessagePhase(entry)) {
+    return message;
+  }
+  const stopReason = typeof entry.stopReason === "string" ? entry.stopReason.toLowerCase() : "";
+  if (["aborted", "cancelled", "canceled", "error", "timeout", "timed_out"].includes(stopReason)) {
+    return message;
+  }
+  let hasToolCall = false;
+  let hasUnphasedText = false;
+  for (const block of entry.content) {
+    const record = asOptionalObjectRecord(block);
+    if (!record) {
+      continue;
+    }
+    if (isToolCallBlockType(record.type)) {
+      hasToolCall = true;
+      continue;
+    }
+    if (!isAssistantTextContentBlockType(record.type)) {
+      continue;
+    }
+    if (parseAssistantTextSignature(record)?.phase) {
+      return message;
+    }
+    if (typeof record.text === "string" && record.text.trim()) {
+      hasUnphasedText = true;
+    }
+  }
+  if (!hasToolCall || !hasUnphasedText) {
+    return message;
+  }
+  return {
+    ...entry,
+    content: entry.content.map((block) => {
+      const record = asOptionalObjectRecord(block);
+      if (
+        !record ||
+        !isAssistantTextContentBlockType(record.type) ||
+        typeof record.text !== "string" ||
+        !record.text.trim() ||
+        record.textSignature !== undefined
+      ) {
+        return block;
+      }
+      return {
+        ...record,
+        textSignature: JSON.stringify({ v: 1, phase: "commentary", derived: true }),
+      };
+    }),
+  } as T;
 }
 
 export function resolveAssistantEventPhase(data: unknown): AssistantPhase | undefined {

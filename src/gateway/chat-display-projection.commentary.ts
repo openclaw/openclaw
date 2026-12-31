@@ -29,7 +29,8 @@ export function sanitizeAssistantPhasedContentBlocks(content: unknown[]): unknow
     return (
       !entry ||
       !isAssistantTextContentType(entry.type) ||
-      parseAssistantTextSignature(entry)?.phase === "final_answer"
+      parseAssistantTextSignature(entry)?.phase === "final_answer" ||
+      parseAssistantTextSignature(entry)?.derived === true
     );
   });
   return filtered.length === content.length ? content : filtered;
@@ -52,7 +53,11 @@ export function projectAssistantCommentaryFallbacks(
     return { fallbacks: [], message };
   }
   const transcriptMeta = readRecord(entry["__openclaw"]);
-  const commentaryBlocks = new Set<unknown>(readAssistantTextBlocksForPhase(entry, "commentary"));
+  const commentaryBlocks = new Set<unknown>(
+    readAssistantTextBlocksForPhase(entry, "commentary").filter(
+      (block) => parseAssistantTextSignature(block)?.derived !== true,
+    ),
+  );
   const transcriptId =
     typeof transcriptMeta?.id === "string"
       ? transcriptMeta.id.trim()
