@@ -204,6 +204,18 @@ describe("models set + fallbacks", () => {
     },
   );
 
+  it("canonicalizes the provider when selecting an authored alias", async () => {
+    const entry = { alias: "shorty", params: { temperature: 0.2 } };
+    mockDefaults({ models: { "x-ai/grok-4.7": entry } });
+
+    await modelsSetCommand("shorty", runtime);
+
+    expectDefaults({
+      model: { primary: "xai/grok-4.7" },
+      models: { "xai/grok-4.7": entry },
+    });
+  });
+
   it("prefers an alias named like a configured model id", async () => {
     mockConfigSnapshot({
       models: { providers: { ollama: ollamaProvider } },

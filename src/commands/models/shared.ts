@@ -194,14 +194,6 @@ export function resolveModelTarget(params: { raw: string; cfg: OpenClawConfig })
   return createModelCatalogProviderAliasCanonicalizer({ cfg: params.cfg }).ref(resolved.ref);
 }
 
-function resolveAuthoredModelAliasTarget(params: {
-  raw: string;
-  cfg: OpenClawConfig;
-}): ModelRef | undefined {
-  const resolved = resolveModelInput(params);
-  return resolved?.alias ? resolved.ref : undefined;
-}
-
 export function resolveModelRefsFromEntries(params: {
   cfg: OpenClawConfig;
   entries: readonly string[];
@@ -346,10 +338,14 @@ function resolveDefaultModelPrimaryTarget(params: {
   resolveCfg?: OpenClawConfig;
   modelRaw: string;
 }): ModelRef {
-  return params.resolveCfg && params.resolveCfg !== params.cfg
-    ? (resolveAuthoredModelAliasTarget({ raw: params.modelRaw, cfg: params.cfg }) ??
-        resolveModelTarget({ raw: params.modelRaw, cfg: params.resolveCfg }))
-    : resolveModelTarget({ raw: params.modelRaw, cfg: params.cfg });
+  const cfg = params.resolveCfg ?? params.cfg;
+  if (cfg !== params.cfg) {
+    const authored = resolveModelInput({ raw: params.modelRaw, cfg: params.cfg });
+    if (authored?.alias) {
+      return createModelCatalogProviderAliasCanonicalizer({ cfg }).ref(authored.ref);
+    }
+  }
+  return resolveModelTarget({ raw: params.modelRaw, cfg });
 }
 
 export function requireKnownModelProvider(
