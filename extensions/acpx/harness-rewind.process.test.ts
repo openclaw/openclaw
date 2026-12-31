@@ -167,7 +167,10 @@ async function withAcpxHarnessFixture(
           senderIsOwner: true,
           assertOwnerCurrent: assertCurrent,
           runtimeContext: { withIdleSession: async (mutate) => mutate(assertCurrent) },
-        } as PluginCommandContext)
+          requestConversationBinding: async () => ({ status: "error", message: "Unavailable" }),
+          detachConversationBinding: async () => ({ removed: false }),
+          getCurrentConversationBinding: async () => null,
+        } satisfies PluginCommandContext)
       ).text;
     };
 

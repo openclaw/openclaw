@@ -1165,16 +1165,17 @@ export async function runAcpHarnessAttempt(params: {
           agent: params.agent,
         });
         if (handle) {
-          await runtime.close({
-            handle: {
-              ...handle,
-              bridgeSession: {
-                agentId: ownerAgentId,
-                sessionKey,
-                native: true,
-                ...(variant ? { contained: true } : {}),
-              },
+          const predecessor = {
+            ...handle,
+            bridgeSession: {
+              agentId: ownerAgentId,
+              sessionKey,
+              native: true,
+              ...(variant ? { contained: true } : {}),
             },
+          };
+          await runtime.close({
+            handle: predecessor,
             reason: "native-session-refreshed",
             discardPersistentState: false,
           });
