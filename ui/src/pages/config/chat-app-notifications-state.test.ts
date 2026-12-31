@@ -186,6 +186,7 @@ describe("chat app notification settings", () => {
     ["googlechat", "googlechat:users/1234567890", "users/1234567890"],
     ["slack", "U0TEST0001", "U0TEST0001", "workspace"],
     ["slack", "user:U0TEST0001", "U0TEST0001"],
+    ["slack", "UABC12DEF", "UABC12DEF", "WORKSPACE"],
     ["slack", "slack:W0TEST0001", "W0TEST0001"],
     ["slack", "<@U0TEST0001>", "U0TEST0001"],
   ])(
