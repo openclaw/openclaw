@@ -22,7 +22,7 @@ const enChatToolLabels = {
       agentsFailed: "{names} failed",
       agentsStopped: "{names} stopped",
       agentsUpdated: "{names} sent an update",
-      agentsTrackingInterrupted: "Tracking stopped; result unconfirmed for {names}",
+      agentsTrackingInterrupted: "A restart interrupted {names}",
       completionTimes: "{count} times",
       completionAgent: "An agent",
       completionAgents: "{count} agents",

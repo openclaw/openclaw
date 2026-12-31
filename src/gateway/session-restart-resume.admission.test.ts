@@ -645,6 +645,29 @@ it.each([
   ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
 });
 
+it("resumes a helper whose task no turn had read before the crash", () => {
+  const child = { sessionId: "queued-child", lifecycleRevision: "queued-generation" };
+  const retained = createSubagentRunRecord({
+    runId: "queued-run",
+    createdAt: 150,
+    childSessionIdentity: child,
+    requesterOperatorSource: recordedRestartSource,
+  });
+  const resolve = (hasUnreadInput: boolean) =>
+    resolveStartupRestartMarker({ ...child, updatedAt: 1 }, true, {
+      retained,
+      hasUnreadInput,
+      parked: undefined,
+      skip: "subagent",
+      windows: [{ startedAt: 100, endedAt: 200 }],
+    }).marker;
+  expect(resolve(true)).toMatchObject({
+    sourceRunId: "queued-run",
+    operatorSource: recordedRestartSource,
+  });
+  expect(resolve(false)).toBeUndefined();
+});
+
 it("records one refusal and ends a yielded run whose requester was not saved", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = restartConfig();

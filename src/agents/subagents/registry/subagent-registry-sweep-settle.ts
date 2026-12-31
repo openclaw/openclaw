@@ -1,9 +1,11 @@
 import { getRuntimeConfig } from "../../../config/config.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { readUnreadSubagentTask } from "../../../config/sessions/session-pending-input-source.js";
 import {
   hasSessionRestartResume,
   isRestartRecoveryPending,
 } from "../../../config/sessions/session-restart-recovery.js";
+import { restartResumeSkipReason } from "../../../config/sessions/session-run-lifecycle-projection.js";
 import {
   resolvePhysicalSessionStorePath,
   resolveSessionStorePathForScope,
@@ -246,8 +248,21 @@ async function settleAnsweredMessageWait(params: {
   return true;
 }
 
-const SUBAGENT_RESTART_INTERRUPTED_ERROR =
-  "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
+export function restartInterruption(entry: SubagentRunRecord) {
+  const next =
+    restartResumeSkipReason(entry.childSessionKey) === "external-owner"
+      ? "It worked outside the Gateway, and that work may have gone on. Check what it changed before you repeat it."
+      : entry.collect || entry.cleanup === "delete"
+        ? "Check what it already changed before you repeat the work."
+        : "Its chat is saved. Send it a message to continue the work.";
+  return {
+    reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+    outcome: {
+      status: "error" as const,
+      error: `A Gateway restart interrupted this subagent before it finished. ${next}`,
+    },
+  };
+}
 
 export async function hasRestartResumeCustody(entry: SubagentRunRecord): Promise<boolean> {
   const agentId = resolveSubagentChildAgentId(entry);
@@ -291,7 +306,16 @@ async function hasStartupRecoveryCustody(entry: SubagentRunRecord): Promise<bool
     readConsistency: "latest",
     hydrateSkillPromptRefs: false,
   });
-  return isRestartRecoveryPending(session, { runId: entry.runId, sessionId });
+  return (
+    restartResumeSkipReason(sessionKey, session) !== "external-owner" &&
+    (isRestartRecoveryPending(session, { runId: entry.runId, sessionId }) ||
+      Boolean(
+        await readUnreadSubagentTask(
+          { agentId, sessionKey, sessionId, storePath },
+          entry.taskRunId ?? entry.runId,
+        ),
+      ))
+  );
 }
 
 export async function settleRestartInterruptedSubagentRun(params: {
@@ -334,6 +358,9 @@ export async function settleRestartInterruptedSubagentRun(params: {
     }
   }
   const saved = answer?.completedAt !== undefined ? answer : undefined;
+  const ending = saved
+    ? { outcome: { status: "ok" as const }, reason: SUBAGENT_ENDED_REASON_COMPLETE }
+    : restartInterruption(entry);
   const noReply = entry.completion?.resultText ? undefined : { disposition: "empty" as const };
   if (!saved) {
     subagentRegistryLog.warn("Settling subagent interrupted by Gateway restart", {
@@ -348,12 +375,9 @@ export async function settleRestartInterruptedSubagentRun(params: {
       expectedEntry: entry,
       recoveryCurrent: readScope?.completionCurrent,
       endedAt: saved?.completedAt,
-      restartResult: saved ? "confirmed" : "unconfirmed",
-      outcome: saved
-        ? { status: "ok" }
-        : { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
+      ...ending,
+      settledByRestart: true,
       terminalReply: saved ? sanitizeAgentRunTerminalReply(saved.text) : noReply,
-      reason: saved ? SUBAGENT_ENDED_REASON_COMPLETE : SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,
       triggerCleanup: true,

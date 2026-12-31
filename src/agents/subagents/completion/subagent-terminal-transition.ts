@@ -190,7 +190,11 @@ function planTerminalCompletion(
   if (isCompletionHeldByYield(currentEntry, completeParams)) {
     return undefined;
   }
-  if (completeParams.restartResult === "unconfirmed" && hasSubagentKill(currentEntry)) {
+  if (
+    completeParams.settledByRestart &&
+    completeParams.reason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART &&
+    hasSubagentKill(currentEntry)
+  ) {
     return undefined;
   }
   const entry = structuredClone(currentEntry);
@@ -360,7 +364,8 @@ function planTerminalCompletion(
   const completion = ensureCompletionState(entry);
   const transcriptKey = entry.execution.transcriptTarget?.sessionKey;
   if (
-    completeParams.restartResult &&
+    (completeParams.settledByRestart ||
+      completionReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART) &&
     transcriptKey &&
     !isInternalSessionEffectsKey(transcriptKey)
   ) {

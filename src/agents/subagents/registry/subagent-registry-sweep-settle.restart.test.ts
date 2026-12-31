@@ -19,6 +19,7 @@ import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import {
+  restartInterruption,
   settleRestartInterruptedSubagentRun,
   settleUnreachableYieldedSubagentRun,
 } from "./subagent-registry-sweep-settle.js";
@@ -26,7 +27,7 @@ import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const SUBAGENT_RESTART_INTERRUPTED_ERROR =
-  "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
+  "A Gateway restart interrupted this subagent before it finished. Its chat is saved. Send it a message to continue the work.";
 const PROCESS_STARTED_AT = 1_800_000_000_000;
 const NOW = PROCESS_STARTED_AT + 60_000;
 
@@ -87,7 +88,7 @@ it("wakes the requester with an interruption when the child has no saved final a
         expectedEntry: entry,
         recoveryCurrent: undefined,
         endedAt: undefined,
-        restartResult: "unconfirmed",
+        settledByRestart: true,
         outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
         terminalReply: { disposition: "empty" },
         reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
@@ -117,12 +118,38 @@ it("settles with one interruption after a second unreadable transcript read", ()
     expect(complete).toHaveBeenCalledTimes(1);
     expect(complete.mock.calls[0]?.[0]).toMatchObject({
       runId: entry.runId,
-      restartResult: "unconfirmed",
+      settledByRestart: true,
       reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
       outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
       terminalReply: { disposition: "empty" },
     });
   }));
+
+it("reports an ACP child as interrupted, since nothing resumes it after a restart", () =>
+  withOpenClawTestState({ label: "acp-child-restart" }, async () => {
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    const child = { agentId: "main", sessionKey: "agent:main:acp:child", sessionId: "acp-child" };
+    const entry = restoredRunningRow({
+      childAgentId: child.agentId,
+      childSessionKey: child.sessionKey,
+      childSessionIdentity: { sessionId: child.sessionId },
+    });
+    await upsertSessionEntryCore(
+      { ...child, storePath: resolveSessionStorePathForScope(child) },
+      { sessionId: child.sessionId, updatedAt: NOW, lifecycleRunId: entry.runId },
+    );
+    const { complete, settled } = settle(entry);
+    expect(await settled).toBe(true);
+    expect(complete.mock.calls[0]?.[0]).toMatchObject({
+      reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+      outcome: { error: expect.stringContaining("that work may have gone on") },
+    });
+  }));
+
+it("does not offer a message to a child whose chat is deleted afterwards", () => {
+  const entry = restoredRunningRow({ cleanup: "delete" });
+  expect(restartInterruption(entry).outcome.error).not.toContain("Send it a message");
+});
 
 it("leaves the child owed while its accepted restart turn takes over", () =>
   withOpenClawTestState({ label: "child-restart-accepted" }, async () => {
@@ -221,7 +248,7 @@ it("recovers only the stopped run's saved answer, even after a later turn", () =
         runId === "completed"
           ? {
               endedAt: finalAt,
-              restartResult: "confirmed",
+              settledByRestart: true,
               reason: SUBAGENT_ENDED_REASON_COMPLETE,
               outcome: { status: "ok" },
               terminalReply: { disposition: "visible", text: "saved child answer" },

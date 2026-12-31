@@ -45,7 +45,7 @@ export type SubagentCompletionRequest = {
   sessionEffects?: SubagentSessionEffects;
   completionSnapshot?: { resultText: string | null; capturedAt: number };
   terminalReply?: AgentRunTerminalReplySnapshot;
-  restartResult?: "confirmed" | "unconfirmed";
+  settledByRestart?: true;
   settleYielded?: true;
   parentTakeover?: true;
 };

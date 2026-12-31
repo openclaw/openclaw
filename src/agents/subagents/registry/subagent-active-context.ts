@@ -156,9 +156,9 @@ export async function buildActiveSubagentRuntimeContext(params: {
         ]);
       }
       if (recentForPrompt.length > 0) {
-        const unconfirmed = recentForPrompt.some((entry) => entry.execution.state === "unknown");
+        const interrupted = recentForPrompt.some((entry) => entry.status === "interrupted");
         sections.push([
-          unconfirmed ? MIXED_RECENT_HEADING : RECENT_HEADING,
+          interrupted ? MIXED_RECENT_HEADING : RECENT_HEADING,
           `Last ${recentMinutes}m, newest first:`,
           ...recentForPrompt.map(formatEntry),
         ]);

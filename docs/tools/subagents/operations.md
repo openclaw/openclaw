@@ -83,10 +83,11 @@ include nested sessions. Restoring a session restores only that session.
 
 After a graceful restart, a crash, or `SIGKILL`, a running sub-agent can resume
 and report back to its parent. If it cannot resume, the parent gets the saved
-result or an interruption notice. ACP and external harnesses follow their own
-restart rules.
+result or a notice that the run was interrupted. The chat of an interrupted local
+sub-agent is saved, so a message to it continues the work. ACP runs are not
+resumed.
 
-An interruption notice shows `status=interrupted; execution=unknown`. For a
+An interruption notice shows `status=interrupted`. For a
 collector, `agents_wait` returns `interrupted`. Ordinary background commands are
 reported as lost, but a `background: true` service can still be polled by id.
 

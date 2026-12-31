@@ -23,7 +23,7 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
-  SUBAGENT_ENDED_REASON_ERROR,
+  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
 import { persistSubagentSessionTiming } from "./subagent-registry-helpers.js";
@@ -94,8 +94,8 @@ it("keeps an accepted cancellation when restart cannot establish a child end tim
   const { read, complete } = fixture({ entry });
   await complete({
     endedAt: undefined,
-    restartResult: "unconfirmed",
-    reason: SUBAGENT_ENDED_REASON_ERROR,
+    settledByRestart: true,
+    reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
     outcome: { status: "error", error: "interrupted" },
     terminalReply: { disposition: "empty" },
     triggerCleanup: false,
@@ -104,7 +104,7 @@ it("keeps an accepted cancellation when restart cannot establish a child end tim
   expect(read().killReconciliation?.taskCancellationAccepted).toBe(true);
 });
 
-it.each(["confirmed", "unconfirmed", "ordinary"] as const)(
+it.each(["finished", "interrupted", "ordinary"] as const)(
   "preserves a visible transcript only for restart cleanup (%s)",
   (result) =>
     withOpenClawTestState({ label: "restart-kept-transcript" }, async (state) => {
@@ -135,11 +135,11 @@ it.each(["confirmed", "unconfirmed", "ordinary"] as const)(
       const { complete } = fixture({ entry });
       await complete({
         triggerCleanup: false,
-        restartResult: result === "ordinary" ? undefined : result,
-        ...(result !== "unconfirmed"
+        settledByRestart: result === "ordinary" ? undefined : true,
+        ...(result !== "interrupted"
           ? { terminalReply: { disposition: "visible", text: "saved answer" } }
           : {
-              reason: SUBAGENT_ENDED_REASON_ERROR,
+              reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
               outcome: { status: "error", error: "interrupted" },
               terminalReply: { disposition: "empty" },
             }),

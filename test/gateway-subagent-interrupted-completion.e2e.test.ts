@@ -26,7 +26,7 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-const INTERRUPTED_STATUS = "The Gateway restarted without confirming this subagent's result.";
+const INTERRUPTED_STATUS = "A Gateway restart interrupted this subagent before it finished.";
 const PARENT_REPLY = "PARENT_RECEIVED_INTERRUPTED_CHILD";
 const KEY_LOG_LINES =
   /orphaned-run-interrupted|HANDOFF_PREPARATION_HELD|is still waiting|Pending input ownership ended/u;

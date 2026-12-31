@@ -123,8 +123,7 @@ async function resultText(
   reply: string | undefined,
   destination: DeliveryContext | undefined,
 ): Promise<string> {
-  const outcome = run.execution.outcome ?? { status: "unknown" as const };
-  const status = subagentWorkerOutcomeStatus(run.endedReason, outcome);
+  const status = subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
   const modelRouteChange =
     run.completion?.terminalReply?.disposition === "visible"
       ? run.completion.terminalReply.modelRouteChange
@@ -134,7 +133,7 @@ async function resultText(
     : isDeliverableMessageChannel(normalizeMessageChannel(destination?.channel) ?? "")
       ? " Keep the model-route change notice internal on this shared surface."
       : " Preserve the model-route change notice in your update.";
-  const error = "error" in outcome ? outcome.error : undefined;
+  const error = run.execution.outcome?.error;
   return formatAgentInternalEventsForPrompt([
     {
       type: "task_completion",
@@ -143,7 +142,7 @@ async function resultText(
       childSessionKey: run.childSessionKey,
       childSessionId: run.childSessionIdentity?.sessionId,
       taskLabel: helperName(run),
-      status: status === "killed" || status === "interrupted" ? "unknown" : status,
+      status: status === "killed" || status === "interrupted" ? "error" : status,
       statusLabel: status === "ok" ? "completed" : [status, error].filter(Boolean).join(": "),
       result: truncateWithMarker(reply || "(no output)", MAX_RESULT_CHARS, {
         marker: `\n[result cut; read the rest with sessions_history sessionKey=${JSON.stringify(run.childSessionKey)}]`,

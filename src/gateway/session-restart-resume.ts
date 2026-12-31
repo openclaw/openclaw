@@ -733,6 +733,7 @@ async function resumeRestartStore(
               parked,
               skip,
               windows: context.restartLoopBreakerTripped ? undefined : windows,
+              hasUnreadInput: queuedByKey.has(sessionKey),
               retained:
                 skip === "subagent" ||
                 (retained &&

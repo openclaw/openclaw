@@ -1146,7 +1146,12 @@ it("delivers an adopted self-yield follow-up once while the parent is still read
 });
 
 it.each([
-  { pendingStop: false, error: "Gateway stopped", endedReason: "subagent-error" },
+  {
+    pendingStop: false,
+    error:
+      "A Gateway restart interrupted this subagent before it finished. Its chat is saved. Send it a message to continue the work.",
+    endedReason: "gateway-restart",
+  },
   { pendingStop: true, error: "operator requested Stop", endedReason: "subagent-killed" },
 ])(
   "reports a child that was live at shutdown after the restart (pending Stop=$pendingStop)",

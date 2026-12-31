@@ -783,7 +783,7 @@ describe("subagent registry steer restarts", () => {
         await keepForRestartResume();
         await expectRefusedResume(
           "run-interrupted",
-          expect.stringContaining("The Gateway restarted"),
+          expect.stringContaining("A Gateway restart interrupted this subagent"),
           settleRootWork,
         );
       } finally {
