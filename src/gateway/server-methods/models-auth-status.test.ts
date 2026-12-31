@@ -1289,7 +1289,7 @@ registerModelAuthLogoutTests({
   oauthCredential,
 });
 
-function prepareNativeClaudeLogin() {
+function prepareNativeClaudeLogin(config: OpenClawConfig = {}) {
   setPreparedMetadataSnapshot(
     createPluginMetadataSnapshotFixture({
       plugins: [
@@ -1305,6 +1305,7 @@ function prepareNativeClaudeLogin() {
   const snapshot = createPreparedOwnerSnapshot("main");
   mocks.readPreparedCatalog.mockResolvedValue({
     ...snapshot,
+    config: { ...snapshot.config, ...config },
     authModes: resolveUsableAgentCredentialModes({
       "claude-cli": {
         type: "api_key",
@@ -1344,51 +1345,80 @@ it.each([["operator.admin"], ["operator.read"]])(
   },
 );
 
-it("shows the native Claude login's own quota on its row", async () => {
+const nativeWeekly = { label: "Week", usedPercent: 42, resetAt: 1_800_000_000_000 };
+const nativeReading = {
+  updatedAt: 1,
+  providers: [
+    {
+      provider: "anthropic",
+      displayName: "Anthropic",
+      windows: [nativeWeekly],
+      plan: "Max",
+      authProfileId: "anthropic:claude-cli",
+      updatedAt: 1,
+    },
+  ],
+};
+
+it("shows the native Claude login's own quota on its row and keeps it when a refresh fails", async () => {
   prepareNativeClaudeLogin();
-  const weekly = { label: "Week", usedPercent: 42, resetAt: 1_800_000_000_000 };
-  mocks.loadProviderUsageSummary.mockImplementation(async (opts) => ({
+  mocks.loadProviderUsageSummary.mockResolvedValue(nativeReading);
+  const expected = {
+    providerId: "anthropic",
     updatedAt: 1,
-    providers:
-      opts?.requiredAuthProfileId === "anthropic:claude-cli"
-        ? [
-            {
-              provider: "anthropic",
-              displayName: "Anthropic",
-              windows: [weekly],
-              plan: "Max",
-              authProfileId: "anthropic:claude-cli",
-              updatedAt: 1,
-            },
-          ]
-        : [],
-  }));
-  const result = await readAuthStatus({ refreshUsage: true });
-  expect(result.providers).toEqual([
+    windows: [nativeWeekly],
+    plan: "Max",
+    usageSource: "profile",
+    authProfileId: "anthropic:claude-cli",
+  };
+  const first = await readAuthStatus({ refreshUsage: true });
+  expect(mocks.loadProviderUsageSummary).toHaveBeenCalledWith(
     expect.objectContaining({
-      provider: "claude-cli",
-      profiles: [],
-      usage: {
-        providerId: "anthropic",
-        updatedAt: 1,
-        windows: [weekly],
-        plan: "Max",
-        usageSource: "profile",
-        authProfileId: "anthropic:claude-cli",
-      },
+      providers: ["anthropic"],
+      requiredAuthProfileId: "anthropic:claude-cli",
     }),
+  );
+  expect(first.providers).toEqual([
+    expect.objectContaining({ provider: "claude-cli", profiles: [], usage: expected }),
   ]);
+
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+  const calls = mocks.loadProviderUsageSummary.mock.calls.length;
+  mocks.loadProviderUsageSummary.mockResolvedValue({
+    updatedAt: 2,
+    providers: [
+      { provider: "anthropic", displayName: "Anthropic", windows: [], error: "HTTP 429" },
+    ],
+  });
+  const failed = await readAuthStatus({ refreshUsage: true });
+  expect(mocks.loadProviderUsageSummary.mock.calls.length).toBeGreaterThan(calls);
+  expect(failed.providers[0]?.usage).toEqual(expected);
+  expect(failed.usageRefreshAt).toEqual(expect.any(Number));
 });
 
-it("does not read native Claude quota when a saved Anthropic account could serve the chat", async () => {
-  prepareNativeClaudeLogin();
-  mockHealthProvider({
-    provider: "anthropic",
-    status: "ok",
-    profiles: [healthProfile("anthropic", "oauth", "ok")],
-  });
-  await readAuthStatus({ refreshUsage: true });
+it.each([
+  [
+    "a saved Anthropic account could serve the chat",
+    () =>
+      mockHealthProvider({
+        provider: "anthropic",
+        status: "ok",
+        profiles: [healthProfile("anthropic", "oauth", "ok")],
+      }),
+    {},
+  ],
+  [
+    "a skill sets its own Claude configuration directory",
+    () => {},
+    { skills: { entries: { work: { env: { CLAUDE_CONFIG_DIR: "/srv/claude-work" } } } } },
+  ],
+])("does not read native Claude quota when %s", async (_case, arrange, config) => {
+  prepareNativeClaudeLogin(config);
+  arrange();
+  mocks.loadProviderUsageSummary.mockResolvedValue(nativeReading);
+  const result = await readAuthStatus({ refreshUsage: true });
   expect(mocks.loadProviderUsageSummary).not.toHaveBeenCalledWith(
     expect.objectContaining({ requiredAuthProfileId: "anthropic:claude-cli" }),
   );
+  expect(result.providers.find((row) => row.provider === "claude-cli")?.usage).toBeUndefined();
 });

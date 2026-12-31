@@ -48,8 +48,9 @@ line totals this session's activity across models and accounts.
 The chat composer shows quota only for the session's selected auth profile. When the
 account is selected automatically, unattributed, or conflicting, it shows **Quota
 account unknown**. A Claude CLI chat that can only use the native Claude Code login,
-because no Anthropic credential is saved or configured, shows that login's quota. Token-cost estimates stay hidden when the session provider has a
-subscription credential, even if quota data is unavailable.
+because no Anthropic credential is saved or configured and no skill sets its own
+`CLAUDE_CONFIG_DIR`, shows that login's quota. Token-cost estimates stay hidden when
+the session provider has a subscription credential, even if quota data is unavailable.
 
 In a Claude CLI chat, `/status` follows an explicit account pin, otherwise the account
 recorded for the conversation. A chat on a setup token reports quota as unavailable.

@@ -49,7 +49,10 @@ export function ContextNotice(props: ContextNoticeProps) {
   );
   const quota = createMemo<ProviderQuotaSelection>(() => {
     const available = providers().filter(
-      (provider) => (isMonitoredAuthProvider(provider) || provider.nativeAuth) && provider.usage,
+      (provider) =>
+        (isMonitoredAuthProvider(provider) ||
+          (provider.nativeAuth && provider.usage?.authProfileId)) &&
+        provider.usage,
     );
     if (available.length === 0) {
       return { status: "unavailable" };

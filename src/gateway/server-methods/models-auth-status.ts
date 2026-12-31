@@ -590,8 +590,18 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const nativeClaudeMode = preparedSnapshot.authModes["claude-cli"];
       const readsNativeClaudeUsage =
         typeof nativeClaudeMode === "object" &&
-        Boolean(nativeClaudeMode.display) &&
-        !authHealth.providers.some((prov) => resolveUsageProviderId(prov.provider) === "anthropic");
+        nativeClaudeMode.display?.kind === "subscription" &&
+        !authHealth.providers.some(
+          (prov) => resolveUsageProviderId(prov.provider) === "anthropic",
+        ) &&
+        !Object.values(cfg.skills?.entries ?? {}).some(
+          (skill) => skill?.env?.CLAUDE_CONFIG_DIR || skill?.env?.CLAUDE_SECURESTORAGE_CONFIG_DIR,
+        );
+      const nativeClaudeUsageParams = {
+        ...usageParams,
+        providerIds: ["anthropic"],
+        requiredAuthProfileId: CLAUDE_CLI_PROFILE_ID,
+      };
       const [{ usageByProvider, refreshAt: sharedUsageRefreshAt }, nativeClaudeUsage] =
         await Promise.all([
           usageProviderIds.length > 0 || !readsNativeClaudeUsage
@@ -599,11 +609,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             : { usageByProvider: new Map<string, ProviderUsageStatus>(), refreshAt: undefined },
           readsNativeClaudeUsage
             ? readProviderUsage({
-                ...usageParams,
-                providerIds: ["anthropic"],
-                requiredAuthProfileId: CLAUDE_CLI_PROFILE_ID,
+                ...nativeClaudeUsageParams,
                 awaitRefresh: Boolean(params.refreshUsage),
-              }).catch(() => undefined)
+              }).catch(() => readProviderUsage({ ...nativeClaudeUsageParams, forceRefresh: false }))
             : undefined,
         ]);
       const nativeClaudeReading = nativeClaudeUsage?.usageByProvider.get("anthropic");

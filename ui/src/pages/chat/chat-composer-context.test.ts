@@ -417,27 +417,37 @@ describe("renderChatComposer context usage", () => {
     }
   });
 
+  const nativeClaudeRow = (authProfileId?: string): ModelAuthStatusProvider => ({
+    provider: "claude-cli",
+    displayName: "Claude CLI",
+    status: "ok",
+    profiles: [],
+    nativeAuth: { kind: "subscription", plan: "Max" },
+    usage: {
+      providerId: "anthropic",
+      ...(authProfileId ? { authProfileId } : {}),
+      windows: [{ label: "Week", usedPercent: 42 }],
+    },
+  });
+
   it("shows a native Claude login's own quota under automatic account selection", async () => {
     const container = renderComposer({
       session: { modelProvider: "anthropic" },
       authProfileId: null,
-      providerUsage: planUsage([
-        {
-          provider: "claude-cli",
-          displayName: "Claude CLI",
-          status: "ok",
-          profiles: [],
-          nativeAuth: { kind: "subscription", plan: "Max" },
-          usage: {
-            providerId: "anthropic",
-            authProfileId: "anthropic:claude-cli",
-            windows: [{ label: "Week", usedPercent: 42 }],
-          },
-        },
-      ]),
+      providerUsage: planUsage([nativeClaudeRow("anthropic:claude-cli")]),
     });
     await waitForSolid(() => expect(container.textContent).toContain("42%"));
     expect(container.textContent).toContain("Week");
+    expect(container.textContent).not.toContain("Quota account unknown");
+  });
+
+  it("stays quiet about native Claude quota without account attribution", () => {
+    const container = renderComposer({
+      session: { modelProvider: "anthropic" },
+      authProfileId: null,
+      providerUsage: planUsage([nativeClaudeRow()]),
+    });
+    expect(container.textContent).not.toContain("42%");
     expect(container.textContent).not.toContain("Quota account unknown");
   });
 
