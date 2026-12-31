@@ -42,6 +42,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.graphics.Insets
@@ -178,15 +179,18 @@ class WorkspaceBottomInsetsTest {
     composeRule.onNodeWithContentDescription("Back").performClick()
     composeRule.runOnIdle { providers = true }
     composeRule.waitForIdle()
+    composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText("Configured models") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNode(hasText("Configured models") and hasClickAction()).performScrollTo().performClick()
     composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasText("Example model 01")).fetchSemanticsNodes().isNotEmpty() }
     list.performScrollToNode(hasText("Example model 12"))
-    verifyViewport("providers", bottomDp, "Example model 12")
+    verifyViewport("providers", bottomDp, "Example model 12", margin = 0f)
   }
 
   private fun verifyViewport(
     scene: String,
     bottomDp: Int,
     finalText: String,
+    margin: Float = 4f,
   ) {
     val viewport = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
     for (consumed in listOf(false, true)) {
@@ -199,8 +203,8 @@ class WorkspaceBottomInsetsTest {
       assertTrue("Fixture must overflow the actual production viewport", range.maxValue() > 0f)
       composeRule.onNodeWithText(finalText).assertIsDisplayed()
       errors.checkSucceeds {
-        // Each screen keeps its existing 4dp margin above the navigation-safe viewport.
-        assertEquals(scene + ": reserve the navigation inset exactly once; ancestor consumed=" + consumed, window.bottom.value - bottomDp - 4f, bounds.bottom.value, 1f / composeRule.density.density)
+        // Each screen keeps its own margin above the navigation-safe viewport.
+        assertEquals(scene + ": reserve the navigation inset exactly once; ancestor consumed=" + consumed, window.bottom.value - bottomDp - margin, bounds.bottom.value, 1f / composeRule.density.density)
         val last = composeRule.onNodeWithText(finalText).getUnclippedBoundsInRoot()
         assertTrue(scene + ": the final content must end above navigation", last.bottom.value <= window.bottom.value - bottomDp)
       }
