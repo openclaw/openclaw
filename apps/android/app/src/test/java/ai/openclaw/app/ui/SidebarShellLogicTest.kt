@@ -42,11 +42,12 @@ class SidebarShellLogicTest {
         SidebarDestination.Home,
         SidebarDestination.Skills,
         SidebarDestination.Work,
+        SidebarDestination.Plugins,
         SidebarDestination.Agents,
       ),
-      destinations.take(5),
+      destinations.take(6),
     )
-    assertTrue(SidebarDestination.Usage in destinations.drop(5))
+    assertTrue(SidebarDestination.Usage in destinations.drop(6))
     assertEquals(destinations.size, destinations.distinct().size)
   }
 
