@@ -164,6 +164,102 @@ suite.define(() => {
       await captureProof(page, "completed-reasoning-off");
     }));
 
+  it("folds gateway-labelled interim narration beside a tool call", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-derived";
+      const runId = "qwen-derived";
+      const now = Date.now();
+      const started = now - 20_000;
+      let seq = 0;
+      const row = (
+        role: string,
+        content: unknown,
+        extra: Record<string, unknown> & { __openclaw?: Record<string, unknown> } = {},
+      ) => {
+        seq += 1;
+        const { __openclaw: metadata, ...rest } = extra;
+        return {
+          role,
+          content,
+          ...rest,
+          timestamp: started + seq * 1_000,
+          __openclaw: { id: `worked-fold-derived-${seq}`, seq, ...metadata },
+        };
+      };
+      const assistant = (content: unknown, extra: Record<string, unknown> = {}) =>
+        row("assistant", content, { ...provider, runId, __openclaw: { runId }, ...extra });
+      const result = (toolCallId: string, toolName: string, text: string) =>
+        row("toolResult", [{ type: "text", text }], {
+          toolCallId,
+          toolName,
+          isError: false,
+          runId,
+          __openclaw: { runId },
+        });
+      const narration = "I'll check the spacing note before comparing.";
+      const finalText = "Use the compact spacing for the updated panel.";
+      const messages = [
+        row("user", "Compare the three design notes."),
+        assistant(
+          [
+            {
+              type: "text",
+              text: narration,
+              textSignature: JSON.stringify({ v: 1, phase: "commentary", derived: true }),
+            },
+            {
+              type: "toolCall",
+              id: "read-spacing",
+              name: "read",
+              arguments: { path: "spacing.md" },
+            },
+          ],
+          { stopReason: "toolUse" },
+        ),
+        result("read-spacing", "read", "spacing.md loaded"),
+        assistant([{ type: "text", text: finalText }], { stopReason: "stop" }),
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-derived",
+            label: "Qwen derived narration",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText(finalText, { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      const narrationRow = thread.getByText(narration, { exact: true });
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("false");
+      await expect.poll(() => narrationRow.isVisible()).toBe(false);
+      await captureProof(page, "derived-narration-collapsed");
+      await worked.first().click();
+      await expect.poll(() => narrationRow.isVisible()).toBe(true);
+      await captureProof(page, "derived-narration-expanded");
+      await page.reload();
+      await thread.getByText(finalText, { exact: true }).waitFor();
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("false");
+      await expect.poll(() => narrationRow.isVisible()).toBe(false);
+      await captureProof(page, "derived-narration-reloaded");
+    }));
+
   it("folds a resumed wait and keeps a stopped partial reply inline", () =>
     suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
       const sessionKey = "agent:main:dashboard:worked-fold-wait";
