@@ -154,22 +154,23 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
 
   const loadedBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
   const loadedIds = new Set(loadedBranch.map((entry) => entry.id));
+  const loadedMatches = findTranscriptRewriteMatches(loadedBranch, replacementsById);
   if (
-    [...replacementsById.keys()].every((id) => loadedIds.has(id)) &&
-    findTranscriptRewriteMatches(loadedBranch, replacementsById).matchedIndices.length === 0
+    loadedMatches.matchedIndices.length === 0 &&
+    [...replacementsById.keys()].every((id) => loadedIds.has(id))
   ) {
     return unchangedRewrite("no changed matching message entries");
   }
 
-  const activeBranch = await params.sessionManager[sessionManagerReadRewriteBranch]();
+  const restoredBranch = await params.sessionManager[sessionManagerReadRewriteBranch]();
+  const activeBranch = restoredBranch ?? loadedBranch;
   if (activeBranch.length === 0) {
     return unchangedRewrite("empty session");
   }
 
-  const { matchedIndices, bytesFreed } = findTranscriptRewriteMatches(
-    activeBranch,
-    replacementsById,
-  );
+  const { matchedIndices, bytesFreed } = restoredBranch
+    ? findTranscriptRewriteMatches(restoredBranch, replacementsById)
+    : loadedMatches;
 
   if (matchedIndices.length === 0) {
     return unchangedRewrite("no changed matching message entries");

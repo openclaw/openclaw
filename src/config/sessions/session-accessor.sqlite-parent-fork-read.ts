@@ -58,10 +58,9 @@ export function hasForkRowsStoredBeforeParents(
     .where("identity.session_id", "=", projection.resolved.sessionId)
     .where("identity.event_type", "=", "label");
   return (
-    executeSqliteQueryTakeFirstSync(
-      db,
-      (options ? storedBeforeParent.unionAll(activeLabel) : storedBeforeParent).limit(1),
-    ) !== undefined
+    (options !== undefined &&
+      executeSqliteQueryTakeFirstSync(db, activeLabel.limit(1)) !== undefined) ||
+    executeSqliteQueryTakeFirstSync(db, storedBeforeParent.limit(1)) !== undefined
   );
 }
 

@@ -14,6 +14,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.runtime.js";
@@ -1334,5 +1335,47 @@ it.for(["unbounded", "reset"] as const)(
       physicalBefore.sizeBytes + 32_000,
     );
     expect(readSessionTranscriptMessageEventCount(scope)).toBe(historyBefore + 1);
+  },
+);
+
+it.for([false, true])(
+  "looks for a label before it scans the stored order: %s",
+  async (labeled, { scope }) => {
+    const label = {
+      type: "label",
+      id: "label",
+      parentId: "summary",
+      targetId: "kept",
+      label: "noted",
+    };
+    const chat = [
+      storedMessage("oldest", null, "user", "oldest"),
+      storedMessage("replaced", "oldest", "user", "replaced"),
+      storedMessage("kept", "replaced", "user", "kept"),
+      compaction("summary", "kept", "kept", "earlier work"),
+      ...(labeled ? [label] : []),
+      storedMessage("after", labeled ? "label" : "summary", "user", "after"),
+    ].map((event) => Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z" }));
+    const header = { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId };
+    await withTranscriptWriteSequence(scope, (writer) => writer.replaceEvents([header, ...chat]));
+    await waitProjection(scope);
+    const scans: string[] = [];
+    const statements = observeMainThreadSql({
+      onStatement(sql) {
+        if (sql.includes("lag(")) {
+          scans.push(sql);
+        }
+      },
+    });
+    try {
+      boundedContext(scope, {
+        maxBytes: 65_536,
+        maxEvents: chat.length - 1,
+        omitReplacedMessages: true,
+      });
+    } finally {
+      statements.restore();
+    }
+    expect(scans).toHaveLength(labeled ? 0 : 1);
   },
 );

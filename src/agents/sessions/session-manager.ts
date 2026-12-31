@@ -483,8 +483,11 @@ export class SessionManager extends SessionManagerBranching {
     return view;
   }
 
+  /** The branch with replaced messages added back, or undefined when none were left out. */
   async [sessionManagerReadRewriteBranch]() {
-    return (await this.restoredView())[sessionManagerReadTranscriptBranch]();
+    return this.replacedMessagesSelection()
+      ? (await this.restoredView())[sessionManagerReadTranscriptBranch]()
+      : undefined;
   }
 
   private prepareTranscriptRewriteView(
