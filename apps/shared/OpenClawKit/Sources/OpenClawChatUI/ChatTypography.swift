@@ -207,7 +207,7 @@ public enum OpenClawChatTypography {
 
     #if os(iOS)
     static var bodyUIFont: UIFont {
-        let base = self.typography.chatBody.uiFont(weight: 400, size: self.bodySize)
+        let base = self.typography.chatBody.regularUIFont(size: self.bodySize)
         return UIFontMetrics(forTextStyle: .body).scaledFont(for: base)
     }
     #endif

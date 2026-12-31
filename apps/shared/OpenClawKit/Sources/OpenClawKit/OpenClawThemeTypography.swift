@@ -16,14 +16,18 @@ public struct OpenClawFontFace: Hashable, Sendable {
     let weights: ClosedRange<CGFloat>?
     /// The `opsz` axis range, when the face tracks optical size.
     let opticalSizes: ClosedRange<CGFloat>?
+    /// The `wght` value of the default instance, which `UIFont(name:size:)` draws.
+    let defaultWeight: CGFloat
 
-    public static let system = OpenClawFontFace(postScriptName: nil, resource: nil, weights: nil, opticalSizes: nil)
+    public static let system = OpenClawFontFace(
+        postScriptName: nil, resource: nil, weights: nil, opticalSizes: nil, defaultWeight: 400)
     public static let inter = OpenClawFontFace(
-        postScriptName: "Inter-Regular", resource: nil, weights: 100...900, opticalSizes: 14...32)
+        postScriptName: "Inter-Regular", resource: nil, weights: 100...900, opticalSizes: 14...32, defaultWeight: 400)
     public static let redHatDisplay = OpenClawFontFace(
-        postScriptName: "RedHatDisplay-Regular", resource: nil, weights: 300...900, opticalSizes: nil)
+        postScriptName: "RedHatDisplay-Regular", resource: nil, weights: 300...900, opticalSizes: nil,
+        defaultWeight: 400)
     public static let jetBrainsMono = OpenClawFontFace(
-        postScriptName: "JetBrainsMono-Regular", resource: nil, weights: nil, opticalSizes: nil)
+        postScriptName: "JetBrainsMono-Regular", resource: nil, weights: nil, opticalSizes: nil, defaultWeight: 400)
 
     public var isSystem: Bool {
         self.postScriptName == nil
@@ -38,6 +42,14 @@ public struct OpenClawFontFace: Hashable, Sendable {
     }
 
     #if os(iOS)
+    /// The face's regular instance at `size`, drawn as `UIFont(name:size:)` when that is already Regular.
+    public func regularUIFont(size: CGFloat) -> UIFont {
+        guard self.defaultWeight == 400, let name = self.registeredPostScriptName,
+              let font = UIFont(name: name, size: size)
+        else { return self.uiFont(weight: 400, size: size) }
+        return font
+    }
+
     /// An unscaled font at `size` and `weight` (a `wght` axis value), with optical size following the point size.
     public func uiFont(weight: CGFloat, size: CGFloat) -> UIFont {
         let system = UIFont.systemFont(ofSize: size, weight: Self.systemWeight(weight))
@@ -106,11 +118,12 @@ public enum OpenClawTypeface: String, CaseIterable, Sendable {
         case .geist: Self.bundled("Geist-Regular", "Geist[wght]", 100...900)
         case .dmSans: Self.bundled("DMSans-9ptRegular", "DMSans[opsz,wght]", 100...1000, optical: 9...40)
         case .ibmPlexSans: Self.bundled("IBMPlexSans-Regular", "IBMPlexSans[wdth,wght]", 100...700)
-        case .spaceGrotesk: Self.bundled("SpaceGrotesk-Light", "SpaceGrotesk[wght]", 300...700)
+        case .spaceGrotesk: Self.bundled("SpaceGrotesk-Light", "SpaceGrotesk[wght]", 300...700, default: 300)
         case .atkinsonHyperlegible:
             Self.bundled("AtkinsonHyperlegibleNext-Regular", "AtkinsonHyperlegibleNext[wght]", 200...800)
         case .fraunces:
-            Self.bundled("Fraunces-9ptBlack", "Fraunces[SOFT,WONK,opsz,wght]", 100...900, optical: 9...144)
+            Self.bundled(
+                "Fraunces-9ptBlack", "Fraunces[SOFT,WONK,opsz,wght]", 100...900, optical: 9...144, default: 900)
         case .lora: Self.bundled("Lora-Regular", "Lora[wght]", 400...700)
         case .jetbrainsMono: .jetBrainsMono
         case .system: .system
@@ -121,9 +134,15 @@ public enum OpenClawTypeface: String, CaseIterable, Sendable {
         _ postScriptName: String,
         _ resource: String,
         _ weights: ClosedRange<CGFloat>,
-        optical: ClosedRange<CGFloat>? = nil) -> OpenClawFontFace
+        optical: ClosedRange<CGFloat>? = nil,
+        default defaultWeight: CGFloat = 400) -> OpenClawFontFace
     {
-        OpenClawFontFace(postScriptName: postScriptName, resource: resource, weights: weights, opticalSizes: optical)
+        OpenClawFontFace(
+            postScriptName: postScriptName,
+            resource: resource,
+            weights: weights,
+            opticalSizes: optical,
+            defaultWeight: defaultWeight)
     }
 }
 
