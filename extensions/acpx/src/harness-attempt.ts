@@ -20,6 +20,9 @@ import {
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
+  isAgentHarnessThinkLevelClampAllowed,
+  normalizeThinkLevel,
+  selectSupportedThinkingLevel,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
@@ -582,6 +585,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   logger?: { warn: (message: string) => void };
   promptTextLimitBytes?: number;
+  allowThinkLevelClamp?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   const { agentId, sessionKey } = input;
@@ -1075,21 +1079,33 @@ export async function runAcpHarnessAttempt(params: {
       compat.thinkingLevels.includes(catalogDefault)
         ? catalogDefault
         : undefined;
-    const effort = input.requestedThinkLevel ?? inheritedEffort;
-    if (effort !== undefined) {
+    const requestedEffort = input.requestedThinkLevel ?? inheritedEffort;
+    if (requestedEffort !== undefined) {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
       const levels = selected.models?.currentModelId === nativeModelId ? option?.values : undefined;
-      if ((option || inheritedEffort !== undefined) && !levels?.includes(effort)) {
-        const hint = levels?.length
-          ? `Choose one of: ${levels.join(", ")}.`
-          : "Choose a supported effort.";
-        throw new Error(
-          `${params.label} does not offer thinking level ${effort} for this model. ${hint} Then retry your message.`,
-        );
+      const canClamp =
+        (params.allowThinkLevelClamp ?? isAgentHarnessThinkLevelClampAllowed()) ||
+        input.requestedThinkLevel === undefined;
+      let effort: string | undefined = requestedEffort;
+      if ((option || inheritedEffort !== undefined) && !levels?.includes(requestedEffort)) {
+        if (canClamp) {
+          effort = resolveAcpSupportedThinkingLevel({
+            requested: requestedEffort,
+            offeredLevels: levels,
+            currentValue: option?.currentValue,
+          });
+        } else {
+          const hint = levels?.length
+            ? `Choose one of: ${levels.join(", ")}.`
+            : "Choose a supported effort.";
+          throw new Error(
+            `${params.label} does not offer thinking level ${requestedEffort} for this model. ${hint} Then retry your message.`,
+          );
+        }
       }
-      if (option && option.currentValue !== effort) {
+      if (effort !== undefined && option && option.currentValue !== effort) {
         const accepted = await runtime.setConfigOption({
           handle,
           key: option.id,
@@ -2486,4 +2502,49 @@ export async function runAcpHarnessAttempt(params: {
     await runAgentEndSideEffectsAsync(agentEnd);
   }
   return result;
+}
+
+function resolveAcpSupportedThinkingLevel(params: {
+  requested: string;
+  offeredLevels: readonly string[] | undefined;
+  currentValue?: string;
+}): string | undefined {
+  const { offeredLevels } = params;
+  if (!offeredLevels?.length) {
+    return undefined;
+  }
+  if (offeredLevels.includes(params.requested)) {
+    return params.requested;
+  }
+  const normalizedRequested = normalizeThinkLevel(params.requested);
+  const rawByNormalized = new Map<NonNullable<typeof normalizedRequested>, string>();
+  for (const level of offeredLevels) {
+    const normalized = normalizeThinkLevel(level);
+    if (normalized && !rawByNormalized.has(normalized)) {
+      rawByNormalized.set(normalized, level);
+    }
+  }
+  if (normalizedRequested && rawByNormalized.size > 0) {
+    const exact = rawByNormalized.get(normalizedRequested);
+    if (exact !== undefined) {
+      return exact;
+    }
+    const normalizedCurrent = params.currentValue
+      ? normalizeThinkLevel(params.currentValue)
+      : undefined;
+    const defaultLevel =
+      normalizedCurrent && rawByNormalized.has(normalizedCurrent) ? normalizedCurrent : undefined;
+    const resolved = selectSupportedThinkingLevel({
+      offeredLevels: [...rawByNormalized.keys()],
+      level: normalizedRequested,
+      defaultLevel,
+    });
+    const matched = rawByNormalized.get(resolved);
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  return params.currentValue && offeredLevels.includes(params.currentValue)
+    ? params.currentValue
+    : offeredLevels[0];
 }

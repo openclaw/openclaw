@@ -46,6 +46,7 @@ suite.define(() => {
       { viewport: unfolded, hasTouch: true, isMobile: true, colorScheme: "dark" },
       async ({ page }) => {
         const dir = createControlUiE2eArtifactDir("unfolded");
+        await page.clock.install();
         const sessionKey = "agent:main:layout";
         const text =
           "The release notes are ready for review. I checked the desktop and mobile layouts and confirmed that the changes work in both orientations.";
@@ -127,6 +128,9 @@ suite.define(() => {
         await drawer.waitFor();
         for (const height of [820, 858]) {
           await page.setViewportSize({ width: portrait.width, height });
+          if (height === 820) {
+            await page.clock.fastForward(1_000);
+          }
           await waitForLayoutSettled(page, ".shell");
           expect(await drawer.isVisible()).toBe(true);
         }
