@@ -2472,6 +2472,92 @@ struct ChatViewModelTests {
         #expect(viewModel.swarmSessions.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `chats of one agent share the Swarm answer until it can have changed`() async {
+        let answers = AsyncCounter()
+        let childReads = AsyncCounter()
+        let transport = TestChatTransport(
+            historyResponses: [],
+            swarmEnabledHook: { _ in
+                _ = await answers.increment()
+                return true
+            },
+            listChildSessionsHook: { _ in
+                _ = await childReads.increment()
+                return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
+            })
+        let owner = OpenClawWebConversation()
+        owner.mode = .native
+        let viewModel = OpenClawChatViewModel(
+            sessionKey: "agent:main:a", transport: transport, webConversation: owner, activeAgentId: "main")
+        func open(_ key: String) async {
+            let reads = await childReads.current()
+            viewModel.switchSession(to: key)
+            await childReads.wait { $0 > reads }
+        }
+
+        await viewModel.refreshSwarmCapability()
+        #expect(await answers.current() == 1)
+        await open("agent:main:b")
+        await open("agent:main:a")
+        #expect(await answers.current() == 1)
+
+        await viewModel.handleTransportEvent(.chatMetadataChanged())?.value
+        #expect(await answers.current() == 2)
+        await open("agent:main:b")
+        #expect(await answers.current() == 2)
+
+        await open("agent:work:c")
+        #expect(await answers.current() == 3)
+
+        var reads = await childReads.current()
+        viewModel.load()
+        await childReads.wait { [reads] in $0 > reads }
+        #expect(await answers.current() == 4)
+
+        reads = await childReads.current()
+        viewModel.setWebConversationMode(.web)
+        viewModel.setWebConversationMode(.native)
+        await childReads.wait { [reads] in $0 > reads }
+        #expect(await answers.current() == 5)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `a Swarm answer from before missed events is not reused in the next chat`() async throws {
+        let answers = AsyncCounter()
+        let childReads = AsyncCounter()
+        let answerGate = SessionSubscribeGate()
+        let recoveryGate = SessionSubscribeGate()
+        let transport = TestChatTransport(
+            historyResponses: [],
+            historyResponseHook: { _, _, _ in
+                await recoveryGate.wait()
+                return nil
+            },
+            swarmEnabledHook: { _ in
+                guard await answers.increment() == 1 else { return true }
+                await answerGate.wait()
+                return false
+            },
+            listChildSessionsHook: { _ in
+                _ = await childReads.increment()
+                return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
+            })
+        let viewModel = OpenClawChatViewModel(sessionKey: "agent:main:a", transport: transport, activeAgentId: "main")
+        let older = Task { await viewModel.refreshSwarmCapability() }
+        await answerGate.waitUntilBlocked()
+        viewModel.handleTransportEvent(.seqGap)
+        await answerGate.release()
+        await older.value
+        try #require(viewModel.knownSwarmSupport == nil)
+
+        viewModel.switchSession(to: "agent:main:b")
+        await childReads.wait { $0 > 0 }
+        #expect(await answers.current() == 2)
+        viewModel.detachTransport()
+        await recoveryGate.release()
+    }
+
     @Test @MainActor func `route change clears and revalidates Swarm state`() async {
         let script = SwarmCapabilityScript([.value(true), .value(true)])
         var child = sessionEntry(key: "agent:main:child", updatedAt: 1)
@@ -4755,6 +4841,37 @@ struct ChatViewModelTests {
         #expect(vm.messages.count { $0.content.first?.text == "same reply" } == 2)
     }
 
+    @Test @MainActor func `opening history says what woke a reply whose text arrived first`() async throws {
+        let historyGate = AsyncGate()
+        let historyCalls = AsyncCounter()
+        let start = OpenClawAgentEventPayload(
+            runId: "run-live",
+            seq: 1,
+            stream: "lifecycle",
+            ts: 1000,
+            data: ["phase": AnyCodable("start"), "continuation": AnyCodable(["source": "exec"])])
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload(
+                messages: [userText("current", at: 1)],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-live", text: "live", events: [start]))],
+            requestHistoryHook: { _ in
+                _ = await historyCalls.increment()
+                await historyGate.wait()
+            })
+
+        vm.load()
+        await historyCalls.wait { $0 >= 1 }
+        await vm.handleTransportEvent(
+            deltaChatEvent(runId: "run-live", sessionKey: "main", message: assistantText("live partial", at: 1)))?.value
+        let pendingOwner = try #require(vm.pendingRunOwnerTasks["run-live"])
+        pendingOwner.cancel()
+        await pendingOwner.value
+        await historyGate.open()
+        await vm.bootstrapTask?.value
+        #expect(vm.liveWake?.source == "exec")
+        #expect(vm.streamingAssistantText == "live partial")
+    }
+
     @Test @MainActor func `global chat delta adopts only selected agent run`() async throws {
         let bareGlobalMatches = await MainActor.run {
             (
@@ -5929,10 +6046,10 @@ struct ChatViewModelTests {
             #expect(OpenClawChatGatewayPayloadCodec.acceptsEvent(frame))
             return try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
         }
-        await vm.handleTransportEvent(try sideResult("another-client"))
+        try await vm.handleTransportEvent(sideResult("another-client"))
         #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == ["/btw what is left?"])
-        await vm.handleTransportEvent(try sideResult(runId))
-        await vm.handleTransportEvent(try sideResult(runId))
+        try await vm.handleTransportEvent(sideResult(runId))
+        try await vm.handleTransportEvent(sideResult(runId))
         let refresh = await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))
         await send.value
         await refresh?.value
@@ -6236,6 +6353,18 @@ struct ChatViewModelTests {
         #expect(vm.streamingAssistantText == "Here is the result")
         await vm.refreshHistoryAfterRun()
         #expect(vm.streamingAssistantText == "Here is the result")
+
+        vm.flushPendingStreamingAssistantDisplay()
+        #expect(vm.liveAssistantTextShape == "Here is the result")
+        let cleared = EventFrame(type: "event", event: "chat", payload: AnyCodable([
+            "runId": AnyCodable(runId), "sessionKey": AnyCodable("main"), "state": AnyCodable("delta"),
+            "replace": AnyCodable(true), "deltaText": AnyCodable(""), "message": assistantText("", at: 2),
+        ]))
+        let event = try #require(OpenClawChatGatewayPayloadCodec.event(from: cleared))
+        vm.handleTransportEvent(event)
+        #expect(vm.liveAssistantTextShape == nil)
+        vm.handleTransportEvent(agent)
+        #expect(vm.liveAssistantTextShape == "Here is the result")
     }
 
     @Test @MainActor func `detached transport ignores late events and in-flight history`() async throws {
@@ -11160,7 +11289,8 @@ struct ChatViewModelTests {
                     assistantText("reply from later fallback", at: responseTime + 1))
             },
             sendMessageStatus: "pending")
-        vm.pendingRunRefreshDelaysMs = [20, 20, 60000]
+        vm.pendingRunRefreshDelaysMs = []
+        vm.pendingRunSteadyRefreshDelayMs = 20
 
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
 
@@ -11907,6 +12037,13 @@ struct ChatViewModelTests {
             OpenClawChatViewModel.normalizedThinkingLevel(
                 "ultra",
                 options: [thinkingOption("off"), thinkingOption("low"), thinkingOption("medium")]) == "medium")
+        for level in ["adaptive", "persistent"] {
+            #expect(
+                OpenClawChatViewModel.normalizedThinkingLevel(
+                    level,
+                    options: [thinkingOption("low"), thinkingOption("medium"), thinkingOption("high")],
+                    defaultLevel: "high") == "high")
+        }
     }
 
     @Test func `decodes authoritative model patch thinking state`() throws {
@@ -12568,8 +12705,9 @@ struct ChatViewModelTests {
             historyResponses: [history],
             sessionsResponses: [sessions]), sessionId: "sess-main")
 
-        #expect(await MainActor.run { vm.thinkingLevel } == "xhigh")
+        #expect(await MainActor.run { vm.sessions.first?.thinkingLevel } == "xhigh")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == ["off", "max"])
+        #expect(await MainActor.run { vm.thinkingLevel } == "max")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.label) } == ["off", "max"])
     }
 
@@ -12600,7 +12738,8 @@ struct ChatViewModelTests {
             sessionsResponses: [sessions]), sessionId: "sess-main")
 
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == ["off"])
-        #expect(await MainActor.run { vm.thinkingLevel } == "adaptive")
+        #expect(await MainActor.run { vm.sessions.first?.thinkingLevel } == "adaptive")
+        #expect(await MainActor.run { vm.thinkingLevel } == "off")
         #expect(await MainActor.run { !vm.showsThinkingPicker })
     }
 
@@ -14836,6 +14975,29 @@ struct ChatHistoryDeltaTests {
         #expect(model.messages.flatMap { $0.content.compactMap(\.text) } == ["exec", "completion", "wait"])
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `confirming a send reads only what is new`(resets: Bool) async {
+        let (script, model) = self.fixture()
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        await script.advance(to: 3)
+        if resets { await script.reset() }
+        let lease = OpenClawChatTransportRouteLease(
+            sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
+            requestHistoryWithReceipts: { sessionKey, _, cursor, _ in
+                try await script.read(sessionKey: sessionKey, cursor: cursor)
+            })
+        await model.refreshHistoriesAfterOutboxFlush(
+            targets: [OpenClawChatViewModel.OutboxDeliveryTarget(
+                presentationSessionKey: "main",
+                deliverySessionKey: "main",
+                agentID: nil): ["sent"]],
+            routeLease: lease)
+        let cursors = await script.snapshot().map { $0.params["cursor"]?.stringValue }
+        #expect(cursors == (resets ? [nil, "0", nil] : [nil, "0"]))
+        #expect(model.messages.count == 4)
+    }
+
     @Test @MainActor func `reset falls back to canonical page`() async {
         let (script, model) = self.fixture()
         defer { model.detachTransport() }
@@ -15106,7 +15268,7 @@ struct ChatHistoryCoalescingTests {
         await gate.waitUntilBlocked()
         let lease = OpenClawChatTransportRouteLease(
             sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
-            requestHistoryWithReceipts: { _, _, _ in
+            requestHistoryWithReceipts: { _, _, _, _ in
                 _ = await confirmations.increment()
                 return historyPayload()
             })

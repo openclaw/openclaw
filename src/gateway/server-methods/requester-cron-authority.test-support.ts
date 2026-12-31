@@ -182,7 +182,18 @@ export function createCronFixture(
   listConfiguredChannels: () => Promise<string[]> = async () => [],
   config: OpenClawConfig = cfg,
   deps: Partial<
-    Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent" | "sendCronFailureAlert">
+    Pick<
+      CronServiceDeps,
+      | "cronConfig"
+      | "nowMs"
+      | "evaluateCronTrigger"
+      | "runIsolatedAgentJob"
+      | "runSessionEvent"
+      | "enqueueSessionEvent"
+      | "resolveOriginDeliveryContext"
+      | "sendCronFailureAlert"
+      | "onEvent"
+    >
   > = {},
 ) {
   const storePath = path.join(stateDir, "cron", "jobs.json");

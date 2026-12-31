@@ -32,6 +32,7 @@ import type {
   TranscriptTurnAdmission,
   TranscriptEntryAnchor,
 } from "../config/sessions/transcript-entry-anchor.js";
+import { assertTranscriptSyncAccess } from "../config/sessions/transcript-host-access.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -54,6 +55,7 @@ import type { AgentMessage } from "./agent-core.js";
 import type {
   InternalSessionTranscriptWriteLockContext,
   InternalSessionTranscriptWriteLockParams,
+  SessionTranscriptMirrorBatchParams,
 } from "./session-transcript-lock-runtime.js";
 import type {
   SessionTranscriptTargetParams,
@@ -142,6 +144,7 @@ function assertCodexSessionSyncAccess(target: SessionTranscriptReadScope, method
   ) {
     throw new IncognitoSessionSyncAccessError(method, "captureCodexSessionContextReader");
   }
+  assertTranscriptSyncAccess(target, method, "createCodexSessionContextReader");
 }
 
 /** @deprecated Use createCodexSessionContextReader with the captured admission. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
@@ -292,6 +295,20 @@ export async function withCodexSessionTranscriptMirrorWrite<T>(
         withMirrorWrite(scope, run, "sequence"),
       )
     : withMirrorWrite(scope, run, "sequence");
+}
+
+export async function appendCodexSessionTranscriptMirrorBatch(
+  params: SessionTranscriptMirrorBatchParams<AgentMessage>,
+): Promise<boolean> {
+  const { appendSessionTranscriptMirrorBatch } =
+    await import("./session-transcript-lock-runtime.js");
+  return appendSessionTranscriptMirrorBatch({
+    ...params,
+    onCommitted: (receipt) =>
+      isAgentMessageRecord(receipt.message)
+        ? params.onCommitted({ ...receipt, message: receipt.message })
+        : undefined,
+  });
 }
 
 async function withMirrorWrite<T>(

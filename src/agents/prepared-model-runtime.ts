@@ -19,11 +19,13 @@ import {
   configuredOwnersAreRequestVisible,
   bindPreparedRuntimeAuthMaterializationPublisher,
 } from "./prepared-model-runtime-materializations.js";
+import { createPreparedModelRuntimeOAuthRenewal } from "./prepared-model-runtime-oauth-renewal.js";
 import * as configuredRefresh from "./prepared-model-runtime.configured-refresh.js";
 import { PreparedModelRuntimePluginGenerationRetiredError } from "./prepared-model-runtime.errors.js";
 import {
   capturePreparedModelRuntimeLifetime,
   closePreparedModelRuntimeSnapshots,
+  isPreparedModelRuntimeClosing,
   registerPreparedModelRuntimeClose,
   createPreparedModelRuntimeReplacement,
   createPreparedModelRuntimePluginDrain,
@@ -162,7 +164,10 @@ function captureModelRuntimeLifetime(): () => void {
 }
 
 export function cancelPreparedModelRuntimeRefresh(): void {
-  if (releaseProcessLifetime && refreshCancellation.signal.aborted) {
+  if (
+    isPreparedModelRuntimeClosing() ||
+    (releaseProcessLifetime && refreshCancellation.signal.aborted)
+  ) {
     return;
   }
   captureModelRuntimeLifetime();
@@ -677,6 +682,21 @@ async function drainPendingAuthMutations(
   });
 }
 
+const renewOwnersForOAuth = createPreparedModelRuntimeOAuthRenewal({
+  owners,
+  track: publicationQueue.track,
+  replace: remoteCatalogPublication.replaceOwnersAfterOAuthRenewal,
+  invalidate: invalidateForAuthMutation,
+});
+
+function handleAuthMutation(event: PreparedModelRuntimeAuthMutation): void {
+  if (event.oauthRenewal === "settled") {
+    renewOwnersForOAuth(event);
+  } else if (!event.oauthRenewal) {
+    invalidateForAuthMutation(event);
+  }
+}
+
 function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): void {
   const { invalidatedOwners, invalidatedConfiguredAgentIds } =
     invalidatePreparedModelRuntimeOwnersForAuthMutation(owners, event);
@@ -736,7 +756,7 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
   });
 }
 
-registerRuntimeAuthProfileStoreMutationListener(invalidateForAuthMutation);
+registerRuntimeAuthProfileStoreMutationListener(handleAuthMutation);
 bindPreparedRuntimeAuthMaterializationPublisher(owners, notifyPreparedModelRuntimePublication);
 
 async function resetPreparedModelRuntimeSnapshotsForTest(): Promise<void> {

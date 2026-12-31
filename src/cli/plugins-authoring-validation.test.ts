@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { defaultRuntime } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { runPluginsValidateCommand } from "./plugins-authoring-command.js";
+import { runPluginsBuildCommand, runPluginsValidateCommand } from "./plugins-authoring-command.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -35,6 +35,34 @@ async function expectFailure(
     process.argv = originalArgv;
   }
 }
+
+it.each(["null", '["a"]', '"text"'])("rejects %s and preserves both files", async (raw) => {
+  const root = tempDirs.make(process.platform === "win32" ? "plugin-" : "plugin-\n");
+  const opts = { root, entry: "./index.ts" };
+  const [pkg, plugin] = [path.join(root, "package.json"), path.join(root, "openclaw.plugin.json")];
+  const source = `import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+export default defineToolPlugin({ id: "demo", name: "Demo", description: "Demo", tools: () => [] });`;
+  fs.writeFileSync(path.join(root, opts.entry), source);
+  fs.writeFileSync(pkg, raw);
+  const msg = `Expected a JSON object in ${pkg}. Replace the file contents with a JSON object and try again.`;
+  const error = { humanOutput: msg.replace("\n", "\\n"), machineOutput: msg };
+  await expect(runPluginsBuildCommand(opts)).rejects.toMatchObject(error);
+  await expect(runPluginsBuildCommand({ ...opts, check: true })).rejects.toThrow(msg);
+  const json = msg.replace(root, "$OPENCLAW_HOME");
+  await expectFailure(opts, { OPENCLAW_HOME: root }, error.humanOutput, json);
+  expect(fs.readFileSync(pkg, "utf8")).toBe(raw);
+  expect(fs.existsSync(plugin)).toBe(false);
+  fs.writeFileSync(pkg, "{}");
+  fs.writeFileSync(plugin, `// comment\n${raw}`);
+  await expect(runPluginsBuildCommand(opts)).rejects.toThrow(msg.replace(pkg, plugin));
+  expect(fs.readFileSync(pkg, "utf8")).toBe("{}");
+  expect(fs.readFileSync(plugin, "utf8")).toBe(`// comment\n${raw}`);
+  fs.writeFileSync(plugin, "{}");
+  await runPluginsBuildCommand(opts);
+  using log = vi.spyOn(defaultRuntime, "log");
+  await runPluginsValidateCommand(opts);
+  expect(log).toHaveBeenCalledExactlyOnceWith("Plugin demo is valid.");
+});
 
 it.each(
   ["implicit", "explicit"].flatMap((entry) => [false, true].map((debug) => ({ entry, debug }))),

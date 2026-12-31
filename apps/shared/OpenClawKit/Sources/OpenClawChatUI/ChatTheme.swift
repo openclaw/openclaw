@@ -1,5 +1,6 @@
 import OpenClawKit
 import SwiftUI
+import Synchronization
 
 extension EnvironmentValues {
     @Entry public var openClawChatDesktopLayout = false
@@ -61,7 +62,7 @@ public enum OpenClawChatTheme {
     static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?, author: ChatPeerAuthor? = nil) -> Color {
         switch author {
         case let .person(_, hue): return OpenClawChatParticipantColors.bubble(hue: hue, scheme: colorScheme)
-        case .awaitingViewer, .unattributed: return self.assistantBubble
+        case .agent, .awaitingViewer, .unattributed: return self.assistantBubble
         case nil: break
         }
         #if os(iOS)
@@ -222,7 +223,26 @@ public enum OpenClawChatTheme {
     }
 
     #if os(iOS)
+    struct MessageLinks {
+        private var known: [ColorScheme: (accent: Color?, link: Color)] = [:]
+
+        mutating func link(in scheme: ColorScheme, accent: Color?, search: () -> Color) -> Color {
+            if let known = self.known[scheme], known.accent == accent { return known.link }
+            let link = search()
+            self.known[scheme] = (accent, link)
+            return link
+        }
+    }
+
+    private static let messageLinks = Mutex(MessageLinks())
+
     static func messageLink(in scheme: ColorScheme, accent: Color?) -> Color {
+        self.messageLinks.withLock {
+            $0.link(in: scheme, accent: accent) { self.readableMessageLink(in: scheme, accent: accent) }
+        }
+    }
+
+    private static func readableMessageLink(in scheme: ColorScheme, accent: Color?) -> Color {
         let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
         let ink = Color(uiColor: OpenClawIOSBrand.text.resolvedColor(with: traits))
         let isBrand = accent.map { UIColor($0) == OpenClawIOSBrand.accent } ?? true

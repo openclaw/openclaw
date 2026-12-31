@@ -20,6 +20,8 @@ import { STORAGE_FIELD_LABELS } from "./zod-schema.storage.js";
 import { TELEMETRY_FIELD_LABELS } from "./zod-schema.telemetry.js";
 
 export const FIELD_LABELS: Record<string, string> = {
+  timeouts: "Operation Timeouts",
+  "timeouts.*": "Timeout (ms)",
   repositoryBranchPrefix: "Repository Branch Prefix",
   ...META_FIELD_LABELS,
   ...BROWSER_FIELD_LABELS,
@@ -98,6 +100,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "diagnostics.otel.sampleRate": "OpenTelemetry Trace Sample Rate",
   "diagnostics.otel.flushIntervalMs": "OpenTelemetry Flush Interval (ms)",
   "diagnostics.otel.captureContent": "OpenTelemetry Content Capture",
+  "diagnostics.otel.captureModelServerAddress": "OpenTelemetry Model Server Address",
   "diagnostics.otel.controlUi": "OpenTelemetry Control UI Tracing",
   "diagnostics.otel.httpTraceparentProxies": "HTTP Trace Context Proxies",
   "diagnostics.otel.postgresTraceComment": "PostgreSQL Trace Comments",
@@ -484,6 +487,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "mcp.servers.*.connectionTimeoutMs": "MCP Connect Timeout (ms)",
   "mcp.servers.*.supportsParallelToolCalls": "MCP Parallel Tool Calls",
   "mcp.servers.*.supports_parallel_tool_calls": "MCP Parallel Tool Calls",
+  "mcp.traceContextTargets": "MCP Trace Context Targets",
   "mcp.traceparentOrigins": "MCP Trace Propagation Origins",
   "mcp.servers.*.sslVerify": "MCP TLS Verification",
   "mcp.servers.*.ssl_verify": "MCP TLS Verification",
@@ -537,6 +541,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "cron.creators": "Automations Per-creator Defaults",
   "cron.creators.*.delivery": "Creator Automations Default Delivery",
   "cron.creators.*.failureAlert": "Creator Automations Failure Alert Route",
+  "cron.retiredJobRetention": "Retired Automation Retention",
   "cron.sessionRetention": "Automations Session Retention",
   transcripts: "Transcripts",
   "transcripts.enabled": "Transcripts Enabled",
