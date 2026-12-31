@@ -33,6 +33,13 @@ export const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
   "write",
 ]);
 
+/** Tools whose files come from the sandbox. `exec` waits for the project folder when it runs on a host. */
+export const SANDBOX_FILE_TOOLS: ReadonlySet<string> = new Set([
+  ...WORKSPACE_CONFINED_SANDBOX_TOOLS,
+  "ls",
+  "message",
+]);
+
 export const DEFAULT_TOOL_ALLOW = [
   "exec",
   "process",

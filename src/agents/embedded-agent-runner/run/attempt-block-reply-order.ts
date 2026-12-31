@@ -1,34 +1,42 @@
+import path from "node:path";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
-import { formatErrorMessage } from "../../../infra/errors.js";
+import { isPathInside } from "../../../infra/path-guards.js";
+import type { SandboxContext } from "../../sandbox/types.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type BlockReplyCallbacks = Pick<EmbeddedRunAttemptParams, "onBlockReply" | "onBlockReplyFlush">;
-type BlockReplyPayload = Parameters<NonNullable<BlockReplyCallbacks["onBlockReply"]>>[0];
 
-function withoutMedia(payload: BlockReplyPayload, error: unknown): BlockReplyPayload {
-  const note = `The attached file is still in the sandbox and could not be sent: ${formatErrorMessage(error)}`;
-  return {
-    ...payload,
-    mediaUrl: undefined,
-    mediaUrls: undefined,
-    text: payload.text ? `${payload.text}\n\n${note}` : note,
-  };
+type ReplySandbox = Pick<SandboxContext, "containerWorkdir" | "workspaceDir" | "workspaceSync">;
+
+function isWorkspaceFile(source: string, sandbox: ReplySandbox): boolean {
+  const file = source.replace(/^file:\/\//iu, "");
+  if (/^[a-z][a-z\d+.-]*:/iu.test(file) || file.startsWith("~")) {
+    return false;
+  }
+  return (
+    !path.isAbsolute(file) ||
+    isPathInside(sandbox.containerWorkdir, file) ||
+    isPathInside(sandbox.workspaceDir, file)
+  );
 }
 
 /** Holds a reply with a file until the project folder has it, and keeps later replies behind it. */
 export function orderBlockReplies(
   callbacks: BlockReplyCallbacks,
-  settleWorkspace: (() => Promise<void>) | undefined,
+  sandbox: ReplySandbox | null | undefined,
 ): BlockReplyCallbacks {
   const { onBlockReply, onBlockReplyFlush } = callbacks;
-  if (!onBlockReply || !settleWorkspace) {
+  if (!onBlockReply || !sandbox?.workspaceSync) {
     return { onBlockReply, onBlockReplyFlush };
   }
+  const { workspaceSync } = sandbox;
   let held: Promise<void> | undefined;
   return {
     onBlockReply: (payload, context) => {
-      const { hasMedia } = resolveSendableOutboundReplyParts(payload);
-      if (!hasMedia && !held) {
+      const files = resolveSendableOutboundReplyParts(payload).mediaUrls.filter((source) =>
+        isWorkspaceFile(source, sandbox),
+      );
+      if (files.length === 0 && !held) {
         return onBlockReply(payload, context);
       }
       const previous = held;
@@ -38,16 +46,24 @@ export function orderBlockReplies(
         await previous;
         let delivery: ReturnType<typeof onBlockReply>;
         try {
-          const failure = hasMedia
-            ? await settleWorkspace().then(
-                () => undefined,
-                (error: unknown) => ({ error }),
-              )
-            : undefined;
-          delivery = onBlockReply(
-            failure ? withoutMedia(payload, failure.error) : payload,
-            context,
-          );
+          const reply =
+            files.length === 0
+              ? payload
+              : await workspaceSync.settle().then(
+                  () => payload,
+                  async (error: unknown) => {
+                    const { applyPreparedReplyMedia, createReplyMediaFailure } =
+                      await import("../../../auto-reply/reply/reply-media-paths.js");
+                    return applyPreparedReplyMedia(
+                      payload,
+                      files.map((source, index) => ({
+                        source,
+                        outcome: { failure: createReplyMediaFailure(source, index, error) },
+                      })),
+                    );
+                  },
+                );
+          delivery = onBlockReply(reply, context);
         } finally {
           started.resolve();
           if (held === started.promise) {

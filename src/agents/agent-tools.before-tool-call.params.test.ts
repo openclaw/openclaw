@@ -241,7 +241,8 @@ it("waits for sandbox changes only before tools that read the project folder", a
   };
   await run("exec");
   await run("edit");
+  await run("ls");
   await run("message");
   await run("sessions_spawn");
-  expect(order).toEqual(["exec", "edit", "message", "copied", "sessions_spawn"]);
+  expect(order).toEqual(["exec", "edit", "ls", "message", "copied", "sessions_spawn"]);
 });

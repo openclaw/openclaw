@@ -161,7 +161,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     callback
       ? bindOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, callback)
       : undefined;
-  const blockReplies = orderBlockReplies(attempt, input.setup.sandbox?.workspaceSync?.settle);
+  const blockReplies = orderBlockReplies(attempt, input.setup.sandbox);
   const onBlockReply = bindTranscriptCallback(blockReplies.onBlockReply);
   const onBlockReplyFlush = bindTranscriptCallback(blockReplies.onBlockReplyFlush);
   const preparedStream = prepareEmbeddedAttemptStream({

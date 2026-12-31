@@ -100,7 +100,11 @@ function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"]
   return "delivery-failed";
 }
 
-function createReplyMediaFailure(media: string, index: number, error: unknown): ReplyMediaFailure {
+export function createReplyMediaFailure(
+  media: string,
+  index: number,
+  error: unknown,
+): ReplyMediaFailure {
   const mimeType = mimeTypeFromFilePath(media);
   const kind = mediaKindFromMime(mimeType);
   return {
