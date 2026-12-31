@@ -139,6 +139,8 @@ openclaw update --tag <known-good-version> --dry-run
 openclaw update --tag <known-good-version>
 ```
 
+The preview compares schema numbers only, so it can refuse a version that the update itself accepts. The update checks the databases before it changes anything.
+
 If the saved channel is `extended-stable`, add `--channel stable`. Do not bypass a newer-schema or newer-config refusal.
 
 If the target cannot read the state, restore a verified pre-update backup:

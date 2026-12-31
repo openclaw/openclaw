@@ -46,6 +46,19 @@ export type StateSchemaInspection = {
   inspectionErrors: unknown[];
 };
 
+function readFloorForRefusal(
+  database: Parameters<typeof readStateSchemaMinReader>[0],
+): number | undefined {
+  try {
+    return readStateSchemaMinReader(database);
+  } catch (error) {
+    if (error instanceof SqliteSchemaMismatchError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export function inspectStateDatabaseSchema(
   database: DatabaseSync,
   input: StateSchemaInspectionInput,
@@ -79,12 +92,15 @@ export function inspectStateDatabaseSchema(
     const readerVersion = runtime ? readStateSchemaMinReader(database) : contentVersion;
     if (readerVersion > supportedVersion) {
       const writerAppVersion = readSqliteWriterAppVersion(database);
+      const readerFloor =
+        contentVersion > OPENCLAW_STATE_SCHEMA_VERSION ? undefined : readFloorForRefusal(database);
       schemas.incompatible.push({
         kind: "state",
         path: pathname,
         foundVersion: contentVersion,
         supportedVersion,
         ...(writerAppVersion ? { writerAppVersion } : {}),
+        ...(readerFloor !== undefined && readerFloor < contentVersion ? { readerFloor } : {}),
       });
       if (contentVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
         return inspection;
