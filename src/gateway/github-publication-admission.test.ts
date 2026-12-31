@@ -503,11 +503,78 @@ describe("project issue creation through the guest tool and registered Gateway m
     const { invoke } = await fixture();
     mocks.runCommand.mockRejectedValue(new Error("connection closed"));
     await expect(invoke(input)).rejects.toThrow(/unconfirmed.*check.*issues before submitting/i);
+    expect(mocks.runCommand.mock.calls.filter(([args]) => args.includes("POST"))).toHaveLength(1);
+  });
+  const comment = { action: "create_comment", issueNumber: 7, body: "Fixed in **main**." };
+  const postedComment = {
+    id: 900,
+    url: "https://github.com/Example/Handbook/pull/7#issuecomment-900",
+    body: comment.body,
+    authorId: 42,
+    createdAt: "2099-01-01T00:00:00Z",
+  };
+  const otherComment = {
+    ...postedComment,
+    id: 901,
+    url: postedComment.url.replace("900", "901"),
+  };
+  const filedIssue = {
+    number: 7,
+    url,
+    title: input.title,
+    body: input.body,
+    authorId: 42,
+    createdAt: "2099-01-01T00:00:00Z",
+  };
+  it.each([
+    { name: "comment", args: comment, item: postedComment, status: "posted" },
+    { name: "issue", args: input, item: filedIssue, status: "created" },
+  ])("returns the $name GitHub accepted when its response was lost", async (scenario) => {
+    const { args, item, status } = scenario;
+    const { invoke } = await fixture();
+    mocks.runCommand
+      .mockRejectedValueOnce(new Error("connection closed"))
+      .mockResolvedValueOnce(
+        commandResult(JSON.stringify([{ ...item, authorId: 7 }, { ...item, body: "Other" }, item])),
+      );
+    await expect(invoke(args)).resolves.toMatchObject({ details: { status, url: item.url } });
+    expect(mocks.runCommand.mock.calls.map(([argv]) => argv[argv.indexOf("--method") + 1])).toEqual(
+      ["POST", "GET"],
+    );
+  });
+  it.each([
+    { name: "nothing matches", items: [{ ...postedComment, authorId: 7 }] },
+    { name: "two comments match", items: [postedComment, otherComment] },
+    {
+      name: "the match is older",
+      items: [{ ...postedComment, createdAt: "2020-01-01T00:00:00Z" }],
+    },
+    {
+      name: "the list is incomplete",
+      items: [
+        postedComment,
+        ...Array.from({ length: 99 }, () => ({ ...otherComment, body: "Other" })),
+      ],
+    },
+  ])("keeps a lost comment unconfirmed when $name", async ({ items }) => {
+    const { invoke } = await fixture();
+    mocks.runCommand
+      .mockRejectedValueOnce(new Error("connection closed"))
+      .mockResolvedValueOnce(commandResult(JSON.stringify(items)));
+    await expect(invoke(comment)).rejects.toThrow(/comment is unconfirmed/);
+    expect(mocks.runCommand).toHaveBeenCalledTimes(2);
+  });
+  it("does not look up a lost comment after the project goes private", async () => {
+    const { invoke, visibility } = await fixture();
+    mocks.runCommand.mockImplementationOnce(async () => {
+      visibility.mockImplementation(async () => Response.json({ visibility: "private" }));
+      throw new Error("connection closed");
+    });
+    await expect(invoke(comment)).rejects.toThrow(/comment is unconfirmed/);
     expect(mocks.runCommand).toHaveBeenCalledTimes(1);
   });
   it("posts a guest comment only in its registered project", async () => {
-    const body = "Fixed in **main**.";
-    const comment = { action: "create_comment", issueNumber: 7, body };
+    const { body } = comment;
     const commentUrl = "https://github.com/Example/Handbook/pull/7#issuecomment-900";
     const { invoke, visibility } = await fixture();
     mocks.runCommand.mockResolvedValue(
