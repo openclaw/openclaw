@@ -50,7 +50,7 @@ it.each([
   "keeps a retired staged-page navigation attached to its $completion successor via $action",
   async ({ completion, action }) => {
     const layout = Promise.withResolvers<void>();
-    const schedulerYield = vi.fn(() => layout.promise);
+    const schedulerYield = vi.fn().mockReturnValueOnce(layout.promise).mockResolvedValue(undefined);
     const successor = Promise.withResolvers<ChatHistoryResult>();
     const request = vi
       .fn()
@@ -122,6 +122,7 @@ it.each([
       if (completion === "already committed") {
         successor.resolve(result);
         await vi.dynamicImportSettled();
+        await vi.advanceTimersByTimeAsync(20);
         expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2_003, 2_004]);
       }
       layout.resolve();
@@ -136,6 +137,7 @@ it.each([
         expect(state.chatMessages.map(nativeHistorySeq)).toEqual([2_003, 2_004]);
         expect(pane.history.loadingOlder).toBe(true);
         successor.resolve(result);
+        await vi.advanceTimersByTimeAsync(20);
       }
       await navigation;
       await vi.waitFor(() => expect(reveal).toHaveBeenCalledExactlyOnceWith(targetId));

@@ -47,7 +47,7 @@ import {
 } from "../sessions/session-controller.state.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
-import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
+import { captureSessionRestartSource } from "./session-restart-requester-source.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
 
 type IndependentExecution = {
@@ -73,6 +73,7 @@ export type SessionIdentity = {
   independentRuns?: Map<string, IndependentExecution>;
   completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
+  sourcePolicy?: unknown;
 };
 
 export function resolveRestartSelectionForWrite(
@@ -242,6 +243,7 @@ export async function selectLiveRestartResumeSessions(
     }
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
+      selected.sourcePolicy = input.sourcePolicy;
       selected.interruptedOperation = input.interruptedOperation;
       selected.chatRecorder = input.chatRecorder;
       selected.completionInput = input.completionInput;
@@ -305,7 +307,7 @@ export async function selectLiveRestartResumeSessions(
       agentId: operation.agentId,
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
-      operatorSource: captureSessionRestartOperatorSource(operation),
+      ...captureSessionRestartSource(operation),
       sourceRunId,
       chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
       interruptedOperation: operation,

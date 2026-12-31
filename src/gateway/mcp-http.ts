@@ -47,6 +47,7 @@ import {
 } from "../sessions/agent-harness-session-key.js";
 import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { hasExplicitAcceptableMediaRange } from "./http-media-range.js";
 import { revokeMcpLoopbackClientGrantsForRuntime } from "./mcp-grant-store.js";
 import {
   resolveInMcpGrantRequestScope,
@@ -79,6 +80,7 @@ import { GatewayConnectionWork } from "./server-connection-work.js";
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
 const MCP_HTTP_KEEPALIVE_MS = 15_000;
+const ANTIGRAVITY_MCP_MAX_EVENT_BYTES = 16 * 1024 * 1024;
 const ANTIGRAVITY_MCP_CLIENT_TOOL_TIMEOUT_MS = 180_000;
 const ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS = ANTIGRAVITY_MCP_CLIENT_TOOL_TIMEOUT_MS - 30_000;
 
@@ -208,16 +210,42 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
       return;
     }
 
-    const collectorWaitDeadlineMs =
-      auth.boundClientGrant?.context.modelProvider === "acp-antigravity"
-        ? performance.now() + ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS
-        : undefined;
+    const isAntigravity = auth.boundClientGrant?.context.modelProvider === "acp-antigravity";
+    const collectorWaitDeadlineMs = isAntigravity
+      ? performance.now() + ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS
+      : undefined;
     const cliCaptureKey = resolveMcpCliCaptureKey(req, auth);
     const cliRequestCaptureHandle = markMcpLoopbackRequestStarted(cliCaptureKey);
     const requestAbort = createHttpRequestAbortSignal(req, res);
     void work.track(async () => {
       let parsed: unknown;
       let stopKeepalive: (() => void) | undefined;
+      let streamOnKeepalive = false;
+      function endResponse(body: unknown, delivered?: object[]) {
+        if (res.destroyed || res.writableEnded) {
+          return;
+        }
+        let payload = JSON.stringify(body);
+        if (!res.headersSent) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+        } else if (streamOnKeepalive) {
+          if (Buffer.byteLength(payload) + "data: \n\n".length > ANTIGRAVITY_MCP_MAX_EVENT_BYTES) {
+            const error = jsonRpcError(
+              readJsonRpcRequestId(parsed),
+              -32000,
+              "Tool response exceeds the 16 MiB stream limit. Check the tool outcome before retrying.",
+            );
+            res.end(`data: ${JSON.stringify(error)}\n\n`);
+            return;
+          }
+          payload = `data: ${payload}\n\n`;
+        }
+        res.end(payload, () => {
+          if (res.writableFinished) {
+            delivered?.forEach(acknowledgeInternalToolResult);
+          }
+        });
+      }
       let cliCaptureHandles: Array<ReturnType<typeof markMcpLoopbackToolCallStarted>> = [];
       try {
         const body = await readRequestBodyWithLimit(req, {
@@ -454,7 +482,15 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             cronVisible: scopedTools.toolSchema.some((tool) => isAutomationsToolName(tool.name)),
           });
           if (messages.some(shouldSendJsonRpcResponse)) {
-            stopKeepalive = keepMcpResponseAlive(res, "application/json", "\n");
+            streamOnKeepalive =
+              isAntigravity &&
+              isJsonRpcRequest(parsed) &&
+              parsed.method === "tools/call" &&
+              req.headers["mcp-protocol-version"] === "2025-03-26" &&
+              hasExplicitAcceptableMediaRange(req.headers.accept, "text/event-stream");
+            stopKeepalive = streamOnKeepalive
+              ? keepMcpResponseAlive(res, "text/event-stream", ":\n\n")
+              : keepMcpResponseAlive(res, "application/json", "\n");
           }
           const responses: object[] = [];
           const servedToolNames = new Set(
@@ -550,6 +586,21 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               responses.push(
                 jsonRpcError(readJsonRpcRequestId(message), -32600, "Invalid Request"),
               );
+              continue;
+            }
+            if (
+              message.method === "tools/call" &&
+              boundClientGrant?.toolCallsAllowed?.() === false
+            ) {
+              if (shouldSendJsonRpcResponse(message)) {
+                responses.push(
+                  jsonRpcError(
+                    readJsonRpcRequestId(message),
+                    -32000,
+                    "Native session setup is still in progress.",
+                  ),
+                );
+              }
               continue;
             }
             if (
@@ -685,15 +736,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             return;
           }
 
-          const payload = JSON.stringify(Array.isArray(parsed) ? responses : responses[0]);
-          if (!res.headersSent) {
-            res.writeHead(200, { "Content-Type": "application/json" });
-          }
-          res.end(payload, () => {
-            if (res.writableFinished) {
-              responses.forEach(acknowledgeInternalToolResult);
-            }
-          });
+          endResponse(Array.isArray(parsed) ? responses : responses[0], responses);
         }
       } catch (error) {
         const message = isRequestBodyLimitError(error)
@@ -705,31 +748,29 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           : formatErrorMessage(error);
         logWarn(`mcp-loopback: request handling failed: ${message}`);
         logMcpLoopbackTraffic("request-failed", { message });
-        if (res.headersSent && !res.destroyed && !res.writableEnded) {
-          res.end(JSON.stringify(jsonRpcInternalError(parsed)));
-        } else if (!res.headersSent) {
-          if (
-            isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE") ||
-            isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")
-          ) {
-            const tooLarge = error.code === "PAYLOAD_TOO_LARGE";
-            void sendHttpRequestRejection(
-              req,
-              res,
-              tooLarge ? 413 : 408,
-              JSON.stringify({ error: tooLarge ? "payload_too_large" : "request_body_timeout" }),
-              "application/json",
-            );
-          } else if (isRecord(error) && error.code === "mcp_json_parse_error") {
-            writeJsonWithoutCharset(res, 400, jsonRpcError(null, -32700, "Parse error"));
+        if (res.headersSent) {
+          endResponse(jsonRpcInternalError(parsed));
+        } else if (
+          isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE") ||
+          isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")
+        ) {
+          const tooLarge = error.code === "PAYLOAD_TOO_LARGE";
+          void sendHttpRequestRejection(
+            req,
+            res,
+            tooLarge ? 413 : 408,
+            JSON.stringify({ error: tooLarge ? "payload_too_large" : "request_body_timeout" }),
+            "application/json",
+          );
+        } else if (isRecord(error) && error.code === "mcp_json_parse_error") {
+          writeJsonWithoutCharset(res, 400, jsonRpcError(null, -32700, "Parse error"));
+        } else {
+          const internalError = jsonRpcInternalError(parsed);
+          if (internalError === null) {
+            res.writeHead(202);
+            res.end();
           } else {
-            const internalError = jsonRpcInternalError(parsed);
-            if (internalError === null) {
-              res.writeHead(202);
-              res.end();
-            } else {
-              writeJsonWithoutCharset(res, 500, internalError);
-            }
+            writeJsonWithoutCharset(res, 500, internalError);
           }
         }
       } finally {

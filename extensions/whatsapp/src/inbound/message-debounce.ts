@@ -285,6 +285,19 @@ export function createWhatsAppInboundMessageDebouncer(options: {
             const turnLifecycle: WhatsAppIngressLifecycle = admissionLifecycle;
             turnLifecycle.onCancelled = lifecycle?.onCancelled;
             turnLifecycle.groupHistory = groupHistory;
+            if (orderedEntries.some((entry) => entry.turnAdoptionLifecycle?.acceptMedia)) {
+              const adopt = turnLifecycle.onAdopted;
+              const accept = () => {
+                for (const entry of orderedEntries) {
+                  entry.turnAdoptionLifecycle?.acceptMedia?.();
+                }
+              };
+              turnLifecycle.acceptMedia = accept;
+              turnLifecycle.onAdopted = () => {
+                accept();
+                return adopt();
+              };
+            }
             let message: WhatsAppQueuedInboundMessage = last;
             if (orderedEntries.length > 1) {
               const mentioned = new Set<string>();

@@ -118,13 +118,14 @@ function persistRequesterRecovery(
   scope: ResolvedTranscriptScope,
   recovery: NonNullable<SessionPendingInputAppend["requesterRecovery"]>,
 ): void {
-  const { runId, originSourceJson } = recovery;
+  const { runId, originSourceJson, independentSessionOnly, sourcePolicy } = recovery;
   const selected = readSessionEntryRow(database, scope.sessionKey);
   const entry = selected?.entry;
   if (
     entry?.sessionId !== scope.sessionId ||
     (entry.activeWriterRunId !== runId && entry.lifecycleRunId !== runId) ||
     entry.lastRunId === runId ||
+    (independentSessionOnly && !entry.createdIndependently) ||
     restartResumeSkipReason(scope.sessionKey, entry)
   ) {
     return;
@@ -139,6 +140,7 @@ function persistRequesterRecovery(
     return;
   }
   const now = Date.now();
+  const saved = entry.resumeAfterRestart;
   const lifecycle =
     entry.lifecycleRunId === runId
       ? undefined
@@ -153,7 +155,11 @@ function persistRequesterRecovery(
     {
       ...entry,
       ...lifecycle,
-      resumeAfterRestart: createRestartResumeMarker({ sourceRunId: runId, admittedSource }),
+      resumeAfterRestart: createRestartResumeMarker({
+        sourceRunId: runId,
+        admittedSource,
+        sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
+      }),
     },
     { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
   );
