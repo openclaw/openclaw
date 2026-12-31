@@ -44,7 +44,10 @@ import {
   readChatHistoryPaginationKey,
   readIncrementalChatHistoryTail,
 } from "./session-history-tail.js";
-import { filterSessionMessageHistoryVisibility } from "./session-transcript-read-kernel.js";
+import {
+  filterSessionMessageHistoryVisibility,
+  projectReplyPreview,
+} from "./session-transcript-read-kernel.js";
 import type {
   ReadSessionMessageByIdResult,
   SessionTranscriptPageOptions,
@@ -558,29 +561,43 @@ export async function prepareCliSessionHistoryReader(
       },
     },
   };
-  prepared.readers.readSessionMessageByIdAsync = (...args) =>
-    readCanonicalOrImportedMessage(readers, args, async (missing) =>
-      missing.found && !hasUncoveredDisplayText(args[1])
-        ? missing
-        : await readIndexedMessage(...args),
-    );
+  const readImportedMessage = async (
+    local: ReadSessionMessageByIdResult,
+    ...args: Parameters<typeof readIndexedMessage>
+  ) => {
+    if (!needsImportedMessage(local) || (local.found && !hasUncoveredDisplayText(args[1]))) {
+      return undefined;
+    }
+    const imported = await readIndexedMessage(...args);
+    return imported.found || !local.found ? imported : undefined;
+  };
+  prepared.readers.readSessionMessageByIdAsync = async (...args) => {
+    const local = await readers.readSessionMessageByIdAsync(...args);
+    return (await readImportedMessage(local, ...args)) ?? local;
+  };
+  prepared.readers.readSessionMessagesByIdsAsync = async (readScope, batch, signal) => {
+    const results = await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
+    for (const [offset, local] of results.entries()) {
+      const imported = await readImportedMessage(
+        local,
+        readScope,
+        batch.messageIds[offset]!,
+        batch.options,
+      );
+      if (imported) {
+        results[offset] = projectReplyPreview(imported, batch, prepared.readers);
+      }
+    }
+    return results;
+  };
   return prepared;
 }
 
-async function readCanonicalOrImportedMessage(
-  readers: Readers,
-  args: Parameters<Readers["readSessionMessageByIdAsync"]>,
-  readImported: (missing: ReadSessionMessageByIdResult) => Promise<ReadSessionMessageByIdResult>,
-): Promise<ReadSessionMessageByIdResult> {
-  const local = await readers.readSessionMessageByIdAsync(...args);
-  if (
-    local.historyHidden ||
-    (local.found && (local.oversized || readStoppedPartialText(local.message) === undefined))
-  ) {
-    return local;
-  }
-  const imported = await readImported(local);
-  return imported.found ? imported : local;
+function needsImportedMessage(local: ReadSessionMessageByIdResult) {
+  return (
+    !local.historyHidden &&
+    (!local.found || (!local.oversized && readStoppedPartialText(local.message) !== undefined))
+  );
 }
 
 const BOUNDED_STOPPED_LOCAL_PAGES = 8;
@@ -788,24 +805,24 @@ export async function readChatHistoryMessageFromReaders(
     allowResetArchiveFallback: true,
     historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
   };
-  return readCanonicalOrImportedMessage(
-    readers,
-    [scope, params.messageId, options],
-    async (missing) => {
-      if (missing.found && params.entry?.incognito === true) {
-        const bounded = await readBoundedIncognitoStoppedMessage(params, readers, scope, missing);
-        if (bounded) {
-          return bounded;
-        }
-      }
-      const cli = await prepareCliSessionHistoryReader(params, readers);
-      try {
-        return cli && (!missing.found || cli.hasUncoveredDisplayText(params.messageId))
-          ? await cli.readIndexedMessage(scope, params.messageId, options)
-          : missing;
-      } finally {
-        cli?.dispose();
-      }
-    },
-  );
+  const local = await readers.readSessionMessageByIdAsync(scope, params.messageId, options);
+  if (!needsImportedMessage(local)) {
+    return local;
+  }
+  if (local.found && params.entry?.incognito === true) {
+    const bounded = await readBoundedIncognitoStoppedMessage(params, readers, scope, local);
+    if (bounded) {
+      return bounded;
+    }
+  }
+  const cli = await prepareCliSessionHistoryReader(params, readers);
+  try {
+    if (!cli || (local.found && !cli.hasUncoveredDisplayText(params.messageId))) {
+      return local;
+    }
+    const imported = await cli.readIndexedMessage(scope, params.messageId, options);
+    return imported.found || !local.found ? imported : local;
+  } finally {
+    cli?.dispose();
+  }
 }

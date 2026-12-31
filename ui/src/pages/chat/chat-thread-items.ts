@@ -297,8 +297,8 @@ export function readPendingSendStatus(
   message: unknown,
   presentation?: "footer",
 ): {
-  awaitingInjection?: true;
   reconciling?: true;
+  savedRecording?: ChatQueueItem["savedRecording"];
   error?: string;
   id: string;
   state:
@@ -329,8 +329,11 @@ export function readPendingSendStatus(
   return {
     id,
     state,
-    ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
     ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
+    ...(state === "failed" &&
+    (metadata.savedRecording === "send" || metadata.savedRecording === "local")
+      ? { savedRecording: metadata.savedRecording }
+      : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -369,7 +372,6 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
-    displayTargetRunId: item.displayTargetRunId,
     waitingForInjection: item.waitingForInjection,
     replyToId: item.replyToId,
     sender: item.sender,
@@ -377,6 +379,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
       id: item.id,
       state: item.sendState,
       error: item.sendError,
+      savedRecording: item.savedRecording,
       reconciling:
         (item.sendAttempts ?? 0) > 0 &&
         (item.sendState === "waiting-reconnect" || item.sendState === "submitting"),

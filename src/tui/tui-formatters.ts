@@ -11,6 +11,7 @@ import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.
 import { formatRawAssistantErrorForUi } from "../shared/assistant-error-format.js";
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { formatTokenCount } from "../utils/token-format.js";
+import { readTuiImages } from "./tui-images.js";
 import type { SessionInfo } from "./tui-types.js";
 
 const REPLACEMENT_CHAR_RE = /\uFFFD/g;
@@ -32,9 +33,12 @@ export function formatTuiFooter(params: {
   sessionInfo: SessionInfo;
   thinkingLevel?: string | null;
   deliver: boolean;
+  literalModel?: boolean;
 }): string {
   const { sessionInfo } = params;
-  const model = splitTrailingAuthProfile(sessionInfo.model ?? "").model || "unknown";
+  const rawModel = sessionInfo.model ?? "";
+  const model =
+    (params.literalModel ? rawModel.trim() : splitTrailingAuthProfile(rawModel).model) || "unknown";
   const thinkingLevel = params.thinkingLevel?.trim();
   const fastLabel =
     sessionInfo.fastMode === "auto" || sessionInfo.fastMode === "ultrafast"
@@ -382,7 +386,7 @@ function extractUserAttachmentText(record: Record<string, unknown>, includeImage
 
 export function extractTextFromMessage(
   message: unknown,
-  opts?: { includeThinking?: boolean; includeAttachments?: boolean },
+  opts?: { includeThinking?: boolean; includeAttachments?: boolean; imagePreviewLimit?: number },
 ): string {
   const record = asMessageRecord(message);
   if (!record) {
@@ -410,7 +414,13 @@ export function extractTextFromMessage(
         record.role === "user" && record.command !== true && opts?.includeAttachments !== false
           ? extractUserAttachmentText(record, false)
           : "";
-      return attached ? `${visible}\n${attached}` : visible;
+      const body = attached ? `${visible}\n${attached}` : visible;
+      const limit = opts?.imagePreviewLimit;
+      if (limit === undefined || record.command === true || opts?.includeAttachments === false) {
+        return body;
+      }
+      const { images, omitted } = readTuiImages(record);
+      return body + "\nAttached image".repeat(omitted + Math.max(0, images.length - limit));
     }
     return text;
   }

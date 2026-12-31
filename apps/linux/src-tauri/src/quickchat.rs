@@ -1056,7 +1056,10 @@ fn reply_recovery_candidate(
     let mut identities = HashMap::new();
     for (position, message) in &ordered {
         let failed = is_history_failure_notice(message);
-        if !failed && !is_assistant_history_output(message) {
+        if !failed
+            && (!is_assistant_history_output(message)
+                || message["openclawDeliveryMirror"]["kind"] == "model-fallback")
+        {
             continue;
         }
         let keys = history_reply_keys(message);
@@ -1377,7 +1380,7 @@ fn ensure_quickchat_window(app: &AppHandle) -> Result<Window, String> {
     .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
-    .resizable(false)
+    .resizable(cfg!(target_os = "linux"))
     .visible(false)
     .build()
     .map_err(|error| format!("Could not create Quick Chat window: {error}"))?;
@@ -1385,6 +1388,23 @@ fn ensure_quickchat_window(app: &AppHandle) -> Result<Window, String> {
     crate::quickchat_widgets::install_widget_escape_handler(&window)?;
     app.state::<GatewayClient>().activate(app.clone());
     Ok(window.as_ref().window())
+}
+
+pub(crate) fn set_quickchat_size(window: &Window, height: f64) -> tauri::Result<()> {
+    // Tao applies GTK's non-resizable flag after the compositor's first configure.
+    // Pin both bounds before showing and on each resize so it can't freeze a tile size.
+    #[cfg(target_os = "linux")]
+    {
+        let width = Some(tauri::LogicalUnit::new(QUICKCHAT_WIDTH).into());
+        let height = Some(tauri::LogicalUnit::new(height).into());
+        window.set_size_constraints(tauri::WindowSizeConstraints {
+            min_width: width,
+            max_width: width,
+            min_height: height,
+            max_height: height,
+        })?;
+    }
+    window.set_size(LogicalSize::new(QUICKCHAT_WIDTH, height))
 }
 
 /// Re-express a window's physical size in a target monitor's physical pixels.
@@ -1460,11 +1480,7 @@ pub fn toggle_quickchat(app: &AppHandle) {
 fn show_quickchat(app: &AppHandle) -> Result<(), String> {
     let window = ensure_quickchat_window(app)?;
     app.state::<GatewayClient>().resume_paused_reconnect();
-    window
-        .set_size(LogicalSize::new(
-            QUICKCHAT_WIDTH,
-            QUICKCHAT_COMPACT_WINDOW_HEIGHT,
-        ))
+    set_quickchat_size(&window, QUICKCHAT_COMPACT_WINDOW_HEIGHT)
         .map_err(|error| format!("Could not reset Quick Chat size: {error}"))?;
     position_quickchat(app, &window)?;
     app.state::<QuickChatState>()
@@ -1676,8 +1692,7 @@ pub fn quickchat_set_expanded(webview: Webview, expanded: bool) -> Result<(), St
     } else {
         QUICKCHAT_COMPACT_WINDOW_HEIGHT
     };
-    window
-        .set_size(LogicalSize::new(QUICKCHAT_WIDTH, height))
+    set_quickchat_size(&window, height)
         .map_err(|error| format!("Could not resize Quick Chat: {error}"))?;
     position_quickchat(window.app_handle(), &window)
 }
@@ -3132,6 +3147,16 @@ mod tests {
     #[test]
     fn history_identity_rejects_conflicts_and_preserves_distinct_commentary() {
         let key = "exact-run";
+        let fallback_notice = history_record(
+            json!({
+                "role": "assistant", "content": "Model switched", "stopReason": "stop",
+                "provider": "openclaw", "model": "delivery-mirror", "api": "openclaw-transcript",
+                "idempotencyKey": "model-fallback:notice",
+                "__openclaw": {"runId": key, "idempotencyKey": "model-fallback:notice"},
+                "openclawDeliveryMirror": {"kind": "model-fallback", "runId": key},
+            }),
+            4,
+        );
         for identity in [
             json!({"__openclaw": {"runId": key}}),
             json!({"__openclaw": {"idempotencyKey": key}}),
@@ -3142,9 +3167,17 @@ mod tests {
             message["content"] = json!("answer");
             message["stopReason"] = json!("stop");
             assert!(matches!(
-                reply_recovery_candidate(&[history_anchor(key, 1), history_record(message, 3)], key)
+                reply_recovery_candidate(
+                    &[
+                        history_anchor(key, 1),
+                        history_record(message, 3),
+                        fallback_notice.clone(),
+                    ],
+                    key,
+                )
                     .unwrap(),
-                Some(HistoryRecovery::Complete(recovered)) if recovered.len() == 1
+                Some(HistoryRecovery::Complete(recovered))
+                    if recovered.len() == 1 && recovered[0]["content"] == "answer"
             ));
         }
         for identity in [
@@ -3155,7 +3188,7 @@ mod tests {
             json!({"idempotencyKey": format!(" {key} ")}),
             json!({"idempotencyKey": "opaque-message-key"}),
             json!({"provider":"openclaw", "model":"delivery-mirror", "api":"openclaw-transcript","idempotencyKey":"tool-write","openclawDeliveryMirror":{"kind":"message-tool-source-reply","toolCallId":"unattributed-call"}}),
-            json!({"provider":"openclaw", "model":"delivery-mirror", "idempotencyKey":"outside-write","openclawDeliveryMirror":{"kind":"model-fallback","runId":key}}),
+            fallback_notice,
             json!({"provider":"openclaw", "model":"command", "api":"openclaw-transcript", "idempotencyKey":format!(r#"command-reply:["webchat","","main","{key}"]:single"#)}),
             json!({"provider":"openclaw", "model":"delivery-mirror","openclawDeliveryMirror":{"kind":"channel-final","sourceMessageId":"peer"},"__openclaw":{"runId":"other-run","idempotencyKey":"delivery-a"},"idempotencyKey":"delivery-b"}),
             json!({"senderLabel": "Forwarded agent message"}),

@@ -36,7 +36,20 @@ class ChatTimelineTest {
         .single()
     assertTrue(group.tools.all { it.activity.activityPrepared })
     assertEquals(listOf("raw result", "raw result"), group.tools.map { it.activity.result })
-    assertEquals("Outcome unknown", completedToolGroupSummary(group.tools.map { it.activity }))
+    assertEquals(
+      null,
+      group.tools
+        .last()
+        .activity.activity
+        ?.status,
+    )
+    assertEquals(
+      "Outcome unknown",
+      group.tools
+        .last()
+        .activity.activity
+        ?.title,
+    )
     assertEquals(
       null,
       group.tools

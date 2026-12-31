@@ -156,9 +156,6 @@ async function normalizeOpenAISdkStreamContentType(params: {
   if (!params.response.ok || !params.response.body) {
     return params.response;
   }
-  if (/\btext\/event-stream\b/i.test(contentType)) {
-    return params.response;
-  }
   const isJson = isProviderJsonContentType(contentType);
   if (isJson || !contentType.trim()) {
     const kind = await classifyOpenAISdkStreamBody(params.response).catch(() => "unknown" as const);
@@ -378,6 +375,7 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
+      onDispatch: getModelTransportContext()?.onEndpoint,
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
@@ -525,6 +523,7 @@ export function buildGuardedModelFetch(
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
+      onBufferedResponse: getModelTransportContext()?.onBufferedResponse,
       formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });

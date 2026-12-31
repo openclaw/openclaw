@@ -137,10 +137,33 @@ it("projects only the saved task destination and waiting state, not private repo
       runId: "internal",
       task: "PRIVATE_TASK",
       result: "PRIVATE_RESULT",
+      completions: [
+        {
+          runId: "child-run",
+          sessionKey: childSessionKey,
+          label: "Fix the parser",
+          outcome: "failed",
+          error: "PRIVATE_ERROR",
+        },
+      ],
     },
   };
   expect(projectStable([message])).toEqual([
-    { ...message, details: { waiting: false, childSessionKey } },
+    {
+      ...message,
+      details: {
+        waiting: false,
+        childSessionKey,
+        completions: [
+          {
+            runId: "child-run",
+            sessionKey: childSessionKey,
+            label: "Fix the parser",
+            outcome: "failed",
+          },
+        ],
+      },
+    },
   ]);
   const [waiting] = projectStable([
     { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },

@@ -21,6 +21,7 @@ import type { SessionAdmissionTransition } from "../config/sessions/session-admi
 import type { SessionEntryCohortReader } from "../config/sessions/session-entry-read-runtime.types.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { Deferred, createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
@@ -506,6 +507,7 @@ export type SessionControllerSourceCustody = {
 
 export type SessionControllerInput = {
   readonly [inputCancellation]: AbortController;
+  readonly diagnosticTrace?: DiagnosticTraceContext;
   readonly abortSignal: AbortSignal;
   readonly instance: Readonly<{ id: string }>;
   sequence: number;
@@ -524,6 +526,8 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  /** The chat still waits for a result of its own, so its last message has not come yet. */
+  chatAwaitsResult?: () => boolean;
   /** Its turn was already put back once before it started. */
   putBack?: boolean;
   readonly continuationCaller?: Readonly<{
@@ -558,6 +562,7 @@ export type SessionControllerInput = {
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    allowPendingUserInputAnswer?: false;
     waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
@@ -601,8 +606,18 @@ export function isWaitingForegroundDirectTurn(input: SessionControllerInput): bo
   );
 }
 
+export function waitsForChatResult(input: SessionControllerInput): boolean {
+  return (
+    (input.policy.mode === "followup" || input.policy.mode === "collect") &&
+    input.steer?.requestedAtSequence === undefined &&
+    input.chatAwaitsResult?.() === true
+  );
+}
+
+/** A held message lets others pass, the awaited result above all. */
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
+    !(input.phase === "waiting" && input.custody.enqueued && waitsForChatResult(input)) &&
     (input.phase !== "replying" || input.retirementRequested === true) &&
     !input.claim?.operation?.admissionRetired
   );
@@ -764,6 +779,8 @@ export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
+  settleCollaborativeSteeringRefusal?: () => Promise<string>;
+  collaborativeSteeringRefusalNotice?: string;
   followupQueueDisposition?: FollowupQueueDisposition;
   /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
   queuedBehindStuckRun?: true;

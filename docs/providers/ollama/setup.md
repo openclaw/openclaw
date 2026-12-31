@@ -78,6 +78,10 @@ sidebarTitle: "Setup"
       qualifies. If the installed models cannot chat, setup stops instead. Pull a
       chat model or sign in, then retry.
     - If the model you name is missing, setup downloads it.
+    - If a download fails without `--reset`, setup prefers installed fallback models meeting
+      the 4,000-token chat minimum. Unknown context windows use the usual default. If none
+      qualify, setup keeps the first chat model and warns you to pull a larger one before
+      chatting. Reset keeps its existing download and fallback behavior.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.

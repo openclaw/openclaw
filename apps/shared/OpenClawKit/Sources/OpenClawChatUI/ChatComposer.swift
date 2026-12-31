@@ -87,6 +87,7 @@ struct OpenClawChatComposer: View {
     let userAccent: Color?
     let composerChrome: OpenClawChatView.ComposerChrome
     let isComposerEnabled: Bool
+    var allowsOfflineDraft = false
     let isAttachmentInputEnabled: Bool
     let messagePlaceholder: String?
     var compactMessagePlaceholder: String?
@@ -188,7 +189,9 @@ struct OpenClawChatComposer: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
+            #if !os(iOS)
             self.viewModel.inlineComposerNotice.map(ChatComposerRestoredNotice.init)
+            #endif
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
                 HStack {
@@ -325,11 +328,11 @@ struct OpenClawChatComposer: View {
                     .addDroppedImages(providers) != nil
             }
             .onChange(of: self.focusRequest) { _, _ in self.isFocused = true }
-            .onChange(of: self.isComposerEnabled) { _, isEnabled in
-                if !isEnabled {
-                    self.isFocused = false
-                    self.setSlashPanelPresented(false)
-                }
+            .onChange(of: self.canEditDraft) { _, canEdit in
+                if !canEdit { self.isFocused = false }
+            }
+            .onChange(of: self.isComposerEnabled) { _, _ in
+                self.updateSlashPopoverPresentation()
             }
             .onChange(of: self.isAttachmentInputEnabled) { _, isEnabled in
                 if !isEnabled {
@@ -663,7 +666,7 @@ struct OpenClawChatComposer: View {
         ChatComposerSection { self.editorContent }
             #if os(iOS)
                 .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { bounds in
-                    self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil
+                    .init(panel: self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil)
                 }
                 .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
                     self.postSlashCommandsStatus(unavailable: unavailable)
@@ -921,7 +924,7 @@ struct OpenClawChatComposer: View {
                 },
                 provisionalText: self.dictationProvisionalText,
                 focusRequested: self.isFocused,
-                isEnabled: self.isComposerEnabled,
+                isEnabled: self.canEditDraft,
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
                 minHeight: self.composerChrome == .clean ? 0 : self.textMinHeight,
                 maxHeight: self.textMaxHeight,
@@ -1624,6 +1627,10 @@ extension OpenClawChatComposer {
 
     private var editorOverlayAlignment: Alignment {
         self.composerChrome == .clean ? .leading : .topLeading
+    }
+
+    var canEditDraft: Bool {
+        self.isComposerEnabled || self.allowsOfflineDraft
     }
 
     var canSendMessage: Bool {

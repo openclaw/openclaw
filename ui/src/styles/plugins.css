@@ -156,6 +156,18 @@
   }
 }
 
+.plugin-filter-menu .oc-menu-heading {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.plugin-filter-menu .oc-menu-heading__label,
+.plugin-filter-menu .oc-menu-heading__value {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .plugin-filter-menu__trigger {
   position: relative;
 }

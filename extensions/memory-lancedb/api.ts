@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { resolveMemoryDbPath, resolveStorageOptions } from "./config.js";
+import { isStoredReplyRetry } from "./lancedb-schema.js";
 import { isRecallableMemoryText } from "./memory-policy.js";
 import { readMemoryTable } from "./memory-stats.js";
 
@@ -58,7 +59,7 @@ export async function readMemoryImportPage(params: {
       }
       const text = await readFile(path.join(directory, String(index)), "utf8");
       lastId = id;
-      if (isRecallableMemoryText(text)) {
+      if (isRecallableMemoryText(text) && !isStoredReplyRetry(text)) {
         entries.push({ id, text, createdAt, category });
       }
     }
