@@ -62,7 +62,6 @@ internal class FoldAwareSheetState(
   private var publishedMapping: OverlayWindowGeometry? = null
   private var paneEdges by mutableStateOf(IntRect.Zero)
 
-  /** Host space outside the pane, known before the sheet is measured. */
   val paneInsets: WindowInsets =
     object : WindowInsets {
       override fun getLeft(
@@ -262,7 +261,6 @@ private class SheetHostNode(
     constraints: Constraints,
   ): MeasureResult {
     val size = IntSize(constraints.maxWidth, constraints.maxHeight)
-    // Measuring the sheet here, not while placing it, lets Material move its anchors when content resizes.
     val sheet = measuredPane?.let { measurable.measure(Constraints.fixed(it.width, it.height)) }
     return layout(size.width, size.height) {
       val pane = state.place(coordinates, size, direction)
