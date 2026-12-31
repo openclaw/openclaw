@@ -45,7 +45,7 @@ function isClaudeCliAssistantImport(role: string | null, metadata: string | null
     return false;
   }
   const meta = asOptionalRecord(JSON.parse(metadata));
-  return normalizeOptionalString(meta?.importedFrom) === "claude-cli";
+  return normalizeOptionalString(meta?.importedFrom) === "claude-cli" && meta?.claudeNote !== true;
 }
 type HistoryDatabase = {
   messages: HistoryRow;

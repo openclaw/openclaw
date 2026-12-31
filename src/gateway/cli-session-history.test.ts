@@ -203,6 +203,7 @@ describe("cli session history", () => {
         sessionIdFields: ["session_id"],
       },
       providerId: "claude-cli",
+      showClaudeNotes: true,
       onAssistantDelta: () => {},
       onNativeReply: ({ text, externalId, timestamp: recordedAt }) =>
         saved.push({
@@ -226,6 +227,35 @@ describe("cli session history", () => {
       )
       .flatMap((block) => (block.type === "thinking" ? [] : [block.text ?? block.type]));
     expect(shown).toEqual(["Videos included.", "toolcall", "Done."]);
+  });
+
+  it("shows an older chat's texts once when a note stands between them", async () => {
+    const timestamp = Date.parse("2026-12-31T09:46:47.000Z");
+    const row = (uuid: string, second: number, content: unknown[]) => ({
+      type: "assistant",
+      uuid,
+      timestamp: new Date(timestamp + second * 1000).toISOString(),
+      message: { id: `msg-${second}`, role: "assistant", content },
+    });
+    const signature = "Eg0KC0IJbmFycmF0aW9u";
+    const text = "Checking the backup.\n\nThe backup is complete.";
+    const { messages } = await readBoundHistory(
+      [
+        claudeUser("question", { uuid: "ask", timestamp: new Date(timestamp).toISOString() }),
+        row("text", 2, [{ type: "text", text: "Checking the backup." }]),
+        row("note", 3, [{ type: "thinking", thinking: "Videos included.\n\n", signature }]),
+        row("answer", 4, [{ type: "text", text: "The backup is complete." }]),
+      ],
+      [
+        user("question", timestamp),
+        { ...answer(timestamp + 5000), content: text, idempotencyKey: "cli-assistant:turn" },
+      ],
+    );
+    expect(messages.slice(1).map((message) => readRecord(message).content)).toEqual([
+      [{ type: "text", text: "Checking the backup." }],
+      [{ type: "text", text: "Videos included." }],
+      [{ type: "text", text: "The backup is complete." }],
+    ]);
   });
 
   it("omits isMeta rows and records internal Claude context provenance", async () => {

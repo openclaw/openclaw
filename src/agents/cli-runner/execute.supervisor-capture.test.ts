@@ -1195,6 +1195,7 @@ it("references the streamed Claude row in history without consuming an equal lat
 
 it("shows each text after a Claude note once when the history is read during the run", async () => {
   const context = claudeJsonlContext();
+  context.params.showClaudeNotes = true;
   const { runId } = context.params;
   const chatRunState = createChatRunState();
   onTestFinished(

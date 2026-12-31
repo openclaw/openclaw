@@ -440,7 +440,7 @@ export function parseClaudeCliHistoryEntry(
       ...(usage ? { usage } : {}),
       ...(timestamp !== undefined ? { timestamp } : {}),
     },
-    baseMeta,
+    entry === row ? baseMeta : { ...baseMeta, claudeNote: true },
   ) as TranscriptLikeMessage;
 }
 

@@ -341,7 +341,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (parseErrorText) {
       return;
     }
-    const parsed = claudeStreamJson ? projectClaudeNote(record) : record;
+    const parsed = claudeStreamJson && params.showClaudeNotes ? projectClaudeNote(record) : record;
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
     if (attributedParentToolUseId) {
       params.onAttributedSubagentProgress?.(attributedParentToolUseId);

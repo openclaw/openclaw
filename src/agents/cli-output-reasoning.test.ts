@@ -415,7 +415,7 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     function runToolTurn(
       labels: Record<string, unknown>,
       signature: string,
-      { commentaryLane = true, noteText = note } = {},
+      { commentaryLane = true, noteText = note, showClaudeNotes = true } = {},
     ) {
       const commentary: string[] = [];
       const replies = new Map<string, { text: string; phase?: string }>();
@@ -429,6 +429,7 @@ describe("createCliJsonlStreamingParser reasoning", () => {
       const { assistant, parser, thinking } = createClaudeTaggedReasoningHarness({
         backend: { ...localBackend, command: "claude" },
         providerId: "claude-cli",
+        showClaudeNotes,
         ...(commentaryLane ? { onCommentaryText: (text) => commentary.push(text) } : {}),
         onNativeReply: ({ externalId, text, phase }) => replies.set(externalId, { text, phase }),
         onNativeReplyPhase: (ids, phase) => {
@@ -488,6 +489,16 @@ describe("createCliJsonlStreamingParser reasoning", () => {
       });
     });
 
+    it("keeps notes out of runs that did not ask for them", () => {
+      const run = { commentaryLane: false, showClaudeNotes: false };
+      expect(runToolTurn({ thinking_display: "updates" }, narration, run)).toEqual({
+        assistant: ["The backup is complete."],
+        commentary: [],
+        replies: { answer: finalReply },
+        thinking: note,
+      });
+    });
+
     it("shows a note that quotes the cut-off sentence among other words", () => {
       const noteText = `${cutOffStandIn} I will run it again.`;
       expect(
@@ -503,7 +514,10 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         session_id: "native",
         message: { id, stop_reason: null, content: [block] },
       });
-      const { assistant, parser } = createClaudeTaggedReasoningHarness({ onNativeReply: () => {} });
+      const { assistant, parser } = createClaudeTaggedReasoningHarness({
+        showClaudeNotes: true,
+        onNativeReply: () => {},
+      });
       const noteRow = row("note", "msg-1", thought(`${note}\n\n`, narration));
       finishCliFrames(
         parser,

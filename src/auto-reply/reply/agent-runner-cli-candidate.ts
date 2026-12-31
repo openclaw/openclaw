@@ -570,6 +570,7 @@ export async function runCliFallbackCandidate(
               !turn.blockStreamingEnabled &&
               !turn.opts?.onPartialReply &&
               !isInternalMessageChannel(hookMessageProvider),
+            showClaudeNotes: !turn.followupRun.run.internalEventExecution,
             onExecutionPhase: params.signalExecutionPhaseForTyping,
           },
         });

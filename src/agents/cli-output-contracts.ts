@@ -159,6 +159,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
   captureWebSearch?: boolean;
   omitPreToolText?: boolean;
+  showClaudeNotes?: boolean;
   turnTaint?: { observed: boolean };
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;

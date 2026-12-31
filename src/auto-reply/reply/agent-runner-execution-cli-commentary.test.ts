@@ -66,7 +66,11 @@ beforeEach(() => {
   });
 });
 
-function executeCliTurn(opts: GetReplyOptions, blockStreamingEnabled: boolean) {
+function executeCliTurn(
+  opts: GetReplyOptions,
+  blockStreamingEnabled: boolean,
+  run: Parameters<typeof execute>[1] = {},
+) {
   return execute(
     opts,
     {
@@ -74,12 +78,16 @@ function executeCliTurn(opts: GetReplyOptions, blockStreamingEnabled: boolean) {
       sessionKey: "agent:agent:main",
       skillsSnapshot: { prompt: "", skills: [], version: 0 },
       timeoutMs: 10_000,
+      ...run,
     },
     { commandBody: "hi", blockStreamingEnabled, sessionKey: "agent:agent:main" },
   );
 }
 
-type ScriptedMessage = { blocks: Array<string | { tool: string }>; result?: string };
+type ScriptedMessage = {
+  blocks: Array<string | { tool: string } | { note: string }>;
+  result?: string;
+};
 
 function scriptCliMessages(messages: ScriptedMessage[]) {
   const events: unknown[] = [{ type: "init", session_id: "scripted-notes" }];
@@ -87,6 +95,19 @@ function scriptCliMessages(messages: ScriptedMessage[]) {
     const stream = (event: Record<string, unknown>) => events.push({ type: "stream_event", event });
     stream({ type: "message_start", message: { id: `message-${messageIndex}` } });
     for (const [index, block] of blocks.entries()) {
+      if (typeof block !== "string" && "note" in block) {
+        const signature = "Eg0KC0IJbmFycmF0aW9u";
+        events.push({
+          type: "assistant",
+          uuid: `note-${messageIndex}`,
+          message: {
+            id: `message-${messageIndex}`,
+            stop_reason: null,
+            content: [{ type: "thinking", thinking: block.note, signature }],
+          },
+        });
+        continue;
+      }
       const text = typeof block === "string";
       stream({
         type: "content_block_start",
@@ -280,6 +301,28 @@ it.each<{
   expect(replies?.map((reply) => reply.text)).toEqual(expected);
   expect(replies?.flatMap((reply) => reply.mediaUrls ?? [])).toEqual(expectedMedia);
   expect(replies?.some((reply) => reply.audioAsVoice === true)).toBe(expectedVoice ?? false);
+});
+
+it.each([
+  {
+    name: "shows Claude notes in a chat reply",
+    run: {},
+    expected: [{ text: "Videos included.\n\nDone." }],
+  },
+  {
+    name: "keeps Claude notes out of the report of a session event",
+    run: { internalEventExecution: { onStarted: vi.fn(), onTerminal: vi.fn() } },
+    expected: [{ text: "Videos included.", isReasoning: true }, { text: "Done." }],
+  },
+])("$name", async ({ run, expected }) => {
+  scriptCliMessages([
+    { blocks: [{ note: "Videos included." }, { tool: "tool-1" }] },
+    { blocks: ["Done."], result: "Done." },
+  ]);
+  const { onPartialReply } = replySpies();
+  const result = await executeCliTurn({ onPartialReply }, false, run);
+  assert(result.kind === "success");
+  expect(result.runResult.payloads).toEqual(expected);
 });
 
 it.each([
