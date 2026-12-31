@@ -174,9 +174,9 @@ it("preserves only the managed sender's credential evidence through Responses fa
         Array.from({ length: failures.length }, () => scenario.matched),
       );
       for (const failure of failures) {
-        expect(providerFailureUsesSelectedCredential(JSON.parse(JSON.stringify(failure)))).toBe(
-          false,
-        );
+        const json = JSON.stringify(failure);
+        const decoded: unknown = JSON.parse(json);
+        expect(providerFailureUsesSelectedCredential(decoded)).toBe(false);
       }
       expect
         .soft(
