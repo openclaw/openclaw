@@ -288,7 +288,7 @@ it("keeps a block that closes later in the same turn and closes a block that con
     {
       text: "<!-- notes\n```",
       summaries: ["-->\nIncident summary."],
-      expected: "<!-- notes\n```\n\n-->\nIncident summary.\n <!--\n```text\n```\n-->",
+      expected: "<!-- notes\n```\n```\n\n-->\nIncident summary.",
     },
     {
       text: "<!-- notes",
@@ -317,6 +317,21 @@ it("keeps a block that closes later in the same turn and closes a block that con
   }
 });
 
+function visibleOutsideCode(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return node.textContent ?? "";
+  }
+  if (
+    node.nodeType !== Node.ELEMENT_NODE ||
+    /^(?:code|pre|details|textarea|script|style|title|template|select|svg|iframe|xmp)$/iu.test(
+      node.nodeName,
+    )
+  ) {
+    return "";
+  }
+  return Array.from(node.childNodes, visibleOutsideCode).join("");
+}
+
 it.each<{ name: string; turns: string[][] }>([
   {
     name: "a fence hiding an unfinished comment",
@@ -329,6 +344,10 @@ it.each<{ name: string; turns: string[][] }>([
   {
     name: "a fence marker in an unfinished comment",
     turns: [["<!-- notes"], ["```\n-->\nVisible."], ["Last turn"]],
+  },
+  {
+    name: "a fence inside an unfinished comment before a summary",
+    turns: [["<!-- notes\n```", "-->\nIncident summary."], ["Last turn"]],
   },
   {
     name: "a fence marker only one reader sees",
@@ -387,12 +406,22 @@ it.each<{ name: string; turns: string[][] }>([
   const markdown = exportTurns(turns);
   const speakers = turns.map((_, index) => `Speaker ${index + 1}`);
   const replies = turns.flat().filter((text) => /^(?:Visible reply|Last turn)$/u.test(text));
+  const summaryLines = turns
+    .flat()
+    .flatMap((text) => text.split("\n"))
+    .filter((line) => line === "Incident summary.");
   for (const [reader, render] of Object.entries(readers)) {
     const page = new DOMParser().parseFromString(render(markdown), "text/html").body;
     const visible = Array.from(page.children)
       .filter(({ localName }) => localName === "h2" || localName === "p")
       .map(({ innerHTML }) => innerHTML);
     expect(visible, reader).toEqual(expect.arrayContaining([...speakers, ...replies]));
+    if (summaryLines.length) {
+      const outsideCode = visibleOutsideCode(page);
+      for (const line of summaryLines) {
+        expect(outsideCode, reader).toContain(line);
+      }
+    }
   }
   let position = 0;
   for (const line of turns.flat().flatMap((text) => text.split("\n"))) {
