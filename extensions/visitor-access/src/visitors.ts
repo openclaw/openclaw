@@ -34,6 +34,7 @@ import {
   renewalSchema,
   revokeSchema,
   type VisitorRenewalInput,
+  type VisitorRecipient,
 } from "./visitor-input.js";
 import { listVisitors } from "./visitor-list.js";
 
@@ -50,6 +51,10 @@ export function visitorStopRecovery(stop: VisitorRevokeDetails["stop"]) {
     worker +
     " is unconfirmed. Inspect the affected session's worker placement and use placement Stop or reclaim to end any remaining commands. Access remains revoked."
   );
+}
+
+function recipientTarget(recipient: VisitorRecipient): VisitorTarget {
+  return "email" in recipient ? recipient.email : recipient.githubAccountId;
 }
 
 type LiveVisitorGrant = {
@@ -421,13 +426,12 @@ export class VisitorAccessService {
           }
           expiresAt = Date.now() + days * DAY_MS;
         }
+        const renewal = parsed.kind === "renew" ? parsed.input : undefined;
         const recovery =
-          parsed.kind === "renew" && "selectedRecipient" in parsed.input ? parsed.input : undefined;
-        const selectedTarget = recovery
-          ? "email" in recovery.selectedRecipient
-            ? recovery.selectedRecipient.email
-            : recovery.selectedRecipient.githubAccountId
-          : undefined;
+          renewal && (renewal.email !== undefined || renewal.github !== undefined)
+            ? renewal
+            : undefined;
+        const selectedTarget = renewal ? recipientTarget(renewal.selectedRecipient) : undefined;
         const mismatch = () =>
           new VisitorAccessError(
             "The entered recipient does not match the selected invitation. No changes were made. Enter the selected email or a current GitHub login for the selected account.",
@@ -438,7 +442,7 @@ export class VisitorAccessService {
         const { target, githubLogin: resolvedLogin } = recovery
           ? await this.resolveTarget(recovery)
           : parsed.kind === "renew"
-            ? await this.renewalTarget(store, parsed.input.grantId)
+            ? await this.renewalTarget(store, parsed.input.grantId, selectedTarget)
             : await this.resolveTarget(parsed.input);
         if (recovery && target !== selectedTarget) {
           throw mismatch();
@@ -448,7 +452,7 @@ export class VisitorAccessService {
         }
         const key = visitorTargetKey(target);
         const previous = await store.lookup(key);
-        if (recovery && previous?.grantId !== recovery.grantId) {
+        if (renewal && previous?.grantId !== renewal.grantId) {
           throw new VisitorAccessError(
             "The selected invitation no longer matches this recipient. No changes were made. Review the visitor list before renewing.",
           );
@@ -547,8 +551,10 @@ export class VisitorAccessService {
   private async renewalTarget(
     store: Pick<PluginStateKeyedStore<VisitorGrant>, "entries">,
     grantId: string,
+    selectedTarget?: VisitorTarget,
   ) {
-    const grant = this.selectInvitation(await store.entries(), grantId, "renew")[0]?.value;
+    const grant = this.selectInvitation(await store.entries(), grantId, "renew", selectedTarget)[0]
+      ?.value;
     if (!grant) {
       throw new VisitorAccessError("This invitation no longer exists. Refresh the visitor list.");
     }
@@ -559,11 +565,20 @@ export class VisitorAccessService {
     entries: Awaited<ReturnType<PluginStateKeyedStore<VisitorGrant>["entries"]>>,
     grantId: string,
     action: "renew" | "cancel",
+    selectedTarget?: VisitorTarget,
   ) {
     const selected = entries.filter(({ value }) => value.grantId === grantId);
     if (selected.length > 1) {
       throw new VisitorAmbiguousGrantError(
         `Multiple invitations have that grantId. List visitors and ${action} by an exact target.`,
+      );
+    }
+    if (
+      selectedTarget !== undefined &&
+      (selected.length !== 1 || visitorGrantTarget(selected[0]!.value) !== selectedTarget)
+    ) {
+      throw new VisitorAccessError(
+        "The selected invitation no longer matches this recipient. No changes were made. Review the visitor list before trying again.",
       );
     }
     return selected;
@@ -572,12 +587,16 @@ export class VisitorAccessService {
   revoke(
     raw: unknown,
     assertCurrent: () => void,
+    selectedRecipient?: VisitorRecipient,
   ): Promise<{ text: string; details: VisitorRevokeDetails }> {
     return this.serialize(async () => {
       let mutationStarted = false;
       try {
         const store = this.actionStore(assertCurrent);
         const input = parseVisitorInput(revokeSchema, raw);
+        if (selectedRecipient && !input.grantId) {
+          throw new VisitorAccessError("Select one invitation to revoke.");
+        }
         if (
           (input.profileId || input.grantId) &&
           Object.values(input).filter((value) => value !== undefined).length !== 1
@@ -620,7 +639,12 @@ export class VisitorAccessService {
               ({ value }) => access?.profileId(visitorGrantTarget(value)) === profile.id,
             )
           : input.grantId
-            ? this.selectInvitation(entries, input.grantId, "cancel")
+            ? this.selectInvitation(
+                entries,
+                input.grantId,
+                "cancel",
+                selectedRecipient ? recipientTarget(selectedRecipient) : undefined,
+              )
             : entries.filter(
                 ({ key }) => directTarget !== undefined && key === visitorTargetKey(directTarget),
               );

@@ -12,14 +12,15 @@ import {
   visitorAdminAvailable as available,
   type VisitorOperations,
   type VisitorOperationState,
+  type VisitorMutationRejection,
 } from "./control-ui-operations.js";
-import type { VisitorRenewalRecipient } from "./visitor-input.js";
+import type { VisitorRecipient } from "./visitor-input.js";
 import "./control-ui.css";
 
 type Grant = VisitorInventory["grants"][number];
 type InviteDraft = {
   grantId: string;
-  selectedRecipient: VisitorRenewalRecipient;
+  selectedRecipient: VisitorRecipient;
   forever: boolean;
   days: string;
   note: string;
@@ -31,7 +32,7 @@ function target(row: VisitorInventory["unmanaged"][number]) {
   return row.email ?? "GitHub account " + row.githubAccountId;
 }
 
-function grantRecipient(grant: Grant): VisitorRenewalRecipient | undefined {
+function grantRecipient(grant: Grant): VisitorRecipient | undefined {
   return grant.email
     ? { email: grant.email }
     : typeof grant.githubAccountId === "number"
@@ -39,7 +40,7 @@ function grantRecipient(grant: Grant): VisitorRenewalRecipient | undefined {
       : undefined;
 }
 
-function recipientLabel(recipient: VisitorRenewalRecipient) {
+function recipientLabel(recipient: VisitorRecipient) {
   return "email" in recipient ? recipient.email : "GitHub account " + recipient.githubAccountId;
 }
 
@@ -71,14 +72,18 @@ function Visitors(props: {
   const disabled = () => busy() || !props.connected;
   const completion = createMemo(() => props.operation().completion);
   const recovery = () => props.operation().recovery;
-  const ambiguous = () => {
-    const result = completion();
-    return result?.kind === "rejected" && result.reason === "ambiguous_grant";
-  };
+  const [rejection, setRejection] = createSignal<VisitorMutationRejection>();
+  const ambiguous = () => rejection()?.reason === "ambiguous_grant";
   const [readFailure, setReadFailure] = createSignal("");
   const failure = () => {
     const result = completion();
-    return readFailure() || (result?.kind === "rejected" ? result.message : "");
+    return (
+      readFailure() ||
+      rejection()?.message ||
+      (result?.kind === "rejected"
+        ? "No changes were made. Select an invitation from the visitor list to start again."
+        : "")
+    );
   };
   const writeFailure = () => {
     const current = recovery();
@@ -155,6 +160,7 @@ function Visitors(props: {
     if (actionsDisabled() || !props.operations.beginAction()) {
       return;
     }
+    setRejection(undefined);
     setIntent(next);
     setGithub(
       next.action === "invite" &&
@@ -209,6 +215,7 @@ function Visitors(props: {
         : { grantId: selected.grant.grantId, selectedRecipient: grantRecipient(selected.grant) });
     setCopyNotice("");
     setReadFailure("");
+    setRejection(undefined);
     const result = await props.operations.run({
       action: renewal ? "renew" : selected.action,
       label: renewal
@@ -221,7 +228,7 @@ function Visitors(props: {
         : {}),
       params:
         selected.action === "revoke"
-          ? { grantId: selected.grant.grantId }
+          ? { grantId: selected.grant.grantId, selectedRecipient: grantRecipient(selected.grant) }
           : {
               ...(selected.action === "invite"
                 ? {
@@ -230,17 +237,20 @@ function Visitors(props: {
                       : {}),
                     [github() ? "github" : "email"]: (formText(data, "identity") ?? "").trim(),
                   }
-                : { grantId: selected.grant.grantId }),
+                : {
+                    grantId: selected.grant.grantId,
+                    selectedRecipient: grantRecipient(selected.grant),
+                  }),
               ...(forever() ? { forever: true } : { days: Number(formText(data, "days")) }),
               ...(note ? { note } : {}),
             },
     });
-    if (
-      props.current() &&
-      intent() === selected &&
-      (result?.kind === "invitation" || result?.kind === "revocation")
-    ) {
-      dialog.close();
+    if (props.current() && intent() === selected) {
+      if (result?.kind === "rejected") {
+        setRejection(result);
+      } else if (result?.kind === "invitation" || result?.kind === "revocation") {
+        dialog.close();
+      }
     }
   }
 
@@ -439,6 +449,7 @@ function Visitors(props: {
         }}
         onClose={() => {
           if (!dialog.open) {
+            setRejection(undefined);
             setIntent(undefined);
           }
         }}

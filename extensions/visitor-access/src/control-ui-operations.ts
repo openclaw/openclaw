@@ -1,19 +1,25 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import type { VisitorInventory } from "./admin.js";
 import type { VisitorInviteDetails, VisitorRevokeDetails } from "./tool-results.js";
-import type { VisitorRenewalRecipient } from "./visitor-input.js";
+import type { VisitorRecipient } from "./visitor-input.js";
 
 type Recovery = {
   message: string;
   grantId?: string;
-  selectedRecipient?: VisitorRenewalRecipient;
+  selectedRecipient?: VisitorRecipient;
   phase: "refresh" | "locate" | "ready";
+};
+
+export type VisitorMutationRejection = {
+  kind: "rejected";
+  message: string;
+  reason?: "ambiguous_grant";
 };
 
 type Completion =
   | { kind: "invitation"; result: VisitorInviteDetails }
   | { kind: "revocation"; notice: string }
-  | { kind: "rejected"; message: string; reason?: "ambiguous_grant" }
+  | VisitorMutationRejection
   | { kind: "uncertain" };
 
 type Cancellation = {
@@ -24,7 +30,7 @@ type Cancellation = {
 
 export type VisitorOperationState = {
   pending: boolean;
-  completion?: Completion;
+  completion?: Exclude<Completion, VisitorMutationRejection> | { kind: "rejected" };
   recovery?: Recovery;
 };
 
@@ -120,7 +126,7 @@ export function createVisitorOperations(host: ControlUiHost) {
       params: Record<string, unknown>;
       label: string;
       grantId?: string;
-      selectedRecipient?: VisitorRenewalRecipient;
+      selectedRecipient?: VisitorRecipient;
     }): Promise<Completion | undefined> {
       if (!current() || !host.connection.connected || state.pending || state.recovery) {
         return undefined;
@@ -179,7 +185,10 @@ export function createVisitorOperations(host: ControlUiHost) {
         }
       }
       if (current()) {
-        publish({ pending: false, completion });
+        publish({
+          pending: false,
+          completion: completion.kind === "rejected" ? { kind: "rejected" } : completion,
+        });
         return completion;
       }
       return undefined;

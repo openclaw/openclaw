@@ -387,6 +387,95 @@ suite.define(() => {
     });
   });
 
+  it.each(["review list", "Escape", "leave before reply", "leave after reply"] as const)(
+    "retires dialog-only renewal guidance on %s",
+    async (exit) => {
+      await suite.withPage({ viewport }, async ({ page }) => {
+        const gateway = await installNativePluginMockGateway(page, {
+          ...scenario,
+          operatorScopes: ["operator.admin"],
+          methodResponses: {
+            [list]: inventory,
+            [invite]: { ...invitation, outcome: "invited" },
+            "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
+        await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+        const openVisitors = async () => {
+          const pages = await openSidebarPages(page);
+          await pages.getByRole("link", { name: "Visitors", exact: true }).click();
+        };
+        const leave = async () => {
+          await page.goBack();
+          await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+        };
+        await openVisitors();
+        const surface = page.locator(".visitor-admin");
+        const button = (name: string) => surface.getByRole("button", { name, exact: true });
+        const message =
+          "Multiple invitations have that grantId. No changes were made. Choose Invite visitor and enter the exact email or GitHub account to renew one recipient.";
+        await button("Renew").click();
+        await surface.getByLabel("Days from now").fill("21");
+        const pending = await gateway.deferNext(renew);
+        await button("Confirm renewal").click();
+        await gateway.waitForRequest(renew, { after: pending });
+        if (exit === "leave before reply") {
+          await leave();
+        }
+        await gateway.rejectDeferred(renew, {
+          code: "INVALID_REQUEST",
+          message,
+          details: { mutationAccepted: false, reason: "ambiguous_grant" },
+        });
+        if (exit === "leave before reply") {
+          await openVisitors();
+        } else {
+          await surface.getByRole("dialog").getByText(message, { exact: true }).waitFor();
+          if (exit === "review list") {
+            await button("Review visitor list").click();
+          } else if (exit === "Escape") {
+            await page.keyboard.press("Escape");
+          } else {
+            await leave();
+            await openVisitors();
+          }
+        }
+        await surface.getByRole("dialog").waitFor({ state: "hidden" });
+        await surface
+          .getByRole("alert")
+          .getByText(
+            "No changes were made. Select an invitation from the visitor list to start again.",
+            { exact: true },
+          )
+          .waitFor();
+        expect(await surface.getByText(message, { exact: true }).count()).toBe(0);
+        await button("Refresh").click();
+        await expect.poll(() => button("Renew").isEnabled()).toBe(true);
+        expect(await surface.getByText(message, { exact: true }).count()).toBe(0);
+        expect((await gateway.getRequests(renew))[0]?.params).toEqual({
+          grantId,
+          selectedRecipient: { githubAccountId: 42 },
+          days: 21,
+        });
+        expect(await gateway.getRequests(renew)).toHaveLength(1);
+        expect(await gateway.getRequests(invite)).toHaveLength(0);
+        await button("Invite visitor").click();
+        await surface.getByRole("heading", { name: "Invite visitor", exact: true }).waitFor();
+        expect(await surface.getByLabel("Invite by").isEnabled()).toBe(true);
+        expect(await surface.getByLabel("Days from now").inputValue()).toBe("14");
+        expect(await surface.getByText(/No changes were made/).count()).toBe(0);
+        await surface.getByLabel("Sign-in email").fill("new@example.test");
+        await button("Create invitation").click();
+        await surface.getByText("Invitation ready", { exact: true }).waitFor();
+        expect((await gateway.getRequests(invite))[0]?.params).toEqual({
+          email: "new@example.test",
+          days: 14,
+        });
+      });
+    },
+  );
+
   it("leaves refused cancellation safely and keeps an unmarked outcome uncertain", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await installNativePluginMockGateway(page, {
@@ -720,7 +809,11 @@ suite.define(() => {
           .waitFor();
         await surface.getByRole("combobox", { name: "Expiry" }).selectOption("forever");
         await button("Confirm renewal").click();
-        expect((await gateway.waitForRequest(renew)).params).toEqual({ grantId, forever: true });
+        expect((await gateway.waitForRequest(renew)).params).toEqual({
+          grantId,
+          selectedRecipient: { githubAccountId: 42 },
+          forever: true,
+        });
         await surface.getByText("Invitation renewed").waitFor();
         await button("Revoke").click();
         await surface
@@ -731,7 +824,10 @@ suite.define(() => {
         expect(await gateway.getRequests(revoke)).toHaveLength(0);
         await button("Revoke").click();
         await button("Revoke invitation").click();
-        expect((await gateway.waitForRequest(revoke)).params).toEqual({ grantId });
+        expect((await gateway.waitForRequest(revoke)).params).toEqual({
+          grantId,
+          selectedRecipient: { githubAccountId: 42 },
+        });
         await surface.getByText(/Invitation revoked.*worker placement.*Stop or reclaim/).waitFor();
         await button("Invite visitor").click();
         await surface.getByLabel("Sign-in email").fill("private@example.test");

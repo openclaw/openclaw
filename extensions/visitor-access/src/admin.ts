@@ -1,5 +1,4 @@
 import { getGatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
-import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import type { VisitorAccessConfig } from "./config.js";
 import {
@@ -8,13 +7,12 @@ import {
   VisitorMutationRejected,
 } from "./errors.js";
 import { visitorRuntimeStore, type VisitorRuntime } from "./runtime.js";
-import { grantIdSchema } from "./visitor-input.js";
+import { invitationSelectionSchema } from "./visitor-input.js";
 import type { VisitorInventoryDetails } from "./visitor-list.js";
 import { visitorStopRecovery } from "./visitors.js";
 
 type Limits = Pick<VisitorAccessConfig, "maxVisitors" | "defaultTtlDays">;
 export type VisitorInventory = VisitorInventoryDetails & Limits;
-const cancellation = z.strictObject({ grantId: grantIdSchema });
 
 export function registerVisitorAdmin(
   api: Pick<OpenClawPluginApi, "registerGatewayMethod">,
@@ -51,13 +49,17 @@ export function registerVisitorAdmin(
             });
             respond(true, { ...details, ...readLimits() } satisfies VisitorInventory);
           } else if (operation === "revoke") {
-            const input = cancellation.safeParse(params);
+            const input = invitationSelectionSchema.safeParse(params);
             if (!input.success) {
               throw new VisitorMutationRejected(
                 new VisitorAccessError("Select one invitation to revoke."),
               );
             }
-            const { details } = await service.revoke(input.data, assertCurrent);
+            const { details } = await service.revoke(
+              { grantId: input.data.grantId },
+              assertCurrent,
+              input.data.selectedRecipient,
+            );
             respond(true, {
               outcome: details.outcome,
               stop: details.stop.status,

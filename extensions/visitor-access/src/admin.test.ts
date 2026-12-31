@@ -118,7 +118,7 @@ it.each([
     const original = fixture.grants.get(email)!;
     readInviter.mockResolvedValue(invitedBy);
     for (const [action, params] of [
-      ["renew", { grantId: original.grantId, days: 21 }],
+      ["renew", { grantId: original.grantId, selectedRecipient: { email }, days: 21 }],
       ["invite", { email, days: 21 }],
     ] as const) {
       expect(await call(action, params)).toMatchObject([
@@ -135,7 +135,15 @@ it.each([
       });
     }
     for (const [action, params] of [
-      ["renew", { grantId: original.grantId, days: 21, note: "Replacement note" }],
+      [
+        "renew",
+        {
+          grantId: original.grantId,
+          selectedRecipient: { email },
+          days: 21,
+          note: "Replacement note",
+        },
+      ],
       ["invite", { email, days: 21, note: "Replacement note" }],
     ] as const) {
       expect(await call(action, params)).toMatchObject([
@@ -153,7 +161,14 @@ it.each([
         expect(stored).not.toHaveProperty("invitedBy");
       }
     }
-    expect(await call("renew", { grantId: original.grantId, days: 21, note: "" })).toMatchObject([
+    expect(
+      await call("renew", {
+        grantId: original.grantId,
+        selectedRecipient: { email },
+        days: 21,
+        note: "",
+      }),
+    ).toMatchObject([
       true,
       { noteStored: false, invitationText: expect.not.stringContaining("Note from") },
     ]);
@@ -201,6 +216,7 @@ it("rejects ambiguous grant selections before effects and renews only a unique t
   for (const operation of ["renew", "revoke"]) {
     const result = await call(operation, {
       grantId,
+      selectedRecipient: { email: "first@example.test" },
       ...(operation === "renew" ? { days: 21 } : {}),
     });
     expect(result).toMatchObject([
@@ -223,13 +239,17 @@ it("rejects ambiguous grant selections before effects and renews only a unique t
     }
   }
   expect(
-    await call("renew", { grantId: "44c676d8-f01f-4329-a1b6-86fe167b6091", days: 21 }),
+    await call("renew", {
+      grantId: "44c676d8-f01f-4329-a1b6-86fe167b6091",
+      selectedRecipient: { email: "missing@example.test" },
+      days: 21,
+    }),
   ).toMatchObject([
     false,
     undefined,
     {
       code: "INVALID_REQUEST",
-      message: expect.stringContaining("no longer exists"),
+      message: expect.stringContaining("no longer matches"),
       details: { mutationAccepted: false },
     },
   ]);
@@ -239,7 +259,13 @@ it("rejects ambiguous grant selections before effects and renews only a unique t
   expect(fixture.terminateGrant).not.toHaveBeenCalled();
   expect(fixture.fetcher).not.toHaveBeenCalled();
 
-  expect(await call("renew", { grantId: unique, days: 21 })).toMatchObject([
+  expect(
+    await call("renew", {
+      grantId: unique,
+      selectedRecipient: { email: "control@example.test" },
+      days: 21,
+    }),
+  ).toMatchObject([
     true,
     {
       grantId: unique,
@@ -252,6 +278,93 @@ it("rejects ambiguous grant selections before effects and renews only a unique t
   expect(register).toHaveBeenCalledTimes(1);
   expect(remove).not.toHaveBeenCalled();
 });
+
+it.each([
+  { operation: "renew", selected: "email" },
+  { operation: "revoke", selected: "email" },
+  { operation: "renew", selected: "github" },
+  { operation: "revoke", selected: "github" },
+] as const)(
+  "keeps $operation bound when the selected $selected invitation disappears",
+  async ({ operation, selected }) => {
+    const grantId = "808851c2-3699-44a8-868a-858846c17da6";
+    const replacementId = "20a8296d-4771-4c81-aa92-12245e6038a4";
+    const email = "selected@example.test";
+    const selectedRecipient = selected === "email" ? { email } : { githubAccountId: 42 };
+    const remainingRecipient = selected === "email" ? { githubAccountId: 42 } : { email };
+    const selectedKey = selected === "email" ? email : "github:42";
+    const remainingKey = selected === "email" ? "github:42" : email;
+    const grants = [
+      visitorGrant(email, { grantId, expiresAt: NOW + (selected === "email" ? 1 : 7) * DAY_MS }),
+      visitorGrant(42, { grantId, expiresAt: NOW + (selected === "github" ? 1 : 7) * DAY_MS }),
+      visitorGrant("independent@example.test", { expiresAt: NOW + 7 * DAY_MS }),
+    ];
+    const { fixture, call } = setup({
+      grants,
+      emails: [email, "independent@example.test"],
+      githubAccountIds: [42],
+    });
+    await fixture.service.initialize();
+    expect(await call("list")).toMatchObject([
+      true,
+      {
+        grants: expect.arrayContaining([
+          expect.objectContaining({ grantId, ...selectedRecipient }),
+          expect.objectContaining({ grantId, ...remainingRecipient }),
+        ]),
+      },
+    ]);
+    vi.setSystemTime(NOW + 2 * DAY_MS);
+    await fixture.service.sweep();
+    expect(fixture.grants.has(selectedKey)).toBe(false);
+    const afterSweep = structuredClone([...fixture.grants]);
+    const register = vi.spyOn(fixture.store, "register");
+    const remove = vi.spyOn(fixture.store, "delete");
+    fixture.fetcher.mockClear();
+    fixture.terminateGrant.mockClear();
+    const options =
+      operation === "renew" ? { days: 21, note: "Do not carry to another invitation" } : {};
+    for (const binding of [{}, { selectedRecipient }]) {
+      expect(await call(operation, { grantId, ...options, ...binding })).toMatchObject([
+        false,
+        undefined,
+        { code: "INVALID_REQUEST", details: { mutationAccepted: false } },
+      ]);
+      expect([...fixture.grants]).toEqual(afterSweep);
+    }
+    const replacementFields = {
+      grantId: replacementId,
+      expiresAt: NOW + 7 * DAY_MS,
+      note: "Replacement note",
+    };
+    const replacement =
+      selected === "email"
+        ? visitorGrant(email, replacementFields)
+        : visitorGrant(42, replacementFields);
+    fixture.grants.set(selectedKey, replacement);
+    expect(await call(operation, { grantId, selectedRecipient, ...options })).toMatchObject([
+      false,
+      undefined,
+      { details: { mutationAccepted: false } },
+    ]);
+    expect(fixture.grants.get(selectedKey)).toEqual(replacement);
+    expect(fixture.grants.get(remainingKey)).toEqual(grants[selected === "email" ? 1 : 0]);
+    expect(register).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(fixture.fetcher).not.toHaveBeenCalled();
+    expect(fixture.terminateGrant).not.toHaveBeenCalled();
+    expect(
+      await call(operation, { grantId, selectedRecipient: remainingRecipient, ...options }),
+    ).toMatchObject([true, { outcome: operation === "renew" ? "renewed" : "revoked" }]);
+    expect(fixture.grants.get(selectedKey)).toEqual(replacement);
+    expect(fixture.grants.get("independent@example.test")).toEqual(grants[2]);
+    if (operation === "renew") {
+      expect(fixture.grants.get(remainingKey)?.expiresAt).toBe(NOW + 23 * DAY_MS);
+    } else {
+      expect(fixture.grants.has(remainingKey)).toBe(false);
+    }
+  },
+);
 
 it("binds renewal recovery to the selected recipient and original grant", async () => {
   const grantId = "808851c2-3699-44a8-868a-858846c17da6";
@@ -402,7 +515,9 @@ it("certifies revocation refusal only before effects", async () => {
   await fixture.service.initialize();
   fixture.fetcher.mockClear();
   vi.spyOn(fixture.store, "entries").mockRejectedValueOnce(new Error("Inventory unavailable"));
-  expect(await call("revoke", { grantId: grant.grantId })).toMatchObject([
+  expect(
+    await call("revoke", { grantId: grant.grantId, selectedRecipient: { email: grant.email } }),
+  ).toMatchObject([
     false,
     undefined,
     { code: "UNAVAILABLE", details: { mutationAccepted: false } },
@@ -415,7 +530,10 @@ it("certifies revocation refusal only before effects", async () => {
   expect(fixture.grants.get(grant.email)).toEqual(grant);
   expect(fixture.fetcher).not.toHaveBeenCalled();
   fixture.cloudflare.loseWriteResponse = true;
-  const result = await call("revoke", { grantId: grant.grantId });
+  const result = await call("revoke", {
+    grantId: grant.grantId,
+    selectedRecipient: { email: grant.email },
+  });
   expect(result[0]).toBe(false);
   expect(result[2]).not.toHaveProperty("details");
   expect(fixture.grants.get(grant.email)?.expiresAt).toBe(NOW);
@@ -459,7 +577,9 @@ it("renews and revokes exactly the listed GitHub grant without resolving a login
       ],
     },
   ]);
-  expect(await call("renew", { grantId, days: 7 })).toMatchObject([
+  expect(
+    await call("renew", { grantId, selectedRecipient: { githubAccountId: 42 }, days: 7 }),
+  ).toMatchObject([
     true,
     {
       outcome: "renewed",
@@ -471,7 +591,9 @@ it("renews and revokes exactly the listed GitHub grant without resolving a login
     },
   ]);
   fixture.setProfiles([{ id: "river", emails: [], githubIdentity: { login: "river-new" } }]);
-  expect(await call("renew", { grantId, days: 8 })).toMatchObject([
+  expect(
+    await call("renew", { grantId, selectedRecipient: { githubAccountId: 42 }, days: 8 }),
+  ).toMatchObject([
     true,
     {
       grantId,
@@ -485,7 +607,7 @@ it("renews and revokes exactly the listed GitHub grant without resolving a login
   ]);
   expect(fixture.resolveGitHubAccount).toHaveBeenCalledTimes(1);
   fixture.terminateGrant.mockResolvedValue({ status: "unconfirmed", workerIds: ["worker-a"] });
-  expect(await call("revoke", { grantId })).toEqual([
+  expect(await call("revoke", { grantId, selectedRecipient: { githubAccountId: 42 } })).toEqual([
     true,
     {
       outcome: "revoked",
@@ -493,10 +615,8 @@ it("renews and revokes exactly the listed GitHub grant without resolving a login
       recovery: expect.stringMatching(/worker-a.*worker placement.*Stop or reclaim/),
     },
   ]);
-  expect(await call("renew", { grantId, forever: true })).toMatchObject([
-    false,
-    undefined,
-    { message: expect.stringContaining("no longer exists") },
-  ]);
+  expect(
+    await call("renew", { grantId, selectedRecipient: { githubAccountId: 42 }, forever: true }),
+  ).toMatchObject([false, undefined, { message: expect.stringContaining("no longer matches") }]);
   expect(fixture.targets()).toEqual([]);
 });

@@ -27,22 +27,18 @@ const invitationOptions = {
   forever: z.boolean().optional(),
   note: visitorNoteSchema.optional(),
 };
-const renewalRecipientSchema = z.union([
+const recipientSchema = z.union([
   z.strictObject({ email: emailSchema }),
   z.strictObject({ githubAccountId: z.number().int().positive().safe() }),
 ]);
-export type VisitorRenewalRecipient = z.infer<typeof renewalRecipientSchema>;
-export const renewalSchema = z.union([
-  z.strictObject({ grantId: z.uuid(), ...invitationOptions }),
-  z
-    .strictObject({
-      grantId: z.uuid(),
-      selectedRecipient: renewalRecipientSchema,
-      ...identityFields,
-      ...invitationOptions,
-    })
-    .refine((input) => (input.email !== undefined) !== (input.github !== undefined)),
-]);
+export type VisitorRecipient = z.infer<typeof recipientSchema>;
+export const invitationSelectionSchema = z.strictObject({
+  grantId: z.uuid(),
+  selectedRecipient: recipientSchema,
+});
+export const renewalSchema = invitationSelectionSchema
+  .extend({ ...identityFields, ...invitationOptions })
+  .refine((input) => input.email === undefined || input.github === undefined);
 export type VisitorRenewalInput = z.infer<typeof renewalSchema>;
 export const inviteSchema = z
   .strictObject({ ...identityFields, ...invitationOptions })

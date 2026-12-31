@@ -171,7 +171,12 @@ describe("visitor-access.welcome.ensure", () => {
       });
       const h = await welcomeHarness([grant]);
       const renewal = await h.fixture.service.invite(
-        { grantId: grant.grantId, days: 21, ...(note === undefined ? {} : { note }) },
+        {
+          grantId: grant.grantId,
+          selectedRecipient: { email: EMAIL },
+          days: 21,
+          ...(note === undefined ? {} : { note }),
+        },
         { ...h.fixture.authority, invitedBy: actor },
         "renew",
         { preserveInviterOnRenewal: true },

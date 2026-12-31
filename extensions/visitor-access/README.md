@@ -124,7 +124,15 @@ Entering a replacement note attributes it to the current verified administrator,
 or uses neutral wording when no author profile is available; it never credits
 the previous inviter for replacement text.
 **Revoke** ends just the selected invitation, not other grants or staff access.
-Both actions require confirmation. If stored invitations share a grant ID, renewal
+Both actions require confirmation and bind the original grant ID to the selected
+canonical email or stable GitHub account ID. The service checks that pair when
+the serialized action runs, before any changes. If the selected invitation has
+expired, disappeared, or been replaced, refresh and select it again; a remaining
+invitation with the same ID is not a substitute. This preserves the exact
+invitation and independent-access intent of [#162207](https://github.com/openclaw/openclaw/pull/162207).
+Existing agent-tool selectors keep their documented scope.
+
+If stored invitations share a grant ID, renewal
 and revocation refuse that ambiguous selection before changing anything. The page
 reports that no changes were made instead of treating the refusal as an uncertain
 write. For renewal, choose **Invite visitor** in the refusal to open
@@ -134,7 +142,11 @@ that same account, then explicitly confirm the renewal. The service verifies the
 canonical email or stable GitHub account ID before any write and rejects a
 changed recipient, recipient kind, or replaced invitation. Recovery never falls
 back to an ordinary invite; cancel it and start **Invite visitor** separately
-when you intend to invite someone else.
+when you intend to invite someone else. Leaving a refusal dialog discards its
+dialog-only instructions. The visitor list reports only that no changes were
+made and asks you to select an invitation again; it does not direct you to an
+unbound invitation as a renewal retry. Pending or uncertain writes remain with
+the active account until their outcomes can be inspected.
 
 For cancellation, use a unique `grantId` to select one invitation. For an email
 target, `visitor_revoke` with an explicit `email` selects that email without
