@@ -1,13 +1,8 @@
-import os from "node:os";
-import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { resolveStateDir } from "../config/paths.js";
-import { resolveConfigDir } from "../infra/config-dir.js";
-import { loadGlobalRuntimeDotEnvFilesAsyncCore } from "../infra/dotenv-global-core.js";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
-import { realpathOrResolve } from "../infra/path-existence.js";
 import { formatPortDiagnostics } from "../infra/ports-format.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { probePortUsage } from "../infra/ports-probe.js";
@@ -357,23 +352,6 @@ export async function stopLaunchAgent({
   );
 }
 
-async function usesLaunchAgentStateDir(env: GatewayServiceEnv): Promise<boolean> {
-  const command = await readLaunchAgentProgramArguments(env);
-  if (!command) {
-    return false;
-  }
-  const service = { HOME: os.userInfo().homedir, ...command.environment };
-  await loadGlobalRuntimeDotEnvFilesAsyncCore({
-    env: service,
-    stateEnvPath: path.join(resolveStateDir(service), ".env"),
-    additionalEnvPaths: [path.join(resolveConfigDir(service), ".env")],
-  });
-  return (
-    (await realpathOrResolve(resolveStateDir(service))) ===
-    (await realpathOrResolve(resolveStateDir(env)))
-  );
-}
-
 export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
   const serviceEnv = process.env as GatewayServiceEnv;
   const domain = resolveLaunchAgentGuiDomain();
@@ -383,7 +361,7 @@ export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
     return false;
   }
   const ownPid = process.env.OPENCLAW_LAUNCHER_IPC === "1" ? process.ppid : process.pid;
-  if (servicePid !== ownPid && !(await usesLaunchAgentStateDir(serviceEnv))) {
+  if (servicePid !== ownPid && !normalizeOptionalString(process.env.OPENCLAW_WRAPPER)) {
     return false;
   }
   const serviceTarget = `${domain}/${label}`;
