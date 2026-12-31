@@ -1170,6 +1170,12 @@ extension OpenClawChatView {
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(Text(verbatim: item.summary))
             }
+        case let .sentMessages(sent):
+            VStack(alignment: .leading, spacing: Layout.messageSpacing * 3) {
+                ForEach(sent.items) { item in
+                    self.sentMessage(item)
+                }
+            }
         case let .delegatedActivity(activity):
             ChatDelegatedActivityRow(activity: activity, viewModel: self.viewModel)
         #else
@@ -1457,6 +1463,33 @@ extension OpenClawChatView {
     }
 
     #if os(iOS)
+    private func sentMessage(_ item: ChatTranscriptRow.SentMessages.Item) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ChatForwardedAttributionLine(
+                source: self.viewModel.recipient(of: item.sent),
+                sharingChanges: self.viewModel.forwardedSharingChanges,
+                showsAssistantAvatar: false)
+            ChatMessageBubble(
+                message: item.message,
+                style: self.style,
+                markdownVariant: self.markdownVariant,
+                displayOptions: self.displayOptions,
+                showsAssistantAvatar: false,
+                contextWindowTokens: nil,
+                userMessageExpanded: self.expandedUserMessageIDs.contains(item.id),
+                onToggleUserMessageExpanded: { self.expandedUserMessageIDs.formSymmetricDifference([item.id]) },
+                inlineWidgetScope: self.inlineWidgetScope,
+                mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                .environment(\.openClawChatForwardedRun, true)
+            if let uncertainty = item.sent.uncertainty {
+                Text(verbatim: uncertainty)
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(OpenClawChatTheme.placeholder)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func shownMessage(_ msg: OpenClawChatMessage) -> OpenClawChatMessage {
         msg.presentingYouTubeEmbeds(
             restoredFromCache: self.viewModel.isShowingCachedTranscript || self.viewModel
