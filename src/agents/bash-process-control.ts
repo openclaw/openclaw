@@ -179,8 +179,6 @@ async function drainExecSessions(
       .filter((session) => !session.adopted && !unconfirmed.includes(session))
       .map(waitForExecSession),
   );
-  // A launcher can publish its cleanup handle while we wait for finalization.
-  // Adopted sessions cannot hand off again, so one additional snapshot suffices.
   if (matchesAdoption && !failures.length && accepted.some((session) => !session.adopted)) {
     const captured = new Set(sessions);
     await stop(

@@ -271,7 +271,6 @@ export async function prepareLocalSandboxWorkspace(params: {
           { provision: true, signal },
         );
       },
-      // Only existing cleanup handles may outlive the execution projection.
       retainCleanup: retainOwner,
       probeCleanup: async (run: () => Promise<boolean>) => {
         const release = retainOwner();
@@ -347,8 +346,6 @@ export function bindLocalSandboxWorkspace(
       const cleanup = prepareCleanup(env);
       const survivors = getSandboxSurvivors(cleanup);
       const probe = survivors?.probe;
-      // The backend can finish before the projection checkpoints final writes.
-      // Retry under the same cleanup lease without signaling the group again.
       let adopted = false;
       let groupFinished = false;
       let settlement: Promise<void> | undefined;
@@ -375,7 +372,6 @@ export function bindLocalSandboxWorkspace(
                     (await (projection.probeCleanup
                       ? projection.probeCleanup(probe)
                       : projection.provision(probe)));
-                  // The launcher checkpoints its own writes. Only adopted children need another checkpoint.
                   if (adopted && !running) {
                     groupFinished = true;
                   }

@@ -13,11 +13,7 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { createStubChildAdapter } from "../process/supervisor/supervisor.test-support.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import {
-  captureExecRequestCancellation,
-  drainAgentExecProcesses,
-  stopSessionExecProcesses,
-} from "./bash-process-control.js";
+import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -657,7 +653,6 @@ it.each([
       expect(await status()).toBe("failed");
     }
     if (survives) {
-      // Backgrounded launchers report through their output instead of warnings.
       const notice = mode === "early retry" ? result.aggregated : warnings.join(" ");
       expect(notice).toContain(groups[0]!.id);
       if (mode === "no process") {

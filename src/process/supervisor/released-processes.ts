@@ -199,8 +199,6 @@ export function registerSandboxStop(stop: () => Promise<StopOutcome>) {
   return () => sandboxStops.delete(stop);
 }
 
-// Shutdown snapshots registrations. Keep a captured drain attached across adoption,
-// joining any request Stop already running on the newly published group.
 export function registerPendingSandboxStop(stopParent: () => Promise<StopOutcome>) {
   const handoff = createDeferredCore<StopOutcome>();
   let draining = false;

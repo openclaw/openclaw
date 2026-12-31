@@ -522,7 +522,6 @@ export async function runExecProcess({
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
       }
-      // A failed early stop still needs an owner until extinction is confirmed.
       const earlyTermination = sandboxTermination ? await sandboxTermination : undefined;
       if (
         !session.independentService &&
@@ -545,7 +544,6 @@ export async function runExecProcess({
             return release;
           },
           (result) => {
-            // A Stop first requested during artifact cleanup is not covered by this probe.
             sandboxTerminationHandled = sandboxTermination !== undefined;
             releasePendingStop?.(result);
             releasePendingStop = undefined;

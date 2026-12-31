@@ -164,7 +164,6 @@ export interface ProcessSession {
   independentService?: true;
   accessLossOwners?: readonly ExecRequestOwner[];
   wakeOwners?: readonly ExecRequestOwner[];
-  /** Sandbox processes that outlived this launcher; Stop is confirmed only once they exit. */
   survivorGroup?: ProcessSession;
   adopted?: {
     launcherStartedAt?: number;

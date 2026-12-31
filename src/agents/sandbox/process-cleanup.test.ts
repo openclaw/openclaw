@@ -50,7 +50,6 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
         writeFileSync(join(cwd, "proc/123/environ"), `OTHER=value\0${args[0]}\0`);
         mkdirSync(join(cwd, "proc/456"));
         writeFileSync(join(cwd, "proc/456/environ"), `${neighbor(args[0]!)}\0`);
-        // Root bypasses mode 000. Run the shell as an unprivileged fixture owner.
         const uid = process.getuid?.() === 0 ? 65534 : undefined;
         if (uid !== undefined) {
           chownSync(cwd, uid, uid);
@@ -104,7 +103,6 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
   ])("finds and stops only marked processes without %s", async (_, available) => {
     const { cleanup, signals } = fixture(
       `PATH=/nonexistent\n${available}`,
-      // Builtins match the unique marker as a substring, so use another command's marker.
       (marker) => `${marker.slice(0, -1)}_`,
     );
     await expect(cleanup[sandboxSurvivors]!.probe()).resolves.toBe(true);

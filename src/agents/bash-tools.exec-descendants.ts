@@ -41,7 +41,6 @@ export async function settleSandboxDescendants(
   let uncertain = earlyStopFailed;
   try {
     if (!(await probe())) {
-      // Stop may have started during this probe, after earlyStopFailed was sampled.
       onSettled("stopped");
       return outcome;
     }
@@ -52,7 +51,6 @@ export async function settleSandboxDescendants(
     if ((await stopParent()).status === "stopped") {
       return outcome;
     }
-    // Keep a retryable process handle when parent cleanup could not confirm extinction.
     uncertain = true;
   }
   const group = adoptSandboxGroup(session, probe, terminate, handOff());

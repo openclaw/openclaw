@@ -1,5 +1,3 @@
-// Internal to container cleanup and its managed-workspace wrapper. Do not extend
-// the public SandboxBackendHandle contract for this implementation detail.
 export const sandboxSurvivors = Symbol("sandboxSurvivors");
 
 export type SandboxSurvivors = {

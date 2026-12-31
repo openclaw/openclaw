@@ -39,7 +39,6 @@ it.each([
   const unrelated = adoptSandboxGroup(
     {
       ...launcher,
-      // New command in the archived scope, or a different agent.
       startedAt: 3,
       agentId: target === "Session" ? agentId : "other-agent",
     },

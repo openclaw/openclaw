@@ -32,7 +32,6 @@ export function createSandboxProcessCleanup(
     [sandboxSurvivors]: {
       probe: async () => {
         const result = await runTermination({
-          // Nonzero exits trigger the container adapter's stopped-container fallback.
           script: `${SANDBOX_REMOTE_SCAN}\n[ -z "$owned" ] || printf running`,
           args: [`${SANDBOX_EXEC_MARKER}=${marker}`],
           allowFailure: true,
@@ -88,7 +87,6 @@ function createShellCleanup(
           signal,
         });
       } catch (error) {
-        // Transports may replace the deadline's TimeoutError with a generic AbortError.
         if (container) {
           signal.throwIfAborted();
         }
@@ -106,10 +104,6 @@ function createShellCleanup(
   };
 }
 
-// Open each environment on the brace group: an unrelated UID may deny the
-// open even when test -r succeeds. Once open, a failed tr is a scanner error.
-// Images without tr or grep use shell builtins. read drops NULs, so match the
-// unique marker as a substring; builtins alone are too slow for large environments.
 const SANDBOX_REMOTE_SCAN = String.raw`
 has_marker() {
   if command -v tr >/dev/null && command -v grep >/dev/null; then
@@ -152,7 +146,6 @@ owned="$(find_owned_pids "$1")" || exit 1
 [ -z "$owned" ] || { echo "Sandbox process IDs survived SIGKILL: $owned" >&2; exit 1; }
 `.trim();
 
-// SDK shell backends may lack procfs. Preserve their best-effort launcher cleanup.
 const SHELL_SCAN = String.raw`
 find_owned_pids() {
   for env_file in /proc/[0-9]*/environ; do

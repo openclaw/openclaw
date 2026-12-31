@@ -190,7 +190,6 @@ export function adoptExecSurvivors(
 }
 
 function sandboxStopFailure(error: unknown): string {
-  // Backend stderr can include credentials or command output. Return only known categories.
   const message = error instanceof Error ? error.message : "";
   if (message.startsWith("Sandbox process IDs survived SIGKILL:")) {
     return "sandbox processes survived SIGKILL";
@@ -241,7 +240,6 @@ export function adoptSandboxGroup(
         running = await probe();
         failedScans = 0;
       } catch {
-        // Missing scanner utilities should not schedule container execs forever.
         if (done) {
           return;
         }
