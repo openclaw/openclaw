@@ -42,13 +42,14 @@ export function resolveRuntimeFile(
     if (!token.startsWith("-")) {
       return entry ?? (positional ? { index, file: token } : null);
     }
-    const option = token.replace(/^-[CeHilmnqsw]+/u, "-");
+    const option = token.replace(/^-[CeHilmnqsvw]+/u, "-");
     if (
       option === "--ini" ||
       option === "--ini=diff" ||
       option === "--info" ||
       option === "--modules" ||
-      (option === "-" && /[im]/u.test(token))
+      option === "--version" ||
+      (option === "-" && /[imv]/u.test(token))
     ) {
       diagnostic = true;
       continue;

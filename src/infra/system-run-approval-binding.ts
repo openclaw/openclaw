@@ -284,11 +284,13 @@ async function resolveNodeEntry(filePath: string): Promise<string | undefined> {
   return findNodeFile(path.join(filePath, "index"), NODE_EXTENSIONS);
 }
 
-async function systemPythonTag(params: {
+const CPYTHON_EXTENSION = /\.cpython-(3\d+)[a-z]*-[\w-]+\.so$/u;
+
+async function systemPythonBuild(params: {
   argv: string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-}): Promise<string | undefined> {
+}): Promise<{ tag: string; suffixes: string[] } | undefined> {
   if (process.platform !== "linux") {
     return undefined;
   }
@@ -309,9 +311,29 @@ async function systemPythonTag(params: {
     return undefined;
   }
   const minor = /^\/(?:usr\/)?bin\/python3\.(\d+)$/u.exec(resolvedRealPath)?.[1];
-  return minor && (await isSystemLauncherTarget(resolvedRealPath, resolvedRealPath))
-    ? `3${minor}`
-    : undefined;
+  if (!minor || !(await isSystemLauncherTarget(resolvedRealPath, resolvedRealPath))) {
+    return undefined;
+  }
+  const tag = `3${minor}`;
+  const image = await readRegularFile({
+    filePath: resolvedRealPath,
+    maxBytes: 16 * 1024 * 1024,
+  }).catch(() => undefined);
+  const suffixes: string[] = [];
+  if (image?.buffer.toString("latin1", 0, 4) === "\x7fELF") {
+    const prefix = `\0.cpython-${tag}`;
+    const { buffer } = image;
+    for (let pos = buffer.indexOf(prefix); pos >= 0; pos = buffer.indexOf(prefix, pos + 1)) {
+      const end = buffer.indexOf(0, pos + 1);
+      if (end > pos && end - pos < 128) {
+        const suffix = buffer.toString("latin1", pos + 1, end);
+        if (CPYTHON_EXTENSION.exec(suffix)?.[1] === tag) {
+          suffixes.push(suffix);
+        }
+      }
+    }
+  }
+  return { tag, suffixes };
 }
 
 export async function resolveMutableFileOperandSnapshot(params: {
@@ -401,14 +423,18 @@ export async function resolveMutableFileOperandSnapshot(params: {
         ...entries.filter((item) => /^__main__\./iu.test(item.name)),
         ...(neighbor ?? []).filter((item) => /^__init__\./iu.test(item.name)),
       ].filter((item) => !item.isDirectory() && extension.test(item.name));
-      const tag = extensions.length ? await systemPythonTag(params) : undefined;
+      const build = extensions.length ? await systemPythonBuild(params) : undefined;
       if (
         !entries.some((item) => item.name === "__main__.py") ||
         !neighbor ||
         neighbor.some((item) => !item.isDirectory() && packageSource.test(item.name)) ||
         extensions.some((item) => {
-          const abi = /\.cpython-(3\d+)[a-z]*-[\w-]+\.so$/u.exec(item.name)?.[1];
-          return !tag || !abi || abi === tag;
+          const abi = CPYTHON_EXTENSION.exec(item.name);
+          return (
+            !build ||
+            !abi ||
+            (abi[1] === build.tag && (!build.suffixes.length || build.suffixes.includes(abi[0])))
+          );
         })
       ) {
         return {

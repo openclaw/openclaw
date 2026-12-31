@@ -423,6 +423,36 @@ function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
+function nodeOptionEnd(argv: string[], index: number): number {
+  let next = argv[index] ?? "";
+  while (next.startsWith("-")) {
+    const option = parseInlineOptionToken(next);
+    const name = option.name.replaceAll("_", "-");
+    if (NODE_RUNTIME_VALUE_OPTIONS.has(name)) {
+      const value = option.hasInlineValue ? option.inlineValue : argv[index + 1];
+      if (
+        !value ||
+        (!option.hasInlineValue && value.startsWith("-")) ||
+        (name === "--stack-trace-limit" && !/^\d+$/u.test(value))
+      ) {
+        break;
+      }
+      index += option.hasInlineValue ? 1 : 2;
+    } else if (
+      option.hasInlineValue
+        ? NODE_INSPECT_OPTIONS.has(name.slice(2)) ||
+          (NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue))
+        : NODE_RUNTIME_FLAGS.has(name)
+    ) {
+      index++;
+    } else {
+      break;
+    }
+    next = argv[index] ?? "";
+  }
+  return index;
+}
+
 function pythonScriptOperand(argv: string[]): number | null {
   for (let i = 1; i < argv.length; i++) {
     const token = argv[i] ?? "";
@@ -1057,49 +1087,39 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     if (executable.startsWith("node") && isInterpreterLikeSafeBin(executable)) {
       const { argv, baseIndex } = unwrapped;
-      let index = 1;
-      let next = argv[index] ?? "";
-      while (next.startsWith("-")) {
-        const option = parseInlineOptionToken(next);
-        const name = option.name.replaceAll("_", "-");
-        if (NODE_RUNTIME_VALUE_OPTIONS.has(name)) {
-          const value = option.hasInlineValue ? option.inlineValue : argv[index + 1];
-          if (
-            !value ||
-            (!option.hasInlineValue && value.startsWith("-")) ||
-            (name === "--stack-trace-limit" && !/^\d+$/u.test(value))
-          ) {
-            break;
-          }
-          index += option.hasInlineValue ? 1 : 2;
-        } else if (
-          option.hasInlineValue
-            ? NODE_INSPECT_OPTIONS.has(name.slice(2)) ||
-              (NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue))
-            : NODE_RUNTIME_FLAGS.has(name)
-        ) {
-          index++;
-        } else {
-          break;
-        }
-        next = argv[index] ?? "";
-      }
+      let index = nodeOptionEnd(argv, 1);
+      const next = argv[index] ?? "";
       const diagnostic = next.startsWith("--") ? next.replaceAll("_", "-") : next;
       if (
         (index === argv.length - 1 &&
           (INTERPRETER_INFO_FLAGS.has(next) ||
             ["--v8-options", "--completion-bash"].includes(diagnostic))) ||
         (diagnostic === "--prof-process" &&
-          index === argv.length - 2 &&
-          /^[^-]/u.test(argv[index + 1] ?? ""))
+          (index === argv.length - 2 ||
+            (index === argv.length - 3 && argv[index + 1] === "--preprocess")) &&
+          /^[^-]/u.test(argv.at(-1) ?? ""))
       ) {
         return { ok: true, argvIndex: null };
       }
       if (next === "--") {
         index++;
       }
+      if (argv[index] === "inspect") {
+        index++;
+        const target = argv[index] ?? "";
+        if (/^[^:]+:\d+$/u.test(target)) {
+          return UNBOUND_INTERPRETER;
+        }
+        index = nodeOptionEnd(argv, /^--port=\d+$/u.test(target) ? index + 1 : index);
+        if (argv[index] === "--") {
+          index++;
+        }
+        if (argv[index] === "inspect") {
+          return UNBOUND_INTERPRETER;
+        }
+      }
       const script = argv[index];
-      if (script && script !== "-" && (next === "--" || !script.startsWith("-"))) {
+      if (script && script !== "-" && (argv[index - 1] === "--" || !script.startsWith("-"))) {
         return { ok: true, argvIndex: baseIndex + index, interpreter: "node" };
       }
       if (next !== "--" && detectInlineEvalArgv([executable, next])) {

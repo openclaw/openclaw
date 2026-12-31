@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -1210,6 +1211,11 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node24 ./report.js ./input.txt >out'", "report.js"],
           ["bash -lc 'node24.16 ./report ./input.txt >out'", "report.js"],
           ["bash -lc 'node24 ./report.js --prof-process isolate.log >out'", "report.js"],
+          ["bash -lc 'node inspect ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node ./inspect input.txt >out'", "inspect"],
+          ["bash -lc 'node -- inspect -- ./report.js >out'", "report.js"],
+          ["bash -lc 'node24 inspect --port=9238 --no-warnings report.js >out'", "report.js"],
+          ["bash -lc 'node report.js inspect input.txt >out'", "report.js"],
           ["bash -lc 'node __prof_process input.txt >out'", "__prof_process"],
           ["bash -lc 'node24 --no-warnings __v8_options >out'", "__v8_options"],
           ["bash -lc 'nodejs __completion_bash >out'", "__completion_bash"],
@@ -1350,6 +1356,7 @@ describe("mutable file operand binding", () => {
           "php8.4 ./report.php --modules",
           "php8.4 ./report.php --ini",
           "php -n ./report.php --info",
+          "php -n ./report.php -v",
         ]) {
           const line = `${invocation} input.txt`;
           for (const command of [
@@ -1599,10 +1606,24 @@ describe("mutable file operand binding", () => {
             };
             const selected = await bind(system, cwd);
             expect(scriptPaths(selected)).toEqual([entry]);
-            const active = path.join(neighbor, `__init__.cpython-3${minor}-x86_64-linux-gnu.so`);
-            fs.writeFileSync(active, "");
-            await expectRevalidation(selected, cwd, false);
-            fs.unlinkSync(active);
+            const suffix = execFileSync(
+              installed,
+              ["-IBS", "-c", "import _imp; print(_imp.extension_suffixes()[0])"],
+              { encoding: "utf8", env: {} },
+            ).trim();
+            const other = suffix.includes("aarch64") ? "x86_64" : "aarch64";
+            const embedded = fs.readFileSync(installed).includes(suffix);
+            for (const name of [path.join(app, "__main__"), path.join(neighbor, "__init__")]) {
+              if (embedded) {
+                const foreignFile = `${name}.cpython-3${minor}-${other}-linux-gnu.so`;
+                fs.writeFileSync(foreignFile, "");
+                await expectRevalidation(selected, cwd);
+                fs.unlinkSync(foreignFile);
+              }
+              fs.writeFileSync(name + suffix, "");
+              await expectRevalidation(selected, cwd, false);
+              fs.unlinkSync(name + suffix);
+            }
           }
         }
         fs.unlinkSync(stale);
@@ -1639,6 +1660,7 @@ describe("mutable file operand binding", () => {
         "node --no-warnings --v8_options",
         "node --completion-bash",
         "node --prof-process isolate.log",
+        "node --prof-process --preprocess isolate.log",
         "node24 --prof_process isolate.log",
         "node --permission --allow-fs-read . --completion_bash",
         "node --trace-warnings --no-deprecation -v",
@@ -1653,6 +1675,9 @@ describe("mutable file operand binding", () => {
         "php -n -i",
         "php8.4 --info",
         "php -ni",
+        "php -n -v",
+        "php -nv",
+        "php8.4 -n --version",
         "php --rf strlen",
         "php -n --rclass=Exception",
         "php --re date",
@@ -1689,6 +1714,7 @@ describe("mutable file operand binding", () => {
           "--permission --require task.js",
           "--completion-bash task.js",
           "--prof-process --require task.js",
+          "inspect --require task.js",
         ]) {
           expect(
             (await prepareSystemRunMutableFileBinding({ command: command(args), cwd })).ok,
@@ -2291,6 +2317,7 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'php8.4 -d precision=10 --ini >out'", runtime],
           ["bash -lc 'php8 -mdprecision=10 >out'", runtime],
           ["bash -lc 'php -nidprecision=10 >out'", runtime],
+          ["bash -lc 'php -nvdprecision=10 >out'", runtime],
           ["bash -lc 'php --info -c input.ini >out'", runtime],
           ["bash -lc 'php -f app.php -ccustom.ini >out'", runtime],
           ["bash -lc 'php -f app.php -c input.ini -- -c input.txt >out'", runtime],
