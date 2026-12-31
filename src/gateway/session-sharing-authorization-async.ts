@@ -219,6 +219,7 @@ export async function prepareSessionPrincipalRunAuthority(
     if (!admitted) {
       const { profileId, agentId, operation } = params;
       const automation =
+        params.sessionPrincipal &&
         withoutRole &&
         continuesAutomationStart(await readSessionEntryReadOnlyInWorker(params, assertCurrent));
       const start = { scopes: ["operator.write"], gatewayAccessGrant: null, assignedRole: null };
