@@ -989,7 +989,13 @@ test.each(["failed", "reclaimed"] as const)(
   },
 );
 
-test.each(["live", "removed", "deleted from disk", "retired while preparing"] as const)(
+test.each([
+  "live",
+  "removed",
+  "deleted from disk",
+  "replaced by a file",
+  "retired while preparing",
+] as const)(
   "a returning session rebinds only a %s worktree to its active placement",
   async (checkout) => {
     const { storePath } = await createSessionStoreDir();
@@ -1028,8 +1034,11 @@ test.each(["live", "removed", "deleted from disk", "retired while preparing"] as
         reason: "test-cleanup",
         allowSnapshotLoss: true,
       });
-    } else if (checkout === "deleted from disk") {
+    } else if (checkout === "deleted from disk" || checkout === "replaced by a file") {
       await fs.rm(live.path, { recursive: true, force: true });
+      if (checkout === "replaced by a file") {
+        await fs.writeFile(live.path, "not a checkout\n");
+      }
     } else {
       ownedWorktrees.add(live.id);
       const prepareWorktree = sessionWorktreePreparation.prepareSessionWorktree;

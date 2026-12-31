@@ -7,7 +7,6 @@ import {
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
 import { isEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
-import { worktreePathExists } from "../agents/worktrees/git.js";
 import { prepareSessionEntryMutationDatabases } from "../config/sessions/session-accessor.entry-mutation.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.types.js";
@@ -572,7 +571,7 @@ export async function ensureSessionWorkspaceForPlacement(params: {
         const live = await managedWorktrees.findLiveByOwner("session", target.canonicalKey);
         if (
           !live ||
-          !(await worktreePathExists(live.path)) ||
+          !(await fs.lstat(live.path).catch(() => undefined))?.isDirectory() ||
           !(await isEmptyWorktreeSource({
             env: process.env,
             ownerId: target.canonicalKey,
