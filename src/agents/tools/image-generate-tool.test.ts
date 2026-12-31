@@ -1568,9 +1568,17 @@ describe("createImageGenerateTool", () => {
 
   it.each([
     { fallback: false, supportsInference: undefined, same: true },
-    { fallback: false, supportsInference: false, same: false },
+    {
+      fallback: false,
+      supportsInference: false,
+      same: false,
+      referenceCount: 11,
+      referenceLimit: 12,
+    },
     { fallback: true, supportsInference: undefined, same: true },
-    { fallback: true, supportsInference: false, same: false },
+    { fallback: true, supportsInference: false, same: false, referenceCount: 10 },
+    { fallback: true, supportsInference: false, same: true, referenceCount: 11 },
+    { fallback: true, gptPrimary: true, supportsInference: false, same: true, referenceCount: 11 },
     {
       fallback: false,
       supportsInference: false,
@@ -1579,13 +1587,27 @@ describe("createImageGenerateTool", () => {
       primaryRef: "FAL/openai/gpt-image-2/edit",
     },
   ])(
-    "keys edit resolution (fallback=$fallback, inference=$supportsInference, ref=$primaryRef)",
-    async ({ fallback, supportsInference, same, model = "openai/gpt-image-2", primaryRef }) => {
-      const primary = fallback ? "fal-ai/nano-banana-2" : model;
+    "keys edit resolution (fallback=$fallback, primaryGpt=$gptPrimary, references=$referenceCount, inference=$supportsInference, ref=$primaryRef)",
+    async ({
+      fallback,
+      gptPrimary = false,
+      supportsInference,
+      same,
+      model = "openai/gpt-image-2",
+      primaryRef,
+      referenceCount = 1,
+      referenceLimit,
+    }) => {
+      const primary = fallback && !gptPrimary ? "fal-ai/nano-banana-2" : model;
+      const fallbackModel = gptPrimary ? "fal-ai/nano-banana-2" : model;
       const provider: ImageGenerationProvider = createFalEditProvider({
         defaultModel: primary,
-        models: fallback ? [primary, model] : [model],
+        models: fallback ? [primary, fallbackModel] : [model],
         supportsAspectRatio: true,
+        maxInputImagesByModelPrefix: { "fal-ai/nano-banana-": 14, "openai/gpt-image-": 10 },
+        ...(referenceLimit !== undefined
+          ? { maxInputImagesByModel: { [model]: referenceLimit } }
+          : {}),
       });
       provider.capabilitiesByModel = {
         [model]: {
@@ -1604,7 +1626,7 @@ describe("createImageGenerateTool", () => {
       const tool = createToolWithPrimaryImageModel(primaryRef ?? `fal/${primary}`, {
         workspaceDir: process.cwd(),
         agentSessionKey: "agent:main:main",
-        ...(fallback ? { fallbacks: [`fal/${model}`] } : {}),
+        ...(fallback ? { fallbacks: [`fal/${fallbackModel}`] } : {}),
       });
       const taskStatus = await import("../media-generation-task-status.js");
       const lookup = vi
@@ -1613,7 +1635,10 @@ describe("createImageGenerateTool", () => {
       try {
         const input = {
           prompt: "Edit the reference",
-          image: "./fixtures/reference.png",
+          images: Array.from(
+            { length: referenceCount },
+            (_, index) => `./fixtures/reference-${index}.png`,
+          ),
           aspectRatio: "16:9",
         };
         for (const params of [input, { ...input, resolution: "2K" }]) {

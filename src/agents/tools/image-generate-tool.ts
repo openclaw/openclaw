@@ -19,6 +19,7 @@ import type {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseImageGenerationModelRef } from "../../media-generation/model-ref.js";
 import { withImageGenerationProviders } from "../../media-generation/registry.js";
+import { resolveReferenceImageCapabilityError } from "../../media-generation/runtime-shared.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { readImageMetadataFromHeader } from "../../media/image-header-metadata.js";
 import { encodeImageWithinBytes, getImageMetadata } from "../../media/media-services.js";
@@ -516,10 +517,20 @@ export function createImageGenerateTool(
                 : inputImages.length > 0
                   ? await inferImageGenerationResolution(inputImages, signal)
                   : undefined;
+            const suppressInferredResolution =
+              inferredResolution &&
+              aspectRatio &&
+              modeCaps?.supportsInferredResolutionWithAspectRatio === false &&
+              selectedCapabilities &&
+              resolveReferenceImageCapabilityError({
+                candidateRef: `${selectedProviderId}/${selectedModelId}`,
+                inputImageCount: inputImages.length,
+                edit: selectedCapabilities.edit,
+              }) === undefined;
             const resolution =
               explicitResolution ??
               (modeCaps?.supportsResolution === false ||
-              (aspectRatio && modeCaps?.supportsInferredResolutionWithAspectRatio === false) ||
+              suppressInferredResolution ||
               (selectedModelId &&
                 selectedCapabilities?.geometry?.resolutionsByModel?.[selectedModelId]?.length === 0)
                 ? undefined
@@ -529,7 +540,8 @@ export function createImageGenerateTool(
                 ? imageGenerationModelConfig.fallbacks
                 : undefined;
             const fallbackNeedsExplicitResolution =
-              inputImages.length > 0 &&
+              inferredResolution &&
+              resolution &&
               aspectRatio &&
               fallbacks?.some((fallback) => {
                 const provider = resolveSelectedCapabilityProvider({
@@ -538,10 +550,21 @@ export function createImageGenerateTool(
                   modelOverride: fallback,
                 });
                 const ref = parseImageGenerationModelRef(fallback);
+                if (!provider) {
+                  return false;
+                }
+                const fallbackModel = ref?.model ?? fallback;
+                const fallbackCapabilities = resolveImageGenerationModelCapabilities(
+                  provider,
+                  fallbackModel,
+                );
                 return (
-                  provider &&
-                  resolveImageGenerationModelCapabilities(provider, ref?.model ?? fallback).edit
-                    .supportsInferredResolutionWithAspectRatio === false
+                  fallbackCapabilities.edit.supportsInferredResolutionWithAspectRatio === false &&
+                  resolveReferenceImageCapabilityError({
+                    candidateRef: `${provider.id}/${fallbackModel}`,
+                    inputImageCount: inputImages.length,
+                    edit: fallbackCapabilities.edit,
+                  }) === undefined
                 );
               });
             const requestKey = buildMediaGenerationRequestKey({
