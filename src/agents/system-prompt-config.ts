@@ -84,6 +84,7 @@ async function resolveConfiguredRenderParams(
       requireWorkspaceOnly ||
       Boolean(resolveOpenClawToolsFsPolicy({ cfg: config, agentId, sessionPermissionPolicy }));
     renderParams.fsReadRoot = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
+    renderParams.fsSessionRoot = sessionPermissionPolicy?.root;
     renderParams.fsStrictWorkspaceRoot = participationCeiling !== undefined;
   }
   if (!config) {

@@ -210,6 +210,7 @@ export type AgentSystemPromptParams = {
   sandboxInfo?: EmbeddedSandboxInfo;
   fsWorkspaceOnly?: boolean;
   fsReadRoot?: string;
+  fsSessionRoot?: string;
   fsStrictWorkspaceRoot?: boolean;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
@@ -375,9 +376,16 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? `File tools use host workspace ${sanitizedWorkspaceDir}.${hasExec ? ` exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths, never host paths. Prefer relative paths for both.` : ""} In replies, relative file paths resolve from the working directory; write other paths as absolute.`
       : "File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.";
+  const sessionRoot = params.fsSessionRoot?.trim();
+  const narrowerSessionRoot =
+    !sandboxedRuntime &&
+    sessionRoot &&
+    !isPathInside(canonicalPath(sessionRoot), canonicalPath(runtimeCwd))
+      ? sanitizeForPromptLiteral(sessionRoot)
+      : undefined;
   const workspaceOnlyGuidance =
     params.fsWorkspaceOnly === true
-      ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${hasSeparateRuntimeCwd ? "working directory" : "workspace"}, preferably \`.openclaw/tmp/\`. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
+      ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${narrowerSessionRoot ?? (hasSeparateRuntimeCwd ? "working directory" : "workspace")}, preferably ${narrowerSessionRoot ? "its " : ""}\`.openclaw/tmp/\`. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
       : "";
   const directorySection = hasSeparateRuntimeCwd
     ? [

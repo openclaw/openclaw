@@ -181,6 +181,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       sessionPermissionPolicy: { mode: "workspace", root: "/repo/docs" },
     });
     expect(confined).toContain("tools.fs.workspaceOnly ON");
+    expect(confined).toContain("stay in /repo/docs, preferably its `.openclaw/tmp/`");
     expect(confined).toContain(`Docs: ${path.join("/repo", "docs")}`);
     expect(confined).toContain("Source: https://github.com/openclaw/openclaw");
   });
