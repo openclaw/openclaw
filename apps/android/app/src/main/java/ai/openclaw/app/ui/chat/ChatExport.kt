@@ -64,7 +64,7 @@ internal fun chatExportEntries(
       ).filter(String::isNotBlank).joinToString("\n\n")
     if (text.isEmpty()) return@mapNotNull null
     val fromYou = message.role == "user"
-    ChatExportEntry(message.senderLabel?.takeIf(String::isNotBlank) ?: if (fromYou) you else agentName, fromYou, text, message.timestampMs)
+    ChatExportEntry(message.sender?.name?.takeIf(String::isNotBlank) ?: if (fromYou) you else agentName, fromYou, text, message.timestampMs)
   }
 
 internal fun chatExportMarkdown(

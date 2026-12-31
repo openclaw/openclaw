@@ -246,7 +246,7 @@ internal fun ChatInfoScreen(
     ChatExportSheet(title, agentName, messages, hasOlderMessages = historyPaging.hasOlder, onDismiss = { exportOpen = false })
   }
 
-  if (contextOpen) ChatInfoContextSheet(viewModel, resolveChatContextUsage(sessionKey, mainSessionKey, sessions)) { contextOpen = false }
+  if (contextOpen) ChatContextSheet(viewModel, onDismiss = { contextOpen = false })
   resetSessionId?.let { expectedSessionId ->
     ChatResetSheet(
       resetting = resetting,
@@ -515,16 +515,4 @@ internal fun chatInfoContextPercent(usage: ChatContextUsage?): String? {
   val limit = usage.contextTokens?.takeIf { it > 0 } ?: return null
   val approximate = if (usage.totalTokensFresh == false) "~" else ""
   return approximate + (used * 100.0 / limit).roundToInt() + "%"
-}
-
-@Composable
-private fun ChatInfoContextSheet(
-  viewModel: MainViewModel,
-  usage: ChatContextUsage,
-  onDismiss: () -> Unit,
-) {
-  val messages by viewModel.chatMessages.collectAsState()
-  ClawSheet(title = nativeString("Context"), onDismissRequest = onDismiss) {
-    Box(Modifier.heightIn(max = 480.dp)) { ChatContextPopoverContent(usage, messages) }
-  }
 }
