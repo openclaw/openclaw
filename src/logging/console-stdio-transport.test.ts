@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAsyncFdWriter } from "./console-stdio-transport.js";
+import { createAsyncConsoleSink } from "./console-stdio-transport.js";
 import { resetLogger, setLoggerOverride } from "./logger.js";
 
 const tempDirs: string[] = [];
@@ -20,36 +20,27 @@ afterEach(() => {
 });
 
 describe("console-stdio-transport", () => {
-  it("keeps FIFO order across partial writes, bounds bytes, and drains on exit", async () => {
+  it("drops oversized bursts over the byte cap, emits a JSON overflow notice, and flushes", async () => {
     setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
-    const file = makeTempFile("queue.log");
+    const file = makeTempFile("overflow.log");
     const fd = fs.openSync(file, "w");
-    let calls = 0;
     try {
-      const writer = createAsyncFdWriter({
-        maxQueuedBytes: 16,
-        writeAsync: (targetFd, buf, off, len, pos, cb) => {
-          calls += 1;
-          fs.write(targetFd, buf, off, Math.min(len, 6), pos, cb);
-        },
-      });
-      writer.enqueue(fd, "line-1\n");
-      writer.enqueue(fd, "line-2\n");
-      writer.enqueue(fd, "line-3\n");
-      writer.enqueue(fd, `${"x".repeat(24)}\n`);
-      await writer.flush();
-      writer.enqueue(fd, "at-exit\n");
-      writer.drainSync();
+      const sink = createAsyncConsoleSink(fd, 16);
+      expect(sink.write("first")).toBe(true);
+      expect(sink.write("x".repeat(24))).toBe(true);
+      await sink.flush();
+      expect(sink.write("after")).toBe(true);
+      await sink.flush();
     } finally {
       fs.closeSync(fd);
     }
     const lines = fs.readFileSync(file, "utf8").trim().split("\n");
-    expect(calls).toBeGreaterThan(1);
-    expect(JSON.parse(lines[0]!)).toMatchObject({
+    expect(lines[0]).toBe("first");
+    expect(JSON.parse(lines[1]!)).toMatchObject({
       level: "warn",
-      message: "[openclaw] console output queue overflow; dropped 2 lines",
+      message: "[openclaw] console output queue overflow; dropped 1 line",
     });
-    expect(lines.slice(1)).toEqual(["line-2", "line-3", "at-exit"]);
+    expect(lines[2]).toBe("after");
   });
 
   it("writes info/warn async on a shared file while keeping error/fatal and CLI sync", () => {
