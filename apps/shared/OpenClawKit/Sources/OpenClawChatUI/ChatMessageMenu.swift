@@ -26,8 +26,8 @@ struct ChatMessageMenuSource<Source: View, Actions: View>: View {
     var body: some View {
         if let selection, self.message.transcriptMessageID != nil {
             self.source
-                .contentShape(Rectangle())
                 .gesture(MessageHold { self.measuring = true })
+                .accessibilityElement(children: .contain)
                 .accessibilityAction(named: Text("Message Actions")) { self.measuring = true }
                 .accessibilityActions(self.actions)
                 .onGeometryChange(for: CGRect?.self) { proxy in
@@ -140,33 +140,35 @@ private struct ChatMessageMenu: View {
             let canReact = self.viewModel.canReact(to: self.held.message)
             let bar: CGFloat = canReact ? 64 : 0
             let previewHeight = max(44, min(height * 0.4, height - bar - 120))
-            Rectangle().fill(.regularMaterial).ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: self.dismiss)
-                .accessibilityHidden(true)
-                .overlay(alignment: alignment) {
-                    VStack(alignment: trailing ? .trailing : .leading, spacing: 10) {
-                        if canReact { self.palette }
-                        self.held.preview
-                            .frame(maxHeight: previewHeight, alignment: .top)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .clipped()
-                            .allowsHitTesting(false)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("chat-held-message")
-                        self.actions
-                    }
-                    .frame(width: width, alignment: alignment)
-                    .padding(trailing ? .trailing : .leading, inset)
-                    .alignmentGuide(.top) { size in
-                        -max(0, min(frame.minY - bar, height - size.height))
-                    }
-                    .transition(self.reduceMotion ? .opacity : .scale(
-                        scale: 0.94,
-                        anchor: trailing ? .trailing : .leading))
+            Color.clear.overlay(alignment: alignment) {
+                VStack(alignment: trailing ? .trailing : .leading, spacing: 10) {
+                    if canReact { self.palette }
+                    self.held.preview
+                        .frame(maxHeight: previewHeight, alignment: .top)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .clipped()
+                        .allowsHitTesting(false)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("chat-held-message")
+                    self.actions
                 }
+                .frame(width: width, alignment: alignment)
+                .padding(trailing ? .trailing : .leading, inset)
+                .alignmentGuide(.top) { size in
+                    -max(0, min(frame.minY - bar, height - size.height))
+                }
+                .transition(self.reduceMotion ? .opacity : .scale(
+                    scale: 0.94,
+                    anchor: trailing ? .trailing : .leading))
+            }
         }
         .padding(12)
+        .background {
+            Rectangle().fill(.thinMaterial)
+                .ignoresSafeArea()
+                .onTapGesture(perform: self.dismiss)
+                .accessibilityHidden(true)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, self.dismiss)
