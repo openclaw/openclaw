@@ -27,6 +27,7 @@ import {
   markReplyConfigRuntimeMode,
   usesFullReplyRuntime,
 } from "./reply-config-runtime-mode.js";
+import { selectStoredSession } from "./reply-session-selection.js";
 import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import type { SessionInitResult } from "./session-init.types.js";
@@ -81,9 +82,10 @@ export async function initFastReplySessionState(params: {
 }): Promise<SessionInitResult> {
   const { ctx, cfg, agentId, commandAuthorized } = params;
   const sessionScope = cfg.session?.scope ?? "per-sender";
-  const sessionKey =
-    resolveCommandTurnTargetSessionKey(ctx) ||
-    resolveSessionKey(sessionScope, ctx, cfg.session?.mainKey, agentId);
+  const commandTarget = resolveCommandTurnTargetSessionKey(ctx);
+  const sessionKey = commandTarget
+    ? selectStoredSession(cfg, ctx, commandTarget).sessionKey
+    : resolveSessionKey(sessionScope, ctx, cfg.session?.mainKey, agentId);
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const relatedSessionKeys = [
     ctx.ParentSessionKey,

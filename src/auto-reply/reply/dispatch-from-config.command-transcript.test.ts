@@ -191,3 +191,44 @@ it.each([
     expect(rowsAtStart).toBe(2);
   },
 );
+
+it("records native /stop in the slash chat when it targets the global chat", async () => {
+  const state = await createOpenClawTestState({ label: "native-stop", applyEnv: false });
+  onTestFinished(() => state.cleanup());
+  const storePath = state.path("sessions.json");
+  const source = { agentId: "main", storePath, sessionKey: "agent:main:telegram:slash:1001" };
+  for (const [sessionKey, sessionId] of [
+    [source.sessionKey, "slash-session"],
+    ["global", "global-session"],
+  ] as const) {
+    await upsertSessionEntry({ ...source, sessionKey, entry: { sessionId, updatedAt: 1 } });
+  }
+  const dispatcher = createReplyDispatcher({ deliver: async () => ({ visibleReplySent: true }) });
+  await withReplyDispatcher({
+    dispatcher,
+    run: () =>
+      dispatchReplyFromConfig({
+        cfg: { session: { scope: "global", store: storePath } },
+        dispatcher,
+        ctx: {
+          Body: "/stop",
+          CommandBody: "/stop",
+          CommandSource: "native",
+          CommandAuthorized: true,
+          Provider: "telegram",
+          Surface: "telegram",
+          ChatType: "direct",
+          From: "telegram:1001",
+          To: "telegram:2002",
+          SessionKey: source.sessionKey,
+          CommandTargetSessionKey: "agent:main:main",
+          MessageSid: "native-stop",
+        },
+      }),
+  });
+  const entries = await readVisibleSessionTranscriptMessageEntries({
+    ...source,
+    sessionId: "slash-session",
+  });
+  expect(entries.map(({ message }) => message.role)).toEqual(["user", "assistant"]);
+});

@@ -173,7 +173,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
           ? {
               sessionKey: sourceSessionKey,
               agentId: sessionAgentId,
-              expectedSessionId: sessionStoreEntry.entry?.sessionId,
+              expectedSessionId: state.operationSessionStoreEntry.entry?.sessionId,
               commandText: ctx.commandText,
               commandId,
               ...(contextFreeCommand ? { contextFreeCommand: true as const } : {}),
