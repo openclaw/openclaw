@@ -412,9 +412,17 @@ describe("Codex app-server model catalog", () => {
       bound: true,
       expected: false,
     },
+    {
+      name: "inherited upstream override",
+      config: {},
+      envBaseUrl: "https://example.test/v1",
+      bound: true,
+      expected: false,
+    },
   ])(
     "records native speed tiers only for a bound platform account ($name)",
-    async ({ config, bound, empty, expected }) => {
+    async ({ config, bound, empty, envBaseUrl, expected }) => {
+      vi.stubEnv("OPENAI_BASE_URL", envBaseUrl);
       if (bound) {
         profiles.store.profiles["openai:work"] = {
           type: "api_key",

@@ -376,11 +376,16 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       const platformProfile =
         result.scope === "platform" &&
         ownsLocalProcess &&
+        start.homeScope === "agent" &&
+        !start.env?.CODEX_HOME?.trim() &&
+        (start.env?.OPENAI_BASE_URL ?? process.env.OPENAI_BASE_URL) == null &&
         observation.accountType === "apiKey" &&
         authProfileId &&
         authProfileStore?.profiles[authProfileId]?.type === "api_key"
           ? authProfileId
           : undefined;
+      // The wire response can include bundled defaults. These rows establish native
+      // capability, not entitlement; the Gateway also requires same-profile platform evidence.
       const platformServiceTiers = platformProfile
         ? models.flatMap((model) =>
             model.serviceTiers?.length && model.id === model.model
