@@ -32,7 +32,8 @@ vi.mock("../plugins/bundled-discovery-state.js", () => ({
   prepareBundledDiscoveryMode: async () => () => {},
   readBundledDiscoveryModeMemoized: () => undefined,
 }));
-const { ownerMock, providersMock } = vi.hoisted(() => ({
+const { ownerMock, providersMock, discover } = vi.hoisted(() => ({
+  discover: vi.fn<typeof Providers.resolvePluginWebSearchProvidersAsync>(),
   ownerMock: vi.fn<typeof Registry.resolveManifestContractOwnerPluginId>(),
   providersMock: vi.fn<typeof Providers.resolvePluginWebSearchProviders>(),
 }));
@@ -43,6 +44,7 @@ vi.mock("../plugins/plugin-registry-contributions.js", () => ({
 // mock-isolation: Fixture providers exercise search execution without loading installed plugins.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: providersMock,
+  resolvePluginWebSearchProvidersAsync: discover,
 }));
 
 const selected = (provider: string): OpenClawConfig => ({
@@ -134,12 +136,42 @@ describe("web search runtime", () => {
     clearRuntimeConfigSnapshot();
     ownerMock.mockReset().mockReturnValue(undefined);
     providersMock.mockReset().mockReturnValue([]);
+    discover.mockReset().mockImplementation(async (params) => providersMock(params));
   });
   afterEach(() => {
     clearRuntimeConfigSnapshot();
     clearSecretsRuntimeSnapshot();
     clearRuntimeAuthProfileStoreSnapshots();
   });
+
+  it.each(["cancel", "revoke"] as const)(
+    "rechecks the caller before reporting empty async discovery (%s)",
+    async (loss) => {
+      const controller = new AbortController();
+      const reason = new Error("search ended during discovery");
+      let current = true;
+      discover.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        if (loss === "cancel") {
+          controller.abort(reason);
+        } else {
+          current = false;
+        }
+        return [];
+      });
+      await expect(
+        search({
+          signal: controller.signal,
+          assertCurrent: () => {
+            if (!current) {
+              throw reason;
+            }
+          },
+        }),
+      ).rejects.toBe(reason);
+      expect(providersMock).not.toHaveBeenCalled();
+    },
+  );
 
   describe("OAuth and environment auto-detection", () => {
     afterEach(() => vi.unstubAllEnvs());

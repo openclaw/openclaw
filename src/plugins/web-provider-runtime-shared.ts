@@ -90,12 +90,32 @@ export function resolvePluginWebProviders<TEntry>(
   );
 }
 
+function webProviderScope(params: ResolveRuntimeWebProvidersParams) {
+  const generationRegistry = getPluginRuntimeGenerationRegistry();
+  const current = getCurrentPluginToolInspection(
+    params.config,
+    params.env ?? process.env,
+    params.workspaceDir,
+  );
+  const maySupplement =
+    params.onlyPluginIds !== undefined || params.includeUnloadedCandidates === true;
+  const pinned = Boolean(
+    generationRegistry && !current && !maySupplement && params.config?.plugins?.allow === undefined,
+  );
+  return { generationRegistry, current, maySupplement, pinned };
+}
+
 export async function resolvePluginWebProvidersAsync<TEntry>(
   params: ResolveRuntimeWebProvidersParams,
   deps: WebProviderRuntimeResolution<TEntry>,
 ): Promise<TEntry[]> {
   let resolution = deps;
-  if (params.config && hasSetupAutoEnableRelevantConfig(params.config)) {
+  // A turn using only its committed generation needs no setup imports.
+  if (
+    params.config &&
+    hasSetupAutoEnableRelevantConfig(params.config) &&
+    !webProviderScope(params).pinned
+  ) {
     const activation = await withPreparedPluginSetupRead(() =>
       deps.resolveBundledResolutionConfig({
         ...params,
@@ -170,14 +190,11 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     );
   }
 
-  const generationRegistry = getPluginRuntimeGenerationRegistry();
-  const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
-  const maySupplement =
-    params.onlyPluginIds !== undefined || params.includeUnloadedCandidates === true;
-  const activation =
-    generationRegistry && !current && !maySupplement && params.config?.plugins?.allow === undefined
-      ? undefined
-      : deps.resolveBundledResolutionConfig({ ...params, workspaceDir, env });
+  // Re-read the inspection after any asynchronous setup work.
+  const { generationRegistry, current, maySupplement, pinned } = webProviderScope(params);
+  const activation = pinned
+    ? undefined
+    : deps.resolveBundledResolutionConfig({ ...params, workspaceDir, env });
   const { config, activationSourceConfig, autoEnabledReasons } = activation ?? {};
   const manifestRecords = activation
     ? activation.manifestRecords
