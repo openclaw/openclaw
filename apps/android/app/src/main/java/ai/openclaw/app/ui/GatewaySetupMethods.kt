@@ -152,10 +152,14 @@ internal fun GatewaySetupMethods(
   var active by remember { mutableStateOf(true) }
   var cameraGranted by remember { mutableStateOf(context.hasPermission(Manifest.permission.CAMERA)) }
   var cameraBlocked by remember { mutableStateOf(false) }
+  var cameraRefused by remember { mutableStateOf(false) }
+
+  fun cameraNeedsRationale() = activity != null && ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
 
   DisposableEffect(scanner) {
     onDispose {
       active = false
+      state.reading = null
       scanner.close()
     }
   }
@@ -166,7 +170,8 @@ internal fun GatewaySetupMethods(
   val permission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       cameraGranted = granted
-      cameraBlocked = !granted && activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+      cameraBlocked = !granted && activity != null && cameraRefused && !cameraNeedsRationale()
+      cameraRefused = !granted
     }
 
   fun accept(
@@ -232,7 +237,10 @@ internal fun GatewaySetupMethods(
         reading = state.reading != null,
         scanner = scanner.takeUnless { reviewing },
         onBack = onBack,
-        onAllowCamera = { permission.launch(Manifest.permission.CAMERA) },
+        onAllowCamera = {
+          cameraRefused = cameraRefused || cameraNeedsRationale()
+          permission.launch(Manifest.permission.CAMERA)
+        },
         onOpenSettings = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) },
         onResult = { if (active && state.page == SetupMethodPage.Scan && !reviewing) accept(it, SetupCodeSource.Scanner) },
         onCameraError = { if (active) state.failCamera() },
