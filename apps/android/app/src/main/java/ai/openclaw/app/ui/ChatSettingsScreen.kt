@@ -4,15 +4,22 @@ import ai.openclaw.app.ChatDisplayPreference
 import ai.openclaw.app.ChatVerbosity
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatEndPullDestination
+import ai.openclaw.app.chat.availableFrom
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
+import ai.openclaw.app.ui.chat.ChatEndPullTarget
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 internal fun ChatSettingsScreen(
@@ -23,6 +30,8 @@ internal fun ChatSettingsScreen(
   val display by viewModel.chatDisplayOptions.collectAsState()
   val wrapCode by viewModel.chatWrapCodeLines.collectAsState()
   val connected by viewModel.isConnected.collectAsState()
+  val endPull by viewModel.chatEndPullEnabled.collectAsState()
+  val destination by viewModel.chatEndPullDestination.collectAsState()
   SettingsRefreshOnConnect(connected, viewModel::refreshChatVerbosity)
 
   SettingsPage(title = SettingsRoute.Chat.title.resolveNativeTextResource(), onBack = onBack) {
@@ -34,8 +43,83 @@ internal fun ChatSettingsScreen(
     SettingsGroup(nativeString("Messages")) {
       VerbosityRow(viewModel, connected) { onOpenRoute(SettingsRoute.Verbosity) }
     }
+    SettingsGroup {
+      SettingsSwitchRow(
+        title = SettingsRoute.EndPullShortcut.title.resolveNativeTextResource(),
+        detail =
+          if (endPull) {
+            nativeString("Swipe up past the last message.")
+          } else {
+            nativeString("Destination: \$destination", endPullLabel(destination))
+          },
+        checked = endPull,
+        onCheckedChange = viewModel::setChatEndPullEnabled,
+      )
+      if (endPull) SettingsRow(nativeString("Open"), value = endPullLabel(destination), onClick = { onOpenRoute(SettingsRoute.EndPullShortcut) })
+    }
   }
 }
+
+@Composable
+internal fun EndPullShortcutSettingsScreen(
+  viewModel: MainViewModel,
+  onBack: () -> Unit,
+) {
+  val selected by viewModel.chatEndPullDestination.collectAsState()
+  SettingsPage(title = SettingsRoute.EndPullShortcut.title.resolveNativeTextResource(), onBack = onBack) {
+    SettingsGroup(nativeString("Open after the last message"), exclusive = true) {
+      ChatEndPullDestination.entries.forEach { destination ->
+        SettingsRadioRow(
+          title = endPullLabel(destination),
+          icon =
+            ImageVector.vectorResource(
+              when (destination) {
+                ChatEndPullDestination.Sessions -> R.drawable.ic_symbol_forum
+                ChatEndPullDestination.NewChat -> R.drawable.ic_symbol_edit
+                ChatEndPullDestination.MainChat -> R.drawable.ic_symbol_home
+                ChatEndPullDestination.ChatInfo -> R.drawable.ic_symbol_info
+              },
+            ),
+          selected = destination == selected,
+          onClick = { viewModel.setChatEndPullDestination(destination) },
+        )
+      }
+    }
+  }
+}
+
+/** What pulling past the last message opens from the current conversation, or null while the shortcut is off. */
+@Composable
+internal fun chatEndPullTarget(
+  viewModel: MainViewModel,
+  onOpenSessions: () -> Unit,
+): ChatEndPullTarget? {
+  val enabled by viewModel.chatEndPullEnabled.collectAsState()
+  if (!enabled) return null
+  val choice by viewModel.chatEndPullDestination.collectAsState()
+  val sessionKey by viewModel.chatSessionKey.collectAsState()
+  val hasMessages by remember(viewModel) { viewModel.chatMessages.map { it.isNotEmpty() }.distinctUntilChanged() }.collectAsState(initial = false)
+  val homeKey = viewModel.homeSessionKey()
+  val destination = choice.availableFrom(isMainChat = homeKey == null || sessionKey == homeKey, hasMessages = hasMessages, hasInfo = false)
+  val openSessions by rememberUpdatedState(onOpenSessions)
+  return remember(viewModel, destination, homeKey) {
+    ChatEndPullTarget(endPullLabel(destination)) {
+      when (destination) {
+        ChatEndPullDestination.NewChat -> viewModel.startNewChat(worktree = false)
+        ChatEndPullDestination.MainChat -> homeKey?.let { viewModel.switchChatSession(it, viewModel.chatSessionOwnerAgentId.value) }
+        else -> openSessions()
+      }
+    }
+  }
+}
+
+internal fun endPullLabel(destination: ChatEndPullDestination): String =
+  when (destination) {
+    ChatEndPullDestination.Sessions -> nativeString("Sessions")
+    ChatEndPullDestination.NewChat -> nativeString("New chat")
+    ChatEndPullDestination.MainChat -> nativeString("Main chat")
+    ChatEndPullDestination.ChatInfo -> nativeString("Chat info")
+  }
 
 @Composable
 private fun VerbosityRow(

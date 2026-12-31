@@ -40,6 +40,7 @@ internal fun ShellDestination(
         onOpenDashboard = nav::openSessionDashboard,
         onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
         onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
+        onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
         chatUnobscured = chatUnobscured(),
       )
     }
