@@ -1410,7 +1410,7 @@ it("captures and restores the visible suffix of a horizontally scrolled live cod
       const lineSpan = code.appendChild(document.createElement("span"));
       lineSpan.style.display = "block";
       const prefix = lineSpan.appendChild(document.createElement("span"));
-      prefix.textContent = `${"const leftClipped = 9876543210; ".repeat(14)}`;
+      prefix.textContent = "const leftClipped = 9876543210; ".repeat(14);
       const sharedNum = lineSpan.appendChild(document.createElement("span"));
       sharedNum.textContent = "123";
       const op = lineSpan.appendChild(document.createElement("span"));
@@ -4320,20 +4320,10 @@ it("jumps straight to the visible horizontal token without scanning 400+ clipped
   const beforeTokenTop = targetSpan.getBoundingClientRect().top;
 
   const nextNodeSpy = vi.spyOn(TreeWalker.prototype, "nextNode");
-  const textContentGetter = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")?.get;
-  const textContentSpy = vi.fn();
-  if (textContentGetter) {
-    Object.defineProperty(live.text, "textContent", {
-      configurable: true,
-      get() {
-        textContentSpy();
-        return textContentGetter.call(this);
-      },
-    });
-  }
+  const textContentSpy = vi.spyOn(live.text, "textContent", "get");
   onTestFinished(() => {
     nextNodeSpy.mockRestore();
-    delete (live.text as { textContent?: string }).textContent;
+    textContentSpy.mockRestore();
   });
 
   nextNodeSpy.mockClear();
@@ -4725,18 +4715,8 @@ it("pre-filters non-matching fragments and stops layout work immediately after t
     },
   ];
 
-  const innerHtmlDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
-  const innerHtmlSetterSpy = vi.fn(function (this: Element, value: string) {
-    innerHtmlDescriptor.set!.call(this, value);
-  });
-  Object.defineProperty(Element.prototype, "innerHTML", {
-    configurable: true,
-    get: innerHtmlDescriptor.get,
-    set: innerHtmlSetterSpy,
-  });
-  onTestFinished(() => {
-    Object.defineProperty(Element.prototype, "innerHTML", innerHtmlDescriptor);
-  });
+  const innerHtmlSetterSpy = vi.spyOn(Element.prototype, "innerHTML", "set");
+  onTestFinished(() => innerHtmlSetterSpy.mockRestore());
 
   position.remap(new Map(), nextKeys, projectedRows);
   // Discovery is purely projection-based and performs zero offscreen innerHTML layout work.
@@ -5250,18 +5230,8 @@ it("does not remeasure split-turn fragments on unchanged transcript redraws", ()
     },
   ];
 
-  const innerHtmlDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
-  const innerHtmlSetterSpy = vi.fn(function (this: Element, value: string) {
-    innerHtmlDescriptor.set!.call(this, value);
-  });
-  Object.defineProperty(Element.prototype, "innerHTML", {
-    configurable: true,
-    get: innerHtmlDescriptor.get,
-    set: innerHtmlSetterSpy,
-  });
-  onTestFinished(() => {
-    Object.defineProperty(Element.prototype, "innerHTML", innerHtmlDescriptor);
-  });
+  const innerHtmlSetterSpy = vi.spyOn(Element.prototype, "innerHTML", "set");
+  onTestFinished(() => innerHtmlSetterSpy.mockRestore());
 
   position.remap(new Map(), nextKeys, projectedRows);
   expect(innerHtmlSetterSpy.mock.calls.length).toBeLessThanOrEqual(8);
@@ -11371,34 +11341,22 @@ it("bounds layout work when deferred highlighting replaces the live anchor node 
     liveCodeEl.appendChild(span);
   }
 
-  let clientRectsCalls = 0;
-  let boundingRectCalls = 0;
-  const origGetClientRects = Range.prototype.getClientRects;
-  const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
-  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (
-    this: Range,
-  ) {
-    clientRectsCalls += 1;
-    return origGetClientRects.call(this);
-  });
-  const spyBounding = vi
-    .spyOn(Range.prototype, "getBoundingClientRect")
-    .mockImplementation(function (this: Range) {
-      boundingRectCalls += 1;
-      return origGetBoundingClientRect.call(this);
-    });
+  let measurements: number;
+  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects");
+  const spyBounding = vi.spyOn(Range.prototype, "getBoundingClientRect");
   try {
     position.remap(
       new Map([["msg:id:bounded-hl-recovery-1000-saved", "agent-run:bounded-hl-recovery-1000"]]),
       ["agent-run:bounded-hl-recovery-1000"],
     );
   } finally {
+    measurements = spyClientRects.mock.calls.length + spyBounding.mock.calls.length;
     spyClientRects.mockRestore();
     spyBounding.mockRestore();
   }
 
   // Must NOT call getClientRects/getBoundingClientRect 1,000 times across all repeated lines!
-  expect(clientRectsCalls + boundingRectCalls).toBeLessThanOrEqual(30);
+  expect(measurements).toBeLessThanOrEqual(30);
 
   liveBubble.remove();
   elements.delete("stream-working:bounded-hl-recovery-1000:item-1");
@@ -11531,23 +11489,10 @@ it("bounds layout reads on a single unwrapped line with hundreds of highlighted 
     }
   }
 
-  let clientRectsCalls = 0;
-  let boundingRectCalls = 0;
-  const origGetClientRects = Range.prototype.getClientRects;
-  const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+  let measurements: number;
   const spyCaret = vi.spyOn(document, "caretRangeFromPoint").mockReturnValue(null);
-  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (
-    this: Range,
-  ) {
-    clientRectsCalls += 1;
-    return origGetClientRects.call(this);
-  });
-  const spyBounding = vi
-    .spyOn(Range.prototype, "getBoundingClientRect")
-    .mockImplementation(function (this: Range) {
-      boundingRectCalls += 1;
-      return origGetBoundingClientRect.call(this);
-    });
+  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects");
+  const spyBounding = vi.spyOn(Range.prototype, "getBoundingClientRect");
   try {
     position.remap(
       new Map([
@@ -11560,12 +11505,13 @@ it("bounds layout reads on a single unwrapped line with hundreds of highlighted 
     );
   } finally {
     spyCaret.mockRestore();
+    measurements = spyClientRects.mock.calls.length + spyBounding.mock.calls.length;
     spyClientRects.mockRestore();
     spyBounding.mockRestore();
   }
 
   // Strictly O(log N) layout reads even when caretRangeFromPoint returns null on a 500-token single line!
-  expect(clientRectsCalls + boundingRectCalls).toBeLessThanOrEqual(30);
+  expect(measurements).toBeLessThanOrEqual(30);
 
   liveBubble.remove();
   elements.delete("stream-working:single-line-500-tokens-caret-miss:item-1");
@@ -12042,23 +11988,10 @@ it("limits layout recovery to the single containing node among five 600-characte
     }
   }
 
-  let clientRectsCalls = 0;
-  let boundingRectCalls = 0;
-  const origGetClientRects = Range.prototype.getClientRects;
-  const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+  let measurements: number;
   const spyCaret = vi.spyOn(document, "caretRangeFromPoint").mockReturnValue(null);
-  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (
-    this: Range,
-  ) {
-    clientRectsCalls += 1;
-    return origGetClientRects.call(this);
-  });
-  const spyBounding = vi
-    .spyOn(Range.prototype, "getBoundingClientRect")
-    .mockImplementation(function (this: Range) {
-      boundingRectCalls += 1;
-      return origGetBoundingClientRect.call(this);
-    });
+  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects");
+  const spyBounding = vi.spyOn(Range.prototype, "getBoundingClientRect");
   try {
     position.remap(
       new Map([
@@ -12068,12 +12001,13 @@ it("limits layout recovery to the single containing node among five 600-characte
     );
   } finally {
     spyCaret.mockRestore();
+    measurements = spyClientRects.mock.calls.length + spyBounding.mock.calls.length;
     spyClientRects.mockRestore();
     spyBounding.mockRestore();
   }
 
   // Must binary-search ONLY the 5th 600-char node, NOT the four preceding 600-char strings!
-  expect(clientRectsCalls + boundingRectCalls).toBeLessThanOrEqual(30);
+  expect(measurements).toBeLessThanOrEqual(30);
 
   liveBubble.remove();
   elements.delete("stream-working:five-long-strings-caret-miss:item-1");
@@ -12761,23 +12695,10 @@ it("searches outward from the measured character in a wrapped fence with densely
     liveCodeEl.appendChild(span);
   }
 
-  let clientRectsCalls = 0;
-  let boundingRectCalls = 0;
-  const origGetClientRects = Range.prototype.getClientRects;
-  const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+  let measurements: number;
   const spyCaret = vi.spyOn(document, "caretRangeFromPoint").mockReturnValue(null);
-  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (
-    this: Range,
-  ) {
-    clientRectsCalls += 1;
-    return origGetClientRects.call(this);
-  });
-  const spyBounding = vi
-    .spyOn(Range.prototype, "getBoundingClientRect")
-    .mockImplementation(function (this: Range) {
-      boundingRectCalls += 1;
-      return origGetBoundingClientRect.call(this);
-    });
+  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects");
+  const spyBounding = vi.spyOn(Range.prototype, "getBoundingClientRect");
   try {
     position.remap(
       new Map([
@@ -12790,11 +12711,12 @@ it("searches outward from the measured character in a wrapped fence with densely
     );
   } finally {
     spyCaret.mockRestore();
+    measurements = spyClientRects.mock.calls.length + spyBounding.mock.calls.length;
     spyClientRects.mockRestore();
     spyBounding.mockRestore();
   }
 
-  expect(clientRectsCalls + boundingRectCalls).toBeLessThanOrEqual(30);
+  expect(measurements).toBeLessThanOrEqual(30);
 
   liveBubble.remove();
   elements.delete("stream-working:wrapped-dense-repeats-caret-miss:item-1");
@@ -13135,23 +13057,10 @@ it("bisects a 480-character wrapped highlight span of repeated tokens when caret
     liveCodeEl.appendChild(span);
   }
 
-  let clientRectsCalls = 0;
-  let boundingRectCalls = 0;
-  const origGetClientRects = Range.prototype.getClientRects;
-  const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+  let measurements: number;
   const spyCaret = vi.spyOn(document, "caretRangeFromPoint").mockReturnValue(null);
-  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects").mockImplementation(function (
-    this: Range,
-  ) {
-    clientRectsCalls += 1;
-    return origGetClientRects.call(this);
-  });
-  const spyBounding = vi
-    .spyOn(Range.prototype, "getBoundingClientRect")
-    .mockImplementation(function (this: Range) {
-      boundingRectCalls += 1;
-      return origGetBoundingClientRect.call(this);
-    });
+  const spyClientRects = vi.spyOn(Range.prototype, "getClientRects");
+  const spyBounding = vi.spyOn(Range.prototype, "getBoundingClientRect");
   try {
     position.remap(
       new Map([["msg:id:wrapped-480-char-span-saved", "agent-run:wrapped-480-char-span"]]),
@@ -13159,11 +13068,12 @@ it("bisects a 480-character wrapped highlight span of repeated tokens when caret
     );
   } finally {
     spyCaret.mockRestore();
+    measurements = spyClientRects.mock.calls.length + spyBounding.mock.calls.length;
     spyClientRects.mockRestore();
     spyBounding.mockRestore();
   }
 
-  expect(clientRectsCalls + boundingRectCalls).toBeLessThanOrEqual(30);
+  expect(measurements).toBeLessThanOrEqual(30);
 
   liveBubble.remove();
   elements.delete("stream-working:wrapped-480-char-span:item-1");
@@ -13307,4 +13217,277 @@ it("rechecks previously missed candidate cells when the viewport widens between 
   // Batch 2 invalidates the narrow-width miss cache, rechecks part 0, and matches targetTd!
   position.reconcile();
   expect(targetTd.getBoundingClientRect().top).toBeCloseTo(beforeTop, 0);
+});
+
+it("counts the same code viewports when restoring a fenced Raw JSON block after a separate bare-JSON bubble", () => {
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = `
+    .chat-text .code-block-wrapper { overflow: hidden; }
+    .chat-text .code-block-wrapper--json:not(.is-json-raw) .code-block-viewport { display: none; }
+    .chat-text .code-block-wrapper--json.is-json-raw .code-block-json-tree { display: none; }
+    .chat-text .code-block-viewport { overflow-x: auto; max-width: 100%; min-width: 0; }
+    .chat-text .code-block-viewport pre { margin: 0; white-space: pre; overflow: visible; }
+    .chat-text .code-block-viewport pre code { display: block; width: max-content; min-width: 100%; font-family: monospace; font-size: 13px; line-height: 20px; }
+  `;
+  onTestFinished(() => style.remove());
+
+  const { position, viewport, rows, rowIndexes, elements, textElements } = readingPosition(0);
+  const runRow = rows[4]!;
+  runRow.style.height = "auto";
+  runRow.textContent = "";
+  runRow.dataset.virtualRowKey = "agent-run:raw-json-after-bare-json";
+  position["host"].virtualizer.elementsCache.set("agent-run:raw-json-after-bare-json", runRow);
+  rowIndexes.set("agent-run:raw-json-after-bare-json", 4);
+
+  const activity = runRow.appendChild(document.createElement("div"));
+  activity.style.height = "160px";
+
+  const bareJsonHtml = toSanitizedJsonHtml(parseMarkdownJson('{"status":"ready"}')!, {
+    codeBlockInteraction: "interactive",
+  });
+  const fencedJsonMd = [
+    "```json",
+    "{",
+    '  "a": 1,',
+    '  "b": 2,',
+    '  "status": "RAW_JSON_AFTER_BARE_JSON_TARGET"',
+    "}",
+    "```",
+  ].join("\n");
+
+  const earlierLiveBubble = runRow.appendChild(document.createElement("div"));
+  earlierLiveBubble.dataset.messageId = "stream-seg:raw-json-after-bare-json:0";
+  const earlierLiveText = earlierLiveBubble.appendChild(document.createElement("div"));
+  earlierLiveText.className = "chat-text";
+  earlierLiveText.innerHTML = bareJsonHtml;
+
+  const liveBubble = runRow.appendChild(document.createElement("div"));
+  liveBubble.dataset.messageId = "stream-working:raw-json-after-bare-json:item-2";
+  const liveText = liveBubble.appendChild(document.createElement("div"));
+  liveText.className = "chat-text";
+  liveText.innerHTML = toSanitizedMarkdownHtml(fencedJsonMd, {
+    codeBlockInteraction: "interactive",
+  });
+  const liveWrapper = liveText.querySelector<HTMLElement>(".code-block-wrapper--json")!;
+  liveWrapper.classList.add("is-json-raw");
+  const trailing = runRow.appendChild(document.createElement("div"));
+  trailing.style.height = "300px";
+  elements.set("stream-seg:raw-json-after-bare-json:0", earlierLiveBubble);
+  textElements.set("stream-seg:raw-json-after-bare-json:0", earlierLiveText);
+  elements.set("stream-working:raw-json-after-bare-json:item-2", liveBubble);
+  textElements.set("stream-working:raw-json-after-bare-json:item-2", liveText);
+
+  const measureTarget = (root: HTMLElement) => {
+    const walker = document.createTreeWalker(
+      root.querySelector(".code-block-viewport")!,
+      NodeFilter.SHOW_TEXT,
+    );
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const idx = (n.nodeValue ?? "").indexOf("RAW_JSON_AFTER_BARE_JSON_TARGET");
+      if (idx >= 0) {
+        const range = document.createRange();
+        range.setStart(n, idx);
+        range.setEnd(n, idx + 10);
+        return range.getBoundingClientRect().top;
+      }
+    }
+    return Number.NaN;
+  };
+
+  viewport.scrollTop = Math.round(
+    measureTarget(liveWrapper) - (viewport.getBoundingClientRect().top + viewport.clientHeight / 3),
+  );
+  const beforeTop = measureTarget(liveWrapper);
+  position.capture();
+
+  position.remap(
+    new Map([
+      ["msg:id:raw-json-saved-bare", "agent-run:raw-json-after-bare-json"],
+      ["msg:id:raw-json-saved-fenced", "agent-run:raw-json-after-bare-json"],
+    ]),
+    ["agent-run:raw-json-after-bare-json"],
+  );
+
+  earlierLiveBubble.remove();
+  liveBubble.remove();
+  elements.delete("stream-seg:raw-json-after-bare-json:0");
+  textElements.delete("stream-seg:raw-json-after-bare-json:0");
+  elements.delete("stream-working:raw-json-after-bare-json:item-2");
+  textElements.delete("stream-working:raw-json-after-bare-json:item-2");
+  activity.style.height = "20px";
+
+  const savedBareBubble = runRow.insertBefore(document.createElement("div"), trailing);
+  savedBareBubble.dataset.messageId = "msg:id:raw-json-saved-bare";
+  const savedBareText = savedBareBubble.appendChild(document.createElement("div"));
+  savedBareText.className = "chat-text";
+  savedBareText.innerHTML = bareJsonHtml;
+  elements.set("msg:id:raw-json-saved-bare", savedBareBubble);
+  textElements.set("msg:id:raw-json-saved-bare", savedBareText);
+
+  const savedFencedBubble = runRow.insertBefore(document.createElement("div"), trailing);
+  savedFencedBubble.dataset.messageId = "msg:id:raw-json-saved-fenced";
+  const savedFencedText = savedFencedBubble.appendChild(document.createElement("div"));
+  savedFencedText.className = "chat-text";
+  savedFencedText.innerHTML = toSanitizedMarkdownHtml(fencedJsonMd, {
+    codeBlockInteraction: "interactive",
+  });
+  elements.set("msg:id:raw-json-saved-fenced", savedFencedBubble);
+  textElements.set("msg:id:raw-json-saved-fenced", savedFencedText);
+
+  position.reconcile();
+  const savedFencedWrapper = savedFencedText.querySelector<HTMLElement>(
+    ".code-block-wrapper--json",
+  )!;
+  expect(savedFencedWrapper.classList.contains("is-json-raw")).toBe(true);
+  expect(measureTarget(savedFencedWrapper)).toBeCloseTo(beforeTop, 0);
+});
+
+it("remeasures a retained winner when the pane narrows and clips it before a later batch mounts a visible copy", () => {
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = `
+    .chat-text .table-scroll { overflow-x: auto; max-width: 100%; }
+    .chat-text table { border-collapse: collapse; width:max-content; }
+    .chat-text td { white-space: nowrap; padding:0;line-height:24px; }
+  `;
+  onTestFinished(() => style.remove());
+
+  const { position, viewport, rows, rowIndexes, elements, textElements } = readingPosition(0);
+  viewport.style.width = "600px";
+  rows[0]!.parentElement!.style.paddingBottom = "640px";
+
+  const runRow = rows[4]!;
+  runRow.style.height = "auto";
+  runRow.textContent = "";
+  runRow.dataset.virtualRowKey = "agent-run:narrow-remeasures-winner";
+  position["host"].virtualizer.elementsCache.set("agent-run:narrow-remeasures-winner", runRow);
+  rowIndexes.set("agent-run:narrow-remeasures-winner", 4);
+
+  const activity = runRow.appendChild(document.createElement("div"));
+  activity.style.height = "160px";
+
+  const targetCell = "NARROW_CLIP_REMEASURE_TARGET";
+  const liveBubble = runRow.appendChild(document.createElement("div"));
+  liveBubble.dataset.messageId = "stream-working:narrow-remeasures-winner:item-1";
+  const liveText = liveBubble.appendChild(document.createElement("div"));
+  liveText.className = "chat-text";
+  liveText.innerHTML = `<p>${targetCell}</p>`;
+  const trailing = runRow.appendChild(document.createElement("div"));
+  trailing.style.height = "300px";
+  elements.set("stream-working:narrow-remeasures-winner:item-1", liveBubble);
+  textElements.set("stream-working:narrow-remeasures-winner:item-1", liveText);
+
+  const liveP = liveText.querySelector<HTMLElement>("p")!;
+  liveP.style.cssText = "margin:0;line-height:24px";
+  viewport.scrollTop = Math.round(
+    liveP.getBoundingClientRect().top -
+      (viewport.getBoundingClientRect().top + viewport.clientHeight / 3),
+  );
+  const beforeTop = liveP.getBoundingClientRect().top;
+  position.capture();
+
+  const projectedRows = Array.from({ length: 9 }, (_, i) => ({
+    kind: "item" as const,
+    key: `agent-run:narrow-remeasures-winner:part:${i}`,
+    item: {
+      kind: "agent-run-frame" as const,
+      parts: [
+        {
+          kind: "group" as const,
+          messages: [
+            {
+              key: `msg:id:narrow-${i}`,
+              message: {
+                role: "assistant",
+                content:
+                  i === 0
+                    ? `| col1 | col2 |\n| --- | --- |\n| wide | ${targetCell} |`
+                    : i === 4
+                      ? targetCell
+                      : `<details><summary>Folded ${i}</summary><p>${targetCell}</p></details>`,
+              },
+            },
+          ],
+        },
+      ],
+    },
+  }));
+  position.remap(
+    new Map(projectedRows.map((r, i) => [`msg:id:narrow-${i}`, r.key])),
+    projectedRows.map((r) => r.key),
+    projectedRows,
+  );
+
+  liveBubble.remove();
+  elements.delete("stream-working:narrow-remeasures-winner:item-1");
+  textElements.delete("stream-working:narrow-remeasures-winner:item-1");
+  activity.style.height = "20px";
+
+  const batch1Rows = [1, 2, 3, 5];
+  for (let i = 0; i < 4; i++) {
+    const rowIdx = batch1Rows[i]!;
+    const row = rows[rowIdx]!;
+    const partKey = `agent-run:narrow-remeasures-winner:part:${i}`;
+    row.style.height = "auto";
+    row.textContent = "";
+    row.dataset.virtualRowKey = partKey;
+    position["host"].virtualizer.elementsCache.set(partKey, row);
+    rowIndexes.set(partKey, rowIdx);
+    const bubble = row.appendChild(document.createElement("div"));
+    bubble.dataset.messageId = `msg:id:narrow-${i}`;
+    const text = bubble.appendChild(document.createElement("div"));
+    text.className = "chat-text";
+    if (i === 0) {
+      text.innerHTML = `<div class="table-scroll"><table><tr><td style="min-width:300px">wide</td><td>${targetCell}</td></tr></table></div>`;
+    } else {
+      text.innerHTML = `<details><summary>Folded ${i}</summary><p>${targetCell}</p></details>`;
+    }
+    elements.set(`msg:id:narrow-${i}`, bubble);
+    textElements.set(`msg:id:narrow-${i}`, text);
+  }
+  position.reconcile();
+
+  viewport.style.width = "240px";
+  let batch2Target!: HTMLElement;
+  for (let i = 4; i < 8; i++) {
+    const rowIdx = i + 2;
+    const row = rows[rowIdx]!;
+    const partKey = `agent-run:narrow-remeasures-winner:part:${i}`;
+    row.style.height = "auto";
+    row.textContent = "";
+    row.dataset.virtualRowKey = partKey;
+    position["host"].virtualizer.elementsCache.set(partKey, row);
+    rowIndexes.set(partKey, rowIdx);
+    const bubble = row.appendChild(document.createElement("div"));
+    bubble.dataset.messageId = `msg:id:narrow-${i}`;
+    const text = bubble.appendChild(document.createElement("div"));
+    text.className = "chat-text";
+    if (i === 4) {
+      text.innerHTML = `<p style="margin:0;line-height:24px">${targetCell}</p>`;
+      batch2Target = text.querySelector<HTMLElement>("p")!;
+    } else {
+      text.innerHTML = `<details><summary>Folded ${i}</summary><p>${targetCell}</p></details>`;
+    }
+    elements.set(`msg:id:narrow-${i}`, bubble);
+    textElements.set(`msg:id:narrow-${i}`, text);
+  }
+  position.reconcile();
+
+  const part8Row = runRow.parentElement!.appendChild(document.createElement("div"));
+  part8Row.className = "chat-virtual-row";
+  const part8Key = "agent-run:narrow-remeasures-winner:part:8";
+  part8Row.style.height = "auto";
+  part8Row.textContent = "";
+  part8Row.dataset.virtualRowKey = part8Key;
+  position["host"].virtualizer.elementsCache.set(part8Key, part8Row);
+  rowIndexes.set(part8Key, 10);
+  const bubble8 = part8Row.appendChild(document.createElement("div"));
+  bubble8.dataset.messageId = "msg:id:narrow-8";
+  const text8 = bubble8.appendChild(document.createElement("div"));
+  text8.className = "chat-text";
+  text8.innerHTML = `<details><summary>Folded 8</summary><p>${targetCell}</p></details>`;
+  elements.set("msg:id:narrow-8", bubble8);
+  textElements.set("msg:id:narrow-8", text8);
+
+  position.reconcile();
+  expect(batch2Target.getBoundingClientRect().top).toBeCloseTo(beforeTop, 0);
 });

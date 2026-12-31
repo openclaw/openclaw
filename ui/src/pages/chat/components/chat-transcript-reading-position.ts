@@ -66,6 +66,7 @@ type CodeBlockSignature = {
   h2: number;
   anchorCharOffset?: number;
   fenceOccurrenceIndex?: number;
+  isBareJson?: boolean;
 };
 
 type CodeNodeOffsetEntry = {
@@ -633,7 +634,7 @@ function readCodeBlockSignature(
   }
   if (anchorCharOffset === undefined && targetLineStartChar !== undefined && anchorTextMatch) {
     const idx = targetLineRaw.indexOf(anchorTextMatch);
-    if (idx >= 0 && targetLineRaw.indexOf(anchorTextMatch, idx + 1) < 0) {
+    if (idx >= 0 && !targetLineRaw.includes(anchorTextMatch, idx + 1)) {
       anchorCharOffset = targetLineStartChar + idx;
     }
   }
@@ -897,6 +898,7 @@ function resolveAnchorCodeBlockSourceSignature(
       anchorLeftOffset,
     ) ?? null;
   if (signature) {
+    signature.isBareJson = isBareJsonCodeViewport(viewport);
     signature.fenceOccurrenceIndex = countPriorMatchingCodeViewports(viewport, earlierTextElements);
   }
   anchor.codeBlockSourceSignature = signature;
@@ -2449,7 +2451,7 @@ function countTextRangeMatches(
     const firstSeg = normalized.indexOf(sourceSegmentText);
     if (firstSeg < 0) {
       effectiveOccurrenceIndex = undefined;
-    } else if (normalized.indexOf(sourceSegmentText, firstSeg + 1) >= 0) {
+    } else if (normalized.includes(sourceSegmentText, firstSeg + 1)) {
       const ordinal = sourceSegmentOrdinal ?? 0;
       let nthPos = -1;
       let from = 0;
@@ -3760,6 +3762,11 @@ export class TranscriptReadingPosition {
     if (anchor.evaluatedMissViewportWidth !== viewportWidth) {
       anchor.evaluatedNonMatchingExactKeys?.clear();
       anchor.evaluatedNonMatchingPrefixKeys?.clear();
+      if (anchor.evaluatedMissViewportWidth !== undefined) {
+        anchor.matchedVisibleRowKey = undefined;
+        anchor.matchedPrefixRowKey = undefined;
+        anchor.prefixMatchAmbiguous = undefined;
+      }
       anchor.evaluatedMissViewportWidth = viewportWidth;
     }
     const liveJsonSource = resolveAnchorLiveJsonSource(anchor);
@@ -3809,7 +3816,7 @@ export class TranscriptReadingPosition {
             textElement,
             startOrdinal,
             structuralFenceOrdinals,
-            codeBlockJsonRaw,
+            Boolean(codeBlockSourceSignature?.isBareJson),
             bubbleViewportCache,
           );
           rowNextFenceOrdinal.set(bRowKey, endOrdinal);

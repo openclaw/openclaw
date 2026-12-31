@@ -82,6 +82,7 @@ const mockRegistryBrowserTests = [
   "src/pages/chat/chat-pane-inline-output.browser.test.tsx",
   "src/pages/chat/components/chat-tool-cards.browser.test.tsx",
   "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
+  "src/pages/chat/components/chat-transcript-reading-position.browser.test.ts",
 ].map((file) => resolveUiTypeScriptPath(file, here));
 function resolveChromiumLaunchOptions(): { executablePath: string } | undefined {
   const defaultExecutablePath = chromium.executablePath();
