@@ -8,6 +8,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
 /**
@@ -25,8 +29,26 @@ internal fun TerminalSettingsScreen(
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val methods by viewModel.gatewayMethods.collectAsState()
   val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val currentBack by rememberUpdatedState(onBack)
+  val fileChooser = rememberTerminalFileChooser()
+  var pageHasToolbar by remember { mutableStateOf(false) }
+  val toolbar =
+    remember {
+      TerminalToolbarBridge(
+        gatewayName = { gatewayName.orEmpty() },
+        onVisibleChange = { pageHasToolbar = it },
+        onBack = { currentBack() },
+        fileChooser = fileChooser,
+      )
+    }
   val name = nativeString("Terminal")
-  ControlUiScreenFrame(title = name, onBack = onBack, modifier = Modifier.imePadding()) {
+  ControlUiScreenFrame(
+    title = name,
+    onBack = onBack,
+    modifier = Modifier.imePadding(),
+    headerVisible = !pageHasToolbar,
+    fullWidthContent = pageHasToolbar,
+  ) {
     HostedPage(
       name = name,
       page = controlPage,
@@ -45,6 +67,8 @@ internal fun TerminalSettingsScreen(
           modifier = Modifier.fillMaxSize(),
           pageName = name,
           onAuthRefused = onAuthRefused,
+          onUnhandledBack = onBack,
+          terminalToolbar = toolbar,
         )
       }
     }

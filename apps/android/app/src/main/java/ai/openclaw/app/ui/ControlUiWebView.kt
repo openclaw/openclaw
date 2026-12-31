@@ -6,6 +6,8 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawStatus
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
@@ -15,6 +17,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.Uri
 import android.net.http.SslError
 import android.util.Log
 import android.view.ContextThemeWrapper
@@ -24,6 +27,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
@@ -54,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -84,7 +89,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import java.io.ByteArrayInputStream
 
 /** Names the hosted page above the web content. */
 @Composable
@@ -94,6 +98,7 @@ internal fun ControlUiScreenFrame(
   modifier: Modifier = Modifier,
   headerActions: @Composable RowScope.() -> Unit = {},
   compact: Boolean = false,
+  headerVisible: Boolean = true,
   fullWidthContent: Boolean = false,
   content: @Composable BoxScope.() -> Unit,
 ) {
@@ -102,15 +107,17 @@ internal fun ControlUiScreenFrame(
     Layout(
       modifier = Modifier.fillMaxSize().then(modifier),
       content = {
-        if (compact) {
-          ClawPlainIconButton(
-            icon = ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back),
-            contentDescription = nativeString("Back"),
-            onClick = onBack,
-            modifier = Modifier.padding(4.dp),
-          )
-        } else {
-          ClawTopBar(title = title, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = headerActions)
+        Box {
+          if (headerVisible && compact) {
+            ClawPlainIconButton(
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back),
+              contentDescription = nativeString("Back"),
+              onClick = onBack,
+              modifier = Modifier.padding(4.dp),
+            )
+          } else if (headerVisible) {
+            ClawTopBar(title = title, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = headerActions)
+          }
         }
         Box(modifier = Modifier.padding(horizontal = if (fullWidthContent) 0.dp else ClawTheme.spacing.lg).background(ClawTheme.colors.surfaceRaised), content = content)
       },
@@ -147,6 +154,7 @@ internal fun ControlUiWebView(
   onDocumentTitle: ((String?) -> Unit)? = null,
   pageName: String? = null,
   onAuthRefused: (() -> Unit)? = null,
+  terminalToolbar: TerminalToolbarBridge? = null,
 ) {
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
@@ -157,7 +165,12 @@ internal fun ControlUiWebView(
   val currentDocumentTitle by rememberUpdatedState(onDocumentTitle)
   val currentAuthRefused by rememberUpdatedState(onAuthRefused)
   var currentUrl by remember(page, url) { mutableStateOf(url) }
-  val download = if (currentUrl.startsWith("${page.baseUrl.trimEnd('/')}/dashboard/")) rememberDashboardDownload() else null
+  val download =
+    if (currentUrl.startsWith("${page.baseUrl.trimEnd('/')}/dashboard/")) {
+      key(page, currentUrl) { rememberDashboardDownload() }
+    } else {
+      null
+    }
 
   // A WebView reads prefers-color-scheme from the Context it was built with, so an appearance
   // flip has to rebuild it; keying on the resolved boolean keeps that to real dark/light changes.
@@ -233,9 +246,10 @@ internal fun ControlUiWebView(
               onRendererGone = { rendererGeneration += 1 },
               onLoad = { load = it },
               onAuthRefused = { currentAuthRefused?.invoke() },
+              terminalToolbar = terminalToolbar,
             )
           webView.webViewClient = client
-          if (onDocumentTitle != null) {
+          if (onDocumentTitle != null || terminalToolbar != null) {
             webView.webChromeClient =
               object : WebChromeClient() {
                 override fun onReceivedTitle(
@@ -244,9 +258,19 @@ internal fun ControlUiWebView(
                 ) {
                   currentDocumentTitle?.invoke(title.takeIf { client.isGatewayPage(view.url) })
                 }
+
+                override fun onShowFileChooser(
+                  view: WebView,
+                  callback: ValueCallback<Array<Uri>>,
+                  params: FileChooserParams,
+                ): Boolean {
+                  val chooser = terminalToolbar?.fileChooser?.takeIf { client.isGatewayPage(view.url) } ?: return false
+                  chooser.open(callback)
+                  return true
+                }
               }
           }
-          if (client.installAuth(webView, download) && client.isGatewayPage(currentUrl)) {
+          if (client.installAuth(webView, download?.receive) && client.isGatewayPage(currentUrl)) {
             if (onUnhandledBack != null) activeView = webView
             webView.loadUrl(client.authenticatedUrl(currentUrl))
           } else if (pageName != null) {
@@ -275,6 +299,18 @@ internal fun ControlUiWebView(
         },
       )
       if (pageName != null && covered) ControlUiLoadCover(pageName, load, onReload = { rendererGeneration += 1 })
+      download?.failedName?.let { name ->
+        Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.BottomCenter) {
+          ClawStatusStrip(
+            text = nativeString("Couldn’t save \$name", name),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+            status = ClawStatus.Danger,
+            actionLabel = nativeString("Try again"),
+            onAction = download.retry,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          )
+        }
+      }
     }
   }
 }
@@ -342,47 +378,75 @@ private fun controlUiWebViewContext(
 private const val NATIVE_GATEWAY_AUTH_BRIDGE = "OpenClawNativeGatewayAuth"
 private const val DOWNLOAD_BRIDGE = "OpenClawDownload"
 
+private class DashboardFile(
+  val name: String,
+  val data: ByteArray,
+  val offset: Int,
+)
+
+private class DashboardDownload(
+  val receive: (ByteArray) -> Unit,
+  val failedName: String?,
+  val retry: () -> Unit,
+)
+
 @Composable
-private fun rememberDashboardDownload(): (ByteArray) -> Unit {
+private fun rememberDashboardDownload(): DashboardDownload {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var pending by remember { mutableStateOf<ByteArrayInputStream?>(null) }
+  var file by remember { mutableStateOf<DashboardFile?>(null) }
+  var failed by remember { mutableStateOf(false) }
   val picker =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-      val data = pending ?: return@rememberLauncherForActivityResult
-      pending = null
-      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK } ?: return@rememberLauncherForActivityResult
+      val pending = file ?: return@rememberLauncherForActivityResult
+      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
+      if (uri == null) {
+        file = null
+        return@rememberLauncherForActivityResult
+      }
       scope.launch {
         try {
           withContext(Dispatchers.IO) {
-            checkNotNull(context.contentResolver.openOutputStream(uri)).use { data.copyTo(it) }
+            checkNotNull(context.contentResolver.openOutputStream(uri)).use {
+              it.write(pending.data, pending.offset, pending.data.size - pending.offset)
+            }
           }
+          file = null
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (_: Exception) {
           Log.w("OpenClaw", "Could not write the Dashboard download")
+          failed = true
         }
       }
     }
-  return { data ->
-    val end = data.indexOf(0)
-    if (pending == null && end > 0) {
-      val name =
-        data
-          .decodeToString(0, end)
-          .substringAfterLast('/')
-          .substringAfterLast('\\')
-          .ifBlank { "download" }
-      val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
-      pending = ByteArrayInputStream(data, end + 1, data.size - end - 1)
-      picker.launch(
-        Intent(Intent.ACTION_CREATE_DOCUMENT)
-          .addCategory(Intent.CATEGORY_OPENABLE)
-          .setType(mime ?: "application/octet-stream")
-          .putExtra(Intent.EXTRA_TITLE, name),
-      )
-    }
+  val choose = { pending: DashboardFile ->
+    file = pending
+    failed = false
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(pending.name.substringAfterLast('.').lowercase())
+    picker.launch(
+      Intent(Intent.ACTION_CREATE_DOCUMENT)
+        .addCategory(Intent.CATEGORY_OPENABLE)
+        .setType(mime ?: "application/octet-stream")
+        .putExtra(Intent.EXTRA_TITLE, pending.name),
+    )
   }
+  return DashboardDownload(
+    receive = { data ->
+      val end = data.indexOf(0)
+      if ((file == null || failed) && end > 0) {
+        val name =
+          data
+            .decodeToString(0, end)
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .ifBlank { "download" }
+        choose(DashboardFile(name, data, end + 1))
+      }
+    },
+    failedName = file?.name?.takeIf { failed },
+    retry = { file?.takeIf { failed }?.let(choose) },
+  )
 }
 
 internal fun controlUiFocusUrlBuilder(
@@ -474,6 +538,7 @@ private class ControlUiWebViewClient(
   private val onRendererGone: () -> Unit,
   private val onLoad: (ControlUiLoad) -> Unit = {},
   private val onAuthRefused: () -> Unit = {},
+  private val terminalToolbar: TerminalToolbarBridge? = null,
 ) : WebViewClient() {
   private var documentFailed = false
   private var released = false
@@ -548,6 +613,11 @@ private class ControlUiWebViewClient(
             }
             download(message.arrayBuffer)
           }
+        }
+        terminalToolbar?.install(view, origin) { source, sourceOrigin, isMainFrame ->
+          source === view && isMainFrame && isActiveDocument(view) &&
+            controlUiPath(view.url.orEmpty()) == "$root/focus/terminal" &&
+            sameControlUiOrigin(sourceOrigin, page.baseUrl)
         }
         authInstalled = true
         val payload = controlUiStartupAuth(page)
@@ -691,6 +761,7 @@ private class ControlUiWebViewClient(
     if (authInstalled && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
       WebViewCompat.removeWebMessageListener(view, NATIVE_GATEWAY_AUTH_BRIDGE)
       WebViewCompat.removeWebMessageListener(view, DOWNLOAD_BRIDGE)
+      terminalToolbar?.retire(view)
     }
     authInstalled = false
   }

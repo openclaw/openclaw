@@ -2418,6 +2418,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionSnooze.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.180f4a3a6270303f","source":"tomorrow %@"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ControlUiWebView.kt","kind":"ui-call","surface":"android","id":"native.android.d982efc5b73aa465","source":"Back"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ControlUiWebView.kt","kind":"ui-call","surface":"android","id":"native.android.73aea5e0de15feeb","source":"Couldn’t open $page"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ControlUiWebView.kt","kind":"ui-call","surface":"android","id":"native.android.31529e7e3707c0b8","source":"Couldn’t save $name"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ControlUiWebView.kt","kind":"ui-call","surface":"android","id":"native.android.f6f257e56b6519f4","source":"Embedded pages are unavailable on certificate-pinned gateways. Use the native screens instead."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ControlUiWebView.kt","kind":"ui-call","surface":"android","id":"native.android.97f1941d3f58b45d","source":"Opening $page"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ControlUiWebView.kt","kind":"ui-call","surface":"android","id":"native.android.4a6af396f00e266a","source":"Reload"},
