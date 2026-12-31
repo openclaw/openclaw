@@ -9,8 +9,7 @@ import {
   validateComputerStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { computerRunOwner } from "../desktop/computer-owner.js";
-import { readGatewayRequestAdmission } from "../operator-admission.js";
-import { OperatorRefusalError } from "../operator-refusal.js";
+import { admitGatewayDesktopControl } from "../operator-admission.js";
 import { hasCurrentPersonalGatewaySource } from "./gateway-personal-caller.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
@@ -26,11 +25,8 @@ function resolveComputerCaller(
   assertCurrent: () => void;
 } {
   const { client, context, sessionMutationCommitGuard } = options;
-  if (
-    context.gatewayComputerService?.ownerOnly &&
-    !readGatewayRequestAdmission(client).grant.owner
-  ) {
-    throw new OperatorRefusalError("owner-only", { action: "use the signed-in desktop" });
+  if (context.gatewayComputerService?.ownerOnly) {
+    admitGatewayDesktopControl(client);
   }
   const identity = client?.internal?.agentRuntimeIdentity;
   const principal = client?.internal?.remoteIngressPrincipal;

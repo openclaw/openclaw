@@ -465,6 +465,12 @@ export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
   scopes: client?.connect?.scopes ?? [],
 });
 
+export function admitGatewayDesktopControl(client?: GatewayClient | null): void {
+  if (!readGatewayRequestAdmission(client).grant.owner) {
+    throw new OperatorRefusalError("owner-only", { action: "use the signed-in desktop" });
+  }
+}
+
 export function admitGatewayPortalOpen(
   authority: { grant: TurnGrant; scopes: readonly string[] },
   target:
