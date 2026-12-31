@@ -972,6 +972,64 @@ describe("memory search config", () => {
     });
   });
 
+  it("keeps a mixed-case shared core route off a separate provider without a Memory URL override", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "OpenAI-Compatible",
+          model: "OpenAI-Compatible/bge-m3",
+          outputDimensionality: 4,
+          remote: {
+            baseUrl: "https://shared.example/v1",
+            apiKey: "shared-memory-key",
+            headers: { "X-Memory": "on" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "box",
+                model: "box-owned-model",
+                outputDimensionality: 4,
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://shared.example/v1",
+            models: [],
+          },
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            headers: { "X-Box": "on" },
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(resolved).toMatchObject({
+      provider: "box",
+      model: "box-owned-model",
+      outputDimensionality: 4,
+    });
+    expect(resolved?.remote?.baseUrl).toBeUndefined();
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
+  });
+
   it("leaves a nested saved-provider prefix for the adapter to remove once", () => {
     const cfg = asConfig({
       memory: {

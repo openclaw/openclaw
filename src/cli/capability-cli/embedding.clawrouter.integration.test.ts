@@ -956,6 +956,151 @@ it("withholds provider credentials when the saved Memory tenant differs from a t
   }
 });
 
+it("keeps a mixed-case shared core route off a separate provider request", async () => {
+  type RecordedRequest = {
+    url?: string;
+    authorization?: string;
+    sharedHeader?: string | string[];
+    providerHeader?: string | string[];
+    body?: { model?: string; dimensions?: number };
+  };
+  const sharedRequests: RecordedRequest[] = [];
+  const boxRequests: RecordedRequest[] = [];
+  const createRecorder = (target: RecordedRequest[], shared: boolean) =>
+    createServer((request, response) => {
+      void readRequestText(request)
+        .then((text) => {
+          target.push({
+            url: request.url,
+            authorization: request.headers.authorization,
+            sharedHeader: request.headers["x-memory-owner"],
+            providerHeader: request.headers["x-provider-route"],
+            body: JSON.parse(text) as { model?: string; dimensions?: number },
+          });
+          if (request.url !== "/v1/embeddings") {
+            response.writeHead(404).end();
+            return;
+          }
+          respondJson(response, {
+            data: [{ index: 0, embedding: shared ? [0, 0, 0, 1] : [1, 0, 0, 0] }],
+          });
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+    });
+  const sharedFixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => createRecorder(sharedRequests, true),
+  });
+  try {
+    const boxFixture = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createRecorder(boxRequests, false),
+    });
+    try {
+      const sharedBaseUrl = `http://127.0.0.1:${sharedFixture.claim.port}/v1`;
+      const boxBaseUrl = `http://127.0.0.1:${boxFixture.claim.port}/v1`;
+      await withOpenClawTestState(
+        { label: "embedding-mixed-case-shared-core-route" },
+        async (state) => {
+          await state.writeConfig({
+            agents: {
+              ownership: "explicit",
+              entries: {
+                main: {
+                  memory: {
+                    search: {
+                      provider: "box",
+                      model: "box-owned-model",
+                      outputDimensionality: 4,
+                    },
+                  },
+                },
+              },
+            },
+            memory: {
+              search: {
+                enabled: true,
+                provider: "OpenAI-Compatible",
+                model: "OpenAI-Compatible/bge-m3",
+                outputDimensionality: 4,
+                remote: {
+                  baseUrl: sharedBaseUrl,
+                  apiKey: "synthetic-shared-memory-key",
+                  headers: { "x-memory-owner": "main" },
+                },
+              },
+            },
+            models: {
+              providers: {
+                "OpenAI-Compatible": {
+                  api: "openai-completions",
+                  baseUrl: sharedBaseUrl,
+                  models: [],
+                },
+                box: {
+                  api: "openai-completions",
+                  baseUrl: boxBaseUrl,
+                  apiKey: "synthetic-box-key",
+                  headers: { "x-provider-route": "box" },
+                  models: [],
+                },
+              },
+            },
+            plugins: { enabled: false },
+          });
+          const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+          vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+          vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+            throw new Error(`exit ${code}`);
+          });
+          const argv =
+            "infer embedding create --agent main --provider box --text hello --json".split(" ");
+          const program = new Command();
+          await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+          await program.parseAsync(argv, { from: "user" });
+          expect(output).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              ok: true,
+              provider: "openai-compatible",
+              model: "box-owned-model",
+              outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+            }),
+            2,
+          );
+          expect(sharedRequests).toEqual([]);
+          expect(boxRequests).toEqual([
+            {
+              url: "/v1/embeddings",
+              authorization: "Bearer synthetic-box-key",
+              sharedHeader: undefined,
+              providerHeader: "box",
+              body: { model: "box-owned-model", input: ["hello"], dimensions: 4 },
+            },
+          ]);
+        },
+      );
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      boxFixture.listener.closeAllConnections();
+      try {
+        await boxFixture.releaseListener();
+      } finally {
+        await boxFixture.claim.release();
+      }
+    }
+  } finally {
+    sharedFixture.listener.closeAllConnections();
+    try {
+      await sharedFixture.releaseListener();
+    } finally {
+      await sharedFixture.claim.release();
+    }
+  }
+});
+
 it("fails before dispatch when the saved Memory endpoint is malformed", async () => {
   const requests: unknown[] = [];
   const fixture = await reserveTestPortListener({

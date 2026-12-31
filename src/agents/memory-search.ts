@@ -121,6 +121,25 @@ function getConfiguredMemoryEmbeddingProvider(providerId: string, cfg: OpenClawC
   return getMemoryEmbeddingProvider(providerId, cfg);
 }
 
+type MemoryEmbeddingProviderAdapter = NonNullable<ReturnType<typeof getMemoryEmbeddingProvider>>;
+
+function resolveProviderOnlyEmbeddingAdapter(
+  providerId: string,
+  cfg: OpenClawConfig,
+): MemoryEmbeddingProviderAdapter | undefined {
+  if (normalizeProviderId(providerId) === "none") {
+    return undefined;
+  }
+  const adapter = getMemoryEmbeddingProvider(providerId, cfg);
+  if (adapter) {
+    return adapter;
+  }
+  const normalizedProviderId = normalizeProviderId(providerId);
+  return normalizedProviderId === providerId
+    ? undefined
+    : getMemoryEmbeddingProvider(normalizedProviderId, cfg);
+}
+
 function sameProviderRoute(left: string, right: string, cfg: OpenClawConfig): boolean {
   if (normalizeProviderId(left) === normalizeProviderId(right)) {
     return sameConfiguredProviderIdentity(left, right, cfg);
@@ -327,10 +346,10 @@ function produceMemorySearchConfig(
     scopeInheritedCredentialsToDestination?: boolean;
     skipIndexMediaChecks?: boolean;
     withholdRemoteCredentials?: boolean;
-    matchedProviderAdapter?: {
+    resolvedProviderAdapters?: readonly {
       providerId: string;
-      adapter: NonNullable<ReturnType<typeof getMemoryEmbeddingProvider>>;
-    };
+      adapter: MemoryEmbeddingProviderAdapter | undefined;
+    }[];
   },
 ) {
   const indexConfig = resolveMemorySearchIndexConfig(cfg, agentId);
@@ -342,10 +361,10 @@ function produceMemorySearchConfig(
   const selection = resolveMemorySearchEmbeddingSelection(cfg, agentId);
   const provider = selection.provider;
   const resolveConfiguredAdapter = (providerId: string) => {
-    const matched = options?.matchedProviderAdapter;
-    return matched && sameConfiguredProviderIdentity(providerId, matched.providerId, cfg)
-      ? matched.adapter
-      : getConfiguredMemoryEmbeddingProvider(providerId, cfg);
+    const resolved = options?.resolvedProviderAdapters?.find((entry) =>
+      sameConfiguredProviderIdentity(providerId, entry.providerId, cfg),
+    );
+    return resolved ? resolved.adapter : getConfiguredMemoryEmbeddingProvider(providerId, cfg);
   };
   const primaryAdapter = resolveConfiguredAdapter(provider);
   const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
@@ -507,7 +526,7 @@ export function resolveMemorySearchConfigForProvider(
   if (!requested || requested.toLowerCase() === "auto") {
     return null;
   }
-  const requestedAdapter = getMemoryEmbeddingProvider(requested, cfg);
+  const requestedAdapter = resolveProviderOnlyEmbeddingAdapter(requested, cfg);
   if (
     requestedAdapter?.id !== OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID ||
     requestedAdapter.defaultModel
@@ -521,13 +540,13 @@ export function resolveMemorySearchConfigForProvider(
     return null;
   }
   const defaultProvider = resolveMemorySearchProviderId(defaults?.provider);
+  const defaultAdapter = resolveProviderOnlyEmbeddingAdapter(defaultProvider, cfg);
   const savedRouterBaseUrl = normalizeOptionalString(defaults?.remote?.baseUrl);
   const usesSeparateProviderDefaults =
     overrides?.provider !== undefined && !sameProviderRoute(memoryProvider, defaultProvider, cfg);
   const keepsInheritedSharedRouter =
     usesSeparateProviderDefaults &&
-    getConfiguredMemoryEmbeddingProvider(defaultProvider, cfg)?.id !==
-      OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID &&
+    defaultAdapter?.id !== OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID &&
     overrides?.remote?.baseUrl === undefined &&
     savedRouterBaseUrl !== undefined;
   const stripsProviderDefaults = usesSeparateProviderDefaults && !keepsInheritedSharedRouter;
@@ -550,7 +569,10 @@ export function resolveMemorySearchConfigForProvider(
     scopeInheritedCredentialsToDestination: true,
     skipIndexMediaChecks: true,
     withholdRemoteCredentials,
-    matchedProviderAdapter: { providerId: memoryProvider, adapter: requestedAdapter },
+    resolvedProviderAdapters: [
+      { providerId: memoryProvider, adapter: requestedAdapter },
+      { providerId: defaultProvider, adapter: defaultAdapter },
+    ],
   });
   if (!inheritedModel) {
     return null;
