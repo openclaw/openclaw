@@ -15,7 +15,10 @@ import {
   summarizeApprovalScopeLabel,
 } from "../../app/approval-presentation.ts";
 import { requiresLoginReview } from "../../app/exec-approval.ts";
-import { renderApprovalWarning } from "../../components/exec-approval-content.tsx";
+import {
+  displayLoginDirectory,
+  renderApprovalWarning,
+} from "../../components/exec-approval-content.tsx";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
 import { registerPluginConsentEnglish } from "../../i18n/locales/en-plugin-consent.ts";
 import { formatDateTimeMs } from "../../lib/reactive/format.ts";
@@ -222,10 +225,7 @@ function renderApprovalPresentation(
         <dl class="approval-page__meta">
           {renderMetaRow(t("execApproval.labels.host"), approvalHostLabel(presentation.host))}
           {renderMetaRow(t("approvalPage.nodeLabel"), presentation.nodeId)}
-          {renderMetaRow(
-            t("execApproval.labels.directory"),
-            loginCwd?.includes(" ") ? JSON.stringify(loginCwd) : loginCwd,
-          )}
+          {renderMetaRow(t("execApproval.labels.directory"), displayLoginDirectory(loginCwd))}
         </dl>
       </>
     );

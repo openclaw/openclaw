@@ -893,7 +893,7 @@ ${"detail".repeat(60)}  end"`,
           warningText: LOGIN_APPROVAL_WARNING,
           host: "node",
           nodeId: "node-lab-east",
-          cwd: "/home/dev/work",
+          cwd: "/home/dev/report  dev ",
           envKeys: ["REGION", "REPORT_DATE"],
           agentId: "reports-east",
           scope: {
@@ -915,7 +915,7 @@ ${"detail".repeat(60)}  end"`,
           element.querySelector(".sidebar-approval-row__message--warning strong")?.textContent,
         ).toBe("Always allow");
         expect(element.textContent).toContain("node-lab-east");
-        expect(element.textContent).toContain("/home/dev/work");
+        expect(element.textContent).toContain(`"/home/dev/report  dev "`);
         expect(element.textContent).toContain("REGION, REPORT_DATE");
         expect(element.textContent).toContain("reports-east");
         expect(element.textContent).toContain("Nightly report");

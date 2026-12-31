@@ -82,6 +82,11 @@
   gap: 12px;
 }
 
+.exec-approval-cwd,
+.exec-approval-meta-row span:last-child {
+  white-space: break-spaces;
+}
+
 .exec-approval-meta-row span:last-child {
   min-width: 0;
   color: var(--text);

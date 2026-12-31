@@ -317,29 +317,7 @@ function createApprovalPage(
         presentation.kind === "exec" &&
         requiresLoginReview(presentation.kind, presentation.warningText)
       ) {
-        let cwd = result.reviewEvidence;
-        if (cwd === undefined) {
-          const detail = await client
-            .request<unknown>("exec.approval.get", { id })
-            .catch(() => null);
-          if (!isCurrentOperation(client, generation, id)) {
-            return;
-          }
-          cwd =
-            isRecord(detail) &&
-            detail.id === id &&
-            detail.expiresAtMs === result.approval.expiresAtMs &&
-            detail.commandText === presentation.commandText &&
-            detail.warningText === presentation.warningText &&
-            detail.host === presentation.host &&
-            (detail.nodeId ?? null) === (presentation.nodeId ?? null) &&
-            (detail.agentId ?? null) === (presentation.agentId ?? null) &&
-            typeof detail.loginOperation === "string" &&
-            /^[a-f0-9]{64}$/.test(detail.loginOperation) &&
-            typeof detail.cwd === "string"
-              ? detail.cwd
-              : undefined;
-        }
+        const cwd = result.reviewEvidence;
         loginCwd = missingLoginTarget("exec", { ...presentation, cwd }) ? null : cwd;
         if (!loginCwd) {
           result.approval = {

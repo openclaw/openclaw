@@ -285,61 +285,89 @@ class GatewayExecApprovalRuntimeTest {
       val gateway = createGateway(unifiedMethods)
       val runtime = gateway.runtime
       val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
-      val pending = unifiedGet("pending", null).replace("\"warningText\":null", "\"warningText\":$warning")
-      val cwd = "/work/report  dev "
+      val paths = mapOf("approval-1" to "/work/report  dev ", "approval-2" to "/work/prod")
       gateway.respond = { request ->
         when (request.method) {
-          "approval.get" -> pending.replaceFirst("{", """{"reviewEvidence":"$cwd",""")
+          "approval.get" -> {
+            val id = request.params.getValue("id").jsonPrimitive.content
+            unifiedGet("pending", null, id)
+              .replace("\"warningText\":null", "\"warningText\":$warning")
+              .replaceFirst("{", """{"reviewEvidence":"${paths.getValue(id)}",""")
+          }
           "approval.resolve" -> unifiedResolve(applied = true, status = "allowed", decision = "allow-once")
           else -> null
         }
       }
-      invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
-      waitUntil { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
-      val offer = runtime.execApprovalInbox.value.approvals.single()
-      assertEquals(cwd, offer.cwd)
-      assertEquals("true", gateway.request("approval.get").params["includeReviewEvidence"].toString())
+      for (id in paths.keys) {
+        invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"$id"}""")
+        waitUntil { runtime.execApprovalInbox.value.approvals.any { it.id == id } }
+      }
+      val offers = runtime.execApprovalInbox.value.approvals
+      assertEquals(paths, offers.associate { it.id to it.cwd })
+      assertTrue(approvalRequests(gateway).all { it.params["includeReviewEvidence"].toString() == "true" })
+      val offer = offers.single { it.id == "approval-1" }
       assertTrue("allow-once" in offer.localDecisions)
       runtime.resolveExecApproval(offer.id, "allow-once", offer)
-      waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }
-      assertEquals(listOf("approval.get", "approval.resolve"), approvalRequests(gateway).map { it.method })
-      assertEquals("dynamic-login", gateway.request("approval.resolve").params["reviewedOperation"]?.jsonPrimitive?.content)
+      waitUntil { runtime.execApprovalInbox.value.approvals.size == 1 }
+      assertEquals("/work/prod", runtime.execApprovalInbox.value.approvals.single().cwd)
+      assertEquals(listOf("approval.get", "approval.get", "approval.resolve"), approvalRequests(gateway).map { it.method })
+      val params = gateway.request("approval.resolve").params
+      assertEquals(offer.id, params.getValue("id").jsonPrimitive.content)
+      assertEquals("dynamic-login", params["reviewedOperation"]?.jsonPrimitive?.content)
     }
 
   @Test
-  fun loginReviewUsesOnlyTheMatchingLiveDirectory() =
+  fun missingCanonicalLoginEvidenceNeverSwitchesMethods() =
     runBlocking {
-      val gateway = createGateway(unifiedMethods + "exec.approval.get")
+      val gateway = createGateway(allApprovalMethods)
       val runtime = gateway.runtime
       val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
       val pending = unifiedGet("pending", null).replace("\"warningText\":null", "\"warningText\":$warning")
-      val live = legacyGet().replace(
-        "\"id\":\"approval-1\",",
-        """"id":"approval-1","warningText":$warning,"loginOperation":"${"a".repeat(64)}","cwd":"/work/dev",""",
+      val replies = listOf(
+        pending,
+        pending.replaceFirst("{", """{"reviewEvidence":"  ","""),
+        pending.replaceFirst("{", """{"reviewEvidence":"/work/…[truncated]","""),
+        pending.replaceFirst("{", """{"canDecide":false,"reviewEvidence":"/work/private","""),
       )
-      for ((details, directory) in listOf(
-        live to "/work/dev",
-        live.replace("echo ok", "other") to null,
-        live.replace("approval-1", "approval-2") to null,
-        live.replace("/work/dev", "/work/…[truncated]") to null,
-        live.replace("/work/dev", "/work/prod") to "/work/prod",
-      )) {
-        gateway.respond = { request ->
-          when (request.method) {
-            "approval.get" -> pending
-            "exec.approval.get" -> details
-            else -> null
-          }
-        }
+      for (reply in replies) {
+        gateway.respond = { request -> if (request.method == "approval.get") reply else null }
         seedApprovals(runtime, emptyList())
         invokeApprovalEvent(runtime, "exec.approval.requested", """{"id":"approval-1"}""")
         waitUntil { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
         val offer = runtime.execApprovalInbox.value.approvals.single()
-        assertEquals(directory, offer.cwd)
-        assertEquals(directory != null, "allow-once" in offer.localDecisions)
-        assertTrue("deny" in offer.localDecisions)
-        if (directory != null) assertTrue(ai.openclaw.app.ui.execApprovalMetadata(offer).contains(directory))
+        assertNull(offer.cwd)
+        assertEquals(listOf("deny"), offer.localDecisions)
       }
+      assertEquals(List(replies.size) { "approval.get" }, approvalRequests(gateway).map { it.method })
+    }
+
+  @Test
+  fun legacyOnlyLoginUsesTheVerifiedDirectoryFromItsOwnRequest() =
+    runBlocking {
+      val gateway = createGateway(legacyMethods)
+      val runtime = gateway.runtime
+      val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
+      val details = legacyGet().replace(
+        "\"id\":\"approval-1\",",
+        """"id":"approval-1","warningText":$warning,"loginOperation":"${"a".repeat(64)}","cwd":"/work/dev",""",
+      )
+      gateway.respond = { request ->
+        when (request.method) {
+          "exec.approval.list" -> """[{"id":"approval-1","createdAtMs":100,"expiresAtMs":4000000000000}]"""
+          "exec.approval.get" -> details
+          "exec.approval.resolve" -> """{"ok":true}"""
+          else -> null
+        }
+      }
+      runtime.refreshExecApprovals()
+      waitUntil { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
+      val offer = runtime.execApprovalInbox.value.approvals.single()
+      assertEquals("/work/dev", offer.cwd)
+      assertTrue(ai.openclaw.app.ui.execApprovalMetadata(offer).contains("/work/dev"))
+      runtime.resolveExecApproval(offer.id, "allow-once", offer)
+      waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }
+      assertEquals(listOf("exec.approval.list", "exec.approval.get", "exec.approval.resolve"), approvalRequests(gateway).map { it.method })
+      assertEquals("dynamic-login", gateway.request("exec.approval.resolve").params["reviewedOperation"]?.jsonPrimitive?.content)
     }
 
   @Test

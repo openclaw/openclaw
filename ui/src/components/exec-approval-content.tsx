@@ -69,6 +69,19 @@ function ExecApprovalHost(props: {
   );
 }
 
+export function displayLoginDirectory(value?: string | null) {
+  return value?.includes(" ") ? JSON.stringify(value) : value;
+}
+
+function displayRequestDirectory({ cwd, warningText }: ExecApprovalRequestPayload) {
+  return (
+    cwd &&
+    (hasLoginApprovalWarning(warningText)
+      ? displayLoginDirectory(cwd)
+      : formatApprovalDisplayPath(cwd))
+  );
+}
+
 export function renderMetaRow(label: string, value?: string | null, opts?: { path?: boolean }) {
   if (!value) {
     return undefined;
@@ -199,9 +212,7 @@ export function ExecApprovalBody(props: {
             <Show when={props.request.cwd}>
               <span class="exec-approval-cwd muted">
                 <span class="sr-only">{t("execApproval.labels.directory")}: </span>
-                {hasLoginApprovalWarning(props.request.warningText)
-                  ? props.request.cwd
-                  : formatApprovalDisplayPath(props.request.cwd!)}
+                {displayRequestDirectory(props.request)}
               </span>
             </Show>
           </div>
@@ -313,9 +324,10 @@ export function MobileExecApprovalBody(props: {
                 nodeDisplayName={props.nodeDisplayName}
               />
             </div>
-            {renderMetaRow(t("execApproval.labels.directory"), props.request.cwd, {
-              path: !hasLoginApprovalWarning(props.request.warningText),
-            })}
+            {renderMetaRow(
+              t("execApproval.labels.directory"),
+              displayRequestDirectory(props.request),
+            )}
             <ExecApprovalDetailRows request={props.request} lastError={props.lastError} />
           </div>
         </Show>

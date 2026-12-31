@@ -156,14 +156,6 @@ it("shows only the matching private login directory and keeps denial and retry a
     warningText: LOGIN_APPROVAL_WARNING,
   };
   const pending = pendingApproval({ presentation });
-  const detail = {
-    ...presentation,
-    id: pending.id,
-    expiresAtMs: pending.expiresAtMs,
-    loginOperation: "a".repeat(64),
-    cwd: "/work/dev",
-  };
-  let current = detail;
   let evidence: string | undefined = "/work/report  dev ";
   const request = vi.fn<GatewayRequestHandler>(async (method) => {
     if (method === "approval.resolve") {
@@ -172,39 +164,21 @@ it("shows only the matching private login directory and keeps denial and retry a
     if (method === "approval.get") {
       return evidence === undefined ? get(pending) : { ...get(pending), reviewEvidence: evidence };
     }
-    return current;
+    throw new Error(method);
   });
   const { page } = await createPage(request, operator());
   await waitForSolid(() => expect(page.textContent).toContain("/work/report  dev "));
   expect(decision(page).disabled).toBe(false);
   expect(request.mock.calls.map(([method]) => method)).toEqual(["approval.get"]);
-  evidence = "/work/…[truncated]";
-  refresh();
-  await settle(page, 4);
-  expect(decision(page)).toBeNull();
-  expect(decision(page, "deny").disabled).toBe(false);
-  evidence = undefined;
-  refresh();
-  await waitForSolid(() => expect(page.textContent).toContain("/work/dev"));
-  expect(decision(page).disabled).toBe(false);
-  for (const change of [
-    { id: "other" },
-    { commandText: "pwd" },
-    { agentId: "other" },
-    { nodeId: "other" },
-    { expiresAtMs: 1 },
-    { warningText: "other" },
-    { cwd: "" },
-    { cwd: "/work/…[truncated]" },
-  ]) {
-    current = { ...detail, cwd: "/work/prod", ...change };
+  for (evidence of [undefined, "", "  ", "/work/…[truncated]"]) {
     refresh();
     await settle(page, 4);
     expect(page.textContent).not.toContain("/work/");
     expect(decision(page)).toBeNull();
     expect(decision(page, "deny").disabled).toBe(false);
   }
-  current = { ...detail, cwd: "/work/prod" };
+  expect(request.mock.calls.every(([method]) => method === "approval.get")).toBe(true);
+  evidence = "/work/prod";
   page.querySelector<HTMLButtonElement>(".approval-page__callout button")!.click();
   await waitForSolid(() => expect(page.textContent).toContain("/work/prod"));
   decision(page).click();

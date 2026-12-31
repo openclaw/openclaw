@@ -36,6 +36,7 @@ import {
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import {
   ApprovalTurnLabel,
+  displayLoginDirectory,
   ExecApprovalBody,
   MobileExecApprovalBody,
   renderApprovalWarning,
@@ -309,7 +310,10 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </div>
           <LoginTarget approval={approval()} />
           <Show when={login()}>
-            {renderMetaRow(t("execApproval.labels.directory"), approval().request.cwd)}
+            {renderMetaRow(
+              t("execApproval.labels.directory"),
+              displayLoginDirectory(approval().request.cwd),
+            )}
             {renderMetaRow(
               t("execApproval.labels.envOverrides"),
               approval().request.envKeys?.join(", "),
