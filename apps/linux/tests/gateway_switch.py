@@ -1413,10 +1413,29 @@ class GatewaySwitchFixture(GatewayFixture):
             if preferences.read_text() != saved or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("The file fallback displaced a working copy of the selected ID")
             lower_copy.unlink()
-            system_router.write_text(direct)
-            cache.unlink()
+            # Generic 1.2.1 skips a missing nested command and can reach
+            # its sibling even when neither advertises this scheme.
+            online = applications / "a-live" / generated.name
+            offline = applications / "z-offline" / generated.name
+            online.parent.mkdir()
+            offline.parent.mkdir()
+            online.write_text(direct.replace(mime, "text/plain"))
+            offline.write_text(online.read_text().replace("/usr/bin/echo", "/offline/router"))
+            generated.write_text(legacy_entry.replace(str(previous), str(spaced_image)))
+            app = restart_for_registration(inner)
+            expect_handler(generated.name)
+            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("An offline sibling displaced a working nested command")
             generated.unlink()
             preferences.unlink()
+            app = restart_for_registration(inner)
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("The missing direct file hid a working nested receiver")
+            for entry in (online, offline):
+                entry.unlink()
+                entry.parent.rmdir()
+            system_router.write_text(direct)
+            cache.unlink()
             # The hidden user row serves GIO outside XFCE. Moving a
             # fallback to its front cannot help either generic opener.
             desktop.write_bytes(single_default)

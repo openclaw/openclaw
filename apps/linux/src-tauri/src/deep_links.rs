@@ -828,7 +828,11 @@ fn generic_delivery(entry: &str) -> UriDelivery {
 }
 
 #[cfg(target_os = "linux")]
-fn generic_route(id: &str, mut planned: Option<UriDelivery>) -> std::io::Result<UriDelivery> {
+fn generic_route(
+    id: &str,
+    mut planned: Option<UriDelivery>,
+    selected: bool,
+) -> std::io::Result<UriDelivery> {
     // 1.1.3 stops at the first readable file. 1.2.1 can still
     // use a lower copy after a missing executable or a file-only field.
     let mut first = None;
@@ -864,12 +868,18 @@ fn generic_route(id: &str, mut planned: Option<UriDelivery>) -> std::io::Result<
                 continue;
             }
         }
-        // Directory enumeration order need not match the caller's locale.
-        // Require the same minimum support from every matching child.
+        // Generic openers can reach a sibling after skipping a missing
+        // command. Preserve a live selection if any copy works, but only
+        // promote a fallback that works in every directory order.
+        let combine = if selected {
+            UriDelivery::max
+        } else {
+            UriDelivery::min
+        };
         let mut found = None;
         if nested_match(std::iter::once(dir), id, |path| {
             let value = generic_handler(path)?;
-            found = Some(value.min(found.unwrap_or(value)));
+            found = Some(combine(value, found.unwrap_or(value)));
             Ok(false)
         })? {
             return Err(std::io::Error::other("Incomplete desktop search"));
@@ -2102,7 +2112,8 @@ fn register_handler(
     let planned = std::cell::Cell::new(None);
     let generic_route = |id: &str| {
         let user = if id == generated { planned.get() } else { None };
-        generic_route(id, user)
+        let selected = prior_order.first().is_some_and(|first| first == id) && *visible;
+        generic_route(id, user, selected)
     };
     // A quoted user command can still lead 1.2.1 to a working
     // copy of the selected ID in a later data directory.
@@ -2563,7 +2574,8 @@ fn register_handler(
             // nested or system launcher can legitimately share this ID.
             let orphan = current.is_some()
                 && prior_order.first() == Some(&generated)
-                && default.as_deref().map_or(true, |id| id == generated);
+                && default.as_deref().map_or(true, |id| id == generated)
+                && !selected_route();
             if (removed || orphan) && cached && owns_entry(&generated, None, None)? {
                 clear_first = Some(clear());
             }
@@ -2611,11 +2623,15 @@ fn register_handler(
                 ..
             }
         ) && default.is_ok();
-        // Every advertised slot is a shared fallback, even behind a live
-        // router. Without the file, restore only an otherwise dead first slot.
+        // A nested command can still serve this slot without the direct
+        // file. Keep it when GIO has no working URI receiver to displace.
         let shared = !removed
             && ((cached && advertises)
-                || (!installed && current.is_none() && prior_order.first() == Some(&generated)));
+                || (!installed
+                    && prior_order.first() == Some(&generated)
+                    && current
+                        .as_ref()
+                        .is_none_or(|info| !gio_accepts_uri(info) && selected_route())));
         let mut defer = selection_only && !installed && !shared;
         let mut record_only = false;
         let (exec, write_launcher) = if installed {
