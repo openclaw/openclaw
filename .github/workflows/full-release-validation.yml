@@ -1021,12 +1021,12 @@ jobs:
           package-manager-file: package.json
           lockfile-path: pnpm-lock.yaml
           node-version: ${{ env.NODE_VERSION }}
-          cache-mode: restore
+          cache-mode: off
 
       - name: Install target dependencies
         env:
           CI: "true"
-        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+        run: *install_trusted_release_tooling
 
       - name: Check target mock exports
         env:

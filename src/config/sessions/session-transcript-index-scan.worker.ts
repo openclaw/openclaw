@@ -1,5 +1,6 @@
 import type { RawBuilder } from "kysely";
 import {
+  createSqliteQueryCache,
   encodeSqliteStringSet,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -11,7 +12,7 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import type { TranscriptIndexScanPage } from "./session-transcript-index-maintenance.js";
 import { selectSessionTranscriptIndexStatus } from "./session-transcript-index.js";
-import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export const TRANSCRIPT_INDEX_PAGE_SESSIONS = 128;
 const SCAN_PAGES_PER_READ = 8;
@@ -38,7 +39,7 @@ export type StatusDatabase = Pick<DB, "session_windows" | "transcript_events"> &
 };
 
 function createPageSeeks(db: EngineConnection, tables: readonly (keyof StatusDatabase)[]) {
-  const kysely = getTranscriptKysely<StatusDatabase>(db);
+  const kysely = getNodeSqliteKysely<StatusDatabase>(db);
   const selectBatch = (after?: RawBuilder<string>) => {
     const [first, ...remaining] = tables.map((table) => {
       const source =
@@ -105,10 +106,10 @@ function createPageSeeks(db: EngineConnection, tables: readonly (keyof StatusDat
 }
 
 /** Pages for the writer connection, which also revisits sessions it already queued. */
-export const trackedPageSeeks = createTranscriptQueryCache((db) =>
+export const trackedPageSeeks = createSqliteQueryCache((db) =>
   createPageSeeks(db, [...storedTables, "openclaw_transcript_index_pending"]),
 );
-const storedPageSeeks = createTranscriptQueryCache((db) => createPageSeeks(db, storedTables));
+const storedPageSeeks = createSqliteQueryCache((db) => createPageSeeks(db, storedTables));
 
 export function classifyTranscriptIndexSessions(
   db: EngineConnection,

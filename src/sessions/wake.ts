@@ -19,6 +19,10 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import {
+  runWithChildDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   createExecRequestOwner,
@@ -58,6 +62,7 @@ type ShareAdmission = (requester: object, check: () => Promise<Admission>) => Pr
 
 export type OwedWake = {
   owed: Owed;
+  diagnosticTrace?: DiagnosticTraceContext;
   /** Whose permission the turn needs. One requester's results always keep their order. */
   requester: string;
   /**
@@ -250,7 +255,9 @@ async function wakeOnce(
     if (gateway.aborted) {
       return finish(waiting, head, false);
     }
-    const turn = runTurn(head, target);
+    const turn = runWithChildDiagnosticTraceContext(head.diagnosticTrace, () =>
+      runTurn(head, target),
+    );
     // From here on the turn counts as work itself.
     onHandedOver();
     const outcome = await turn;
@@ -399,6 +406,7 @@ const turnKey = ({ owed, options }: Waiting) =>
     owed.originFacts?.sourceRunId,
     options?.resumesRunId,
     owed.originFacts?.mcpTask,
+    owed.originFacts?.sourcePolicy,
     owed.originFacts?.execDelivery,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);

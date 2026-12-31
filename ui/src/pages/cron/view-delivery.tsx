@@ -1,6 +1,5 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { createMemo, createSignal, Show } from "solid-js";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { ChannelPickerOption } from "../../components/solid/channel-picker.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
@@ -152,29 +151,6 @@ export function Advanced(
             label={t("cron.form.description")}
             placeholder={t("cron.form.descriptionPlaceholder")}
           />
-          {props.editingJob ? (
-            <CronSelect
-              {...props}
-              field="ownerProfileId"
-              label={t("cron.form.humanOwner")}
-              help={t(
-                props.editingJob.enabled &&
-                  props.form.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
-                  props.editingJob.ownerProfileId !== GATEWAY_OWNER_PROFILE_ID
-                  ? "cron.form.sharedTransferHelp"
-                  : "cron.form.humanOwnerHelp",
-              )}
-              disabled={!props.canManage}
-              options={
-                props.ownerOptions ?? [
-                  {
-                    value: props.form.ownerProfileId,
-                    label: props.form.ownerProfileId || t("cron.form.ownerUnassigned"),
-                  },
-                ]
-              }
-            />
-          ) : undefined}
           {props.mode === "create" && props.form.payloadKind !== "script" ? (
             <ToggleRow {...props} field="enabled" label={t("cron.form.startEnabled")} />
           ) : undefined}

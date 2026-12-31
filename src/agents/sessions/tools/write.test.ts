@@ -45,6 +45,67 @@ describe("write tool", () => {
     };
   }
 
+  it.each([
+    {
+      name: "launch.cmd",
+      content: "@echo off\necho ready\n",
+      expected: "@echo off\r\necho ready\r\n",
+    },
+    {
+      name: "launch.BAT",
+      content: "@echo off\r\necho first\recho second\necho done",
+      expected: "@echo off\r\necho first\r\necho second\r\necho done",
+    },
+  ])(
+    "creates $name with CMD-compatible line endings and an accurate receipt",
+    async ({ name, content, expected }) => {
+      const filePath = await createTempPath(name);
+      const result = await createWriteTool(tmpDir).execute("create-batch", { path: name, content });
+
+      expect(await fs.readFile(filePath, "utf8")).toBe(expected);
+      expect(result.content[0]).toEqual({
+        type: "text",
+        text: `Successfully wrote ${Buffer.byteLength(expected, "utf8")} bytes to ${name}`,
+      });
+      expect(result.details).toEqual({ changed: true, created: true });
+    },
+  );
+
+  it.each(["@echo off\necho before\n", "@echo off\r\necho before\r\n"])(
+    "preserves existing batch bytes on exact writes and overwrites: %j",
+    async (content) => {
+      const filePath = await createTempPath("existing.cmd");
+      await fs.writeFile(filePath, content);
+
+      const noOp = await tool.execute("same-batch", { path: filePath, content });
+      expect(noOp.details).toEqual({ changed: false });
+      expect(await fs.readFile(filePath, "utf8")).toBe(content);
+
+      const replacement = "@echo off\necho after\n";
+      const result = await tool.execute("overwrite-batch", {
+        path: filePath,
+        content: replacement,
+      });
+      expect(await fs.readFile(filePath, "utf8")).toBe(replacement);
+      expect(result.details).toMatchObject({ changed: true, created: false });
+    },
+  );
+
+  it("verifies the normalized batch bytes after a post-write abort", async () => {
+    const filePath = await createTempPath("finished.cmd");
+    const controller = new AbortController();
+    tool = createWriteTool(tmpDir, {
+      operations: createRecoverableOperations(async (absolutePath, requested) => {
+        await fs.writeFile(absolutePath, requested, "utf8");
+        controller.abort();
+        throw new Error("Operation aborted");
+      }),
+    });
+    const result = await write(filePath, "echo finished\n", controller.signal);
+    expect(await fs.readFile(filePath, "utf8")).toBe("echo finished\r\n");
+    expect(result.details).toEqual({ changed: true, created: true });
+  });
+
   it.each(["abort", "timeout"])("recovers a persisted write after %s", async (failure) => {
     const filePath = await createTempPath();
     const content = "finished 😀\n";

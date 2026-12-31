@@ -115,29 +115,33 @@ public struct OpenClawChatWindowShell: View {
         } detail: {
             ZStack {
                 if !self.viewModel.usesWebConversation {
-                    OpenClawChatView(
-                        viewModel: self.viewModel,
-                        drawsBackground: false,
-                        userAccent: self.userAccent,
-                        displayOptions: self.displayOptions,
-                        assistantName: self.viewModel.selectedAgent?.displayName,
-                        assistantAvatarText: self.viewModel.selectedAgent?.emoji,
-                        showsAssistantAvatars: false,
-                        composerChrome: .clean,
-                        messagePlaceholder: self.viewModel.selectedAgent.map {
-                            String(format: String(localized: "Message %@…"), $0.displayName)
-                        },
-                        emptyAssistantIntro: self.emptyAssistantIntro,
-                        emptyAssistantPrompts: self.emptyAssistantPrompts,
-                        talkControl: self.talkControl,
-                        voiceNoteControl: self.voiceNoteControl,
-                        speech: self.speech,
-                        mediaPlaybackAllowed: self.mediaPlaybackAllowed)
-                        .background {
-                            if let key = self.viewModel.emptyFirstRunWelcomeKey {
-                                ChatFirstRunWelcome(viewModel: self.viewModel, sessionKey: key).id(key)
+                    ChatSidebarAgentPortrait(agent: self.viewModel.selectedAgent) { image in
+                        OpenClawChatView(
+                            viewModel: self.viewModel,
+                            drawsBackground: false,
+                            userAccent: self.userAccent,
+                            displayOptions: self.displayOptions,
+                            assistantName: self.viewModel.selectedAgent?.displayName,
+                            assistantAvatarText: self.viewModel.selectedAgent?.emoji,
+                            assistantAvatarImage: image,
+                            showsAssistantAvatars: false,
+                            composerChrome: .clean,
+                            messagePlaceholder: self.viewModel.selectedAgent.map {
+                                String(format: String(localized: "Message %@…"), $0.displayName)
+                            },
+                            emptyAssistantIntro: self.emptyAssistantIntro,
+                            emptyAssistantPrompts: self.emptyAssistantPrompts,
+                            talkControl: self.talkControl,
+                            voiceNoteControl: self.voiceNoteControl,
+                            speech: self.speech,
+                            mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                            .background {
+                                if let key = self.viewModel.emptyFirstRunWelcomeKey {
+                                    ChatFirstRunWelcome(viewModel: self.viewModel, sessionKey: key).id(key)
+                                }
                             }
-                        }
+                    }
+                    .sidebarAgentAvatars(owner: self.viewModel.sidebarData, transport: self.viewModel.transport)
                 }
                 if let detailHost {
                     detailHost

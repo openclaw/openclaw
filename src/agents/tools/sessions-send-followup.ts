@@ -161,6 +161,15 @@ export async function dispatchSessionsSendFollowup(
           replyContext,
         );
   try {
+    if (start.ok && start.steeredRunId && options.ownChild && sameRequester) {
+      const { announceSteeredSubagentRun } =
+        await import("../subagents/registry/subagent-registry-requester-yield.js");
+      await announceSteeredSubagentRun({
+        runId: start.steeredRunId,
+        requesterSessionKey: options.requesterSessionKey,
+        requesterAgentId: options.requesterAgentId,
+      });
+    }
     if (start.ok && registryTurn) {
       const { registerSubagentRun, adoptSubagentRunForRequesterTurn } =
         await import("../subagents/registry/subagent-registry.js");

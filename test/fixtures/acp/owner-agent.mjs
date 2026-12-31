@@ -244,7 +244,7 @@ agent()
     if (generationError && state.history.length === 1) {
       const sendUpdate = (update) =>
         client.notify(methods.client.session.update, { sessionId, update });
-      if (generationError === "failed") {
+      if (generationError === "failed" || generationError === "quota") {
         await sendUpdate({
           sessionUpdate: "tool_call",
           toolCallId: "tool-1",
@@ -265,6 +265,13 @@ agent()
           messageId,
           content: { type: "text", text },
         });
+      if (generationError === "quota") {
+        await sendText(
+          "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 53m20s.\n",
+          "step-2",
+        );
+        return { stopReason: "end_turn" };
+      }
       const prose = generationError === "quoted" ? "```text" : "Partial answer.";
       const proseMessageId = ["quoted", "prose"].includes(generationError) ? "step-2" : "step-1";
       await sendText(prose, proseMessageId);

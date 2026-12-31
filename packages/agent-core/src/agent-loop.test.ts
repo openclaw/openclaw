@@ -31,6 +31,7 @@ import {
 } from "./internal-hooks.js";
 import type { AssistantMessage, Context, Message } from "./llm.js";
 import { getAgentToolExecutionContext } from "./tool-execution-context.js";
+import { holdUserInterruption, ToolInterruptedByUser } from "./tool-interruption.js";
 import type {
   AgentContext,
   AgentEvent,
@@ -1464,6 +1465,41 @@ describe("steering waiting before a parallel batch", () => {
       { role: "toolResult", isError: false },
       steer,
       { role: "user", content: "later" },
+    ]);
+  });
+
+  it.each(["direct", "paused", "ready"] as const)("holds interruption (%s)", async (mode) => {
+    const call = { toolCallId: "exec", toolName: "exec" };
+    const tool = Object.assign(makeTool("exec"), { interruptible: true as const });
+    const seen: unknown[] = [];
+    tool.execute = async (_id, _args, signal) => {
+      const release = holdUserInterruption();
+      seen.push(agent.getToolInterruptionStatus(), agent.interruptTools());
+      agent.steer(steer);
+      const before = signal?.aborted;
+      release();
+      seen.push([before, agent.getToolInterruptionStatus(), signal?.aborted && signal.reason]);
+      return { content: [], details: {} };
+    };
+    if (mode !== "direct") {
+      attachInternalToolExecutionPreparer(tool, async ({ toolCallId, args, signal }) => {
+        const gate = createDeferred();
+        const run = () => tool.execute(toolCallId, {}, signal);
+        const paused = mode === "paused" ? gate.promise.then(run) : undefined;
+        const execute = (start?: () => void) => {
+          start?.();
+          gate.resolve();
+          return paused ?? run();
+        };
+        return { kind: "ready", args, execute, dispose: () => {} };
+      });
+    }
+    const { agent } = captureAgent([tool]);
+    await agent.prompt("run");
+    expect(seen).toEqual([
+      { interruptible: [], blocked: [call] },
+      { status: "blocked", tools: [call] },
+      [false, { interruptible: [call], blocked: [] }, expect.any(ToolInterruptedByUser)],
     ]);
   });
 

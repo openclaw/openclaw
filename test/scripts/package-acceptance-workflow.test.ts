@@ -3136,7 +3136,6 @@ gh() {
 promote_android_release_asset() { record android; }
 promote_windows_release_assets() { record windows; }
 wait_for_core_npm_visibility() { :; }
-sync_npm_beta_floor() { :; }
 verify_published_release() {
   record "verify:workflow=$openclaw_npm_expected_workflow_ref"
   record "verify-attempt:\${openclaw_npm_run_attempt:-}"
@@ -14414,6 +14413,14 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(pluginCompatibilityJob.if).toBe("inputs.rerun_group != 'build-only'");
     expect(enforcePluginCompatibility.if).toBe(
       "needs.resolve_target.outputs.plugin_compatibility_required == 'true'",
+    );
+    expect(workflowStep(pluginCompatibilityJob, "Setup target package manager").with).toMatchObject(
+      {
+        "cache-mode": "off",
+      },
+    );
+    expect(workflowStep(pluginCompatibilityJob, "Install target dependencies").run).toBe(
+      "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts",
     );
     const mockExports = workflowStep(pluginCompatibilityJob, "Check target mock exports");
     expect(mockExports.env).toMatchObject({

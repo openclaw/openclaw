@@ -700,11 +700,16 @@ suite.define(() => {
         await page.mouse.wheel(0, -240);
         await expect.poll(async () => (await geometry()).distanceFromEnd).toBeGreaterThan(100);
         const released = await geometry();
+        const reading = thread.getByText("printf evidence-8", { exact: false }).first();
+        const readingTop = (await reading.boundingBox())!.y;
+        const view = (await thread.boundingBox())!;
+        expect(readingTop).toBeGreaterThan(view.y);
+        expect(readingTop).toBeLessThan(view.y + view.height);
         await appendCommands(4);
         await expect
           .poll(async () => (await geometry()).scrollHeight)
           .toBeGreaterThan(released.scrollHeight);
-        expect((await geometry()).scrollTop).toBe(released.scrollTop);
+        expect(Math.abs((await reading.boundingBox())!.y - readingTop)).toBeLessThanOrEqual(1);
         await page.mouse.wheel(0, 100_000);
         await expect.poll(async () => (await geometry()).distanceFromEnd).toBeLessThanOrEqual(8);
         await appendCommands(2);
