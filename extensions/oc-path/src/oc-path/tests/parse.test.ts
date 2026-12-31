@@ -87,6 +87,11 @@ describe("parseMd", () => {
     expect(parseMd(raw).frontmatter[0]?.value).toBe(expected);
   });
 
+  it.each(["|-", ">-"])("isolates %s scalar content before a stray sequence", (header) => {
+    const raw = `---\nnote: ${header}\n  # heading\n- stray\n---\n`;
+    expect(parseMd(raw).frontmatter[0]?.value).toBe("# heading");
+  });
+
   it("keeps the fallback serialization of a flow list without a key-line comment", () => {
     const raw = "---\nowners:\n  [Alice, Bob] # team\nstatus: [unclosed\n---\n";
     expect(parseMd(raw).frontmatter[0]?.value).toBe("[ Alice, Bob ] # team");

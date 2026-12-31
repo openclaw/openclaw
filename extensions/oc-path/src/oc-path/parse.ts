@@ -109,12 +109,13 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
       const key = expectDefined(m[1], "frontmatter key capture");
       const capture = expectDefined(m[2], "frontmatter value capture").trim();
       const prefixed = /^[&!]/.test(capture);
+      const blockScalar = BLOCK_SCALAR_HEADER_RE.test(capture);
       const value =
         capture === "" ||
         capture.startsWith("#") ||
         (prefixed && /[ \t]#/.test(capture)) ||
-        BLOCK_SCALAR_HEADER_RE.test(capture)
-          ? (readIndentedValue(frontmatter, offset, prefixed) ?? unquote(capture))
+        blockScalar
+          ? (readIndentedValue(frontmatter, offset, { prefixed, blockScalar }) ?? unquote(capture))
           : unquote(capture);
       entries.push({ key, value, line: offset + 2 });
     }
@@ -127,21 +128,23 @@ const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]?\d*|\d*[+-]?)\s*(?:#.*)?$/;
 function readIndentedValue(
   lines: readonly string[],
   keyIndex: number,
-  prefixed: boolean,
+  { prefixed, blockScalar }: { prefixed: boolean; blockScalar: boolean },
 ): string | undefined {
   const rest = lines.slice(keyIndex + 1);
   const sequenceItem = /^-(?:\s|$)/;
-  const first = rest.find((line) => !/^\s*(?:#|$)/.test(line));
+  const first = blockScalar ? undefined : rest.find((line) => !/^\s*(?:#|$)/.test(line));
   const indentless = first !== undefined && sequenceItem.test(first);
-  const stop = rest.findIndex(
-    (next) => next !== "" && !/^[\s#]/.test(next) && !(indentless && sequenceItem.test(next)),
-  );
+  const stop = blockScalar
+    ? rest.findIndex((next) => next !== "" && !/^\s/.test(next))
+    : rest.findIndex(
+        (next) => next !== "" && !/^[\s#]/.test(next) && !(indentless && sequenceItem.test(next)),
+      );
   const tail = stop === -1 ? rest : rest.slice(0, stop);
   let source = `${lines[keyIndex]}\n${tail.join("\n")}\n`;
   const options = { prettyErrors: false, keepSourceTokens: true };
   let doc = parseDocument(source, options);
   const closer = rest[stop];
-  if (doc.errors.length && closer && /^[}\]]/.test(closer)) {
+  if (!blockScalar && doc.errors.length && closer && /^[}\]]/.test(closer)) {
     source += closer + "\n";
     doc = parseDocument(source, options);
   }
