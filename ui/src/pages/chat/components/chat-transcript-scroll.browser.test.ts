@@ -610,6 +610,27 @@ it.each([
   expect(await largestMove("row-2", () => host.add(["newest"], 900))).toBeLessThan(1);
 });
 
+it.each(["scroll", "layout"])("settles a viewport clamp when %s runs first", async (first) => {
+  const { host, thread, wheel, distance } = await mount(undefined, 5);
+  const offsets = observeOffsets(thread);
+  await wheel(-32);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  offsets.length = 0;
+  host.resize(700);
+  if (first === "layout") {
+    host.transcript.syncViewportGeometry();
+  } else {
+    thread.style.height = "700px";
+  }
+  expect(distance()).toBe(0);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets).toEqual([
+    expect.objectContaining({ delta: 0, programmatic: true, scrolling: true }),
+    expect.objectContaining({ delta: 0, programmatic: false, scrolling: false }),
+  ]);
+  expect(host.policy.chatFollowLocked).toBe(true);
+});
+
 it("lands on the first message when a row grows on the way up", async () => {
   const { host, thread, top } = await mount();
   thread.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
