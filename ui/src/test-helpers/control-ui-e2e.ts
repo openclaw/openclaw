@@ -211,7 +211,6 @@ export async function reconnectMockGateway(
   if (bootId) {
     await gateway.setGatewayBootId(bootId);
   }
-  await gateway.closeLatest(1001, "mock Gateway restart");
   await gateway.setOnline(false);
   await page.waitForFunction(
     () => {
