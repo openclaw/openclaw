@@ -16,11 +16,26 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
     );
 }
 
-function hasPhpUnbindableOption(argv: string[]): boolean {
-  const separator = argv[1]?.startsWith("-") ? -1 : argv.indexOf("--", 2);
+export function phpScriptOperandIndex(argv: string[], literal: boolean): number | undefined {
+  let index = 1;
+  if (literal) {
+    while (argv[index] === "-n" || argv[index] === "--no-php-ini") {
+      index++;
+    }
+    if (argv[index] === "-f" || argv[index] === "--file") {
+      return index + 1;
+    }
+  }
+  const token = argv[index];
+  return token && !token.startsWith("-") ? index : undefined;
+}
+
+function hasPhpUnbindableOption(argv: string[], scriptIndex?: number): boolean {
+  const separator = scriptIndex === undefined ? -1 : argv.indexOf("--", scriptIndex + 1);
   return argv.slice(1, separator === -1 ? undefined : separator).some((token) => {
     const normalized = token.trim().toLowerCase();
     return (
+      token.startsWith("-c") ||
       normalized === "-c" ||
       normalized.startsWith("-c=") ||
       normalized === "--php-ini" ||
@@ -33,6 +48,7 @@ function hasPhpUnbindableOption(argv: string[]): boolean {
 export function hasUnbindableRuntimeApprovalOption(params: {
   argv: string[];
   executable: string;
+  phpScriptIndex?: number;
 }): boolean {
   if (params.executable === "bun") {
     return hasListedOption(params.argv, BUN_UNBINDABLE_APPROVAL_OPTIONS);
@@ -40,8 +56,9 @@ export function hasUnbindableRuntimeApprovalOption(params: {
   if (params.executable === "deno") {
     return hasListedOption(params.argv, DENO_UNBINDABLE_APPROVAL_OPTIONS);
   }
-  return params.executable === "php" && hasPhpUnbindableOption(params.argv);
+  return params.executable === "php" && hasPhpUnbindableOption(params.argv, params.phpScriptIndex);
 }
+
 export function hasPerlUnsafeApprovalFlag(argv: string[]): boolean {
   for (let i = 1; i < argv.length; i += 1) {
     const token = normalizeNullableString(argv[i]) ?? "";

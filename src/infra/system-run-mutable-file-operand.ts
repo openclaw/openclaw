@@ -47,6 +47,7 @@ import {
 import {
   hasPerlUnsafeApprovalFlag,
   hasUnbindableRuntimeApprovalOption,
+  phpScriptOperandIndex,
 } from "./system-run-runtime-file-options.js";
 import {
   hasPosixShellCodeLoadingOption,
@@ -69,9 +70,9 @@ const NODE_V8_INLINE_LIMITS = new Set([
   "--max-semi-space-size",
   "--min-semi-space-size",
   "--stack-size",
-  "--stack-trace-limit",
 ]);
 const NODE_RUNTIME_VALUE_OPTIONS = new Set([
+  "-C",
   "--conditions",
   "--cpu-prof-dir",
   "--cpu-prof-interval",
@@ -99,6 +100,7 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--report-signal",
   "--secure-heap",
   "--secure-heap-min",
+  "--stack-trace-limit",
   "--title",
   "--tls-cipher-list",
   "--trace-event-categories",
@@ -115,6 +117,7 @@ const NODE_INSPECT_OPTIONS = new Set([
   "inspect-wait",
 ]);
 const NODE_RUNTIME_FLAGS = new Set([
+  "-c",
   "--experimental-abortcontroller",
   "--experimental-fetch",
   "--experimental-global-customevent",
@@ -149,6 +152,7 @@ const NODE_RUNTIME_FLAGS = new Set([
   ...[
     "addons",
     "async-context-frame",
+    "check",
     "cpu-prof",
     "debug-arraybuffer-allocations",
     "deprecation",
@@ -925,12 +929,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup environment",
     };
   }
-  if (
-    hasUnbindableRuntimeApprovalOption({
-      argv: unwrapped.argv,
-      executable,
-    })
-  ) {
+  const literal = Boolean(params.literalPath && !unwrapped.opaqueMultiplexerSeen);
+  const phpScriptIndex =
+    executable === "php" ? phpScriptOperandIndex(unwrapped.argv, literal) : undefined;
+  if (hasUnbindableRuntimeApprovalOption({ argv: unwrapped.argv, executable, phpScriptIndex })) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
@@ -973,8 +975,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
-  const literal = params.literalPath;
-  if (literal && !unwrapped.opaqueMultiplexerSeen) {
+  if (literal) {
+    if (phpScriptIndex !== undefined) {
+      return { ok: true, argvIndex: unwrapped.baseIndex + phpScriptIndex };
+    }
     if (PYTHON_EXECUTABLE.test(executable)) {
       const script = pythonScriptOperand(unwrapped.argv);
       return {
@@ -987,10 +991,18 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       const { argv, baseIndex } = unwrapped;
       let index = 1;
       let next = argv[index] ?? "";
-      while (next.startsWith("--")) {
+      while (next.startsWith("-")) {
         const option = parseInlineOptionToken(next);
         const name = option.name.replaceAll("_", "-");
         if (NODE_RUNTIME_VALUE_OPTIONS.has(name)) {
+          const value = option.hasInlineValue ? option.inlineValue : argv[index + 1];
+          if (
+            !value ||
+            (!option.hasInlineValue && value.startsWith("-")) ||
+            (name === "--stack-trace-limit" && !/^\d+$/u.test(value))
+          ) {
+            break;
+          }
           index += option.hasInlineValue ? 1 : 2;
         } else if (
           option.hasInlineValue
@@ -1014,6 +1026,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       if (script && script !== "-" && (next === "--" || !script.startsWith("-"))) {
         return { ok: true, argvIndex: baseIndex + index, interpreter: "node" };
       }
+      if (next !== "--" && detectInlineEvalArgv([executable, next])) {
+        return UNBOUND_INTERPRETER;
+      }
+      return { ok: false, message: UNBOUND_INTERPRETER.message };
     }
   }
   const argvIndex = await resolveMutableFileOperandIndex(
