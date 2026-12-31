@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { formatCliCommand } from "./command-format.js";
 import { createCliRuntimeCapture } from "./test-runtime-capture.js";
 
 const callGatewayFromCli = vi.fn();
@@ -113,5 +114,56 @@ describe("system-cli", () => {
       params,
     ]);
     expect(runtimeLogs).toEqual(output ? [output] : []);
+  });
+
+  const rejected = "The Gateway rejected the heartbeat change.";
+  const unconfirmed = `The Gateway didn’t confirm the requested heartbeat state. Some automations may already have changed. Before retrying, run \`${formatCliCommand("openclaw automations list --all --json")}\` against the same Gateway.`;
+
+  it.each([
+    [["enable"], true],
+    [["enable", "--json"], true],
+    [["disable"], false],
+    [["disable", "--json"], false],
+  ] as const)("prints confirmed heartbeat %j replies", async (args, enabled) => {
+    const reply = { ok: true, enabled, extra: 1 };
+    callGatewayFromCli.mockResolvedValueOnce(reply);
+    await runCli(["system", "heartbeat", ...args]);
+    expect(callGatewayFromCli).toHaveBeenCalledExactlyOnceWith(
+      "set-heartbeats",
+      expect.any(Object),
+      { enabled },
+      { expectFinal: false },
+    );
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(reply);
+  });
+
+  it.each([
+    [["enable"], true, [undefined, null, [], {}, { ok: true, enabled: false }], unconfirmed],
+    [["enable", "--json"], true, [{ ok: "true", enabled: true }, { ok: true }], unconfirmed],
+    [["disable"], false, [null, { ok: true }, { ok: true, enabled: true }], unconfirmed],
+    [["disable", "--json"], false, [{ ok: true }, { ok: true, enabled: "true" }], unconfirmed],
+    [["enable"], true, [{ ok: false }, { ok: false, enabled: true }], rejected],
+    [["enable", "--json"], true, [{ ok: false, reason: "   " }], rejected],
+    [["disable"], false, [{ ok: false, reason: 123 }], rejected],
+    [["disable", "--json"], false, [{ ok: false, reason: "\x1b[31m" }], rejected],
+    [["disable"], false, [{ ok: false, reason: "heartbeats-disabled" }], "heartbeats-disabled"],
+    [["enable", "--json"], true, [{ ok: false, reason: "\x1b[31mhi\nnext" }], "hi\\nnext"],
+  ] as const)("rejects invalid heartbeat %j replies", async (args, enabled, replies, message) => {
+    for (const reply of replies) {
+      callGatewayFromCli.mockClear().mockResolvedValueOnce(reply);
+      await expect(runCli(["system", "heartbeat", ...args])).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message,
+      });
+      expect(callGatewayFromCli).toHaveBeenCalledExactlyOnceWith(
+        "set-heartbeats",
+        expect.any(Object),
+        { enabled },
+        { expectFinal: false },
+      );
+    }
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.exit).not.toHaveBeenCalled();
+    expect([runtimeLogs, runtimeErrors]).toEqual([[], []]);
   });
 });

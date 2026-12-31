@@ -1,5 +1,7 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { danger } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
@@ -127,7 +129,23 @@ export function registerSystemCli(program: Command) {
       const signal = method === "set-heartbeats" ? undefined : getAsyncWorkSignal();
       await runSystemGatewayCommand(
         opts,
-        () => callGatewayFromCli(method, opts, params, { expectFinal: false }),
+        async () => {
+          const res = await callGatewayFromCli(method, opts, params, { expectFinal: false });
+          const ok = params && isRecord(res) && res.ok === true && res.enabled === params.enabled;
+          if (method !== "set-heartbeats" || ok) {
+            return res;
+          }
+          if (isRecord(res) && res.ok === false) {
+            const reason = normalizeOptionalString(res.reason);
+            return throwExpectedCliError(
+              (reason ? normalizeOptionalString(sanitizeTerminalText(reason)) : undefined) ??
+                "The Gateway rejected the heartbeat change.",
+            );
+          }
+          return throwExpectedCliError(
+            `The Gateway didn’t confirm the requested heartbeat state. Some automations may already have changed. Before retrying, run \`${formatCliCommand("openclaw automations list --all --json")}\` against the same Gateway.`,
+          );
+        },
         undefined,
         signal,
       );
