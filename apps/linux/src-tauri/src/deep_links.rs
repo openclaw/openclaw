@@ -1459,12 +1459,12 @@ fn saved_registration(
                     // preference protects the router across desktops.
                     let user_defaults = name == "defaults.list"
                         && dir == glib::user_data_dir().join("applications");
-                    // Never offer a new slot behind a selected package.
+                    // An explicit backup is reachable even without a cache row.
                     let named = rest.iter().any(|id| id.as_str() == generated);
-                    let native_backup = named && existing_slot && !may_offer;
+                    let native_backup = named && installed && advertises && !may_offer;
                     let agreed = !higher_default
                         && first.as_str() == gio
-                        && (gio != package || native_backup)
+                        && gio != package
                         && (gio == xdg
                             || (query_failed
                                 && legacy_profile
@@ -1485,8 +1485,8 @@ fn saved_registration(
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio)
                         && (existing_slot || !rest.iter().any(|id| backup(id.as_str())));
-                    let protect_backup = eligible && !existing_slot && has_backup();
-                    selected = Some(if eligible && native_backup {
+                    let protect_backup = eligible && may_offer && !existing_slot && has_backup();
+                    selected = Some(if native_backup {
                         // A recorded native backup needs its command repaired
                         // even while the selected router is still available.
                         Registration::RepairCommand
@@ -1965,10 +1965,11 @@ fn register_handler(
         if prior_order.is_empty() {
             return default.as_deref().ok() == Some(launcher.as_str());
         }
-        prior_order.len() == 1
-            && prior_order.first() == Some(&generated)
-            && default.as_deref().ok() == Some(generated.as_str())
+        prior_order.first() == default.as_ref().ok()
             && lower_route().as_ref() == Some(&launcher)
+            && prior_order
+                .iter()
+                .all(|id| id == &generated || missing_launcher(id))
     };
     let entry = KeyFile::new();
     let mut local_declaration = None;
@@ -2031,7 +2032,7 @@ fn register_handler(
     let linked = file.is_symlink();
     let installed = linked || file.try_exists()?;
     let entry = KeyFile::new();
-    // A link occupies the ID even if its target is gone. Never load it.
+    // A link occupies the ID even if its target is gone. Never edit it.
     // Defer an invalid launcher's error until the separate package
     // preference has been resolved.
     let read_commands = || -> Result<_, glib::Error> {
@@ -2144,26 +2145,83 @@ fn register_handler(
             deadline,
         )
     };
-    let update_package = || {
-        let position = if matches!(action, Registration::IndexPackage) {
-            Some(0)
-        } else if evict_package {
-            None
-        } else {
-            return Ok(());
+    let removed = matches!(action, Registration::Removed { .. });
+    let surviving_route = std::cell::LazyCell::new(|| {
+        if prior_order.is_empty() || default.is_err() {
+            return None;
+        }
+        let first = stale_prefix(true).len();
+        // Leave lower routes in their own index so menus can change.
+        // A package can be a fallback there unless the user removed it.
+        let usable = |id: &str| {
+            id != generated
+                && (id != launcher || !package_removed)
+                && generic_route(id).unwrap_or(false)
         };
-        update(&launcher, position, package_removal)
+        match prior_order.get(first) {
+            Some(id) => usable(id),
+            None => lower_route().is_some_and(|id| usable(&id) && !local_opt_out(&id)),
+        }
+        .then_some(first)
+    });
+    let follow_router = || {
+        let Some(router) = (*surviving_route).filter(|&i| prior_order[..i].contains(&generated))
+        else {
+            return Ok(false);
+        };
+        // Keep a backup for other GIO sessions unless a shared selection
+        // already reaches it without this cache row.
+        let shared = matches!(
+            action,
+            Registration::Selected {
+                desktop_only: false,
+                ..
+            }
+        );
+        update(
+            &generated,
+            None,
+            Some(CacheAdjustment::FollowRouter {
+                order: &prior_order,
+                router,
+                gio_only: router == prior_order.len() && (evict_package || advertises) && !shared,
+            }),
+        )
+        .map(|()| true)
+    };
+    let update_package = || {
+        if matches!(action, Registration::IndexPackage) {
+            return update(&launcher, Some(0), None);
+        }
+        if !evict_package {
+            return Ok(());
+        }
+        // Check the command that actually survived registration, including
+        // user launchers we cannot edit. Generic XDG 1.1.3 stops at a live
+        // file but can find a lower copy when a symlink is disconnected.
+        let blocked = !removed
+            && prior_order.contains(&generated)
+            && match file.try_exists() {
+                Ok(true) => matches!(generic_handler(&applications, &generated), Ok(false)),
+                Ok(false) if linked => matches!(generic_route(&generated), Ok(false)),
+                _ => false,
+            };
+        let reorder = if blocked {
+            follow_router().map(|_| ())
+        } else {
+            Ok(())
+        };
+        reorder.and(update(&launcher, None, package_removal))
     };
     let update_generated = || -> Result<(), Box<dyn std::error::Error>> {
         let mut cached = prior_order.contains(&generated);
         // Clearing a slot can follow a removed declaration or an explicit
         // opt-out. Match the original prefix before either ID disappears.
-        let removed = matches!(action, Registration::Removed { .. });
         let clear = (cached && default.is_ok() && (removed || evict_package || !advertises))
             .then(|| withdrawal(true));
         // Removal names a desktop ID. We can retire its slot even when
         // we cannot read or do not own the file behind that ID.
-        if (linked && removed) || commands.is_err() {
+        if linked || commands.is_err() {
             if removed && cached {
                 update(&generated, None, clear)?;
             }
@@ -2174,10 +2232,12 @@ fn register_handler(
             return Ok(());
         }
         let mut local = Vec::new();
-        let gio_only = matches!(action, Registration::Repair) && drops_url && needs_quotes;
+        let gio_only = matches!(action, Registration::Repair | Registration::RecoverXdg)
+            && drops_url
+            && needs_quotes;
         let adjustment = match action {
             Registration::BehindBackup => default.as_deref().ok().map(CacheAdjustment::Preserve),
-            Registration::Repair if gio_only => {
+            _ if gio_only => {
                 // The bare package accepts a URL only from generic XDG.
                 // Leave that lookup alone while giving GIO a %u command.
                 Some(CacheAdjustment::FollowRouter {
@@ -2279,73 +2339,6 @@ fn register_handler(
         // XDG may still report the package we're removing. A repaired
         // command can become the first slot even without a saved default.
         let was_quoted = command.as_deref().is_some_and(|line| line.starts_with('"'));
-        // A disconnected link still owns its ID. Move its cache slot only
-        // behind a working route and only if no other launcher serves the ID.
-        let dangling = linked
-            && evict_package
-            && cached
-            && matches!(file.try_exists(), Ok(false))
-            && owns_entry(&generated, Some(&file), None)?
-            && !nested_launcher(application_directories(), &generated)?;
-        let surviving_route = if (dangling || needs_quotes || was_quoted)
-            && !prior_order.is_empty()
-            && default.is_ok()
-            && (dangling
-                || (evict_package && advertises)
-                || matches!(
-                    action,
-                    Registration::Selected { .. } | Registration::RepairCommand
-                )) {
-            let first = stale_prefix(true).len();
-            // Leave lower routes in their own index so menus can change.
-            // A package can be a fallback there unless the user removed it.
-            let usable = |id: &str| {
-                id != generated
-                    && (id != launcher || !package_removed)
-                    && generic_route(id).unwrap_or(false)
-            };
-            match prior_order.get(first) {
-                Some(id) => usable(id),
-                None => lower_route().is_some_and(|id| usable(&id) && !local_opt_out(&id)),
-            }
-            .then_some(first)
-        } else {
-            None
-        };
-        // A package withdrawal can expose a quoted command even without
-        // an Exec write. After a move GIO cannot select it until we repair it.
-        let follow_router = |quoted: bool| {
-            if let Some(router) =
-                surviving_route.filter(|&i| quoted && prior_order[..i].contains(&generated))
-            {
-                return update(
-                    &generated,
-                    None,
-                    Some(CacheAdjustment::FollowRouter {
-                        order: &prior_order,
-                        router,
-                        // The current desktop can prefer another handler. Keep
-                        // the advertised slot for other GIO sessions unless a
-                        // shared selection reaches it without this cache row.
-                        gio_only: router == prior_order.len()
-                            && (dangling || advertises)
-                            && !matches!(
-                                action,
-                                Registration::Selected {
-                                    desktop_only: false,
-                                    ..
-                                }
-                            ),
-                    }),
-                )
-                .map(|()| true);
-            }
-            Ok(false)
-        };
-        if linked {
-            follow_router(dangling)?;
-            return Ok(());
-        }
         // GIO can open a quoted path while generic XDG uses the fallback.
         let quoted_fallback = needs_quotes
             && match action {
@@ -2554,35 +2547,6 @@ fn register_handler(
                 set_position(position)?;
             }
             let Some(exec) = exec else {
-                // The native build cannot rewrite a portable installation.
-                // Tauri's original quoted launcher predates command records.
-                if evict_package
-                    && cached
-                    && stock
-                    && association
-                    && was_quoted
-                    && !custom_launch(&entry)?
-                {
-                    // A renamed image has the same quoting problem. Only its
-                    // cache order can change here, never its path or command.
-                    let legacy = registered.is_none()
-                        && types == mime
-                        && entry.keys("Desktop Entry")?.len() == 6
-                        && entry
-                            .value("Desktop Entry", "Terminal")
-                            .is_ok_and(|s| s.as_str() == "false")
-                        && command
-                            .as_deref()
-                            .and_then(desktop_path)
-                            .is_some_and(|path| {
-                                path.extension() == Some(OsStr::new("AppImage"))
-                                    || path.file_name() == Some(name)
-                                    || product_image(&path, product)
-                            });
-                    if command == registered || legacy {
-                        follow_router(true)?;
-                    }
-                }
                 return Ok(());
             };
             // Switching away and back with Tauri can leave the original command
@@ -2647,7 +2611,17 @@ fn register_handler(
         } else {
             exec.starts_with('"')
         };
-        if removed || follow_router(quoted)? || preserve_discovery || selection_only {
+        if !evict_package
+            && quoted
+            && matches!(
+                action,
+                Registration::Selected { .. } | Registration::RepairCommand
+            )
+            && follow_router()?
+        {
+            return Ok(());
+        }
+        if removed || preserve_discovery || selection_only {
             return Ok(());
         }
         if offer {

@@ -737,16 +737,23 @@ class GatewaySwitchFixture(GatewayFixture):
             "no-type": incomplete,
             "bad-list": incomplete + b"Type=Application\nMimeType=text/plain\\z;\n",
         }
-        for state in ("linked", "withdrawn", "dangling", "invalid", "no-type", "bad-list"):
+        receiver = Path.home() / "Linked image.AppImage"
+        receiver.symlink_to("/usr/bin/echo")
+        for state in ("linked", "withdrawn", "quoted", "dangling", *malformed):
             removals = withdrawal if state == "withdrawn" else only_package
             preferences.write_bytes(removals)
-            extra = f"{generated.name};" if state in ("withdrawn", "dangling") else ""
+            extra = f"{generated.name};" if state in ("withdrawn", "quoted", "dangling") else ""
             if state in malformed:
                 generated.write_bytes(malformed[state])
             else:
-                if state == "dangling":
+                if state == "quoted":
+                    target.write_text(
+                        f'[Desktop Entry]\nType=Application\nName=Image\nExec="{receiver}" %u\nMimeType={mime};\n'
+                    )
+                elif state == "dangling":
                     target.unlink()
                 generated.symlink_to(target)
+            destination = target.read_bytes() if target.exists() else None
             original = generated.lstat()
             cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{extra}{remaining.name};\n{other_row}\n")
             app = restart_for_registration()
@@ -756,16 +763,15 @@ class GatewaySwitchFixture(GatewayFixture):
             if state in malformed:
                 if generated.read_bytes() != malformed[state]:
                     raise RuntimeError("Repaired an unrelated malformed launcher")
-            elif generated.readlink() != target or (target.read_bytes() if target.exists() else None) != (
-                None if state == "dangling" else without_type
-            ):
+            elif generated.readlink() != target or (target.read_bytes() if target.exists() else None) != destination:
                 raise RuntimeError("Package cleanup changed a user link or its destination")
-            backup = extra if state == "dangling" else ""
+            backup = extra if state != "withdrawn" else ""
             if cache.read_text() != f"[MIME Cache]\n{mime}={remaining.name};{backup}\n{other_row}\n":
                 raise RuntimeError("Package removal did not preserve the other routes")
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A user launcher blocked package removal")
             generated.unlink()
+        receiver.unlink()
         # The package itself can be a symlink to a system launcher.
         local_package.rename(launcher)
         local_package.symlink_to(launcher)
@@ -862,19 +868,22 @@ class GatewaySwitchFixture(GatewayFixture):
         )
         package_binary.unlink()
         package_binary.symlink_to("/usr/bin/echo")
-        launcher.write_bytes(link_package)
-        for primary, prefix in ((remaining, "router "), (launcher, "")):
+        for primary, prefix, cached in ((remaining, "router ", True), (launcher, "", True), (launcher, "", False)):
+            launcher.write_bytes(link_package)
             generated.write_text(old_entry)
             order = f"{mime}={primary.name};{generated.name};\n"
             ordered = f"[Default Applications]\n{order}".encode()
             preferences.write_bytes(ordered)
-            indexed = f"[MIME Cache]\n{order}".encode()
-            cache.write_bytes(indexed)
+            indexed = f"[MIME Cache]\n{order}".encode() if cached else None
+            if indexed is not None:
+                cache.write_bytes(indexed)
+            else:
+                cache.unlink(missing_ok=True)
             app = restart_for_registration()
             for opener in (("xdg-open",), ("gio", "open")):
                 if self.chrome.command(*opener, "openclaw://dashboard") != prefix + "openclaw://dashboard":
                     raise RuntimeError("Updating the native backup displaced the primary")
-            if preferences.read_bytes() != ordered or cache.read_bytes() != indexed:
+            if preferences.read_bytes() != ordered or (cache.read_bytes() if cache.exists() else None) != indexed:
                 raise RuntimeError("Updating the native backup reordered desktop handlers")
             primary.unlink()
             expect_current_handler()
@@ -1270,9 +1279,11 @@ class GatewaySwitchFixture(GatewayFixture):
             legacy_package = alternate / launcher.name
             legacy_package.write_bytes(package_bytes)
             system_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
-            for reindexed in (False, True):
-                if reindexed:
-                    cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+            for leader in (None, generated.name, "deleted.desktop"):
+                if leader:
+                    if leader != generated.name:
+                        generated.unlink()
+                    cache.write_text(f"[MIME Cache]\n{mime}={leader};\n")
                 app = restart_for_registration(inner)
                 expect_current_handler(spaced_image, declaration=mime)
                 if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
