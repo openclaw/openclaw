@@ -45,21 +45,42 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
   const accounts = getRecord(qqbot.accounts);
   const configuredDefaultAccount =
     typeof qqbot.defaultAccount === "string" ? qqbot.defaultAccount.trim() : "";
-  const normalizedDefaultAccount = configuredDefaultAccount.toLowerCase();
+  const selectedAccountId = configuredDefaultAccount.toLowerCase();
   const defaultAccount = getRecord(accounts?.default);
-  if (configuredDefaultAccount && normalizedDefaultAccount !== "default") {
-    const selectedAccountId = normalizedDefaultAccount;
-    const selectedAccount = getRecord(accounts?.[selectedAccountId]);
-    if (!selectedAccount) {
-      delete qqbot.defaultAccount;
+  if (accounts && defaultAccount) {
+    for (const [key, value] of Object.entries(defaultAccount)) {
+      if (key !== "accounts" && !isBlockedObjectKey(key)) {
+        qqbot[key] = value;
+      }
+    }
+    delete accounts.default;
+    if (Object.keys(accounts).length === 0) {
+      delete qqbot.accounts;
+    }
+    changes.push(
+      "Moved channels.qqbot.accounts.default overrides to channels.qqbot for Tencent QQBot 2.0 default-account resolution.",
+    );
+  }
+  if (!Object.hasOwn(qqbot, "defaultAccount")) {
+    return;
+  }
+  delete qqbot.defaultAccount;
+  if (!selectedAccountId || selectedAccountId === "default") {
+    if (!defaultAccount) {
       changes.push(
-        `Removed invalid channels.qqbot.defaultAccount=${configuredDefaultAccount}; the bundled plugin already fell back to its normal account selection order.`,
+        "Removed channels.qqbot.defaultAccount=default because Tencent QQBot 2.0 selects the root account directly.",
       );
-      return;
     }
-    if (qqbot.appId || hasEnvironmentValue("QQBOT_APP_ID") || defaultAccount) {
-      return;
-    }
+    return;
+  }
+  const selectedAccount = getRecord(accounts?.[selectedAccountId]);
+  if (!selectedAccount) {
+    changes.push(
+      `Removed invalid channels.qqbot.defaultAccount=${configuredDefaultAccount}; the bundled plugin already fell back to its normal account selection order.`,
+    );
+    return;
+  }
+  if (!qqbot.appId) {
     const reorderedAccounts: Record<string, unknown> = {
       [selectedAccountId]: selectedAccount,
     };
@@ -68,37 +89,16 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
         reorderedAccounts[accountId] = account;
       }
     }
-    if (Object.keys(reorderedAccounts)[0] !== selectedAccountId) {
+    if (Object.keys(reorderedAccounts)[0] === selectedAccountId) {
+      qqbot.accounts = reorderedAccounts;
+      changes.push(
+        `Moved channels.qqbot.accounts.${selectedAccountId} to the first account position and removed defaultAccount so Tencent QQBot 2.0 preserves the selected named default.`,
+      );
       return;
     }
-    qqbot.accounts = reorderedAccounts;
-    delete qqbot.defaultAccount;
-    changes.push(
-      `Moved channels.qqbot.accounts.${selectedAccountId} to the first account position and removed defaultAccount so Tencent QQBot 2.0 preserves the selected named default.`,
-    );
-    return;
   }
-  if (!accounts || !defaultAccount) {
-    if (Object.hasOwn(qqbot, "defaultAccount")) {
-      delete qqbot.defaultAccount;
-      changes.push(
-        "Removed channels.qqbot.defaultAccount=default because Tencent QQBot 2.0 selects the root account directly.",
-      );
-    }
-    return;
-  }
-  for (const [key, value] of Object.entries(defaultAccount)) {
-    if (key !== "accounts" && !isBlockedObjectKey(key)) {
-      qqbot[key] = value;
-    }
-  }
-  delete accounts.default;
-  if (Object.keys(accounts).length === 0) {
-    delete qqbot.accounts;
-  }
-  delete qqbot.defaultAccount;
   changes.push(
-    "Moved channels.qqbot.accounts.default overrides to channels.qqbot for Tencent QQBot 2.0 default-account resolution.",
+    `Removed channels.qqbot.defaultAccount=${configuredDefaultAccount} because QQBot 2 has no such setting. Messages that don't say which bot to use now go through ${qqbot.appId ? "the main bot" : `"${Object.keys(accounts ?? {})[0]}"`}. To send one through "${selectedAccountId}", set its account to "${selectedAccountId}".`,
   );
 }
 
