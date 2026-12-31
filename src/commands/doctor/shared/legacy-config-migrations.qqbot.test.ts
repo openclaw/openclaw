@@ -1136,10 +1136,6 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ["allowFrom names people", { allowFrom: ["M9", "M1"] }, undefined, "open"],
     ["commands.allowFrom names people", { allowFrom: ["*"] }, { qqbot: ["M9"] }, "open"],
     ["commands.allowFrom allows everyone", { allowFrom: ["M9"] }, { qqbot: ["*"] }, "disabled"],
-    ["commands.allowFrom has a spaced *", {}, { qqbot: ["M9", "qqbot: *"] }, "disabled"],
-    ["allowFrom has a spaced *", { allowFrom: ["M9", "qqbot: *"] }, undefined, "disabled"],
-    ["commands.allowFrom has only a bare prefix", {}, { qqbot: ["qqbot:"] }, "disabled"],
-    ["allowFrom has only a bare prefix", { allowFrom: ["qqbot:"] }, undefined, "disabled"],
     ["commands.allowFrom is empty", { allowFrom: ["M9"] }, { qqbot: [] }, "disabled"],
     ["allowFrom allows everyone", { allowFrom: ["M9", "*"] }, undefined, "disabled"],
     ["allowFrom is empty", { allowFrom: [] }, undefined, "disabled"],
@@ -1162,6 +1158,22 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       G2: { requireMention: false },
     });
     expect(migrate(config).changes).toEqual([]);
+  });
+
+  it.each([
+    ["commands.allowFrom has a spaced *", {}, { qqbot: ["M9", "qqbot: *"] }],
+    ["allowFrom has a spaced *", { allowFrom: ["M9", "qqbot: *"] }, undefined],
+    ["commands.allowFrom has only a bare prefix", {}, { qqbot: ["qqbot:"] }],
+    ["allowFrom has only a bare prefix", { allowFrom: ["qqbot:"] }, undefined],
+  ])("keeps restricted group commands locked when %s", (_name, entry, allowFrom) => {
+    const { config, qqbot } = migrate({
+      ...(allowFrom ? { commands: { allowFrom } } : {}),
+      channels: {
+        qqbot: { ...entry, groupPolicy: "open", groups: { G1: { commandLevel: "strict" } } },
+      },
+    });
+    expect(qqbot?.groupPolicy).toBe("disabled");
+    expect(migrate(config).qqbot?.groupPolicy).toBe("disabled");
   });
 
   it.each([
