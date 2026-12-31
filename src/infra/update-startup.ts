@@ -272,7 +272,7 @@ async function runGatewayUpdateCheckOwned(
   if (updateCampaign.getState()?.state === "applying") {
     return;
   }
-  const packageRefreshRevision = lifecycle.packageRefreshRevision;
+  const releaseRefreshRevision = lifecycle.releaseRefreshRevision;
   const cfg = params.getConfig();
   const configChannel = normalizeUpdateChannel(cfg.update?.channel);
   const host = resolveHostUpdateSchedule(configChannel, lifecycle.installStatus?.status);
@@ -421,11 +421,15 @@ async function runGatewayUpdateCheckOwned(
         : (schedule?.channel ?? DEFAULT_PACKAGE_CHANNEL));
     const currentSchedule =
       schedule?.channel === channel ? schedule : { channel, autoEnabled: false };
-    if (install?.installKind === "package" && lifecycle.manualPackageChannel === channel) {
+    if (
+      (install?.installKind === "package" && lifecycle.manualPackageChannel === channel) ||
+      (install?.installKind === "git" && channel === "stable" && lifecycle.manualStableGit)
+    ) {
       setSchedule(withoutUpdateCampaign({ ...currentSchedule, autoEnabled: false }));
       updateCampaign.clear();
     } else {
       lifecycle.manualPackageChannel = undefined;
+      lifecycle.manualStableGit = false;
       retireUpdateTarget({ ...currentSchedule, autoEnabled: false }, updateCampaign, params);
     }
     return;
@@ -436,7 +440,7 @@ async function runGatewayUpdateCheckOwned(
   const isCurrent = () =>
     lifecycle.isCurrent() &&
     lifecycle.announceDevGitUpdate === announceDevGitUpdate &&
-    lifecycle.packageRefreshRevision === packageRefreshRevision &&
+    lifecycle.releaseRefreshRevision === releaseRefreshRevision &&
     normalizeUpdateChannel(params.getConfig().update?.channel) === configChannel &&
     lifecycle.installStatus?.status.installKind === initialized.status.installKind &&
     !params.signal.aborted &&
@@ -502,6 +506,8 @@ async function runGatewayUpdateCheckOwned(
     updateCampaign.clear();
   }
 
+  lifecycle.manualStableGit =
+    lifecycle.manualStableGit && configuredChannel === "stable" && status.installKind === "git";
   if (configuredChannel === "extended-stable") {
     if (installStatus.status.installKind !== "package") {
       retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
@@ -547,7 +553,7 @@ async function runGatewayUpdateCheckOwned(
       scheduledWindow !== undefined &&
       (!lastCheckedAt || lastCheckedAt < scheduledWindow));
   // Dev Git discovery below publishes or retires its own availability.
-  if (!keepManualPackageResult && !isDevGit) {
+  if (!keepManualPackageResult && !lifecycle.manualStableGit && !isDevGit) {
     setAvailable(persistedAvailable);
     if (persistedAvailable) {
       setSchedule({
@@ -623,7 +629,9 @@ async function runGatewayUpdateCheckOwned(
   if (status.installKind !== "package") {
     clearAvailabilityState(nextState);
     clearAutoState(nextState);
-    retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
+    if (!lifecycle.manualStableGit) {
+      retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
+    }
     await writeState(nextState);
     return;
   }

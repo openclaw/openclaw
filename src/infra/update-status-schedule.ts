@@ -1,4 +1,5 @@
 import type { UpdateScheduleState } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -9,13 +10,14 @@ import {
   resolveEffectiveUpdateChannel,
   type UpdateChannel,
 } from "./update-channels.js";
-import { currentUpdateCheckLifecycle } from "./update-check-lifecycle.js";
-import { resolveNpmChannelTag } from "./update-check.js";
+import { currentUpdateCheckLifecycle, DirtyGitCheckoutError } from "./update-check-lifecycle.js";
+import { checkUpdateStatus, resolveNpmChannelTag } from "./update-check.js";
 import {
   resolveGitScheduleStatus,
   resolveStartupInstallStatus,
   withUpdateInstallStatus,
 } from "./update-install-status.js";
+import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refresh.js";
 import {
   getUpdateSchedule,
@@ -56,6 +58,46 @@ export function getGatewayUpdateSchedule(
     : result;
 }
 
+async function inspectGitRelease(root: string | null, cfg: OpenClawConfig, parent: AbortSignal) {
+  const timeoutMs = resolveTimeoutMs("gateway.update-status-git", UPDATE_NETWORK_TIMEOUT_MS, cfg);
+  const signal = AbortSignal.any([parent, AbortSignal.timeout(timeoutMs)]);
+  const status = await checkUpdateStatus({ root, signal, timeoutMs });
+  signal.throwIfAborted();
+  const git = status.git;
+  if (status.installKind !== "git" || !git?.sha || git.error || status.error) {
+    throw new Error("Could not verify the installed Git checkout.");
+  }
+  const channel = resolveEffectiveUpdateChannel({
+    configChannel: normalizeUpdateChannel(cfg.update?.channel),
+    currentVersion: VERSION,
+    ...status,
+  }).channel;
+  if (channel !== "stable") {
+    return { channel, status, signal };
+  }
+  if (git.dirty) {
+    throw new DirtyGitCheckoutError();
+  }
+  if (git.dirty !== false) {
+    throw new Error("Could not verify the installed Git checkout.");
+  }
+  const { readPreferredGitChannelTarget } = await import("./update-runner-git-target.js");
+  const target = await readPreferredGitChannelTarget({
+    root: git.root,
+    sha: git.sha,
+    channel,
+    signal,
+    timeoutMs,
+  });
+  signal.throwIfAborted();
+  return {
+    channel,
+    status,
+    signal,
+    version: target === null ? VERSION : (target?.tag.slice(1) ?? null),
+  };
+}
+
 export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Promise<void> {
   const cfg = getConfig();
   const lifecycle = currentUpdateCheckLifecycle();
@@ -64,7 +106,8 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
     return pending;
   }
   const refresh = lifecycle
-    .run(async (signal) => {
+    .run(async (parentSignal) => {
+      let signal = parentSignal;
       const scheduleAtStart = getUpdateSchedule();
       const configured = normalizeUpdateChannel(cfg.update?.channel);
       const channel =
@@ -75,8 +118,47 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
         }).channel;
       if (channel !== "dev") {
         const { root, status, installReceipt } = await lifecycle.initialize();
-        if ((channel === "stable" || channel === "beta") && status.installKind === "package") {
-          const { version, tag, error } = await resolveNpmChannelTag({ channel, signal });
+        const inspection =
+          status.installKind === "git" && channel === "stable"
+            ? await inspectGitRelease(root, cfg, signal)
+            : undefined;
+        if (inspection) {
+          if (
+            !lifecycle.isCurrent() ||
+            lifecycle.installStatus?.status !== status ||
+            lifecycle.campaign?.getState() ||
+            normalizeUpdateChannel(getConfig().update?.channel) !== configured
+          ) {
+            throw new Error("Update check was superseded by another update operation. Try again.");
+          }
+          if (inspection.channel !== channel) {
+            signal = inspection.signal;
+            if (inspection.channel !== "dev") {
+              lifecycle.installStatus = { root, status: inspection.status, installReceipt };
+              lifecycle.manualStableGit = false;
+              retireUpdateTarget(
+                withUpdateInstallStatus(
+                  getGatewayUpdateSchedule(getConfig(), inspection.channel),
+                  inspection.status,
+                  false,
+                  installReceipt,
+                  root,
+                ),
+                lifecycle.campaign,
+                lifecycle,
+              );
+              return;
+            }
+          }
+        }
+        const stableGit = inspection?.channel === "stable";
+        if (
+          stableGit ||
+          ((channel === "stable" || channel === "beta") && status.installKind === "package")
+        ) {
+          const { version, tag, error } = stableGit
+            ? { version: inspection.version ?? null, tag: "stable", error: undefined }
+            : await resolveNpmChannelTag({ channel, signal });
           signal.throwIfAborted();
           if (
             !lifecycle.isCurrent() ||
@@ -86,25 +168,31 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           }
           const comparison = compareSemverStrings(VERSION, version);
           if (error || !version || comparison === null) {
-            throw new Error("The latest npm update could not be checked. Try again.");
+            throw new Error(
+              `The latest ${stableGit ? "Stable Git" : "npm"} update could not be checked. Try again.`,
+            );
           }
           const available =
             comparison < 0
               ? { currentVersion: VERSION, latestVersion: version, channel: tag }
               : null;
-          lifecycle.packageRefreshRevision++;
-          lifecycle.manualPackageChannel = channel;
+          lifecycle.releaseRefreshRevision++;
+          lifecycle.manualStableGit = stableGit;
+          lifecycle.manualPackageChannel = stableGit ? undefined : channel;
+          if (inspection) {
+            lifecycle.installStatus = { root, status: inspection.status, installReceipt };
+          }
           if (!lifecycle.campaign?.getState()) {
             const { target: _target, ...schedule } = getGatewayUpdateSchedule(getConfig(), channel);
             setUpdateScheduleCache({
               next: withUpdateInstallStatus(
                 {
                   ...schedule,
-                  ...(available
+                  ...(available && !stableGit
                     ? { target: { kind: "package", version: available.latestVersion } }
                     : {}),
                 },
-                status,
+                inspection?.status ?? status,
                 false,
                 installReceipt,
                 root,
@@ -118,7 +206,11 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           });
           return;
         }
-        if (status.installKind !== "immutable" && status.installKind !== "host") {
+        if (
+          inspection?.channel !== "dev" &&
+          status.installKind !== "immutable" &&
+          status.installKind !== "host"
+        ) {
           return;
         }
       }

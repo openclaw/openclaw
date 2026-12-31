@@ -667,7 +667,8 @@ export async function readPreferredGitChannelTarget(params: {
   channel: PreferredGitChannelTarget["channel"];
   sha: string;
   timeoutMs: number;
-}): Promise<PreferredGitChannelTarget | undefined> {
+  signal?: AbortSignal;
+}): Promise<PreferredGitChannelTarget | null | undefined> {
   const runGit: CommandRunner = async (argv, options) => {
     const root = argv[2];
     if (argv[0] !== "git" || argv[1] !== "-C" || !root) {
@@ -675,6 +676,7 @@ export async function readPreferredGitChannelTarget(params: {
     }
     const result = await executeGitCommand(root, argv.slice(3), {
       ...options,
+      signal: params.signal,
       killProcessTree: true,
       terminateOnOutputLimit: true,
     });
@@ -707,24 +709,39 @@ export async function readPreferredGitChannelTarget(params: {
         stepIndex: 0,
         totalSteps: 0,
       });
-      const fetched = await fetchGitUpdateTarget({
-        root,
-        channel: params.channel,
-        name: "git-status-target-fetch",
-        step,
-        workStep: step,
-        steps: [],
-      });
-      if (!fetched.ok || !fetched.releaseRemote) {
+      const gitStep = createGitStepFactory(root, step);
+      const source = await readGitReleaseSource(gitStep);
+      if (!source?.remote) {
         return undefined;
       }
-      const tag = await resolveChannelTag(runCommand, root, params.timeoutMs, params.channel).catch(
-        () => null,
+      const advertised = await runCommand(
+        ["git", "-C", root, "ls-remote", "--tags", "--", source.remote, "refs/tags/v*"],
+        { timeoutMs: params.timeoutMs },
       );
-      if (!tag) {
+      const revisions = advertised.code === 0 ? readRemoteTagRevisions(advertised.stdout) : null;
+      if (!revisions) {
         return undefined;
+      }
+      const tag = selectChannelTag([...revisions.keys()], params.channel);
+      if (!tag) {
+        return null;
       }
       const ref = `refs/tags/${tag}`;
+      const fetched = await runStep(
+        gitStep(
+          "git-fetch-tags",
+          "fetch",
+          "--no-tags",
+          "--no-recurse-submodules",
+          "--refmap=",
+          "--",
+          source.remote,
+          `+${ref}:${ref}`,
+        ),
+      );
+      if (isFailedUpdateStep(fetched)) {
+        return undefined;
+      }
       const resolved = await runCommand(
         ["git", "-C", root, "rev-parse", "--verify", `${ref}^{commit}`],
         {
@@ -735,19 +752,10 @@ export async function readPreferredGitChannelTarget(params: {
       if (!isFullGitObjectId(sha)) {
         return undefined;
       }
-      const advertised = await runCommand(
-        ["git", "-C", root, "ls-remote", "--tags", "--", fetched.releaseRemote, ref, `${ref}^{}`],
-        { timeoutMs: params.timeoutMs },
-      );
-      if (advertised.code !== 0) {
-        return undefined;
-      }
-      return readRemoteTagRevisions(advertised.stdout)?.get(tag) === sha
-        ? { channel: params.channel, tag, sha }
-        : undefined;
+      return revisions.get(tag) === sha ? { channel: params.channel, tag, sha } : undefined;
     },
   );
-  if (!target || cleanupFailed) {
+  if (target === undefined || cleanupFailed) {
     return undefined;
   }
   const [head, dirty] = await Promise.all([

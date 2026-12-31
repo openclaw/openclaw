@@ -9,6 +9,12 @@ import type { UpdateCampaignController } from "./update-campaign.js";
 import type { UpdateChannel } from "./update-channels.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
 
+export class DirtyGitCheckoutError extends Error {
+  constructor() {
+    super("Resolve local changes in the Git checkout before checking for updates.");
+  }
+}
+
 type UpdateCheckNotifications = {
   onUpdateAvailableChange?: (updateAvailable: UpdateAvailable | null) => void;
   onUpdateScheduleChange?: (schedule: UpdateScheduleState) => void;
@@ -24,8 +30,9 @@ export type UpdateCheckLifecycle = UpdateCheckNotifications & {
     installStatus: StartupInstallStatus,
   ) => Promise<void>;
   isCurrent: () => boolean;
-  packageRefreshRevision: number;
+  releaseRefreshRevision: number;
   manualPackageChannel?: UpdateChannel;
+  manualStableGit?: boolean;
   refreshes: WeakMap<OpenClawConfig, Promise<void>>;
   run: <T>(work: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   initialize: () => Promise<StartupInstallStatus>;
@@ -105,7 +112,7 @@ export function createGatewayUpdateLifecycle(
     ...notifications,
     signal,
     isCurrent: () => updateCheckLifecycle === lifecycle,
-    packageRefreshRevision: 0,
+    releaseRefreshRevision: 0,
     refreshes: new WeakMap(),
     run,
     initialize,

@@ -8,6 +8,7 @@ import {
 import type { UpdateChannel } from "../../infra/update-channels.js";
 import {
   createGatewayUpdateLifecycle,
+  DirtyGitCheckoutError,
   type UpdateCheckLifecycle,
 } from "../../infra/update-check-lifecycle.js";
 import * as ledger from "../../infra/update-run-ledger.js";
@@ -191,27 +192,36 @@ describe("update.status effective channel", () => {
     expect(respond).toHaveBeenCalledWith(true, { sentinel: null, updateAvailable: null });
   });
 
-  it("does not report cached status as a successful explicit refresh after a fetch error", async () => {
-    refreshGatewayUpdateStatusMock.mockRejectedValueOnce(new Error("fetch timed out"));
-    const { updateStatusHandlers } = await import("./update-status.js");
-    const respond = vi.fn();
-    const handler = updateStatusHandlers["update.status"];
-    if (!handler) {
-      throw new Error("update.status handler is unavailable");
-    }
-    await handler({
-      params: { refreshCheckout: true },
-      respond,
-      context: {
-        getRuntimeConfig: () => ({ update: { channel: "dev" } }),
-        logGateway: { warn: vi.fn() },
-      },
-    } as never);
-    expect(respond).toHaveBeenCalledWith(false, undefined, {
-      code: "UNAVAILABLE",
-      message: "Could not check the latest update. Try again.",
-    });
-  });
+  it.each([
+    [new Error("fetch timed out"), "Could not check the latest update. Try again."],
+    [
+      new DirtyGitCheckoutError(),
+      "Resolve local changes in the Git checkout before checking for updates.",
+    ],
+  ] as const)(
+    "rejects an unsuccessful explicit refresh with safe guidance for %s",
+    async (error, message) => {
+      refreshGatewayUpdateStatusMock.mockRejectedValueOnce(error);
+      const { updateStatusHandlers } = await import("./update-status.js");
+      const respond = vi.fn();
+      const handler = updateStatusHandlers["update.status"];
+      if (!handler) {
+        throw new Error("update.status handler is unavailable");
+      }
+      await handler({
+        params: { refreshCheckout: true },
+        respond,
+        context: {
+          getRuntimeConfig: () => ({ update: { channel: "dev" } }),
+          logGateway: { warn: vi.fn() },
+        },
+      } as never);
+      expect(respond).toHaveBeenCalledWith(false, undefined, {
+        code: "UNAVAILABLE",
+        message,
+      });
+    },
+  );
 
   it("prepares the latest update sentinel before responding", async () => {
     getUpdateAvailableMock.mockReturnValueOnce({
