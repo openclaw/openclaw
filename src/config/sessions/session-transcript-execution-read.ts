@@ -9,7 +9,9 @@ import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.pa
 import type { AgentDatabaseGenerationClaim } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { AgentDatabaseExecutionScope } from "../../state/openclaw-agent-execution-contract.js";
 import { decodeSessionTranscriptWorkerReadError } from "./session-history-worker-errors.js";
+import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type { SessionTranscriptExecutionReadResult } from "./session-transcript-execution-read.types.js";
+import type { SessionColdMetadataWorkerResult } from "./session-transcript-inventory.types.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import type { SessionHistoryWorkerDatabase } from "./session-transcript-worker.types.js";
 
@@ -33,13 +35,11 @@ type LockedTranscriptReads = {
   parent?: LockedTranscriptReads;
 };
 
-// Native locks and bundled SDK readers must see the same invocation capability.
 const lockedTranscriptReads = resolveGlobalSingleton(
   Symbol.for("openclaw.lockedSessionTranscriptReads"),
   () => new AsyncLocalStorage<LockedTranscriptReads>(),
 );
 
-/** Borrow the lock's worker and settlement queue, never reacquire its writer reservation. */
 export function withLockedSessionTranscriptReads<T>(
   context: Omit<LockedTranscriptReads, "parent">,
   run: () => T,
@@ -59,7 +59,6 @@ function findLockedTranscriptReads(identity: DatabasePathIdentity) {
   return inherited;
 }
 
-/** Keep a compound read and its synchronous acceptance in the matching lock's FIFO turn. */
 export function runLockedSessionTranscriptRead<T>(
   options: OpenClawAgentDatabaseOptions,
   read: () => Promise<T>,
@@ -92,9 +91,9 @@ export function runLockedSessionTranscriptRead<T>(
   }, signal);
 }
 
-/** Ordinary reads use WAL snapshots; an active transcript lock lends its ordered connection. */
 export function createPreparedSessionTranscriptReads(params: {
   expectedIdentity: DatabasePathIdentity;
+  readCustody?: readonly SessionStoreReadCustody[];
   assertCurrent: () => void;
   reader: PreparedSessionTranscriptReads;
 }): PreparedSessionTranscriptReads {
@@ -185,20 +184,32 @@ export function createPreparedSessionTranscriptReads(params: {
         { signal },
       ),
     ),
-    readColdMetadata: async (input, signal) => ({
-      kind: "cold-metadata",
-      archive: await read(
-        (worker) =>
-          worker.execute(
+    readColdMetadata: (input, signal) =>
+      read<SessionColdMetadataWorkerResult>(
+        async (worker) => {
+          const result = await worker.execute(
             {
               type: "session.transcript.coldMetadata.read",
               input: { sessionId: input.sessionId, expectedIdentity },
             },
             { signal },
-          ),
-        async () => (await params.reader.readColdMetadata(input, signal)).archive,
+          );
+          if (!result.ok) {
+            return result;
+          }
+          return {
+            ok: true,
+            value: result.value
+              ? {
+                  kind: "cold-metadata",
+                  archive: result.value,
+                  source: { readIdentity: expectedIdentity, readCustody: params.readCustody },
+                }
+              : { kind: "cold-metadata", archive: undefined },
+          };
+        },
+        () => params.reader.readColdMetadata(input, signal),
         signal,
       ),
-    }),
   };
 }

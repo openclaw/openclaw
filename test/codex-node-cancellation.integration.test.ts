@@ -10,12 +10,21 @@ import {
 import { bundledPluginRoot } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, expect, it, vi } from "vitest";
 import codexPlugin from "../extensions/codex/index.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../src/config/runtime-snapshot.js";
+import { saveExecApprovals } from "../src/infra/exec-approvals-store.test-support.js";
 import { invokeRegisteredNodeHostCommand } from "../src/node-host/plugin-node-host.js";
 import { loadPluginManifest } from "../src/plugins/manifest.js";
 import { createRuntimeTestRegistry } from "../src/plugins/registry-runtime.test-helpers.js";
 import { runWithSpawnBroker } from "../src/process/spawn-broker/context.js";
 import { createSpawnBrokerHost, type SpawnBrokerHost } from "../src/process/spawn-broker/host.js";
 import { isPidDefinitelyDead } from "../src/shared/pid-alive.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "../src/state/openclaw-state-db.js";
 import { createDeferred, withTestTimeout } from "./helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
@@ -34,7 +43,10 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
 
 const wait = <T>(work: PromiseLike<T>, message: string) => withTestTimeout(work, 5_000, message);
 
-afterEach(() => {
+afterEach(async () => {
+  await closeOpenClawStateDatabaseAsync();
+  closeOpenClawStateDatabaseForTest();
+  clearRuntimeConfigSnapshot();
   resetPluginRuntimeStateForTest();
   bufferedObservation.returned.mockReset();
   vi.restoreAllMocks();
@@ -55,6 +67,8 @@ it.skipIf(skipBrokerTests)(
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
     const pluginConfig = { sessionCatalog: { enabled: false } };
     const config = { plugins: { entries: { codex: { enabled: true, config: pluginConfig } } } };
+    setRuntimeConfigSnapshot(config);
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
     const registry = createRuntimeTestRegistry(
       createPluginRuntimeMock({ config: { current: () => config } }),
     );
@@ -143,7 +157,12 @@ it.skipIf(skipBrokerTests)(
         (error: unknown) => ({ kind: "rejected" as const, error }),
       );
       const remote = await wait(
-        remoteRequested.promise,
+        Promise.race([
+          remoteRequested.promise,
+          first.then(() => {
+            throw new Error("registered command completed before reaching the broker");
+          }),
+        ]),
         "registered command did not reach the broker",
       );
       expect(remote.child.pid).toBeUndefined();

@@ -1,4 +1,5 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
+import { collectAccountCommandOwnerWarnings } from "openclaw/plugin-sdk/channel-config-helpers";
 import type {
   ChannelDoctorAdapter,
   ChannelDoctorSequenceResult,
@@ -72,5 +73,13 @@ export const msteamsDoctor = {
   groupAllowFromFallbackToAllowFrom: true,
   warnOnEmptyGroupSenderAllowlist: true,
   collectMutableAllowlistWarnings: collectMSTeamsMutableAllowlistWarnings,
+  collectPreviewWarnings: ({ cfg }) =>
+    collectAccountCommandOwnerWarnings({
+      cfg,
+      channelId: "msteams",
+      accountIds: listMSTeamsAccountIds(cfg).filter(
+        (accountId) => resolveMSTeamsAccountConfig(cfg, accountId).enabled !== false,
+      ),
+    }),
   runConfigSequence: runMSTeamsWebhookDoctorSequence,
 } satisfies ChannelDoctorAdapter;

@@ -1,7 +1,9 @@
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -15,6 +17,7 @@ import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js
 import type { SqliteWorkerAdmissionRequest } from "../infra/sqlite-worker-operation-admission.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   prepareOpenClawAgentDatabaseRegistrySnapshotRead,
   readOpenClawAgentDatabaseRegistryToken,
@@ -33,12 +36,119 @@ import {
   createAgentCreationWitnessSource as source,
   createAliasedAgentCreationWitnessFixture as aliasedFixture,
 } from "./openclaw-agent-execution.creation-fixture.test-support.js";
-import { captureOpenClawAgentDatabaseExecution as capture } from "./openclaw-agent-execution.js";
+import {
+  captureOpenClawAgentDatabaseExecution as capture,
+  captureOpenClawAgentDatabaseExecutionAsync,
+  prepareOpenClawAgentDatabaseExecution,
+} from "./openclaw-agent-execution.js";
+import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 
 type Execution = ReturnType<typeof capture>;
 type Options = ReturnType<typeof fixture>;
+
+it("prepares an agent database while its original creation witness is retained", async ({
+  signal,
+}) => {
+  const options = fixture();
+  const creator = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "observed-absence");
+  await using _ = onExit(() => creator.release());
+  expect(fs.existsSync(options.path)).toBe(false);
+  await withinTest(
+    prepareOpenClawAgentDatabaseExecution(options, () => {}, signal),
+    signal,
+  );
+  expect(creator.fileIdentity).toMatchObject({ kind: "file" });
+  await expect(
+    withinTest(
+      creator.runExisting(source(), (scope) =>
+        scope.execute({
+          type: "session.entry.read",
+          input: { sessionKeys: ["agent:main:missing"] },
+        }),
+      ),
+      signal,
+    ),
+  ).resolves.toMatchObject({ entries: [] });
+});
+
+it("keeps an async capture live when the preceding unused borrower releases", async ({
+  signal,
+}) => {
+  const options = fixture();
+  const preceding = capture(options);
+  const capturing = captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
+  let joining: Execution | undefined;
+  try {
+    await preceding.release();
+    joining = await capturing;
+    await withinTest(joining.prepare(source(), signal), signal);
+    expect(joining.fileIdentity).toMatchObject({ kind: "file" });
+  } finally {
+    await preceding.release();
+    await joining?.release();
+  }
+});
+
+it.for(["cancelled", "revoked"] as const)(
+  "does not create a database after queued preparation is %s",
+  async (outcome, { signal }) => {
+    const options = fixture();
+    const entered = createDeferred();
+    const release = createDeferred();
+    const controller = new AbortController();
+    const refusal = new Error("Queued preparation lost its caller");
+    let revoked = false;
+    const held = runOpenClawAgentWorkerWrite(options, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    let preparing: Promise<void> | undefined;
+    try {
+      await withinTest(entered.promise, signal);
+      const turns = resolveGlobalSingleton<{ pending: Map<string, Promise<void>> }>(
+        Symbol.for("openclaw.sqliteDatabaseAdmissionTurns"),
+        () => {
+          throw new Error("Expected the real cold database admission queue");
+        },
+      );
+      const key = `path:${options.path}`;
+      const heldTurn = turns.pending.get(key);
+      assert(heldTurn);
+      preparing = prepareOpenClawAgentDatabaseExecution(
+        options,
+        () => {
+          if (revoked) {
+            throw refusal;
+          }
+        },
+        controller.signal,
+      );
+      const result = preparing.catch((error: unknown) => error);
+      await vi.waitFor(() => expect(turns.pending.get(key)).not.toBe(heldTurn));
+      if (outcome === "cancelled") {
+        controller.abort(refusal);
+        expect(await withinTest(result, signal)).toBe(refusal);
+      } else {
+        revoked = true;
+      }
+      release.resolve();
+      await withinTest(held, signal);
+      expect(await withinTest(result, signal)).toBe(refusal);
+      expect(fs.existsSync(options.path)).toBe(false);
+
+      const next = capture(options);
+      await using _ = onExit(() => next.release());
+      await withinTest(next.prepare(source(), signal), signal);
+      expect(next.fileIdentity).toMatchObject({ kind: "file" });
+    } finally {
+      controller.abort(refusal);
+      release.resolve();
+      await Promise.allSettled([held, preparing]);
+    }
+  },
+);
 
 function onExit(cleanup: () => Promise<unknown>) {
   return {
@@ -110,8 +220,6 @@ it("exposes a prepared generation only after registration publication and keeps 
   let observedUnpublishedIdentity = false;
   const requestSource = source();
   requestSource.onRegistryChange = () => {
-    // Registration publishes after the native identity is accepted. Neither boundary
-    // alone permits another borrower to skip the remaining preparation.
     observedUnpublishedIdentity ||= execution.fileIdentity !== undefined;
     expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
   };
@@ -413,15 +521,20 @@ it("prepares its originally missing store and records native birth without chang
       get: unrelatedInitialization,
     });
   }
-  const warm = capture({
-    ...options,
-    env,
-  });
+  const stat = vi.spyOn(fs, "statSync");
+  syncBuiltinESMExports();
   try {
-    await expect(warm.runExisting(source(), async () => "warm")).resolves.toBe("warm");
-    expect(unrelatedInitialization).not.toHaveBeenCalled();
+    const warm = capture({ ...options, env });
+    try {
+      await expect(warm.runExisting(source(), async () => "warm")).resolves.toBe("warm");
+      expect(unrelatedInitialization).not.toHaveBeenCalled();
+      expect(stat).not.toHaveBeenCalled();
+    } finally {
+      await warm.release();
+    }
   } finally {
-    await warm.release();
+    stat.mockRestore();
+    syncBuiltinESMExports();
   }
   const windows = (() => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
@@ -558,6 +671,34 @@ it.each([
   },
 );
 
+it.each(["released", "retained"] as const)(
+  "allows the first session after a %s missing-store reader",
+  async (lifetime) => {
+    const options = fixture();
+    const reader = capture(options);
+    let following: Execution | undefined = undefined;
+    await using _ = onExit(() => releaseAll(reader, following));
+    await expect(reader.runExisting(source(), async () => "unexpected")).resolves.toBeUndefined();
+    expect(fs.existsSync(options.path)).toBe(false);
+    if (lifetime === "released") {
+      await reader.release();
+    }
+
+    const sessionKey = "agent:main:after-missing-read";
+    const entry = { sessionId: "first-session", updatedAt: 1 };
+    const written = await upsertSessionEntryCore(
+      { agentId: options.agentId, env: options.env, storePath: options.path, sessionKey },
+      entry,
+    );
+    expect(written).toMatchObject({ sessionId: entry.sessionId });
+    following = lifetime === "retained" ? reader : capture(options);
+    const read = await following.runExisting(source(), (scope) =>
+      scope.execute({ type: "session.entry.read", input: { sessionKeys: [sessionKey] } }),
+    );
+    expect(read).toMatchObject({ entries: [{ sessionKey, entry: written }] });
+  },
+);
+
 it.each(["unused", "refused"] as const)(
   "releases the %s creation reservation while a sibling remains",
   async (state) => {
@@ -654,7 +795,6 @@ it("retains a creator that joins while a refused generation closes", async () =>
   await using _ = onExit(() => releaseAll(...executions));
   await expect(creator.prepare(revoked)).rejects.toBe(refusal);
   const releasing = creator.release();
-  // Release enters native cleanup at its first continuation; borrow before close settles.
   await Promise.resolve();
   const joining = creatorFor(options, observed);
   executions.push(joining);
@@ -751,8 +891,8 @@ it.skipIf(process.platform === "win32")(
         replaced = true;
       }
     };
-    const readEntry = (request = source()) =>
-      execution.runExisting(request, (scope) =>
+    const readEntry = (request = source(), borrowed = execution) =>
+      borrowed.runExisting(request, (scope) =>
         scope.execute({
           type: "session.entry.read",
           input: { sessionKeys: ["agent:main:missing"] },
@@ -762,7 +902,12 @@ it.skipIf(process.platform === "win32")(
       await execution.prepare(source());
       await expect(readEntry(requestSource)).resolves.toMatchObject({ entries: [] });
       expect(replaced).toBe(true);
-      await expect(readEntry()).rejects.toThrow(/identity changed/);
+      const borrowed = capture(options);
+      try {
+        await expect(readEntry(source(), borrowed)).rejects.toThrow(/identity changed/);
+      } finally {
+        await borrowed.release();
+      }
     } finally {
       if (replaced) {
         fs.unlinkSync(options.path);

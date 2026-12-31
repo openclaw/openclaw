@@ -298,6 +298,7 @@ class ChatQuestionDraftLayoutTest {
         Box(Modifier.size(width = 360.dp, height = 800.dp).clipToBounds()) {
           ChatScreen(
             viewModel = viewModel,
+            offlineNotice = ChatOfflineNoticeKind.None,
             talkActive = false,
             showSidebarButton = true,
             onOpenSidebar = {},

@@ -82,7 +82,6 @@ it("joins an admitted detached effect and preserves failure", async () => {
   });
   const settled = owner.catch((error: unknown) => error);
   await entered.promise;
-  // The caller has returned while the native effect still owns live work.
   await setImmediate();
   release.resolve();
   expect(await settled).toMatchObject({ errors: [failure] });
@@ -100,7 +99,6 @@ it("serializes the same systemd unit across alternate definition homes", async (
     secondEntered,
   );
   try {
-    // A distinct lock would admit this native effect while the first remains live.
     await setTimeout(150);
     expect(secondEntered).not.toHaveBeenCalled();
   } finally {

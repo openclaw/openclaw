@@ -5,7 +5,6 @@ import { Popover } from "../../components/solid/popover.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { DashboardGalleryFilters, DashboardGalleryHandlers } from "./gallery-filters.ts";
 
-/** Grid or list, ordering and grouping; the card always shows preview, author and time. */
 export function DashboardDisplayMenu(props: {
   filters: DashboardGalleryFilters;
   handlers: DashboardGalleryHandlers;

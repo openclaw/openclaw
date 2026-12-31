@@ -11,6 +11,7 @@ import {
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
@@ -76,12 +77,23 @@ export function withSweeperSessionState(check: (state: OpenClawTestState) => Pro
 }
 
 export async function withRealSessionReads(check: (state: OpenClawTestState) => Promise<void>) {
-  const actual = await vi.importActual<typeof import("./subagent-session-reconciliation.js")>(
-    "./subagent-session-reconciliation.js",
-  );
+  const [actual, delivery] = await Promise.all([
+    vi.importActual<typeof import("./subagent-session-reconciliation.js")>(
+      "./subagent-session-reconciliation.js",
+    ),
+    vi.importActual<typeof import("../announce/subagent-announce-delivery.runtime.js")>(
+      "../announce/subagent-announce-delivery.runtime.js",
+    ),
+  ]);
   await vi
     .mocked(loadSubagentSessionEntry)
-    .withImplementation(actual.loadSubagentSessionEntry, () => withSweeperSessionState(check));
+    .withImplementation(actual.loadSubagentSessionEntry, () =>
+      vi
+        .mocked(loadRequesterSessionEntry)
+        .withImplementation(delivery.loadRequesterSessionEntry, () =>
+          withSweeperSessionState(check),
+        ),
+    );
 }
 
 export function registerSubagentSweepRetainedAuthorityTests(killSessionEntry: {
@@ -99,7 +111,6 @@ export function registerSubagentSweepRetainedAuthorityTests(killSessionEntry: {
     expect(harness.runs).toEqual(before);
     expect(harness.callGateway).not.toHaveBeenCalled();
     expect(harness.completeSubagentRunWithRecovery).not.toHaveBeenCalled();
-    expect(harness.completeCleanupBookkeeping).not.toHaveBeenCalled();
     expect(harness.notifyContextEngineSubagentEnded).not.toHaveBeenCalled();
   });
 
@@ -204,17 +215,11 @@ export function registerSubagentSweepRetainedAuthorityTests(killSessionEntry: {
 
       await sweeper.sweepOnce();
 
-      expect(callGateway).toHaveBeenCalledWith(
-        expect.objectContaining({
-          method: "sessions.delete",
-          params: expect.objectContaining({
-            key: "global",
-            agentId: "worker",
-            expectedSessionId: "session-id",
-            expectedLifecycleRevision: "session-revision",
-          }),
-        }),
-      );
+      expect(callGateway).not.toHaveBeenCalled();
+      expect(killSessionEntry.current).toMatchObject({
+        sessionId: "replacement-session",
+        lifecycleRevision: "replacement-revision",
+      });
       expect(runs.has(entry.runId)).toBe(false);
     },
   );

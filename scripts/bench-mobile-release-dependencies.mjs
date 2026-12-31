@@ -1,5 +1,3 @@
-// Nonpublishing, opt-in benchmark. Run from a clean, committed checkout:
-// node scripts/bench-mobile-release-dependencies.mjs --samples 5
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -85,7 +83,6 @@ try {
           run(process.execPath, ["scripts/install-mobile-release-dependencies.mjs"], source, env);
         }
         const installSeconds = (performance.now() - start) / 1000;
-        // Real consumers; no model, signing, or store API calls.
         const node = (...args) => run(process.execPath, args, source, env);
         node("scripts/mobile-release.mjs", "--help");
         node(

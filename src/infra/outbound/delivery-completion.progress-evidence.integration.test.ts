@@ -16,7 +16,6 @@ import {
   markFinal,
   seedDeliverySession,
 } from "./delivery-completion.shard-test-support.js";
-import { enqueueDeliveryOnce } from "./delivery-queue-storage.js";
 import { loadPendingDeliveries } from "./delivery-queue.test-helpers.js";
 
 type Receipt = ChannelMessageSendResult & { messageId: string };
@@ -142,20 +141,7 @@ it.each(
         },
       });
     const recover = () => fixtures.recover(runDelivery);
-    const params = {
-      cfg: {},
-      ...context,
-      payloads,
-      deliveryCompletion: completion,
-      deliveryIntentId: completion.deliveryId,
-      queuePolicy: "required" as const,
-    };
-    if (mode === "live") {
-      await runDelivery(params);
-    } else {
-      await enqueueDeliveryOnce(params, completion.deliveryId, tmpDir());
-      await recover();
-    }
+    await fixtures.deliverPendingFinal(mode, context, payloads, completion, runDelivery);
     const settledReceipt = loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries?.[0]?.receipt;
     if (eligible) {
       expect(settledReceipt).toMatchObject({

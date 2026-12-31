@@ -30,6 +30,7 @@ describe("heartbeat events", () => {
     ["ok", "succeeded", true, "sent", `${"s".repeat(1999)}😀tail`, "s".repeat(1999)],
     ["ok", "succeeded", false, "ok-empty", `${"s".repeat(1998)}😀`, `${"s".repeat(1998)}😀`],
     ["error", "failed", false, "failed", "result", "result"],
+    ["ok", "failed", false, "failed", "result", "result"],
     ["ok", "unknown", false, "skipped", "result", "result"],
   ] as const)(
     "projects receipt settlement (%s, %s, delivered: %s) into %s",
@@ -58,7 +59,7 @@ describe("heartbeat events", () => {
     [
       "no-route",
       undefined,
-      "Heartbeat has no delivery route yet. Message your bot once, or set agents.defaults.heartbeat.target.",
+      "Heartbeat has no delivery route yet. Message your bot once, or edit the automation's delivery target.",
     ],
   ])(
     "enriches %s events while preserving explicit messages (%s)",

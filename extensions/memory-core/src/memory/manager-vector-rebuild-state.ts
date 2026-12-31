@@ -1,4 +1,3 @@
-// Memory Core plugin module owns persisted vector completeness state.
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import { MEMORY_INDEX_META_TABLE } from "openclaw/plugin-sdk/memory-core-host-engine-schema";
 import type { MemoryVectorIndexState } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
@@ -51,15 +50,11 @@ export function resolveMemoryVectorIndexState(params: {
       ? { state: "incomplete" }
       : { state: "empty" };
   }
-  // The clean marker is published with the vector table. A later first
-  // incremental write can populate that table without rewriting vectorDims.
   if (params.marker === "clean") {
     return params.hasSemanticChunks ? { state: "complete" } : { state: "empty" };
   }
   if (params.hasSemanticChunks && !params.metaVectorDims) {
     return { state: "incomplete" };
   }
-  // Existing releases had no completeness marker. Rebuild their vector table
-  // once rather than assuming it has neither missing nor orphaned rows.
   return { state: "unverified" };
 }

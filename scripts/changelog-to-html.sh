@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -48,7 +48,12 @@ try {
     ? findReleaseChangelog({ rootDir: path.dirname(path.resolve(file)), version })?.section
     : readFileSync(file, "utf8");
   const section = markdown && findChangelogSection(markdown, version);
-  if (section) process.stdout.write(section.replace(/^[^\n]*(?:\n|$)/u, ""));
+  if (section) {
+    // Code spans contain literal text, even when a command uses HTML-like placeholders.
+    process.stdout.write(section.replace(/^[^\n]*(?:\n|$)/u, "").replace(/`[^`\n]*`/gu,
+      (code) => code.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+    ));
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
@@ -57,8 +62,8 @@ NODE
 }
 
 markdown_to_html() {
-  # Keep substitution order and literal HTML unchanged, but process the whole
-  # section once instead of spawning nine sed processes for every changelog line.
+
+
   sed \
     -e 's/^##### \(.*\)$/<h5>\1<\/h5>/' \
     -e 's/^#### \(.*\)$/<h4>\1<\/h4>/' \

@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   SessionsPatchManyParams,
   SessionsPatchManyResult,
@@ -18,6 +18,7 @@ import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
 } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   answerConfirmDialog,
   createModalDialogTestFixture,
@@ -28,9 +29,6 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   createLiveSessionContext,
-  createContext,
-  createGateway,
-  createManagedSessions,
   createPage,
   createRenderedPage,
   liveSessions,
@@ -109,10 +107,7 @@ function attachDeferredOwner(fixture: Awaited<ReturnType<typeof setup>>) {
   return owner;
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("Sessions archive outcome lifetime", () => {
   it("holds a page archive behind Undo and restores its row without a write", async () => {
@@ -129,7 +124,7 @@ describe("Sessions archive outcome lifetime", () => {
     expect(patches()).toHaveLength(0);
   });
 
-  it.each(["archive", "unarchive", "delete"] as const)(
+  it.each(["archive", "unarchive", "delete", "delete-linked"] as const)(
     "queues offline page %s without issuing an RPC until reconnect",
     async (action) => {
       const initial = { ...target, pinned: false, archived: action === "unarchive" };
@@ -140,6 +135,10 @@ describe("Sessions archive outcome lifetime", () => {
       request.mockImplementation(
         mockSessionRequests({
           "sessions.list": () => sessionsResult(serverRow ? [serverRow] : []),
+          "cron.list": () =>
+            action === "delete-linked"
+              ? { jobs: [{ id: "new" }], total: 1 }
+              : { jobs: [], total: 0 },
           "sessions.patch": (params) => {
             serverRow = { ...initial, ...(params as Partial<GatewaySessionRow>) };
             return { ...patched, entry: serverRow };
@@ -151,7 +150,12 @@ describe("Sessions archive outcome lifetime", () => {
         }),
       );
       const before = request.mock.calls.length;
-      gateway.emit({ phase: "reconnecting" });
+      gateway.emit({
+        phase: "reconnecting",
+        ...(action === "delete" || action === "delete-linked"
+          ? { hello: gatewayHelloForMethods([...SESSION_MUTATION_TEST_METHODS, "cron.list"]) }
+          : {}),
+      });
       if (action === "archive") {
         await page.archive(initial);
         await closeArchiveUndoToast();
@@ -185,6 +189,12 @@ describe("Sessions archive outcome lifetime", () => {
       const writes = request.mock.calls.filter(
         ([method]) => method === "sessions.patch" || method === "sessions.delete",
       );
+      if (action === "delete-linked") {
+        expect(writes).toEqual([]);
+        expect(serverRow).toEqual(initial);
+        expect(request.mock.calls.some(([method]) => method === "cron.list")).toBe(true);
+        return;
+      }
       expect(writes).toHaveLength(1);
       expect(writes[0]?.[1]).toMatchObject({
         key: initial.key,
@@ -193,6 +203,12 @@ describe("Sessions archive outcome lifetime", () => {
       expect(serverRow).toEqual(
         action === "delete" ? null : expect.objectContaining({ archived: action === "archive" }),
       );
+      if (action === "unarchive") {
+        await waitForSolid(() =>
+          expect(fixture.undo()?.textContent).toContain("Review paused jobs"),
+        );
+        expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+      }
     },
   );
 
@@ -202,8 +218,10 @@ describe("Sessions archive outcome lifetime", () => {
       const successor = { ...target, sessionId: "successor-session", label: "Replacement work" };
       const fixture = await setup(target, true);
       const { page, pending, started, patches, gateway } = fixture;
+      page.querySelector<HTMLButtonElement>(".sessions-select")!.click();
+      await page.updateComplete;
       const checkbox = () =>
-        page.querySelector<HTMLInputElement>(`input[aria-label="Select session: ${target.key}"]`)!;
+        page.querySelector<HTMLInputElement>('.session-row input[type="checkbox"]')!;
       checkbox().click();
       await page.updateComplete;
       const completion = page.patchSession(
@@ -260,7 +278,6 @@ describe("Sessions archive outcome lifetime", () => {
       }
       await closeArchiveUndoToast();
       if (event === "reconnect") {
-        // Accepted edge: a retired connection drops the held archive and the row returns.
         await waitForSolid(() =>
           expect(page.result?.sessions.map((row) => row.key)).toEqual([target.key]),
         );
@@ -296,36 +313,20 @@ describe("Sessions archive outcome lifetime", () => {
 
 async function setupTree(childCount: number, active = false) {
   const modal = createModalDialogTestFixture();
-  const makeRow = (name: string, extra: Partial<GatewaySessionRow> = {}): GatewaySessionRow => ({
-    key: `agent:main:${name}`,
-    sessionId: `captured-${name}-session`,
-    kind: "direct",
-    sharingRole: "owner",
-    ...extra,
-  });
-  const root = makeRow("tree-outcome", { hasActiveRun: active });
+  const root = sessionRow("tree-outcome", { sharingRole: "owner", hasActiveRun: active });
   const rows = [
     root,
     ...Array.from({ length: childCount }, (_, index) =>
-      makeRow(`tree-child-${index}`, { parentSessionKey: root.key }),
+      sessionRow(`tree-child-${index}`, { sharingRole: "owner", parentSessionKey: root.key }),
     ),
   ];
   root.childSessions = rows.slice(1).map((row) => row.key);
   const serverRows = structuredClone(rows);
+  const byKey = new Map(serverRows.map((row) => [row.key, row]));
   const failed = rows[1]!;
   const failureMessage = "Child placement changed after confirmation";
   const error = { code: "INVALID_REQUEST" as const, message: failureMessage };
-  const pending = createDeferred<SessionsPatchManyResult>();
-  const dispatched = createDeferred<SessionsPatchManyParams>();
-  const restored = createDeferred<SessionsPatchManyParams>();
   const batches: SessionsPatchManyParams[] = [];
-  const batchResult = (params: SessionsPatchManyParams): SessionsPatchManyResult => ({
-    outcomes: params.targets.map(({ key, agentId }) =>
-      params.patch.archived === true && key === failed.key
-        ? { ok: false, key, agentId, error }
-        : { ok: true, key, agentId },
-    ),
-  });
   const request = mockSessionRequests({
     "sessions.subscribe": () => ({ subscribed: true }),
     "sessions.describe": () => ({ session: structuredClone(serverRows[0]) }),
@@ -336,29 +337,21 @@ async function setupTree(childCount: number, active = false) {
         : serverRows;
       return { ...sessionsResult(structuredClone(visible), 1), hasMore: false, nextOffset: null };
     },
-    "sessions.patchMany": async (raw) => {
+    "sessions.patchMany": (raw): SessionsPatchManyResult => {
       const params = raw as SessionsPatchManyParams;
       const archived = params.patch.archived;
       if (typeof archived !== "boolean") {
         throw new Error("Expected an archive or restore patch");
       }
       batches.push(params);
-      if (batches.length === 1) {
-        dispatched.resolve(params);
-      }
-      const result = batches.length === 1 ? await pending.promise : batchResult(params);
-      const successful = new Set(
-        result.outcomes.flatMap((outcome) => (outcome.ok ? [outcome.key] : [])),
-      );
-      for (const row of serverRows) {
-        if (successful.has(row.key)) {
-          row.archived = archived;
+      const outcomes = params.targets.map(({ key, agentId }) => {
+        if (archived && key === failed.key) {
+          return { ok: false as const, key, agentId, error };
         }
-      }
-      if (!archived) {
-        restored.resolve(params);
-      }
-      return result;
+        byKey.get(key)!.archived = archived;
+        return { ok: true as const, key, agentId };
+      });
+      return { outcomes };
     },
     "sessions.patch": () => {
       serverRows[0]!.archived = true;
@@ -376,7 +369,6 @@ async function setupTree(childCount: number, active = false) {
   const toast = document.createElement("openclaw-toast-host");
   document.body.append(toast);
   onTestFinished(async () => {
-    pending.resolve({ outcomes: [] });
     page.remove();
     await modal.cleanup();
     sessions.dispose();
@@ -399,14 +391,8 @@ async function setupTree(childCount: number, active = false) {
   return {
     root,
     rows,
-    failed,
     failureMessage,
-    pending,
-    dispatched,
-    batchResult,
-    restored,
     batches,
-    client,
     gateway,
     page,
     toast,
@@ -442,9 +428,6 @@ describe("Sessions page confirmed tree archive outcomes", () => {
     await fixture.confirmTree();
     fixture.page.remove();
     await closeArchiveUndoToast();
-    const first = await fixture.dispatched.promise;
-    expect(first.targets).toHaveLength(100);
-    fixture.pending.resolve(fixture.batchResult(first));
     await waitForSolid(() => expect(fixture.toast.textContent).toContain(fixture.failureMessage));
     expect(fixture.batches.map((batch) => batch.targets.length)).toEqual([100, 1]);
     expect(fixture.batches[1]?.targets[0]?.key).toBe(fixture.root.key);
@@ -470,14 +453,14 @@ describe("sessions command outcomes", () => {
     const pending = createDeferred<{ ok: boolean }>();
     const failure = new Error("Personal visibility unavailable. Try again.");
     let fail = true;
-    const request = vi.fn((method: string) =>
-      method === "sessions.setInvolvement"
-        ? fail
-          ? pending.promise
-          : Promise.resolve({ ok: true })
-        : Promise.resolve({ profiles: [] }),
-    );
-    const connection = createGateway({ request } as unknown as GatewayBrowserClient);
+    const row = sessionRow("personal-retry", { hiddenFromInvolvingMe: true });
+    const { request, connection, context } = liveSessions({
+      "sessions.list": () => sessionsResult([{ ...row, hiddenFromInvolvingMe: fail }], 1),
+      "sessions.describe": () => ({ session: { ...row, hiddenFromInvolvingMe: fail } }),
+      "sessions.setInvolvement": () => (fail ? pending.promise : { ok: true }),
+      "sessions.subscribe": () => ({ subscribed: true }),
+      "users.list": () => ({ profiles: [] }),
+    });
     connection.emit({
       hello: {
         ...gatewayHelloForMethods(
@@ -487,9 +470,7 @@ describe("sessions command outcomes", () => {
         policy: { hasMultipleSessionSharingIdentities: true },
       },
     });
-    const managed = createManagedSessions();
-    const row = sessionRow("personal-retry", { hiddenFromInvolvingMe: true });
-    const context = createContext(connection.gateway, managed.sessions);
+    const refreshList = vi.spyOn(context.sessions, "refreshList");
     const page = await createRenderedPage(context, sessionsResult([row], 1));
     const menu = await openRowMenu(page, row);
     await openSubmenu(menu, "Advanced");
@@ -497,38 +478,47 @@ describe("sessions command outcomes", () => {
     expect(item.textContent).toContain("Show in Involving me");
     expect(item.hasAttribute("disabled")).toBe(false);
     await selectMenuValue(menu, "toggle-involving-me");
-    expect(request).toHaveBeenCalledWith(
-      "sessions.setInvolvement",
-      expect.objectContaining({
-        key: row.key,
-        expectedSessionId: row.sessionId,
-        hidden: false,
-      }),
+    await waitForFast(() => expect(page.textContent).toContain("Working"));
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        "sessions.setInvolvement",
+        expect.objectContaining({
+          key: row.key,
+          expectedSessionId: row.sessionId,
+          hidden: false,
+        }),
+      ),
     );
-    await waitForFast(() => expect(page.textContent).toContain("Working…"));
+    const projected = await openRowMenu(page, row);
+    await openSubmenu(projected, "Advanced");
+    expect(projected.querySelector('[value="toggle-involving-me"]')?.textContent).toContain(
+      "Hide from Involving me",
+    );
     pending.reject(failure);
     await waitForFast(() => {
       const alerts = page.querySelectorAll('[role="alert"]');
-      expect(alerts).toHaveLength(1);
-      expect(alerts[0]?.textContent).toContain(failure.message);
-      expect(page.textContent).not.toContain("Working…");
+      expect([...alerts].map((alert) => alert.textContent)).toEqual([failure.message]);
+      expect(page.textContent).not.toContain("Working");
     });
 
-    const refreshCalls = managed.refreshList.mock.calls.length;
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
+    expect(page.result?.sessions[0]?.hiddenFromInvolvingMe).toBe(true);
+    const refreshCalls = refreshList.mock.calls.length;
+    page.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")!.click();
     await waitForFast(() => {
-      expect(managed.refreshList).toHaveBeenCalledTimes(refreshCalls + 1);
+      expect(refreshList).toHaveBeenCalledTimes(refreshCalls + 1);
       expect(page.querySelector('[role="alert"]')).toBeNull();
     });
     page.onSortChange("key", "asc");
     await page.updateComplete;
     expect(page.querySelector('[role="alert"]')).toBeNull();
     fail = false;
-    const retry = await openRowMenu(page, row);
-    await openSubmenu(retry, "Advanced");
-    await selectMenuValue(retry, "toggle-involving-me");
-    await waitForFast(() => expect(managed.refreshList).toHaveBeenCalledTimes(refreshCalls + 2));
-    expect(managed.sessions.patch).not.toHaveBeenCalled();
+    expect(projected.querySelector('[value="toggle-involving-me"]')?.textContent).toContain(
+      "Show in Involving me",
+    );
+    await selectMenuValue(projected, "toggle-involving-me");
+    await waitForFast(() => expect(refreshList).toHaveBeenCalledTimes(refreshCalls + 2));
+    expect(page.result?.sessions[0]?.hiddenFromInvolvingMe).toBe(false);
+    expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
   });
 
   it("keeps a failed roster refresh visible after a successful deletion", async () => {
@@ -559,7 +549,7 @@ describe("sessions command outcomes", () => {
     );
 
     refreshFails = false;
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
+    page.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")!.click();
     await waitForFast(() => expect(page.querySelector('[role="alert"]')).toBeNull());
   });
 });

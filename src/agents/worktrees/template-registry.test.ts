@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { MessageChannel } from "node:worker_threads";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   onInternalDiagnosticEvent,
@@ -8,16 +9,18 @@ import {
 } from "../../infra/diagnostic-events.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { currentSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
-import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import * as stateDatabase from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerOperations } from "../../state/openclaw-state-worker-contract.js";
-import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import * as stateWorkerStore from "../../state/openclaw-state-worker-store.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { expectNoMainThreadSql as withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import * as registry from "./template-registry-async.js";
 import type { WorktreeTemplateRecord } from "./template-registry.js";
+import { worktreeTemplateOperations } from "./template-registry.worker.js";
 
 const tempDirs = useWorktreeStateRoots();
 let env: NodeJS.ProcessEnv;
@@ -45,8 +48,8 @@ function worker(databasePath?: string, revokeAtCommit = false) {
   return {
     read: (command: Parameters<typeof executeExistingOpenClawStateRead>[1]) =>
       executeExistingOpenClawStateRead(location, command, { context, current: true }),
-    run: (operation: Parameters<typeof runOpenClawStateWorkerOperation>[1]) =>
-      runOpenClawStateWorkerOperation(context, operation, {
+    run: (operation: Parameters<typeof stateWorkerStore.runOpenClawStateWorkerOperation>[1]) =>
+      stateWorkerStore.runOpenClawStateWorkerOperation(context, operation, {
         createAdmission: () => ({
           nativeLocations: [context.admission.databasePath],
           admission: createSqliteWorkerOperationAdmission((request, grant) => {
@@ -80,10 +83,76 @@ beforeEach(() => {
   };
 });
 
+it.each(["reserve", "retain", "ready", "release"] as const)(
+  "refuses template %s after its selected state alias changes and preserves the original owner",
+  async (operation) => {
+    const original = env.OPENCLAW_STATE_DIR!;
+    const alias = `${original}-alias`;
+    const other = `${original}-other`;
+    await fs.mkdir(original, { recursive: true });
+    await fs.mkdir(other);
+    await fs.symlink(original, alias, process.platform === "win32" ? "junction" : "dir");
+    env.OPENCLAW_STATE_DIR = alias;
+    await reserve();
+    await ready(template.id, 20);
+    await retain({ id: template.id, key: "held-reader", owner });
+    const authority = { stateOwnerPath: { path: alias, canonicalPath: await fs.realpath(alias) } };
+    const run = () => {
+      switch (operation) {
+        case "reserve":
+          return registry.reserveTemplateAsync(
+            env,
+            { ...template, id: "generation-2", cacheKey: "second-volume" },
+            guard,
+            authority,
+          );
+        case "retain":
+          return registry.retainTemplateReaderAsync(
+            env,
+            { id: template.id, key: "next-reader", owner },
+            guard,
+            authority,
+          );
+        case "ready":
+          return registry.markTemplateReadyAsync(env, template.id, 30, guard, undefined, authority);
+        default:
+          return registry.releaseTemplateReaderAsync(env, "held-reader", guard, authority);
+      }
+    };
+    const dispatch = stateWorkerStore.runOpenClawStateWorkerOperation;
+    using _ = vi
+      .spyOn(stateWorkerStore, "runOpenClawStateWorkerOperation")
+      .mockImplementationOnce(async (...args) => {
+        await fs.unlink(alias);
+        await fs.symlink(other, alias, process.platform === "win32" ? "junction" : "dir");
+        return dispatch(...args);
+      });
+    try {
+      await expect(run()).rejects.toThrow("Sandbox workspace preparation cannot run");
+    } finally {
+      await fs.unlink(alias);
+      await fs.symlink(original, alias, process.platform === "win32" ? "junction" : "dir");
+    }
+    expect(await read()).toEqual(published());
+    expect(await registry.hasTemplateReadersAsync(env, template.id, guard, authority)).toBe(true);
+    await run();
+    if (operation === "reserve") {
+      expect(await list()).toHaveLength(2);
+    } else if (operation === "ready") {
+      expect((await read())?.lastUsedAt).toBe(30);
+    } else {
+      await release("held-reader");
+      expect(await registry.hasTemplateReadersAsync(env, template.id, guard, authority)).toBe(
+        operation === "retain",
+      );
+    }
+  },
+);
+
 it("reads absent templates without writer queueing and recovers on the first mutation", async ({
   onTestFinished,
 }) => {
-  const { path: databasePath } = openOpenClawStateDatabase({ env });
+  const { path: databasePath } = stateDatabase.openOpenClawStateDatabase({ env });
   await closeStateDatabaseForTest();
   await fs.rename(databasePath, `${databasePath}.template`);
   await fs.copyFile(`${databasePath}.template`, databasePath, fs.constants.COPYFILE_EXCL);
@@ -214,7 +283,6 @@ it("isolates cancellation of the initiating capture and its waiting callers", as
 });
 
 it("evicts the least recently used compressed manifest when the byte budget fills", async () => {
-  // Incompressible synthetic bytes exceed the 64 MiB budget with only three entries.
   const document = {
     rawManifest: randomBytes(24 * 1024 * 1024).toString("base64"),
     manifestRef: "x",
@@ -233,7 +301,7 @@ it("evicts the least recently used compressed manifest when the byte budget fill
   }
 });
 
-it("admits readers only from retained ready generations and refuses retirement until they settle", async () => {
+it("admits readers from ready generations and refuses retirement until they settle", async () => {
   await reserve();
   await ready(template.id, 20);
   const selection = {
@@ -245,12 +313,23 @@ it("admits readers only from retained ready generations and refuses retirement u
     key: "warm",
     owner,
   };
-  expect(await retain(selection)).toBeUndefined();
+  // Creates retain the published generation as-is; background refresh owns validation.
+  expect(await retain(selection)).toEqual(published());
+  await release("warm");
   await retain({ id: template.id, key: "first", owner });
   expect(
     await retain({ ...selection, selection: { ...selection.selection, contentKey: "other" } }),
   ).toBeUndefined();
   expect(await retain(selection)).toEqual(published());
+  for (const now of [10, 30, 25]) {
+    const record = await retain({
+      ...selection,
+      key: "recency",
+      selection: { ...selection.selection, now },
+    });
+    expect(record?.lastUsedAt).toBe(now === 10 ? 20 : 30);
+    await release("recency");
+  }
   expect(await retire()).toBeUndefined();
   await release("first");
   expect(await retire()).toBeUndefined();
@@ -258,6 +337,46 @@ it("admits readers only from retained ready generations and refuses retirement u
   expect(await retire()).toMatchObject({ id: template.id });
   expect(await retain(selection)).toBeUndefined();
   expect((await read())?.status).toBe("preparing");
+  await release("retire");
+});
+
+it("rechecks template reader custody after a busy BEGIN without replaying admission", async () => {
+  await reserve();
+  await ready(template.id, 20);
+  const database = stateDatabase.openOpenClawStateDatabase({ env });
+  const { port1, port2 } = new MessageChannel();
+  const revoked = Object.assign(new Error("template custody revoked"), { errcode: 5 });
+  const check = vi.fn(() => {
+    throw revoked;
+  });
+  const scope = {
+    active: true,
+    port: port1,
+    owner: { port: port1, assertPhysicalSourceCurrent: check },
+  };
+  const write = vi
+    .spyOn(stateDatabase, "runOpenClawStateWriteTransaction")
+    .mockImplementationOnce(() => {
+      throw Object.assign(new Error("busy BEGIN"), { errcode: 5 });
+    });
+  try {
+    const retainReader = () =>
+      currentSqliteWorkerOperationAdmission.run(scope, () =>
+        worktreeTemplateOperations["worktrees.templates.retainReader"](
+          { key: "busy", id: template.id, owner },
+          { open: () => database, stateOptions: () => ({ env, path: database.path }) },
+        ),
+      );
+    expect(retainReader).toThrow(revoked);
+    expect(write.mock.calls.map((call) => call[2]?.busyTimeoutMs)).toEqual([undefined, 250]);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(scope.owner.assertPhysicalSourceCurrent).toBe(check);
+  } finally {
+    write.mockRestore();
+    port1.close();
+    port2.close();
+  }
+  expect(await retire()).toMatchObject({ id: template.id });
   await release("retire");
 });
 

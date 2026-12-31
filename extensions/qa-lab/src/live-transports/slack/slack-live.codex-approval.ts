@@ -1,4 +1,3 @@
-// QA Lab Slack Codex approval helpers and transcript validation.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -29,7 +28,8 @@ function buildCodexApprovalInstruction(params: {
     return [
       "Slack QA Codex command approval scenario.",
       `Marker: ${params.token}`,
-      "Use the shell tool exactly once and request approval before running it.",
+      "Invoke the shell tool exactly once with a native approval request for this command.",
+      "Do not ask for approval in chat; the harness will resolve the native tool approval.",
       `Run exactly: printf '${params.token}\\n'`,
       `After the command succeeds, reply exactly ${params.token} and nothing else.`,
     ].join("\n");
@@ -293,17 +293,13 @@ export async function quiesceCodexApprovalAgentRun(params: {
       { runId: params.runId, sessionKey: params.sessionKey },
       { timeoutMs: 10_000 },
     );
-  } catch {
-    // The bounded terminal wait and gateway process-group teardown do not depend on this ack.
-  }
+  } catch {}
   try {
     await params.context.gateway.call(
       "agent.wait",
       { runId: params.runId, timeoutMs: 10_000 },
       { timeoutMs: 15_000 },
     );
-  } catch {
-    // QA-owned Codex app-server processes inherit the gateway cleanup process group.
-  }
+  } catch {}
   await params.stopGateway(params.preserveDebugArtifacts);
 }

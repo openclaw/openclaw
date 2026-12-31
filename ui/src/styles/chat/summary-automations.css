@@ -5,15 +5,19 @@ openclaw-chat-summary-automations {
   .chat-details__caption {
     gap: 4px;
     color: var(--muted);
-    font-size: var(--control-ui-text-sm);
+    font-size: 12px;
     font-weight: 500;
-    line-height: calc(24px * var(--control-ui-text-scale));
+    line-height: 24px;
 
     > svg {
       width: 14px;
       height: 14px;
       margin-inline-start: 1px;
     }
+  }
+
+  details:not([open]) > summary > button {
+    display: none;
   }
 
   details[open] > .chat-details__caption > svg {
@@ -31,8 +35,8 @@ openclaw-chat-summary-automations {
     border-radius: 0;
     background: transparent;
     color: var(--muted);
-    font-size: var(--control-ui-text-sm);
-    line-height: calc(24px * var(--control-ui-text-scale));
+    font-size: 12px;
+    line-height: 24px;
 
     &:hover {
       background: transparent;
@@ -43,6 +47,14 @@ openclaw-chat-summary-automations {
       opacity: 0.6;
       cursor: default;
     }
+  }
+
+  summary > button {
+    margin-inline-start: auto;
+  }
+
+  summary button + button {
+    margin-inline-start: 12px;
   }
 
   .chat-summary__automation-more {
@@ -66,24 +78,27 @@ openclaw-chat-summary-automations {
   padding: 4px 0;
   border-radius: var(--radius-md);
   color: var(--text);
-  font-size: var(--control-ui-text-sm);
-  line-height: calc(24px * var(--control-ui-text-scale));
+  font-size: 12px;
+  line-height: 24px;
 
   &:hover {
     background: var(--surface-hover);
-
-    .chat-summary__automation-paused {
-      background: var(--bg-hover);
-    }
-
-    .chat-summary__automation-attention {
-      box-shadow: 0 0 0 2px var(--bg-hover);
-    }
   }
 
   &:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
+  }
+}
+
+.chat-summary__automation:hover,
+.session-automation-mobile__list-row:hover {
+  .chat-summary__automation-paused {
+    background: var(--bg-hover);
+  }
+
+  .chat-summary__automation-attention {
+    box-shadow: 0 0 0 2px var(--bg-hover);
   }
 }
 
@@ -136,14 +151,14 @@ openclaw-chat-summary-automations {
   min-width: 0;
   overflow: hidden;
   color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  line-height: calc(24px * var(--control-ui-text-scale));
+  font-size: 11px;
+  line-height: 24px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-}
 
-.chat-summary__automation-state.is-attention {
-  color: var(--danger);
+  &.is-attention {
+    color: var(--danger);
+  }
 }
 
 .chat-summary__automation-attention {
@@ -160,8 +175,6 @@ openclaw-chat-summary-automations {
 
 .chat-summary__automation-state .session-run-spinner {
   flex: 0 0 12px;
-  width: 12px;
-  height: 12px;
   animation-duration: 1.5s;
 }
 
@@ -172,14 +185,14 @@ openclaw-chat-summary-automations {
   gap: 8px;
   padding: 5px 7px;
   color: var(--muted);
-  font-size: var(--control-ui-text-sm);
-  line-height: calc(18px * var(--control-ui-text-scale));
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .chat-summary__automation-retry {
   flex: none;
   padding: 2px 7px;
-  font-size: var(--control-ui-text-xs);
+  font-size: 11px;
 
   &[aria-disabled="true"] {
     opacity: 0.6;
@@ -187,12 +200,8 @@ openclaw-chat-summary-automations {
 }
 
 .chat-summary__automation-copy {
-  flex: 1;
-  min-width: 0;
-}
-
-.chat-summary__automation-heading {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 8px;
   min-width: 0;

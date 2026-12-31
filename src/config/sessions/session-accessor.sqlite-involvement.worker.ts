@@ -16,17 +16,21 @@ import {
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
 import { isNewerSessionMention, mergeSessionProfileInvolvement } from "./session-involvement.js";
+import type { SessionMember } from "./session-membership-facts.types.js";
 import { addSessionMemberInTransaction } from "./session-sharing-store.native.js";
 import type {
   SessionInvolvementMutation,
   SessionSharingWorkerOperations,
 } from "./session-sharing-store.types.js";
 
-/** One logical-node owner for explicit personal choices and committed mentions. */
 export function updatePreparedSessionProfileInvolvement(
   scope: SessionAccessScope,
   params: SessionInvolvementMutation & { assertCurrent?: () => void },
-  profiles: readonly { profileId: string; aliases: readonly string[] }[],
+  profiles: readonly {
+    profileId: string;
+    aliases: readonly string[];
+    access?: SessionMember["access"];
+  }[],
 ): SessionSharingWorkerOperations["involvement"]["output"] {
   const resolved = resolveSqliteScope(scope);
   return runOpenClawAgentWriteTransaction(
@@ -37,11 +41,15 @@ export function updatePreparedSessionProfileInvolvement(
   );
 }
 
-function updateSessionProfileInvolvementInTransaction(
+export function updateSessionProfileInvolvementInTransaction(
   database: OpenClawAgentDatabase,
   resolved: Pick<ResolvedSqliteScope, "agentId" | "sessionKey">,
   params: SessionInvolvementMutation & { assertCurrent?: () => void },
-  profiles: readonly { profileId: string; aliases: readonly string[] }[],
+  profiles: readonly {
+    profileId: string;
+    aliases: readonly string[];
+    access?: SessionMember["access"];
+  }[],
 ): SessionSharingWorkerOperations["involvement"]["output"] {
   params.assertCurrent?.();
   const current = readExactSessionEntryRow(database, resolved.sessionKey)?.entry;
@@ -56,13 +64,12 @@ function updateSessionProfileInvolvementInTransaction(
   }
   const involvement = { ...current.profileInvolvement?.profiles };
   let changed = false;
-  for (const { profileId, aliases } of profiles) {
+  for (const { profileId, aliases, access } of profiles) {
     const previous = mergeSessionProfileInvolvement(
       [...aliases].map((alias) => involvement[alias]),
     );
     const lastMention = previous?.lastMention;
     const change = params.change;
-    // Inbox retention cannot turn an old source replay into a fresh mention.
     if (
       change.kind === "mention" &&
       lastMention &&
@@ -74,14 +81,13 @@ function updateSessionProfileInvolvementInTransaction(
     if (change.kind === "visibility" && previous?.hidden === hidden) {
       continue;
     }
-    // Commit the grant with its replay watermark. Removing membership preserves that
-    // watermark, so retries of an old message cannot restore a revoked invitation.
     if (
       change.kind === "mention" &&
       change.invitation?.profileIds.some((id) => id === profileId || aliases.includes(id))
     ) {
       addSessionMemberInTransaction(database, resolved, {
         identityId: profileId,
+        access,
         addedBy: change.invitation.addedBy,
         expectedSessionId: params.expectedSessionId,
         expectedEntry: change.invitation.expectedEntry,

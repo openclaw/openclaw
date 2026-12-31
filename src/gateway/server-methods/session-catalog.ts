@@ -6,6 +6,7 @@ import {
   validateSessionsCatalogContinueParams,
   validateSessionsCatalogImportParams,
   validateSessionsCatalogReadParams,
+  validateSessionsCatalogRouteParams,
   validateSessionsCatalogStartTerminalParams,
   type SessionCatalogLocator,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -37,9 +38,18 @@ import {
   resolveProviderCreateTarget,
 } from "./session-catalog-provider-access.js";
 import { readAuthorizedSessionCatalog } from "./session-catalog-read.js";
-import { catalogError } from "./session-catalog-result.js";
+import { catalogError, respondMissingSessionCatalog } from "./session-catalog-result.js";
+import {
+  isSessionCatalogShareRoutePublished,
+  resolveSessionCatalogRoute,
+} from "./session-catalog-route.js";
 import { resolveSessionCatalogThreadVisibility } from "./session-catalog-visibility.js";
-import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  RespondFn,
+} from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 export function resolveSessionCatalogProvider(
@@ -52,7 +62,6 @@ type SessionCatalogCreateTargetResolution =
   | { ok: true; target: SessionCatalogCreateTarget & { pluginOwnerId: string } }
   | { ok: false; message: string; unknownCatalog?: true };
 
-/** Resolves a catalog-owned create target at the start of sessions.create. */
 export function resolveRegisteredCatalogCreateTarget(
   catalogId: string,
   agentId: string,
@@ -74,12 +83,17 @@ export function resolveRegisteredCatalogCreateTarget(
     : resolved;
 }
 
-function registrationOrRespond(catalogId: string, respond: RespondFn) {
+function registrationOrRespond(
+  method: string,
+  catalogId: string,
+  respond: RespondFn,
+  context: Pick<GatewayRequestContext, "unavailableGatewayMethods">,
+) {
   const registration = catalogRegistrationSnapshot().registrations.find(
     (candidate) => candidate.provider.id === catalogId,
   );
   if (!registration) {
-    respondError(respond, ErrorCodes.INVALID_REQUEST, `unknown session catalog: ${catalogId}`);
+    respondMissingSessionCatalog({ method, catalogId, respond, context });
   }
   return registration;
 }
@@ -133,12 +147,43 @@ async function authorizeSessionCatalogThread(
 
 export const sessionCatalogHandlers: GatewayRequestHandlers = {
   "sessions.catalog.list": listSessionCatalogHandler,
+  "sessions.catalog.route": defineValidatedGatewayHandler(
+    "sessions.catalog.route",
+    validateSessionsCatalogRouteParams,
+    ({ params, context, client, respond }) => {
+      const route = resolveSessionCatalogRoute(
+        params,
+        client,
+        context.getGatewayMethodRegistry?.(),
+      );
+      if (
+        route === null &&
+        "routeSegment" in params &&
+        context.unavailableGatewayMethods?.size &&
+        !isSessionCatalogShareRoutePublished(params.routeSegment)
+      ) {
+        respondMissingSessionCatalog({
+          method: "sessions.catalog.route",
+          catalogId: params.routeSegment,
+          respond,
+          context,
+        });
+        return;
+      }
+      respond(true, route);
+    },
+  ),
 
   "sessions.catalog.resolve": defineValidatedGatewayHandler(
     "sessions.catalog.resolve",
     validateSessionsCatalogContinueParams,
     async (options) => {
-      const provider = registrationOrRespond(options.params.catalogId, options.respond)?.provider;
+      const provider = registrationOrRespond(
+        "sessions.catalog.resolve",
+        options.params.catalogId,
+        options.respond,
+        options.context,
+      )?.provider;
       if (!provider) {
         return;
       }
@@ -161,7 +206,7 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
           },
         });
         if (result.ok) {
-          options.respond(true, result.sessionKey ? { sessionKey: result.sessionKey } : null);
+          options.respond(true, result.destination);
         } else {
           options.respond(false, undefined, result.error);
         }
@@ -176,7 +221,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
     validateSessionsCatalogReadParams,
     async (options) => {
       const { params: request, respond, context, client } = options;
-      const provider = registrationOrRespond(request.catalogId, respond)?.provider;
+      const provider = registrationOrRespond(
+        "sessions.catalog.read",
+        request.catalogId,
+        respond,
+        context,
+      )?.provider;
       if (!provider) {
         return;
       }
@@ -215,7 +265,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
         sessionMutationCommitGuard,
         signal,
       } = options;
-      const registration = registrationOrRespond(request.catalogId, respond);
+      const registration = registrationOrRespond(
+        "sessions.catalog.continue",
+        request.catalogId,
+        respond,
+        context,
+      );
       if (!registration) {
         return;
       }
@@ -230,8 +285,6 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
           return;
         }
         const { catalogId: _catalogId, ...providerRequest } = request;
-        // Fail closed for unscoped callers: providers gate high-authority
-        // continues (e.g. node-executing bindings) on these scopes.
         const clientScopes = Array.isArray(client?.connect?.scopes) ? client.connect.scopes : [];
         const providerContinueParams = {
           ...providerRequest,
@@ -274,8 +327,6 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
         }
         const result = await continueSession(providerContinueParams);
         if (result.conversationBinding) {
-          // operator.write on Continue is the approval boundary. Per-turn plugin and
-          // node command authorization still applies after this binding is installed.
           await bindPluginSessionConversation({
             pluginId: registration.pluginId,
             pluginName: registration.pluginName,
@@ -285,13 +336,8 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
             afterBind: result.afterConversationBound,
           });
         }
-        // Session creation canonicalizes the adopted key with its resolved agent,
-        // including non-default agents. Use the returned key's owner for links and events.
         const agentId = resolveAgentIdFromSessionKey(result.sessionKey);
         if (result.upstream) {
-          // Links exist only for adoptions made on this version: pre-upgrade adopted
-          // sessions are transient linkage with no shipped contract, and re-continuing
-          // from the catalog establishes the link. No doctor backfill by design.
           await upsertSessionUpstreamLinkAsync(
             {
               sessionKey: result.sessionKey,
@@ -388,9 +434,7 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
         let cwdIsDirectory = false;
         try {
           cwdIsDirectory = path.isAbsolute(request.cwd) && statSync(request.cwd).isDirectory();
-        } catch {
-          // The caller owns worktree provisioning; missing/unreadable paths must not fall back home.
-        }
+        } catch {}
         if (!cwdIsDirectory) {
           respondError(
             respond,
@@ -447,7 +491,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
     validateSessionsCatalogImportParams,
     async (options) => {
       const { params: request, respond, client, context, sessionMutationCommitGuard } = options;
-      const provider = registrationOrRespond(request.catalogId, respond)?.provider;
+      const provider = registrationOrRespond(
+        "sessions.catalog.import",
+        request.catalogId,
+        respond,
+        context,
+      )?.provider;
       if (!provider) {
         return;
       }
@@ -505,7 +554,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
     validateSessionsCatalogArchiveParams,
     async (options) => {
       const { params: request, respond, context } = options;
-      const provider = registrationOrRespond(request.catalogId, respond)?.provider;
+      const provider = registrationOrRespond(
+        "sessions.catalog.archive",
+        request.catalogId,
+        respond,
+        context,
+      )?.provider;
       if (!provider) {
         return;
       }

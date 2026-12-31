@@ -49,7 +49,6 @@ function contributionKeys(
   return keys;
 }
 
-/** Reconcile policy for children removed by a package update. */
 export function reconcilePluginPackageUpdateConfig(params: {
   config: OpenClawConfig;
   beforeIndex: InstalledPluginIndex;

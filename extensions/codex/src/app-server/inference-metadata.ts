@@ -6,7 +6,6 @@ const MAX_NATIVE_METADATA_BYTES = 1024 * 1024;
 const MAX_METADATA_FIELD_BYTES = 256;
 export const CODEX_INFERENCE_GENERATION_KEY = "openclaw_inference_generation";
 
-/** Native request facts; their consistency does not grant execution authority. */
 export type CodexInferenceMetadata = Readonly<{
   sessionId?: string;
   threadId?: string;
@@ -25,7 +24,6 @@ export type CodexInferenceMetadata = Readonly<{
   nativeImageTurnId?: string;
 }>;
 
-/** Call only after authenticating the private transport that supplied these carriers. */
 export function readCodexInferenceMetadata(
   body: JsonObject,
   headers?: IncomingHttpHeaders,
@@ -33,7 +31,6 @@ export function readCodexInferenceMetadata(
   path?: string,
 ): CodexInferenceMetadata {
   if (transport === "http" && (path === "/images/generations" || path === "/images/edits")) {
-    // Native Images carries its real tool-call turn in this header, without Responses metadata.
     const nativeImageTurnId = readId("image turn", headers?.["x-codex-image-turn-id"]);
     if (!nativeImageTurnId) {
       throw new Error("Codex image inference has no native turn metadata");
@@ -45,7 +42,6 @@ export function readCodexInferenceMetadata(
     throw new Error("Codex inference request has invalid native metadata");
   }
   const nested = readNativeMetadata(flat?.["x-codex-turn-metadata"]);
-  // HTTP headers describe this request. A reused WebSocket's handshake describes an older turn.
   const httpHeaders = transport === "http" ? headers : undefined;
   const compatibility = readNativeMetadata(httpHeaders?.["x-codex-turn-metadata"]);
   if (!nested && !compatibility) {
@@ -64,8 +60,6 @@ export function readCodexInferenceMetadata(
   }
   const readTurnId = (field: string, key: string) =>
     readId(field, flat?.[key], ...nativeField(key));
-  // Codex root forks put the parent's cache key in session-id. Actual session
-  // identity remains in native metadata; the HTTP routing hint is not attribution.
   const sessionId = readId("session", flat?.session_id, ...nativeField("session_id"));
   const routingSessionId = readId("routing session", httpHeaders?.["session-id"]);
   return Object.freeze({
@@ -82,7 +76,6 @@ export function readCodexInferenceMetadata(
     rootTurnId: readTurnId("root turn", "root_turn_id"),
     requestKind,
     threadSource: reconcileMetadataStrings("thread source", ...nativeField("thread_source")),
-    // SessionSource is fixed for this native model client, including across reused WS turns.
     subagent: reconcileMetadataStrings(
       "subagent",
       flat?.["x-openai-subagent"],
@@ -118,9 +111,7 @@ function readNativeMetadata(raw: unknown): Record<string, unknown> | undefined {
     if (isRecord(value)) {
       return value;
     }
-  } catch {
-    // Invalid JSON uses the same descriptive metadata rejection as a non-object payload.
-  }
+  } catch {}
   throw new Error("Codex inference request has invalid native metadata");
 }
 

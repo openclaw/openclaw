@@ -6,7 +6,6 @@ import { readTrackedStateDatabaseIdentity } from "../../state/openclaw-state-db-
 
 const channelName = `openclaw.cron.history.${process.pid}`;
 
-/** History writers notify retention only after their owning transaction commits. */
 export function publishCronRunHistoryChange(database: EngineConnection): void {
   const publish = () => {
     const channel = new BroadcastChannel(channelName);

@@ -25,7 +25,6 @@ const FIXTURE_TAB = {
 const { title, url } = FIXTURE_TAB;
 const FRAME = { name: "", loaderId: "loader", url };
 
-/** An ordinary external v2 client: HTTP authentication/discovery/upgrade on one socket. */
 export async function externalRelayClient(port: number, token: string): Promise<WebSocket> {
   const connection = await RawHttpConnection.connect(port);
   try {

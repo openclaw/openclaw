@@ -104,6 +104,6 @@ it("preserves the complete system prompt across child state in code mode", async
   expectSubagentCarrier(running.messages, "status=running");
   expectSubagentCarrier(
     empty.messages,
-    /^## Temporal Context\nCurrent date: \d{4}-\d{2}-\d{2}\nTime zone: [^\n]+$/,
+    /^## Active Subagents\nnone\n\n## Temporal Context\nCurrent date: \d{4}-\d{2}-\d{2}\nTime zone: [^\n]+$/,
   );
 });

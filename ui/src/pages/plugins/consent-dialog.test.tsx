@@ -5,11 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCapabilityConsentErrorDetails } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { i18n } from "../../i18n/index.ts";
 import { mountSolid, cleanupSolid } from "../../test-helpers/mount-solid.ts";
-import {
-  PluginArtTile,
-  renderPluginConsentDialog as PluginConsentDialog,
-} from "./consent-dialog.tsx";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { renderPluginConsentDialog as PluginConsentDialog } from "./consent-dialog.tsx";
 import { createInspectResult } from "./plugins-page.test-support.ts";
+import { PluginArtTile } from "./presentation.tsx";
 
 type ConsentProps = Parameters<typeof PluginConsentDialog>[0];
 
@@ -281,9 +280,10 @@ describe("renderPluginConsentDialog", () => {
   });
 });
 
-it("tries the author image after a broken package image, then retains initials until the source changes", () => {
+it("tries the author image after a broken package image, then retains initials until the source changes", async () => {
   const [url, setUrl] = createSignal("blob:package");
   const unregister = vi.fn();
+  const registerIcon = vi.fn(() => unregister);
   const onIconError = vi.fn();
   const view = mountSolid(() => (
     <PluginArtTile
@@ -291,12 +291,12 @@ it("tries the author image after a broken package image, then retains initials u
       name="Lossless Context Management"
       iconUrl={url()}
       authorIconUrl="blob:author"
-      registerIcon={() => unregister}
+      registerIcon={registerIcon}
       onIconError={onIconError}
     />
   ));
   const container = view.container;
-  flush();
+  await waitForSolid(() => expect(registerIcon).toHaveBeenCalledOnce());
   expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:package");
   container.querySelector("img")!.dispatchEvent(new Event("error"));
   flush();

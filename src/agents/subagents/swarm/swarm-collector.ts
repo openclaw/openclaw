@@ -1,33 +1,58 @@
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import {
-  consumeSwarmStructuredOutput,
-  peekSwarmStructuredOutput,
-} from "../../tools/structured-output-tool.js";
 import { resolveSubagentChildSessionOwner } from "../registry/subagent-child-session-owner.js";
 import { ensureCompletionState } from "../registry/subagent-delivery-state.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { updateSubagentArchiveAtMs } from "../registry/subagent-registry-helpers.js";
 import type { SwarmCollectorStatus } from "../registry/subagent-registry-read.types.js";
-import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
+import type {
+  SubagentRunRecord,
+  SwarmStructuredOutputState,
+} from "../registry/subagent-registry.types.js";
 
-function resolveStatus(
+const structuredOutputs = new Map<string, SwarmStructuredOutputState>();
+
+export function seedSwarmStructuredOutput(runId: string, state: SwarmStructuredOutputState): void {
+  if (!structuredOutputs.has(runId)) {
+    structuredOutputs.set(runId, state);
+  }
+}
+
+export function setSwarmStructuredOutput(runId: string, state: SwarmStructuredOutputState): void {
+  structuredOutputs.set(runId, state);
+}
+
+export function peekSwarmStructuredOutput(runId: string): SwarmStructuredOutputState | undefined {
+  return structuredOutputs.get(runId);
+}
+
+export function consumeSwarmStructuredOutput(
+  runId: string,
+): SwarmStructuredOutputState | undefined {
+  const state = peekSwarmStructuredOutput(runId);
+  structuredOutputs.delete(runId);
+  return state;
+}
+
+export function resolveSwarmCollectorOutput(
   entry: SubagentRunRecord,
-  hasStructuredResult: boolean,
-): SwarmCollectorStatus {
-  if (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
-    return "killed";
+): SwarmStructuredOutputState | undefined {
+  return (
+    entry.structuredOutput ??
+    peekSwarmStructuredOutput(entry.runId) ??
+    (entry.swarmRunId && entry.swarmRunId !== entry.runId
+      ? peekSwarmStructuredOutput(entry.swarmRunId)
+      : undefined)
+  );
+}
+
+function resolveStatus(entry: SubagentRunRecord): SwarmCollectorStatus {
+  const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
+  if (ended === "interrupted" || ended === "killed" || ended === "timeout") {
+    return ended;
   }
-  if (entry.execution.outcome?.status === "timeout") {
-    return "timeout";
-  }
-  if (entry.execution.outcome?.status === "ok") {
-    return "done";
-  }
-  // Tool-only structured turns can surface the runner's synthetic completion
-  // marker as an error despite having fulfilled the collector contract.
-  return hasStructuredResult && entry.execution.outcome?.error === "completed" ? "done" : "failed";
+  return ended === "ok" ? "done" : "failed";
 }
 
 export function prepareTerminatedCollectorLaunch(
@@ -51,7 +76,6 @@ export function prepareTerminatedCollectorLaunch(
   updateSwarmCollectorCompletion(entry, getRuntimeConfig(), prepared);
 }
 
-/** Freeze the waitable collector record after raw completion capture. */
 export function updateSwarmCollectorCompletion(
   entry: SubagentRunRecord,
   cfg: OpenClawConfig,
@@ -70,12 +94,7 @@ export function updateSwarmCollectorCompletion(
   if (entry.collectorCompletion) {
     return clearedPendingLaunch || capturedAtAdded || archiveDeadlineAdded;
   }
-  const executionCaptured = peekSwarmStructuredOutput(entry.runId);
-  const publicCaptured =
-    entry.swarmRunId && entry.swarmRunId !== entry.runId
-      ? peekSwarmStructuredOutput(entry.swarmRunId)
-      : undefined;
-  const captured = entry.structuredOutput ?? executionCaptured ?? publicCaptured;
+  const captured = resolveSwarmCollectorOutput(entry);
   entry.structuredOutput = undefined;
   const schemaError = entry.outputSchema
     ? (captured?.schemaError ??
@@ -89,7 +108,7 @@ export function updateSwarmCollectorCompletion(
           outputTokens: session.outputTokens ?? 0,
         }
       : undefined;
-  const resolvedStatus = resolveStatus(entry, captured?.structured !== undefined);
+  const resolvedStatus = resolveStatus(entry);
   entry.collectorCompletion = {
     status: schemaError && resolvedStatus === "done" ? ("failed" as const) : resolvedStatus,
     ...(captured?.structured !== undefined ? { structured: captured.structured } : {}),
@@ -100,7 +119,6 @@ export function updateSwarmCollectorCompletion(
   return true;
 }
 
-/** Prepare optional usage facts without placing session I/O inside a row mutation plan. */
 export async function prepareSwarmCollectorCompletion(
   entry: SubagentRunRecord,
   cfg: OpenClawConfig,
@@ -122,7 +140,6 @@ export async function prepareSwarmCollectorCompletion(
   );
 }
 
-/** Ephemeral capture retires only after the durable collector result has published. */
 export function clearPublishedSwarmCollectorOutput(entry: SubagentRunRecord): void {
   if (!entry.collectorCompletion) {
     return;

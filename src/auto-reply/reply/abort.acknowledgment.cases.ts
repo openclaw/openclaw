@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { registerChatAbortController } from "../../gateway/chat-abort.js";
@@ -18,8 +18,9 @@ import {
 import { isRpcSourceRegistered } from "../../sessions/session-controller.rpc-sources.js";
 import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { captureChannelSessionStop } from "./abort-operation.js";
-import { tryFastAbortFromMessage, type FastAbortRequestParams } from "./abort.js";
-import { handleAbortTrigger, handleStopCommand } from "./commands-session-abort.js";
+import { tryFastAbortFromMessage } from "./abort.js";
+import type { FastAbortRequestParams } from "./abort.types.js";
+import { handleStopCommand } from "./commands-session-abort.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { enqueueFollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
@@ -39,7 +40,7 @@ export function registerAbortAcknowledgmentCases({
   sessionKey: string;
   setupStop: () => Promise<StopAcknowledgmentFixture>;
 }) {
-  it.for(["fast", "command", "trigger"] as const)(
+  it.for(["fast", "command"] as const)(
     "%s Stop acknowledges before raw producer settlement and preserves its successor fence",
     async (pathKind, { signal }) => {
       const state = await setupStop();
@@ -95,19 +96,7 @@ export function registerAbortAcknowledgmentCases({
         const stopping =
           pathKind === "fast"
             ? tryFastAbortFromMessage(state)
-            : pathKind === "command"
-              ? handleStopCommand(state.params, true)
-              : handleAbortTrigger(
-                  {
-                    ...state.params,
-                    command: {
-                      ...state.params.command,
-                      rawBodyNormalized: "stop",
-                      commandBodyNormalized: "stop",
-                    },
-                  },
-                  true,
-                );
+            : handleStopCommand(state.params, true);
         expect(await withinTest<Awaited<typeof stopping>>(stopping, signal)).toMatchObject(
           pathKind === "fast"
             ? { handled: true, aborted: true }
@@ -364,12 +353,11 @@ export function registerAbortAcknowledgmentCases({
         sessionId: state.entry.sessionId,
         config: state.cfg,
       };
-      queued.operatorAuthority = createAdmittedRunOperatorAuthority({
+      queued.operatorAuthority = createTestOperatorAuthority({
         profileId: "guest",
         scopes: ["operator.read", "operator.write"],
         source: {},
         signal: authorityController.signal,
-        assertCurrent: () => authorityController.signal.throwIfAborted(),
         retain: () => releaseAuthority,
       });
       queued.turnAdoptionLifecycle = { onAdopted: () => {}, onAbandoned, onSettled };

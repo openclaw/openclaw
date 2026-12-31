@@ -14,7 +14,6 @@ function describeNode(node: Node): string {
   return `<${node.localName}${node.id ? `#${node.id}` : ""}>`;
 }
 
-/** Shallow document state only; mounted trees are retired by cleanupSolid first. */
 function beginDocumentLeakCheck() {
   const children = new Set(document.body.childNodes);
   const attributes = [document.body, document.documentElement].map((element) => ({

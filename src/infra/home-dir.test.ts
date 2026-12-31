@@ -1,15 +1,18 @@
-// Tests OpenClaw home directory resolution.
+import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   expandHomePrefix,
   resolveEffectiveHomeDir,
+  resolveFilesystemPath,
   resolveHomeRelativePath,
   resolveOsHomeDir,
   resolveOsHomeRelativePath,
   resolveRequiredHomeDir,
   resolveRequiredOsHomeDir,
   resolveUserPath,
+  withUserPathBaseDirectory,
 } from "./home-dir.js";
 
 describe("resolveEffectiveHomeDir", () => {
@@ -284,5 +287,76 @@ describe("resolveOsHomeRelativePath", () => {
         } as NodeJS.ProcessEnv,
       }),
     ).toBe(path.resolve("/home/alice/docs"));
+  });
+});
+
+describe.skipIf(process.platform === "win32")("resolveFilesystemPath", () => {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it("follows a symlink before `..` like the OS and keeps every other segment as typed", () => {
+    const root = fs.realpathSync(tempDirs.make("filesystem-path-"));
+    fs.mkdirSync(path.join(root, "physical", "nested"), { recursive: true });
+    fs.symlinkSync(path.join(root, "physical", "nested"), path.join(root, "selected"));
+    fs.symlinkSync("plugin-real", path.join(root, "physical", "plugin-link"));
+
+    expect(resolveFilesystemPath(`${root}/selected/../plugin-link`)).toBe(
+      path.join(root, "physical", "plugin-link"),
+    );
+    expect(resolveFilesystemPath(`${root}/selected/nested-file`)).toBe(
+      path.join(root, "selected", "nested-file"),
+    );
+    fs.writeFileSync(path.join(root, "physical", "nested", "file"), "");
+    fs.symlinkSync(path.join(root, "physical", "nested", "file"), path.join(root, "file-link"));
+    expect(() => resolveFilesystemPath(`${root}/missing/../plugin-link`)).toThrow("ENOENT");
+    expect(() => resolveFilesystemPath(`${root}/file-link/../plugin-link`)).toThrow("ENOTDIR");
+  });
+
+  it("requires a directory for trailing slash or `/.` on existing files", () => {
+    const root = fs.realpathSync(tempDirs.make("filesystem-path-directory-suffix-"));
+    const file = path.join(root, "existing.zip");
+    const nested = path.join(root, "nested");
+    fs.writeFileSync(file, "marker");
+    fs.mkdirSync(nested);
+
+    for (const candidate of [
+      `${file}/`,
+      `${file}/.`,
+      `${nested}/../existing.zip/`,
+      `${nested}/../existing.zip/.`,
+    ]) {
+      let error: unknown;
+      try {
+        resolveFilesystemPath(candidate);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error, candidate).toMatchObject({ code: "ENOTDIR", path: file });
+    }
+
+    let relativeError: unknown;
+    try {
+      withUserPathBaseDirectory(root, () => resolveFilesystemPath("existing.zip/"));
+    } catch (caught) {
+      relativeError = caught;
+    }
+    expect(relativeError).toMatchObject({ code: "ENOTDIR", path: file });
+    expect(fs.readFileSync(file, "utf8")).toBe("marker");
+  });
+
+  it("keeps plain files, directories, and missing targets compatible", () => {
+    const root = fs.realpathSync(tempDirs.make("filesystem-path-directory-compat-"));
+    const file = path.join(root, "existing.zip");
+    const nested = path.join(root, "nested");
+    const directory = path.join(root, "folder");
+    fs.writeFileSync(file, "marker");
+    fs.mkdirSync(nested);
+    fs.mkdirSync(directory);
+
+    expect(resolveFilesystemPath(file)).toBe(file);
+    expect(resolveFilesystemPath(`${directory}/`)).toBe(directory);
+    expect(resolveFilesystemPath(`${directory}/.`)).toBe(directory);
+    expect(resolveFilesystemPath(`${nested}/../folder/`)).toBe(directory);
+    expect(resolveFilesystemPath(`${root}/missing/`)).toBe(path.join(root, "missing"));
+    expect(resolveFilesystemPath(`${root}/missing/.`)).toBe(path.join(root, "missing"));
   });
 });

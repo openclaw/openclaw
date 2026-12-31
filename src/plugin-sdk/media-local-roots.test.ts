@@ -1,4 +1,3 @@
-// Plugin SDK media-root contract tests exercise the public helpers with the public loader.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {

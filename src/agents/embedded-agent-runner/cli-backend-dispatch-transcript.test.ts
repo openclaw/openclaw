@@ -1,4 +1,8 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { isActiveTurnTainted } from "../../../packages/agent-core/src/turn-taint.js";
+import type { AgentMessage } from "../runtime/index.js";
 import { createCliDispatchTranscriptRecorder } from "./cli-backend-dispatch-transcript.js";
 
 const appendTranscriptMessage = vi.hoisted(() => vi.fn());
@@ -48,8 +52,12 @@ beforeEach(() => {
   appendTranscriptMessage.mockResolvedValue({ appended: true, message: {}, messageId: "m" });
 });
 
-it.each(["wrapped", "bare-array"])("mirrors %s recall results and network taint", async (shape) => {
+const recallCases = ["wrapped", "bare-array", "quarantined", "ambiguous"] as const;
+it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
   const recorder = createRecorder();
+  if (shape === "ambiguous") {
+    recorder.noteToolResultTaint();
+  }
   const details = shape === "wrapped" ? recallDetails : undefined;
   const result = shape === "wrapped" ? { content: recallContent, details } : recallContent;
   recorder.noteToolEvent({
@@ -62,7 +70,8 @@ it.each(["wrapped", "bare-array"])("mirrors %s recall results and network taint"
     ...recallCall,
     result,
     isError: false,
-    resultContentSource: shape === "wrapped" ? "network" : undefined,
+    resultContentSource:
+      shape === "wrapped" ? "network" : shape === "quarantined" ? "untrusted-memory" : undefined,
   });
   await recorder.finalize("Lemon pepper.");
 
@@ -94,10 +103,58 @@ it.each(["wrapped", "bare-array"])("mirrors %s recall results and network taint"
     },
     assistantMessage("Lemon pepper.", "stop"),
   ]);
-  if (shape === "wrapped") {
-    expect(messages()[2]?.["__openclaw"]).toEqual({ resultContentSource: "network" });
-    expect(messages()[3]?.["__openclaw"]).toEqual({ turnTainted: true });
-  }
+  const metadata = messages()
+    .slice(1)
+    .map((message) => message["__openclaw"]);
+  expect(metadata).toEqual([
+    undefined,
+    shape === "wrapped"
+      ? { resultContentSource: "network" }
+      : shape === "quarantined" || shape === "ambiguous"
+        ? { turnTainted: true }
+        : { turnTainted: false },
+    shape === "bare-array" ? undefined : { turnTainted: true },
+  ]);
+});
+
+it("retains host-observed recall when interrupted before assistant output", async () => {
+  const saved: AgentMessage[] = [];
+  appendTranscriptMessage.mockImplementation(
+    async (_scope: unknown, { message }: { message: AgentMessage }) => {
+      saved.push(structuredClone(message));
+      return { appended: true, message, messageId: "m" };
+    },
+  );
+  const recorder = createRecorder();
+  recorder.noteToolEvent({ phase: "start", ...recallCall });
+  recorder.noteToolResultTaint();
+  recorder.noteToolEvent({ phase: "result", ...recallCall, result: recallContent });
+  await recorder.finalize();
+  expect(saved.at(-1)?.role).toBe("toolResult");
+  expect(isActiveTurnTainted(saved)).toBe(true);
+});
+
+it("bounds a long CLI tool result and saves its full text", async () => {
+  const huge = `${"cli row\n".repeat(20_000)}CLI-END`;
+  const recorder = createRecorder();
+  recorder.noteToolEvent({ phase: "start", toolName: "Bash", toolCallId: "call-big" });
+  recorder.noteToolEvent({
+    phase: "result",
+    toolName: "Bash",
+    toolCallId: "call-big",
+    result: huge,
+  });
+  await recorder.finalize("done");
+
+  const stored = messages().find((message) => message.role === "toolResult")!;
+  const text = (stored.content as Array<{ text: string }>)[0]!.text;
+  const spill = isRecord(stored.details) ? stored.details.spill : undefined;
+  const file = isRecord(spill) && typeof spill.path === "string" ? spill.path : "";
+  onTestFinished(() => fs.rm(file, { force: true }));
+  expect(text.length).toBeLessThan(huge.length);
+  expect(text).toContain(`Full output: ${file}`);
+  expect(text).toMatch(/CLI-END/u);
+  expect(await fs.readFile(file, "utf8")).toContain(huge);
 });
 
 it("survives a failed append and publishes later tool records before finalization", async () => {
@@ -127,9 +184,18 @@ it.each([
   const recorder = createRecorder();
   recorder.noteAssistantText("partial before kill");
   recorder.flushAssistantSnapshot();
+  recorder.noteToolEvent({
+    phase: "result",
+    ...recallCall,
+    resultContentSource: "untrusted-memory",
+  });
   await vi.waitFor(() => expect(assistants()).toHaveLength(1));
   await recorder.finalize(finalText);
   expect(assistants()).toHaveLength(count);
+  expect(assistants()[0]?.message["__openclaw"]).toBeUndefined();
+  if (finalText) {
+    expect(assistants().at(-1)?.message["__openclaw"]).toEqual({ turnTainted: true });
+  }
   expect(assistants()[0]?.message).toMatchObject(
     assistantMessage("partial before kill", "aborted"),
   );

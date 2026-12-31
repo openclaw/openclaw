@@ -1,4 +1,3 @@
-// Non-interactive onboarding forwards resolved auth to its public health boundaries.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -55,7 +54,7 @@ describe("onboard (non-interactive): gateway health auth", () => {
   async function runHealthSetup(
     stateDir: string,
     config: OpenClawConfig,
-    reachable = true,
+    reachable: boolean,
     port = SETUP_GATEWAY_PORT,
   ): Promise<unknown> {
     testConfigStore.set(resolveTestConfigPath(), config);
@@ -169,7 +168,6 @@ describe("onboard (non-interactive): gateway health auth", () => {
     "persists generated/ambient token auth (%s)",
     async (mode) => {
       if (process.platform === "win32") {
-        // Windows runner occasionally drops the temp config write in these flows.
         return;
       }
       await withStateDir("state-token-", async (stateDir) => {
@@ -206,7 +204,6 @@ describe("onboard (non-interactive): gateway health auth", () => {
             id: "OPENCLAW_GATEWAY_TOKEN",
           },
         ]);
-        // Generated refs need a value; copying an env value would silently outlive its rotation.
         const { readSecretStoreValue } = await import("../secrets/store/secret-store.js");
         const stored = await readSecretStoreValue({
           scope: { kind: "team" },

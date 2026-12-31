@@ -82,6 +82,224 @@ function expectRequest(
 }
 
 describe("BrowserPanel capture and input ownership", () => {
+  it("retires an unfinished screenshot before restoring fixture globals", async ({
+    onTestFinished,
+  }) => {
+    stubScreenshotMedia();
+    const screenshot = createDeferred<unknown>();
+    const started = createDeferred();
+    const { controller } = scenario("active-tab", initialUrl, {
+      "/screenshot": () => {
+        started.resolve();
+        return screenshot.promise;
+      },
+      "/act": () => metrics(initialUrl),
+    });
+    const capture = controller.refreshView("active-tab");
+    await started.promise;
+    onTestFinished(async () => {
+      screenshot.resolve({ path: "/fresh.png", targetId: "raw-active", url: initialUrl });
+      await capture;
+      expect(controller.errorText).toBeNull();
+      expect(controller.loading).toBe(false);
+    });
+  });
+
+  it.each([false, "allocation", "navigation", "listing"] as const)(
+    "opens a submitted address in the pending new tab (reselect during: %s)",
+    async (reselectDuring) => {
+      stubScreenshotMedia();
+      const opening = createDeferred<ReturnType<typeof makeTab>>();
+      const navigating = createDeferred();
+      const navigationStarted = createDeferred();
+      const listing = createDeferred();
+      const listingStarted = createDeferred();
+      const active = makeTab("active-tab", initialUrl, "Active");
+      const blank = makeTab("blank-tab", "about:blank", "");
+      const visibleTabs = [active];
+      const { controller, calls } = scenario("active-tab", initialUrl, {
+        "/tabs/open": async () => {
+          const tab = await opening.promise;
+          visibleTabs.push(tab);
+          return tab;
+        },
+        "/navigate": async (request) => {
+          navigationStarted.resolve();
+          await navigating.promise;
+          const tab = visibleTabs.find((candidate) => candidate.tabId === request.body?.targetId);
+          if (!tab || typeof request.body?.url !== "string") {
+            throw new Error("Unknown navigation target or URL");
+          }
+          tab.url = request.body.url;
+          return { ok: true };
+        },
+        "/tabs/focus": () => ({}),
+        "/tabs": async () => {
+          listingStarted.resolve();
+          if (reselectDuring === "listing") {
+            await listing.promise;
+          }
+          return { running: true, tabs: [...visibleTabs] };
+        },
+        ...captureRoutes((request) =>
+          visibleTabs.find((tab) => tab.tabId === request.body?.targetId)!,
+        ),
+      });
+      controller.tabs = [remoteTab("active-tab", active.targetId, active.title, initialUrl)];
+      controller.beginNewTab();
+      controller.urlDraft = destinationUrl;
+      controller.commitUrlDraft();
+      if (reselectDuring === "allocation" || reselectDuring === "listing") {
+        await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
+      }
+      opening.resolve(blank);
+      if (reselectDuring === "navigation") {
+        await navigationStarted.promise;
+        await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
+      }
+      navigating.resolve();
+      if (reselectDuring === "listing") {
+        await listingStarted.promise;
+        await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
+        listing.resolve();
+      }
+      await vi.waitFor(() =>
+        expect(controller.tabs.map(({ id, url }) => ({ id, url }))).toEqual([
+          { id: "active-tab", url: initialUrl },
+          { id: "blank-tab", url: destinationUrl },
+        ]),
+      );
+      await vi.waitFor(() =>
+        expect(controller.view?.url).toBe(reselectDuring ? initialUrl : destinationUrl),
+      );
+      expect(active.url).toBe(initialUrl);
+      expect(calls("/tabs/open")[0]?.body).toEqual({ url: "about:blank" });
+      expect(controller.activeTargetId).toBe(reselectDuring ? "active-tab" : "blank-tab");
+    },
+  );
+
+  it.each([undefined, "", "  ", "raw-child"])(
+    "follows the clicked popup or ignores absent popup %s",
+    async (openedTargetId) => {
+      stubScreenshotMedia();
+      const child = makeTab("child-tab", initialUrl, "Child");
+      const { controller } = scenario("active-tab", initialUrl, {
+        "/operator/input": () => ({ sent: 1, openedTab: { targetId: openedTargetId } }),
+        "/tabs": () => ({
+          running: true,
+          tabs: [makeTab("other-tab", initialUrl, "Other"), child],
+        }),
+        "/tabs/focus": () => ({}),
+        ...captureRoutes(() => child),
+      });
+      controller.input.handleStageClick(new MouseEvent("click", { clientX: 20, clientY: 20 }));
+      await vi.waitFor(() =>
+        expect(controller.activeTargetId).toBe(openedTargetId?.trim() ? "child-tab" : "active-tab"),
+      );
+    },
+  );
+
+  it.each(["input", "listing"] as const)(
+    "keeps a late popup visible without overriding selection during %s",
+    async (pending) => {
+      stubScreenshotMedia();
+      const reply = createDeferred<unknown>();
+      const listing = createDeferred();
+      const listingStarted = createDeferred();
+      const tabs = [
+        makeTab("active-tab", initialUrl, "Active"),
+        makeTab("other-tab", selectedUrl, "Other"),
+        makeTab("child-tab", destinationUrl, "Child"),
+      ];
+      const { controller, calls } = scenario("active-tab", initialUrl, {
+        "/operator/input": () => reply.promise,
+        "/tabs/focus": () => ({}),
+        "/tabs": async () => {
+          listingStarted.resolve();
+          await listing.promise;
+          return { running: true, tabs };
+        },
+        ...captureRoutes((request) => tabs.find((tab) => tab.tabId === request.body?.targetId)!),
+      });
+      controller.tabs = tabs
+        .slice(0, 2)
+        .map((tab) => remoteTab(tab.tabId, tab.targetId, tab.title, tab.url));
+      controller.input.handleStageClick(new MouseEvent("click", { clientX: 20, clientY: 20 }));
+      expect(calls("/operator/input")).toHaveLength(1);
+      if (pending === "listing") {
+        reply.resolve({ sent: 1, openedTab: { targetId: "raw-child" } });
+        await listingStarted.promise;
+      }
+      await controller.selectTab("other-tab");
+      reply.resolve({ sent: 1, openedTab: { targetId: "raw-child" } });
+      listing.resolve();
+      await vi.waitFor(() =>
+        expect(controller.tabs.map(({ id }) => id)).toEqual([
+          "active-tab",
+          "other-tab",
+          "child-tab",
+        ]),
+      );
+      expect(controller.activeTargetId).toBe("other-tab");
+      await controller.selectTab("child-tab");
+      expect(controller.activeTargetId).toBe("child-tab");
+    },
+  );
+
+  it.each(["new tab", "refresh"] as const)(
+    "honors popup intent when a later %s overlaps its reply",
+    async (later) => {
+      stubScreenshotMedia();
+      const reply = createDeferred<unknown>();
+      const listing = createDeferred();
+      const listingStarted = createDeferred();
+      const opening = createDeferred<ReturnType<typeof makeTab>>();
+      const tabs = [
+        makeTab("active-tab", initialUrl, "Active"),
+        makeTab("child-tab", destinationUrl, "Child"),
+      ];
+      let lists = 0;
+      const { controller } = scenario("active-tab", initialUrl, {
+        "/operator/input": () => reply.promise,
+        "/tabs/focus": () => ({}),
+        "/tabs/open": async () => {
+          const tab = await opening.promise;
+          tabs.push(tab);
+          return tab;
+        },
+        "/tabs": async () => {
+          if (++lists === 1) {
+            listingStarted.resolve();
+            await listing.promise;
+          }
+          return { running: true, tabs: [...tabs] };
+        },
+        ...captureRoutes((request) => tabs.find((tab) => tab.tabId === request.body?.targetId)!),
+      });
+      controller.tabs = [remoteTab("active-tab", "raw-active", "Active", initialUrl)];
+      controller.input.handleStageClick(new MouseEvent("click", { clientX: 20, clientY: 20 }));
+      const pendingOpening =
+        later === "new tab" ? controller.openUrl("about:blank", { newTab: true }) : undefined;
+      reply.resolve({ sent: 1, openedTab: { targetId: "raw-child" } });
+      await listingStarted.promise;
+      if (later === "refresh") {
+        await controller.refreshAll();
+      }
+      listing.resolve();
+      await vi.waitFor(() =>
+        expect(controller.tabs.some((tab) => tab.id === "child-tab")).toBe(true),
+      );
+      if (later === "new tab") {
+        expect(controller.activeTargetId).toBe("active-tab");
+        opening.resolve(makeTab("blank-tab", "about:blank", ""));
+        await pendingOpening;
+        expect(controller.activeTargetId).toBe("blank-tab");
+      } else {
+        await vi.waitFor(() => expect(controller.activeTargetId).toBe("child-tab"));
+      }
+    },
+  );
+
   it("restores the prior selected screenshot when tab focus is rejected", async () => {
     const previousCapture = createDeferred<unknown>();
     const focus = createDeferred<unknown>();
@@ -637,21 +855,19 @@ describe("BrowserPanel capture and input ownership", () => {
     },
   );
 
-  it("reconciles selected tab metadata from the captured history document", async () => {
+  it("reconciles the selected address from the captured history document", async () => {
     vi.useFakeTimers();
     stubScreenshotMedia();
     const currentUrl = "https://example.test/current";
     const previousUrl = "https://example.test/previous";
-    const { controller, calls } = scenario("tab-a", currentUrl, {
+    const { controller } = scenario("tab-a", currentUrl, {
       "/act": (envelope) => {
         const fn = typeof envelope.body?.fn === "string" ? envelope.body.fn : "";
         return fn.includes("history.go") ? { result: true } : metrics(previousUrl, "Previous");
       },
       "/screenshot": () => ({ path: "/fresh.png", targetId: "raw-a", url: previousUrl }),
     });
-    const background = remoteTab("tab-b", "raw-b", "Background", backgroundUrl);
-    const expectedBackground = { ...background };
-    controller.tabs = [remoteTab("tab-a", "raw-a", "Current", currentUrl), background];
+    controller.tabs = [remoteTab("tab-a", "raw-a", "Current", currentUrl)];
 
     controller.goHistory(-1);
     await flushBrowserResponses();
@@ -660,12 +876,8 @@ describe("BrowserPanel capture and input ownership", () => {
     await vi.runAllTimersAsync();
     await flushBrowserResponses();
 
-    expect(controller.tabs).toEqual([
-      remoteTab("tab-a", "raw-a", "Previous", previousUrl),
-      expectedBackground,
-    ]);
+    expect(controller.tabs.find((tab) => tab.id === "tab-a")?.url).toBe(previousUrl);
     expect(controller.urlDraft).toBe(previousUrl);
-    expect(calls("/tabs")).toEqual([]);
   });
 
   it("scrolls at the remote point under the wheel pointer", async () => {

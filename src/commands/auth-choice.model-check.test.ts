@@ -5,6 +5,7 @@ import {
 } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   resolveDefaultModelAuthStatus,
   resolveDefaultModelCatalogFacts,
@@ -189,6 +190,17 @@ describe("warnIfModelConfigLooksOff", () => {
 
     expect(note).toHaveBeenCalledWith(
       'Auth readiness could not be confirmed for "openai/gpt-5.4-nano". Verify the selected model route and credential source before continuing.',
+      "Model check",
+    );
+  });
+
+  it("points the missing-model remedy at the active CLI profile", async () => {
+    await withEnvAsync({ OPENCLAW_PROFILE: "lab" }, async () => {
+      await warnIfModelConfigLooksOff({}, prompter);
+    });
+
+    expect(note).toHaveBeenCalledWith(
+      "No model is configured. Choose one in Settings → Models, send `/model <provider/model>` in chat, or run `openclaw --profile lab models set <provider/model>`.",
       "Model check",
     );
   });

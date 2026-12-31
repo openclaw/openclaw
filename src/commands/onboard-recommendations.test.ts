@@ -58,7 +58,7 @@ function notesMatch(id = "@demo-owner/notes"): OnboardingRecommendationsRecord["
 }
 
 function createOffer(
-  overrides: Partial<OnboardingRecommendationsRecord> = {},
+  overrides: Partial<OnboardingRecommendationsRecord>,
 ): OnboardingRecommendationsRecord {
   return {
     inventoryHash: "hash",
@@ -72,11 +72,11 @@ function createOffer(
 
 describe("onboard recommendations read selection", () => {
   it.each([
-    { agent: "   ", error: "--agent must not be blank" },
-    { agent: "writer!", error: 'Unknown agent id "writer!"' },
+    { agent: "   ", error: "--agent must not be blank", kind: "ExpectedCliError" },
+    { agent: "writer!", error: 'Unknown agent id "writer!"', kind: "Error" },
   ])(
     "rejects invalid selector '$agent' without changing the default offer",
-    async ({ agent, error }) => {
+    async ({ agent, error, kind }) => {
       await withOpenClawTestState({ label: "recommendation-agent-selection" }, async (state) => {
         await state.writeConfig({
           agents: { entries: { writer: { workspace: state.workspaceDir } } },
@@ -89,13 +89,40 @@ describe("onboard recommendations read selection", () => {
           nowMs: 1,
         });
 
-        await expect(
-          onboardRecommendationsCommand({ agent, json: true }, makeRuntime()),
-        ).rejects.toThrow(error);
+        const rejected = onboardRecommendationsCommand({ agent, json: true }, makeRuntime());
+        await expect(rejected).rejects.toThrow(error);
+        await expect(rejected).rejects.toHaveProperty("name", kind);
         expect(await store.read()).toEqual(offer);
       });
     },
   );
+
+  it("resolves agents.defaults.systemAgent for the default recommendations owner", async () => {
+    await withOpenClawTestState({ label: "recommendation-system-agent" }, async (state) => {
+      const workWorkspaceDir = `${state.workspaceDir}-work`;
+      await state.writeConfig({
+        agents: {
+          ownership: "explicit",
+          entries: {
+            main: { workspace: state.workspaceDir },
+            work: { workspace: workWorkspaceDir },
+          },
+          defaults: { systemAgent: { agentId: "work" } },
+        },
+      });
+      const store = createOnboardingRecommendationsStore({ workspaceDir: workWorkspaceDir });
+      await store.writeOffer({
+        inventory: [{ label: "Calendar" }],
+        matches: [notesMatch("@demo-owner/calendar")],
+        answered: false,
+        nowMs: 1,
+      });
+
+      const runtime = makeRuntime();
+      await onboardRecommendationsCommand({ json: true }, runtime);
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("@demo-owner/calendar"));
+    });
+  });
 });
 
 describe("onboard recommendations command", () => {

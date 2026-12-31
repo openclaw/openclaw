@@ -1,4 +1,3 @@
-/** Private-local SDK subpath for memory session transcript helpers. */
 import { isMainThread } from "node:worker_threads";
 import {
   buildSessionEntry as buildSessionEntryFromHost,
@@ -31,7 +30,6 @@ export type {
   MemorySessionTarget,
 } from "../config/sessions/session-memory-targets.types.js";
 
-/** Read only search-hit identities and their aliases through the canonical store owner. */
 export async function loadMemorySearchSessionStore(
   cfg: OpenClawConfig,
   options: {
@@ -77,7 +75,6 @@ export {
   extractKeywords,
   isCronRunSessionKey,
   isDreamingNarrativeSessionStoreKey,
-  matchesSessionEntryPrefixHash,
   parseUsageCountedSessionIdFromFileName,
   readTranscriptStatsBatchReadOnlyAsync,
   readTranscriptStatsBatchReadOnlySync,
@@ -85,9 +82,10 @@ export {
   sessionPathForSessionIdentity,
   statSessionEntry,
   statSessionEntrySync,
+  streamSessionEntries,
+  streamSessionEntry,
 } from "../../packages/memory-host-sdk/src/engine-sessions.js";
 
-// Internal actor sources are not part of the released plugin call signatures.
 export const buildSessionEntry: (
   absPath: string,
   options?: Parameters<typeof buildSessionEntryFromHost>[1],
@@ -102,6 +100,9 @@ export const readSessionResetRecallCutoff: (
 ) => ReturnType<typeof readSessionResetRecallCutoffFromHost> = readSessionResetRecallCutoffFromHost;
 
 export type {
+  SessionEntryPage,
+  SessionEntryStream,
+  SessionEntrySummary,
   SessionFileEntry,
   SessionFileState,
   SessionTranscriptCorpusEntry,
@@ -137,14 +138,12 @@ export function loadMemorySessionMetadata(params: {
   return instance ? projectSessionMetadata(instance) : undefined;
 }
 
-/** Read the selected transcript's recorded source metadata through its owner. */
 export async function loadMemorySessionMetadataAsync(
   params: Parameters<typeof loadMemorySessionMetadata>[0],
 ): Promise<MemorySessionTarget | undefined> {
   return (await loadMemorySessionMetadataBatchAsync({ ...params, sessions: [params] }))[0];
 }
 
-/** One history read resolves the complete ingestion batch. */
 export async function loadMemorySessionMetadataBatchAsync(params: {
   agentId: string;
   storePath?: string;

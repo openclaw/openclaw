@@ -1,4 +1,3 @@
-// Exercises the fake-backend TUI PTY harness and visible terminal output.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exerciseTuiCommandSurface } from "./tui-pty-command-surfaces-test-support.js";
 import {
@@ -84,7 +83,6 @@ describe("TUI PTY harness", { concurrent: false }, () => {
   let slowStartup: Awaited<ReturnType<typeof startHarness>>;
 
   beforeAll(async () => {
-    // Retain successful boots for cleanup even if a sibling boot fails.
     const boots = await Promise.allSettled([
       startHarness(),
       startHarness({
@@ -258,9 +256,9 @@ describe("TUI PTY harness", { concurrent: false }, () => {
     ["recalls submitted input history through literal terminal navigation", [["w", "history recall proof\r"], ["s", "history recall proof"], ["o", "PTY_RESPONSE: history recall proof"], ["w", "\u001b[A\u0005 edited\r"], ["s", "history recall proof edited"]]],
     ["applies literal terminal shortcuts before submitting editor input",
       [["w", "discard this input"], ["w", "\u0003"], ["o", "cleared input; press ctrl+c again to exit"], ["w", "shortcut kept input\r"], ["s", "shortcut kept input"], ["n", "discard this input"]]],
-    ["handles bracketed paste and rejects the pasted submit while busy",
+    ["handles bracketed paste and queues the pasted submit while busy",
       [["w", "\u001b[200~bracketed paste proof\u001b[201~\r"], ["s", "bracketed paste proof"], ["o", "PTY_RESPONSE: bracketed paste proof"], ["w", "slow prompt\r"], ["s", "slow prompt"],
-        ["w", "\u001b[200~busy pasted prompt\u001b[201~\r"], ["o", "agent is busy"], ["o", "PTY_RESPONSE: slow prompt"], ["n", "busy pasted prompt"]]],
+        ["w", "\u001b[200~busy pasted prompt\u001b[201~\r"], ["o", "Queued (1)"], ["o", "PTY_RESPONSE: slow prompt"], ["s", "busy pasted prompt"], ["o", "PTY_RESPONSE: busy pasted prompt"]]],
     ["submits fragmented IME text and Kitty AltGr printable bytes", [["w", "日本"], ["w", "語 "], ["w", "\u001b[64::113;7u\u001b[8364::101;7u\r"], ["s", "日本語 @€"], ["o", "PTY_RESPONSE: 日本語 @€"]]],
   ] as const;
   it.for(editorInputCases)(
@@ -458,7 +456,6 @@ describe("TUI PTY harness", { concurrent: false }, () => {
     TEST_TIMEOUT_MS,
   );
 
-  // Keep these producer-matched cases data-driven because this harness is at its line budget.
   // prettier-ignore
   const terminalSafetyCases = [
     ["renders long Unicode output and copy-safe URLs in narrow real PTY frames", () => exerciseNarrowTerminalRendering(startTuiFixture, STARTUP_TIMEOUT_MS)],

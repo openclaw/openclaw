@@ -1,4 +1,3 @@
-// Fal tests cover onboard plugin behavior.
 import {
   type OpenClawConfig,
   resolveAgentModelPrimaryValue,
@@ -15,7 +14,6 @@ describe("applyFalConfig", () => {
     expect(resolveAgentModelPrimaryValue(result.agents?.defaults?.mediaModels?.image)).toBe(
       "fal/fal-ai/flux/dev",
     );
-    // The retired key must stay untouched: nothing in the runtime reads it.
     expect(result.agents?.defaults).not.toHaveProperty("imageGenerationModel");
   });
 

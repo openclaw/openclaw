@@ -13,14 +13,34 @@ import type {
   ControlUiPluginFrameGrantAck,
 } from "./control-ui-contract.js";
 import type { ControlUiDocumentDiagnostics } from "./control-ui-document-diagnostics.js";
+import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import { authorizeControlUiReadRequestOrReply } from "./http-utils.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 
 type ControlUiBootstrapRequestOptions = Partial<GatewayHttpRequestAuthOptions> & {
   config?: OpenClawConfig;
   agentId?: string;
 };
+
+/**
+ * Mirrors the diagnostics-otel service's config trace gate; the plugin still refuses relays it
+ * cannot export. Accepted edge case: an OTEL_TRACES_SAMPLER env that samples nothing is plugin-owned,
+ * so the browser loads telemetry once and turns it off when its first export is refused.
+ */
+function resolveControlUiBrowserTelemetry(
+  config: OpenClawConfig | undefined,
+): Pick<ControlUiBootstrapConfig, "browserTelemetry"> {
+  const otel = config?.diagnostics?.otel;
+  if (
+    config?.diagnostics?.enabled === false ||
+    otel?.enabled !== true ||
+    otel.traces === false ||
+    otel.controlUi !== true
+  ) {
+    return {};
+  }
+  return { browserTelemetry: { sampleRate: otel.sampleRate ?? 1 } };
+}
 
 export async function prepareControlUiBootstrapConfig(
   req: IncomingMessage,
@@ -49,7 +69,6 @@ export async function prepareControlUiBootstrapConfig(
   if (!requestAuth) {
     return null;
   }
-  requestAuth.assertCurrent();
   if (req.method === "HEAD") {
     return { config: undefined, requestAuth };
   }
@@ -78,9 +97,8 @@ export async function prepareControlUiBootstrapConfig(
         requestAuth.operatorScopes,
       ).allowed
         ? import("./control-ui-plugin-assets.js").then(({ listControlUiPluginCatalog }) =>
-            listControlUiPluginCatalog().then(
+            listControlUiPluginCatalog(basePath).then(
               ({ plugins }) => plugins,
-              // The post-connect plugins.controlUi.list RPC owns user-visible catalog errors.
               () => [],
             ),
           )
@@ -100,7 +118,6 @@ export async function prepareControlUiBootstrapConfig(
   ]);
   const { identity, agentId: assistantAgentId, avatarProjection } = assistant;
   const avatarMeta = controlUiAvatarResolutionMeta(avatarProjection.resolution);
-  requestAuth.assertCurrent();
   const bootstrapConfig = {
     preferences,
     basePath,
@@ -119,6 +136,7 @@ export async function prepareControlUiBootstrapConfig(
     ...resolveControlUiBootstrapPresentation(config),
     terminalEnabled,
     cliAgentsEnabled: config?.gateway?.cliAgents?.enabled !== false,
+    ...resolveControlUiBrowserTelemetry(config),
     pluginAssetsRequireAuth: opts?.auth !== undefined && opts.auth.mode !== "none",
     pluginControlUiModules,
     pluginFrameGrants: pluginFrameGrants.map(({ pluginId, path: grantPath, match }) => ({

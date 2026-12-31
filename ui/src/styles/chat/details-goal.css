@@ -17,14 +17,13 @@
 }
 
 .chat-details-goal .agent-chat__goal-detail-objective,
-.chat-details-goal .agent-chat__goal-detail-note,
-.chat-details-goal__recovery {
+.chat-details-goal .agent-chat__goal-detail-note {
   max-height: none;
   overflow: visible;
   color: var(--text);
-  font-size: var(--control-ui-text-md);
+  font-size: 14px;
   font-weight: 400;
-  line-height: calc(20px * var(--control-ui-text-scale));
+  line-height: 20px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -32,18 +31,6 @@
 .chat-details-goal .agent-chat__goal-detail-note {
   margin-top: 12px;
   color: var(--muted);
-}
-
-.chat-details-goal__recovery {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 12px;
-  color: var(--muted);
-}
-
-.chat-details-goal__recovery strong {
-  font-weight: 500;
 }
 
 .chat-details-goal__tools {
@@ -72,7 +59,7 @@
 
 .chat-details-goal__metrics {
   padding-inline: 12px;
-  font-size: var(--control-ui-text-sm);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -96,10 +83,10 @@
 .chat-details-goal .agent-chat__goal-command-actions {
   display: flex;
   gap: 2px;
-}
 
-.chat-details-goal .agent-chat__goal-command-actions:empty {
-  display: none;
+  &:empty {
+    display: none;
+  }
 }
 
 .chat-details-goal .agent-chat__goal-action,
@@ -116,8 +103,7 @@
   border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  font: 500 calc(13px * var(--control-ui-text-scale))/calc(20px * var(--control-ui-text-scale))
-    var(--font-body);
+  font: 500 13px/20px var(--font-body);
 }
 
 .chat-details-goal .agent-chat__goal-action[aria-label],

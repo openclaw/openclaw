@@ -29,7 +29,6 @@ export function persistGeneratedMediaBuffers(params: {
   });
 }
 
-/** Gives generated-media batches all-or-nothing result semantics with best-effort rollback. */
 export async function persistGeneratedMediaBatch<T>(params: {
   subdir: string;
   saves: ReadonlyArray<() => Promise<GeneratedMediaSave<T>>>;
@@ -53,8 +52,6 @@ export async function persistGeneratedMediaBatch<T>(params: {
     }
     return values;
   } catch (error) {
-    // Concurrent batches must drain sibling writes before cleanup so a late
-    // success cannot escape rollback after the caller observes failure.
     await Promise.allSettled(pending);
     await Promise.allSettled(
       savedMedia.flatMap((saved) =>

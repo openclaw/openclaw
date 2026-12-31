@@ -6,8 +6,11 @@ import {
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import * as gatewayCall from "../gateway/call.js";
 import * as uiLinks from "../gateway/control-ui-links.js";
+import { resolveLeastPrivilegeOperatorScopesForMethod } from "../gateway/method-scopes.js";
+import { createPresenceRecipientProjection } from "../gateway/presence-projection.js";
 import * as browserHandoff from "../infra/browser-handoff.js";
 import * as browserOpen from "../infra/browser-open.js";
+import * as browserChoice from "../infra/control-ui-browser.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import * as handoff from "./control-ui-handoff.js";
 import { runBrowserHatchHandoff } from "./onboard-browser-handoff.js";
@@ -20,6 +23,7 @@ function createMocks() {
     hasVerifiedControlUiLoopbackAlias: vi.spyOn(handoff, "hasVerifiedControlUiLoopbackAlias"),
     detectBrowserOpenSupport: vi.spyOn(browserOpen, "detectBrowserOpenSupport"),
     openUrlPrivately: vi.spyOn(browserHandoff, "openUrlPrivately"),
+    resolveControlUiBrowser: vi.spyOn(browserChoice, "resolveControlUiBrowser"),
     resolveAdvertisedControlUiLinks: vi.spyOn(uiLinks, "resolveAdvertisedControlUiLinks"),
   };
 }
@@ -64,6 +68,7 @@ beforeEach(async () => {
   }));
   sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: false });
   sharedMocks.openUrlPrivately.mockResolvedValue(true);
+  sharedMocks.resolveControlUiBrowser.mockResolvedValue({ canOpen: true });
 });
 
 afterEach(() => {
@@ -78,12 +83,32 @@ function displayedNotes() {
 }
 
 async function runHandoff(
-  params: Partial<Parameters<typeof runBrowserHatchHandoff>[0]> = {},
+  params: Partial<Parameters<typeof runBrowserHatchHandoff>[0]>,
   advanceMs = 0,
 ) {
   const result = runBrowserHatchHandoff({ config: {}, prompter, ...params });
   return (await Promise.all([result, vi.advanceTimersByTimeAsync(advanceMs)]))[0];
 }
+
+it.each(["", "/control"])(
+  "opens the returned chat through the protected entry under %s",
+  async (basePath) => {
+    sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
+    expect(
+      await runHandoff({
+        sessionKey: "agent:ada:dashboard:saved-welcome",
+        config: { gateway: { controlUi: { basePath } } },
+      }),
+    ).toBe(true);
+    const url = new URL(sharedMocks.openUrlPrivately.mock.calls[0]![0]);
+    expect(url.pathname).toBe(`${basePath}/__openclaw__/session-entry`);
+    expect(url.searchParams.get("path")).toBe(
+      `${basePath}/chat/ada/dashboard/saved-welcome?__openclawComposerFocus=1`,
+    );
+    expect(url.search).not.toContain("one-time-bootstrap");
+    expect(url.hash).toContain("bootstrapToken=one-time-bootstrap");
+  },
+);
 
 it("opens utility-only setup on the custodian route", async () => {
   sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
@@ -97,6 +122,35 @@ it("opens utility-only setup on the custodian route", async () => {
   const url = new URL(sharedMocks.openUrlPrivately.mock.calls[0]![0]);
   expect(url).toMatchObject({ pathname: "/custodian", search: "?onboarding=1" });
   expect(url.hash).toContain("bootstrapToken=one-time-bootstrap");
+});
+
+it("acknowledges a new dashboard connection through the Gateway presence projection", async () => {
+  sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
+  let opened = false;
+  sharedMocks.openUrlPrivately.mockImplementation(async () => {
+    opened = true;
+    return true;
+  });
+  sharedMocks.callGateway.mockReset().mockImplementation(async (options) => {
+    const scopes =
+      options.scopes ??
+      resolveLeastPrivilegeOperatorScopesForMethod(options.method, options.params);
+    return createPresenceRecipientProjection({
+      cfg: {},
+      presence: opened ? [{ ...connectedControlUiPresence, text: "" }] : [],
+    })({
+      connect: {
+        minProtocol: 1,
+        maxProtocol: 1,
+        role: "operator",
+        scopes,
+        client: { id: "cli", version: "test", platform: "test", mode: "cli" },
+      },
+    });
+  });
+
+  expect(await runHandoff({}, 60_000)).toBe(true);
+  expect(displayedNotes()).toContain("Dashboard connected — continuing in your browser.");
 });
 
 it.each(["heartbeat", "disconnect", "new-tab"] as const)(
@@ -150,7 +204,13 @@ it("falls back to the SSH hint and manual timeout when the browser opener reject
   sharedMocks.openUrlPrivately.mockRejectedValue(new Error("browser command failed"));
   sharedMocks.callGateway.mockReset().mockResolvedValue([]);
   vi.stubEnv("SSH_CONNECTION", "192.0.2.1 12345 192.0.2.2 22");
-  expect(await runHandoff({}, 300_000)).toBe(false);
+  const result = runBrowserHatchHandoff({ config: {}, prompter, continuesInTerminal: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(displayedNotes()).toContain(
+    "Waiting up to 5 minutes for the dashboard, then setup continues in this terminal.",
+  );
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(await result).toBe(false);
   expect(Date.now()).toBe(300_000);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl);
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
@@ -264,3 +324,16 @@ it.each(["suppressed", "disabled", "document", "abort", "presence", "bootstrap"]
     }
   },
 );
+
+it("uses the selected browser while retaining the connected-client proof", async () => {
+  const openOptions = { browserCommand: ["/usr/bin/firefox"] };
+  sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
+  sharedMocks.resolveControlUiBrowser.mockResolvedValue({
+    canOpen: true,
+    openOptions,
+    notice: "Opening Firefox for this session.",
+  });
+  expect(await runHandoff({})).toBe(true);
+  expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl, openOptions);
+  expect(displayedNotes()).toContain("Dashboard connected");
+});

@@ -1,5 +1,3 @@
-// Synthetic benchmarks only. Controllers serialize snapshots and keep them outside timed windows.
-// OPENCLAW_BENCH_TRACE_GC=1 is a separate promotion pass; use untraced runs for timing gates.
 import {
   existsSync,
   mkdirSync,
@@ -66,7 +64,6 @@ if (baseline) {
         if (parentURL === context.parentURL && original === specifier) {
           throw error;
         }
-        // Sparse historical overlays keep unchanged dependencies in the candidate checkout.
         resolved = nextResolve(original, { ...context, parentURL });
       }
       if (resolved.url.startsWith("file:")) {
@@ -78,7 +75,6 @@ if (baseline) {
           existsSync(replacement)
         ) {
           baselineModules.add(relative);
-          // Physical module URLs keep schema SQL and generated catalogs on the frozen baseline.
           return { ...resolved, url: pathToFileURL(replacement).href };
         }
       }
@@ -87,7 +83,6 @@ if (baseline) {
   });
 }
 
-// Native lifecycle workers also create workers; carry the preload through every level.
 const NativeWorker = workerThreads.Worker;
 workerThreads.Worker = class extends NativeWorker {
   constructor(
@@ -269,7 +264,6 @@ if (
         value(this: StatementSync, ...bindings: unknown[]) {
           const start = performance.now();
           const result = Reflect.apply(nativeCall, this, bindings);
-          // Iterators count once; their stepping time is intentionally absent from this SQL subtotal.
           observeStatement(sources.get(this) ?? "unknown", performance.now() - start);
           return result;
         },
@@ -336,7 +330,6 @@ if (
       inspector = new Session();
       inspector.connect();
     }
-    // Retain the connection until worker exit; disconnecting at GC completion can deadlock V8.
     await inspector.post("HeapProfiler.collectGarbage");
   };
   const execute = async (command: Command) => {
@@ -373,7 +366,6 @@ if (
         await inspector.post("Profiler.start");
       }
       if (traceGc) {
-        // Identify the isolate before starting counters; forced collections are not workload GC.
         traceMarker("WORKER_GC_IDENTIFY_BEGIN", command.id);
         setFlagsFromString("--trace-gc-nvp");
         try {
@@ -499,7 +491,6 @@ if (
     }
   };
   let polling = false;
-  // GC boundaries capture synchronous allocation bursts that timer samples can miss.
   setInterval(() => {
     if (measured) {
       measured.peakHeapUsedBytes = Math.max(
@@ -531,6 +522,5 @@ if (
       }
     })();
   }, 100).unref();
-  // Atomically rename a command JSON into commandPath; await its id-named reply before the next.
   publish("ready", { commandPath });
 }
