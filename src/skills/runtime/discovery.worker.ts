@@ -61,18 +61,18 @@ function applyEnvironment(environment: SkillsDiscoveryEnvironment) {
 function resolveInputPlan(input: SkillsSourcePlanInput, cache: PluginCache = createPluginCache()) {
   return withPluginCache(cache, () => {
     const options = input.options;
-    const agentSkillContainers = new Set<string>();
+    const watchedSkillRoots = new Set<string>();
     const pluginSkillRoots = options?.workspaceOnly
       ? []
       : input.pluginContributions
         ? resolvePluginSkillRootsFromContributions({
             contributions: input.pluginContributions,
-            agentSkillContainers,
+            watchedSkillRoots,
             pluginSkillsDir: options?.pluginSkillsDir,
           })
         : resolvePluginSkillRoots({
             workspaceDir: input.workspaceDir,
-            agentSkillContainers,
+            watchedSkillRoots,
             config: options?.config,
             pluginSkillsDir: options?.pluginSkillsDir,
             acpRuntimeAvailable: input.acpRuntimeAvailable,
@@ -82,7 +82,7 @@ function resolveInputPlan(input: SkillsSourcePlanInput, cache: PluginCache = cre
       pluginSkillRoots,
       ...(input.agentSkillsDirs ? { agentSkillsDirs: input.agentSkillsDirs } : {}),
     });
-    return { plan, agentSkillContainers };
+    return { plan, watchedSkillRoots };
   });
 }
 
@@ -109,8 +109,11 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
   }
 }
 
+const SCAN_PROGRESS_INTERVAL_MS = 250;
+
 async function digestSyncedSkillTree(
   root: string,
+  reportProgress: () => void,
 ): Promise<{ digest: string; stamp: string } | undefined> {
   const hash = createHash("sha256");
   const stamp = createHash("sha256");
@@ -118,6 +121,7 @@ async function digestSyncedSkillTree(
     if (!shouldSyncSkillPath(file)) {
       return;
     }
+    reportProgress();
     const stat = await fs.lstat(file, { bigint: true });
     stamp.update(`${stat.dev}\0${stat.ino}\0${stat.ctimeNs}\0`);
     if (stat.isDirectory()) {
@@ -277,14 +281,23 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   };
   return (async () => {
     const results: SkillsDiscoveryResult[] = [];
-    for (const { key, environment, selection } of request.requests) {
+    let reportedAt = 0;
+    const report = (key: string) => {
+      reportedAt = performance.now();
+      channel?.notify(key);
+    };
+    for (const [index, { key, environment, selection }] of request.requests.entries()) {
+      if (Atomics.load(request.released, index)) {
+        continue;
+      }
+      report(key);
       applyEnvironment(environment);
-      const { plan: resolvedPlan, agentSkillContainers } =
+      const { plan: resolvedPlan, watchedSkillRoots } =
         selection.kind === "planned"
           ? selectPlan(selection.plan.input)
           : selection.plan
             ? selectPlan(selection.plan.input)
-            : { plan: selection.request.sourcePlan, agentSkillContainers: undefined };
+            : { plan: selection.request.sourcePlan, watchedSkillRoots: undefined };
       const sourceRequest = {
         ...selection.request,
         sourcePlan:
@@ -311,10 +324,10 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
         () => {},
       );
       const watchDirectories = new Set([
-        ...(agentSkillContainers ?? []),
+        ...(watchedSkillRoots ?? []),
         ...sourceRequest.sourcePlan.roots.flatMap(
           ({ dir, terminal }: Pick<ResolvedPluginSkillRoot, "dir" | "terminal">) =>
-            terminal && agentSkillContainers?.has(path.dirname(dir)) ? [] : [dir],
+            terminal && watchedSkillRoots?.has(path.dirname(dir)) ? [] : [dir],
         ),
         ...(sourceRequest.executionWorkspaceDir
           ? resolveWorkspaceSkillDirectories(sourceRequest.executionWorkspaceDir).map(
@@ -342,7 +355,11 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
       for (const root of [...syncedRoots].toSorted()) {
         let digest = syncedTreeDigests.get(root);
         if (!digest) {
-          digest = digestSyncedSkillTree(root);
+          digest = digestSyncedSkillTree(root, () => {
+            if (performance.now() - reportedAt >= SCAN_PROGRESS_INTERVAL_MS) {
+              report(key);
+            }
+          });
           syncedTreeDigests.set(root, digest);
         }
         const observed = await digest;

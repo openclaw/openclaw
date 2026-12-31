@@ -15,6 +15,12 @@ export type SessionMembershipFact = readonly [
   access?: Readonly<Record<string, SessionMemberPermissionLevel>>,
 ];
 
+export type SessionMembershipSeed = {
+  writeToken: string;
+  entries: readonly (readonly [sessionKey: string, category: string | null, sessionId: string])[];
+  unseededKeys: readonly string[];
+};
+
 export type SessionMembershipFacts = {
   kind: "session-membership-facts";
   identity?: string;

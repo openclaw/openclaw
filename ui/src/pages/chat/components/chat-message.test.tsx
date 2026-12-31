@@ -2,9 +2,7 @@
 
 import { flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { createPendingSteerLookup, type PendingSteer } from "../chat-pending-input-display.ts";
 import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { agentEvent, createHost } from "../tool-stream.test-helpers.ts";
@@ -50,7 +48,7 @@ it.each([
     7,
   ],
   ["escaped terminal-control filenames", ["src/line\nbreak.ts"], "claim-control", undefined],
-] as const)("renders %s in durable history", (_label, paths, ref, totalCount) => {
+] as const)("renders %s in durable history", async (_label, paths, ref, totalCount) => {
   const stagedResultRef = `refs/openclaw/worker-results/${ref}`;
   renderGroupedMessage(
     {
@@ -62,15 +60,18 @@ it.each([
     },
     "custom",
   );
-  expect(harness.view.textContent).toContain(stagedResultRef);
+  await waitForSolid(() => expect(harness.view.textContent).toContain(stagedResultRef));
   if (totalCount === undefined) {
     expect(elementText(".chat-workspace-conflict-paths code")).toBe("src/line\\u{000a}break.ts");
   } else {
     expectPresent(".chat-group.workspace-conflict");
     const card = requireElement(".chat-workspace-conflict-event", HTMLDivElement);
     expect(card.textContent).toContain("7 cloud workspace conflicts");
-    expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(5);
+    expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(6);
     expect(card.textContent).toContain("+2 more paths");
+    expect(card.textContent).toContain(
+      "A saved folder holds only the files the cloud device changed, so move them into your folder instead of replacing it.",
+    );
     expect(card.textContent).toContain(stagedResultRef);
     expect(card.querySelector(".chat-text")).toBeNull();
     expect(elementText(".chat-sender-name")).toBe("Cloud workspace");
@@ -78,120 +79,6 @@ it.each([
 });
 
 describe("grouped chat rendering", () => {
-  const steerInput = (steerNow: { status: "available" | "blocked"; tools: string[] }) => ({
-    id: "steer",
-    runId: "send",
-    acceptedAt: 1,
-    state: "queued" as const,
-    message: {},
-    steerNow,
-  });
-  const renderSteer = (steer: PendingSteer, canSteer = true) =>
-    renderGroupedMessage(createUserMessage("Use the shorter approach."), "user", {
-      pendingSteer: () => steer,
-      onSteerNow: canSteer ? vi.fn() : undefined,
-      onRewind: vi.fn(),
-    });
-  it.each([
-    { tools: ["upload"], canSteer: true },
-    { tools: [], canSteer: false, available: true },
-    { tools: [], canSteer: true },
-    { tools: [], canSteer: true, queued: true },
-  ])(
-    "marks the waiting bubble without a caption (%j)",
-    ({ tools, canSteer, queued, available }) => {
-      renderSteer(
-        {
-          ...steerInput({ status: available ? "available" : "blocked", tools }),
-          queued: queued || undefined,
-          sendNow: available || undefined,
-        },
-        canSteer,
-      );
-      expectPresent('.chat-bubble[aria-busy="true"]');
-      expect(elementText(".chat-pending-description.sr-only")).toBe("Waiting to send");
-      expectAbsent(".chat-group-footer [role=status], .chat-steer-now button");
-      const bubble = element(".chat-bubble");
-      renderGroupedMessage(
-        createUserMessage("Use the shorter approach.", {
-          __openclaw: { idempotencyKey: "send:user", seq: 3, steerTargetRunId: "active-run" },
-        }),
-        "user",
-      );
-      expect(element(".chat-bubble")).toBe(bubble);
-      expectAbsent('.chat-bubble[aria-busy="true"], .chat-pending-description.sr-only');
-    },
-  );
-  it("offers Send now only on the newest sendable steer", () => {
-    renderSteer({ ...steerInput({ status: "available", tools: [] }), sendNow: true });
-    expectPresent('.chat-bubble[aria-busy="true"]');
-    expectPresent(".chat-group-footer .chat-steer-now button");
-    expectAbsent(".chat-steer-now [role=status]");
-  });
-  it("distinguishes a recovered correction from a queued turn opener", () => {
-    const input = (id: string) => ({
-      id,
-      runId: id,
-      state: "queued" as const,
-      acceptedAt: 1,
-      message: createUserMessage(id, {
-        __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${id}` },
-      }),
-    });
-    const first = input("current");
-    const correction = {
-      ...input("correction"),
-      steerNow: { status: "blocked" as const, tools: ["exec"] },
-    };
-    const next = input("next");
-    const lookup = createPendingSteerLookup([first, correction, next]);
-    expect(lookup?.(first.message)).toBeUndefined();
-    expect(lookup?.(correction.message)).toBe(correction);
-    expect(lookup?.(next.message)).toBeUndefined();
-  });
-  it("keeps the delivered user footer", () => {
-    const delivered = createUserMessage("Use the shorter approach.", {
-      __openclaw: { idempotencyKey: "send:user", seq: 3, steerTargetRunId: "active-run" },
-    });
-    renderGroupedMessage(delivered, "user", {
-      pendingSteer: createPendingSteerLookup([steerInput({ status: "blocked", tools: [] })]),
-      onRewind: vi.fn(),
-    });
-    expectPresent(".chat-group-footer .chat-group-footer-actions");
-    expectAbsent(".chat-steer-now");
-  });
-  it("offers Send now only for the newest eligible message even when a later one is blocked", () => {
-    const input = (id: string, acceptedAt: number, status: "available" | "blocked") => ({
-      ...steerInput({ status, tools: status === "blocked" ? ["exec"] : [] }),
-      id,
-      runId: `run-${id}`,
-      acceptedAt,
-    });
-    const inputs = [
-      input("a", 1, "available"),
-      input("b", 2, "available"),
-      input("c", 3, "blocked"),
-    ];
-    let lookup = createPendingSteerLookup(inputs);
-    const row = (id: string) => {
-      const steer = lookup?.({
-        role: "user",
-        content: "x",
-        id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${id}`,
-      });
-      expect(steer?.id).toBe(id);
-      return steer?.sendNow;
-    };
-    expect(row("a")).toBeUndefined();
-    expect(row("b")).toBe(true);
-    expect(row("c")).toBeUndefined();
-    lookup = createPendingSteerLookup(inputs, [
-      createUserMessage("Delivered", {
-        __openclaw: { idempotencyKey: "run-b:user", seq: 3, steerTargetRunId: "active-run" },
-      }),
-    ]);
-    expect(row("a")).toBe(true);
-  });
   function applyNotice(
     host: ReturnType<typeof createHost>,
     seq: number,
@@ -232,31 +119,30 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).toContain("Notice details");
   });
 
-  it("keeps a turn-opening message optimistic while acknowledgment is delayed", () => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    renderGroupedMessage(
-      createUserMessage("Slow", {
-        timestamp: 1_000,
-        __openclaw: { id: "slow", kind: "pending-send", state: "sending" },
-      }),
-      "user",
-    );
-    expectPresent(".chat-bubble");
-    expectAbsent('.chat-bubble[aria-busy="true"]', ".chat-pending-description");
-    vi.advanceTimersByTime(5_000);
-    flush();
-    expectAbsent(
-      ".chat-send-status",
-      '.chat-bubble[aria-busy="true"]',
-      ".chat-pending-description",
-    );
-    expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
-      new Date(1_000).toISOString(),
-    );
-  });
+  it.each(["sending", "waiting-model"] as const)(
+    "keeps a turn-opening message optimistic while %s is delayed",
+    (state) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      renderGroupedMessage(
+        createUserMessage("Slow", {
+          timestamp: 1_000,
+          __openclaw: { id: "slow", kind: "pending-send", state },
+        }),
+        "user",
+      );
+      expectPresent(".chat-bubble");
+      expectAbsent('.chat-bubble[aria-busy="true"]');
+      vi.advanceTimersByTime(5_000);
+      flush();
+      expectAbsent(".chat-send-status", '.chat-bubble[aria-busy="true"]');
+      expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
+        new Date(1_000).toISOString(),
+      );
+    },
+  );
 
   it("keeps a promptly acknowledged send quiet after the delay expires", () => {
     vi.useFakeTimers();
@@ -312,13 +198,6 @@ describe("grouped chat rendering", () => {
       discard: false,
     },
     {
-      state: "waiting-model",
-      label: "Applying session settings",
-      actionLabel: undefined,
-      retry: false,
-      discard: false,
-    },
-    {
       state: "waiting-idle",
       label: "Waiting to send",
       actionLabel: undefined,
@@ -369,7 +248,6 @@ describe("grouped chat rendering", () => {
       expect(status?.title).toBe("Delivery diagnostic");
       const announcement = requireElement('.chat-send-status [role="status"]', HTMLSpanElement);
       expect(announcement.textContent).toBe(label);
-      expect(announcement.getAttribute("aria-live")).toBe(state === "waiting-model" ? "off" : null);
       expect(announcement.querySelector("button")).toBeNull();
       expect(status?.textContent).not.toContain("unconfirmed");
       expectAbsent(".chat-group-timestamp");
@@ -663,6 +541,29 @@ describe("grouped chat rendering", () => {
     expect(notice?.textContent).toContain("second line");
     expect(notice?.querySelector("script")).toBeNull();
     expect(notice?.querySelector("img[onerror]")).toBeNull();
+  });
+
+  it("keeps omitted history in a single collapsed disclosure on a local turn", async () => {
+    const host = createHost({ chatRunId: "run-bounded" });
+    applyNotice(
+      host,
+      1,
+      {
+        phase: "context_bounded",
+        message: "⚠️ Continuing with bounded recent context.",
+      },
+      "run-bounded",
+      "compaction",
+    );
+    await loadNoticeContent.preload();
+    renderNotices(host, "run-bounded", "bounded-render-test");
+    await waitForSolid(() => expect(elements("details")).toHaveLength(1));
+    const disclosure = element("details");
+    expect(disclosure?.hasAttribute("open")).toBe(false);
+    expect(disclosure?.querySelector("summary")?.textContent).toContain(
+      "Only recent messages were available",
+    );
+    expect(disclosure?.textContent).toContain("Your full history is saved");
   });
 
   it("renders Codex guardian decisions and warnings in the transcript", async () => {

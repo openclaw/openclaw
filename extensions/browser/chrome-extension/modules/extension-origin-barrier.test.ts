@@ -223,6 +223,7 @@ describe("extension-origin resource boundary", () => {
       captureDebugger: h.owner.capture,
       captureAccess: h.policy.capture,
       requireAccessibleTab: h.policy.requireTab,
+      requireInputReceipt: h.policy.requireTab,
       requireNavigatedTab: h.policy.requireTab,
       attachDebugger: h.owner.attach,
       detachDebugger: h.owner.detach,

@@ -13,7 +13,7 @@ import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import "../../../components/tooltip.ts";
 import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
-import { redactLoginFailureError } from "../../../lib/connection-hints.ts";
+import { redactLoginFailureError } from "../../../lib/format-error.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -403,9 +403,7 @@ function ChatPaneHeaderChrome(
                           />
                         </Show>
                       </span>
-                      {props.savedConversation
-                        ? t("chat.savedConversation", { status: t(`connection.${kind()}`) })
-                        : t(`connection.${kind()}`)}
+                      {t(`connection.${kind()}`)}
                     </span>
                     <Show when={canRetryGatewayStatus(kind()) && props.gatewayStatus?.onRetry}>
                       <span class="chat-pane__connection-divider" aria-hidden="true" />

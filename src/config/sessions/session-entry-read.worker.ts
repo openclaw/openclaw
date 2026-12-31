@@ -6,14 +6,10 @@ import {
   needsSessionRowFallbackTitle,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -63,6 +59,7 @@ import type {
   SessionExactEntriesWorkerInput,
   SessionExactEntriesWorkerResult,
 } from "./session-entry-read.types.js";
+import { projectSessionRowEntry } from "./session-entry-snapshot-values.js";
 import { sessionMemberSharingFacts } from "./session-member-access-facts.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
 import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js";
@@ -74,6 +71,7 @@ import {
   type SessionRowFactsWorkerResult,
 } from "./session-transcript-worker.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 function selectsChildEntries(
   request: SessionExactEntriesWorkerInput,
@@ -472,7 +470,7 @@ export function readExactSessionEntriesWithLifecycle(
                 const placeholders = missingKeys.length
                   ? executeSqliteQuerySync(
                       database.db,
-                      getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+                      getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
                         .selectFrom("session_nodes as node")
                         .leftJoin("session_windows as window", (join) =>
                           join
@@ -648,7 +646,7 @@ export function readSessionRowDatabaseFacts(
                     }) ?? storedTranscript);
               const facts: SessionRowDatabaseFacts = {
                 sessionKey,
-                entry,
+                entry: projectSessionRowEntry(entry),
                 hasBoard:
                   selected.row.session_key === sessionKey && selected.row.board_present === 1,
                 transcriptPreview: transcript
@@ -689,7 +687,7 @@ export function readSessionRowDatabaseFacts(
           };
         };
         return withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
-          database.db.isTransaction ? read() : runSqliteReadSnapshotSync(database.db, read),
+          database.db.isTransaction ? read() : runOwnedReadSnapshotSync(database.db, read),
         );
       }),
     { ...request.database, env: request.env },

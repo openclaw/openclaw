@@ -14,6 +14,7 @@ import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
 import {
+  assertNotMacAppLoginItem,
   bootstrapLaunchAgentOrThrow,
   compareLaunchAgentDefinitionSync,
   isLaunchAgentEnabled,
@@ -33,6 +34,8 @@ import { waitForLaunchAgentUnloaded } from "./launchd-stop.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators, writeFormattedLines } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
+import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
+import { removeReconcileBackups } from "./service-stage.js";
 import type { GatewayServiceInstallArgs, GatewayServiceManageArgs } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -73,6 +76,9 @@ export async function uninstallLaunchAgent(
     await fs.rmdir(path.dirname(environmentFiles.envFile)).catch(() => undefined);
   }
   await clearLaunchAgentOperatorDisable(env);
+  await removeReconcileBackups(resolveLaunchAgentPlistPath(env));
+  const { stdoutPath } = resolveGatewaySupervisorLogPaths(env);
+  args.stdout.write(`${formatLine("Service log is not removed", stdoutPath)}\n`);
 }
 
 async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs, label: string) {
@@ -167,6 +173,7 @@ export async function installLaunchAgent(
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
+  await assertNotMacAppLoginItem(args.env);
   const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap, keepIdle } =
     await withGatewayServiceInstallationRecovery(
       async () => {

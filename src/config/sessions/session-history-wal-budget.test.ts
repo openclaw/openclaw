@@ -14,6 +14,7 @@ import {
   publishSqliteWalCheckpointObservation,
   type SqliteWalCheckpointSnapshot,
 } from "../../infra/sqlite-wal-checkpoint.js";
+import { createSqliteWalReclamationResult } from "../../infra/sqlite-wal-reclamation.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -513,6 +514,45 @@ it("reclaims newly freed pages after rewriting a protected current transcript", 
   ).toEqual({ current_session_id: scope.sessionId });
 });
 
+it.each(["copy", "reader", "expired"])(
+  "resumes bounded cold page reclamation only after a competing checkpoint (%s)",
+  async (kind) => {
+    const { options, database } = await fixture();
+    traffic(database).run(Buffer.alloc(128 * 1024), 1);
+    database.db.exec("DELETE FROM cache_entries WHERE scope = 'wal-proof'");
+    expect(database.walMaintenance.checkpoint()).toBe(true);
+    const checkpoint = database.walMaintenance.checkpointSnapshot!;
+    const free = () => Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count);
+    const before = free();
+    expect(before).toBeGreaterThan(8);
+    const reclaimPages = vi.fn(async (maxPages?: number) =>
+      database.walMaintenance.reclaimFreePages({ maxPages }),
+    );
+    reclaimPages.mockResolvedValueOnce({
+      ...createSqliteWalReclamationResult(),
+      checkpointCalls: 2,
+      checkpointIncomplete: 2,
+      checkpoint: {
+        ...checkpoint,
+        health: {
+          ...checkpoint.health,
+          state: "blocked",
+          logFrames: kind === "reader" ? 4 : -1,
+          checkpointedFrames: kind === "reader" ? 1 : -1,
+        },
+      },
+    });
+    const completed = await reclaimSqliteFreePages(options, undefined, {
+      reclaimPages,
+      maxElapsedMs: kind === "expired" ? 0 : 1_000,
+      maxPages: 8,
+    });
+    expect(completed).toBe(kind === "copy");
+    expect(reclaimPages).toHaveBeenCalledTimes(kind === "copy" ? 2 : 1);
+    expect(before - free()).toBe(kind === "copy" ? 8 : 0);
+  },
+);
+
 it("shares the checkpoint retry allowance between reclamation calls", async () => {
   const { options, database } = await fixture();
   const write = traffic(database);
@@ -609,3 +649,58 @@ it.each(["brief", "held"] as const)(
     }
   },
 );
+
+it("defers instead of parking when page cleanup stops at a blocked checkpoint", async () => {
+  const { options, database, storePath } = await fixture("empty");
+  const write = traffic(database);
+  write.run(Buffer.alloc(1024 * 1024, 65), 1);
+  database.db.exec("DELETE FROM cache_entries WHERE scope = 'wal-proof'");
+  expect(database.walMaintenance.checkpoint()).toBe(true);
+  const free = () => Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count);
+  const freeBefore = free();
+  expect(freeBefore).toBeGreaterThan(64);
+  const initial = await measureSessionPhysicalDiskUsage(storePath);
+  const maintenance = limit(initial.totalBytes - 512 * 1024);
+  const { kick } = budget(storePath, maintenance, options);
+  const reader = openNodeSqliteDatabase(database.path, { readOnly: true });
+  const databasePathKey = sqliteReaderDatabasePathKey(database.path);
+  let pinned = false;
+  const stop = onSqliteWalCheckpoint(({ databasePath, health }) => {
+    if (databasePath !== databasePathKey || pinned || health.state !== "complete") {
+      return;
+    }
+    if (free() < freeBefore) {
+      // A turn lands and a reader pins the log after cleanup freed its first pages.
+      pinned = true;
+      write.run(Buffer.of(1), 2);
+      reader.exec("BEGIN");
+      readTraffic(reader);
+      write.run(Buffer.of(2), 3);
+    }
+  });
+  try {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    await kick(now);
+    expect(pinned).toBe(true);
+    expect(free()).toBeLessThan(freeBefore);
+    expect(free()).toBeGreaterThan(0);
+    expect(warn).toHaveBeenLastCalledWith(
+      "session history disk budget deferred until a completed WAL checkpoint is observed",
+      expect.objectContaining({ reason: "checkpoint-incomplete" }),
+    );
+    reader.exec("ROLLBACK");
+    expect(database.walMaintenance.checkpoint()).toBe(true);
+    await kick(now);
+    expect(free()).toBe(0);
+    expect((await measureSessionPhysicalDiskUsage(storePath)).totalBytes).toBeLessThanOrEqual(
+      maintenance.maxDiskBytes!,
+    );
+  } finally {
+    stop();
+    if (reader.isTransaction) {
+      reader.exec("ROLLBACK");
+    }
+    reader.close();
+  }
+});

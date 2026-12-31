@@ -13,6 +13,13 @@ struct ChatTranscriptIconColumn: DynamicProperty {
 
 #if os(iOS)
 
+extension View {
+    func chatActionRow() -> some View {
+        self.padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+}
+
 /// Align every transcript tool to the first line, even when the title needs two lines.
 struct ChatToolRowLabel<Label: View>: View {
     let asset: String?

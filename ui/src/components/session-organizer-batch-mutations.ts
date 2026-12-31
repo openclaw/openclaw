@@ -21,6 +21,7 @@ import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
+import { notifyArchiveOutcome } from "./session-automation-outcome.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import { formatBatchSessionRemovalError } from "./session-workspace-recovery.runtime.ts";
 
@@ -35,13 +36,14 @@ export type SessionActionRow = Pick<
   | "label"
   | "pinned"
   | "archived"
-  | "active"
   | "category"
   | "sharingRole"
   | "sidebarParentKey"
   | "sidebarParentHidden"
   | "updatedAt"
 > & {
+  /** Archive targets only: archiving stops work running in it (the prompt warns). */
+  active?: boolean;
   gatewayHasActiveRun?: boolean;
   hasActiveRun?: boolean;
   hasActiveSubagentRun?: boolean;
@@ -172,8 +174,9 @@ export async function patchSessionRows(
       const result = await scope.sessions.patch(row.key, patch, {
         agentId: params.agentId,
         expectedSessionId: row.sessionId,
-        onConfirmed: () => {
-          if (patch.archived) {
+        onConfirmed: (receipt) => {
+          if (patch.archived && deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+            notifyArchiveOutcome(receipt.automationPause, row.hasAutomation);
             deps.pruneSidebarSessionEntry(row.key);
           }
         },
@@ -221,6 +224,12 @@ export async function patchSessionRows(
       const result = await scope.sessions.patchMany(params.targets, params.patch);
       if (!result || !deps.sessionData.isSessionMutationScopeCurrent(scope)) {
         return null;
+      }
+      if (patch.archived) {
+        notifyArchiveOutcome(
+          result.automationPause,
+          chunkRows.some((row, index) => row.hasAutomation && result.outcomes[index]?.ok),
+        );
       }
       dispatched.push({ rows: chunkRows, result });
     } catch (error) {

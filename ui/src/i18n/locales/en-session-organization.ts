@@ -1,7 +1,9 @@
 import type { TranslationMap } from "../lib/types.ts";
+import { registerSessionAutomationEnglish } from "./en-session-automation.ts";
 import { registerSessionOrganizationSharedEnglish } from "./en-session-organization-shared.ts";
 import { en } from "./en.ts";
 
+const automation = registerSessionAutomationEnglish.catalog.sessionsView;
 const sharedSessions = registerSessionOrganizationSharedEnglish.catalog.sessionsView;
 const sharedWorktrees = registerSessionOrganizationSharedEnglish.catalog.worktrees;
 
@@ -21,6 +23,18 @@ const enSessionOrganization = {
       "cleanup-failed": "cleanup failed",
     },
     draftCleanupFailed: en.sessionsView.draftCleanupFailed,
+    archiveAutomationSkipped: automation.archiveAutomationSkipped,
+    archiveAutomationUnknown: automation.archiveAutomationUnknown,
+    archiveAutomationEnabledOne: automation.archiveAutomationEnabledOne,
+    archiveAutomationEnabledMany: automation.archiveAutomationEnabledMany,
+    archiveAutomationUnknownOne: automation.archiveAutomationUnknownOne,
+    archiveAutomationUnknownMany: automation.archiveAutomationUnknownMany,
+    archiveAutomationChangedOne: automation.archiveAutomationChangedOne,
+    archiveAutomationChangedMany: automation.archiveAutomationChangedMany,
+    archiveAutomationDisabledOne: automation.archiveAutomationDisabledOne,
+    archiveAutomationDisabledMany: automation.archiveAutomationDisabledMany,
+    archiveAutomationPaused: automation.archiveAutomationPaused,
+    archiveAutomationCheck: automation.archiveAutomationCheck,
     title: sharedSessions.title,
     subtitle: sharedSessions.subtitle,
     store: "Store: {path}",
@@ -68,6 +82,7 @@ const enSessionOrganization = {
     transcriptSearchEmptyRecent:
       "No matching messages in recent history. Add a distinctive word to search older messages.",
     transcriptSearchMatches: "Message matches: {count}",
+    transcriptSearchOtherForks: "Also in other forks: {count}",
     transcriptSearchTruncated: "More matches may exist. Refine your search.",
     user: en.sessionsView.user,
     assistant: en.sessionsView.assistant,
@@ -115,7 +130,6 @@ const enSessionOrganization = {
     showChildSessions: en.sessionsView.showChildSessions,
     hideChildSessions: en.sessionsView.hideChildSessions,
     childSessions: en.sessionsView.childSessions,
-    showMoreChildren: en.sessionsView.showMoreChildren,
     pinned: "Pinned",
     unread: en.sessionsView.unread,
     incognito: en.sessionsView.incognito,
@@ -277,12 +291,16 @@ const enSessionOrganization = {
     loadMore: "Load more",
     filtersActive: "Filters, {count} active",
     person: "Person",
+    device: "Device",
+    allDevices: "All devices",
+    gatewayDevice: "Gateway",
+    noDevice: "No device",
     allGroups: "All groups",
     allPeople: "Everyone",
     sort: "Sort",
     subagentCountOne: "1 subagent",
     subagentCountOther: "{count} subagents",
-    viaChannel: "via {channel}",
+    viaChannel: sharedSessions.viaChannel,
     viaAutomation: "via automation",
     alsoShow: "Also show",
     globalSession: "Global session",

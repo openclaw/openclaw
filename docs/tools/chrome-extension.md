@@ -9,24 +9,18 @@ title: "Chrome Extension"
 
 # Chrome extension
 
-The OpenClaw Chrome extension lets the browser tool automate eligible tabs in your
-signed-in Chrome profile, without Chrome's blocking remote-debugging prompt. It has no
-chat. Its popup shows connection state, the access mode, a Pause/Allow action for the
-current tab, and a Settings link.
+The OpenClaw Chrome extension lets the browser tool use tabs in your signed-in Chrome,
+without Chrome's remote-debugging prompt. It has no chat. Its popup shows the connection
+state, the access mode, and a Pause/Allow action for the current tab.
 
 ## Requirements
 
 - Google Chrome, Chrome for Testing, or Chromium
 - OpenClaw, or an OpenClaw browser node, on the same machine as Chrome
-- For browsers other than Google Chrome on macOS, launch the browser at least once first
-- On Windows, the native bootstrap executable `OpenClaw.BrowserBootstrap.exe`. Setup finds
-  the packaged helper or the Windows companion installation; for a portable installation,
-  pass its absolute path with `--native-host-executable`
-
-On Windows, a missing or incompatible executable, unsafe ACLs, or a conflicting
-registration blocks setup; there is no script fallback. WSL/UNC paths and SSH loopback URLs
-do not count as local Windows. The standalone CLI and the Companion (managed-WSL mode) are
-separate setup modes.
+- A browser that you have started at least once, except Google Chrome on macOS
+- On Windows, the helper `OpenClaw.BrowserBootstrap.exe`. Setup finds it in the package or in
+  the Windows companion installation. For a portable installation, pass its absolute path with
+  `--native-host-executable`. WSL and UNC paths do not count as local Windows
 
 ## Install
 
@@ -43,20 +37,19 @@ openclaw browser extension install
   [OpenClaw from the Chrome Web Store](https://chromewebstore.google.com/detail/openclaw/kcdjddhmeafeomebliikmbpblkmkfoig).
 
 Use the Store link too if Chrome does not offer the install or you removed the extension
-before. OpenClaw never restarts Chrome or approves its permission prompt. Once enabled, the
-extension pairs on its own, with no key to copy.
+before. Once enabled, the extension pairs automatically.
 
-| Flag         | Effect                                                                                          |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `--no-store` | Skip the Store request. Copy the bundled extension to a stable directory and register the host. |
-| `--wait-ms`  | Change the bounded wait, for example `--wait-ms 60000`.                                         |
-| `--json`     | Report Store requests, Store discovery and approval, unpacked IDs, and native-host health.      |
+| Flag         | Effect                                                  |
+| ------------ | ------------------------------------------------------- |
+| `--no-store` | Skip the Store request and use the bundled extension.   |
+| `--wait-ms`  | Change how long to wait, for example `--wait-ms 60000`. |
+| `--json`     | Report the setup state as JSON.                         |
 
 For extension development, run `install --no-store` first. Then open `chrome://extensions`,
 enable **Developer mode**, click **Load unpacked**, and select the path printed by the
 command.
 
-Check the connection against the intended Gateway or browser node:
+Check the connection:
 
 ```bash
 openclaw browser --browser-profile chrome tabs
@@ -65,15 +58,14 @@ openclaw browser --browser-profile chrome tabs
 ### Desktop apps
 
 - **macOS app:** choose **Set up Chrome on this device** (also under **Dashboard → Settings →
-  This Mac → Browser**). It prepares this Mac, not the remote Gateway, and repairs a missing
-  local helper. **Refresh setup status** only checks. **Installed** can still mean that Chrome
-  needs you to enable the extension. Named app profiles need explicit setup.
-- **Tauri desktop app:** prepares the local helper at startup. Use **Set Up Chrome
-  Extension…** in the tray to retry and open the Store. Development builds need an existing
-  CLI.
+  This Mac → Browser**). It sets up this Mac, not a remote Gateway. **Installed** can still mean
+  that you must enable the extension in Chrome.
+- **Tauri desktop app:** setup runs at startup. Use **Set Up Chrome Extension…** in the tray to
+  retry and open the Store.
 - **Browser-based dashboard:** shows Store and setup-guide links.
 
-Remote-only desktop connections still need a browser node on the Chrome host.
+If the app only connects to a remote Gateway, you still need a browser node on the computer
+that runs Chrome.
 
 ## Shared setup controller
 
@@ -89,19 +81,15 @@ openclaw browser extension setup --action verify --browser-profile chrome --json
 | `install` | Prepare automatic local setup. Existing pairings and an opt-out stay intact.        |
 | `verify`  | Authenticate the local profile relay with the existing key. Does not start a relay. |
 
-Setup acts on the machine where the command runs. A TUI over SSH sets up the SSH host.
-
-Setup keeps the registered browser profile, state directory, and config file. To change the
-profile, use `setup --action install --browser-profile <name>`. Explicit `inspect` and
-`verify` must match the registered profile. If setup stops because the config differs, rerun
-it with the matching `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH`. On Windows, repair a
-removed or changed registration explicitly, for example
-`openclaw browser extension setup --action install --browser-profile work`.
+Setup acts on the machine where the command runs. To change the browser profile, use
+`setup --action install --browser-profile <name>`. If setup stops because the config differs,
+rerun it with the matching `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH`. On Windows, use the
+same `install` command to repair a removed or changed registration.
 
 The JSON result contains `action`, a `target` with `kind: "local-host"`, `phase`, `reason`,
 `installation`, `connection`, and `nextAction`. Pending or blocked results exit 0; command
-failures exit nonzero. `ready` means the relay has an authenticated extension, not that there
-are eligible tabs.
+failures exit nonzero. `ready` means the extension is connected, not that it can access any
+tabs.
 
 ## Use it
 
@@ -121,29 +109,23 @@ openclaw config set browser.defaultProfile chrome
 }
 ```
 
-Keep `openclaw gateway run` or the managed Gateway service running. The extension connects
-through the local Gateway's `/browser/extension` route, or to the relay on a browser node.
+Keep the Gateway or the browser node running.
 
 ### Standalone direct-loopback relay
 
-A pairing on `ws://127.0.0.1:<port>/extension` can run without a local Gateway or browser
-node. On macOS and Linux, the extension starts a standalone relay when it reconnects, at most
-once per minute. Conditions:
+On macOS and Linux, the extension can start its own relay when no local Gateway or browser
+node is running. Conditions:
 
 - Automatic setup is enabled.
-- The pairing uses the exact `127.0.0.1` host, not `localhost` or IPv6.
-- The port belongs to a current extension-driver profile in
+- The pairing is `ws://127.0.0.1:<port>/extension`, not `localhost`, IPv6, or a Gateway
+  `/browser/extension` pairing.
+- The port belongs to an extension profile in
   [`browser.profiles`](/gateway/config-browser-ui-desktop#browser), including `cdpPort` pins.
-- The pairing is not a Gateway `/browser/extension` or remote pairing.
 
-The relay exits after ten minutes without clients, or when an update replaces its
-installation; CDP clients must then reconnect.
-
-It accepts **v2 authentication only** unless
-[`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser) is
-set. The Gateway can join a running standalone relay when both run matching versions with the
-same profile, port, and key. Otherwise it reports an error. Stopping the Gateway leaves the
-relay running.
+The relay starts at most once per minute and exits after ten minutes without clients or after
+an update. CDP clients must then reconnect. It accepts
+[v2 and v3 clients](#relay-authentication-migration). Legacy authentication requires an explicit
+[`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser).
 
 ### Choose tab access
 
@@ -155,12 +137,9 @@ Change the mode in the extension's Settings page. Fresh automatic pairings use
 - **Selected tabs** exposes only tabs in the **OpenClaw** tab group. Move a tab into the group
   to grant access, or out to revoke it.
 
-Agent-created tabs stay in the OpenClaw group in either mode.
-
 Not available: incognito tabs, internal pages such as `chrome://` and `chrome-extension://`,
 existing blank tabs, and other tabs without a usable URL. `file://` access also needs Chrome's
-**Allow access to file URLs** setting. Service-worker bypass is refused; use a managed browser
-profile for it.
+**Allow access to file URLs** setting.
 
 If an error says the document changed, inspect the page before you retry. If tab creation
 fails, a tab can remain open that you must close manually.
@@ -193,24 +172,23 @@ openclaw browser extension status --json
 | `storeInstallRequests` | `requested` (verified OpenClaw request), `missing`, `foreign` (unrecognized), `invalid` (cannot be read or validated) |
 | `storeDiscovered`      | `enabled` and `awaitingApproval`, reported separately                                                                 |
 
-These values, and an `owned` native-host registration, do not prove a working connection. If an
-upgrade removed the registered files, rerun `openclaw browser extension install`.
+These values do not prove a working connection. If an upgrade removed the registered files,
+rerun `openclaw browser extension install`.
 
-Managed deployments can check registrations without reading Chrome profiles:
+If you keep several OpenClaw packages on one machine, check which ones Chrome still uses before
+you delete one:
 
 ```bash
 openclaw browser extension repair --dry-run --json
 ```
 
-Keep every package release listed in `retainedNativeHostPaths`. If `retentionSafe` is `false`,
-leave releases in place and report the warning. To move only the registrations of one retired
-package, run this from the replacement installation:
+Keep every release listed in `retainedNativeHostPaths`. If `retentionSafe` is `false`, do not
+delete any. To move the registrations of one old package, run this from the replacement
+installation:
 
 ```bash
 openclaw browser extension repair --from /path/to/old/package/dist/extensions/browser/native-host-entry.js --json
 ```
-
-A failed repair leaves the prior registration usable.
 
 | Command                                      | Removes                                                                                                                            |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -234,10 +212,10 @@ openclaw browser extension pair
 Treat the pairing string as a password. Do not log it.
 </Warning>
 
-Without options, the string targets the host-local `/extension` relay, which must be running or
-[startable by the extension](#standalone-direct-loopback-relay).
-`openclaw browser extension pair --local-gateway --json` returns the local Gateway route instead,
-for desktop helpers. It needs a local Gateway config and cannot be combined with `--gateway-url`.
+Without options, the string is for the relay on this machine, which must be running or
+[startable by the extension](#standalone-direct-loopback-relay). For the local Gateway route,
+use `openclaw browser extension pair --local-gateway --json`. You cannot combine it with
+`--gateway-url`.
 
 For a laptop with Chrome but no OpenClaw or browser node, pair directly to a remote Gateway:
 
@@ -249,30 +227,55 @@ openclaw browser extension pair \
 Non-loopback URLs require `wss://`, and the Gateway must expose the exact `/browser/extension`
 WebSocket path without a path-rewriting proxy prefix.
 
+## Relay authentication migration
+
+To move from relay authentication v2 to v3:
+
+1. Update OpenClaw and restart its services.
+2. Reload the updated Chrome extension.
+3. Update MCPorter, if you use it.
+
+With the local Gateway running, matching local pairings refresh automatically. Standalone and
+manual pairings can stay on v2, also when MCPorter uses v3.
+
+To upgrade a pairing manually, run the command for the saved URL path on the pairing host, then
+paste the result in Settings and choose **Pair manually**:
+
+- `/extension` (direct relay or tunnel): `openclaw browser extension pair --auth-version 3`
+- `/browser/extension` (Gateway): `openclaw browser extension pair --auth-version 3 --gateway-url wss://gateway.example.com`
+
+Add `--browser-profile <name>` after `openclaw browser` for named profiles. For tunnels, replace
+only the address before `/extension` with the local endpoint. If you change the address, you get
+a new connection and lose the tab access mode.
+
+If MCPorter asks you to retire an old connection, finish active Chrome calls, run
+`mcporter daemon stop`, and retry.
+
 ## External CDP clients
 
-The relay supports Browser Relay Authentication v2 clients such as mcporter. They share the same
-tabs as OpenClaw, so navigation by one client can invalidate another client's refs. Print the
-endpoint metadata, without secrets:
+External clients such as MCPorter share tabs with OpenClaw, so navigation by one client can
+invalidate the other's refs. Print the endpoint, without secrets:
 
 ```bash
 openclaw browser extension cdp
 openclaw browser extension cdp --json
+openclaw browser extension cdp --json --auth-version 3
 ```
 
-`cdp --legacy-bearer` prints the legacy credential for clients that cannot use v2. It works only
-while `browser.extensionRelay.allowLegacyAuth=true`.
+JSON output uses v2 by default. With `--auth-version 3`, an older relay still reports
+`servingAuthVersion: 2`.
 
-- Use distinct Runtime binding names when clients need separate context selection.
-- Fetch interception has one owner per target. Competing requests return an error.
-- Pause-on-attach is shared across clients; the latest update wins.
-- Pages Chrome refuses to debug, such as the Chrome Web Store, are left out of tab lists.
+`cdp --legacy-bearer` prints the legacy credential for clients that cannot use v2 or v3. It works
+only while `browser.extensionRelay.allowLegacyAuth=true`.
+
+- Only one client can intercept requests in a tab. Competing requests return an error.
+- Clients share pause-on-attach; the latest change wins. Use distinct Runtime binding names.
+- Pages Chrome refuses to debug, such as the Chrome Web Store, are not listed.
 - After a dropped connection, take a fresh snapshot before you use refs. Failed commands are not
-  replayed. If a detach error keeps a tab from reattaching, restore Chrome access, then retry or
-  **Disconnect**.
+  repeated.
 
-Keep both the extension and OpenClaw current. Replacing the relay key disconnects its clients:
-re-pair the extension and reconnect them. For a suspected compromise, follow
+Replacing the relay key disconnects its clients: pair the extension again and reconnect them. For a
+suspected compromise, follow
 [Operator incident response](/gateway/security/operator-incident-response).
 
 ## Permissions
@@ -283,25 +286,19 @@ re-pair the extension and reconnect them. For a suspected compromise, follow
 - `alarms`: retry relay and setup connections.
 - `nativeMessaging`: request a local pairing or wake its relay.
 
-It does not request `activeTab`, `contextMenus`, `scripting`, or `sidePanel`.
-
 ## Native bootstrap security
 
-The native host is `ai.openclaw.browser_bootstrap`. It answers one request, then exits.
+Chrome starts the OpenClaw helper `ai.openclaw.browser_bootstrap` to pair the extension or wake
+its relay. The helper answers one request, then exits.
 
-- It accepts two requests: `{v:1, op:"bootstrap", nonce}` and
-  `{v:1, op:"ensure_relay", nonce, relayPort}`, up to 4 KiB each. A request cannot supply a host,
-  executable path, or credential.
-- It checks the caller against the installed manifest, which allows the official Store extension
-  and approved OpenClaw-owned development paths.
-- Pairing keys never appear in launcher arguments, manifests, status JSON, or diagnostics. The
-  per-host key is never sent during v2 authentication, which uses connection-bound HMAC proofs.
-- On POSIX, the launcher and manifest directory has mode `0700`, and manifests and the key file
-  have mode `0600`. Symlinks, foreign ownership, and unsafe modes are rejected. Windows uses its
-  ACL policy.
+- It accepts only the official Store extension and approved OpenClaw development paths.
+- A request cannot supply a host, executable path, or credential.
+- Pairing keys stay on the machine and never appear in manifests, status JSON, or diagnostics.
+- On macOS and Linux, its directory has mode `0700`, and manifests and the key file have mode
+  `0600`. Symlinks, foreign ownership, and unsafe modes are rejected. Windows uses ACLs.
 
-Install the Store build for normal use. Only load unpacked copies you trust: a key-matched
-unpacked build gets the same identity and native-host access.
+Only load unpacked copies you trust: they can get the same identity and access as the Store
+build.
 
 ## Troubleshooting
 
@@ -328,4 +325,8 @@ openclaw doctor
   [standalone relay conditions](#standalone-direct-loopback-relay), wait one minute, then run
   browser doctor.
 
-See [Browser](/tools/browser) for the full profile model.
+## Related
+
+- [Browser profiles](/tools/browser/profiles)
+- [`openclaw browser`](/cli/browser)
+- [Browser troubleshooting](/tools/browser/troubleshooting)

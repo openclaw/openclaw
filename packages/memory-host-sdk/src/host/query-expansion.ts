@@ -570,6 +570,8 @@ function isValidKeyword(token: string): boolean {
   );
 }
 
+const HAN_IDEOGRAPH = /\p{Unified_Ideograph}/u;
+
 export function extractKeywords(
   query: string,
   opts?: { ftsTokenizer?: "unicode61" | "trigram" },
@@ -582,24 +584,23 @@ export function extractKeywords(
 
   for (const segment of segments) {
     const japanese = /[\u3040-\u30ff]/.test(segment);
-    if (japanese || /[\u4e00-\u9fff]/.test(segment)) {
+    if (japanese || HAN_IDEOGRAPH.test(segment)) {
       const parts =
-        segment.match(
-          japanese
-            ? /[a-z0-9_]+|[\u30a0-\u30ffー]+|[\u4e00-\u9fff]+|[\u3040-\u309f]{2,}/g
-            : /[a-z0-9_]+|[\u4e00-\u9fff]+/g,
-        ) ?? [];
+        segment.match(/[a-z0-9_]+|[\u30a0-\u30ff]+|\p{Unified_Ideograph}+|[\u3040-\u309f]{2,}/gu) ??
+        [];
       for (const part of parts) {
-        const han = /^[\u4e00-\u9fff]+$/.test(part);
-        if (!japanese && han && !useTrigram) {
-          tokens.push(...Array.from(part));
-        } else {
+        if (useTrigram || !HAN_IDEOGRAPH.test(part)) {
           tokens.push(part);
+          continue;
         }
-        if (han && !useTrigram) {
-          for (let i = 0; i < part.length - 1; i++) {
-            tokens.push(part.slice(i, i + 2));
-          }
+        const characters = Array.from(part);
+        if (japanese) {
+          tokens.push(part);
+        } else {
+          tokens.push(...characters);
+        }
+        for (let i = 1; i < characters.length; i++) {
+          tokens.push(characters[i - 1]! + characters[i]!);
         }
       }
     } else if (/[\uac00-\ud7af\u3131-\u3163]/.test(segment)) {

@@ -192,21 +192,24 @@ export async function downloadMSTeamsAttachments(params: {
       );
     });
   const maxInlineBytes = params.maxBytes;
-  candidates.push(
-    ...extractInlineImageReferences(list).map((candidate): DownloadCandidate => {
-      if (candidate.kind === "url") {
-        return {
-          kind: "remote",
-          mediaKind: "image",
-          url: candidate.url,
-          fileHint: candidate.fileHint,
-          contentTypeHint: candidate.contentType,
-          sourceId: candidate.sourceId,
-        };
-      }
-      return Object.assign(candidate, { mediaKind: "image" as const });
-    }),
-  );
+  const inlineCopyUrls = new Map<string, string[]>();
+  for (const candidate of extractInlineImageReferences(list)) {
+    if (candidate.kind !== "url") {
+      candidates.push(Object.assign(candidate, { mediaKind: "image" as const }));
+    } else if (candidate.nativeUrl) {
+      const copies = inlineCopyUrls.get(candidate.nativeUrl) ?? [];
+      inlineCopyUrls.set(candidate.nativeUrl, [...copies, candidate.url]);
+    } else {
+      candidates.push({
+        kind: "remote",
+        mediaKind: "image",
+        url: candidate.url,
+        fileHint: candidate.fileHint,
+        contentTypeHint: candidate.contentType,
+        sourceId: candidate.sourceId,
+      });
+    }
+  }
   for (const sourceId of resolveUnrepresentedHtmlAttachmentIds(list)) {
     candidates.push({
       kind: "unavailable",
@@ -358,7 +361,13 @@ export async function downloadMSTeamsAttachments(params: {
   };
   const out: MSTeamsInboundMedia[] = [];
   for (const candidate of candidates) {
-    const media = (await downloadCandidate(candidate)) ?? { kind: candidate.mediaKind };
+    let downloaded = await downloadCandidate(candidate);
+    if (candidate.kind === "remote") {
+      for (const url of inlineCopyUrls.get(candidate.url) ?? []) {
+        downloaded ??= await downloadCandidate({ ...candidate, url });
+      }
+    }
+    const media = downloaded ?? { kind: candidate.mediaKind };
     out.push(candidate.sourceId ? { ...media, sourceId: candidate.sourceId } : media);
   }
   return out;

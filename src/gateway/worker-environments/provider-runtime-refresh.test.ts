@@ -53,6 +53,7 @@ describe("worker environment runtime upgrades", () => {
     state: "idle" | "attached" = "attached",
     bootstrapReceipt: WorkerAdmissionHandshake = support.BOOTSTRAP_RECEIPT,
     targetReceipt: WorkerAdmissionHandshake = currentReceipt,
+    providerId = "fake",
   ) {
     const environmentId = "worker-runtime-upgrade";
     type Transition = Parameters<typeof testState.store.transition>[0];
@@ -64,7 +65,7 @@ describe("worker environment runtime upgrades", () => {
     const node = transport === "node";
     await testState.store.createIntent({
       environmentId,
-      providerId: "fake",
+      providerId,
       profileId: "development",
       profileSnapshot: { settings: { region: "test", desktop: true } },
       provisionOperationId: `provision:${environmentId}`,
@@ -150,6 +151,7 @@ describe("worker environment runtime upgrades", () => {
       });
       const service = support.createService(
         support.createProvider({
+          id: providerId,
           supportedExecutionModes: ["worker-turn", "remote-exec"],
           ...provider,
         }),
@@ -213,6 +215,15 @@ describe("worker environment runtime upgrades", () => {
       expect(h.readEnvironment()).toEqual({ ...previous, sharedHost: false });
     },
   );
+
+  it("leaves a paired device on its recorded build after a Gateway update", async () => {
+    const h = await setupUpgrade("node", "attached", undefined, undefined, "device");
+    await h.service.reconcileOnce();
+    expect(testState.prepareInstallation).not.toHaveBeenCalled();
+    expect(h.ensureNodeWorkerBundle).not.toHaveBeenCalled();
+    expect(h.events).toEqual([]);
+    h.expectRetained({ bootstrapReceipt: h.environment.bootstrapReceipt, lastError: null });
+  });
 
   it("does not rotate a matching node credential while nodes are off", async () => {
     switches.nodes = false;
@@ -433,25 +444,21 @@ describe("worker environment runtime upgrades", () => {
               }),
             ],
       );
-      await gitInit(testState.root);
-      const fixture = await createHarness(testState.stateDb, restarted.placements, {
-        workspacePath: testState.root,
-      });
       const openWorkspace = async () => {
         expect(h.events).toEqual(unchanged ? [] : ["stopped", "installed"]);
         return {
-          ...fixture.tunnelHandle(h.environment.ownerEpoch),
+          ...recovery.tunnelHandle(h.environment.ownerEpoch),
           environmentId: h.environment.environmentId,
         };
       };
       vi.spyOn(h.tunnelManager, "start").mockImplementation(openWorkspace);
       vi.mocked(h.nodeTunnelManager.start).mockImplementation(openWorkspace);
       h.destroy.mockImplementation(async () => {
-        expect(fixture.log).toContain("workspace:verify-local");
+        expect(recovery.log).toContain("workspace:verify-local");
         expect(await restarted.placements.listPendingWorkspaceResultsAsync()).toMatchObject([
           { workspaceAcceptedAtMs: expect.any(Number) },
         ]);
-        fixture.log.push("provider:release");
+        recovery.log.push("provider:release");
       });
       const publicationAuthority: boolean[] = [];
       const unsubscribe = sessionChanges.subscribeFacts(() => {
@@ -497,7 +504,7 @@ describe("worker environment runtime upgrades", () => {
                 support.assistantEvent(identity, "recovery cannot execute"),
               ),
             ).resolves.toEqual({ ok: false, closeReason: "placement-mismatch" });
-            fixture.log.push("worker-authority:denied-before-io");
+            recovery.log.push("worker-authority:denied-before-io");
           }
           await reconcileEnvironment(environmentId);
         },
@@ -519,7 +526,7 @@ describe("worker environment runtime upgrades", () => {
         expect(restarted.placements.get(REQUEST.sessionId)).toMatchObject({
           state: "reclaimed",
           turnClaim: null,
-          workspaceBaseManifestRef: fixture.reconciledManifestRef,
+          workspaceBaseManifestRef: recovery.reconciledManifestRef,
         });
         expect(await restarted.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
       } finally {

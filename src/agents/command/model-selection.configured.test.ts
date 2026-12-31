@@ -178,6 +178,7 @@ function createFixture(options: { manifestOwner?: boolean; sessionKey?: string }
   };
   return {
     cfg,
+    workspaceDir,
     defaults,
     custom,
     store,
@@ -535,6 +536,10 @@ describe("command selection with configured model facts", () => {
     expect(selected).toMatchObject(expectedRoute("manual"));
     expect(
       resolveCommandAuthProfileSelection({
+        cfg: fixture.cfg,
+        workspaceDir: fixture.workspaceDir,
+        providerOverride: selected.provider,
+        authProfileProvider: selected.providerForAuthProfileValidation,
         sessionEntry: selected.sessionEntryForAttempt,
         configuredAuthProfileId: "custom:default",
       }),
@@ -802,4 +807,32 @@ describe("command selection with session routing", () => {
       expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["strict explicit turn", { thinkOnce: "off" as const, isSubagentLane: false }, true],
+    ["persisted default turn", { isSubagentLane: false }, undefined],
+    ["subagent spawn turn", { thinkOnce: "off" as const, isSubagentLane: true }, undefined],
+    [
+      "normalized explicit turn",
+      {
+        thinkOnce: "off" as const,
+        isSubagentLane: false,
+        opts: { message: "hello", allowModelOverride: false, normalizeThinkingLevelOverride: true },
+      },
+      undefined,
+    ],
+    [
+      "closest explicit turn",
+      {
+        thinkOnce: "off" as const,
+        isSubagentLane: false,
+        opts: { message: "hello", allowModelOverride: false, thinkingOnceClosest: true },
+      },
+      undefined,
+    ],
+  ])("sets strictPrimaryThinking only for %s", async (_label, overrides, expected) => {
+    const fixture = createFixture();
+    const selected = await fixture.select(overrides);
+    expect(selected.strictPrimaryThinking).toBe(expected);
+  });
 });

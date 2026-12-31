@@ -1,10 +1,13 @@
 import { createMemo, createUniqueId, For, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
+import { registerModelPickerEnglish } from "../../../i18n/locales/en-model-picker.ts";
 import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatModelPickerOption } from "./chat-model-picker-options.ts";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
+
+registerEnglishCatalog(registerModelPickerEnglish);
 
 export const modelRuntimeId = (option: ChatModelPickerOption) =>
   option.agentRuntimeId ??
@@ -32,7 +35,9 @@ function ChatModelRuntimeControl(props: {
 }) {
   const infoId = createUniqueId();
   let info: PopoverHandle | undefined;
-  const runtimes = createMemo(() => [...new Set(props.options.map(modelRuntimeId))]);
+  const runtimes = createMemo(() => [
+    ...new Set(props.options.map(modelRuntimeId)).add(props.selected),
+  ]);
   const presentation = (runtime: string | null) =>
     runtime === null
       ? { label: t("chat.modelControls.default"), detail: undefined }
@@ -45,13 +50,13 @@ function ChatModelRuntimeControl(props: {
     );
   const blocked = (runtime: string | null) => {
     const entry = option(runtime);
-    return (
-      !entry ||
-      Boolean(
-        entry.disabled &&
-        entry.unavailableReason !== "missing-auth" &&
-        entry.unavailableReason !== "auth-failed",
-      )
+    if (!entry) {
+      return runtime !== props.selected;
+    }
+    return Boolean(
+      entry.disabled &&
+      entry.unavailableReason !== "missing-auth" &&
+      entry.unavailableReason !== "auth-failed",
     );
   };
   return (
@@ -127,7 +132,7 @@ function ChatModelRuntimeControl(props: {
                 aria-disabled={props.disabled || blocked(runtime) ? "true" : "false"}
                 onClick={(event) => {
                   event.stopPropagation();
-                  if (!props.disabled && !blocked(runtime)) {
+                  if (!props.disabled && runtime !== props.selected && !blocked(runtime)) {
                     props.onSelect(runtime, option(runtime));
                   }
                 }}

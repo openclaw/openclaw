@@ -450,7 +450,6 @@ describe("sidebar rail pin menu", () => {
       const { menus, disposeMenus } = createRoot((disposeRoot) => ({
         menus: createSidebarMenus({
           host,
-          element: pins,
           commit: () => Promise.resolve(true),
         }),
         disposeMenus: disposeRoot,

@@ -53,8 +53,9 @@ export type PersonalGitHubSessionAction = PersonalGitHubAction & {
   agentId: string;
   lifecycleRevision: string | null;
 };
-export type PersonalGitHubSessionActionV2 = PersonalGitHubSessionAction &
-  Pick<
+export type PersonalGitHubSessionActionV2 = PersonalGitHubSessionAction & {
+  requireConfirmation?: boolean;
+} & Pick<
     GitHubPublicationRequesterV2,
     "version" | "signal" | "prepareSource" | "prepareDispatchCredential"
   >;
@@ -440,7 +441,9 @@ export function createPersonalGitHubPublicationCoordinator(
         } finally {
           await source.release();
         }
-        return await execute(action, accepted, workspace);
+        return action.requireConfirmation
+          ? (await status(accepted, action, action)).result
+          : await execute(action, accepted, workspace);
       });
     },
     async personalStatusAsync(

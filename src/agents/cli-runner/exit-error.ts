@@ -1,5 +1,8 @@
+import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../shared/provider-run-failure-shape.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import type { CliOutput } from "../cli-output-contracts.js";
 import { extractCliErrorMessage } from "../cli-output.js";
@@ -7,8 +10,10 @@ import {
   coerceToFailoverError,
   FailoverError,
   isFailoverError,
+  resolveFailoverReasonFromError,
   resolveFailoverStatus,
 } from "../failover-error.js";
+import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { readCliExitUsage, withCliExitUsage } from "./exit-usage.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -30,13 +35,26 @@ export function createCliFailoverError(
   message: string,
   reason: FailoverError["reason"],
   context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane">,
-  options?: Pick<FailoverError, "cause" | "cliTimeout" | "code" | "timeout">,
+  options?: Pick<FailoverError, "cause" | "cliTimeout" | "code" | "timeout" | "rawError">,
 ): FailoverError {
+  const nowMs = Date.now();
+  const claudeLimit = reason === "rate_limit" && context.provider === "claude-cli";
+  const rawError = options?.rawError ?? message;
+  // Anchor relative delays before another fallback can move the retry time.
+  const retryAfterMs = reason === "rate_limit" ? resolveRetryAfterMs(rawError, nowMs) : undefined;
+  const resetAt = retryAfterMs === undefined ? undefined : nowMs + retryAfterMs;
+  const window = claudeLimit ? readStandaloneClaudeLimitReset(rawError) : undefined;
   return new FailoverError(message, {
+    rateLimitResetAt: isFutureDateTimestampMs(resetAt, { nowMs }) ? resetAt : undefined,
     reason,
     ...context,
     status: resolveFailoverStatus(reason),
     ...options,
+    code:
+      options?.code ??
+      ((window?.kind ?? window?.plan)?.toLowerCase() === "5-hour"
+        ? CLAUDE_FIVE_HOUR_LIMIT_CODE
+        : undefined),
   });
 }
 
@@ -134,9 +152,17 @@ export function createCliExitFailoverError(params: CliExitFailoverErrorParams): 
   if (resumeAtError) {
     return resumeAtError;
   }
-  const classified = [structuredError, ...candidates]
-    .flatMap((candidate) => (candidate ? [coerceToFailoverError(candidate, params.context)] : []))
-    .find((error) => error !== null);
+  let classified: { message: string; reason: FailoverError["reason"] } | undefined;
+  for (const candidate of [structuredError, ...candidates]) {
+    if (!candidate) {
+      continue;
+    }
+    const reason = resolveFailoverReasonFromError(candidate, params.context.provider);
+    if (reason) {
+      classified = { message: candidate, reason };
+      break;
+    }
+  }
   const message = structuredError || classified?.message || candidates[0] || "CLI failed.";
   const reason = classified?.reason ?? "unknown";
   const code =

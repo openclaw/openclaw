@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import {
+  type AgentProfileV2Resolved,
   parseAgentProfileV2Yaml,
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
@@ -8,6 +9,7 @@ import { assert, describe, expect, it } from "vitest";
 import { resolveCodeModeConfig } from "./code-mode-runtime.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
+import type { ModelProfileContext } from "./model-profile.types.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./model-profiles/plugin-bindings.generated.js";
@@ -21,6 +23,30 @@ const selectedContext = {
   canonicalModelId: "model",
   wireModelId: "scoped/Model-01",
 } as const;
+
+function chatContext(providerId: string, canonicalModelId: string, wireModelId = canonicalModelId) {
+  return { ...selectedContext, providerId, canonicalModelId, wireModelId };
+}
+
+function expectReasoningOrigin(resolved: AgentProfileV2Resolved, profileId: string) {
+  expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+    profileId,
+    packIdentity: "openclaw/built-in",
+    inherited: false,
+  });
+}
+
+function expectReasoningLeaf(resolved: AgentProfileV2Resolved, profileId: string, level: string) {
+  expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual([baseProfileId, profileId]);
+  expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+  expectReasoningOrigin(resolved, profileId);
+}
+
+function expectBaseProfiles(contexts: ModelProfileContext<"chat">[]) {
+  for (const context of contexts) {
+    expect(resolveBuiltInModelProfile(context).resolved.profileId).toBe(baseProfileId);
+  }
+}
 
 function fixtureProfile(
   name: string,
@@ -153,25 +179,13 @@ describe("OpenClaw model profiles", () => {
   it("binds the authored Opus 5.5 default only to embedded Anthropic chat", () => {
     const profileId = "openclaw/anthropic-opus-5-5";
     const context = {
-      ...selectedContext,
-      providerId: "anthropic",
-      canonicalModelId: "claude-opus-5-5",
-      wireModelId: "claude-opus-5-5",
+      ...chatContext("anthropic", "claude-opus-5-5"),
       classes: ["openclaw:anthropic-opus-5-5"],
     };
     const { resolved } = resolveBuiltInModelProfile(context);
     expect(resolved.profileId).toBe(profileId);
     expect(resolved.selection.source).toBe("class");
-    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
-      baseProfileId,
-      profileId,
-    ]);
-    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "medium" });
-    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId,
-      packIdentity: "openclaw/built-in",
-      inherited: false,
-    });
+    expectReasoningLeaf(resolved, profileId, "medium");
     expect(
       resolveBuiltInModelProfile({ ...context, runtime: "claude-cli" }).resolved.profileId,
     ).toBe(baseProfileId);
@@ -204,22 +218,11 @@ describe("OpenClaw model profiles", () => {
         ([resource]) => `${resource.metadata.namespace}/${resource.metadata.name}` === profileId,
       )?.[0];
       assert(profile, `Missing profile ${profileId}`);
-      const context = {
-        ...selectedContext,
-        providerId: "deepseek",
-        canonicalModelId: modelId,
-        wireModelId: modelId,
-      };
+      const context = chatContext("deepseek", modelId);
       const { resolved } = resolveBuiltInModelProfile(context);
       expect(resolved.profileId).toBe(profileId);
       expect(resolved.selection.source).toBe("model");
-      expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual([baseProfileId, profileId]);
-      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
-      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-        profileId,
-        packIdentity: "openclaw/built-in",
-        inherited: false,
-      });
+      expectReasoningLeaf(resolved, profileId, "high");
       for (const other of [
         { providerId: "openrouter" },
         { canonicalModelId: "deepseek-v4-flash-vision" },
@@ -263,19 +266,12 @@ describe("OpenClaw model profiles", () => {
   );
 
   it("selects canonical DeepSeek V4 Pro even with Flash on the wire", () => {
-    const { resolved } = resolveBuiltInModelProfile({
-      ...selectedContext,
-      providerId: "deepseek",
-      canonicalModelId: "deepseek-v4-pro",
-      wireModelId: "deepseek-v4-flash",
-    });
+    const { resolved } = resolveBuiltInModelProfile(
+      chatContext("deepseek", "deepseek-v4-pro", "deepseek-v4-flash"),
+    );
     expect(resolved.profileId).toBe("openclaw/deepseek-v4-pro");
     expect(resolved.selection.source).toBe("model");
-    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId: "openclaw/deepseek-v4-pro",
-      packIdentity: "openclaw/built-in",
-      inherited: false,
-    });
+    expectReasoningOrigin(resolved, "openclaw/deepseek-v4-pro");
   });
 
   it.each([
@@ -286,25 +282,13 @@ describe("OpenClaw model profiles", () => {
     ({ family, level }) => {
       const profileId = `openclaw/anthropic-${family}-5-5`;
       const context = {
-        ...selectedContext,
-        providerId: "anthropic",
-        canonicalModelId: `claude-${family}-5-5`,
-        wireModelId: `claude-${family}-5-5`,
+        ...chatContext("anthropic", `claude-${family}-5-5`),
         classes: [`openclaw:anthropic-${family}-5-5`],
       };
       const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
       expect(resolved.profileId).toBe(profileId);
       expect(resolved.selection.source).toBe("class");
-      expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
-        baseProfileId,
-        profileId,
-      ]);
-      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
-      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-        profileId,
-        packIdentity: "openclaw/built-in",
-        inherited: false,
-      });
+      expectReasoningLeaf(resolved, profileId, level);
       expect(toolSearch.defaults).toMatchObject({
         enabled: true,
         searchDefaultLimit: 8,
@@ -315,13 +299,11 @@ describe("OpenClaw model profiles", () => {
         kind: "base",
         inherited: true,
       });
-      for (const other of [
+      expectBaseProfiles([
         { ...context, runtime: "claude-cli" },
         { ...context, providerId: "amazon-bedrock" },
         { ...context, classes: [] },
-      ]) {
-        expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
-      }
+      ]);
     },
   );
 
@@ -342,24 +324,17 @@ describe("OpenClaw model profiles", () => {
     "nemotron-3-super",
     "nemotron-3-ultra",
   ])("limits the %s thinking preference to embedded Ollama Cloud", (modelId) => {
-    const context = {
-      ...selectedContext,
-      providerId: "ollama-cloud",
-      canonicalModelId: modelId,
-      wireModelId: modelId,
-    };
+    const context = chatContext("ollama-cloud", modelId);
     const { resolved } = resolveBuiltInModelProfile(context);
     expect(resolved.profileId).toBe("openclaw/ollama-cloud-thinking");
     expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("off");
     expect(resolved.selection.source).toBe("model");
-    for (const other of [
+    expectBaseProfiles([
       { ...context, providerId: "ollama" },
       { ...context, canonicalModelId: modelId + "-preview" },
       { ...context, canonicalModelId: "mistral-large-3:675b" },
       { ...context, runtime: "native-fixture" },
-    ]) {
-      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
-    }
+    ]);
   });
 
   it.each([
@@ -377,26 +352,12 @@ describe("OpenClaw model profiles", () => {
   ])(
     "binds the authored $modelId default only to its exact Z.AI model",
     ({ modelId, profileId, level }) => {
-      const context = {
-        ...selectedContext,
-        providerId: "zai",
-        canonicalModelId: modelId,
-        wireModelId: "proxy/selected-glm",
-      };
+      const context = chatContext("zai", modelId, "proxy/selected-glm");
       const { resolved } = resolveBuiltInModelProfile(context);
       expect(resolved.profileId).toBe(profileId);
       expect(resolved.selection.source).toBe("model");
-      expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
-        baseProfileId,
-        profileId,
-      ]);
-      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
-      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-        profileId,
-        packIdentity: "openclaw/built-in",
-        inherited: false,
-      });
-      for (const other of [
+      expectReasoningLeaf(resolved, profileId, level);
+      expectBaseProfiles([
         {
           ...context,
           canonicalModelId: modelId === "glm-5.3" ? "glm-5.3-flash-next" : `${modelId}-flash`,
@@ -405,89 +366,50 @@ describe("OpenClaw model profiles", () => {
         { ...context, canonicalModelId: "glm-5.5" },
         { ...context, providerId: "openrouter" },
         { ...context, runtime: "native-fixture" },
-      ]) {
-        expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
-      }
+      ]);
     },
   );
 
   it("binds only the direct embedded MiniMax M3.1 Flash profile by canonical identity", () => {
     const profileId = "openclaw/minimax-m31-flash";
-    const context = {
-      ...selectedContext,
-      providerId: "minimax",
-      canonicalModelId: "MiniMax-M3.1-Flash",
-      wireModelId: "proxy/selected-flash",
-    };
+    const context = chatContext("minimax", "MiniMax-M3.1-Flash", "proxy/selected-flash");
     const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
     expect(resolved.profileId).toBe(profileId);
     expect(resolved.selection.source).toBe("model");
-    expect(resolved.ancestry.map((ancestor) => ancestor.profileId)).toEqual([
-      baseProfileId,
-      profileId,
-    ]);
-    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "max" });
-    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId,
-      packIdentity: "openclaw/built-in",
-      inherited: false,
-    });
+    expectReasoningLeaf(resolved, profileId, "max");
     expect(toolSearch.defaults).toMatchObject({ searchDefaultLimit: 8, maxSearchLimit: 20 });
     expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
       profileId: baseProfileId,
       inherited: true,
     });
-    for (const other of [
+    expectBaseProfiles([
       { ...context, providerId: "minimax-portal" },
       { ...context, runtime: "codex" },
       { ...context, canonicalModelId: "MiniMax-M3.1-Flash-Preview" },
       { ...context, canonicalModelId: "MiniMax-M3-preview" },
       { ...context, canonicalModelId: "minimax-m3.1-flash" },
-    ]) {
-      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
-    }
+    ]);
   });
 
   it("binds the direct MiniMax M3 even when its wire identity is shared with Flash", () => {
-    const { resolved } = resolveBuiltInModelProfile({
-      ...selectedContext,
-      providerId: "minimax",
-      canonicalModelId: "MiniMax-M3",
-      wireModelId: "proxy/selected-flash",
-    });
+    const { resolved } = resolveBuiltInModelProfile(
+      chatContext("minimax", "MiniMax-M3", "proxy/selected-flash"),
+    );
     expect(resolved.profileId).toBe("openclaw/minimax-m3");
     expect(resolved.selection.source).toBe("model");
     expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "adaptive" });
-    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId: "openclaw/minimax-m3",
-      packIdentity: "openclaw/built-in",
-      inherited: false,
-    });
+    expectReasoningOrigin(resolved, "openclaw/minimax-m3");
   });
 
   it.each(["flash", "max"])(
     "binds Qwen 3.8 %s separately for direct and Token Plan canonical identities",
     (variant) => {
       const profileId = `openclaw/qwen-3-8-${variant}`;
-      const context = {
-        ...selectedContext,
-        providerId: "qwen",
-        canonicalModelId: `qwen3.8-${variant}`,
-        wireModelId: "proxy/selected-qwen",
-      };
+      const context = chatContext("qwen", `qwen3.8-${variant}`, "proxy/selected-qwen");
       const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
       expect(resolved.profileId).toBe(profileId);
       expect(resolved.selection.source).toBe("model");
-      expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
-        baseProfileId,
-        profileId,
-      ]);
-      expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "xhigh" });
-      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-        profileId,
-        packIdentity: "openclaw/built-in",
-        inherited: false,
-      });
+      expectReasoningLeaf(resolved, profileId, "xhigh");
       expect(toolSearch.defaults.searchDefaultLimit).toBe(8);
       expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
         profileId: baseProfileId,
@@ -497,7 +419,7 @@ describe("OpenClaw model profiles", () => {
       expect(resolveBuiltInModelProfile(tokenPlan).resolved.profileId).toBe(
         `openclaw/qwen-token-plan-qwen-3-8-${variant}`,
       );
-      for (const other of [
+      expectBaseProfiles([
         { ...context, canonicalModelId: "qwen4-max-preview" },
         { ...context, canonicalModelId: `qwen3.8-${variant}-preview` },
         { ...context, canonicalModelId: `QWEN3.8-${variant.toUpperCase()}` },
@@ -506,32 +428,16 @@ describe("OpenClaw model profiles", () => {
         { ...tokenPlan, providerId: "bailian-token-plan" },
         { ...context, providerId: "modelstudio" },
         { ...context, runtime: "codex" },
-      ]) {
-        expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
-      }
+      ]);
     },
   );
 
   it("keeps direct Qwen4 Max and Token Plan high on distinct embedded leaves", () => {
     const profileId = "openclaw/qwen-4-max";
-    const context = {
-      ...selectedContext,
-      providerId: "qwen",
-      canonicalModelId: "qwen4-max",
-      wireModelId: "proxy/selected-qwen4",
-    };
+    const context = chatContext("qwen", "qwen4-max", "proxy/selected-qwen4");
     const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
     expect(resolved.profileId).toBe(profileId);
-    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
-      baseProfileId,
-      profileId,
-    ]);
-    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
-    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-      profileId,
-      packIdentity: "openclaw/built-in",
-      inherited: false,
-    });
+    expectReasoningLeaf(resolved, profileId, "high");
     expect(toolSearch.defaults.searchDefaultLimit).toBe(8);
     expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
       profileId: baseProfileId,
@@ -548,15 +454,13 @@ describe("OpenClaw model profiles", () => {
       profileId: tokenPlan.profileId,
       inherited: false,
     });
-    for (const other of [
+    expectBaseProfiles([
       { ...context, canonicalModelId: "qwen4-max-preview" },
       { ...context, canonicalModelId: "QWEN4-MAX" },
       { ...context, providerId: "bailian-token-plan" },
       { ...context, providerId: "modelstudio" },
       { ...context, runtime: "codex" },
-    ]) {
-      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
-    }
+    ]);
     for (const variant of ["flash", "max"]) {
       const sibling = resolveBuiltInModelProfile({
         ...context,

@@ -35,15 +35,19 @@ import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
   ClawRouterCatalogRefusal,
+  CLAWROUTER_CATALOG_UNAVAILABLE_CODE,
   CLAWROUTER_MODEL_NOT_OFFERED_CODE,
   CLAWROUTER_POOL_UNAVAILABLE_CODE,
   decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
+  isClawRouterCatalogRefusal,
   normalizeClawRouterReasoningEfforts,
   normalizeClawRouterResolvedModel,
 } from "./provider-catalog.js";
 import {
+  prepareModelProfileExtraParams,
   resolveFastModeSupport,
+  resolveModelProfileClasses,
   resolveNativeWebSearch,
   resolveServiceTiers,
 } from "./provider-policy-api.js";
@@ -358,25 +362,31 @@ export default defineSingleProviderPluginEntry({
         if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
           return "model_not_found";
         }
+        if (code === CLAWROUTER_CATALOG_UNAVAILABLE_CODE) {
+          return "route_unavailable";
+        }
         if (code === CLAWROUTER_POOL_UNAVAILABLE_CODE && status === undefined) {
           return "route_unavailable";
         }
-        if (provider?.trim().toLowerCase() === PROVIDER_ID && status === 403) {
-          if (code === "model_not_allowed") {
+        if (provider?.trim().toLowerCase() !== PROVIDER_ID) {
+          return undefined;
+        }
+        if (status === 402 || status === 403) {
+          const routeCode = status === 402 ? "provider_budget_exhausted" : "model_not_allowed";
+          if (code === routeCode) {
             return "route_unavailable";
           }
-          if (code === undefined || code === "403") {
+          if (code === undefined || code === String(status)) {
             try {
-              const body = readRecord(JSON.parse(errorMessage.replace(/^403:\s*/, "")));
-              if (readRecord(body?.error)?.code === "model_not_allowed") {
+              const prefix = status === 402 ? /^402(?:\s+|:\s*)/ : /^403:\s*/;
+              const body = readRecord(JSON.parse(errorMessage.replace(prefix, "")));
+              if (readRecord(body?.error)?.code === routeCode) {
                 return "route_unavailable";
               }
             } catch {}
           }
         }
-        return provider?.trim().toLowerCase() === PROVIDER_ID &&
-          status === 400 &&
-          /\bcredit balance is too low\b/i.test(errorMessage)
+        return status === 400 && /\bcredit balance is too low\b/i.test(errorMessage)
           ? "route_unavailable"
           : undefined;
       },
@@ -454,16 +464,28 @@ export default defineSingleProviderPluginEntry({
           return undefined;
         }
         const baseUrl = ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config);
+        const registered = ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId);
+        const modelApi = ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api;
+        const usePublishedRoute = () => {
+          if (!ctx.modelId.startsWith("anthropic/") || modelApi === "anthropic-messages") {
+            return undefined;
+          }
+          const retained = registered && normalizeClawRouterResolvedModel(registered);
+          if (retained) {
+            return retained;
+          }
+          throw new ClawRouterCatalogRefusal(
+            `ClawRouter cannot verify a route for ${ctx.modelId}. Refresh ClawRouter models or select an available model before retrying.`,
+            CLAWROUTER_CATALOG_UNAVAILABLE_CODE,
+          );
+        };
         const loadCatalog = () =>
           buildClawRouterProviderConfig({
             apiKey,
             discoveryApiKey: apiKey,
             baseUrl,
             requestedModelId: ctx.modelId,
-            requestedModelApi:
-              ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api ??
-              ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId)?.api ??
-              ctx.providerConfig?.api,
+            requestedModelApi: modelApi ?? registered?.api ?? ctx.providerConfig?.api,
           });
         const scope = JSON.stringify([normalizeClawRouterRootUrl(baseUrl), apiKey]);
         if (unreachableCatalogs.has(scope)) {
@@ -473,34 +495,34 @@ export default defineSingleProviderPluginEntry({
               loadCatalog().then(
                 () => unreachableCatalogs.delete(scope),
                 (error: unknown) =>
-                  error instanceof ClawRouterCatalogRefusal
+                  isClawRouterCatalogRefusal(error)
                     ? unreachableCatalogs.delete(scope)
                     : unreachableCatalogs.set(scope, undefined),
               ),
             );
           }
-          return undefined;
+          return usePublishedRoute();
         }
         const providerConfig = await loadCatalog().catch(async (error: unknown) => {
-          if (error instanceof ClawRouterCatalogRefusal) {
+          if (isClawRouterCatalogRefusal(error)) {
             throw error;
           }
           unreachableCatalogs.set(scope, undefined);
           const { createSubsystemLogger } = await import("openclaw/plugin-sdk/runtime-env");
           createSubsystemLogger("clawrouter").warn(
-            `catalog refresh failed; using the published row for ${ctx.modelId}: ${String(error)}`,
+            `catalog refresh failed for ${ctx.modelId}: ${String(error)}`,
           );
           return undefined;
         });
         const model = providerConfig?.models.find((entry) => entry.id === ctx.modelId);
         if (!providerConfig || !model) {
-          return undefined;
+          return usePublishedRoute();
         }
         const route = {
           api: model.api ?? providerConfig.api,
           baseUrl: model.baseUrl ?? providerConfig.baseUrl,
         };
-        return {
+        const runtimeModel = {
           ...model,
           ...route,
           provider: PROVIDER_ID,
@@ -512,6 +534,7 @@ export default defineSingleProviderPluginEntry({
             (entry): entry is "text" | "image" => entry === "text" || entry === "image",
           ),
         };
+        return normalizeClawRouterResolvedModel(runtimeModel) ?? runtimeModel;
       },
       normalizeConfig: ({ providerConfig }) => {
         const baseUrl = normalizeClawRouterApiBaseUrl(providerConfig.baseUrl);
@@ -533,6 +556,8 @@ export default defineSingleProviderPluginEntry({
               exportName: "createClawRouterConverseStream",
             })(ctx)
           : undefined,
+      resolveModelProfileClasses,
+      prepareModelProfileExtraParams,
       resolveFastModeSupport,
       resolveServiceTiers,
       resolveNativeWebSearch,
