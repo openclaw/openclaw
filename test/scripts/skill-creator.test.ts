@@ -87,6 +87,9 @@ describe("detached skill-creator CLI", () => {
   });
 
   const cases: [string, boolean, string][] = [
+    ["name: valid\ndescription: useful\nmetadata: [?-]", true, "valid"],
+    ["<<: !<!!> {name: valid, description: useful}", true, "valid"],
+    ["name: valid\ndescription: useful\nmetadata: !<!!> {k: v}", false, "Invalid YAML"],
     ["name: valid\ndescription: !<!> yes", false, "Description must be a string"],
     ['name: valid\ndescription: ! "yes"', false, "Description must be a string"],
     ["name: valid\ndescription: !<%21> words", true, "valid"],

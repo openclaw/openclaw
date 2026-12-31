@@ -378,9 +378,9 @@ function constructFields(doc, source) {
       const owner = nodes[low];
       const ownTag = owner?.tag || owner?.range[0] === offset;
       if (ownTag && (!live.has(owner) || projected.has(owner))) {
-        // The composer uses the same diagnostic code for tag syntax and
-        // constructor failures. A skipped constructor still requires a valid tag.
-        if (source[offset] === "!") {
+        // The scanner validates verbatim tags. Shorthand tags still need
+        // their handles resolved even when construction skips this node.
+        if (source[offset] === "!" && source[offset + 1] !== "<") {
           doc.directives.tagName(source.slice(offset, problem.pos[1]), (message) => {
             throw new Error(message);
           });

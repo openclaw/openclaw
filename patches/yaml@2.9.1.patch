@@ -47,7 +47,7 @@ index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689
              case 'tag': {
                  if (tag)
 diff --git a/browser/dist/parse/lexer.js b/browser/dist/parse/lexer.js
-index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..fba0efb030c027dd7ebf9a47a76a3658c307c9de 100644
+index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..264729b45c6b31bb69d794e013c9f92ad912f104 100644
 --- a/browser/dist/parse/lexer.js
 +++ b/browser/dist/parse/lexer.js
 @@ -101,6 +101,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -193,16 +193,19 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..fba0efb030c027dd7ebf9a47a76a3658
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '-': // this is an error
-@@ -647,7 +665,7 @@ class Lexer {
+@@ -647,7 +665,10 @@ class Lexer {
                  case ':': {
                      const inFlow = this.flowLevel > 0;
                      const ch1 = this.charAt(1);
 -                    if (isEmpty(ch1) || (inFlow && flowIndicatorChars.has(ch1))) {
-+                    if (isEmpty(ch1) || (inFlow && (flowIndicatorChars.has(ch1) || (this.pyYaml && this.charAt(0) === '?')))) {
++                    // In SafeLoader flow collections '?' and ':' always introduce
++                    // entries. A hyphen needs whitespace even at a flow delimiter.
++                    const flowIndicator = this.pyYaml ? this.charAt(0) !== '-' : flowIndicatorChars.has(ch1);
++                    if (isEmpty(ch1) || (inFlow && flowIndicator)) {
                          if (!inFlow)
                              this.indentNext = this.indentValue + 1;
                          else if (this.flowKey)
-@@ -663,6 +681,23 @@ class Lexer {
+@@ -663,6 +684,23 @@ class Lexer {
          return n;
      }
      *pushTag() {
@@ -226,7 +229,7 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..fba0efb030c027dd7ebf9a47a76a3658
          if (this.charAt(1) === '<') {
              let i = this.pos + 2;
              let ch = this.buffer[i];
-@@ -703,12 +738,23 @@ class Lexer {
+@@ -703,12 +741,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
          const n = i - this.pos;
@@ -368,7 +371,7 @@ index 4c01430d7adbe2149483984d13261ead72cf56a4..42b7b2cb1ea507abacd8d5f3d27d4f78
      private pushUntil;
  }
 diff --git a/dist/parse/lexer.js b/dist/parse/lexer.js
-index 01d8643bfb9056375737344e6095bc789fe0cd4b..f73056372426045b7ea8017a05f90bd29a7fc5c9 100644
+index 01d8643bfb9056375737344e6095bc789fe0cd4b..eeeecf22da63abfcbdad06f7335b868c9f3a6223 100644
 --- a/dist/parse/lexer.js
 +++ b/dist/parse/lexer.js
 @@ -103,6 +103,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -514,16 +517,19 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..f73056372426045b7ea8017a05f90bd2
                      n += yield* this.pushSpaces(true);
                      continue loop;
                  case '-': // this is an error
-@@ -649,7 +667,7 @@ class Lexer {
+@@ -649,7 +667,10 @@ class Lexer {
                  case ':': {
                      const inFlow = this.flowLevel > 0;
                      const ch1 = this.charAt(1);
 -                    if (isEmpty(ch1) || (inFlow && flowIndicatorChars.has(ch1))) {
-+                    if (isEmpty(ch1) || (inFlow && (flowIndicatorChars.has(ch1) || (this.pyYaml && this.charAt(0) === '?')))) {
++                    // In SafeLoader flow collections '?' and ':' always introduce
++                    // entries. A hyphen needs whitespace even at a flow delimiter.
++                    const flowIndicator = this.pyYaml ? this.charAt(0) !== '-' : flowIndicatorChars.has(ch1);
++                    if (isEmpty(ch1) || (inFlow && flowIndicator)) {
                          if (!inFlow)
                              this.indentNext = this.indentValue + 1;
                          else if (this.flowKey)
-@@ -665,6 +683,23 @@ class Lexer {
+@@ -665,6 +686,23 @@ class Lexer {
          return n;
      }
      *pushTag() {
@@ -547,7 +553,7 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..f73056372426045b7ea8017a05f90bd2
          if (this.charAt(1) === '<') {
              let i = this.pos + 2;
              let ch = this.buffer[i];
-@@ -705,12 +740,23 @@ class Lexer {
+@@ -705,12 +743,23 @@ class Lexer {
              ch = this.buffer[++i];
          } while (ch === ' ' || (allowTabs && ch === '\t'));
          const n = i - this.pos;
