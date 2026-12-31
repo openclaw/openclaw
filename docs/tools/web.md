@@ -500,9 +500,11 @@ do not include web tools. Add the ones you want with `alsoAllow`:
 }
 ```
 
-If you already have an `alsoAllow` list, add the tool to that list instead. An agent's own list
-replaces the global one. With a non-empty `allow` list, add the tool there and put `alsoAllow` at the
-other level (global or agent). Global grants can also reach other agents. See
+If you copied an older version of this example just to add web tools, replace `allow` with
+`alsoAllow`. If you already have an `alsoAllow` list, add the tool to that list instead. An agent's own
+list replaces the global one.
+
+An `allow` list that you set on purpose, or a profile for one provider, can still hide the tool. See
 [Tool policy](/gateway/config-tools/tool-policy).
 
 ## Related
