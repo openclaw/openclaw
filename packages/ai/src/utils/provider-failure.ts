@@ -382,8 +382,13 @@ export function rememberProviderFailure(
   error: unknown,
 ): ProviderErrorProjection {
   const detail = failure.rejection;
+  const credentialSource =
+    typeof error === "object" && error !== null && responseUsesSelectedCredential(error)
+      ? error
+      : undefined;
   // Plain connection errors have no response facts to carry across copies.
   if (
+    !credentialSource &&
     !detail &&
     failure.status === undefined &&
     target.retryAfterMs === undefined &&
@@ -408,10 +413,6 @@ export function rememberProviderFailure(
       ...(detail.upstreamStatus === undefined ? {} : { upstreamStatus: detail.upstreamStatus }),
     });
   const status = failure.status;
-  const credentialSource =
-    typeof error === "object" && error !== null && responseUsesSelectedCredential(error)
-      ? error
-      : undefined;
   // Plain-text failures can have a retry delay without a structured field.
   // Tie replay to the whole failure so it preserves those headers too.
   const selected: SelectedProviderFailure = Object.freeze({
