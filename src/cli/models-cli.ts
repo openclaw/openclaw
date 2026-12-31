@@ -478,6 +478,12 @@ export function registerModelsCli(program: Command) {
     const { name, modelType, noun, article } = params;
     const group = models.command(name).description(`Manage ${modelType} fallback list`);
     applyParentDefaultHelpAction(group.helpCommand(true));
+    group.hook("preAction", async (_thisCommand, actionCommand) => {
+      if (actionCommand === group) {
+        const { rejectAgentScopedModelCommand } = await import("./models-cli.runtime.js");
+        rejectAgentScopedModelCommand(actionCommand, name);
+      }
+    });
 
     group
       .command("list")
