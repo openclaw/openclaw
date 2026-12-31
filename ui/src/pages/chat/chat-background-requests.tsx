@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show, type Element } from "solid-js";
-import type { ChatBackgroundResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
+import type { ChatBackgroundResult } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionProcessSummary } from "../../../../packages/gateway-protocol/src/schema/session-processes.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { Icon } from "../../components/solid/icon.tsx";

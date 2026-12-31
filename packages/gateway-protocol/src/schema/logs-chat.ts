@@ -482,6 +482,15 @@ export const ChatAbortParamsSchema = closedObject({
   userInitiated: Type.Optional(Type.Boolean()),
 });
 
+export const ChatBackgroundParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  agentId: Type.Optional(NonEmptyString),
+  sessionId: NonEmptyString,
+  runId: NonEmptyString,
+});
+
+export type ChatBackgroundResult = { moved: boolean };
+
 export const ChatInjectParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
