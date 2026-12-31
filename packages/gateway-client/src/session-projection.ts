@@ -193,6 +193,28 @@ function readEventScope(event: ScopedSessionProjectionEvent): SessionProjectionS
   return scope;
 }
 
+function readSnapshotThinking(message: unknown): string | undefined {
+  const content = readRecord(message)?.content;
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const block of content) {
+    const item = readRecord(block);
+    if (
+      item?.type === "thinking" ||
+      item?.type === "reasoning" ||
+      item?.type === "redacted_thinking"
+    ) {
+      const text = item.thinking ?? item.text ?? item.data;
+      if (typeof text === "string" && text) {
+        parts.push(text);
+      }
+    }
+  }
+  return parts.length ? JSON.stringify(parts) : undefined;
+}
+
 function entryMatches(
   left: SessionProjectionEntry,
   right: SessionProjectionEntry,
@@ -266,7 +288,11 @@ function entryMatches(
         durableMetadata?.runTerminal === true)
     ) {
       if (!isToolUsePersistedFinalRow(durableEntry.message)) {
-        return true;
+        const thinking =
+          allowSnapshotPromotion && !hasDisplayableSessionMessage(provisionalEntry.message)
+            ? readSnapshotThinking(provisionalEntry.message)
+            : undefined;
+        return thinking === undefined || thinking === readSnapshotThinking(durableEntry.message);
       }
       const durableContent = readFinalContentIdentity(durableEntry.message);
       if (

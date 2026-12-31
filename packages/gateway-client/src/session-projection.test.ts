@@ -712,6 +712,7 @@ it("requires non-null terminal content before preserving unsequenced live rows o
     liveThinking,
   );
   const aborted = terminal(persist(projection(), liveThinking), { status: "aborted" });
+  expectRows(snapshot(aborted, [earlier]), earlier, liveThinking);
   expectRows(snapshot(aborted, [statusNoticeToolUse]), statusNoticeToolUse, liveThinking);
 });
 it.each([
