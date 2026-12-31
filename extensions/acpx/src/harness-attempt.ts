@@ -2139,10 +2139,12 @@ export async function runAcpHarnessAttempt(params: {
           Number(hours ?? 0) * 3_600 +
           Number(minutes ?? 0) * 60 +
           Number(seconds ?? 0);
+        const recordFailure = toolUpdates.size > 0;
+        const resetAt = retryAfterSeconds > 0 ? Date.now() + retryAfterSeconds * 1000 : undefined;
         return {
           retry: false,
-          recordFailure: toolUpdates.size > 0,
-          retryAfterMs: retryAfterSeconds * 1000,
+          recordFailure,
+          resetAt,
           error: Object.assign(
             new Error(
               `429 Antigravity individual subscription quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
@@ -2150,8 +2152,14 @@ export async function runAcpHarnessAttempt(params: {
             {
               status: 429,
               code: "RESOURCE_EXHAUSTED",
-              ...(retryAfterSeconds > 0
-                ? { headers: { "retry-after": String(retryAfterSeconds) } }
+              ...(resetAt !== undefined
+                ? {
+                    headers: {
+                      "retry-after": recordFailure
+                        ? new Date(resetAt).toUTCString()
+                        : String(retryAfterSeconds),
+                    },
+                  }
                 : {}),
             },
           ),
@@ -2399,6 +2407,8 @@ export async function runAcpHarnessAttempt(params: {
         ...(contextUsage ? { contextUsage } : {}),
       };
     }
+    const resetAt = backendError?.resetAt;
+    const timestamp = Date.now();
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -2416,8 +2426,8 @@ export async function runAcpHarnessAttempt(params: {
             ? "length"
             : "stop",
       ...(generationFailure ? { errorMessage: generationFailure.message } : {}),
-      ...(backendError?.retryAfterMs ? { retryAfterMs: backendError.retryAfterMs } : {}),
-      timestamp: Date.now(),
+      ...(resetAt !== undefined ? { retryAfterMs: Math.max(0, resetAt - timestamp) } : {}),
+      timestamp,
       usage: {
         input: inputTokens,
         output: outputTokens,
@@ -2462,7 +2472,15 @@ export async function runAcpHarnessAttempt(params: {
       assistantItemId,
       "assistant",
     );
-    assistant = written.message;
+    assistant =
+      resetAt === undefined
+        ? written.message
+        : {
+            ...written.message,
+            get retryAfterMs() {
+              return Math.max(0, resetAt - Date.now());
+            },
+          };
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
     failure = generationFailure;
