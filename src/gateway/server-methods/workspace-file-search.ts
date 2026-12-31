@@ -12,7 +12,7 @@ import {
 
 export const MAX_SEARCH_ENTRIES = 500;
 const MAX_SEARCH_VISITED_ENTRIES = 5_000;
-const SEARCH_LIST_CONCURRENCY = 8;
+const REMOTE_LIST_CONCURRENCY = 8;
 export const SEARCH_IGNORED_DIRS = new Set([".git", ".hg"]);
 export const SEARCH_INCOMPLETE_DIRS = new Set([
   ".next",
@@ -51,6 +51,8 @@ export async function searchWorkspaceEntries(
     }
     return !open;
   };
+  const concurrency =
+    typeof readRoot !== "string" && "access" in readRoot ? REMOTE_LIST_CONCURRENCY : 1;
   let searching = true;
   const list = (dir: string) => {
     const listing = listWorkspacePath(readRoot, dir, () => {
@@ -59,7 +61,6 @@ export async function searchWorkspaceEntries(
       }
       assertCurrent?.();
     });
-    // Read ahead of its turn: a failure counts only if the walk reaches this directory.
     void listing.catch(() => {});
     return listing;
   };
@@ -71,7 +72,7 @@ export async function searchWorkspaceEntries(
         break;
       }
       assertCurrent?.();
-      for (const next of directories.slice(listings.length, index + SEARCH_LIST_CONCURRENCY)) {
+      for (const next of directories.slice(listings.length, index + concurrency)) {
         listings.push(list(next));
       }
       const dirents = await listings[index];

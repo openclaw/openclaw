@@ -135,7 +135,6 @@ describe("searchWorkspaceEntries budget fairness", () => {
     const root = remoteRoot(async (dir) => {
       active += 1;
       peak = Math.max(peak, active);
-      // Later siblings answer first.
       await new Promise((resolve) => {
         setTimeout(resolve, dir ? 20 - Number(dir.slice(1, 3)) : 0);
       });
