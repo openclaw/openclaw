@@ -149,6 +149,9 @@ function resolveImageModelConfigForTool(params: {
   const resolveCodexMediaRoute = () => {
     const preparedProviders =
       params.preparedModelRuntime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
+    if (params.localOnly && params.cfg?.plugins?.enabled === false) {
+      return undefined;
+    }
     if (params.localOnly && !preparedProviders) {
       const snapshot =
         params.preparedModelRuntime?.metadataSnapshot ??
@@ -698,14 +701,8 @@ export function createImageTool(options?: {
         const context = await captureOperator(onAcquired);
         const route = await prepareRoute(context, 1, { localOnly: true });
         const imageCompression = route.kind === "fallback" ? route.imageCompression : undefined;
-        await media.optimizeImageBufferForWebMedia({
-          buffer,
-          contentType,
-          maxBytes,
-          imageCompression,
-        });
         context.assertCurrent();
-        return true;
+        return media.canSuggestLocalImage(buffer, contentType, maxBytes, imageCompression);
       });
     },
   });

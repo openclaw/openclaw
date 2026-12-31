@@ -438,6 +438,22 @@ export function passthroughImageType(
   return contentType === "image/gif" ? contentType : undefined;
 }
 
+export function canSuggestLocalImage(
+  buffer: Buffer,
+  contentType: string,
+  maxBytes?: number,
+  policy?: ImageCompressionPolicy,
+): boolean {
+  if (passthroughImageType(buffer, contentType)) {
+    const limit = effectiveImageBytesCap(maxBytes ?? maxBytesForKind("image"), policy);
+    return (
+      buffer.length <= (limit ?? Infinity) && imageSatisfiesHardDimensionPolicy(buffer, policy)
+    );
+  }
+  const configuredLimit = effectiveImageBytesCap(maxBytes, policy);
+  return configuredLimit === undefined || buffer.length <= configuredLimit;
+}
+
 export async function optimizeImageBufferForWebMedia(params: {
   buffer: Buffer;
   contentType?: string;

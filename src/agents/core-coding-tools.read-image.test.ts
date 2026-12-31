@@ -28,7 +28,13 @@ function imageTools(
   root: string,
   bridge?: ReturnType<typeof createHostSandboxFsBridge>,
   mediaMaxMb?: number,
-  model?: { id?: string; maxBytes: number; auto?: boolean; fallbackBytes?: number },
+  model?: {
+    id?: string;
+    maxBytes: number;
+    auto?: boolean;
+    fallbackBytes?: number;
+    textOnly?: boolean;
+  },
   codingRoot = root,
   imageModel = "proof/vision",
 ) {
@@ -57,7 +63,7 @@ function imageTools(
                 id,
                 name: "Test vision",
                 reasoning: false,
-                input: ["text", "image"],
+                input: model.textOnly && id !== "strict" ? ["text"] : ["text", "image"],
                 contextWindow: 128000,
                 maxTokens: 4096,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -134,7 +140,7 @@ it("normalizes configured image model IDs before using their byte limits", async
   expect(await notice("local.gif")).not.toContain("view_image");
 });
 
-it.each([true, false])(
+it.each(["global", "codex", "none"])(
   "checks subscription availability without loading the capability (disabled=%s)",
   async (disabled) => {
     const root = tempDirs.make("read-cold-");
@@ -146,7 +152,12 @@ it.each([true, false])(
       modelHasVision: false,
       config: {
         agents: { defaults: { model: { primary: "openai/gpt-5.4" } } },
-        ...(disabled ? { plugins: { entries: { codex: { enabled: false } } } } : {}),
+        plugins:
+          disabled === "global"
+            ? { enabled: false }
+            : disabled === "codex"
+              ? { entries: { codex: { enabled: false } } }
+              : {},
       },
       authProfileStore: {
         version: 1,
@@ -166,7 +177,7 @@ it.each([true, false])(
     finalizeAgentToolAvailability([...tools, viewer]);
     const runtime = await import("../plugins/capability-provider-runtime.js");
     using resolve = vi.spyOn(runtime, "resolvePluginCapabilityProvider").mockReturnValue(undefined);
-    expect((await notice("pixel.png")).includes("view_image")).toBe(!disabled);
+    expect((await notice("pixel.png")).includes("view_image")).toBe(disabled === "none");
     expect(resolve).not.toHaveBeenCalled();
   },
 );
@@ -268,6 +279,35 @@ it.each([false, true])(
     expect(await allowed.notice("model.gif")).toContain('view_image with {"path":"./model.gif"}');
   },
 );
+
+it.each([false, true])(
+  "requires an image-capable model on the viewer route (fallback=%s)",
+  async (fallback) => {
+    const root = tempDirs.make("read-input-");
+    await fs.writeFile(path.join(root, "pixel.png"), png);
+    const { withViewer, notice } = imageTools(root, undefined, undefined, {
+      textOnly: true,
+      maxBytes: 10000,
+      fallbackBytes: fallback ? 10000 : undefined,
+    });
+    finalizeAgentToolAvailability(withViewer);
+    expect((await notice("pixel.png")).includes("view_image")).toBe(fallback);
+  },
+);
+
+it("checks a large PNG without a second encode for the viewer", async () => {
+  const root = tempDirs.make("read-encode-");
+  await fs.writeFile(
+    path.join(root, "large.png"),
+    encodePngRgba(Buffer.alloc(3000 * 2000 * 4, 255), 3000, 2000),
+  );
+  const { withViewer, notice } = imageTools(root);
+  finalizeAgentToolAvailability(withViewer);
+  const media = await import("../media/web-media.js");
+  using optimize = vi.spyOn(media, "optimizeImageBufferForWebMedia");
+  expect(await notice("large.png")).toContain("view_image");
+  expect(optimize).not.toHaveBeenCalled();
+});
 
 it("checks the model output budget for a PNG that needs encoding", async () => {
   const root = tempDirs.make("read-model-png-");
