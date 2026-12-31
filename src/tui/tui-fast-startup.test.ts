@@ -2797,7 +2797,14 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
-  it.each(["metadata", "metadata failure", "notification", "new with active run"] as const)(
+  const resetHistorySources = [
+    "metadata",
+    "metadata failure",
+    "loaded metadata",
+    "notification",
+    "new with active run",
+  ] as const;
+  it.each(resetHistorySources)(
     "protects the replacement history read after a reset via %s",
     async (source) => {
       const key = "agent:main:main";
@@ -2818,7 +2825,11 @@ describe("runTui progressive non-blocking startup", () => {
         await vi.waitFor(() => expect(term.renderedText()).toContain("previous transcript"));
         const before = term.writes.length;
         const change = { sessionKey: key, sessionId, updatedAt: next.updatedAt, session: next };
-        if (source === "metadata" || source === "metadata failure") {
+        if (
+          source === "metadata" ||
+          source === "metadata failure" ||
+          source === "loaded metadata"
+        ) {
           ctrl.backend.onEvent?.({
             event: "session.message",
             payload: {
@@ -2833,10 +2844,26 @@ describe("runTui progressive non-blocking startup", () => {
             expect(output).not.toContain("previous transcript");
           });
           await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2));
+          if (source === "loaded metadata") {
+            ctrl.historyGate.resolve({
+              sessionInfo: next,
+              messages: [{ role: "assistant", content: "replacement already rendered" }],
+            });
+            await vi.waitFor(() =>
+              expect(term.renderedText()).toContain("replacement already rendered"),
+            );
+            loadHistory.mockRejectedValueOnce(new Error("unexpected second refresh"));
+          }
           ctrl.backend.onEvent?.({
             event: "sessions.changed",
             payload: { ...change, reason: "reset" },
           });
+          if (source === "loaded metadata") {
+            await vi.waitFor(() => expect(term.renderedText()).toContain(`session ${key} reset`));
+            expect(loadHistory).toHaveBeenCalledTimes(2);
+            expect(term.renderedText()).not.toContain("unexpected second refresh");
+            return;
+          }
           expect(loadHistory.mock.calls[1]![0].signal?.aborted).toBe(false);
         } else {
           term.emitInput("/usage full");

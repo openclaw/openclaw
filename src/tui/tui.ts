@@ -1638,6 +1638,14 @@ async function runConfiguredTui(
 
   const initialSessionAgentId = initialSessionInput ? state.currentAgentId : null;
   let startupHistory: Promise<TuiHistoryLoadResult> | undefined;
+  const reportSnapshotReset = () => {
+    const current = generationForSession();
+    if (current.replacement === "reset") {
+      delete current.replacement;
+      chatLog.addSystem(`session ${state.currentSessionKey} reset`);
+      tui.requestRender();
+    }
+  };
   const sessionActions = createSessionActions({
     client,
     chatLog,
@@ -1700,11 +1708,7 @@ async function runConfiguredTui(
         historyPhase = phase;
       }
       if (phase === "ready" || phase === "unavailable") {
-        const current = generationForSession();
-        if (current.replacement === "reset") {
-          delete current.replacement;
-          chatLog.addSystem(`session ${state.currentSessionKey} reset`);
-        }
+        reportSnapshotReset();
       }
       if (state.isConnected && (wasBlocked || historyPhase)) {
         setConnectionStatus(connectedStatus());
@@ -1816,12 +1820,18 @@ async function runConfiguredTui(
     invalidateOpeningHistory: sessionActions.invalidateOpeningHistory,
     onSessionSnapshot: observeSession,
     confirmSnapshotReset: () => {
-      // Metadata can rotate the transcript first. Report the matching reset after
-      // that history renders, without repeating a local or event-driven reset.
       const current = generationForSession();
-      if (current.replacement === "observed") {
-        current.replacement = "reset";
+      if (current.replacement !== "observed") {
+        return false;
       }
+      current.replacement = "reset";
+      // A live snapshot may already have reopened this occurrence. Confirm it
+      // without starting a second read that can erase the receipt or fail.
+      if (!state.historyLoaded) {
+        return false;
+      }
+      reportSnapshotReset();
+      return true;
     },
     noteLocalRunId: localRunIds.note,
     isLocalRunId: localRunIds.has,

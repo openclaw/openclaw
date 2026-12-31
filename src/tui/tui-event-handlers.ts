@@ -65,7 +65,7 @@ type EventHandlerContext = Omit<
   pendingHistoryRecovery?: () => TuiHistoryRecovery | undefined;
   invalidateOpeningHistory?: () => void;
   onSessionSnapshot?: (sessionId: string, row: TuiSessionRow) => void;
-  confirmSnapshotReset?: () => void;
+  confirmSnapshotReset?: () => boolean;
   applySessionEventRow?: (row: TuiSessionRow) => boolean;
   noteLocalRunId?: (runId: string) => void;
   isLocalBtwRunId?: (runId: string) => boolean;
@@ -432,8 +432,8 @@ export function createEventHandlers(context: EventHandlerContext) {
     const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
     if (!preserveRuns) {
       if (sameOccurrence) {
-        if (evt.reason === "reset") {
-          context.confirmSnapshotReset?.();
+        if (evt.reason === "reset" && context.confirmSnapshotReset?.()) {
+          return;
         }
         if (!context.hasPendingHistory?.()) {
           void runCoordinator.queueHistoryReload();
