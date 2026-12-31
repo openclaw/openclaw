@@ -268,7 +268,7 @@ describe("exec approvals SQLite store", () => {
       );
       expect((await lateRead()).defaults).toMatchObject({ security: "deny", ask: "off" });
       expect(loggerWarn.mock.calls[0]?.[0]).toBe(
-        `${reader}: exec approvals database read scope is no longer current; denying host execution`,
+        `${reader}: exec approvals database read scope is no longer current; returning deny defaults`,
       );
     },
   );
@@ -410,7 +410,7 @@ describe("exec approvals SQLite store", () => {
     expect(loadExecApprovals().defaults?.security).toBe("deny");
     expect(loggerWarn).toHaveBeenCalledTimes(1);
     expect(loggerWarn.mock.calls[0]?.[0]).toBe(
-      "loadExecApprovals: exec approvals SQLite state is unavailable; denying host execution",
+      "loadExecApprovals: exec approvals SQLite state is unavailable; returning deny defaults",
     );
   });
 

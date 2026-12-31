@@ -177,12 +177,12 @@ function failClosedAfterRead(reader: string, error: unknown): ExecApprovalsFile 
   const cause = error instanceof ExecApprovalsStoreUnavailableError ? error.cause : error;
   if (isStateDatabaseReadAdmissionInvalidatedError(cause)) {
     warnFailClosed(
-      `${reader}: exec approvals database read scope is no longer current; denying host execution`,
+      `${reader}: exec approvals database read scope is no longer current; returning deny defaults`,
       cause,
     );
   } else {
     warnFailClosed(
-      `${reader}: exec approvals SQLite state is unavailable; denying host execution`,
+      `${reader}: exec approvals SQLite state is unavailable; returning deny defaults`,
       error,
     );
   }
