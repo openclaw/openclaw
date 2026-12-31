@@ -319,7 +319,6 @@ function openLedger(cache, cacheIdentity, create, mode) {
     const physical = { cache, cacheIdentity, path, file, fd, inspect };
     assertLedgerFiles(physical);
     if (inspect) {
-      // Even read-only SQLite connections can create sidecars for a WAL database.
       const versions = Buffer.alloc(2);
       if (
         readSync(fd, versions, 0, versions.length, 18) !== 2 ||
@@ -1668,7 +1667,6 @@ function inspectAnchor(path, dev, ino, waitMs, waitForPresent) {
           throw new Error("PR anchor inspection cache identity changed");
         }
       }
-      // Darwin Data volume aliases can have distinct realpaths for the same directory.
       for (let ancestor = parentPath; ; ancestor = dirname(ancestor)) {
         assertOutsideCache(lstatSync(ancestor, { bigint: true }));
         if (dirname(ancestor) === ancestor) {
