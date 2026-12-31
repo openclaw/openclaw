@@ -78,7 +78,7 @@ export type CostUsageSummary = {
 
 export type UsageCacheStatus = NonNullable<CostUsageSummary["cacheStatus"]>;
 
-export type UsageModelMode = "grouped" | "search" | "exact";
+export type UsageModelMode = "grouped" | "monthly" | "search" | "exact";
 
 export type UsageCivilDays = { from: string; through: string };
 

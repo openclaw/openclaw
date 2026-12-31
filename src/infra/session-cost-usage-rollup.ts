@@ -392,8 +392,35 @@ function createSummaryModels(mode: UsageModelMode = "grouped") {
   const models = new Map<string, SessionModelUsage>();
   const key = mode === "grouped" ? "stored" : "exact";
   const dailyKey = mode === "exact" ? usageDailyModelIdentity : usageDailyModelGroup;
+  const monthly = mode === "monthly" ? new Map<string, SessionModelUsage>() : undefined;
+  let month: string | undefined;
+  function monthRows(rows: SessionModelUsage[], utcDate?: string) {
+    if (!monthly) {
+      return rows;
+    }
+    const next = utcDate?.slice(0, 7);
+    if (next !== month) {
+      monthly.clear();
+      month = next;
+    }
+    return rows.map((row) => {
+      const id = usageModelGroup(row.provider, row.model);
+      const first = monthly.get(id);
+      if (!first) {
+        monthly.set(id, row);
+        return row;
+      }
+      return first.provider === row.provider && first.model === row.model
+        ? row
+        : { ...row, provider: first.provider, model: first.model };
+    });
+  }
   return {
-    add: (rows: SessionModelUsage[]) => mergeModels(models, rows, key),
+    add(rows: SessionModelUsage[], utcDate?: string) {
+      const entries = monthRows(rows, utcDate);
+      mergeModels(models, entries, key);
+      return entries;
+    },
     finish(sortByUsage = true) {
       if (!models.size) {
         return undefined;
@@ -414,7 +441,8 @@ function createSummaryModels(mode: UsageModelMode = "grouped") {
       );
     },
     daily: createDatedRowsAccumulator<SessionDailyModelUsage>(
-      (target, source) => addDailyModelUsage(target, source, mode === "search"),
+      (target, source) =>
+        addDailyModelUsage(target, source, mode === "search" || mode === "monthly"),
       {
         key: (row) => dailyKey(row.date, row.provider, row.model),
       },
@@ -660,7 +688,7 @@ export function buildSessionCostSummaryFromRollup(params: {
     addCostUsageTotals(totals, bucket.totals);
     addMessageCounts(messageCounts, bucket.messageCounts);
     mergeTools(tools, bucket.tools);
-    models.add(bucket.models);
+    const modelRows = models.add(bucket.models, quarter.date);
 
     const daily = dailyUsage.get(dayKey) ?? createEmptyCostUsageTotals();
     addCostUsageTotals(daily, bucket.totals);
@@ -683,7 +711,7 @@ export function buildSessionCostSummaryFromRollup(params: {
       },
     ]);
     models.daily.add(
-      bucket.models.map((model) => ({
+      modelRows.map((model) => ({
         date: dayKey,
         provider: model.provider,
         model: model.model,
