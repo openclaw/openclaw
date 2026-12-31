@@ -105,7 +105,9 @@ data class GatewayPluginChange(
   sealed interface Stage {
     data object Saving : Stage
 
-    data object Pending : Stage
+    data class Pending(
+      val restartRequired: Boolean,
+    ) : Stage
 
     data object RestartRequired : Stage
 
@@ -208,7 +210,7 @@ internal class GatewayPlugins(
             inventory = inventory ?: current.inventory,
             refreshing = false,
             refreshFailed = inventory == null,
-            changes = if (inventory == null) current.changes else current.changes.filterNot { (id, change) -> change.isShownBy(inventory, id) },
+            changes = if (inventory == null) current.changes else current.changes.settle(inventory),
           )
         }
       }
@@ -216,10 +218,15 @@ internal class GatewayPlugins(
     return inventory
   }
 
-  private fun GatewayPluginChange.isShownBy(
-    inventory: GatewayPluginInventory,
-    pluginId: String,
-  ): Boolean = stage == GatewayPluginChange.Stage.Pending && inventory.plugins.none { it.id == pluginId && it.enabled != enabled }
+  private fun Map<String, GatewayPluginChange>.settle(inventory: GatewayPluginInventory): Map<String, GatewayPluginChange> =
+    mapNotNull { (id, change) ->
+      val pending = change.stage as? GatewayPluginChange.Stage.Pending
+      when {
+        pending == null || inventory.plugins.any { it.id == id && it.enabled != change.enabled } -> id to change
+        pending.restartRequired -> id to change.copy(stage = GatewayPluginChange.Stage.RestartRequired)
+        else -> null
+      }
+    }.toMap()
 
   private suspend fun readListing(
     connection: GatewayConnectionLease,
@@ -268,7 +275,7 @@ internal class GatewayPlugins(
       val applied = isApplied()
       publish(
         when {
-          !applied -> GatewayPluginChange.Stage.Pending
+          !applied -> GatewayPluginChange.Stage.Pending(restartRequired = receipt.boolean("restartRequired"))
           receipt.boolean("restartRequired") -> GatewayPluginChange.Stage.RestartRequired
           else -> null
         },
