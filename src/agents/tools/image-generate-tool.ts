@@ -9,6 +9,7 @@ import { normalizeImageGenerationResolution } from "../../image-generation/resol
 import {
   generateImage,
   resolveImageGenerationModelCapabilities,
+  resolveImageGenerationModelResolutions,
 } from "../../image-generation/runtime.js";
 import type {
   ImageGenerationOpenAIOptions,
@@ -514,8 +515,8 @@ export function createImageGenerateTool(
             const resolution =
               explicitResolution ??
               (modeCaps?.supportsResolution === false ||
-              (selectedModelId &&
-                selectedCapabilities?.geometry?.resolutionsByModel?.[selectedModelId]?.length === 0)
+              resolveImageGenerationModelResolutions(selectedCapabilities, selectedModelId)
+                ?.length === 0
                 ? undefined
                 : inferredResolution);
             const requestKey = buildMediaGenerationRequestKey({

@@ -2340,4 +2340,71 @@ describe("createImageGenerateTool", () => {
       "Warning: Ignored unsupported overrides for fal/fal-ai/flux/dev: aspectRatio=16:9.",
     );
   });
+
+  it.each([
+    { model: "toString", own: undefined },
+    { model: "constructor", own: undefined },
+    { model: "valueOf", own: undefined },
+    { model: "hasOwnProperty", own: undefined },
+    { model: "toString", own: [] },
+    { model: "toString", own: ["2K" as const] },
+  ])(
+    "checks active edit resolution for $model with own resolutions $own",
+    async ({ model, own }) => {
+      const started = createDeferred();
+      const generateImage = vi.fn<ImageGenerationProvider["generateImage"]>(async () => {
+        started.resolve();
+        return { images: [imageAsset("edited", "edited.png")] };
+      });
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+        {
+          id: "test",
+          models: [model],
+          capabilities: {
+            generate: {},
+            edit: { enabled: true, maxInputImages: 1, supportsResolution: true },
+            geometry: {
+              resolutions: ["1K", "2K"],
+              resolutionsByModel: own ? { [model]: own } : { "model-no-res": [] },
+            },
+          },
+          generateImage,
+        },
+      ]);
+      taskRuntimeMocks.createOperation
+        .mockReturnValueOnce({ taskId: "task-inferred" })
+        .mockReturnValueOnce({ taskId: "task-explicit" });
+      mockReferenceImage("reference", "image/png", { width: 2048, height: 2048 });
+      vi.spyOn(mediaStore, "saveMediaBuffer").mockResolvedValue(savedMedia("edited.png", 6));
+      const tool = createToolWithPrimaryImageModel(`test/${model}`, {
+        agentSessionKey: "agent:main:main",
+        workspaceDir: process.cwd(),
+      });
+      const edit = { prompt: "Edit the portrait", image: "./reference.png" };
+      await withHeldMediaGenerationResult(generateImage, taskRuntimeMocks, async (complete) => {
+        const first = await tool.execute("inferred", edit);
+        await started.promise;
+        const second = await tool.execute("explicit", { ...edit, resolution: "2K" });
+        if (own?.length === 0) {
+          expect(resultDetails(first).resolution).toBeUndefined();
+          expect(resultDetails(second)).toMatchObject({
+            status: "started",
+            taskId: "task-explicit",
+          });
+          await complete(2);
+          return;
+        }
+        expect(resultDetails(second)).toMatchObject({
+          status: "running",
+          duplicateGuard: true,
+          task: { taskId: resultDetails(first).taskId },
+        });
+        expect(resultDetails(first).resolution).toBe("2K");
+        await complete();
+        expect(generateImage).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ resolution: "2K" }),
+        );
+      });
+    },
+  );
 });
