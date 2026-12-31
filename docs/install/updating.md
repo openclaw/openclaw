@@ -209,28 +209,28 @@ For [Bun or pnpm](/install/updating/update-methods#alternative-manual-npm-pnpm-o
 skip `openclaw gateway install --force`. Stop and start the unit with `systemctl`;
 run Doctor as the service account.
 
-**Root-owned global npm installs:** update as root. State stays in the service
-account's `HOME` or `OPENCLAW_STATE_DIR`. Select versions with `--tag <version>`.
+**Root-owned global npm installs:** [check path ownership](/gateway#supervision-and-service-lifecycle) before updating as root.
+State stays in the service account's `HOME` or `OPENCLAW_STATE_DIR`. Select versions
+with `--tag <version>`.
 
-- Standard prefix: `sudo openclaw update --yes`. For multiple units, use
+- Standard prefix: `sudo openclaw update --yes`. Multiple units:
   `sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
-- Custom prefix: in a root shell, export `OPENCLAW_SYSTEMD_UNIT=<unit>` for
-  multiple units. Always run the [absolute-path command](/gateway#supervision-and-service-lifecycle)
-  directly without `sudo`.
+- Custom prefix: as root, run the [absolute-path command](/gateway#supervision-and-service-lifecycle)
+  without `sudo`, setting `OPENCLAW_SYSTEMD_UNIT` to your unit name.
 
-Root replaces the package and restarts the unit. The service migrates its own state on startup.
+Root replaces the package and restarts the unit. The service migrates its state.
 Run plugin maintenance and Doctor as the service account with the
 unit's profile and state settings, **never as root**. Updates by another non-root account
 are refused.
 
 - `runuser` from util-linux must be installed.
 - After restart, OpenClaw waits up to 20 minutes for [`/startupz`](/gateway/health#http-checks).
-  If startup fails, it restores the previous package, not migrated state. If that version
-  cannot start, restore your backup.
+  If startup fails, it tries to restore the previous package, not migrated state.
+  If restoration is unverified, check the unit status and journal below. If the old
+  version cannot start, restore your backup.
 - With `--no-restart`, only the package changes; restart the unit yourself.
-- Automatic core updates do not start when the service account cannot write the
-  package. Run `openclaw update status` as the service account to see the reason,
-  service and version.
+- Automatic core updates require service-account write access to the package.
+  Check `openclaw update status` as that account.
 
 ```bash
 sudo systemctl status openclaw-gateway.service

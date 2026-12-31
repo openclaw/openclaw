@@ -263,7 +263,15 @@ The launcher can start the Gateway, but root package updates require `ExecStart=
 
 **Root-owned global npm installs only**
 
-For Node, use the installation's root login environment throughout. For a custom `--prefix`, first run `export npm_config_prefix="/your/install/prefix"`.
+Use the installation's root login environment with a trusted `PATH`. **Before running npm or Node as root**, require absolute, root-owned paths for Node, npm on `PATH`, and `openclaw.mjs`, including symlinks and their targets. The service account must not be able to modify them or write to any parent directory.
+
+Inspect the paths and permissions (substitute your package path):
+
+```bash
+namei -l "$(command -v node)" "$(command -v npm)" "/usr/local/lib/node_modules/openclaw/openclaw.mjs"
+```
+
+This lists permissions; it does not enforce them. Check any ACLs separately. If any path fails these requirements or you are unsure, **stop**. Use a root-owned system Node and npm, correct the installation and recheck before continuing. For a custom `--prefix`, set `export npm_config_prefix="/your/install/prefix"` before the probe.
 
 From that root shell, check both paths as the unit's `User=` (replace `gateway` with that account):
 
@@ -279,7 +287,7 @@ sh -ec '
 '
 ```
 
-Only edit or restart after you see the version and both paths. If Node is private to root, put a compatible system Node first on `PATH` and recheck with the same npm prefix. If the package is also private, reinstall the same version under a shared, root-owned prefix and repeat the check there.
+Only edit or restart after you see the version and verify both printed paths against the ownership requirements. If Node is private to root, put a compatible root-owned system Node first on `PATH` and repeat both checks with the same npm prefix. If the package is also private, reinstall the same version under a shared, root-owned prefix and repeat the check there.
 
 Replace `ExecStart=` using the two verified paths. Keep the quotes:
 
@@ -308,12 +316,12 @@ systemctl daemon-reload &&
 
 **Repair and updates: root-owned global npm installs only**
 
-If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the existing unit as above, keeping its arguments. Retry as root with the same quoted paths. For routine updates, run only the last command. Substitute your unit name and preserve any `OPENCLAW_SYSTEMD_UNIT`, profile and update options:
+If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the unit as above, keeping its arguments. Before updating as root, recheck ownership and permissions on the verified paths above. Substitute your unit name in **both** `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. Keep your profile and update options. For routine updates, run only the last command, including the selector:
 
 ```bash
 systemctl daemon-reload &&
   systemctl restart openclaw-gateway.service &&
-  "/usr/local/bin/node" "/usr/local/lib/node_modules/openclaw/openclaw.mjs" update --yes
+  OPENCLAW_SYSTEMD_UNIT=openclaw-gateway.service "/usr/local/bin/node" "/usr/local/lib/node_modules/openclaw/openclaw.mjs" update --yes
 ```
 
   </Tab>
