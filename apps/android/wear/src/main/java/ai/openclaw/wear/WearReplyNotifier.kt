@@ -367,8 +367,10 @@ class WearReplyReceiver : BroadcastReceiver() {
               remembered = store.remember(attempt, replyTag)
               app.gatewayRepository.send(attempt)
             }
-          if (outcome != null) store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute)
-          NotificationManagerCompat.from(context).cancel(replyTag, NOTIFICATION_ID)
+          synchronized(store) {
+            if (outcome != null) store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute)
+            NotificationManagerCompat.from(context).cancel(replyTag, NOTIFICATION_ID)
+          }
         }
       } catch (err: Throwable) {
         if (err is CancellationException && err !is TimeoutCancellationException) throw err
