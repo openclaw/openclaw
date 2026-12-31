@@ -71,6 +71,22 @@ describe("parseMd", () => {
     ]);
   });
 
+  it.each([
+    ["\n  [Alice, Bob]\n]", "[ Alice, Bob ]"],
+    ["# reviewers\n  &ids [Alice, Bob\n]", "&ids [Alice, Bob\n]"],
+    ["# reviewers\n  !!map {team: Alice\n}", "!!map {team: Alice\n}"],
+    ['&ids ["Alice # Bob",Carol]', '&ids ["Alice # Bob",Carol]'],
+    ['!!seq ["Alice # Bob",Carol]', '!!seq ["Alice # Bob",Carol]'],
+    ["# reviewers\n  [Alice, Bob\n]\n]", "[Alice, Bob\n]"],
+    ['&ids ["Alice # Bob",\n  Carol]', '&ids ["Alice # Bob",\n  Carol]'],
+    ['!!seq ["Alice # Bob",\n  Carol]', '!!seq ["Alice # Bob",\n  Carol]'],
+    ["&ids [Alice,Carol] # team", "&ids [Alice,Carol] # team"],
+    ['&ids ["Alice # Bob",\n  Carol] # team', '&ids ["Alice # Bob",\n  Carol] # team'],
+  ])("recovers the flow value in %s beside malformed fields", (encoded, expected) => {
+    const raw = `---\nowners: ${encoded}\nstatus: [unclosed\n---\n`;
+    expect(parseMd(raw).frontmatter[0]?.value).toBe(expected);
+  });
+
   it("keeps the fallback serialization of a flow list without a key-line comment", () => {
     const raw = "---\nowners:\n  [Alice, Bob] # team\nstatus: [unclosed\n---\n";
     expect(parseMd(raw).frontmatter[0]?.value).toBe("[ Alice, Bob ] # team");

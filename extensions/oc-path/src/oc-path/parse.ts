@@ -108,12 +108,13 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
     if (m !== null) {
       const key = expectDefined(m[1], "frontmatter key capture");
       const capture = expectDefined(m[2], "frontmatter value capture").trim();
+      const prefixed = /^[&!]/.test(capture);
       const value =
         capture === "" ||
         capture.startsWith("#") ||
-        (/^[&!]/.test(capture) && /[ \t]#/.test(capture)) ||
+        (prefixed && /[ \t]#/.test(capture)) ||
         BLOCK_SCALAR_HEADER_RE.test(capture)
-          ? (readIndentedValue(frontmatter, offset) ?? unquote(capture))
+          ? (readIndentedValue(frontmatter, offset, prefixed) ?? unquote(capture))
           : unquote(capture);
       entries.push({ key, value, line: offset + 2 });
     }
@@ -123,32 +124,49 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
 
 const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]?\d*|\d*[+-]?)\s*(?:#.*)?$/;
 
-function readIndentedValue(lines: readonly string[], keyIndex: number): string | undefined {
+function readIndentedValue(
+  lines: readonly string[],
+  keyIndex: number,
+  prefixed: boolean,
+): string | undefined {
   const rest = lines.slice(keyIndex + 1);
   const sequenceItem = /^-(?:\s|$)/;
   const first = rest.find((line) => !/^\s*(?:#|$)/.test(line));
   const indentless = first !== undefined && sequenceItem.test(first);
-  const flow = first?.trimStart().startsWith("[") || first?.trimStart().startsWith("{");
   const stop = rest.findIndex(
-    (next) =>
-      next !== "" &&
-      !/^[\s#]/.test(next) &&
-      !(indentless && sequenceItem.test(next)) &&
-      !(flow && /^[}\]]/.test(next)),
+    (next) => next !== "" && !/^[\s#]/.test(next) && !(indentless && sequenceItem.test(next)),
   );
   const tail = stop === -1 ? rest : rest.slice(0, stop);
-  const source = `${lines[keyIndex]}\n${tail.join("\n")}\n`;
-  const doc = parseDocument(source, { prettyErrors: false, keepSourceTokens: true });
+  let source = `${lines[keyIndex]}\n${tail.join("\n")}\n`;
+  const options = { prettyErrors: false, keepSourceTokens: true };
+  let doc = parseDocument(source, options);
+  const closer = rest[stop];
+  if (doc.errors.length && closer && /^[}\]]/.test(closer)) {
+    source += closer + "\n";
+    doc = parseDocument(source, options);
+  }
   const pair = doc.errors.length === 0 && isMap(doc.contents) ? doc.contents.items[0] : undefined;
-  return pair?.value == null ? undefined : frontmatterText(pair, source);
+  if (pair?.value == null) {
+    return undefined;
+  }
+  const { value } = pair;
+  if (prefixed && isCollection(value) && value.flow && value.range && !keyLineComment(pair)) {
+    return source.slice(source.indexOf(":") + 1, value.range[2]).trim();
+  }
+  return frontmatterText(pair, source);
 }
 
-function frontmatterText({ key, value, srcToken }: Pair, source: string, capture?: string): string {
+function keyLineComment({ srcToken }: Pair) {
+  const firstBreak = srcToken?.sep?.find((t) => t.type === "comment" || t.type === "newline");
+  return firstBreak?.type === "comment" ? firstBreak : undefined;
+}
+
+function frontmatterText(pair: Pair, source: string, capture?: string): string {
+  const { key, value } = pair;
   if (isScalar(value)) {
     return scalarText(value);
   }
-  const firstBreak = srcToken?.sep?.find((t) => t.type === "comment" || t.type === "newline");
-  const comment = firstBreak?.type === "comment" ? firstBreak : undefined;
+  const comment = keyLineComment(pair);
   if (
     isCollection(value) &&
     value.flow &&
