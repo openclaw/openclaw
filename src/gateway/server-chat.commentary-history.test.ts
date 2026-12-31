@@ -29,6 +29,7 @@ import {
   widgetResult,
 } from "./server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "./server-chat.agent-events.test-helpers.js";
+import { buildAssistantDisplayRewrite } from "./server-methods/chat-transcript-persistence.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 
 it.each(["marked", "unmarked", "unsigned"])(
@@ -105,6 +106,59 @@ it.each(["Checking.", ""])("filters saved progress before a lookup (visible=%s)"
   );
   expect(pending).toEqual(saved);
 });
+
+it.each([undefined, "progress"])(
+  "keeps a completed image on the reply when commentary is hidden (item=%s)",
+  (id) => {
+    const progress = {
+      type: "text",
+      text: "Checking.",
+      textSignature: JSON.stringify({ v: 1, id, phase: "commentary" }),
+    };
+    const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };
+    const source = "https://example.test/proof.png";
+    const content = [progress, { type: "text", text: "Unconfirmed." }];
+    const saved = buildAssistantDisplayRewrite({
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        openclawSplitAnswer: true,
+        content,
+        openclawDisplayContent: [progress],
+        openclawDelivery: { mediaUrls: [source] },
+        __openclaw: { id: "reply" },
+      },
+      displayContent: [image],
+      mediaBySource: new Map([[source, [image]]]),
+    });
+    expect(saved.content).toEqual(content);
+    const messages = projectChatDisplayMessages([saved], { includeCommentaryFallbacks: true });
+    for (const persistCommentary of [false, true]) {
+      const items = buildChatItems({
+        paneId: "reopened",
+        sessionKey: "agent:main:main",
+        messages,
+        streamSegments: [],
+        toolMessages: [],
+        stream: null,
+        streamStartedAt: null,
+        showToolCalls: true,
+        persistCommentary,
+      });
+      const replies = items.flatMap((item) =>
+        item.kind === "group" && item.role === "assistant"
+          ? item.messages.map(({ message }) => message)
+          : [],
+      );
+      expect(replies.flatMap((message) => extractText(message) || [])).toEqual(
+        persistCommentary ? [progress.text] : [],
+      );
+      expect(
+        replies.filter((message) => resolveAssistantReplyPhase(message) !== "commentary"),
+      ).toMatchObject([{ content: expect.arrayContaining([expect.objectContaining(image)]) }]);
+    }
+  },
+);
 
 it("keeps progress captions around an image when a trace is removed", () => {
   const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };

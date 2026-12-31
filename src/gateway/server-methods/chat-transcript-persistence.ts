@@ -491,14 +491,19 @@ export function buildAssistantDisplayRewrite(params: {
       content.push({ ...block, text: "" });
     }
   }
+  const remaining = prepared.content.filter((block) => !consumedDisplay.has(block));
+  if (
+    inCommentary &&
+    params.message.stopReason === "stop" &&
+    params.message.endTurn !== false &&
+    remaining.length > 0 &&
+    remaining.every((block) => !isAssistantDisplayTextBlock(block))
+  ) {
+    content.push({ type: "text", text: "", textSignature: FINAL_DISPLAY_TEXT_SIGNATURE });
+  }
   appendCaptionUsage(content, captions.usage);
-  for (const block of prepared.content) {
-    if (
-      block.type === "text" &&
-      typeof block.text === "string" &&
-      !seenText.has(block.text) &&
-      !consumedDisplay.has(block)
-    ) {
+  for (const block of remaining) {
+    if (block.type === "text" && typeof block.text === "string" && !seenText.has(block.text)) {
       content.push(block);
     }
   }
@@ -507,7 +512,7 @@ export function buildAssistantDisplayRewrite(params: {
     content: params.message.content,
     [ASSISTANT_DISPLAY_CONTENT_FIELD]: mergeAssistantDisplayContent(
       content,
-      prepared.content.filter((block) => !consumedDisplay.has(block)),
+      remaining,
       retainedCommentary,
     ),
   };
