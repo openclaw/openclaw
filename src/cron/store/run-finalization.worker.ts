@@ -247,6 +247,13 @@ export function finalizeCronRunsInWorker(
                 storedJob.state.lastRunAtMs === completed.startedAt &&
                 captureCronJobConfigRevision(storedJob) === policy.lateEffectForRevision
               ) {
+                if (
+                  completed.delivered === undefined &&
+                  storedJob.state.lastDeliveryStatus === "not-delivered"
+                ) {
+                  storedJob.state.lastDelivered = undefined;
+                  storedJob.state.lastDeliveryStatus = "unknown";
+                }
                 finalizeCronFailureNotifications(state, {
                   job: storedJob,
                   alertConfig: resolveFailureAlert(state, storedJob, completed.delivery?.resolved),

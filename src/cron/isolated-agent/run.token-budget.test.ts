@@ -6,12 +6,14 @@ import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./j
 import { createCronRunTokenBudget } from "./run-token-budget.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import {
+  dispatchCronDeliveryMock,
   isCliProviderMock,
   loadRunCronIsolatedAgentTurn,
   makeCronSession,
   mockRunCronFallbackPassthrough,
   resolveAllowedModelRefMock,
   resolveConfiguredModelRefMock,
+  resolveCronDeliveryPlanMock,
   resolveCronSessionMock,
   runCliAgentMock,
   runEmbeddedAgentMock,
@@ -80,6 +82,33 @@ describe("runCronIsolatedAgentTurn token budget", () => {
     const result = await runCronIsolatedAgentTurn(budgetJob(1_000));
 
     expect(result).toMatchObject({ status: "ok", usage: { total_tokens: 1_200 } });
+  });
+
+  it("reports a finished result before it starts the delivery", async () => {
+    resolveCronSessionMock.mockReturnValue(makeCronSession());
+    mockRunCronFallbackPassthrough();
+    resolveCronDeliveryPlanMock.mockReturnValue({
+      requested: true,
+      mode: "announce",
+      channel: "telegram",
+      to: "123456",
+    });
+    runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "done" }],
+      meta: { agentMeta: {} },
+    });
+    const phases: string[] = [];
+
+    await runCronIsolatedAgentTurn({
+      ...budgetJob(1_000),
+      onExecutionPhase: ({ phase }) => {
+        expect(dispatchCronDeliveryMock).not.toHaveBeenCalled();
+        phases.push(phase);
+      },
+    });
+
+    expect(phases).toContain("result_ready");
+    expect(dispatchCronDeliveryMock).toHaveBeenCalledTimes(1);
   });
 
   it.each([

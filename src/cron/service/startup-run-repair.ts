@@ -7,6 +7,7 @@ import type { InterruptedStartupRun } from "../store/run-recovery.types.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
+  CronResolvedDeliveryState,
   CronRunStatus,
   CronTriggerEvalOutcome,
 } from "../types.js";
@@ -35,7 +36,7 @@ export function markInterruptedStartupRun(params: {
   state: CronJobPolicyContext;
   job: CronJob;
   runningAtMs: number;
-  primaryDelivery?: CronFailureNotificationDelivery;
+  primaryDelivery?: Pick<CronResolvedDeliveryState, "delivered" | "status" | "error">;
   preservedOccurrenceAtMs?: number;
   restartRetryAtMs?: number;
   nowMs: number;

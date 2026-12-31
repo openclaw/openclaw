@@ -54,6 +54,7 @@ import { resolveDeliveryState } from "./timer-trigger.js";
 
 type CronRunTimeout = { timeoutMs: number; reason: string };
 type CronCoreRunOptions = {
+  progress?: CronRunProgress;
   manualRun?: boolean;
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
@@ -242,10 +243,10 @@ async function deliverPrimaryWebhook(
 async function executeJobCoreWithTimeoutUnfinalized(
   state: CronServiceState,
   job: CronJob,
+  progress: CronRunProgress,
   opts?: CronCoreRunOptions,
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
-  const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
   let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
@@ -265,6 +266,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
           handle: opts.runReceipt,
           activeJobMarker: opts.activeJobMarker,
           signal,
+          onAttempt: () => {
+            progress.deliveryMayHaveStarted = true;
+          },
         })
       : undefined;
   const deliveryAttemptFence = createDeliveryFence(runAbortController.signal);
@@ -443,6 +447,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       onSessionAbort: cancelRun,
       onPotentialSideEffects: () => {
         hadPotentialSideEffects = true;
+        progress.deliveryMayHaveStarted = true;
         reportEffect?.();
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
@@ -610,7 +615,7 @@ export function authorCronRunCompletion<
     | "delivered"
     | "deliveryAttempted"
   >,
->(job: CronJob, result: T) {
+>(job: CronJob, result: T, deliveryNotStarted = false) {
   const deliveryState =
     result.deliveryState ??
     resolveDeliveryState({
@@ -621,6 +626,7 @@ export function authorCronRunCompletion<
       deliveryAttempted: result.deliveryAttempted,
       error: result.deliveryError ?? result.error,
       deliverySuppressionReason: result.deliverySuppressionReason,
+      deliveryNotStarted,
     });
   return {
     ...result,
@@ -639,7 +645,8 @@ export async function executeJobCoreWithTimeout(
   job: CronJob,
   opts?: CronCoreRunOptions,
 ) {
-  let result = await executeJobCoreWithTimeoutUnfinalized(state, job, opts);
+  const progress = opts?.progress ?? {};
+  let result = await executeJobCoreWithTimeoutUnfinalized(state, job, progress, opts);
   if (
     job.payload.kind === "script" &&
     result.interruptedByRestart &&
@@ -683,5 +690,11 @@ export async function executeJobCoreWithTimeout(
       clearTimeout(timeout);
     }
   }
-  return authorCronRunCompletion(job, result);
+  return authorCronRunCompletion(
+    job,
+    result,
+    opts?.runReceipt !== undefined &&
+      !progress.deliveryMayHaveStarted &&
+      !result.hadPotentialSideEffects,
+  );
 }
