@@ -125,14 +125,20 @@ export function normalizeWikiFilename(target: string) {
     .trim();
 }
 
-export function wikiPathKeys(raw: string, exactStems?: ReadonlySet<string>) {
+function wikiShortName(filename: string) {
+  return filename.replace(/\.md$/i, "").trimEnd();
+}
+
+export function wikiPathKeys(raw: string, ambiguousStems?: ReadonlySet<string>) {
   const filename = normalizeWikiFilename(raw);
-  const rawStem = filename.replace(/\.md$/i, "");
-  const stem = rawStem.trimEnd();
+  const stem = wikiShortName(filename);
   const keys = [filename, path.posix.basename(filename)];
   if (stem && stem !== filename && !/\.md$/i.test(stem)) {
     for (const key of [stem, path.posix.basename(stem)]) {
-      if (stem === rawStem || !exactStems?.has(key)) {
+      if (
+        stem === filename.slice(0, -3) ||
+        !ambiguousStems?.has(normalizeLowercaseStringOrEmpty(key))
+      ) {
         keys.push(key);
       }
     }
@@ -143,13 +149,18 @@ export function wikiPathKeys(raw: string, exactStems?: ReadonlySet<string>) {
 export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
   const folded = new Set<string>();
   const ambiguous = new Set<string>();
+  const stems = new Set<string>();
   for (const page of pages) {
-    const basename = normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath));
-    if (folded.has(basename)) {
-      ambiguous.add(basename);
-    }
-    for (const key of wikiPathKeys(page.relativePath)) {
-      folded.add(normalizeLowercaseStringOrEmpty(key));
+    for (const key of new Set(wikiPathKeys(page.relativePath))) {
+      const name = normalizeLowercaseStringOrEmpty(key);
+      folded.add(name);
+      if (/\.md$/i.test(key)) {
+        const stem = wikiShortName(name);
+        if (stems.has(stem)) {
+          ambiguous.add(stem);
+        }
+        stems.add(stem);
+      }
     }
   }
   const literals = new Map<string, Set<string>>();
@@ -161,18 +172,20 @@ export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
   }
   for (const page of pages) {
     const basename = normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath));
+    const stem = wikiShortName(basename);
+    const collision = ambiguous.has(stem);
     for (const alias of wikiLiteralAliases(page)) {
-      if (alias !== basename && alias + ".md" !== basename && !alias.includes("/")) {
+      if (
+        !alias.includes("/") &&
+        alias !== basename &&
+        (collision ? wikiShortName(alias) !== stem : alias + ".md" !== basename)
+      ) {
         add(literals, alias, page.relativePath);
       }
     }
     const title = normalizeLowercaseStringOrEmpty(normalizeWikiAlias(page.title));
     const slug = slugifyWikiSegment(title);
-    if (
-      title &&
-      title + ".md" !== basename &&
-      (basename !== slug + ".md" || !ambiguous.has(basename))
-    ) {
+    if (title && title + ".md" !== basename && (!collision || (stem !== slug && stem !== title))) {
       add(slugs, slug, page.relativePath);
     }
   }
@@ -193,14 +206,11 @@ export function wikiLinkLookupKeys(
   const literal = normalizeWikiFilename(target);
   const hasQuery = target.includes("?");
   const foldedLiteral = normalizeLowercaseStringOrEmpty(literal);
-  if (
-    folded.has(foldedLiteral) &&
-    (hasQuery || /\.md$/i.test(literal) || ambiguous.has(foldedLiteral + ".md"))
-  ) {
+  const stem = wikiShortName(foldedLiteral);
+  if (ambiguous.has(stem) || (folded.has(foldedLiteral) && (hasQuery || /\.md$/i.test(literal)))) {
     if (filenames.has(literal) || literal.includes("/")) {
       return { path: literal, alias: "", slug: "" };
     }
-    const stem = normalizeWikiAlias(foldedLiteral);
     const slug = stem ? slugifyWikiSegment(stem) : "";
     const fallbackPaths = literals.get(foldedLiteral) ?? literals.get(stem) ?? slugs.get(slug);
     return { path: literal, alias: "", slug, fallbackPaths };

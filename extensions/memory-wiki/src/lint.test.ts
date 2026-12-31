@@ -261,31 +261,43 @@ describe("lintMemoryWikiVault", () => {
     ["PLAN.md", "Plan", "Plan"],
     ["PLAN", "Plan", "Plan"],
     ["PLAN", "Plan!", "Plan."],
-  ])("keeps %s off ambiguous files with title %s", async (link, title, otherTitle) => {
-    const { config, page, read } = await createLintVault();
-    await page("entities/Plan.md", { pageType: "entity", id: "entity.work", title });
-    await page("concepts/plan.md", { pageType: "concept", id: "concept.plan", title });
-    await page(
-      "sources/indexer.md",
-      { pageType: "source", id: "source.indexer", title: "Indexer" },
-      "# Indexer\n\n[[" + link + "]]\n",
-    );
-    const result = await lintMemoryWikiVault(config);
-    expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
-    expect(await read("entities/Plan.md")).not.toContain("Indexer");
-    expect(await read("concepts/plan.md")).not.toContain("Indexer");
+    ["Plan", "Plan", "Plan", "Plan .md", "plan .md"],
+    ["Plan", "Plan", "Plan", "Plan .md", "plan.md"],
+    ["Plan", "Plan", "Plan", "Plan .md", "Plan  .md"],
+    ["PLAN", "Plan", "Plan", "Plan .md", "plan .md"],
+    ["PLAN", "Plan!", "Plan.", "Plan .md", "plan.md"],
+    ["PLAN .md", "Plan", "Plan", "Plan.md", "plan .md"],
+    ["PLAN.md", "Plan", "Plan", "Plan .md", "plan .md"],
+  ])(
+    "keeps %s off ambiguous files with title %s",
+    async (link, title, otherTitle, first = "Plan.md", second = "plan.md") => {
+      const entity = "entities/" + first;
+      const concept = "concepts/" + second;
+      const { config, page, read } = await createLintVault();
+      await page(entity, { pageType: "entity", id: "entity.work", title });
+      await page(concept, { pageType: "concept", id: "concept.plan", title });
+      await page(
+        "sources/indexer.md",
+        { pageType: "source", id: "source.indexer", title: "Indexer" },
+        "# Indexer\n\n[[" + link + "]]\n",
+      );
+      const result = await lintMemoryWikiVault(config);
+      expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
+      expect(await read(entity)).not.toContain("Indexer");
+      expect(await read(concept)).not.toContain("Indexer");
 
-    await page("syntheses/spec.md", {
-      pageType: "synthesis",
-      id: "synthesis.spec",
-      title: otherTitle,
-    });
-    const withTitle = await lintMemoryWikiVault(config);
-    expect(issueCodesForPath(withTitle, "sources/indexer.md")).not.toContain("broken-wikilink");
-    expect(await read("syntheses/spec.md")).toContain("Indexer");
-    expect(await read("entities/Plan.md")).not.toContain("Indexer");
-    expect(await read("concepts/plan.md")).not.toContain("Indexer");
-  });
+      await page("syntheses/spec.md", {
+        pageType: "synthesis",
+        id: "synthesis.spec",
+        title: otherTitle,
+      });
+      const withTitle = await lintMemoryWikiVault(config);
+      expect(issueCodesForPath(withTitle, "sources/indexer.md")).not.toContain("broken-wikilink");
+      expect(await read("syntheses/spec.md")).toContain("Indexer");
+      expect(await read(entity)).not.toContain("Indexer");
+      expect(await read(concept)).not.toContain("Indexer");
+    },
+  );
 
   it("keeps a distinct title slug when two unrelated files have the same basename", async () => {
     const { config, page, read } = await createLintVault();

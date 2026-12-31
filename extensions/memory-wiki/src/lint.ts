@@ -78,7 +78,7 @@ type WikiLinkTargetIndex = {
 
 function addPathTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
   if (raw) {
-    for (const key of wikiPathKeys(raw)) {
+    for (const key of wikiPathKeys(raw, index.foldedFilenames.ambiguous)) {
       index.pathTargets.add(key);
     }
   }
