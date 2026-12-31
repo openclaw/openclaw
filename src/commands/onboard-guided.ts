@@ -62,7 +62,7 @@ async function runGuidedOnboardingFlow(
 
   const { readConfigFileSnapshot } = await import("../config/config.js");
   const snapshot = await readConfigFileSnapshot();
-  const freshDesktop = isFreshComputerDesktop(snapshot.exists);
+  const freshDesktop = await isFreshComputerDesktop(snapshot.exists);
   if (snapshot.exists && !snapshot.valid) {
     const issues =
       snapshot.issues.length > 0

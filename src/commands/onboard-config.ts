@@ -61,17 +61,21 @@ function hasExistingAgentState(env: NodeJS.ProcessEnv): boolean {
   });
 }
 
-export function isFreshComputerDesktop(configExists: boolean, env = process.env): boolean {
-  return (
-    !configExists &&
-    process.platform === "linux" &&
-    (process.arch === "arm64" || process.arch === "x64") &&
-    env.XDG_SESSION_TYPE === "x11" &&
-    /^:\d+(?:\.0)?$/u.test(env.DISPLAY ?? "") &&
-    Boolean(process.getuid?.()) &&
-    !env.SSH_CONNECTION &&
-    !hasExistingAgentState(env)
-  );
+export async function isFreshComputerDesktop(configExists: boolean): Promise<boolean> {
+  if (
+    configExists ||
+    process.platform !== "linux" ||
+    (process.arch !== "arm64" && process.arch !== "x64") ||
+    process.env.XDG_SESSION_TYPE !== "x11" ||
+    process.env.SSH_CONNECTION ||
+    !process.env.DISPLAY ||
+    !process.env.XDG_SESSION_ID ||
+    hasExistingAgentState(process.env)
+  ) {
+    return false;
+  }
+  const { isLocalX11Login } = await import("../gateway/desktop/linux-computer.js");
+  return isLocalX11Login(process.env);
 }
 
 export function applyComputerDefault(
@@ -81,6 +85,7 @@ export function applyComputerDefault(
   if (
     !freshDesktop ||
     config.gateway?.mode !== "local" ||
+    config.tools?.profile !== "full" ||
     config.desktop?.computerControl !== undefined ||
     config.wizard?.accessMode === "guarded"
   ) {

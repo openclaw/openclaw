@@ -26,6 +26,7 @@ import {
   resolveOnboardingSetupTarget,
 } from "../onboard-agent-target.js";
 import {
+  applyComputerDefault,
   applyLocalSetupWorkspaceConfig,
   applySkipBootstrapConfig,
   describeSetupToolProfile,
@@ -321,6 +322,7 @@ async function resolveGatewayHealthProbeAuth(
 }
 
 export async function commitNonInteractiveLocalSetup(params: {
+  freshDesktop?: boolean;
   opts: OnboardOptions;
   runtime: RuntimeEnv;
   baseConfig: OpenClawConfig;
@@ -467,7 +469,10 @@ export async function commitNonInteractiveLocalSetup(params: {
   for (const warning of created.sessionMigrationWarnings ?? []) {
     runtime.log(`Warning: ${warning}`);
   }
-  nextConfig = applyLocalSetupWorkspaceConfig(created.config, requestedWorkspaceDir);
+  nextConfig = applyComputerDefault(
+    applyLocalSetupWorkspaceConfig(created.config, requestedWorkspaceDir),
+    params.freshDesktop === true,
+  );
   const effectiveBaseHash = created.configHash ?? baseHash;
   if (opts.skipBootstrap) {
     nextConfig = applySkipBootstrapConfig(nextConfig);

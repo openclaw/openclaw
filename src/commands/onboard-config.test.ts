@@ -19,11 +19,12 @@ const workspaceConfig: OpenClawConfig = { agents: { defaults: { workspace: curre
 afterEach(() => vi.restoreAllMocks());
 
 it("only defaults computer control for a new local desktop without an explicit choice", () => {
-  const local: OpenClawConfig = { gateway: { mode: "local" } };
+  const local: OpenClawConfig = { gateway: { mode: "local" }, tools: { profile: "full" } };
   expect(applyComputerDefault(local, true).desktop?.computerControl).toBe(true);
   expect(applyComputerDefault(local, false)).toBe(local);
   for (const config of [
     { ...local, desktop: { computerControl: false } },
+    { ...local, tools: { profile: "coding" } },
     { ...local, wizard: { accessMode: "guarded" } },
     { gateway: { mode: "remote" } },
   ] satisfies OpenClawConfig[]) {

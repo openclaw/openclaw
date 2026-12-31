@@ -22,7 +22,7 @@ const lockers: Record<string, string> = {
   mate: "org.mate.ScreenSaver",
 };
 
-async function unlockedLogin(bound?: NodeJS.ProcessEnv, signal?: AbortSignal) {
+async function localLogin(bound?: NodeJS.ProcessEnv, signal?: AbortSignal) {
   const uid = process.getuid?.();
   const runtime = `/run/user/${uid}`;
   const bus = { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtime}/bus` };
@@ -42,9 +42,6 @@ async function unlockedLogin(bound?: NodeJS.ProcessEnv, signal?: AbortSignal) {
     }
   };
   const login = "Sign in locally to an X11 desktop as the Gateway user and retry.";
-  const locked = "Unlock the Gateway desktop and try again.";
-  const unknown =
-    "Cannot verify that the Gateway desktop is unlocked. Check the screen locker and try again.";
   const active = () => query("loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value");
   const id = bound ? bound.XDG_SESSION_ID : await active();
   if (!uid || !id || !/^[a-zA-Z0-9_]+$/u.test(id)) {
@@ -82,10 +79,27 @@ async function unlockedLogin(bound?: NodeJS.ProcessEnv, signal?: AbortSignal) {
     session.Remote !== "no" ||
     session.Type !== "x11" ||
     !/^:\d+(?:\.0)?$/u.test(session.Display ?? "") ||
-    (bound && session.Display !== bound.DISPLAY)
+    (bound && session.Display?.replace(/\.0$/u, "") !== bound.DISPLAY?.replace(/\.0$/u, ""))
   ) {
     unavailable(login);
   }
+  return { id, bus, session, query, active, login };
+}
+
+export async function isLocalX11Login(env: NodeJS.ProcessEnv): Promise<boolean> {
+  try {
+    const { id, active } = await localLogin(env);
+    return (await active()) === id;
+  } catch {
+    return false;
+  }
+}
+
+async function unlockedLogin(bound?: NodeJS.ProcessEnv, signal?: AbortSignal) {
+  const { id, bus, session, query, active, login } = await localLogin(bound, signal);
+  const locked = "Unlock the Gateway desktop and try again.";
+  const unknown =
+    "Cannot verify that the Gateway desktop is unlocked. Check the screen locker and try again.";
   if (session.LockedHint !== "no") {
     unavailable(session.LockedHint === "yes" ? locked : unknown);
   }

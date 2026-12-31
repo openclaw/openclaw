@@ -23,6 +23,7 @@ async function runComputerHost(): Promise<void> {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const requests = new Map<string, AbortController>();
   const operations = new Set<Promise<void>>();
+  let previousOperation: Promise<void> | undefined;
   const completion = createDeferredCore();
   const write = (message: ComputerHostOutput) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -144,10 +145,15 @@ async function runComputerHost(): Promise<void> {
     }
     const controller = new AbortController();
     requests.set(request.id, controller);
+    const previous = previousOperation;
     const operation = (async () => {
       try {
         await startup;
-        await checkDesktop?.(controller.signal);
+        if (checkDesktop) {
+          await previous;
+          controller.signal.throwIfAborted();
+          await checkDesktop(controller.signal);
+        }
         controller.signal.throwIfAborted();
         if (stopping) {
           throw new Error("Computer host is stopping");
@@ -179,6 +185,7 @@ async function runComputerHost(): Promise<void> {
       }
     })();
     operations.add(operation);
+    previousOperation = operation;
     void operation.finally(() => operations.delete(operation));
   });
   input.on("close", () => void stop());

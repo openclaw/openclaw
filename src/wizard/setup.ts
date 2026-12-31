@@ -521,8 +521,13 @@ async function runSetupWizardOnce(
     workspaceInput.trim() || onboardHelpers.DEFAULT_WORKSPACE,
   );
 
-  const { applyLocalSetupWorkspaceConfig, applySkipBootstrapConfig, describeSetupToolProfile } =
-    await import("../commands/onboard-config.js");
+  const {
+    applyComputerDefault,
+    isFreshComputerDesktop,
+    applyLocalSetupWorkspaceConfig,
+    applySkipBootstrapConfig,
+    describeSetupToolProfile,
+  } = await import("../commands/onboard-config.js");
   const { workspaceDir, allowWorkspaceChange } = await resolveSetupWorkspaceSelection({
     baseConfig,
     requestedWorkspaceDir,
@@ -548,6 +553,7 @@ async function runSetupWizardOnce(
     opts.nonInteractive,
     { skipUi: opts.skipUi },
   );
+  const freshDesktop = await isFreshComputerDesktop(snapshot.exists);
   let nextConfig: OpenClawConfig = applyLocalSetupWorkspaceConfig(
     baseConfig,
     requestedWorkspaceDir,
@@ -603,7 +609,7 @@ async function runSetupWizardOnce(
     }
     assertConfigCurrent = createdAuthority.assertCurrent;
   }
-  nextConfig = onboardingAgent.config;
+  nextConfig = applyComputerDefault(onboardingAgent.config, freshDesktop);
   setupConfigMergeBase = structuredClone(onboardingAgent.configBase);
   const migrationWarnings = onboardingAgent.sessionMigrationWarnings;
   await firstAgentOnboarding.showSessionMigrationWarnings(prompter, migrationWarnings);

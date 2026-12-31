@@ -15,7 +15,7 @@ import { createGatewayEnvSecretRef } from "../secrets/ref-contract.js";
 import { withOpenClawStateLease } from "../state/openclaw-state-lease.js";
 import { withSetupMigrationTargetLock } from "../wizard/setup.migration-snapshot.js";
 import { createNonInteractiveLoggingPrompter } from "./non-interactive-prompter.js";
-import { applySkipBootstrapConfig } from "./onboard-config.js";
+import { applySkipBootstrapConfig, isFreshComputerDesktop } from "./onboard-config.js";
 import { applyWizardMetadata } from "./onboard-helpers.js";
 import { commitNonInteractiveOnboardConfig } from "./onboard-non-interactive/config-write.js";
 import {
@@ -178,6 +178,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
   }
 
   return commitNonInteractiveLocalSetup({
+    freshDesktop: await isFreshComputerDesktop(snapshot.exists),
     opts,
     runtime,
     baseConfig,
