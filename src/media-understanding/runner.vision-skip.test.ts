@@ -217,12 +217,12 @@ describe("automatic media selection", () => {
     catalog = [];
   });
 
-  it.each(["PNG", "PDF"])(
+  it.each(["PNG", "PDF", "oversized PDF", "denied PNG"])(
     "classifies an extensionless %s before calling the default image model",
     async (kind) => {
       await withTestDir({ prefix: "openclaw-extensionless-image-" }, async (root) => {
         const buffer =
-          kind === "PNG"
+          kind === "PNG" || kind === "denied PNG"
             ? createSolidPngBuffer(2, 2, { r: 24, g: 96, b: 208 })
             : Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n");
         const filePath = path.join(root, "receipt");
@@ -230,26 +230,42 @@ describe("automatic media selection", () => {
         const cfg: OpenClawConfig = {
           agents: { defaults: { imageModel: { primary: "file-vision/vision" } } },
         };
+        if (kind === "oversized PDF") {
+          cfg.tools = { media: { image: { maxBytes: 16 } } };
+        } else if (kind === "denied PNG") {
+          cfg.tools = { media: { image: { scope: { default: "deny" } } } };
+        }
         const describeImage = vi.fn(async (_request: ImageDescriptionRequest) => ({
           text: plantedVisionSentinel,
           model: "vision",
         }));
         activateProvider(cfg, imageProvider("file-vision", describeImage));
 
-        const result = await describeImageFile({ filePath, cfg, agentDir: root });
-        if (kind === "PDF") {
-          expect(result).toMatchObject({ text: undefined, decision: { outcome: "no-attachment" } });
-          expect(describeImage).not.toHaveBeenCalled();
-          return;
+        const getBuffer = vi.spyOn(MediaAttachmentCache.prototype, "getBuffer");
+        try {
+          const result = await describeImageFile({ filePath, cfg, agentDir: root });
+          if (kind === "denied PNG") {
+            expect(getBuffer).not.toHaveBeenCalled();
+          }
+          if (kind !== "PNG") {
+            expect(result).toMatchObject({
+              text: undefined,
+              decision: { outcome: "no-attachment" },
+            });
+            expect(describeImage).not.toHaveBeenCalled();
+            return;
+          }
+          expect(result).toMatchObject({
+            text: plantedVisionSentinel,
+            provider: "file-vision",
+            model: "vision",
+          });
+          expect(describeImage).toHaveBeenCalledWith(
+            expect.objectContaining({ buffer, fileName: "receipt", mime: "image/png" }),
+          );
+        } finally {
+          getBuffer.mockRestore();
         }
-        expect(result).toMatchObject({
-          text: plantedVisionSentinel,
-          provider: "file-vision",
-          model: "vision",
-        });
-        expect(describeImage).toHaveBeenCalledWith(
-          expect.objectContaining({ buffer, fileName: "receipt", mime: "image/png" }),
-        );
       });
     },
   );
