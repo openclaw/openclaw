@@ -110,6 +110,17 @@ it("suggests the unique on-disk screenshot name after a filename correction", as
   expect(text).toContain("view_image with " + JSON.stringify({ path: "./" + stored }));
 });
 
+it("keeps the default source cap for a PNG the viewer can shrink", async () => {
+  const root = tempDirs.make("openclaw-read-image-");
+  const file = path.join(root, "padded.png");
+  await fs.writeFile(file, png);
+  // Leave the decoded image tiny while exceeding four times the 6 MiB output budget.
+  await fs.truncate(file, 25 * 1024 * 1024);
+  const { withViewer, notice } = imageTools(root);
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("padded.png")).toContain('view_image with {"path":"./padded.png"}');
+});
+
 it("only suggests a GIF within the viewer's configured byte limit", async () => {
   const root = tempDirs.make("openclaw-read-image-");
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");

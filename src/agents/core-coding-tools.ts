@@ -343,11 +343,12 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         return undefined;
       }
       const mb = asPositiveFiniteNumber(options.mediaMaxMb);
-      const maxBytes = mb === undefined ? maxBytesForKind("image") : Math.floor(mb * 1024 * 1024);
+      const override = mb === undefined ? undefined : Math.floor(mb * 1024 * 1024);
+      const maxBytes = override ?? maxBytesForKind("image");
       if (buffer.length > maxBytes) {
         try {
           const media = await import("../media/web-media.js");
-          if (buffer.length > media.resolveWebMediaSourceReadCap(maxBytes)) {
+          if (buffer.length > media.resolveWebMediaSourceReadCap(override)) {
             return undefined;
           }
           await media.optimizeImageBufferForWebMedia({ buffer, contentType, maxBytes });
