@@ -68,6 +68,7 @@ import type {
 import { noteDispatchProcessedOutcome } from "./dispatch-processed-outcome.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { ReplySessionBinding } from "./get-reply.types.js";
+import { admitGroupSender } from "./group-sender-allowlist.js";
 import { finalizeInboundContext, isFinalizedInboundContext } from "./inbound-context.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { bindReplyDispatcherConversationContext } from "./reply-dispatcher.js";
@@ -91,6 +92,15 @@ export async function gatherDispatchRequest(
   const ctx = isFinalizedInboundContext(params.ctx)
     ? params.ctx
     : finalizeInboundContext(params.ctx);
+  if (!(await admitGroupSender(params.cfg, ctx))) {
+    const reason = "group-sender-not-allowed";
+    noteDispatchProcessedOutcome({ outcome: "skipped", reason });
+    messageAuditTerminal?.note("skipped", { reason });
+    return {
+      status: "complete" as const,
+      result: { queuedFinal: false, counts: params.dispatcher.getQueuedCounts() },
+    };
+  }
   const turnAdoptionLifecycle = params.replyOptions?.turnAdoptionLifecycle;
   prepareChannelParticipantObservation(ctx);
   const turnAdoptionState = { adopted: false };

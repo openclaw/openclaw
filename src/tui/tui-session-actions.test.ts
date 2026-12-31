@@ -106,8 +106,10 @@ function createHarness({
 }
 const renderChat = (chatLog: ChatLog) => chatLog.render(120).join("\n");
 const mainSession = { key: "agent:main:main", sessionId: "session-main" };
-const description = (session: TuiSessionDescription["session"]) =>
-  makeTuiSessionDescription({ session, defaults: {} });
+const description = (
+  session: TuiSessionDescription["session"],
+  defaults: TuiSessionDescription["defaults"] = {},
+) => makeTuiSessionDescription({ session, defaults });
 const session = (sessionId: string, fields: Record<string, unknown> = {}) => ({
   key: mainSession.key,
   sessionId,
@@ -373,9 +375,9 @@ describe("tui session actions", () => {
     ]).toEqual([undefined, undefined, undefined]);
   });
 
-  it("returns success after applying a normalized fresh agent roster", async () => {
+  it("keeps the fresh agent roster when an older picker response arrives last", async () => {
     const agentNames = new Map([["cached", "Cached Agent"]]);
-    const { state, refreshAgents, spies } = createHarness({
+    const { client, state, refreshAgents, spies } = createHarness({
       state: { agents: [{ id: "cached", name: "Cached Agent" }], currentAgentId: "cached" },
       backend: {
         listAgents: vi.fn().mockResolvedValue({
@@ -397,7 +399,17 @@ describe("tui session actions", () => {
       }),
     });
 
+    const picker = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
+    vi.mocked(client.listAgents).mockReturnValueOnce(picker.promise);
+    const pending = refreshAgents();
     await expect(refreshAgents()).resolves.toBe(true);
+    picker.resolve({
+      defaultId: "cached",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "cached", name: "Cached Agent" }],
+    });
+    await pending;
     expect(state).toMatchObject({
       agentDefaultId: "team-lead",
       sessionMainKey: "primary",
@@ -414,6 +426,33 @@ describe("tui session actions", () => {
       ["system-agent", "System Agent"],
     ]);
     expectCalls(1, spies.updateHeader, spies.updateFooter);
+  });
+
+  it("loads the replacement chat when the picker sees removal first", async () => {
+    const { client, refreshAgents } = createHarness({
+      state: { currentAgentId: "removed", currentSessionKey: "agent:removed:main" },
+      context: {
+        resolveSessionSelection: (_raw, agentId = "removed") => ({
+          key: `agent:${agentId}:main`,
+          agentId,
+        }),
+      },
+    });
+    const removal = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
+    const roster = {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender" as const,
+      agents: [{ id: "main" }],
+    };
+    vi.mocked(client.listAgents).mockReturnValueOnce(removal.promise).mockResolvedValue(roster);
+    const change = refreshAgents(undefined, { event: "config.changed" });
+    await refreshAgents();
+    removal.resolve(roster);
+    await change;
+    expect(client.loadHistory).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionKey: "agent:main:main" }),
+    );
   });
 
   it.each(["success", "failure"])(
@@ -618,6 +657,95 @@ describe("tui session actions", () => {
       currentSessionId: "session-current",
     });
     expectCalls(2, updateAutocompleteProvider, updateFooter, requestRender);
+  });
+
+  it.each([
+    ["an ACP child", "agent:main:acp:child", {}, [undefined, undefined, undefined]],
+    [
+      "an ACP child with a runtime model",
+      "agent:main:acp:child",
+      { model: "acp-antigravity/gemini-4-neon" },
+      [undefined, "acp-antigravity/gemini-4-neon", undefined],
+    ],
+    [
+      "a session on an ordinary key",
+      "agent:main:bound",
+      { model: "acp-bound-model" },
+      ["openai", "acp-bound-model", 128_000],
+    ],
+  ] as const)("fills %s's missing model fields only from its own facts", async (...args) => {
+    const [, key, fields, expected] = args;
+    const defaults = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    const describeSession = vi
+      .fn()
+      .mockResolvedValue(description({ key, sessionId: "described", ...fields }, defaults));
+    const { state, refreshSessionInfo } = createHarness({
+      backend: { describeSession },
+      state: { currentSessionKey: key, sessionInfo: { ...defaults } },
+    });
+
+    await refreshSessionInfo();
+
+    expect(describeSession).toHaveBeenCalledWith({ sessionKey: key });
+    expect([
+      state.sessionInfo.modelProvider,
+      state.sessionInfo.model,
+      state.sessionInfo.contextTokens,
+    ]).toEqual(expected);
+  });
+
+  it("keeps an ACP child's shown model on a settings reply until the refresh", async () => {
+    const key = "agent:main:acp:child";
+    const harnessModel = "acp-antigravity/gemini-4-neon";
+    const defaults = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    const describeSession = vi
+      .fn()
+      .mockResolvedValue(description({ key, sessionId: "acp", model: harnessModel }, defaults));
+    const { state, refreshSessionInfo, applySessionInfoFromPatch } = createHarness({
+      backend: { describeSession },
+      state: { currentSessionKey: key },
+    });
+    await refreshSessionInfo();
+    const modelFields = () => [
+      state.sessionInfo.modelProvider,
+      state.sessionInfo.model,
+      state.sessionInfo.contextTokens,
+    ];
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+
+    const lastRun = { modelProvider: "openai", model: "gpt-5.4", contextTokens: 128_000 };
+    applySessionInfoFromPatch({
+      ok: true,
+      key,
+      entry: { sessionId: "acp", ...lastRun, thinkingLevel: "high", updatedAt: 1 },
+      resolved: { modelProvider: "openai", model: "gpt-5.5", thinkingLevel: "high" },
+    });
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+    expect(state.sessionInfo.thinkingLevel).toBe("high");
+
+    applySessionInfoFromPatch({
+      ok: true,
+      key,
+      entry: { sessionId: "acp", ...lastRun, traceLevel: "raw", updatedAt: 2 },
+    });
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+
+    await refreshSessionInfo();
+    expect(modelFields()).toEqual([undefined, harnessModel, undefined]);
+
+    applySessionInfoFromPatch({
+      ok: true,
+      path: "",
+      key,
+      entry: {
+        sessionId: "acp",
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4",
+        updatedAt: 3,
+      },
+      resolved: { modelProvider: "anthropic", model: "claude-sonnet-4" },
+    });
+    expect(modelFields()).toEqual(["anthropic", "claude-sonnet-4", undefined]);
   });
 
   it("keeps patched model selection when a refresh returns an older snapshot", async () => {

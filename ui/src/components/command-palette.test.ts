@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -100,6 +101,82 @@ function agentContext(
 
 describe("CommandPalette search", () => {
   registerCommandPaletteTestHooks();
+
+  it.each([
+    { code: "FORBIDDEN", message: "Access denied" },
+    { code: "INVALID_REQUEST", message: "missing scope: operator.read" },
+  ])("keeps other searches quiet after a refused automation read ($code)", async (error) => {
+    const request = vi.fn(async (method: string) => {
+      if (method === "cron.list") {
+        throw new GatewayProtocolRequestError(error);
+      }
+      return { sessions: [], results: [], models: [] };
+    });
+    const { palette, query } = await mountSearch(
+      { methods: ["cron.list", "sessions.search"], request },
+      vi.fn(async () => ({ ...createSessionResult("agent:main:none", "None"), sessions: [] })),
+    );
+
+    await searchPalette(palette, "Travel plans");
+    expect(query(".cmd-palette__source-error")).toBeNull();
+    setInputValue(paletteInput(palette), "Summer travel");
+    await settlePalette(palette);
+    expect(query(".cmd-palette__source-error")).toBeNull();
+    expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
+  });
+
+  it("distinguishes a failed automation search from no matches and retries on edit", async () => {
+    let reads = 0;
+    const { palette, query } = await mountSearch(
+      {
+        methods: ["cron.list", "sessions.search"],
+        request: async (method: string) => {
+          if (method === "sessions.search") {
+            return { sessions: [], results: [] };
+          }
+          if (method !== "cron.list") {
+            return { models: [] };
+          }
+          if (++reads === 1) {
+            throw new Error("unavailable");
+          }
+          return automationPage("nightly", "Nightly invoices");
+        },
+      },
+      vi.fn(async () => ({ ...createSessionResult("agent:main:none", "None"), sessions: [] })),
+    );
+
+    await searchPalette(palette, "Nightly invoices");
+    expect(query(".cmd-palette__source-error")?.textContent).toContain(
+      "Couldn’t search automations. Edit your search to try again.",
+    );
+    expect(palette.textContent).not.toContain("No results match your search.");
+    setInputValue(paletteInput(palette), "Nightly invoice");
+    await settlePalette(palette);
+    expect(findPaletteOption(palette, "Nightly invoices")).toBeDefined();
+    expect(query(".cmd-palette__source-error")).toBeNull();
+    expect(reads).toBe(2);
+  });
+
+  it("keeps the automation notice when sessions also fail", async () => {
+    const { palette } = await mountSearch(
+      {
+        methods: ["cron.list", "sessions.search"],
+        request: async (method: string) => {
+          if (method === "cron.list") {
+            throw new Error("Automations unavailable");
+          }
+          return { models: [], sessions: [], results: [] };
+        },
+      },
+      async () => {
+        throw new Error("Sessions unavailable");
+      },
+    );
+    await searchPalette(palette, "Nightly invoices");
+    expect(palette.textContent).toContain("Couldn’t search automations.");
+    expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
+  });
 
   it("lazily searches compact automation names once per connection", async () => {
     const request = catalogRequest({

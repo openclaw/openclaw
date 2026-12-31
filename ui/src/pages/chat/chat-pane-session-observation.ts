@@ -146,7 +146,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   protected displayedParentSession(row: GatewaySessionRow | undefined) {
     const parent = this.observedParentSessionRow();
     const current = resolveChatPaneParentSession(row, parent ? [parent] : []);
-    if (current || this.parentSessionObservation?.observation?.hasObserved) {
+    if (
+      current ||
+      this.parentSessionObservation?.observation?.hasObserved ||
+      (this.subagentReader?.globalParentAgentId &&
+        resolveUiSessionPlacementParentKey(row) === "global")
+    ) {
       return current;
     }
     const cached =
@@ -368,6 +373,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
 
   private modelParentRevision?: string;
 
+  private parentAgentId(key: string, state: ChatPageHost) {
+    return key === "global" && this.subagentReader?.globalParentAgentId
+      ? this.subagentReader.globalParentAgentId
+      : (parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state));
+  }
+
   protected refreshInheritedModel(payload: unknown) {
     const state = this.state;
     const selected = this.resourceSessionObservation()?.row;
@@ -388,7 +399,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         key,
         changed.key,
         changed.agentId,
-        parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state),
+        this.parentAgentId(key, state),
       )
     ) {
       return;
@@ -444,7 +455,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (!client) {
       return;
     }
-    const agentId = parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state);
+    const agentId = this.parentAgentId(key, state);
     const binding: NonNullable<ChatPaneSessionObservation["parentSessionObservation"]> = {
       retryFailedRead: () => refresh.retryFailedRead(),
       matchesPane: () =>
@@ -452,6 +463,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         state.connected &&
         state.client === client &&
         this.resourceSessionObservation() === selected &&
+        this.parentAgentId(key, state) === agentId &&
         resolveUiSessionPlacementParentKey(selected.row) === key,
       observation: null,
     };

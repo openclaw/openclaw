@@ -69,7 +69,23 @@ export async function loadCliStartupDotEnv(
   }
 }
 
-export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
+export function shouldLoadCliStartupDotEnv(
+  invocation: ReturnType<typeof resolveCliArgvInvocation>,
+  opts: { loadGlobalEnv: boolean; offlineSetup: boolean; env?: NodeJS.ProcessEnv },
+): boolean {
+  return (
+    !invocation.hasHelpOrVersion &&
+    invocation.commandPath[0] !== "database" &&
+    !opts.offlineSetup &&
+    !isAgentExecInvocation(invocation.commandPath) &&
+    shouldLoadCliDotEnv(opts.loadGlobalEnv, opts.env)
+  );
+}
+
+function shouldLoadCliDotEnv(
+  loadGlobalEnv: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   const cwd = tryProcessCwd();
   if (cwd && existsSync(path.join(cwd, ".env"))) {
     return true;
@@ -77,11 +93,11 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
   if (!loadGlobalEnv) {
     return false;
   }
-  const stateEnvPath = path.join(resolveStateDir(), ".env");
+  const stateEnvPath = path.join(resolveStateDir(env), ".env");
   if (existsSync(stateEnvPath)) {
     return true;
   }
-  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir());
+  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir(env));
   return gatewayEnvPath !== undefined && existsSync(gatewayEnvPath);
 }
 
@@ -126,7 +142,7 @@ export function isGatewayRunFastPathArgv(argv: string[]): boolean {
   return sawGateway;
 }
 
-export function isAgentExecInvocation(commandPath: string[]): boolean {
+function isAgentExecInvocation(commandPath: string[]): boolean {
   return commandPath[0] === "agent" && commandPath[1] === "exec";
 }
 

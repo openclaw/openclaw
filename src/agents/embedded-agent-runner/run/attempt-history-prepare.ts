@@ -1,5 +1,6 @@
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
+import { accountSessionGoalUsage } from "../../../config/sessions/goals-transitions.js";
 import { hasSessionActiveAutoModelFallback } from "../../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
@@ -280,9 +281,11 @@ export async function prepareEmbeddedAttemptHistory(
       sessionId: attempt.sessionId,
       policy: transcriptPolicy,
     });
-    const storePath = resolveSessionStorePathCore(attempt.config?.session?.store, {
-      agentId: sessionAgentId,
-    });
+    const storePath =
+      attempt.sessionTarget?.storePath ??
+      resolveSessionStorePathCore(attempt.config?.session?.store, {
+        agentId: sessionAgentId,
+      });
     const sessionEntry =
       attempt.sessionKey && attempt.sessionPersistence !== "detached" && !isSettledTurnFinalization
         ? await loadAttemptSessionEntryAfterQuotaMaintenance(
@@ -660,8 +663,18 @@ export async function prepareEmbeddedAttemptHistory(
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
           // source's policy builds (deferred ones included), as its source's turns rendered it.
           const lookupTools = cacheReadFork ? replayAllowedToolNames : capabilityToolNames;
+          const owner = cacheReadFork
+            ? viewTarget?.sessionKey === sessionKey && viewTarget.agentId === sessionAgentId
+              ? sourceEntry
+              : undefined
+            : sessionEntry;
+          const goal =
+            owner && !automation && attempt.trigger !== "memory"
+              ? accountSessionGoalUsage(owner, Date.now())
+              : undefined;
           return {
             sessionKey,
+            activeGoal: goal?.status === "active" ? goal.objective : undefined,
             historyTool: lookupTools.has("sessions_history"),
             searchTool: lookupTools.has("sessions_search"),
           };

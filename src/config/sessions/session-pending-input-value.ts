@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
@@ -16,6 +17,12 @@ import type {
   SessionPendingInputWorkerFacts,
   SessionPendingInputRow,
 } from "./session-pending-input.types.js";
+
+export function withoutPolicy(messageJson: string): string {
+  const message = safeParseJsonRecord(messageJson);
+  delete asOptionalRecord(message?.originFacts)?.sourcePolicy;
+  return message ? JSON.stringify(message) : messageJson;
+}
 
 export function parseSessionPendingInputMessage(
   messageJson: string,

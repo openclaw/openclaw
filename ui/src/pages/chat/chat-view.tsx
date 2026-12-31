@@ -260,10 +260,7 @@ function ChatComposerCompanion(input: ChatViewInput) {
       onSteerNow: input.frame.onSteerNow,
     }),
   );
-  const questionPanel = createComposerQuestionPanel(
-    () => input.questions,
-    () => input.getTranscriptElement,
-  );
+  const questionPanel = createComposerQuestionPanel(() => input.questions);
   return (
     <div class="chat-footer__context">
       <ChatFooterContent {...input} toolbar={false} />

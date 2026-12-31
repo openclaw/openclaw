@@ -492,7 +492,12 @@ const formatSchedule = (
   }
   if (schedule?.kind === "stream") {
     const cwd = schedule.cwd ? ` @ ${schedule.cwd}` : "";
-    return `stream ${schedule.command.join(" ")}${cwd}${suffix}`;
+    const command = schedule.command.every(
+      (arg) => arg !== "@" && !arg.endsWith("+trigger") && /^[\w./:@%+=,-]+$/u.test(arg),
+    )
+      ? schedule.command.join(" ")
+      : JSON.stringify(schedule.command);
+    return `stream ${command}${cwd}${suffix}`;
   }
   if (schedule?.kind === "event") {
     return `event ${schedule.source}`;

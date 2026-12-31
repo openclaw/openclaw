@@ -598,6 +598,7 @@ describe("sandbox effective filesystem mounts", () => {
         const bridge = createSandboxFsBridge({
           sandbox: createSandbox({ workspaceDir, agentWorkspaceDir: workspaceDir }),
         });
+        await fs.symlink("hidden", path.join(workspaceDir, "alias"));
         mockContainerCanonicalPaths({ "/workspace/alias": "/workspace/hidden" });
         const open = mockedOpenRootFile.getMockImplementation()!;
         mockedOpenRootFile.mockImplementationOnce(async (request) => {
@@ -660,6 +661,8 @@ describe("sandbox effective filesystem mounts", () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "cache"));
       await fs.writeFile(path.join(workspaceDir, "cache/value"), "HIDDEN");
+      await fs.symlink("cache/value", path.join(workspaceDir, "alias"));
+      await fs.symlink("/outside/value", path.join(workspaceDir, "outside"));
       const bridge = createSandboxFsBridge({
         sandbox: mountedSandbox(workspaceDir, {
           tmpfs: ["/workspace/cache"],

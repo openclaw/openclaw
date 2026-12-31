@@ -89,7 +89,7 @@ suite.define(() => {
             let inputQueued = false;
             const observer = new MutationObserver(() => {
               const pane = document.querySelector(".chat-pane-cache__pane--active");
-              const transcript = pane?.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+              const transcript = pane?.querySelector<HTMLElement>(".chat-thread-inner");
               const composer = pane?.querySelector<HTMLTextAreaElement>(
                 ".agent-chat__input textarea",
               );
@@ -466,12 +466,8 @@ suite.define(() => {
               clientHeight: element.clientHeight,
               scrollHeight: element.scrollHeight,
               maximumOffset: Math.max(0, element.scrollHeight - element.clientHeight),
-              measuringAttributePresent: inner?.hasAttribute("data-measuring-rows") ?? null,
-              measuringRowCount: numeric(inner?.getAttribute("data-measuring-rows")),
               innerVisible: inner ? getComputedStyle(inner).visibility === "visible" : null,
               inner: layout(inner),
-              sizer: layout(element.querySelector<HTMLElement>(".chat-virtual-sizer")),
-              block: layout(element.querySelector<HTMLElement>(".chat-virtual-block")),
               mountedRows: element.querySelectorAll(".chat-virtual-row").length,
               mountedBubbles: element.querySelectorAll(".chat-bubble[data-message-id]").length,
               fonts: document.fonts.status,
@@ -504,13 +500,10 @@ suite.define(() => {
               const rect = bubble.getBoundingClientRect();
               const row = bubble.closest<HTMLElement>(".chat-virtual-row")!;
               const box = row.getBoundingClientRect();
-              const rowBottom = row.style.clip.startsWith("rect")
-                ? Math.min(box.bottom, box.top + Number(row.dataset.rowSize))
-                : box.bottom;
               const start = Math.max(rect.top, box.top, viewport.top);
               const painted =
                 Math.min(rect.right, viewport.right) > Math.max(rect.left, viewport.left) &&
-                Math.min(rect.bottom, rowBottom, bottom) > start;
+                Math.min(rect.bottom, box.bottom, bottom) > start;
               bubbles.set(bubble.dataset.messageId!, {
                 top: rect.top,
                 paintedFrom: painted ? start : null,

@@ -25,10 +25,13 @@ export function buildGoogleLiveFunctionResponse(params: {
     throw new Error("Google Live function response is missing required JSON output");
   }
   if (consult) {
-    payload.scheduling =
-      consult.interim && consult.spokeInCallingTurn && payload.response.status === "working"
-        ? FunctionResponseScheduling.SILENT
-        : FunctionResponseScheduling.WHEN_IDLE;
+    const { status, reason } = payload.response;
+    const needsNoReply =
+      reason === "steered_follow_up" ||
+      (consult.interim && consult.spokeInCallingTurn && status === "working");
+    payload.scheduling = needsNoReply
+      ? FunctionResponseScheduling.SILENT
+      : FunctionResponseScheduling.WHEN_IDLE;
     if (consult.interim) {
       payload.willContinue = true;
     }

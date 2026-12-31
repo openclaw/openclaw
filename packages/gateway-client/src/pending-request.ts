@@ -5,7 +5,10 @@ import {
   isGatewayRestartUnavailableError,
   isGatewaySuspendUnavailableError,
 } from "@openclaw/gateway-protocol/restart-unavailable";
-import { isRetryableGatewayStartupUnavailableError } from "@openclaw/gateway-protocol/startup-unavailable";
+import {
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+  isRetryableGatewayStartupUnavailableError,
+} from "@openclaw/gateway-protocol/startup-unavailable";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import type { GatewayProtocolClientOptions } from "./protocol-client-contract.js";
 import {
@@ -15,7 +18,7 @@ import {
   retainGatewayResponsePayload,
   type GatewayProtocolRequestOptions,
 } from "./protocol-request.js";
-import { resolveFiniteTimeoutDelayMs, resolveSafeTimeoutDelayMs } from "./timeouts.js";
+import { resolveSafeTimeoutDelayMs } from "./timeouts.js";
 
 export type GatewayProtocolRequestTiming = {
   id: string;
@@ -307,13 +310,16 @@ export class GatewayPendingRequests {
       };
       try {
         // Tracing is best effort: a failing tracer must not fail the request.
-        this.#invoke("trace", () => {
-          pending.trace = this.opts.traceRequest?.(method);
-        });
-        const traceparent = pending.trace?.traceparent;
-        // Accepted edge case: a request within ~70 bytes of the payload limit can exceed it
-        // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
-        const frame = JSON.stringify({ type: "req", id, method, params, traceparent });
+        if (!options?.traceparent) {
+          this.#invoke("trace", () => {
+            pending.trace = this.opts.traceRequest?.(method);
+          });
+        }
+        const traceparent = options?.traceparent ?? pending.trace?.traceparent;
+        const frame = JSON.stringify({ type: "req", id, method, params });
+        const tracedFrame = traceparent
+          ? `${frame.slice(0, -1)},"traceparent":${JSON.stringify(traceparent)}}`
+          : frame;
         let startOnSend = deferUntilHello === true ? Boolean(mode) : !deferUntilHello && split;
         const send = () => {
           if (
@@ -335,7 +341,19 @@ export class GatewayPendingRequests {
           }
           try {
             const limit = this.maxPayloadBytes;
-            const bytes = new TextEncoder().encode(frame).byteLength;
+            let outgoing = tracedFrame;
+            let bytes = new TextEncoder().encode(outgoing).byteLength;
+            if (
+              limit !== undefined &&
+              bytes > limit &&
+              traceparent &&
+              (method === "node.invoke" ||
+                method === "node.invoke.progress" ||
+                method === "node.invoke.result")
+            ) {
+              outgoing = frame;
+              bytes = new TextEncoder().encode(outgoing).byteLength;
+            }
             if (limit !== undefined && bytes > limit) {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
@@ -347,7 +365,7 @@ export class GatewayPendingRequests {
               return;
             }
             inFlight = true;
-            sender.send(frame);
+            sender.send(outgoing);
             if (!isPending()) {
               return;
             }
@@ -359,9 +377,13 @@ export class GatewayPendingRequests {
         pending.retryStartup = (retryAfterMs) => {
           pending.resend = send;
           clearTimeout(startupRetry);
+          const hint =
+            typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+              ? resolveSafeTimeoutDelayMs(retryAfterMs)
+              : GATEWAY_STARTUP_RETRY_AFTER_MS;
           startupRetryDelayMs = Math.max(
-            resolveFiniteTimeoutDelayMs(retryAfterMs, GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS),
-            Math.min(8_000, startupRetryDelayMs * 2),
+            hint,
+            startupRetryDelayMs > 0 ? Math.min(8_000, startupRetryDelayMs * 2) : 0,
           );
           startupRetry = setTimeout(send, startupRetryDelayMs);
           startupRetry.unref?.();
