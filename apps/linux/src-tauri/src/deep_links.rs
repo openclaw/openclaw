@@ -753,9 +753,10 @@ fn read_desktop(path: &Path, bytes: &mut Vec<u8>, limit: u64) -> std::io::Result
 enum UriDelivery {
     Missing,
     ProgramOnly,
-    File,
-    LowerCopy,
-    Implicit,
+    // A file field works on 1.1.3 and a lower copy on 1.2.1.
+    // Neither improves on the other. Keep the earlier entry on ties.
+    OneOpener,
+    BothOpeners,
     Explicit,
 }
 
@@ -773,11 +774,11 @@ fn generic_program(entry: &str) -> Option<(&str, UriDelivery)> {
                 let program = args.next()?;
                 // Both generic openers append the URI only if no field was
                 // expanded. 1.2.1 rejects file fields on URI-only requests.
-                let mut delivery = UriDelivery::Implicit;
+                let mut delivery = UriDelivery::BothOpeners;
                 for arg in args {
                     match arg {
-                        "%f" | "%F" => return Some((program, UriDelivery::File)),
-                        "%c" | "%i" if delivery == UriDelivery::Implicit => {
+                        "%f" | "%F" => return Some((program, UriDelivery::OneOpener)),
+                        "%c" | "%i" if delivery == UriDelivery::BothOpeners => {
                             delivery = UriDelivery::ProgramOnly
                         }
                         "%u" | "%U" => delivery = UriDelivery::Explicit,
@@ -827,14 +828,14 @@ fn generic_route(id: &str) -> std::io::Result<UriDelivery> {
     // use a lower copy after a missing executable or a file-only field.
     let mut first = None;
     let mut delivery = |support| match support {
-        UriDelivery::Missing | UriDelivery::File => {
+        UriDelivery::Missing | UriDelivery::OneOpener => {
             first.get_or_insert(support);
             None
         }
         UriDelivery::ProgramOnly => Some(first.unwrap_or(support)),
         _ => Some(match first {
-            Some(UriDelivery::Missing) => UriDelivery::LowerCopy,
-            Some(UriDelivery::File) => UriDelivery::Implicit,
+            Some(UriDelivery::Missing) => UriDelivery::OneOpener,
+            Some(UriDelivery::OneOpener) => UriDelivery::BothOpeners,
             _ => support,
         }),
     };
@@ -846,7 +847,7 @@ fn generic_route(id: &str) -> std::io::Result<UriDelivery> {
             if let Some(route) = delivery(support) {
                 return Ok(route);
             }
-            if support == UriDelivery::File {
+            if support == UriDelivery::OneOpener {
                 continue;
             }
         }
@@ -2243,13 +2244,18 @@ fn register_handler(
             || (package_removed && id == launcher)
             || local_opt_out(id)
     };
-    // Moving a generic-only command ahead of a working GIO URL
-    // handler would silently drop its argument. A lower index can
-    // serve generic XDG without changing the local GIO order.
-    let gio_position = current
-        .as_ref()
-        .filter(|app| app.supports_uris() && !excluded(gio, removed))
-        .and_then(|_| prior_order.iter().position(|id| id == gio));
+    // A desktop-specific default can mask the GIO choice on another
+    // desktop. Consult the shared row before moving a generic-only command
+    // ahead of an app that receives the URI.
+    let gio_position = std::cell::LazyCell::new(|| {
+        let handlers = AppInfo::all_for_type(&mime);
+        prior_order.iter().position(|id| {
+            !excluded(id, removed)
+                && handlers
+                    .iter()
+                    .any(|app| app.id().as_deref() == Some(id.as_str()) && app.supports_uris())
+        })
+    });
     // A session backend can fail even though the generic opener reads
     // this row. Choose from the surviving files, after command repair.
     let route = |skip: usize, exclude_generated: bool| {
@@ -2313,12 +2319,11 @@ fn register_handler(
         let skip = missing.len();
         if (removed || evict_package) && skip < prior_order.len() {
             let omit = include_generated || removed;
-            // A hidden row may otherwise fall through to the very
-            // package being removed. Keep any independent choice.
-            let expose = default
+            // Desktop-specific choices precede the shared cache. Only
+            // a lower index can keep other sessions from falling through
+            // a hidden row to the package just removed.
+            let expose = lower
                 .as_ref()
-                .ok()
-                .or_else(|| lower.as_ref())
                 .is_none_or(|id| id.is_empty() || excluded(id, omit));
             let retained =
                 gio_position.filter(|&i| expose && i >= skip && !(omit && gio == generated));
@@ -3143,14 +3148,14 @@ mod tests {
         assert!(!works("vendor-backup.desktop"));
         assert!(generic_program("[Desktop Action Edit]\nExec=/usr/bin/echo").is_none());
         for (args, accepts) in [
-            ("", UriDelivery::Implicit),
-            ("--window", UriDelivery::Implicit),
+            ("", UriDelivery::BothOpeners),
+            ("--window", UriDelivery::BothOpeners),
             ("%i %U", UriDelivery::Explicit),
             ("%u %c", UriDelivery::Explicit),
             ("%i", UriDelivery::ProgramOnly),
             ("%c", UriDelivery::ProgramOnly),
-            ("%f", UriDelivery::File),
-            ("%F %u", UriDelivery::File),
+            ("%f", UriDelivery::OneOpener),
+            ("%F %u", UriDelivery::OneOpener),
         ] {
             let entry = format!("[Desktop Entry]\nExec=router {args}");
             assert_eq!(generic_program(&entry), Some(("router", accepts)));

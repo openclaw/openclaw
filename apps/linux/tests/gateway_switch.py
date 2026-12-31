@@ -796,13 +796,22 @@ class GatewaySwitchFixture(GatewayFixture):
         # trade a working GIO route for an application that drops its URI.
         target.write_text(remaining.read_text().replace("/usr/bin/echo router", f'"{receiver}"'))
         generated.symlink_to(target)
-        cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{generated.name};{bare.name};\n")
-        app = restart_for_registration()
-        expect_handler(generated.name)
-        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("Generic lookup fell through to the removed package")
-        if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
-            raise RuntimeError("Package cleanup dropped the URI from a working GIO handler")
+        for session in ("", "XFCE"):
+            # A desktop-only choice can mask the shared row at startup.
+            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{generated.name};{bare.name};\n")
+            if session:
+                desktop.write_text(f"[Default Applications]\n{mime}={remaining.name};\n")
+                os.environ["XDG_CURRENT_DESKTOP"] = session
+            app = restart_for_registration()
+            if session:
+                expect_handler(remaining.name)
+                del os.environ["XDG_CURRENT_DESKTOP"]
+                desktop.unlink()
+            expect_handler(generated.name)
+            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("Generic lookup fell through to the removed package")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("Package cleanup dropped the URI from a working GIO handler")
         generated.unlink()
         target.unlink()
         # Since xdg-utils 1.2.1 a missing executable allows the same
@@ -811,10 +820,13 @@ class GatewaySwitchFixture(GatewayFixture):
         system_router = launcher.with_name(router.name)
         router.write_text(remaining.read_text().replace("/usr/bin/echo", "/offline/router"))
         system_router.write_bytes(remaining.read_bytes())
-        cache.write_text(f"[MIME Cache]\n{mime}={router.name};{launcher.name};{files.name};\n")
-        app = restart_for_registration()
-        if cache.read_text() != f"[MIME Cache]\n{mime}={router.name};{files.name};\n":
-            raise RuntimeError("Package cleanup displaced the system router with a file handler")
+        # Keep the existing first choice in both orders. Version 1.1.3
+        # still passes the URI to the file handler but stops at the offline copy.
+        for first, last in ((router, files), (files, router)):
+            cache.write_text(f"[MIME Cache]\n{mime}={first.name};{launcher.name};{last.name};\n")
+            app = restart_for_registration()
+            if cache.read_text() != f"[MIME Cache]\n{mime}={first.name};{last.name};\n":
+                raise RuntimeError("Package cleanup displaced a working generic handler")
         router.unlink()
         system_router.unlink()
         files.unlink()
