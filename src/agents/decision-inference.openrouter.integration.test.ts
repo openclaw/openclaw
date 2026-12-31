@@ -309,10 +309,22 @@ it.each([
             expect(events).toHaveLength(2);
             expect(events[1]?.costUsd).toBe(0);
             const legacy = { state: "Synthetic evidence", questions: batch.questions };
-            expect(await runtime.evaluate(legacy, options())).toMatchObject({
-              status: "unavailable",
-              reason: "unsupported-input",
+            expect(await runtime.evaluate(legacy, options())).toHaveProperty("result", {
+              model: resolvedModel,
+              answers: {
+                q: { type: "boolean", probabilityTrue: 0.37 },
+                c: {
+                  type: "choice",
+                  choice: "billing",
+                  probabilities: { billing: 0.8, technical: 0.2 },
+                  confidence: 0.6,
+                },
+                s: { type: "score", score: 0.25, probabilities: [0.75, 0.25], confidence: 0.5 },
+              },
+              usage: { inputTokens: 476, outputTokens: 70 },
             });
+            expect(events).toHaveLength(3);
+            expect(events[2]?.costUsd).toBe(0);
             cost = undefined;
             upstreamProvider = undefined;
             expect(await runtime.evaluate(legacy, options())).toMatchObject({
