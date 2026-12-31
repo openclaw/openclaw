@@ -167,7 +167,7 @@ private fun LiveCallStatus(
     }
   Text(
     text = if (muted) nativeString("\$connection · Microphone muted", connection) else connection,
-    modifier = Modifier.padding(top = 2.5.dp).semantics { liveRegion = LiveRegionMode.Polite },
+    modifier = Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
     style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal),
     color = ClawTheme.colors.textMuted,
     textAlign = TextAlign.Center,
@@ -219,6 +219,7 @@ private fun LiveCameraIssueStrip(
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_videocam_off),
     actionLabel = if (issue == LiveCameraIssue.Denied) nativeString("Settings") else nativeString("Retry"),
     onAction = if (issue == LiveCameraIssue.Denied) onOpenSettings else onRetry,
+    actionPadding = 8.dp,
   )
 }
 
