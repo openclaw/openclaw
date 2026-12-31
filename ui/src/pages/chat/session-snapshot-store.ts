@@ -270,6 +270,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   private cancelScheduledWrite: (() => void) | null = null;
   private writeChain = Promise.resolve();
   private draining: Promise<void> | null = null;
+  private savingInBackground = false;
 
   constructor(private readonly memoryCache?: ChatMessageCache) {}
 
@@ -451,6 +452,15 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     return this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey) ?? null;
   }
 
+  saveInBackground(save: () => void): void {
+    this.savingInBackground = true;
+    try {
+      save();
+    } finally {
+      this.savingInBackground = false;
+    }
+  }
+
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return;
@@ -594,7 +604,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     const pending = {
-      savedAt: Date.now(),
+      savedAt: (this.savingInBackground && this.readSavedAt(sessionKey)) || Date.now(),
       snapshot,
       weight,
     };
