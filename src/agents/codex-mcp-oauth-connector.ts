@@ -27,10 +27,10 @@ const HOP_HEADERS = new Set([
 ]);
 
 type RpcId = string | number;
-type Authorization = boolean | { requestTimeoutMs?: number };
+type Authorization = false | { path: string; requestTimeoutMs?: number };
 type HttpRequest = {
   requestId: string;
-  url: URL;
+  path: string;
   method: string;
   headers: Headers;
   body: Buffer | undefined;
@@ -64,7 +64,6 @@ function deadline(value: unknown): number | undefined {
 
 function readRequest(
   value: unknown,
-  origin: string,
   connectorToken: string,
   authorize: (url: string, headers: Headers) => Authorization,
 ): HttpRequest {
@@ -84,7 +83,7 @@ function readRequest(
   }
   const url = new URL(value.url);
   if (
-    url.origin !== origin ||
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
     url.href !== value.url ||
     url.username ||
     url.password ||
@@ -118,12 +117,11 @@ function readRequest(
     throw new ConnectorError(-32602, "The HTTP request requires its MCP route authorization.");
   }
   const authorization = authorize(value.url, headers);
-  if (!authorization) {
+  if (!authorization || !/^\/mcp(?:\/[a-zA-Z0-9-]+)?$/u.test(authorization.path)) {
     throw new ConnectorError(-32602, "The MCP adapter did not authorize this request.");
   }
   const requestedDeadline = deadline(value.timeoutMs);
-  const routeDeadline =
-    typeof authorization === "object" ? deadline(authorization.requestTimeoutMs) : undefined;
+  const routeDeadline = deadline(authorization.requestTimeoutMs);
   const timeoutMs =
     requestedDeadline === undefined
       ? routeDeadline
@@ -145,7 +143,7 @@ function readRequest(
   }
   return {
     requestId: value.requestId,
-    url,
+    path: authorization.path,
     method: value.method,
     headers,
     body,
@@ -284,7 +282,7 @@ export function createCodexMcpOAuthConnector(params: {
       const request = http.request({
         hostname: "127.0.0.1",
         port: address.port,
-        path: input.url.pathname + input.url.search,
+        path: input.path,
         method: input.method,
         headers,
         agent,
@@ -419,7 +417,7 @@ export function createCodexMcpOAuthConnector(params: {
         case "http/request": {
           let input: HttpRequest;
           try {
-            input = readRequest(message.params, origin, authBearerToken, authorize);
+            input = readRequest(message.params, authBearerToken, authorize);
             if (active.has(input.requestId)) {
               throw new ConnectorError(-32602, "The HTTP request identifier is already active.");
             }

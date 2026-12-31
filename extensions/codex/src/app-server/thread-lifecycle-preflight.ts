@@ -482,6 +482,7 @@ export function buildCodexThreadRequestConfig(
   context: Pick<CodexThreadRequestContext, "userMcpServersConfigPatch" | "nativeSkillIsolation">,
   pluginConfigPatch: JsonObject | undefined,
   finalConfigPatch: JsonObject | undefined,
+  resumeThreadId?: string,
 ): JsonObject | undefined {
   const config = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
@@ -492,7 +493,7 @@ export function buildCodexThreadRequestConfig(
     ),
     context.nativeSkillIsolation,
   );
-  params.mcpOAuthProjection?.select(config);
+  params.mcpOAuthProjection?.select(config, resumeThreadId);
   return config;
 }
 

@@ -131,11 +131,13 @@ export function prepareCodexMcpOAuthProjection(
           origin,
           signal: params.signal,
           authorize(url, headers) {
-            const route = routes.get(new URL(url).pathname);
-            return route &&
-              route.url === url &&
-              safeEqualSecret(headers.get("authorization"), "Bearer " + route.token)
-              ? { requestTimeoutMs: route.config.requestTimeoutMs }
+            const route = [...routes.values()].find(
+              (candidate) =>
+                new URL(candidate.config.url).href === url &&
+                safeEqualSecret(headers.get("authorization"), "Bearer " + candidate.token),
+            );
+            return route
+              ? { path: route.path, requestTimeoutMs: route.config.requestTimeoutMs }
               : false;
           },
         });
@@ -152,16 +154,42 @@ export function prepareCodexMcpOAuthProjection(
       environmentId = await owner.environment;
       params.signal.throwIfAborted();
     },
-    select(config: unknown) {
-      scope.selected = selectProjectionBindings(scope, config);
-      if (environmentId && isRecord(config) && isRecord(config.mcp_servers)) {
-        for (const binding of scope.selected) {
-          const target = config.mcp_servers[binding.identity.serverName];
-          if (isRecord(target)) {
-            target.environment_id = environmentId;
-          }
-        }
+    select(config: unknown, resumeThreadId?: string) {
+      const selected = selectProjectionBindings(scope, config);
+      scope.selected = new Set();
+      if (!selected.size || !isRecord(config) || !isRecord(config.mcp_servers)) {
+        return;
       }
+      const servers = { ...config.mcp_servers };
+      for (const staged of selected) {
+        const name = staged.identity.serverName;
+        const target = servers[name];
+        if (!isRecord(target) || !isRecord(target.http_headers)) {
+          throw new Error("Invalid MCP OAuth server configuration");
+        }
+        const previous =
+          resumeThreadId && resumeThreadId === scope.threadId
+            ? [...scope.client.routes.values()].find(
+                (route) =>
+                  route.threadId === resumeThreadId &&
+                  route.sessionId === staged.sessionId &&
+                  route.identity.serverName === name &&
+                  route.fingerprint === staged.fingerprint &&
+                  !route.grant.retirementSignal.aborted,
+              )
+            : undefined;
+        const binding = previous ?? staged;
+        binding.preparing.add(scope);
+        scope.bindings.add(binding);
+        scope.selected.add(binding);
+        servers[name] = {
+          ...target,
+          url: environmentId ? binding.config.url : binding.url,
+          http_headers: { ...target.http_headers, Authorization: "Bearer " + binding.token },
+          ...(environmentId ? { environment_id: environmentId } : {}),
+        };
+      }
+      config.mcp_servers = servers;
     },
     identity(config: unknown) {
       if (!isRecord(config) || !isRecord(config.mcp_servers)) {
@@ -194,6 +222,9 @@ export function prepareCodexMcpOAuthProjection(
       }
       const selected = scope.selected ?? scope.bindings;
       for (const binding of selected) {
+        if (binding.threadId && binding.threadId !== threadId) {
+          throw new Error("MCP OAuth route belongs to another native thread");
+        }
         binding.grant.assertCurrent();
       }
       for (const binding of scope.client.routes.values()) {
@@ -427,10 +458,7 @@ export async function bindCodexMcpOAuth(
         binding.identity.serverName === identity.serverName &&
         binding.fingerprint === fingerprint &&
         !binding.grant.retirementSignal.aborted &&
-        (scope
-          ? binding.preparing.has(scope) ||
-            (scope.threadId !== undefined && binding.threadId === scope.threadId)
-          : binding.threadId === undefined),
+        (scope ? scope.created.has(binding) : binding.threadId === undefined),
     );
     if (previous) {
       if (scope) {

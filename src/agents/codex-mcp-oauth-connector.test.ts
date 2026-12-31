@@ -46,7 +46,7 @@ async function fixture(
     signal: signal.signal,
     authorize: (url, headers) =>
       url === origin + "/mcp" && headers.get("authorization") === "Bearer " + ROUTE_TOKEN
-        ? { requestTimeoutMs }
+        ? { path: "/mcp", requestTimeoutMs }
         : false,
   });
   const sockets: WebSocket[] = [];
@@ -134,7 +134,7 @@ it("rejects a listener mismatch or an already-aborted owner", async () => {
       server: local.server,
       origin: "http://127.0.0.1:1",
       signal: new AbortController().signal,
-      authorize: () => true,
+      authorize: () => false,
     }),
   ).toThrow("listening loopback HTTP server");
   expect(() =>
@@ -142,7 +142,7 @@ it("rejects a listener mismatch or an already-aborted owner", async () => {
       server: local.server,
       origin: local.origin,
       signal: AbortSignal.abort(),
-      authorize: () => true,
+      authorize: () => false,
     }),
   ).toThrow();
 });
@@ -157,7 +157,7 @@ it("does not start HTTP if its owner aborts during authorization", async () => {
     signal: owner.signal,
     authorize: () => {
       owner.abort();
-      return true;
+      return { path: "/mcp" };
     },
   });
   cleanups.push(connector.close);

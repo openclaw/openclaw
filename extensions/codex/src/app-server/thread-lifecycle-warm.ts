@@ -647,6 +647,7 @@ export async function tryReuseCodexLiveThread(
       options,
       pluginAppsConfigPatch,
       prebuiltFinalConfigPatch.configPatch,
+      promptBinding.threadId,
     );
     const resumeParams = await lifecycleTiming.measure("warm-thread-resume-params", () =>
       options.buildResumeParams(promptBinding, resumeAuthProfileId, resumeConfig),

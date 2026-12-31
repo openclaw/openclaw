@@ -84,6 +84,7 @@ describe("MCP OAuth provider", () => {
           host = "virtual.example.test",
           projection?: ReturnType<typeof prepareCodexMcpOAuthProjection>,
           invalid = false,
+          resumeThreadId?: string,
         ) => {
           const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
             {
@@ -101,7 +102,7 @@ describe("MCP OAuth provider", () => {
             },
             { localCodex: projection?.connection ?? { signal: client.signal, sessionId } },
           );
-          projection?.select(patch);
+          projection?.select(patch, resumeThreadId);
           const entry = patch?.mcp_servers.docs;
           assert(entry && typeof entry === "object" && !Array.isArray(entry));
           const headers = entry.http_headers;
@@ -252,12 +253,32 @@ describe("MCP OAuth provider", () => {
         temporary.commit("temporary-thread");
         temporary.threadClosed("temporary-thread");
         expect((await send(owned.endpoint, owned.authorization)).status).toBe(200);
+        const fork = prepareCodexMcpOAuthProjection({
+          signal: client.signal,
+          sessionId: "lifecycle",
+          threadId: "owner-thread",
+        });
+        const transient = await project("lifecycle", "virtual.example.test", fork);
+        expect(transient.endpoint).not.toBe(owned.endpoint);
+        expect(transient.authorization).not.toBe(owned.authorization);
+        fork.commit("transient-thread");
+        expect((await send(transient.endpoint, owned.authorization)).status).toBe(403);
+        const durableStream = await openStream(owned);
+        const transientStream = await openStream(transient);
+        fork.threadClosed("transient-thread");
+        await expect(transientStream.read()).rejects.toThrow();
+        expect((await send(transient.endpoint, transient.authorization)).status).toBe(403);
+        streams.at(-2)?.write("data: still-open\n\n");
+        expect((await durableStream.read()).done).toBe(false);
+        await durableStream.cancel();
         const resumed = prepareCodexMcpOAuthProjection({
           signal: client.signal,
           sessionId: "lifecycle",
           threadId: "owner-thread",
         });
-        expect(await project("lifecycle", "virtual.example.test", resumed)).toEqual(owned);
+        expect(
+          await project("lifecycle", "virtual.example.test", resumed, false, "owner-thread"),
+        ).toEqual(owned);
         resumed.preserveForResume("owner-thread");
         original.threadClosed("owner-thread");
         expect((await send(owned.endpoint, owned.authorization)).status).toBe(200);
@@ -273,6 +294,14 @@ describe("MCP OAuth provider", () => {
         const pending = await project("lifecycle", "virtual.example.test", recreated);
         expect(pending.endpoint).not.toBe(owned.endpoint);
         expect(recreated.identity(config(pending))).toEqual(stable);
+        await recreated.register(async () => {});
+        const native = config(pending);
+        recreated.select(native);
+        expect(native.mcp_servers.docs).toMatchObject({
+          url,
+          environment_id: expect.stringMatching(/^openclaw-mcp-/u),
+          http_headers: { Authorization: pending.authorization },
+        });
         recreated.dispose();
         expect((await send(pending.endpoint, pending.authorization)).status).toBe(403);
         client.abort();

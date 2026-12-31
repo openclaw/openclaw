@@ -183,6 +183,7 @@ export async function resumeExistingCodexThread(
       context,
       pluginThreadConfig?.configPatch,
       finalConfigPatch.configPatch,
+      promptBinding.threadId,
     );
     const resumeParams = await lifecycleTiming.measure("thread-resume-params", () =>
       context.buildResumeParams(promptBinding, authProfileId, resumeConfig),
