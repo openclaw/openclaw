@@ -31,6 +31,7 @@ function addNodeGatewayOptions(command: Command): Command {
 export function registerNodeCli(program: Command) {
   const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
   const shellUseSystemCa = resolveEnvironmentValue(shell, "NODE_USE_SYSTEM_CA");
+  const shellIncludeRoots = resolveEnvironmentValue(shell, "OPENCLAW_INCLUDE_ROOTS");
   const node = addNodeCommandOptions(
     program.command("node").description("Run and manage the headless node host service"),
   ).addHelpText(
@@ -71,6 +72,7 @@ export function registerNodeCli(program: Command) {
           shellProxyUrl: shell.OPENCLAW_PROXY_URL,
           shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
           shellUseSystemCa,
+          shellIncludeRoots,
           service: opts.service,
           discoveryUrl: opts.discoveryUrl,
           displayName: opts.displayName,
@@ -247,6 +249,7 @@ export function registerNodeCli(program: Command) {
         shellProxyUrl: shell.OPENCLAW_PROXY_URL,
         shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
         shellUseSystemCa,
+        shellIncludeRoots,
         commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
         allCommands: opts.allCommands ?? inheritOptionFromParent<boolean>(command, "allCommands"),
       });

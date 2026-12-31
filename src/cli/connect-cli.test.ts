@@ -9,6 +9,8 @@ import type { NodeHostConfig, NodeHostGatewayConfig } from "../node-host/config.
 import { encodePairingSetupCode } from "../pairing/setup-code-payload.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { registerConnectCli } from "./connect-cli.js";
+import { createProgramContext } from "./program/context.js";
+import { setProgramContext } from "./program/program-context.js";
 
 const mocks = vi.hoisted(() => ({
   runNodeHost: vi.fn(),
@@ -112,10 +114,13 @@ function expectBootstrap() {
   expect(mocks.runNodeHost.mock.calls[0]?.[0]).not.toHaveProperty("forceWorkerRuns");
 }
 
-async function runConnect(args: string[]): Promise<void> {
+async function runConnect(args: string[], runtimeRecoveryEnv?: NodeJS.ProcessEnv): Promise<void> {
   const program = new Command();
   program.exitOverride();
   program.configureOutput({ writeErr: () => undefined });
+  if (runtimeRecoveryEnv) {
+    setProgramContext(program, createProgramContext({ runtimeRecoveryEnv }));
+  }
   registerConnectCli(program);
   await program.parseAsync(["connect", ...args], { from: "user" });
 }
@@ -415,23 +420,39 @@ describe("connect cli", () => {
     expectFailure(`--ephemeral cannot be combined with ${flag}.`);
   });
 
-  it("forwards repeatable command restrictions through service connect", async () => {
-    await runConnect([
-      setupCode(),
-      "--service",
-      "--commands",
-      "fixture.read,fixture.list",
-      "--commands",
-      "fixture.read",
-    ]);
-    const commands = ["fixture.list", "fixture.read"];
-    expect(mocks.runNodeHost).toHaveBeenCalledWith(expect.objectContaining({ commands }));
-    expect(mocks.runNodeHost.mock.calls[0]?.[0]).not.toHaveProperty("forceWorkerRuns");
-    expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
-    expect(mocks.runNodeDaemonInstall).toHaveBeenCalledWith(
-      expect.objectContaining({ commands, force: true }),
-    );
-  });
+  it.each([undefined, "/srv/shared", "~/different root"])(
+    "forwards service command restrictions and pre-.env include roots %s",
+    async (shellIncludeRoots) => {
+      vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", "/srv/shared");
+      const shell =
+        shellIncludeRoots === undefined ? {} : { OPENCLAW_INCLUDE_ROOTS: shellIncludeRoots };
+      await runConnect(
+        [
+          setupCode(),
+          "--service",
+          "--commands",
+          "fixture.read,fixture.list",
+          "--commands",
+          "fixture.read",
+        ],
+        shell,
+      );
+      const commands = ["fixture.list", "fixture.read"];
+      expect(mocks.runNodeHost).toHaveBeenCalledWith(expect.objectContaining({ commands }));
+      expect(mocks.runNodeHost.mock.calls[0]?.[0]).not.toHaveProperty("forceWorkerRuns");
+      expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
+      expect(mocks.runNodeDaemonInstall).toHaveBeenCalledWith(
+        expect.objectContaining({ commands, force: true, shellIncludeRoots }),
+      );
+      const link = "openclaw-node://join#synthetic-invitation";
+      await runConnect([link, "--service"], shell);
+      expect(mocks.runNodeJoin).toHaveBeenCalledWith(
+        link,
+        expect.objectContaining({ service: true, shellIncludeRoots }),
+      );
+      expect(mocks.runNodeDaemonInstall).toHaveBeenCalledOnce();
+    },
+  );
 
   it("rejects --all-commands with --commands before consuming the join target", async () => {
     await expect(

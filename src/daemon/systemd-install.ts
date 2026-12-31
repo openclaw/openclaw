@@ -440,6 +440,9 @@ async function writeSystemdUnit(
           ...skippedShellReferenceKeys,
         ]);
         if (isNodeSystemdEnvironment(environment ?? env)) {
+          if (environmentValueSources?.OPENCLAW_INCLUDE_ROOTS === "inline") {
+            stateDirDotEnvVars.delete("OPENCLAW_INCLUDE_ROOTS");
+          }
           if (environmentValueSources?.NODE_USE_SYSTEM_CA) {
             stateDirDotEnvVars.delete("NODE_USE_SYSTEM_CA");
           }

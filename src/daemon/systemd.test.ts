@@ -1468,12 +1468,14 @@ describe("stageSystemdService", () => {
   });
 
   it.each([
-    { kind: "gateway", source: "inline", value: "1", dotenv: "1", expected: undefined },
-    { kind: "node", source: "inline", value: "1", dotenv: "1", expected: "1" },
-    { kind: "node", source: undefined, value: "0", dotenv: "0", expected: undefined },
-    { kind: "node", source: undefined, value: "1", dotenv: undefined, expected: "1" },
-  ] as const)("filters $kind CA ($source, $dotenv)", async (testCase) => {
-    const { kind, source, value, dotenv, expected } = testCase;
+    ["gateway", "NODE_USE_SYSTEM_CA", "inline", "1", "1", undefined],
+    ["node", "NODE_USE_SYSTEM_CA", "inline", "1", "1", "1"],
+    ["node", "NODE_USE_SYSTEM_CA", undefined, "0", "0", undefined],
+    ["node", "NODE_USE_SYSTEM_CA", undefined, "1", undefined, "1"],
+    ["node", "OPENCLAW_INCLUDE_ROOTS", "inline", "/srv/shared", "/srv/shared", "/srv/shared"],
+    ["node", "OPENCLAW_INCLUDE_ROOTS", undefined, "/srv/shared", "/srv/shared", undefined],
+    ["gateway", "OPENCLAW_INCLUDE_ROOTS", "inline", "/srv/shared", "/srv/shared", undefined],
+  ] as const)("filters %s %s %s %s %s", async (kind, envKey, source, value, dotenv, expected) => {
     const {
       stage,
       stateDir,
@@ -1500,7 +1502,7 @@ describe("stageSystemdService", () => {
     await writeUnit(
       path.join(stateDir, ".env"),
       "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\n" +
-        (dotenv === undefined ? "" : `NODE_USE_SYSTEM_CA=${dotenv}\n`),
+        (dotenv === undefined ? "" : `${envKey}=${dotenv}\n`),
       0o600,
     );
 
@@ -1513,7 +1515,7 @@ describe("stageSystemdService", () => {
         toString: "dotenv-string",
         OPENROUTER_API_KEY: "or-operator-key",
         NODE_OPTIONS: "",
-        NODE_USE_SYSTEM_CA: value,
+        [envKey]: value,
         OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "OPENCLAW_GATEWAY_TOKEN",
       },
       environmentValueSources: {
@@ -1521,7 +1523,7 @@ describe("stageSystemdService", () => {
         LLM_API_KEY: "inline",
         OPENROUTER_API_KEY: "file",
         NODE_OPTIONS: "inline",
-        NODE_USE_SYSTEM_CA: source,
+        [envKey]: source,
         OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "inline",
       },
     });
@@ -1531,6 +1533,7 @@ describe("stageSystemdService", () => {
       fs.readFile(envFilePath, "utf8"),
     ]);
     expect(envFile).toContain("OPENROUTER_API_KEY=or-operator-key");
+    expect(envFile).not.toContain(envKey);
     for (const key of [
       "OPENCLAW_GATEWAY_TOKEN",
       "NODE_OPTIONS",
@@ -1540,7 +1543,7 @@ describe("stageSystemdService", () => {
       expect(envFile).not.toContain(key);
     }
     expect(unit).toContain("Environment=NODE_OPTIONS=\n");
-    expect(unit.match(/^Environment=NODE_USE_SYSTEM_CA=(.*)$/m)?.[1]).toBe(expected);
+    expect(unit.match(new RegExp(`^Environment=${envKey}=(.*)$`, "m"))?.[1]).toBe(expected);
     expect(unit).toContain("Environment=OPENCLAW_GATEWAY_TOKEN=fresh-gateway-token");
     expect(unit).toContain("Environment=constructor=inline-constructor");
     expect(unit).not.toContain("Environment=toString=dotenv-string");

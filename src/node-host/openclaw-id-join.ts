@@ -24,6 +24,7 @@ export type NodeJoinOptions = {
   shellProxyUrl?: string;
   shellExtraCaCerts?: string;
   shellUseSystemCa?: string;
+  shellIncludeRoots?: string;
   service?: boolean;
   discoveryUrl?: string;
   displayName?: string;
@@ -166,6 +167,7 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
       shellProxyUrl: opts.shellProxyUrl,
       shellExtraCaCerts: opts.shellExtraCaCerts,
       shellUseSystemCa: opts.shellUseSystemCa,
+      shellIncludeRoots: opts.shellIncludeRoots,
       displayName,
       commands,
       allCommands: opts.allCommands,

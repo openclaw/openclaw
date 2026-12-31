@@ -115,11 +115,11 @@ test("signs the actual selected surface, saves after verification, and shares pr
   expect(mocks.install).not.toHaveBeenCalled();
 });
 test("--service connects once then installs the saved target with the selected commands", async () => {
-  await runNodeJoin(link, { service: true, allCommands: true });
+  await runNodeJoin(link, { service: true, allCommands: true, shellIncludeRoots: "~/shared" });
   expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ commands: undefined }));
   expect(mocks.run).toHaveBeenCalledWith(expect.objectContaining({ stopAfterFirstConnect: true }));
   expect(mocks.install).toHaveBeenCalledWith(
-    expect.objectContaining({ force: true, allCommands: true }),
+    expect.objectContaining({ force: true, allCommands: true, shellIncludeRoots: "~/shared" }),
   );
   expect(mocks.install.mock.invocationCallOrder[0]).toBeGreaterThan(
     mocks.run.mock.invocationCallOrder[0]!,

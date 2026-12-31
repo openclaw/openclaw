@@ -107,6 +107,7 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   shellProxyUrl?: string;
   shellExtraCaCerts?: string;
   shellUseSystemCa?: string;
+  shellIncludeRoots?: string;
   runtime?: string;
   runtimePath?: string;
   expectedRuntimePin?: string;
@@ -567,7 +568,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     ...process.env,
     OPENCLAW_CONFIG_PATH: undefined,
     OPENCLAW_PROXY_URL: undefined,
-    OPENCLAW_INCLUDE_ROOTS: undefined,
   });
   const freshShellConfig = resolveConfigPath(freshShellEnv);
 
@@ -664,14 +664,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
         ? currentSystemCa
         : undefined) ?? systemCaChoice)
     : (currentSystemCa ?? resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"));
-  const includeRoots = resolveEnvironmentValue(installEnv, "OPENCLAW_INCLUDE_ROOTS");
-  const includeRootsFromDotEnv =
-    includeRoots !== undefined && includeRoots === freshShellEnv.OPENCLAW_INCLUDE_ROOTS;
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
       OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
-      OPENCLAW_INCLUDE_ROOTS: includeRootsFromDotEnv ? undefined : includeRoots,
+      OPENCLAW_INCLUDE_ROOTS: opts.shellIncludeRoots,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA: systemCa,
@@ -801,6 +798,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
+              ...(environment.OPENCLAW_INCLUDE_ROOTS ? { OPENCLAW_INCLUDE_ROOTS: "inline" } : {}),
               ...(systemCaChoice !== undefined && systemCa?.trim()
                 ? { NODE_USE_SYSTEM_CA: "inline" }
                 : {}),

@@ -437,12 +437,16 @@ describe("runNodeDaemonInstall", () => {
     ["revokes file-owned approval", "home", undefined],
     ["keeps file-owned delimiter paths revocable", `home${path.delimiter}part`, undefined],
     ["retains an explicit override", "home", "~/explicit root"],
-  ] as const)("node include roots: %s", async (_name, homeName, explicitRoot) => {
+    ["retains an explicit absolute approval matching .env", "home", "absolute"],
+    ["retains an explicit tilde approval matching .env", "home", "~/shared"],
+  ] as const)("node include roots: %s", async (_name, homeName, selection) => {
     useLinuxPlatform();
     const root = launcherDirs.make("openclaw-node-includes-");
     const homeDir = path.join(root, homeName);
     const configDir = path.join(homeDir, "config");
-    const includeDir = explicitRoot ? "explicit root" : "shared";
+    const includeDir = selection === "~/explicit root" ? "explicit root" : "shared";
+    const explicitRoot = selection === "absolute" ? path.join(homeDir, "shared") : selection;
+    const dotEnvRoot = selection === "absolute" ? path.join(homeDir, "shared") : "~/shared";
     mkdirSync(configDir, { recursive: true });
     mkdirSync(path.join(homeDir, includeDir));
     writeFileSync(
@@ -450,14 +454,14 @@ describe("runNodeDaemonInstall", () => {
       "{ browserProxy: { enabled: false } }",
     );
     const stateEnvPath = path.join(configDir, ".env");
-    writeFileSync(stateEnvPath, "OPENCLAW_INCLUDE_ROOTS=~/shared\n");
+    writeFileSync(stateEnvPath, `OPENCLAW_INCLUDE_ROOTS=${dotEnvRoot}\n`);
     const installerEnv: NodeJS.ProcessEnv = {
       HOME: homeDir,
       OPENCLAW_STATE_DIR: configDir,
       ...(explicitRoot ? { OPENCLAW_INCLUDE_ROOTS: explicitRoot } : {}),
     };
     loadGlobalRuntimeDotEnvFiles({ env: installerEnv, stateEnvPath });
-    expect(installerEnv.OPENCLAW_INCLUDE_ROOTS).toBe(explicitRoot ?? "~/shared");
+    expect(installerEnv.OPENCLAW_INCLUDE_ROOTS).toBe(explicitRoot ?? dotEnvRoot);
     vi.stubEnv("HOME", homeDir);
     vi.stubEnv("OPENCLAW_HOME", undefined);
     vi.stubEnv("OPENCLAW_PROFILE", undefined);
@@ -465,7 +469,7 @@ describe("runNodeDaemonInstall", () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
     vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", installerEnv.OPENCLAW_INCLUDE_ROOTS);
 
-    await runNodeDaemonInstall({ force: true });
+    await runNodeDaemonInstall({ force: true, shellIncludeRoots: explicitRoot });
 
     const plan = installedPlan();
     const readInclude = () => {
@@ -492,12 +496,16 @@ describe("runNodeDaemonInstall", () => {
       .flatMap(([message]) => message.split("\n"))
       .find((line) => line.startsWith("Update this node:"));
     expect(hint).toBeDefined();
+    expect(plan.env.OPENCLAW_INCLUDE_ROOTS).toBe(installerEnv.OPENCLAW_INCLUDE_ROOTS);
     expect(plan.environment?.OPENCLAW_INCLUDE_ROOTS).toBe(
-      explicitRoot ? path.join(homeDir, "explicit root") : undefined,
+      explicitRoot ? path.join(homeDir, includeDir) : undefined,
+    );
+    expect(plan.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS).toBe(
+      explicitRoot ? "inline" : undefined,
     );
     if (explicitRoot) {
       expect(hint).toContain(
-        `OPENCLAW_INCLUDE_ROOTS=${quoteCliArg(path.join(homeDir, "explicit root"))} `,
+        `OPENCLAW_INCLUDE_ROOTS=${quoteCliArg(path.join(homeDir, includeDir))} `,
       );
     } else {
       expect(hint).not.toContain("OPENCLAW_INCLUDE_ROOTS");
