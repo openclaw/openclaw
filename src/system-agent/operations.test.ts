@@ -103,6 +103,7 @@ const mockConfig = vi.hoisted(() => {
     },
   };
 });
+const mockDaemonStart = vi.hoisted(() => vi.fn(async (): Promise<void | boolean> => undefined));
 const mockDaemonRestart = vi.hoisted(() => vi.fn(async () => true));
 // mock-isolation: Keep agent creation and its persistent stores outside the executor fixture.
 vi.mock("../agents/agent-create.js", () => ({ createAgent: vi.fn() }));
@@ -126,7 +127,7 @@ const mockScheduleGatewayRestart = vi.hoisted(() =>
   })),
 );
 vi.mock("../cli/daemon-cli/lifecycle.js", () => ({
-  runDaemonStart: vi.fn(async () => {}),
+  runDaemonStart: mockDaemonStart,
   runDaemonStop: vi.fn(async () => {}),
   runDaemonRestart: mockDaemonRestart,
 }));
@@ -213,6 +214,7 @@ describe("system agent operations", () => {
   beforeEach(() => {
     ({ runtime, lines } = createSystemAgentTestRuntime());
     mockConfig.reset();
+    mockDaemonStart.mockReset().mockResolvedValue(undefined);
     mockDaemonRestart.mockClear();
     vi.mocked(createAgent).mockReset();
     vi.mocked(runConfigSet).mockReset().mockResolvedValue(undefined);
@@ -655,6 +657,31 @@ describe("system agent operations", () => {
       workspace: "/tmp/main",
       provenance: { createdVia: "agent", creatorAgentId: "openclaw" },
     });
+  });
+
+  it.each([true, undefined])(
+    "records an approved standalone start truthfully (%s)",
+    async (outcome) => {
+      mockDaemonStart.mockResolvedValueOnce(outcome);
+
+      const result = await run({ kind: "gateway-start" }, { approved: true });
+
+      expect(result.applied).toBe(true);
+      expect(mockDaemonStart).toHaveBeenCalledExactlyOnceWith();
+      expectAudit("gateway.start", "Started Gateway");
+    },
+  );
+
+  it("does not report or audit a gateway start that returned false", async () => {
+    mockDaemonStart.mockResolvedValueOnce(false);
+
+    await expect(run({ kind: "gateway-start" }, { approved: true })).rejects.toThrow(
+      "Gateway start did not complete",
+    );
+
+    expect(loggedOutput()).toContain("[openclaw] running: gateway.start");
+    expect(loggedOutput()).not.toContain("[openclaw] done: gateway.start");
+    expect(readLastAuditEntry()).toBeUndefined();
   });
 
   it("records an approved standalone restart truthfully", async () => {
