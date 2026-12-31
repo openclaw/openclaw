@@ -900,7 +900,6 @@ async function verifyNpmPackage(
       `${packageName}: expected npm version ${version}, got ${fields.version ?? "<missing>"}.`,
     );
   }
-  // The publisher reuses immutable companions without moving a newer selector back.
   const superseded =
     role === "core-companion" &&
     distTag === "extended-stable" &&
