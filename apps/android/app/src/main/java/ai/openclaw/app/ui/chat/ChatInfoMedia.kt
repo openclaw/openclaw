@@ -90,6 +90,7 @@ import java.util.Locale
 private val artifactJson = Json { ignoreUnknownKeys = true }
 private const val RAIL_LIMIT = 10
 private const val TILE_MAX_DIMENSION = 480
+private const val DAY_SKELETON = "MMMMd"
 
 internal sealed interface ChatInfoFiles {
   data object Loading : ChatInfoFiles
@@ -388,7 +389,8 @@ private fun chatFileDay(timestampMs: Long): LocalDate = Instant.ofEpochMilli(tim
 private fun chatFileDayLabel(day: LocalDate?): String {
   if (day == null) return nativeString("Earlier")
   val locale = Locale.getDefault()
-  val pattern = DateFormat.getBestDateTimePattern(locale, if (day.year == LocalDate.now().year) "MMMMd" else "yMMMMd")
+  val skeleton = DAY_SKELETON.takeIf { day.year == LocalDate.now().year } ?: "y$DAY_SKELETON"
+  val pattern = DateFormat.getBestDateTimePattern(locale, skeleton)
   return DateTimeFormatter.ofPattern(pattern, locale).format(day)
 }
 
