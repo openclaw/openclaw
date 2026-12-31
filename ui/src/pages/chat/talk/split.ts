@@ -188,33 +188,30 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       }
     };
     let streamed = "";
-    let clearedProgress = "";
+    let committed = "";
     const reply = this.send(message, (text) => {
       if (!text) {
-        if (!prefix && streamed) {
-          clearedProgress += `${streamed}\n\n`;
-          streamed = "";
+        if (streamed) {
+          committed = `${streamed}\n\n`;
         }
         return;
       }
-      streamed = text;
-      enqueue(text, false);
+      streamed = committed + text;
+      enqueue(streamed, false);
     }).then((answer) => {
       const matchesQueue = prefix.length > 0 && streamed.startsWith(prefix);
       const droppedProgress = matchesQueue && answer && streamed.endsWith(`\n\n${answer}`);
       if (droppedProgress) {
         const offset = streamed.length - answer.length;
         const first = queued.findIndex((item) => item.start === offset);
-        if (first > 0) {
+        if (first > 0 && queued[first]?.text !== queued[0]?.text) {
           for (const item of queued.splice(0, first)) {
             item.withdraw.abort();
           }
           prefix = prefix.slice(offset);
         }
       }
-      const restoredProgress =
-        matchesQueue && clearedProgress && answer === clearedProgress + streamed;
-      enqueue(restoredProgress ? streamed : answer, true);
+      enqueue(answer, true);
       output.close();
     });
     await Promise.all([
