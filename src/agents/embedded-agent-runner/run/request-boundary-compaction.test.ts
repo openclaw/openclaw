@@ -8,7 +8,7 @@ import {
   createBoundaryAwareStreamFnForModel,
   resolveWrappedOutputReservation,
 } from "@openclaw/ai/transports";
-import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
+import type { Context, Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -77,6 +77,7 @@ import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   appendHistory,
@@ -594,6 +595,7 @@ async function fixture(
           : promptSession();
       },
     });
+  let lastRequest: Context | undefined;
   const prepareRequest = async (
     contextTokens?: number,
     streamOptions: Parameters<StreamFn>[2] = {},
@@ -608,13 +610,16 @@ async function fixture(
             ...options.attachedMedia,
             model: activeModel,
             workspaceOnly: true,
+            onCurrentTurnImageFailure: () => {},
           })
         : session.messages,
     );
+    const context = { systemPrompt, messages, tools: session.agent.state.tools };
+    lastRequest = context;
     return boundary(
       providerStream,
       activeModel,
-      { systemPrompt, messages, tools: session.agent.state.tools },
+      context,
       streamOptions,
       contextTokens === undefined
         ? undefined
@@ -635,6 +640,7 @@ async function fixture(
     onHistoryOmitted,
     submit,
     prepareRequest,
+    lastRequest: () => lastRequest,
   };
 }
 
@@ -1035,16 +1041,14 @@ describe("history guard compaction at the request boundary", () => {
         attachedMedia,
       });
       f.session.agent.state.messages = history.buildSessionContext().messages;
+      let sent: AgentMessage[] = [];
       const outcome = await f.prepareRequest(100).then(
-        () => "sent",
+        (request) => {
+          sent = (request ?? f.lastRequest())?.messages as AgentMessage[];
+          return "sent";
+        },
         (error: unknown) => (error instanceof Error ? error.name : String(error)),
       );
-      const sent = await hydratePromptMediaMessages(f.session.messages, {
-        ...attachedMedia,
-        model: imageModel,
-        workspaceOnly: true,
-        onCurrentTurnImageFailure: () => {},
-      });
       expect(completedCompactions(f.events)).toEqual([]);
       f.session.dispose();
       return { outcome, sent };

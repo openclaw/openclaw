@@ -65,7 +65,12 @@ export function omitMessageImages(
       ? [{ type: "text" as const, text: message.content }]
       : message.content;
   const inlineImages = content.filter((block) => block.type === "image").length;
-  const attachedImages = Math.max(0, (mediaFactIndexes?.length ?? 0) - inlineImages);
+  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  const suppressed = asOptionalRecord(metadata?.mediaImageLayout)?.suppressedFactIndexes;
+  const loadedFacts = (mediaFactIndexes ?? []).filter(
+    (index) => !Array.isArray(suppressed) || !suppressed.includes(index),
+  );
+  const attachedImages = Math.max(0, loadedFacts.length - inlineImages);
   if (inlineImages + attachedImages === 0) {
     return message;
   }
@@ -79,7 +84,7 @@ export function omitMessageImages(
     ...(mediaFactIndexes
       ? {
           __openclaw: {
-            ...asOptionalRecord(Reflect.get(message, "__openclaw")),
+            ...metadata,
             mediaImageLayout: { slots: [], suppressedFactIndexes: mediaFactIndexes },
           },
         }

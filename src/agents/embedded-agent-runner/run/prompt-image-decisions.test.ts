@@ -60,5 +60,6 @@ it("reports no failed photo after an attached photo was left out", async () => {
     { type: "text", text: "look" },
     { type: "text", text: "[image omitted, message photo]" },
   ]);
+  expect(omitMessageImages(omitted, { id: "photo", mediaFactIndexes: [0] })).toBe(omitted);
   expect((await resolve(omitted, [])).failedMediaCount).toBe(0);
 });
