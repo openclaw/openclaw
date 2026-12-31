@@ -63,6 +63,8 @@ export type SpawnedAcpSessionBinding = {
   labelNoun: string;
 };
 
+type SpawnedAcpSessionBindingMode = "conversation" | "thread-here" | "thread-auto";
+
 type SpawnedAcpSessionBindingTarget = {
   channel: string;
   currentConversation: boolean;
@@ -76,7 +78,7 @@ type SpawnedAcpSessionBindingTarget = {
 
 export async function resolveSpawnedAcpSessionBindingTarget(params: {
   commandParams: HandleCommandsParams;
-  mode: "conversation" | "thread-here" | "thread-auto";
+  mode: SpawnedAcpSessionBindingMode;
 }): Promise<{ ok: true; target: SpawnedAcpSessionBindingTarget } | { ok: false; error: string }> {
   const { commandParams } = params;
   const currentConversation = params.mode === "conversation";
@@ -189,13 +191,18 @@ export async function resolveSpawnedAcpSessionBindingTarget(params: {
 
 export async function bindSpawnedAcpSession(params: {
   commandParams: HandleCommandsParams;
-  target: SpawnedAcpSessionBindingTarget;
   sessionKey: string;
   agentId: string;
   label?: string;
+  mode: SpawnedAcpSessionBindingMode;
   sessionMeta?: SessionAcpMeta;
 }): Promise<{ ok: true; bound: SpawnedAcpSessionBinding } | { ok: false; error: string }> {
-  const { commandParams, target } = params;
+  const { commandParams } = params;
+  const resolved = await resolveSpawnedAcpSessionBindingTarget(params);
+  if (!resolved.ok) {
+    return resolved;
+  }
+  const { target } = resolved;
   const { channel, currentConversation, policy, placement, labelNoun, senderId } = target;
   try {
     const label = params.label || params.agentId;

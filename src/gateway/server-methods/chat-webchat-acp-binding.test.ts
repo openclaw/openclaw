@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import {
-  bindSpawnedAcpSession,
-  resolveSpawnedAcpSessionBindingTarget,
-} from "../../auto-reply/reply/commands-acp/bindings.js";
+import { bindSpawnedAcpSession } from "../../auto-reply/reply/commands-acp/bindings.js";
 import { handleCompactCommand } from "../../auto-reply/reply/commands-compact.js";
 import { handleSessionCommand } from "../../auto-reply/reply/commands-session.js";
 import { buildCommandTestParams } from "../../auto-reply/reply/commands.test-harness.js";
@@ -56,18 +53,11 @@ describe("dashboard WebChat ACP binding", () => {
       webchatContext(sessionKey, true),
     );
     commandParams.sessionKey = sessionKey;
-    const prepared = await resolveSpawnedAcpSessionBindingTarget({
-      commandParams,
-      mode: "conversation",
-    });
-    if (!prepared.ok) {
-      throw new Error(prepared.error);
-    }
     const result = await bindSpawnedAcpSession({
       commandParams,
-      target: prepared.target,
       sessionKey: targetSessionKey,
       agentId: "claude",
+      mode: "conversation",
     });
     expect(result, JSON.stringify(result)).toMatchObject({
       ok: true,

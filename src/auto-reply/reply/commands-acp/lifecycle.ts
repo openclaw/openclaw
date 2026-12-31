@@ -244,20 +244,22 @@ export async function handleAcpSpawnAction(
     );
   }
 
-  const bindingTarget =
-    spawn.bind !== "off" || spawn.thread !== "off"
-      ? await resolveSpawnedAcpSessionBindingTarget({
-          commandParams: params,
-          mode:
-            spawn.bind !== "off"
-              ? "conversation"
-              : spawn.thread === "here"
-                ? "thread-here"
-                : "thread-auto",
-        })
-      : undefined;
-  if (bindingTarget && !bindingTarget.ok) {
-    return commandReply(`⚠️ ${bindingTarget.error}`);
+  const bindingMode =
+    spawn.bind !== "off"
+      ? "conversation"
+      : spawn.thread === "off"
+        ? undefined
+        : spawn.thread === "here"
+          ? "thread-here"
+          : "thread-auto";
+  if (bindingMode) {
+    const target = await resolveSpawnedAcpSessionBindingTarget({
+      commandParams: params,
+      mode: bindingMode,
+    });
+    if (!target.ok) {
+      return commandReply(`⚠️ ${target.error}`);
+    }
   }
 
   let initialized: Awaited<ReturnType<typeof acpManager.initializeSession>>;
@@ -291,13 +293,13 @@ export async function handleAcpSpawnAction(
     });
 
   let boundSession: SpawnedAcpSessionBinding | undefined;
-  if (bindingTarget) {
+  if (bindingMode) {
     const result = await bindSpawnedAcpSession({
       commandParams: params,
-      target: bindingTarget.target,
       sessionKey,
       agentId: ownerAgentId,
       label: spawn.label ?? spawn.agentId,
+      mode: bindingMode,
       sessionMeta: initializedMeta,
     });
     if (!result.ok) {

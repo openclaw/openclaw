@@ -490,6 +490,49 @@ it("keeps a private DM private without starting an ACP agent for /acp spawn --bi
   });
 });
 
+it("keeps a DM private when /private on lands while an ACP agent is starting", async () => {
+  await withOpenClawTestState({ label: "private-command-acp-race" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      ...configWithWorkspace(state.workspaceDir),
+      acp: { enabled: true, backend: "acpx" },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const initialize = vi
+      .spyOn(getAcpSessionManager(), "initializeSession")
+      .mockImplementation(async ({ sessionKey, agent }) => {
+        await handlePrivateCommand(params("/private on", cfg), true);
+        return {
+          runtime: { ensureSession: vi.fn(), runTurn: vi.fn(), cancel: vi.fn(), close: vi.fn() },
+          handle: { sessionKey, backend: "acpx", runtimeSessionName: "runtime" },
+          meta: {
+            backend: "acpx",
+            agent,
+            runtimeSessionName: "runtime",
+            mode: "persistent",
+            state: "idle",
+            lastActivityAt: 1,
+          },
+          closeRuntimeOnFailure: async () => {},
+          sessionEntry: { sessionId: "acp-session", updatedAt: 1 },
+        };
+      });
+    try {
+      const spawn = params("/acp spawn codex --bind here", cfg);
+      spawn.command.senderIsOwner = true;
+      expect((await handleAcpCommand(spawn, true))?.reply?.text).toBe(
+        "⚠️ This DM is in a private session. Send /private off first, then try again.",
+      );
+      expect(initialize).toHaveBeenCalledOnce();
+      expect(records.map((record) => record.targetSessionKey)).toEqual([
+        expect.stringContaining(":private:"),
+      ]);
+    } finally {
+      initialize.mockRestore();
+    }
+  });
+});
+
 it("refuses /private on where the DM's binding would not survive a restart", async () => {
   bindingsDurable = false;
   const result = await handlePrivateCommand(params("/private on", isolatedDms), true);
