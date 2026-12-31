@@ -1148,6 +1148,23 @@ it.each([
   }
 });
 
+it("keeps local model refusal guidance when reopening the chat", () => {
+  const message = {
+    ...failed,
+    __openclaw: { id: "legacy", seq: 2 },
+    errorCode: "openclaw.local_model_connection_refused",
+    errorMessage: "connect ECONNREFUSED 127.0.0.1:45000",
+  };
+  const messages = projectStable([user, message]);
+  expect(messages.at(-1)).toHaveProperty("stopReason", "error");
+  const serialized = JSON.stringify(messages);
+  expect(serialized).toContain(
+    "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.",
+  );
+  expect(serialized).not.toContain("Couldn't connect to the AI service");
+  expect(serialized).not.toContain("ECONNREFUSED");
+});
+
 it("shows one settled notice while preserving each attempt's partial output", () => {
   const partial = { ...failed, text: "", content: [text("The first step completed.")] };
   const empty = { ...failed, __openclaw: { id: "failed-again", seq: 3, runId: "run-a" } };
