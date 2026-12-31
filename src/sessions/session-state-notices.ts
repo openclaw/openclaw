@@ -103,7 +103,9 @@ const notices = resolveGlobalSingleton(
                       (notice) =>
                         enqueueSessionStateNotice({
                           ...notice,
-                          visibleGatewayOwners: [...visibleGatewayOwners],
+                          visibleGatewayOwners: selected.flatMap((item) =>
+                            item.changedSessionKey === notice.targetSessionKey ? item.owners : [],
+                          ),
                         }),
                       { assertCurrent: () => assertSessionEventTargetCurrent(target) },
                     );

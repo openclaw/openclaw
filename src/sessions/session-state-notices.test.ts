@@ -151,10 +151,14 @@ it("keeps different captured delivery routes in separate watcher batches", async
   ]);
 });
 
-it("keeps the first notice deadline, FIFO and both Gateways through acknowledgement", async () => {
+it("keeps the first deadline and FIFO across Gateways but requeues only each target’s owners", async () => {
   const watcherStorePath = "/synthetic/store.sqlite";
   const watcherSessionKey = "agent:main:main";
-  const targets = ["agent:main:slack:channel:C01234567", "agent:main:second"] as const;
+  const targets = [
+    "agent:main:slack:channel:C01234567",
+    "agent:main:second",
+    "agent:main:second",
+  ] as const;
   const first = () => undefined;
   const second = () => undefined;
   const owners = new Set([first, second]);
@@ -164,6 +168,9 @@ it("keeps the first notice deadline, FIFO and both Gateways through acknowledgem
   await vi.advanceTimersByTimeAsync(1_000);
   withPluginRuntimeGatewayContextResolver(second, () =>
     enqueue(targets[1], { watcherStorePath, lastSeenSequence: 2 }),
+  );
+  withPluginRuntimeGatewayContextResolver(first, () =>
+    enqueue(targets[2], { watcherStorePath, lastSeenSequence: 3 }),
   );
   await vi.advanceTimersByTimeAsync(18_999);
   expect(mocks.enqueue).not.toHaveBeenCalled();
@@ -193,16 +200,21 @@ it("keeps the first notice deadline, FIFO and both Gateways through acknowledgem
     expect.objectContaining({ assertCurrent: expect.any(Function) }),
   );
   const publish = mocks.acknowledge.mock.calls[0]![2];
-  publish({
-    watcherSessionKey,
-    watcherStorePath,
-    targetSessionKey: targets[0],
-    lastSeenSequence: 43,
-    queueOnly: false,
-  });
-  await vi.advanceTimersByTimeAsync(20_000);
-  expect(mocks.enqueue).toHaveBeenCalledTimes(2);
-  expect(mocks.enqueue.mock.calls[1]![1].visibleGatewayOwners).toEqual(owners);
+  for (const [targetSessionKey, lastSeenSequence, expected] of [
+    [targets[0], 43, new Set([first])],
+    [targets[1], 4, owners],
+  ] as const) {
+    publish({
+      watcherSessionKey,
+      watcherStorePath,
+      targetSessionKey,
+      lastSeenSequence,
+      queueOnly: false,
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(mocks.enqueue.mock.calls.at(-1)?.[1].visibleGatewayOwners).toEqual(expected);
+  }
+  expect(mocks.enqueue).toHaveBeenCalledTimes(3);
 });
 
 it.each([

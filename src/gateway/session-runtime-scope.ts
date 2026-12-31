@@ -9,11 +9,11 @@ import type { SessionRuntimeScope } from "./server-methods/shared-types.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 export type { SessionRuntimeScope } from "./server-methods/shared-types.js";
 
-const visibleGatewayOwners = new WeakMap<object, ReadonlySet<GatewayContextResolver>>();
+const visibleGatewayOwners = new WeakMap<object, ReadonlySet<object>>();
 
 export function setReplyOperationVisibleGatewayOwners(
   operation: ReplyOperation,
-  owners: ReadonlySet<GatewayContextResolver> | undefined,
+  owners: ReadonlySet<object> | undefined,
 ): void {
   if (owners?.size) {
     visibleGatewayOwners.set(operation, owners);
