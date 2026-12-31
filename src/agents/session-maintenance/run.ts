@@ -148,6 +148,10 @@ export function createSessionMaintenanceFollowup(params: {
     | "thinkingCatalog"
     | "skipProviderRuntimeHints"
     | "thinkLevel"
+    | "fastMode"
+    | "fastModeOverride"
+    | "fastModeAutoOnSeconds"
+    | "fastModeAutoOnSecondsOverride"
     | "verboseLevel"
     | "timeoutMs"
     | "senderIsOwner"
@@ -197,6 +201,10 @@ export function createSessionMaintenanceFollowup(params: {
       thinkingCatalog: run.thinkingCatalog,
       skipProviderRuntimeHints: run.skipProviderRuntimeHints,
       thinkLevel: run.thinkLevel,
+      fastMode: run.fastMode,
+      fastModeOverride: run.fastModeOverride,
+      fastModeAutoOnSeconds: run.fastModeAutoOnSeconds,
+      fastModeAutoOnSecondsOverride: run.fastModeAutoOnSecondsOverride,
       verboseLevel: run.verboseLevel ?? "off",
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,

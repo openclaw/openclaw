@@ -623,6 +623,47 @@ it.each`
   },
 );
 
+it.each([
+  [
+    "--include",
+    "",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--include",
+    "   ",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--include",
+    ",",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    "",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    "   ",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    ",",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+] as const)(
+  "mcp tools rejects blank %s %j without deleting toolFilter",
+  async (flag, value, message) => {
+    await setServer(filteredServer);
+    const before = await fs.readFile(configPath, "utf8");
+    await expectFailure(message, "tools", "docs", `${flag}=${value}`);
+    expect(await fs.readFile(configPath, "utf8")).toBe(before);
+  },
+);
+
 it.each(
   ["__proto__", "constructor", "prototype"].flatMap((key) =>
     ["--env", "--header"].map((flag) => ({ key, flag })),
@@ -1423,4 +1464,24 @@ it("reports directories and continues past them on PATH", async () => {
       { name: "path-dir-then-file", ok: true, issues: [] },
     ],
   });
+});
+
+it("emits one JSON success object for mcp set --json", async () => {
+  await mcp("set", "browse", '{"command":"node","args":["server.mjs"]}', "--json");
+  expect(mockLog).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(lastLogLine())).toMatchObject({
+    ok: true,
+    name: "browse",
+    path: expect.stringContaining("openclaw.json"),
+  });
+  expect(mockError).not.toHaveBeenCalled();
+  expect(await readServer("browse")).toEqual({ command: "node", args: ["server.mjs"] });
+});
+
+it("emits one JSON failure for invalid mcp set --json input", async () => {
+  expect(await readJsonFailure("set", "browse", "{ invalid")).toMatchObject({
+    ok: false,
+    error: { type: "cli_error", message: expect.any(String) },
+  });
+  expect(mockError).not.toHaveBeenCalled();
 });

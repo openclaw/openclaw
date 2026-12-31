@@ -561,21 +561,26 @@ describe("GatewayClient", () => {
 });
 
 it.each([
-  { platform: "macos", legacy: "darwin", family: "Mac", protocolBounds: {} },
+  { platform: "macos", legacy: "darwin", family: "Mac", protocolBounds: {}, traceOffer: true },
   {
     platform: "windows",
     legacy: "win32",
     family: "Windows",
+    traceOffer: false,
     protocolBounds: { maxProtocol: PROTOCOL_VERSION },
   },
 ])(
   "omits v4-only declarations from the signed $legacy fallback",
-  async ({ platform, legacy, family, protocolBounds }) => {
+  async ({ platform, legacy, family, protocolBounds, traceOffer }) => {
     const { server, url } = await startWebSocketServer();
     const connected = createDeferred();
     const requests: ConnectParams[] = [];
     server.on("connection", (socket) => {
-      sendChallenge(socket, { nonce: `nonce-${requests.length}`, ts: Date.now() });
+      sendChallenge(socket, {
+        nonce: `nonce-${requests.length}`,
+        ts: Date.now(),
+        capabilities: traceOffer ? ["node-invoke-traceparent-v1"] : [],
+      });
       socket.once("message", (raw) => {
         const frame = JSON.parse(rawDataToString(raw)) as { id: string; params: ConnectParams };
         requests.push(frame.params);
@@ -602,6 +607,7 @@ it.each([
       role: "node",
       mode: "node",
       clientName: "node-host",
+      nodeInvokeTraceparent: true,
       preauthHandshakeTimeoutMs: 30_000,
       platform,
       deviceFamily: family,
@@ -626,6 +632,9 @@ it.each([
     client.start();
     await connected.promise;
     expect(requests).toHaveLength(2);
+    expect(requests[0]?.nodeInvokeTraceparentMaxBytes).toBe(
+      traceOffer ? 25 * 1024 * 1024 : undefined,
+    );
     expect(requests[0]).toMatchObject({
       minProtocol: PROTOCOL_VERSION,
       maxProtocol: PROTOCOL_VERSION,
@@ -642,7 +651,7 @@ it.each([
       client: { platform: legacy },
       commands: ["system.run"],
     });
-    for (const field of ["computerUse", "workerRuns"]) {
+    for (const field of ["computerUse", "workerRuns", "nodeInvokeTraceparentMaxBytes"]) {
       expect(requests[1]).not.toHaveProperty(field);
     }
     expect(requests[1]?.client).not.toHaveProperty("deviceFamily");
