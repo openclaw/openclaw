@@ -92,12 +92,35 @@ function hasParagraphContent(node: Node): boolean {
   );
 }
 
+function tableBody<T extends { tag?: string; children: T[] }>(
+  nodes: T[],
+  path?: T[],
+): T | undefined {
+  for (const node of nodes) {
+    if (node.tag === "tbody") {
+      return node;
+    }
+    if (node.tag === "div" || node.tag === "table") {
+      const body = tableBody(node.children, path);
+      if (body) {
+        path?.push(node);
+        return body;
+      }
+    }
+  }
+  return undefined;
+}
+
 function parseCanonical(
   html: MarkdownContent,
   prefix: string,
   incremental: boolean,
   sessionTitleSelector: string | undefined,
+  previous?: CanonicalNode[],
 ): CanonicalNode[] {
+  if (typeof html !== "string" && "table" in html) {
+    return parseCanonical(html.table.full(), prefix, incremental, sessionTitleSelector, previous);
+  }
   const template = document.createElement("template");
   const prepared = typeof html !== "string";
   if (prepared) {
@@ -175,10 +198,21 @@ function parseCanonical(
           element.hasAttribute("data-code-highlight") ||
           element.localName.includes("-")),
       );
+      const identity = key && counts.get(key) === 1 ? key : index;
+      const canonical = `${node.nodeType}:${element ? element.outerHTML : node.textContent}`;
+      const retained = parent === template.content ? previous?.[index] : undefined;
+      if (
+        retained?.canonical === canonical &&
+        retained.key === identity &&
+        !hasMedia &&
+        !retained.hasMedia
+      ) {
+        return retained;
+      }
       const descriptor: CanonicalNode = {
         prepared: (prepared || !incremental) && opaque ? element : undefined,
-        key: key && counts.get(key) === 1 ? key : index,
-        canonical: `${node.nodeType}:${element ? element.outerHTML : node.textContent}`,
+        key: identity,
+        canonical,
         tag: element?.localName,
         namespace: !opaque ? (element?.namespaceURI ?? undefined) : undefined,
         attributes:
@@ -356,7 +390,11 @@ export class MarkdownDomReconciler {
       for (const node of this.#previewText.path) {
         node.canonical = undefined;
       }
-      this.#tail!.parsedHtml = undefined;
+      const tail = this.#tail!;
+      const parsed = tail.parsedHtml;
+      if (!parsed || typeof parsed === "string" || !("table" in parsed) || !parsed.table.active) {
+        tail.parsedHtml = undefined;
+      }
       this.#previewText = undefined;
     }
   }
@@ -480,16 +518,68 @@ export class MarkdownDomReconciler {
     };
   }
 
+  #updateTable(fragment: Fragment, selector: string | undefined): boolean {
+    const before = fragment.parsedHtml;
+    const after = fragment.html;
+    if (
+      !before ||
+      typeof before === "string" ||
+      !("table" in before) ||
+      typeof after === "string" ||
+      !("table" in after) ||
+      before.table.version !== after.table.base
+    ) {
+      return false;
+    }
+    const ancestors: RenderedNode[] = [];
+    const body = tableBody(fragment.children, ancestors);
+    if (!body?.content) {
+      return false;
+    }
+    const rows: CanonicalNode[] = [];
+    for (const chunk of after.table.chunks) {
+      const delta = tableBody(parseCanonical(chunk, "", true, selector));
+      if (!delta || delta.children[0]?.text !== "\n") {
+        return false;
+      }
+      rows.push(...delta.children.slice(1));
+    }
+    const offset = body.children.length - (before.table.active ? 2 : 0);
+    for (const [index, row] of rows.entries()) {
+      row.key = offset + index;
+    }
+    const range = { start: body.children[offset - 1]!.end, end: body.content.end };
+    const changed = this.#reconcile(range, body.children.splice(offset), rows);
+    body.children.push(...changed);
+    body.canonical = undefined;
+    for (const ancestor of ancestors) {
+      ancestor.canonical = undefined;
+    }
+    fragment.canonical = [];
+    fragment.parsedHtml = after;
+    return true;
+  }
+
   #renderFragments(media?: MarkdownDomMedia): void {
     this.#usedSlots = new Set();
     const prefix = media?.prefix ?? "";
+    const selector = this.#registerSessionTitle ? this.#sessionTitleSelector : undefined;
     for (const fragment of this.#fragments) {
       if (fragment.prefix !== prefix || fragment.parsedHtml !== fragment.html) {
+        if (
+          !media &&
+          !fragment.prefix &&
+          fragment === this.#tail &&
+          this.#updateTable(fragment, selector)
+        ) {
+          continue;
+        }
         fragment.canonical = parseCanonical(
           fragment.html,
           prefix,
           fragment.incremental,
-          this.#registerSessionTitle ? this.#sessionTitleSelector : undefined,
+          selector,
+          fragment.incremental && !prefix && !fragment.prefix ? fragment.canonical : undefined,
         );
         fragment.prefix = prefix;
         fragment.parsedHtml = fragment.html;

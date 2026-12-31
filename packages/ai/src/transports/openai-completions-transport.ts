@@ -6,6 +6,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
 } from "@openclaw/llm-core";
+import { getStreamTimingInterest, setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
@@ -13,6 +14,8 @@ import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import {
   codeModeToolSurfaceObserver,
+  observesOutputTiming,
+  providerRequestObservation,
   reasoningTagTextPolicy,
   type OpenAICompletionsOptions,
 } from "../provider-options.js";
@@ -126,11 +129,11 @@ function createSseDoneDetector() {
   const decoder = new TextDecoder();
   let line = "";
   let lineOverflowed = false;
-  let sawDone = false;
+  let doneAt: number | undefined;
 
   const finishLine = () => {
     if (!lineOverflowed && SSE_DONE_LINE_RE.test(line)) {
-      sawDone = true;
+      doneAt ??= Date.now();
     }
     line = "";
     lineOverflowed = false;
@@ -150,12 +153,12 @@ function createSseDoneDetector() {
 
   return {
     observe(chunk: Uint8Array) {
-      if (!sawDone) {
+      if (doneAt === undefined) {
         observeText(decoder.decode(chunk, { stream: true }));
       }
     },
     finish() {
-      if (sawDone) {
+      if (doneAt !== undefined) {
         return;
       }
       observeText(decoder.decode());
@@ -163,7 +166,7 @@ function createSseDoneDetector() {
         finishLine();
       }
     },
-    sawDone: () => sawDone,
+    getDoneAt: () => doneAt,
   };
 }
 
@@ -217,6 +220,10 @@ function createDirectCompletionsEventStream(
       stream.push(event);
     },
   };
+  const interest = getStreamTimingInterest(stream);
+  if (interest !== undefined) {
+    setStreamTimingInterest(eventStream, interest);
+  }
   return {
     stream: eventStream,
     beforeContentBlock: (nextType: "text" | "thinking" | "toolCall") => {
@@ -322,6 +329,10 @@ export function streamOpenAICompletionsRequest(
   const mode = entry === "simple" ? "direct" : entry;
   const noTools = entry !== "direct" && !supportsModelTools(model);
   const { eventStream, stream } = createWritableTransportEventStream();
+  const requestObservation = providerRequestObservation.get(options);
+  if (requestObservation?.observeOutputTiming !== undefined) {
+    setStreamTimingInterest(stream, requestObservation.observeOutputTiming);
+  }
   void (async () => {
     const output: MutableAssistantOutput = createAssistantOutput(model);
     let discardCandidate = false;
@@ -351,7 +362,7 @@ export function streamOpenAICompletionsRequest(
         mode === "direct"
           ? { mode, compat: resolveOpenAICompletionsCompat(model), cacheRetention, noTools }
           : { mode };
-      const { client, sawStreamDONE } =
+      const { client, getDoneAt } =
         policy.mode === "direct"
           ? {
               client: (() => {
@@ -381,7 +392,7 @@ export function streamOpenAICompletionsRequest(
                   options?.onResponse,
                 );
               })(),
-              sawStreamDONE: undefined,
+              getDoneAt: undefined,
             }
           : (() => {
               const turnState = resolveProviderTransportTurnState(model, {
@@ -475,9 +486,10 @@ export function streamOpenAICompletionsRequest(
                   fetch: doneDetectingFetch,
                   ...buildOpenAISdkClientOptions(model),
                 }),
-                sawStreamDONE: doneDetector.sawDone,
+                getDoneAt: doneDetector.getDoneAt,
               };
             })();
+      requestObservation?.onEndpoint?.(client.baseURL);
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
       // Hooks and request policy can replace or mutate the payload after construction.
@@ -647,6 +659,7 @@ export function streamOpenAICompletionsRequest(
               const bounded = overflow === undefined;
               return {
                 bounded,
+                bufferedChunkCount: chunks.length + (overflow ? 1 : 0),
                 failed,
                 finishReason,
                 stream: {
@@ -685,8 +698,9 @@ export function streamOpenAICompletionsRequest(
       }
       const directEvents =
         mode === "direct" ? createDirectCompletionsEventStream(output, stream) : undefined;
+      let terminalAt: number | undefined;
       try {
-        await processCompletionsStream(
+        terminalAt = await processCompletionsStream(
           buffered?.stream ?? providerStream,
           output,
           model,
@@ -701,12 +715,21 @@ export function streamOpenAICompletionsRequest(
             applyServiceTierPricing: resolveCompletionsPolicy({ baseUrl: client.baseURL })
               ?.applyServiceTierPricing,
             signal: discardCandidate ? undefined : options?.signal,
+            bufferedChunkCount: buffered?.bufferedChunkCount,
+            trackTextAppends: providerRequestObservation.tracksTextAppends(options),
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
-            sawStreamDONE,
+            getDoneAt,
             cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );
+        if (
+          requestObservation &&
+          observesOutputTiming(requestObservation) &&
+          (buffered?.bounded || !params.stream)
+        ) {
+          requestObservation.snapshot = { kind: "buffered", timestamp: Date.now() };
+        }
         if (discardCandidate) {
           throw new Error(
             `Context length exceeded: automatic output budget of ${contextOutputBudget} tokens exhausted before completion.`,
@@ -736,7 +759,7 @@ export function streamOpenAICompletionsRequest(
       if (rejectedField && output.stopReason !== "error" && output.stopReason !== "aborted") {
         reasoningEchoRejected(echoKey(rejectedField), true);
       }
-      finalizeTransportStream({ stream, output, signal: options?.signal });
+      finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
     } catch (error) {
       if (discardCandidate) {
         output.content = [];

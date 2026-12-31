@@ -728,7 +728,7 @@ jobs:
         with:
           # Ref trust needs every branch and tag, but no historical file blobs.
           fetch-depth: 0
-          filter: blob:none
+          filter: tree:0
           sparse-checkout: package.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -2262,7 +2262,12 @@ jobs:
       - name: Materialize trusted release harness
         if: github.repository == needs.validate_selected_ref.outputs.workflow_repository && needs.validate_selected_ref.outputs.selected_sha == needs.validate_selected_ref.outputs.workflow_sha
         shell: bash
-        run: git worktree add --quiet --detach .release-harness "$OPENCLAW_TOOLING_SHA"
+        run: |
+          options=()
+          if (( $(nproc) >= 2 )); then
+            options=(-c checkout.workers=2)
+          fi
+          git "${options[@]}" worktree add --quiet --detach .release-harness "$OPENCLAW_TOOLING_SHA"
 
       - name: Checkout trusted release harness
         if: github.repository != needs.validate_selected_ref.outputs.workflow_repository || needs.validate_selected_ref.outputs.selected_sha != needs.validate_selected_ref.outputs.workflow_sha

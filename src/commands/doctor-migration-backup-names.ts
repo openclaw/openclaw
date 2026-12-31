@@ -3,6 +3,8 @@ export type DoctorMigrationBackupFormat = "full" | "scoped" | "postgres" | "rest
 const PREFIX = ".pre-startup-migration-";
 const RESTART_RECOVERY = "restart-recovery-";
 const NAME_PATTERN = /^(restart-recovery-)?[a-f0-9-]{36}(\.scoped|\.postgres)?\.bak$/;
+const STAGED_POSTGRES_PATTERN =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.postgres\.bak\.retiring-restore_[a-f0-9]{32}$/;
 const NAMES: Record<DoctorMigrationBackupFormat, (backupId: string) => string> = {
   full: (backupId) => `${backupId}.bak`,
   scoped: (backupId) => `${backupId}.scoped.bak`,
@@ -37,5 +39,12 @@ export function classifyDoctorMigrationBackupPath(
 }
 
 export function isDoctorMigrationBackupPath(databasePath: string, candidatePath: string): boolean {
-  return classifyDoctorMigrationBackupPath(databasePath, candidatePath) !== undefined;
+  if (classifyDoctorMigrationBackupPath(databasePath, candidatePath) !== undefined) {
+    return true;
+  }
+  const prefix = `${databasePath}${PREFIX}`;
+  return (
+    candidatePath.startsWith(prefix) &&
+    STAGED_POSTGRES_PATTERN.test(candidatePath.slice(prefix.length))
+  );
 }

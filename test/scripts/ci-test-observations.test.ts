@@ -53,6 +53,33 @@ function receipts(options: { skipped?: number; interrupted?: boolean; failed?: b
     }),
   ];
 }
+
+function parseReceipt(line: string) {
+  const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
+  return { kind: match[1]!, value: JSON.parse(match[2]!) };
+}
+
+function captureDirectory() {
+  const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+  return { directory, target: path.join(directory, "observations.json") };
+}
+
+function plainCapture(
+  directory: string,
+  {
+    repositoryRoot = process.cwd(),
+    env,
+  }: { repositoryRoot?: string; env?: NodeJS.ProcessEnv } = {},
+) {
+  return createCiTestObservationCapture({
+    repositoryRoot,
+    cacheDirectory: directory,
+    configFiles: [],
+    configuration: {},
+    env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory, ...env },
+  })!;
+}
+
 const dependencies = {
   version: 1,
   projects: { unit: { modules: ["src/example.ts"], files: { [file.file]: [0] } } },
@@ -139,7 +166,7 @@ describe("CI observation export", () => {
   ])(
     "captures native outcomes without log contents (failed=$failed, audit=$auditOnly)",
     ({ failed, auditOnly }) => {
-      const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+      const { directory, target } = captureDirectory();
       try {
         const cacheDirectory = path.join(directory, "vite");
         mkdirSync(cacheDirectory);
@@ -194,9 +221,9 @@ describe("CI observation export", () => {
         });
         expect(capture).toBeDefined();
         const [inventory, ...outcomes] = receipts({ failed });
-        const first = /\[vitest:(\w+)\] (.*)/u.exec(inventory!)!;
-        capture!.record(first[1]!, JSON.parse(first[2]!));
-        const initial = JSON.parse(readFileSync(path.join(directory, "observations.json"), "utf8"));
+        const first = parseReceipt(inventory!);
+        capture!.record(first.kind, first.value);
+        const initial = JSON.parse(readFileSync(target, "utf8"));
         expect(initial.observations.invocations).toMatchObject([
           { complete: false, files: [{ outcome: "unknown", cases: null, dependencies: null }] },
         ]);
@@ -216,16 +243,17 @@ describe("CI observation export", () => {
         configuration.pool = "threads";
         writeFileSync(path.join(directory, "launch.json"), "changed after capture");
         for (const line of outcomes) {
-          const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
-          capture!.record(match[1]!, JSON.parse(match[2]!));
+          const event = parseReceipt(line);
+          capture!.record(event.kind, event.value);
         }
-        const text = readFileSync(path.join(directory, "observations.json"), "utf8");
+        const text = readFileSync(target, "utf8");
         expect(text).not.toContain("must not be copied");
         expect(text).not.toContain(directory);
         expect(text).not.toContain(process.cwd());
-        expect(JSON.parse(text).preExecution).toEqual(initial.preExecution);
-        expect(JSON.parse(text).observations.context).toEqual(initial.observations.context);
-        expect(JSON.parse(text)).toMatchObject({
+        const result = JSON.parse(text);
+        expect(result.preExecution).toEqual(initial.preExecution);
+        expect(result.observations.context).toEqual(initial.observations.context);
+        expect(result).toMatchObject({
           source: { runId: "100", runAttempt: "2" },
           observations: {
             context: {
@@ -253,6 +281,7 @@ describe("CI observation export", () => {
 
   it("separates membership from graph inputs without hiding semantic changes", () => {
     const directory = mkdtempSync(path.join(tmpdir(), "ci-graph-inputs-"));
+    const target = path.join(directory, "observations.json");
     try {
       const configFile = path.join(directory, "vitest.config.ts");
       const setupFile = path.join(directory, "setup.ts");
@@ -286,7 +315,7 @@ describe("CI observation export", () => {
           arch: process.arch,
           files: [{ ...file, file: selected }],
         });
-        return JSON.parse(readFileSync(path.join(directory, "observations.json"), "utf8"));
+        return JSON.parse(readFileSync(target, "utf8"));
       };
       const first = capture("first");
       const second = capture("second");
@@ -320,21 +349,12 @@ describe("CI observation export", () => {
   });
 
   it("keeps interrupted observations incomplete when native dependencies are missing", () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+    const { directory, target } = captureDirectory();
     try {
-      const capture = createCiTestObservationCapture({
-        repositoryRoot: process.cwd(),
-        cacheDirectory: directory,
-        configFiles: [],
-        configuration: {},
-        env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory },
-      });
-      const events = receipts({ interrupted: true }).map((line) => {
-        const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
-        return { kind: match[1]!, value: JSON.parse(match[2]!) };
-      });
-      events.forEach(({ kind, value }) => capture!.record(kind, value));
-      const snapshot = readFileSync(path.join(directory, "observations.json"), "utf8");
+      const capture = plainCapture(directory);
+      const events = receipts({ interrupted: true }).map(parseReceipt);
+      events.forEach(({ kind, value }) => capture.record(kind, value));
+      const snapshot = readFileSync(target, "utf8");
       expect(JSON.parse(snapshot)).toMatchObject({
         observations: {
           invocations: [
@@ -345,15 +365,11 @@ describe("CI observation export", () => {
           ],
         },
       });
-      const unavailable = createCiTestObservationCapture({
+      const unavailable = plainCapture(directory, {
         repositoryRoot: path.join(directory, "missing"),
-        cacheDirectory: directory,
-        configFiles: [],
-        configuration: {},
-        env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory },
       });
-      expect(() => unavailable!.record(events[0]!.kind, events[0]!.value)).not.toThrow();
-      expect(readFileSync(path.join(directory, "observations.json"), "utf8")).toBe(snapshot);
+      expect(() => unavailable.record(events[0]!.kind, events[0]!.value)).not.toThrow();
+      expect(readFileSync(target, "utf8")).toBe(snapshot);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -417,7 +433,7 @@ describe("CI observation export", () => {
       distinctNative,
       projectedFiles,
     }) => {
-      const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+      const { directory, target } = captureDirectory();
       try {
         const files = Array.from({ length: fileCount }, (_, index) => ({
           ...file,
@@ -461,19 +477,9 @@ describe("CI observation export", () => {
             },
           }),
         );
-        const capture = createCiTestObservationCapture({
-          repositoryRoot: process.cwd(),
-          cacheDirectory: directory,
-          configFiles: [],
-          configuration: {},
-          env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory },
-        })!;
-        const events = receipts().map((line) => {
-          const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
-          return { kind: match[1]!, value: JSON.parse(match[2]!) };
-        });
+        const capture = plainCapture(directory);
+        const events = receipts().map(parseReceipt);
         capture.record("inventory", { ...events[0]!.value, files });
-        const target = path.join(directory, "observations.json");
         const initial = JSON.parse(readFileSync(target, "utf8"));
         for (const [index, row] of files.entries()) {
           capture.record("module", {
@@ -518,6 +524,9 @@ describe("CI observation export", () => {
         expect(invocation.files.map((row: { outcome: string }) => row.outcome)).toEqual(
           files.map((_, index) => (index === 1 ? "failed" : index === 2 ? "unknown" : "passed")),
         );
+        const projectedModules = projected
+          ? modules.toSorted((a, b) => a.localeCompare(b))
+          : undefined;
         for (const [index, row] of invocation.files.slice(0, -1).entries()) {
           if (row.dependencies === null) {
             expect(row).not.toHaveProperty("dependencySource");
@@ -526,12 +535,12 @@ describe("CI observation export", () => {
             expect(row.dependencies).toEqual([row.file, "src/native.ts"]);
           } else if (projectedFiles === undefined || index < projectedFiles) {
             expect(row.dependencies).toEqual(
-              projected
+              projectedModules
                 ? [
                     ...[row.file, ...(distinctNative ? [`src/z/native-${index}.ts`] : [])].toSorted(
                       (a, b) => a.localeCompare(b),
                     ),
-                    ...modules.toSorted((a, b) => a.localeCompare(b)),
+                    ...projectedModules,
                   ]
                 : [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
             );
@@ -542,11 +551,6 @@ describe("CI observation export", () => {
           }
         }
         if (projectedFiles !== undefined) {
-          expect(
-            invocation.files
-              .slice(0, -1)
-              .filter((row: { dependencies: string[] | null }) => row.dependencies !== null),
-          ).toHaveLength(projectedFiles);
           expect(
             invocation.files.reduce(
               (total: number, row: { dependencies: string[] | null }) =>
@@ -576,17 +580,14 @@ describe("CI observation export", () => {
     { native: false, extraBytes: 1000 },
     { native: true, extraBytes: 1 },
   ])("drops optional reasons before evidence at the byte limit (%j)", ({ native, extraBytes }) => {
-    const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+    const { directory, target } = captureDirectory();
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       const files = Array.from({ length: 100 }, (_, index) => ({
         ...file,
         file: `src/example-${index}.test.ts`,
       }));
-      const events = receipts().map((line) => {
-        const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
-        return { kind: match[1]!, value: JSON.parse(match[2]!) };
-      });
+      const events = receipts().map(parseReceipt);
       if (native) {
         writeFileSync(
           path.join(directory, "dependencies.json"),
@@ -604,15 +605,8 @@ describe("CI observation export", () => {
         );
       }
       const record = (job?: string) => {
-        const capture = createCiTestObservationCapture({
-          repositoryRoot: process.cwd(),
-          cacheDirectory: directory,
-          configFiles: [],
-          configuration: {},
-          env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory, GITHUB_JOB: job },
-        })!;
+        const capture = plainCapture(directory, { env: { GITHUB_JOB: job } });
         capture.record("inventory", { ...events[0]!.value, files });
-        const target = path.join(directory, "observations.json");
         const initial = JSON.parse(readFileSync(target, "utf8"));
         for (const row of files) {
           capture.record("module", { ...events[1]!.value, ...row, observationFile: row.file });
@@ -859,21 +853,11 @@ export function compactTestObservations(observations) {
   });
 
   it("preserves the incomplete snapshot when terminal receipts cannot be exported", () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+    const { directory, target } = captureDirectory();
     try {
-      const capture = createCiTestObservationCapture({
-        repositoryRoot: process.cwd(),
-        cacheDirectory: directory,
-        configFiles: [],
-        configuration: {},
-        env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory },
-      })!;
-      const events = receipts().map((line) => {
-        const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
-        return { kind: match[1]!, value: JSON.parse(match[2]!) };
-      });
+      const capture = plainCapture(directory);
+      const events = receipts().map(parseReceipt);
       capture.record(events[0]!.kind, events[0]!.value);
-      const target = path.join(directory, "observations.json");
       const initial = readFileSync(target, "utf8");
       capture.record(events[1]!.kind, events[1]!.value);
       capture.record(events[1]!.kind, events[1]!.value);

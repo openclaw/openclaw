@@ -12,7 +12,11 @@ import { listen } from "../../lib/reactive/listener.ts";
 import type { Overlay } from "../overlay-lifecycle.ts";
 import { containsComposed } from "../overlay-registry.ts";
 import { revealInScrollRegion } from "../scroll-state.ts";
-import { focusMenuRow, MENU_FORM_CONTROL_SELECTOR } from "./menu-form-controls.ts";
+import {
+  focusMenuRow,
+  MENU_FORM_CONTROL_SELECTOR,
+  preventMenuTriggerPointerFocus,
+} from "./menu-form-controls.ts";
 import { menuPropNormalizer } from "./menu-runtime-props.ts";
 
 type MenuNavigationItem = { value: string; disabled?: boolean; label?: string };
@@ -62,14 +66,21 @@ export function createMenuRuntime(
   direction: () => "ltr" | "rtl",
   parent: MenuService | undefined,
   options: MenuNavigationOptions,
+  listId: string,
   items: (ordered?: boolean, value?: string) => HTMLElement[],
   notify: () => void,
   onSelect: (value: string) => void,
 ): MenuRuntime {
+  // Keep caller-provided ID getters live when supplying the shared list ID.
+  const idDescriptors = Object.getOwnPropertyDescriptors(options.ids ?? {});
+  idDescriptors.list = { value: listId, configurable: true, enumerable: true, writable: true };
+  const ids = Object.defineProperties({}, idDescriptors);
   let lastPointerX: number | undefined;
   let lastPointerY: number | undefined;
   let focusFromKeyboard = false;
   let pointerHighlight = false;
+  let inputCatalog: readonly MenuNavigationItem[] | undefined;
+  let inputSelection: string | null | undefined;
   const ownsTarget = (target: HTMLElement) =>
     ![...overlay.children].some((child) => child.open && containsComposed(child.surface, target)) &&
     (options.surface === "listbox"
@@ -141,9 +152,6 @@ export function createMenuRuntime(
     (params) => {
       const rows = virtualCatalog();
       if (!rows) {
-        if (options.surface === "listbox" && params.context.get("highlightedValue") === "") {
-          params.context.set("highlightedValue", `${params.scope.id}:`);
-        }
         actions?.[forward ? "highlightNextItem" : "highlightPrevItem"]?.(params);
         return;
       }
@@ -289,8 +297,10 @@ export function createMenuRuntime(
             machine.implementations?.actions?.highlightMatchedItem?.(params);
             return;
           }
-          const state = params.refs.get("typeaheadState");
-          const search = state.keysSoFar + params.event.key;
+          const search = params.refs.get("typeaheadState").type(params.event.key);
+          if (!search) {
+            return;
+          }
           const repeated =
             search.length > 1 && Array.from(search).every((char) => char === search[0]);
           const query = repeated ? search[0]! : search;
@@ -315,12 +325,6 @@ export function createMenuRuntime(
               .trim();
             return text.toLowerCase().startsWith(query.toLowerCase());
           });
-          clearTimeout(state.timer);
-          state.keysSoFar = search;
-          state.timer = window.setTimeout(() => {
-            state.keysSoFar = "";
-            state.timer = -1;
-          }, 350);
           if (match) {
             params.context.set("highlightedValue", match.value);
           }
@@ -354,9 +358,9 @@ export function createMenuRuntime(
       },
     },
   };
-  const props: MenuProps = {
+  let props: MenuProps = {
     id: overlay.id,
-    ids: options.ids,
+    ids,
     getRootNode: () => {
       const surface = overlay.surface;
       const root = surface?.getRootNode();
@@ -389,16 +393,37 @@ export function createMenuRuntime(
     navigate: ({ node }) => queueMicrotask(() => node.click()),
   };
   const service = new VanillaMachine(adapted, () => props);
+  const typeahead = service.service.refs.get("typeaheadState");
+  // Zag owns the timer but exposes no text getter for Backspace.
+  let typeaheadText = "";
+  service.service.refs.set("typeaheadState", {
+    ...typeahead,
+    type(key) {
+      const query = typeahead.type(key);
+      if (query) {
+        typeaheadText = query;
+      }
+      return query;
+    },
+  });
   const read = () => connect(service.service, menuPropNormalizer);
+  // Zag caches resolved props by object identity.
+  const updateProps = (dir: MenuProps["dir"], open = props.open) => {
+    if (props.dir !== dir || props.open !== open) {
+      props = { ...props, dir, open };
+    }
+  };
   const start = () => {
-    props.dir = direction();
+    updateProps(direction());
+    inputCatalog = options.items?.();
+    inputSelection = options.value?.();
     const unsubscribe = service.subscribe((state) => {
       notify();
       focusItem(state);
     });
     const syncOpen = (open: boolean) => {
-      props.dir = direction();
-      props.open = open;
+      // The binding delivers tracked inputs independently of overlay notifications.
+      updateProps(props.dir, open);
       service.send({
         type: open ? "CONTROLLED.OPEN" : "CONTROLLED.CLOSE",
         previousEvent: service.service.event,
@@ -406,10 +431,12 @@ export function createMenuRuntime(
       if (open) {
         pointerHighlight = false;
       }
-      if (open && options.items) {
+      // Pickers publish an empty catalog while closed. Let the next input update
+      // initialize the highlight instead of queuing a clear behind it.
+      if (open && inputCatalog?.length) {
         service.send({
           type: "HIGHLIGHTED.SET",
-          value: resolveHighlight(options.items(), options.value?.()),
+          value: resolveHighlight(inputCatalog, inputSelection),
         });
       }
     };
@@ -424,7 +451,7 @@ export function createMenuRuntime(
       unsubscribe();
       stopOpen();
       service.stop();
-      clearTimeout(service.service.refs.get("typeaheadState").timer);
+      service.service.refs.get("typeaheadState").reset();
       if (parent) {
         const children = { ...parent.refs.get("children") };
         delete children[overlay.id];
@@ -437,9 +464,11 @@ export function createMenuRuntime(
     catalog: readonly MenuNavigationItem[] | undefined,
     selected: string | null | undefined,
   ) => {
+    inputCatalog = catalog;
+    inputSelection = selected;
     const api = read();
     if (props.dir !== dir) {
-      props.dir = dir;
+      updateProps(dir);
       notify();
     }
     if (!catalog) {
@@ -489,10 +518,14 @@ export function createMenuRuntime(
       event.stopPropagation();
     } else if (!editing && event.key === "Backspace") {
       const state = service.service.refs.get("typeaheadState");
-      const keys = state.keysSoFar.slice(0, -1);
-      state.keysSoFar = "";
-      if (keys) {
-        service.send({ type: "TYPEAHEAD", key: keys });
+      const keys = state.typing() ? typeaheadText.slice(0, -1) : "";
+      state.reset();
+      const key = keys.at(-1);
+      if (key) {
+        for (const previousKey of keys.slice(0, -1)) {
+          state.type(previousKey);
+        }
+        service.send({ type: "TYPEAHEAD", key });
       }
       event.preventDefault();
       event.stopPropagation();
@@ -506,7 +539,7 @@ export function createMenuRuntime(
       focusFromKeyboard = true;
       service.send({
         type:
-          event.key === " " && !service.service.refs.get("typeaheadState").keysSoFar
+          event.key === " " && !service.service.refs.get("typeaheadState").typing()
             ? "ENTER"
             : "TYPEAHEAD",
         key: event.key,
@@ -566,6 +599,12 @@ export function createMenuRuntime(
         ...result,
         "aria-disabled": disabled ? "true" : undefined,
         "data-disabled": disabled ? "" : undefined,
+        onPointerDown: (event: PointerEvent) => {
+          if (!disabled) {
+            result.onPointerDown?.(event);
+            preventMenuTriggerPointerFocus(event);
+          }
+        },
         onClick: (event: MouseEvent) => {
           if (disabled) {
             return;

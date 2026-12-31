@@ -1130,6 +1130,14 @@ private struct WatchChatTimelineView: View {
                                 avatarImageSource: self.avatarImageSource,
                                 avatarText: self.avatarText)
                         }
+                        if let chatStatus = self.store.appSnapshot?.chatStatus {
+                            WatchTinyStatus(text: chatStatus.localizedText())
+                        }
+                        if self.store.appSnapshotStatus?.code == .failed,
+                           let refreshStatusText = self.store.appSnapshotStatusText
+                        {
+                            WatchTinyStatus(text: refreshStatusText)
+                        }
                     }
 
                     if let sendStatusText, !sendStatusText.isEmpty {

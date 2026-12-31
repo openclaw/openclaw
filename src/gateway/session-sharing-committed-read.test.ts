@@ -40,6 +40,7 @@ import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionMutationAuthorizationAsync } from "./session-sharing-authorization-async.js";
+import * as preparation from "./session-sharing-preparation.js";
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 import { composePlacementAuthorization } from "./worker-environments/placement-authorization.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
@@ -160,9 +161,25 @@ function sharingFixture(state: OpenClawTestState, authorizations: DisposableStac
         createDirectChatContext({ getRuntimeConfig: () => cfg }),
         () => projection,
       );
+      const authorize = async (
+        method: string,
+        requestParams: Request["requestParams"],
+        expectedTarget?: Request["expectedTarget"],
+      ) => {
+        const result = await resolveSessionMutationAuthorizationAsync({
+          client,
+          context,
+          method,
+          requestParams,
+          expectedTarget,
+        });
+        authorizations.defer(() => result.authorization?.release?.());
+        return result;
+      };
       return {
         scope,
         shared,
+        authorize,
         capture: async (
           method = "chat.send",
           expectedTarget?: Request["expectedTarget"],
@@ -170,14 +187,7 @@ function sharingFixture(state: OpenClawTestState, authorizations: DisposableStac
             ? { sessionKey }
             : { key: sessionKey },
         ) => {
-          const result = await resolveSessionMutationAuthorizationAsync({
-            client,
-            context,
-            method,
-            requestParams,
-            expectedTarget,
-          });
-          authorizations.defer(() => result.authorization?.release?.());
+          const result = await authorize(method, requestParams, expectedTarget);
           expect(result.error).toBeNull();
           expect(result.authorization).toBeDefined();
           return result.authorization!;
@@ -238,6 +248,63 @@ it("retains sessions.send access during a worker writer update and rejects a vis
     }
   });
 });
+
+it.each(["shared", "draft"] as const)(
+  "waits for a save that starts while the parent session is prepared (%s)",
+  (visibility) =>
+    withSharingState(async ({ seed }) => {
+      const parentKey = "agent:main:recovery-parent";
+      const { scope, shared, authorize } = seed(
+        "agent:main:subagent:recovery-child",
+        "recovery-child",
+        "write",
+      );
+      replaceSessionEntrySync(
+        { ...scope, sessionKey: parentKey },
+        { sessionId: "recovery-parent", updatedAt: 1, visibility: "shared" },
+      );
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId });
+      const { identity } = readOpenClawAgentDatabaseIdentity(database);
+      if (typeof identity !== "string") {
+        throw new Error("Expected a file-backed session database");
+      }
+      const publication = retainSessionEntryWorkerPublication({
+        agentId: scope.agentId,
+        storePath: database.path,
+        databaseIdentity: identity,
+      });
+      const next = { ...shared, activeWriterRunId: "resumed-run", visibility };
+      const prepare = preparation.prepareSessionMutationFacts;
+      vi.spyOn(preparation, "prepareSessionMutationFacts").mockImplementation(async (params) => {
+        const facts = await prepare(params);
+        if (params.sessionKey === parentKey) {
+          publication.beginChanges(
+            [scope.sessionKey],
+            undefined,
+            undefined,
+            undefined,
+            new Map([[scope.sessionKey, next]]),
+          );
+          setImmediate(() => {
+            replaceSessionEntrySync(scope, next);
+            publication.settle(undefined, false);
+          });
+        }
+        return facts;
+      });
+      const result = await authorize("sessions.subagentRecovery", {
+        key: scope.sessionKey,
+        parentKey,
+      });
+      if (visibility === "shared") {
+        expect(result.error).toBeNull();
+        expectCurrent(result.authorization!);
+      } else {
+        expect(result.authorization).toBeUndefined();
+        expect(result.error?.message).toContain("draft");
+      }
+    }),
+);
 
 function inWriterTransaction(connection: EngineConnection, check: () => void) {
   const db = requireNativeSqliteDatabase(connection);

@@ -45,6 +45,10 @@ export function applyCronStreamSandboxTarget(
   }
 }
 
+export function movesOneShot(previous: CronStoredJob, next: CronStoredJob): boolean {
+  return next.schedule.kind === "at" && !isDeepStrictEqual(previous.schedule, next.schedule);
+}
+
 export function finalizeUpdatedJob(params: {
   job: CronStoredJob;
   nextJob: CronStoredJob;
@@ -108,6 +112,10 @@ export function finalizeUpdatedJob(params: {
         name: job.name,
         displayName: job.displayName,
         description: job.description,
+        lifetime: job.lifetime,
+        ...(nextJob.lifetime !== job.lifetime && job.deleteAfterRun && !nextJob.deleteAfterRun
+          ? { deleteAfterRun: job.deleteAfterRun }
+          : {}),
         ...(resolveForcePreservedOneShotAtMs(job) !== undefined
           ? { activeHours: job.activeHours, idleOnly: job.idleOnly }
           : {}),
@@ -165,6 +173,9 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
+    if (movesOneShot(job, nextJob)) {
+      nextJob.state.consecutiveErrors = 0;
+    }
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;

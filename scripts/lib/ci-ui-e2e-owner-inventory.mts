@@ -184,7 +184,7 @@ const sessionMenuOwnerRoots = [
 const chatTranscriptOwnerRoots = [
   "ui/src/pages/chat/components/chat-transcript-controller.ts",
   "ui/src/pages/chat/components/chat-transcript-layout-solid.tsx",
-  "ui/src/pages/chat/components/chat-transcript-virtualizer-host.ts",
+  "ui/src/pages/chat/components/chat-transcript-host.ts",
 ] as const;
 
 function pageWatch(
@@ -2083,6 +2083,21 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     ["ui/src/pages/chat/chat-pane.ts"],
   ),
+  {
+    testFile: "ui/src/e2e/service-worker-update.e2e.test.ts",
+    ownerRoots: [],
+    watchGlobs: ["ui/public/sw.js"],
+  },
+  {
+    testFile: "ui/src/e2e/pwa-manifest-credentials.e2e.test.ts",
+    ownerRoots: [],
+    watchGlobs: ["ui/public/manifest.webmanifest"],
+  },
+  {
+    testFile: "ui/src/e2e/control-ui-shell-routing.e2e.test.ts",
+    ownerRoots: [],
+    watchGlobs: ["ui/public/manifest.webmanifest"],
+  },
   {
     testFile: "ui/src/lib/openclaw-id/onepassword-save.retention.e2e.test.ts",
     ownerRoots: ["ui/src/lib/openclaw-id/onepassword-save.ts"],
