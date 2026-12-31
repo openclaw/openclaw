@@ -1088,9 +1088,13 @@ it.each([
   expect(tools.map((tool) => tool.name)).toEqual(expected);
 });
 
-it.each([false, true])(
-  "forwards memory/auth context: separate store=%s",
-  async (separateToolStore) => {
+it.each([
+  { separateToolStore: false, corpus: undefined },
+  { separateToolStore: false, corpus: "sessions" },
+  { separateToolStore: true, corpus: "configured" },
+] as const)(
+  "forwards memory/auth context: separate store=$separateToolStore, recall corpus=$corpus",
+  async ({ separateToolStore, corpus }) => {
     const oauthProfile = {
       provider: "openai",
       type: "oauth",
@@ -1119,12 +1123,20 @@ it.each([false, true])(
       sessionKey: expectDefined(params.sessionKey, "memory audience session key"),
       sessionId: params.sessionId,
     });
+    params.conversationRecall = corpus
+      ? Object.freeze({
+          anchorSessionKey: expectDefined(params.sessionKey, "recall anchor session key"),
+          scope: "same-agent-private",
+          corpus,
+        })
+      : undefined;
     const factory = mockTools();
 
     await buildTools({ sandbox: null });
 
     expect(factory).toHaveBeenCalledOnce();
     expect(factory.mock.calls[0]?.[0]?.memoryAudience).toBe(params.memoryAudience);
+    expect(factory.mock.calls[0]?.[0]?.conversationRecall).toBe(params.conversationRecall);
     expect(factory.mock.calls[0]?.[0]?.authProfileStore).toBe(
       params.toolAuthProfileStore ?? params.authProfileStore,
     );

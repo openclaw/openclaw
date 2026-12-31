@@ -654,14 +654,24 @@ export function runCronSchedulerInWorker(
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
     };
     if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
-      collectChanges(
-        result,
-        scheduleUnownedCronJobsInWorker(database, {
-          storeKey: input.storeKey,
-          options,
-          snapshot: { nowMs },
-        }).outcome,
-      );
+      try {
+        collectChanges(
+          result,
+          scheduleUnownedCronJobsInWorker(database, {
+            storeKey: input.storeKey,
+            options,
+            snapshot: { nowMs },
+          }).outcome,
+        );
+      } catch (err) {
+        if (result.launches.length === 0) {
+          throw err;
+        }
+        createCronMutationLogger(result.logs).warn(
+          { err: String(err) },
+          "cron timer maintenance failed after claims committed; retrying on a later tick",
+        );
+      }
     }
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];

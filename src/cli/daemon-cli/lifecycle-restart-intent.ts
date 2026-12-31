@@ -24,9 +24,17 @@ export function createServiceRestartIntent(params: {
   serviceNoun: string;
   service: GatewayService;
   intent?: GatewayRestartIntent;
+  onWait?: () => void;
 }) {
   let recorded = false;
+  let waited = false;
   let env = process.env;
+  const onWait = () => {
+    if (!waited) {
+      waited = true;
+      params.onWait?.();
+    }
+  };
   const readRuntime = async (deadline: number) => {
     for (;;) {
       const runtime = await params.service.readRuntime(process.env).catch(() => null);
@@ -36,10 +44,11 @@ export function createServiceRestartIntent(params: {
       if (!inTransition || performance.now() >= deadline) {
         return runtime;
       }
+      onWait();
       await delay(500, undefined, { signal: getAsyncWorkSignal() });
     }
   };
-  const record = async (runtime: Awaited<ReturnType<typeof readRuntime>>) => {
+  const record = async (runtime: Awaited<ReturnType<typeof readRuntime>>, deadline: number) => {
     assertGatewayServiceUpdateCurrent();
     const nativeService = process.platform === "linux" || process.platform === "darwin";
     let service: GatewayRestartIntentService | undefined;
@@ -64,6 +73,8 @@ export function createServiceRestartIntent(params: {
           command,
           runtimePid: runtime?.pid,
           readRuntime: () => params.service.readRuntime(process.env),
+          deadline,
+          onWait,
           assertCurrent: assertGatewayServiceUpdateCurrent,
         });
       } catch {
@@ -97,7 +108,7 @@ export function createServiceRestartIntent(params: {
       let runtime = await readRuntime(deadline);
       for (let retries = 0; ; retries += 1) {
         try {
-          return await record(runtime);
+          return await record(runtime, deadline);
         } catch (error) {
           if (!(error instanceof GatewayRestartPreparationError) || retries >= MAX_RETRIES) {
             throw error;
