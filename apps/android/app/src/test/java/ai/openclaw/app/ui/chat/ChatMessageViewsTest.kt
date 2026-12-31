@@ -16,7 +16,6 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import android.widget.Magnifier
 import android.widget.TextView
@@ -1148,12 +1147,11 @@ class ChatMessageViewsTest {
   @Test
   @Config(shadows = [HiddenMagnifier::class])
   fun holdingCodeSelectsItWithoutOpeningTheMessageMenu() {
-    val pagedCode = (1..300).joinToString("\n") { "step $it" }
     composeRule.setContent {
       ClawDesignTheme {
         ChatMessageActionHost(text = "An answer", onReply = {}) {
           ChatMarkdown(
-            "Run this:\n\n```\nrestic backup photos\n```\n\nOr page through:\n\n```\n$pagedCode\n```",
+            "Run this:\n\n```\nrestic backup photos\n```",
             textColor = ClawTheme.colors.text,
           )
         }
@@ -1163,10 +1161,6 @@ class ChatMessageViewsTest {
     composeRule.onNodeWithText("restic backup photos", useUnmergedTree = true).performTouchInput { longClick(centerLeft + Offset(4f, 0f)) }
     composeRule.onNodeWithText("Select text").assertDoesNotExist()
     assertEquals("restic", copySelection())
-
-    composeRule.onNode(hasText("step 1\nstep 2", substring = true), useUnmergedTree = true).performTouchInput { longClick(topLeft + Offset(4f, 4f)) }
-    composeRule.onNodeWithText("Select text").assertDoesNotExist()
-    assertEquals("step", copySelection())
 
     composeRule.onNodeWithText("Run this:", useUnmergedTree = true).performTouchInput { longClick() }
     composeRule.onNodeWithText("Select text").assertExists()

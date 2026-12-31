@@ -4,7 +4,8 @@ import ai.openclaw.app.GatewayWorkspaceEntry
 import ai.openclaw.app.GatewayWorkspaceFile
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.chat.ChatCodeBlock
+import ai.openclaw.app.ui.chat.ChatCodeLines
+import ai.openclaw.app.ui.chat.LocalChatWrapCode
 import ai.openclaw.app.ui.chat.rememberBase64ImageState
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -409,17 +410,13 @@ private fun WorkspaceFileContent(file: GatewayWorkspaceFile) {
       }
     }
   } else {
-    // Reuse the chat renderer's code block so previews highlight and cap
-    // exactly like fenced code in the transcript.
-    Column(
-      modifier =
-        Modifier
-          .fillMaxSize()
-          .verticalScroll(rememberScrollState())
-          .padding(bottom = 12.dp),
-    ) {
-      ChatCodeBlock(code = file.content, language = workspaceLanguageHint(file.name))
-    }
+    ChatCodeLines(
+      code = file.content,
+      language = workspaceLanguageHint(file.name),
+      wrap = LocalChatWrapCode.current,
+      modifier = Modifier.fillMaxSize(),
+      contentPadding = PaddingValues(bottom = 12.dp),
+    )
   }
 }
 

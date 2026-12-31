@@ -126,6 +126,7 @@ internal fun ChatMessageList(
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
   onReplyMessage: (String) -> Unit,
+  onQuoteText: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
@@ -219,7 +220,7 @@ internal fun ChatMessageList(
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = { headerInset ->
       SideEffect { anchors.readingTop = { with(density) { headerInset().toPx() } } }
-      val readers = remember(fullMessageOwner) { ChatReaders() }
+      val readers = remember(fullMessageOwner) { ChatReaders(onQuoteText) }
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
         readers.Sheet()
         ChatMessageDisclosure(
@@ -231,14 +232,9 @@ internal fun ChatMessageList(
         ) { openFullMessage, loadedMessage ->
           // Decided once at opening, so nothing collapses while it is being read.
           val newestAtOpening = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
-          val codeReaderFor =
-            key(fullMessageOwner, selectionGeneration, sessionKey) {
-              rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, ChatMessage::content)
-            }
           val messageBubble: @Composable (ChatTimelineItem.Message) -> Unit = { item ->
             val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
             ChatBubble(
-              codeReaders = codeReaderFor(item),
               messageId = item.message.id,
               entryId = item.message.entryId,
               role = item.message.role,
@@ -407,7 +403,6 @@ internal fun ChatMessageList(
 
                     is ChatTimelineItem.StreamingAssistant -> {
                       ChatBubble(
-                        codeReaders = codeReaderFor(item),
                         messageId = null,
                         entryId = null,
                         role = "assistant",
