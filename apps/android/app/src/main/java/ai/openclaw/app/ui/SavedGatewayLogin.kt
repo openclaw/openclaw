@@ -77,7 +77,8 @@ internal fun SavedGatewayLoginScreen(
       else -> ProxyLoginKind.None
     }
   var chosen by rememberSaveable(entry.stableId, current) { mutableStateOf(current) }
-  // A review only holds for the address it showed.
+  // A review only holds for the address it showed. Pass open and back as lambdas: Compose treats two
+  // references to a local function as equal, so a skipped child would keep changing the old page.
   var page by rememberSaveable(entry.stableId, gatewayDisplayAddress(endpoint)) { mutableStateOf(ProxyLoginPage.Method) }
   var saving by remember { mutableStateOf(false) }
   var failure by remember { mutableStateOf<GatewayProxySaveResult?>(null) }
@@ -122,8 +123,8 @@ internal fun SavedGatewayLoginScreen(
         signedIn = signedIn,
         browser = browser,
         onChoose = { chosen = it },
-        onOpen = ::open,
-        onBack = ::back,
+        onOpen = { open(it) },
+        onBack = { back() },
       )
     }
 
@@ -138,17 +139,17 @@ internal fun SavedGatewayLoginScreen(
         error = error,
         onSave = { if (it == null) back() else save(it) },
         onRemove = { open(ProxyLoginPage.Remove) },
-        onBack = ::back,
+        onBack = { back() },
       )
     }
 
     ProxyLoginPage.Browser -> {
       SettingsPage(
         title = nativeString("Browser sign-in"),
-        onBack = ::back,
+        onBack = { back() },
         footer = {
           SplitFooter {
-            ClawTextButton(text = nativeString("Cancel"), onClick = ::back)
+            ClawTextButton(text = nativeString("Cancel"), onClick = { back() })
             ClawPrimaryButton(text = nativeString("Open browser"), onClick = { browser?.launch?.invoke() }, enabled = browser != null && !browser.changing)
           }
         },
@@ -162,9 +163,9 @@ internal fun SavedGatewayLoginScreen(
     ProxyLoginPage.EndSession -> {
       SettingsPage(
         title = nativeString("Proxy login"),
-        onBack = ::back,
+        onBack = { back() },
         footer = {
-          ClawTextButton(text = nativeString("Cancel"), onClick = ::back)
+          ClawTextButton(text = nativeString("Cancel"), onClick = { back() })
           ClawSecondaryButton(
             text = nativeString("End session"),
             onClick = {
@@ -186,9 +187,9 @@ internal fun SavedGatewayLoginScreen(
     ProxyLoginPage.Remove -> {
       SettingsPage(
         title = nativeString("Proxy login"),
-        onBack = ::back,
+        onBack = { back() },
         footer = {
-          ClawTextButton(text = nativeString("Cancel"), onClick = ::back, enabled = !saving)
+          ClawTextButton(text = nativeString("Cancel"), onClick = { back() }, enabled = !saving)
           ClawPrimaryButton(text = nativeString("Remove"), onClick = { save(null) }, enabled = !saving, loading = saving, destructive = true)
         },
       ) {
