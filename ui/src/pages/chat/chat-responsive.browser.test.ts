@@ -2,7 +2,7 @@
 
 import { existsSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
-import { chromium, webkit, type Browser, type Page } from "playwright";
+import { chromium, webkit, type Browser } from "playwright";
 import { expect as expectBrowser } from "playwright/test";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readStyleSheet } from "../../../../test/helpers/ui-style-fixtures.js";
@@ -265,25 +265,12 @@ function chatHtml(opts: ChatFixtureOptions = {}, mobileNavLayout = false) {
   `;
 }
 
-async function syncFixtureComposerPopoverAnchor(page: Page) {
-  await page.locator(".agent-chat__composer-shell > .agent-chat__input").evaluate((node) => {
-    const viewport = window.visualViewport;
-    const viewportTop = viewport?.offsetTop ?? 0;
-    const composerTop = node.getBoundingClientRect().top;
-    node.style.setProperty(
-      "--chat-composer-popover-max-height",
-      `${Math.max(0, composerTop - viewportTop - 28)}px`,
-    );
-  });
-}
-
 async function openFixture(width: number, height: number, opts: ChatFixtureOptions = {}) {
   const page = await openBrowserPage(width, height);
   try {
     await page.setContent(
       `<!doctype html><html><head><style>${readUiCss()}${readStyleSheet("ui/src/components/solid/overlay.css")}</style></head><body>${chatHtml(opts, width <= 1100)}</body></html>`,
     );
-    await syncFixtureComposerPopoverAnchor(page);
     return page;
   } catch (error) {
     await closeBrowserPage(page);

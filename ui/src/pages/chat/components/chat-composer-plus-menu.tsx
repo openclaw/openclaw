@@ -9,6 +9,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { shellViewport } from "../../../app/shell-viewport.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
 import {
@@ -64,7 +65,17 @@ function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
       }
     }
   };
+  const updateVisibleArea = () => {
+    const visible = shellViewport.snapshot;
+    if (visible) {
+      const { offsetTop, height } = visible;
+      host.style.setProperty("--capability-menu-visible-top", `${offsetTop}px`);
+      host.style.setProperty("--capability-menu-visible-bottom", `${offsetTop + height}px`);
+    }
+  };
   onSettled(() => {
+    updateVisibleArea();
+    const stopViewport = shellViewport.subscribe(updateVisibleArea);
     const stopKeyboard = listen(
       host,
       "keydown",
@@ -85,6 +96,7 @@ function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
     );
     return () => {
       disposed = true;
+      stopViewport();
       stopKeyboard();
       stopClick();
       releaseAnchor();

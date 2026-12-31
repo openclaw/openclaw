@@ -1,8 +1,9 @@
 import { createSignal, For } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, server, userEvent } from "vitest/browser";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import type { SessionGoal } from "../../api/types.ts";
+import { connectShellViewport } from "../../app/shell-viewport.ts";
 import { handleComposerMenuKeydown } from "../../components/composer-menu.ts";
 import { composerInputElement } from "../../lib/composer-input.ts";
 import { ContentPresentation } from "../../lib/solid/presentation.ts";
@@ -92,12 +93,13 @@ afterEach(() => {
   resetChatComposerState();
 });
 
-it.each([390, 2048])("fits skill rows at %ipx", async (width) => {
-  await page.viewport(width, 1000);
+async function openSkillsMenu(width: number, height: number, draft = "", edge = "bottom: 24px") {
+  await page.viewport(width, height);
   container.className = "";
-  container.style.cssText = `position: fixed; bottom: 24px; left: 16px; width: ${Math.min(width - 32, 760)}px`;
+  container.style.cssText = `position: fixed; left: 16px; width: ${Math.min(width - 32, 760)}px; ${edge}`;
   drawComposer(
     createComposerProps({
+      draft,
       capabilityMenu: makeCapabilities({
         basePath: "",
         skills: Array.from({ length: 16 }, (_, index) => {
@@ -123,7 +125,78 @@ it.each([390, 2048])("fits skill rows at %ipx", async (width) => {
     .not.toBeNull();
   await afterLayout();
   const dropdown = query(".agent-chat__capability-menu");
-  const menu = query(".oc-menu", dropdown);
+  return { dropdown, menu: query(".oc-menu", dropdown) };
+}
+
+function setRootStyle(name: string, value: string) {
+  const root = document.documentElement.style;
+  root.setProperty(name, value);
+  onTestFinished(() => void root.removeProperty(name));
+}
+
+function connectVisualViewport(height: number) {
+  const viewport = Object.assign(new EventTarget(), { height, offsetTop: 0, scale: 1 });
+  vi.stubGlobal("visualViewport", viewport);
+  const disconnect = connectShellViewport();
+  onTestFinished(() => {
+    disconnect();
+    vi.unstubAllGlobals();
+  });
+  return (values: Partial<typeof viewport>) => {
+    Object.assign(viewport, values);
+    viewport.dispatchEvent(new Event("resize"));
+  };
+}
+
+it.each([
+  ["short", "Draft"],
+  ["long", "Draft line\n".repeat(12)],
+])("fills the visible space above the plus button with a %s draft", async (_length, draft) => {
+  const moveViewport = connectVisualViewport(420);
+  const { menu } = await openSkillsMenu(1200, 420, draft);
+  const button = rect(".agent-chat__input-btn--attach");
+  await expect.poll(() => menu.getBoundingClientRect().top).toBeCloseTo(4, 0);
+  expect(menu.getBoundingClientRect().bottom).toBeLessThanOrEqual(button.top);
+
+  setRootStyle("--safe-area-top", "47px");
+  await expect.poll(() => menu.getBoundingClientRect().top).toBeCloseTo(51, 0);
+  moveViewport({ height: 320, offsetTop: 100 });
+  await expect.poll(() => menu.getBoundingClientRect().top).toBeCloseTo(104, 0);
+  moveViewport({ height: 280, offsetTop: 140, scale: 1.5 });
+  await expect.poll(() => menu.getBoundingClientRect().top).toBeCloseTo(144, 0);
+  expect(menu.getBoundingClientRect().bottom).toBeLessThanOrEqual(button.top);
+});
+
+it("opens below the plus button and above the keyboard when there is more room there", async () => {
+  const moveViewport = connectVisualViewport(600);
+  const { menu } = await openSkillsMenu(1200, 600, "", "top: 0");
+  const button = rect(".agent-chat__input-btn--attach");
+  await expect.poll(() => menu.getBoundingClientRect().height).toBeCloseTo(420, 0);
+  expect(menu.getBoundingClientRect().top).toBeGreaterThanOrEqual(button.bottom);
+
+  setRootStyle("--shell-safe-area-bottom", "180px");
+  await expect.poll(() => menu.getBoundingClientRect().bottom).toBeCloseTo(416, 0);
+  moveViewport({ height: 400 });
+  await expect.poll(() => menu.getBoundingClientRect().bottom).toBeCloseTo(396, 0);
+  expect(menu.getBoundingClientRect().top).toBeGreaterThanOrEqual(button.bottom);
+});
+
+it.each(["top: 0", "bottom: 0"])(
+  "stays on screen from a narrow column at the right edge (%s)",
+  async (edge) => {
+    const { menu } = await openSkillsMenu(
+      1200,
+      600,
+      "",
+      `left: auto; right: 0; width: 320px; ${edge}`,
+    );
+    await expect.poll(() => menu.getBoundingClientRect().height).toBeCloseTo(420, 0);
+    expect(menu.getBoundingClientRect().right).toBeLessThanOrEqual(1200);
+  },
+);
+
+it.each([390, 2048])("fits skill rows at %ipx", async (width) => {
+  const { dropdown, menu } = await openSkillsMenu(width, 1000);
   const scroll = query(".agent-chat__capability-menu-scroll", menu);
   expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
   for (const row of dropdown.querySelectorAll<HTMLElement>('[data-value^="skill:"]')) {

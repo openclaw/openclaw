@@ -210,10 +210,22 @@
 }
 
 .agent-chat__capability-menu-panel {
-  --oc-overlay-max-height: min(
-    420px,
-    var(--chat-composer-popover-max-height, calc(100dvh - 116px))
+  --capability-menu-covered-top: max(
+    var(--safe-area-top, 0px),
+    var(--capability-menu-visible-top, 0px)
   );
+  --capability-menu-covered-bottom: max(
+    var(--shell-safe-area-bottom, 0px),
+    100dvh - var(--capability-menu-visible-bottom, 100dvh)
+  );
+  --oc-overlay-max-height: min(420px, 100% - 8px - var(--capability-menu-covered-top));
+  align-self: end;
+  inset-block-start: var(--capability-menu-covered-top);
+  position-try-fallbacks:
+    flip-inline,
+    --capability-menu-below flip-block,
+    --capability-menu-below flip-block flip-inline;
+  position-try-order: most-height;
   min-width: min(330px, calc(100vw - 24px));
   max-width: min(330px, calc(100vw - 24px));
   padding: 6px;
@@ -224,6 +236,11 @@
   &:where([data-phase="open"]) {
     transition: height 220ms cubic-bezier(0.2, 1, 0.22, 1);
   }
+}
+
+@position-try --capability-menu-below {
+  inset-block-start: var(--capability-menu-covered-bottom);
+  max-height: min(420px, 100% - 8px - var(--capability-menu-covered-bottom));
 }
 
 .agent-chat__capability-menu-body {

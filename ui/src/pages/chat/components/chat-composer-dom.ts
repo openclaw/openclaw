@@ -7,7 +7,6 @@ import {
   syncComposerInput,
 } from "../../../lib/composer-input.ts";
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
-import { listen } from "../../../lib/reactive/listener.ts";
 import { observeResize } from "../../../lib/reactive/observers.ts";
 import {
   captureChatSessionScrollPosition,
@@ -33,108 +32,16 @@ type ComposerTextareaResizeObserverState = {
   stopPaneLayout?: () => void;
 };
 
-type ComposerPopoverAnchorObserverState = {
-  resizeObserver: ResizeObserver | null;
-  toggleObserver: MutationObserver | null;
-  stopViewportListeners: () => void;
-  updateFrame: number | null;
-  scheduleUpdate: () => void;
-};
-
 const composerTextareaResizeObservers = new WeakMap<
   HTMLTextAreaElement,
   ComposerTextareaResizeObserverState
 >();
-const composerPopoverAnchorObservers = new WeakMap<
-  HTMLElement,
-  ComposerPopoverAnchorObserverState
->();
-
-const COMPOSER_POPOVER_VIEWPORT_INSET_PX = 28;
 
 function hasNativeTextareaContentSizing(el: HTMLTextAreaElement) {
   return (
     el.matches(".agent-chat__composer-combobox > textarea") &&
     CSS.supports("field-sizing", "content")
   );
-}
-
-function updateComposerPopoverAnchor(el: HTMLElement) {
-  const viewport = window.visualViewport;
-  const viewportTop = viewport?.offsetTop ?? 0;
-  const composerTop = el.getBoundingClientRect().top;
-  const maxHeight = composerTop - viewportTop - COMPOSER_POPOVER_VIEWPORT_INSET_PX;
-  el.style.setProperty("--chat-composer-popover-max-height", `${Math.max(0, maxHeight)}px`);
-}
-
-function observeComposerPopoverAnchor(el: HTMLElement) {
-  if (composerPopoverAnchorObservers.has(el)) {
-    return;
-  }
-  const viewport = window.visualViewport;
-  const state: ComposerPopoverAnchorObserverState = {
-    resizeObserver: null,
-    toggleObserver: null,
-    stopViewportListeners: () => {},
-    updateFrame: null,
-    scheduleUpdate: () => {
-      if (state.updateFrame !== null) {
-        return;
-      }
-      state.updateFrame = requestAnimationFrame(() => {
-        state.updateFrame = null;
-        if (composerPopoverAnchorObservers.get(el) === state) {
-          updateComposerPopoverAnchor(el);
-        }
-      });
-    },
-  };
-  state.resizeObserver = new ResizeObserver(state.scheduleUpdate);
-  state.resizeObserver.observe(el);
-  state.toggleObserver = new MutationObserver(state.scheduleUpdate);
-  state.toggleObserver.observe(el, {
-    attributes: true,
-    attributeFilter: ["open"],
-    subtree: true,
-  });
-  const stopResize = listen(window, "resize", state.scheduleUpdate);
-  const stopViewportResize = viewport && listen(viewport, "resize", state.scheduleUpdate);
-  const stopViewportScroll = viewport && listen(viewport, "scroll", state.scheduleUpdate);
-  state.stopViewportListeners = () => {
-    stopResize();
-    stopViewportResize?.();
-    stopViewportScroll?.();
-  };
-  composerPopoverAnchorObservers.set(el, state);
-  updateComposerPopoverAnchor(el);
-}
-
-export function disconnectComposerPopoverAnchorObserver(el: HTMLElement) {
-  const state = composerPopoverAnchorObservers.get(el);
-  composerPopoverAnchorObservers.delete(el);
-  if (!state) {
-    return;
-  }
-  state.resizeObserver?.disconnect();
-  state.toggleObserver?.disconnect();
-  state.stopViewportListeners();
-  if (state.updateFrame !== null) {
-    cancelAnimationFrame(state.updateFrame);
-  }
-}
-
-export function replaceComposerPopoverAnchor(
-  previous: HTMLElement | null,
-  element?: Element,
-): HTMLElement | null {
-  const next = element instanceof HTMLElement ? element : null;
-  if (previous && previous !== next) {
-    disconnectComposerPopoverAnchorObserver(previous);
-  }
-  if (next) {
-    observeComposerPopoverAnchor(next);
-  }
-  return next;
 }
 
 function invalidateNativeTextareaLayout(
