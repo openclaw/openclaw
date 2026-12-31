@@ -29,7 +29,7 @@ import {
   buildSlackAllowFromPrompt,
   buildSlackSetupLines,
   SLACK_CHANNEL as channel,
-  setSlackChannelAllowlist,
+  slackSetupError,
   patchSlackSetupAccount,
   type SlackSetupChannelAllowlist,
 } from "./setup-shared.js";
@@ -140,12 +140,7 @@ function createSlackTokenCredential(params: {
     patchAccount: ({ cfg, accountId, mode, patch }) =>
       mode === "env"
         ? enableSlackAccount(cfg, accountId)
-        : patchChannelConfigForAccount({
-            cfg,
-            channel,
-            accountId,
-            patch: { enabled: true, ...patch },
-          }),
+        : patchSlackSetupAccount(cfg, accountId, { enabled: true, ...patch }),
     useEnv: { clearFields: [] },
     set: {},
     shouldPrompt: params.shouldPrompt,
@@ -423,7 +418,7 @@ export function createSlackSetupWizardBase(handlers: {
       resolveEntries: handlers.resolveAllowFromEntries,
     }),
     groupAccess: {
-      ...createAccountScopedGroupAccessSection<SlackSetupChannelAllowlist>({
+      ...createAccountScopedGroupAccessSection<SlackSetupChannelAllowlist | undefined>({
         channel,
         label: t("wizard.slack.channelsLabel"),
         placeholder: "#general, #private, C123",
@@ -435,17 +430,15 @@ export function createSlackSetupWizardBase(handlers: {
             .map(([key]) => key),
         updatePrompt: ({ cfg, accountId }) =>
           Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
-        resolveAllowlist: handlers.resolveGroupAllowlist,
-        fallbackResolved: (entries) => ({ entries, resolved: [] }),
-        applyAllowlist: ({ cfg, accountId, resolved }) =>
-          setSlackChannelAllowlist(
-            cfg,
-            accountId,
-            resolved.entries,
-            resolved.resolved,
-            resolved.installationIdentity,
-          ),
+        fallbackResolved: () => undefined,
+        applyAllowlist: ({ cfg, accountId, resolved }) => {
+          if (!resolved) {
+            throw slackSetupError("Slack channel setup is unavailable. Try again.");
+          }
+          return patchSlackSetupAccount(cfg, accountId, { channels: resolved });
+        },
       }),
+      resolveAllowlist: handlers.resolveGroupAllowlist,
       setPolicy: ({ cfg, accountId, policy }) =>
         patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy }),
     },
@@ -455,9 +448,9 @@ export function createSlackSetupWizardBase(handlers: {
 export function createSlackSetupWizardProxy(
   loadWizard: () => Promise<{ slackSetupWizard: ChannelSetupWizard }>,
 ) {
-  return createAllowlistSetupWizardProxy({
+  return createAllowlistSetupWizardProxy<SlackSetupChannelAllowlist | undefined>({
     loadWizard: async () => (await loadWizard()).slackSetupWizard,
     createBase: createSlackSetupWizardBase,
-    fallbackResolvedGroupAllowlist: (entries) => ({ entries, resolved: [] }),
+    fallbackResolvedGroupAllowlist: () => undefined,
   });
 }

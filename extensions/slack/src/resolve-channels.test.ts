@@ -35,7 +35,6 @@ async function configureChannels(
   cfg: OpenClawConfig,
   entries: string[],
   accountId = "default",
-  note: (message: string, title?: string) => Promise<void> = async () => {},
   credentialValues: { botToken?: string } = {},
 ) {
   const access = slackSetupWizard.groupAccess!;
@@ -44,7 +43,7 @@ async function configureChannels(
     accountId,
     credentialValues,
     entries,
-    prompter: { note },
+    prompter: { note: async () => {} },
   });
   return access.applyAllowlist!({
     cfg: access.setPolicy({ cfg, accountId, policy: "allowlist" }),
@@ -123,16 +122,15 @@ it("refuses failed or ambiguous channel edits with a reason and unchanged config
     },
   };
   const before = structuredClone(cfg);
-  const note = vi.fn(async (_message: string) => {});
   list.mockRejectedValue(
     Object.assign(new Error("An API error occurred: missing_scope"), {
       data: { error: "missing_scope", needed: "groups:read" },
     }),
   );
-  await expect(configureChannels(cfg, ["#general"], "default", note)).rejects.toThrow(
-    /#general.*Channel access changes were not saved/,
-  );
-  const diagnostic = note.mock.calls.map(([message]) => message).join("\n");
+  const failure = await configureChannels(cfg, ["#general"]).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  const diagnostic = String(failure);
+  expect(diagnostic).toMatch(/#general.*Channel access changes were not saved/);
   expect(diagnostic).toContain("missing_scope");
   expect(diagnostic).toContain("groups:read");
   expect(diagnostic).toMatch(/grant.*read permissions.*reinstall/i);
@@ -143,12 +141,8 @@ it("refuses failed or ambiguous channel edits with a reason and unchanged config
   empty.channels!.slack!.channels = {};
   const emptyBefore = structuredClone(empty);
   authTest.mockRejectedValue(new Error("invalid_auth"));
-  note.mockClear();
-  await expect(configureChannels(empty, ["#general"], "default", note)).rejects.toThrow(
+  await expect(configureChannels(empty, ["#general"])).rejects.toThrow(
     /Channel access changes were not saved/,
-  );
-  expect(note.mock.calls.map(([message]) => message).join("\n")).not.toContain(
-    "keeping entries as typed",
   );
   expect(empty).toEqual(emptyBefore);
 
@@ -186,7 +180,7 @@ it("refuses unsafe Grid edits before saving without rejecting workspace bare IDs
   }));
   authTest.mockResolvedValue({ is_enterprise_install: true, enterprise_id: "E11111111" });
   await expect(
-    configureChannels(cfg, [key, "CNEW00001"], "default", async () => {}, {
+    configureChannels(cfg, [key, "CNEW00001"], "default", {
       botToken: "xoxb-workspace",
     }),
   ).rejects.toThrow(/workspace.*Channel access changes were not saved/);
@@ -206,6 +200,22 @@ it("refuses unsafe Grid edits before saving without rejecting workspace bare IDs
   expect(workspace.channels?.slack?.accounts?.default?.channels?.CNEW00001).toEqual({
     enabled: true,
   });
+
+  const shared: OpenClawConfig = {
+    channels: {
+      slack: {
+        botToken: "xoxb-workspace",
+        channels: cfg.channels!.slack!.accounts!.default!.channels,
+        accounts: { org: { botToken: "xoxb-grid" } },
+      },
+    },
+  };
+  const sharedBefore = structuredClone(shared);
+  authTest.mockResolvedValue({ is_enterprise_install: true, enterprise_id: "E11111111" });
+  await expect(configureChannels(shared, [key, "CNEW00001"])).rejects.toThrow(
+    /org.*Enterprise Grid/,
+  );
+  expect(shared).toEqual(sharedBefore);
 
   authTest.mockRejectedValue(new Error("invalid_auth"));
   await expect(configureChannels(cfg, [key, "CNEW00001"], "default")).rejects.toThrow(
@@ -244,6 +254,57 @@ it("keeps another workspace’s rule separate from a bare channel addition", asy
     });
     expect(cfg).toEqual(before);
   }
+});
+
+it("does not transfer shared channel rules to another workspace or unverified shared scope", async () => {
+  const rule = { users: ["UOWNER001"], systemPrompt: "Staff instructions." };
+  const cfg: OpenClawConfig = {
+    channels: {
+      slack: {
+        channels: { "#staff": rule },
+        accounts: { default: { botToken: "xoxb-a" }, sibling: { botToken: "xoxb-b" } },
+      },
+    },
+  };
+  const before = structuredClone(cfg);
+  list.mockResolvedValue({ channels: [channel("CMAIN0001", "staff")] });
+  createClient.mockImplementation((token: string) => ({
+    conversations: { list },
+    auth: { test: async () => ({ team_id: token === "xoxb-b" ? "T22222222" : "T11111111" }) },
+  }));
+  const other = "team:T22222222:channel:CMAIN0001";
+  const next = await configureChannels(cfg, ["#staff", other]);
+  expect(next.channels?.slack?.channels).toEqual({ "#staff": rule, [other]: { enabled: true } });
+  expect(cfg).toEqual(before);
+  const scoped = structuredClone(cfg);
+  scoped.channels!.slack!.channels = { "team:T11111111:channel:CMAIN0001": rule };
+  const scopedBefore = structuredClone(scoped);
+  await expect(configureChannels(scoped, ["CMAIN0001"])).rejects.toThrow(
+    /shared across workspaces/,
+  );
+  expect(scoped).toEqual(scopedBefore);
+});
+
+it("preserves valid workspace sender names when qualifying the same channel", async () => {
+  const rule = { users: ["alice"], systemPrompt: "Keep the instructions." };
+  const cfg: OpenClawConfig = {
+    channels: {
+      slack: {
+        accounts: {
+          work: {
+            botToken: "xoxb-workspace",
+            dangerouslyAllowNameMatching: true,
+            channels: { CMAIN0001: rule },
+          },
+        },
+      },
+    },
+  };
+  const before = structuredClone(cfg);
+  const qualified = "team:T11111111:channel:CMAIN0001";
+  const next = await configureChannels(cfg, [qualified], "work");
+  expect(next.channels?.slack?.accounts?.work?.channels).toEqual({ [qualified]: rule });
+  expect(cfg).toEqual(before);
 });
 
 it("returns stable channel ids without listing a workspace", async () => {

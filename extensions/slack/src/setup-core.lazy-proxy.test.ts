@@ -52,7 +52,7 @@ describe("createSlackSetupWizardProxy", () => {
   });
 
   it("forwards groupAccess.resolveAllowlist when present and uses the configured fallback otherwise", async () => {
-    const groupResolved = { entries: ["G1-resolved"], resolved: [] };
+    const groupResolved = { G1: { enabled: true } };
     const resolveAllowlist = vi.fn(async () => groupResolved);
     const fakeWithGroupAccess = makeFakeWizard({
       groupAccess: {
@@ -84,6 +84,9 @@ describe("createSlackSetupWizardProxy", () => {
       entries: ["G1", "G2"],
       prompter: undefined as never,
     });
-    expect(b).toEqual({ entries: ["G1", "G2"], resolved: [] });
+    expect(b).toBeUndefined();
+    expect(() =>
+      proxyB.groupAccess!.applyAllowlist!({ cfg, accountId: "default", resolved: b }),
+    ).toThrow(/setup is unavailable/);
   });
 });
