@@ -56,13 +56,16 @@ export async function fetchDeepSeekUsage(
   const parts: string[] = [];
   const billing: NonNullable<ProviderUsageSnapshot["billing"]> = [];
   for (const info of balances) {
+    if (!isRecord(info)) {
+      continue;
+    }
     const amount = parseFiniteNumber(info.total_balance);
     if (amount === undefined) {
       continue;
     }
     const granted = parseFiniteNumber(info.granted_balance);
     const toppedUp = parseFiniteNumber(info.topped_up_balance);
-    const currency = info.currency;
+    const currency = typeof info.currency === "string" ? info.currency : undefined;
     const normalized = currency?.trim().toUpperCase();
     parts.push(`Balance ${formatCurrencyAmount(amount, normalized)}`);
     if (granted !== undefined && granted > 0) {

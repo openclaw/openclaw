@@ -86,4 +86,28 @@ describe("fetchDeepSeekUsage", () => {
     expect(result.summary).toBe("Balance ¥0.00");
     expect(result.plan).toBe("Unavailable");
   });
+
+  it.each([
+    [
+      "non-object entries",
+      [null, "bad", { currency: "USD", total_balance: "12.50" }],
+      { billing: [{ type: "balance", amount: 12.5, unit: "USD" }], summary: "Balance $12.50" },
+    ],
+    [
+      "non-string currency",
+      [{ currency: 42, total_balance: "10.00" }],
+      { billing: [{ type: "balance", amount: 10, unit: "credits" }], summary: "Balance 10.00" },
+    ],
+    ["only null entries", [null], { error: "No balance data" }],
+  ])("handles %s in balance_infos", async (_label, balanceInfos, expected) => {
+    const mockFetch = createProviderUsageFetch(async () =>
+      makeResponse(200, { is_available: true, balance_infos: balanceInfos }),
+    );
+    expect(await fetchDeepSeekUsage("deepseek-key", 5000, mockFetch)).toEqual({
+      provider: "deepseek",
+      displayName: "DeepSeek",
+      windows: [],
+      ...expected,
+    });
+  });
 });
