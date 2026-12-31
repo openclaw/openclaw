@@ -259,7 +259,7 @@ User=gateway
 ExecStart="/path/to/openclaw" gateway --port 18789
 ```
 
-The launcher can start the Gateway, but root package updates require `ExecStart=` to begin with an absolute Node or compatible Bun path. For Bun or pnpm updates, see the [package-manager guidance](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
+The launcher can start the Gateway, but root package updates require `ExecStart=` to begin with an absolute Node or compatible Bun path. For Bun or pnpm, follow the [system-service update notes](/install/updating#linux-system-service-run-by-another-account).
 
 **Root-owned global npm installs only**
 

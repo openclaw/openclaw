@@ -205,9 +205,11 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-For Bun or pnpm, see the [package-manager guidance](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
+For [Bun or pnpm](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun),
+skip `openclaw gateway install --force`. Stop and start the unit with `systemctl`;
+run Doctor as the service account.
 
-Update root-owned global npm installs as root. State stays in the service
+**Root-owned global npm installs:** update as root. State stays in the service
 account's `HOME` or `OPENCLAW_STATE_DIR`. Select versions with `--tag <version>`.
 
 - Standard prefix: `sudo openclaw update --yes`. For multiple units, use
@@ -222,11 +224,10 @@ unit's profile and state settings, **never as root**. Updates by another non-roo
 are refused.
 
 - `runuser` from util-linux must be installed.
-- After a restart, the CLI waits up to 20 minutes for the Gateway to answer
-  [`/startupz`](/gateway/health#http-checks). If it never starts, the CLI restores the
-  previous package. That does not undo migrated state; if the previous version cannot
-  start, restore your backup.
-- With `--no-restart`, only the package is replaced; restart the unit yourself.
+- After restart, the CLI waits up to 20 minutes for [`/startupz`](/gateway/health#http-checks).
+  On timeout it restores the previous package, not migrated state. If that version
+  cannot start, restore your backup.
+- With `--no-restart`, only the package changes; restart the unit yourself.
 - Automatic core updates do not start when the service account cannot write the
   package. Run `openclaw update status` as the service account to see the reason,
   service and version.
