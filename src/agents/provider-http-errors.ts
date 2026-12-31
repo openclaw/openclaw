@@ -1,5 +1,9 @@
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import {
+  isErrorCodePrivate,
+  markErrorCodePrivate,
+} from "@openclaw/normalization-core/error-coercion";
+import {
   asOptionalObjectRecord,
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
@@ -157,7 +161,7 @@ export function summarizeProviderTransportError(error: unknown): string {
   }
   const cause = asOptionalObjectRecord(record.cause);
   const code = (candidate: Record<string, unknown> | undefined) =>
-    candidate && Object.getOwnPropertyDescriptor(candidate, "code")?.enumerable !== false
+    candidate && !isErrorCodePrivate(candidate)
       ? readTransportDiagnosticLabel(candidate.code)
       : undefined;
   return Object.entries({
@@ -435,7 +439,11 @@ export async function createProviderHttpError(
   for (const field of ["code", "errorCode", "errorType"] as const) {
     const value = error[field];
     if (value && redactProviderErrorField(value, options?.requestHeaders) !== value) {
-      Object.defineProperty(error, field, { enumerable: false });
+      if (field === "code") {
+        markErrorCodePrivate(error);
+      } else {
+        Object.defineProperty(error, field, { enumerable: false });
+      }
     }
   }
   return error;
