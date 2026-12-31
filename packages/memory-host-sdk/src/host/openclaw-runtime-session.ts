@@ -10,6 +10,7 @@ import { createLazyRuntimeMethodBinder } from "../../../../src/shared/lazy-runti
 import { captureMemoryOwner } from "./session-memory-authority.js";
 
 export { readAccessorTranscriptStatsSync as readTranscriptStatsSync };
+export { assertTranscriptSyncAccess } from "../../../../src/config/sessions/transcript-host-access.js";
 export { readTranscriptStatsAsync } from "../../../../src/config/sessions/session-transcript-stats.js";
 export { warnPluginSdkDeprecation };
 export { readRestoredSessionTranscript } from "../../../../src/config/sessions/session-cold-storage-read.js";

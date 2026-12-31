@@ -12,6 +12,7 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import type { TranscriptIndexScanPage } from "./session-transcript-index-maintenance.js";
 import { selectSessionTranscriptIndexStatus } from "./session-transcript-index.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export const TRANSCRIPT_INDEX_PAGE_SESSIONS = 128;
 const SCAN_PAGES_PER_READ = 8;
@@ -117,7 +118,7 @@ export function classifyTranscriptIndexSessions(
   if (sessionIds.length === 0) {
     return [];
   }
-  const kysely = getNodeSqliteKysely<StatusDatabase>(db);
+  const kysely = getTranscriptKysely<StatusDatabase>(db);
   return executeSqliteQuerySync(
     db,
     kysely

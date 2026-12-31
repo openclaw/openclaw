@@ -3,12 +3,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ControlUiViewContext } from "../../../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { SessionFileDownload } from "../../../api/session-file-download.ts";
+import { getMediaFileExtension } from "../../../lib/media-file-extension.ts";
 import { createViewRuntime, replacement } from "../../../plugins/control-ui-view.test-support.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
+import { resolveAttachmentFileIcon } from "./chat-attachment-file-icon.ts";
 import { ChatDetailPanel } from "./chat-detail-panel.tsx";
+import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
+import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
+import { SidebarAttachment } from "./chat-sidebar-attachment.tsx";
 import type { ChatDetailPanelContent } from "./chat-sidebar-content-types.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -123,4 +128,150 @@ it("keeps the download fallback when a renderer fails to mount", async () => {
   await waitForSolid(() =>
     expect(view.container.querySelector("openclaw-panel-empty-state")).not.toBeNull(),
   );
+});
+
+function createPluginPreviewContext(extensions: string[], fail = false) {
+  const { context, reportError } = createViewRuntime(replacement("workspace", () => {}));
+  const entry = context.plugins.selectedReplacement("workspace")!;
+  const dispose = vi.fn();
+  const mount = vi.fn(
+    (target: HTMLElement, view: ControlUiViewContext<{ name: string; bytes: Uint8Array }>) => {
+      if (fail) {
+        throw new Error("Broken inline preview");
+      }
+      target.textContent = `rendered:${view.props.name}:${view.props.bytes.byteLength}`;
+      return { dispose };
+    },
+  );
+  const registration = { ...entry, value: { id: "cad", extensions, mount } };
+  Object.assign(context.plugins, {
+    registrations: (kind: string) => (kind === "filePreviewRenderers" ? [registration] : []),
+  });
+  return {
+    mount,
+    dispose,
+    reportError,
+    wrapper: createSolidApplicationContextProvider({
+      ...createInitializationContext(),
+      plugins: context.plugins,
+    }).wrapper,
+  };
+}
+
+it("renders interactive plugin previews inline for chat document attachments and falls back on mount failure", async () => {
+  stubManualIntersectionObserver((_target, notify) => notify(true));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4]))),
+  );
+  const onOpenSidebar = vi.fn();
+  const okRuntime = createPluginPreviewContext(["glb", "kicad_pcb"]);
+  const view = mountSolid(
+    () => (
+      <AssistantAttachments
+        attachments={[
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: "sample-board.glb",
+              mimeType: "model/gltf-binary",
+              url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-1",
+              artifactId: "artifact_managed_media_1",
+              sizeBytes: 4,
+            },
+          },
+        ]}
+        options={{
+          sessionKey: "agent:main:main",
+          resolveArtifactDownload: async () => ({
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/att-1?mediaTicket=tok-1",
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+          }),
+        }}
+        onOpenSidebar={onOpenSidebar}
+      />
+    ),
+    { wrapper: okRuntime.wrapper },
+  );
+  await waitForSolid(() => expect(okRuntime.mount).toHaveBeenCalledTimes(1));
+  expect(
+    view.container.querySelector(".chat-assistant-attachment-card--plugin-preview"),
+  ).not.toBeNull();
+  expect(view.container.textContent).toContain("rendered:sample-board.glb:4");
+  view.container
+    .querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__expand")
+    ?.click();
+  expect(onOpenSidebar).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "attachment",
+      attachmentKind: "document",
+      title: "sample-board.glb",
+    }),
+  );
+
+  const brokenRuntime = createPluginPreviewContext(["glb"], true);
+  const fallbackView = mountSolid(
+    () => (
+      <AssistantAttachments
+        attachments={[
+          {
+            type: "attachment",
+            attachment: {
+              kind: "document",
+              label: "broken.glb",
+              mimeType: "model/gltf-binary",
+              url: "/media/broken.glb",
+              sizeBytes: 4,
+            },
+          },
+        ]}
+        options={{}}
+        onOpenSidebar={vi.fn()}
+      />
+    ),
+    { wrapper: brokenRuntime.wrapper },
+  );
+  await waitForSolid(() =>
+    expect(
+      fallbackView.container.querySelector(".chat-assistant-attachment-card--compact"),
+    ).not.toBeNull(),
+  );
+  expect(
+    fallbackView.container.querySelector(".chat-assistant-attachment-card--plugin-preview"),
+  ).toBeNull();
+});
+
+it("renders interactive plugin previews for expanded sidebar document attachments and resolves CAD/KiCad icons", async () => {
+  expect(getMediaFileExtension("sample-board.kicad_pcb")).toBe("kicad_pcb");
+  expect(resolveAttachmentFileIcon("sample-board.glb", "model/gltf-binary").family).toBe("model");
+  expect(
+    resolveAttachmentFileIcon("sample-board.kicad_pcb", "application/x-kicad-pcb").family,
+  ).toBe("circuit");
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(new Uint8Array([9, 8, 7]))),
+  );
+  const runtime = createPluginPreviewContext(["kicad_pcb"]);
+  const view = mountSolid(
+    () => (
+      <SidebarAttachment
+        content={{
+          kind: "attachment",
+          attachmentKind: "document",
+          title: "sample-board.kicad_pcb",
+          src: "/api/artifacts/download/sample-board.kicad_pcb",
+          mimeType: "application/x-kicad-pcb",
+          sizeBytes: 3,
+        }}
+        runtime={{}}
+        embedSandboxMode="scripts"
+      />
+    ),
+    { wrapper: runtime.wrapper },
+  );
+  await waitForSolid(() => expect(runtime.mount).toHaveBeenCalledTimes(1));
+  expect(view.container.querySelector(".sidebar-attachment-preview__plugin")).not.toBeNull();
+  expect(view.container.textContent).toContain("rendered:sample-board.kicad_pcb:3");
 });

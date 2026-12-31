@@ -54,7 +54,7 @@ export type SqliteFileGeneration = {
   wal?: SqliteFileFingerprint;
 };
 
-function canRetainDigest(stat: FileMutationFingerprint, observedAtNs: bigint): boolean {
+export function canRetainDigest(stat: FileMutationFingerprint, observedAtNs: bigint): boolean {
   const cutoff = observedAtNs - 2_000_000_000n;
   return (
     typeof stat.dev === "bigint" &&

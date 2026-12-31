@@ -75,7 +75,12 @@ export function cronJobMessageActionAuthorityInputsEqual(
 }
 
 export function resolveCronJobRunRevision(job: CronStoredJob): string {
-  const { description: _description, displayName: _displayName, ...definition } = job;
+  const {
+    description: _description,
+    lifetime: _lifetime,
+    displayName: _displayName,
+    ...definition
+  } = job;
   return resolveCronJobConfigRevision(definition);
 }
 

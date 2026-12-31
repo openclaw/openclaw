@@ -667,6 +667,21 @@ it.each([undefined, true, false])(
   },
 );
 
+it("does not default to deletion when a marked schedule becomes a one-shot", async () => {
+  const job = makeJob({ lifetime: "temporary", schedule: { kind: "every", everyMs: 60_000 } });
+  const copy = cloneJob(job);
+  const edit = editJob(job);
+  for (const { state } of [edit, copy]) {
+    Object.assign(state.cronForm, scheduleKindPatch(state.cronForm, "at"), {
+      scheduleAt: "2030-01-02T03:04",
+    });
+  }
+  expect(patchOf(await edit.submit())).not.toHaveProperty("deleteAfterRun");
+  const saved = await copy.submit();
+  expect(saved).toMatchObject({ lifetime: "temporary", schedule: { kind: "at" } });
+  expect(saved).not.toHaveProperty("deleteAfterRun");
+});
+
 it("keeps the new one-shot cleanup default", async () => {
   const { state, submit } = newJob("new-one-shot", {
     scheduleAt: "2030-01-02T03:04",

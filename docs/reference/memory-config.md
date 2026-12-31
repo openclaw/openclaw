@@ -307,6 +307,8 @@ If you point an Ollama alias at a different model, OpenClaw normally notices aft
   <Accordion title="Bedrock">
     ### Bedrock embedding config
 
+    [Install the Bedrock plugin](/providers/bedrock#install-plugin) first.
+
     Bedrock uses AWS credentials, so no API key is stored in config. On EC2 with
     a Bedrock-enabled instance role, set only the provider and model:
 
