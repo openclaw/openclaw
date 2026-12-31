@@ -104,7 +104,8 @@ struct RootSidebarCardMotionDriver: View {
                     reduceMotion: self.reduceMotion),
                 animates: !self.reduceMotion,
                 slidesLeft: (self.layoutDirection == .rightToLeft) != (self.verticalToolbarEdge == .leading),
-                hasVerticalToolbar: hasVerticalToolbar))
+                hasVerticalToolbar: hasVerticalToolbar,
+                sidebarInset: self.isDrawerLayout ? 0 : self.sidebarWidth))
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -134,6 +135,8 @@ private struct RootSidebarCardMotionUpdater: UIViewRepresentable {
 
 final class RootSidebarCardContainerView: UIView {
     var onLayout: (() -> Void)?
+    /// Width beside the leading safe area where touches belong to the persistent sidebar underneath.
+    var sidebarInset: (() -> CGFloat)?
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -141,6 +144,12 @@ final class RootSidebarCardContainerView: UIView {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let inset = self.sidebarInset?(), inset > 0 {
+            let distanceFromLeading = self.effectiveUserInterfaceLayoutDirection == .rightToLeft
+                ? self.bounds.maxX - self.safeAreaInsets.right - point.x
+                : point.x - self.safeAreaInsets.left
+            guard distanceFromLeading >= inset else { return nil }
+        }
         let hit = super.hitTest(point, with: event)
         return hit === self ? nil : hit
     }
@@ -157,6 +166,8 @@ final class RootSidebarCardMotion {
         /// A card beside the iPhone Duo's vertical bar has no shade, edge or shadow, and its bar buttons stay
         /// at the screen edge.
         var hasVerticalToolbar: Bool
+        /// Width at the leading edge that a persistent sidebar takes from the card while it is open.
+        var sidebarInset: CGFloat = 0
     }
 
     struct Spring: Equatable {
@@ -594,6 +605,10 @@ final class RootSidebarCardMotion {
         container.addSubview(self.cardView)
 
         container.onLayout = { [weak self] in self?.layoutViews() }
+        container.sidebarInset = { [weak self] in
+            guard let self, self.isPresented else { return 0 }
+            return self.layout?.sidebarInset ?? 0
+        }
         let traits: [UITrait] = [UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]
         container.registerForTraitChanges(traits) { [weak self] (_: RootSidebarCardContainerView, _) in
             self?.restyle()

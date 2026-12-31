@@ -69,9 +69,13 @@ struct RootSidebarShellContinuityTests {
     }
 
     /// The card paints under the system bars and rounds only its corners, and only beside an open drawer.
-    /// Its content keeps the horizontal safe area and one width, so opening never lays out the chat again.
-    @Test(arguments: [(true, false, false), (true, true, false), (true, true, true), (false, false, false)])
-    func `the card covers the safe areas and its content keeps one width`(
+    /// Its content keeps the horizontal safe area. It narrows only beside a persistent sidebar, where the card
+    /// itself still reaches both screen edges and leaves the sidebar's touches alone.
+    @Test(arguments: [
+        (true, false, false), (true, true, false), (true, true, true),
+        (false, false, false), (false, true, false), (false, true, true),
+    ])
+    func `the card covers the safe areas and only a persistent sidebar narrows its content`(
         isDrawer: Bool,
         isPresented: Bool,
         isRightToLeft: Bool) throws
@@ -100,10 +104,16 @@ struct RootSidebarShellContinuityTests {
 
         #expect(card.convert(card.bounds, to: window) == window.bounds)
         #expect(clip.bounds.size == window.bounds.size)
-        #expect(clip.layer.cornerRadius == (isPresented ? RootSidebarCardMotion.cornerRadius : 0))
-        #expect(abs(content.width - (500 - 70 - 90)) < 0.5, "\(content)")
-        if !isPresented {
-            #expect(abs(content.minX - 70) < 0.5)
+        #expect(clip.layer.cornerRadius == (isDrawer && isPresented ? RootSidebarCardMotion.cornerRadius : 0))
+        let sidebar: CGFloat = !isDrawer && isPresented ? 316 : 0
+        #expect(abs(content.width - (500 - 70 - 90 - sidebar)) < 0.5, "\(content)")
+        if !isPresented || !isDrawer {
+            #expect(abs(content.minX - (isRightToLeft ? 70 : 70 + sidebar)) < 0.5, "\(content)")
+        }
+        if sidebar > 0 {
+            let edge = isRightToLeft ? 500 - 90 - sidebar : 70 + sidebar
+            #expect(card.hitTest(CGPoint(x: isRightToLeft ? edge + 5 : edge - 5, y: 300), with: nil) == nil)
+            #expect(card.hitTest(CGPoint(x: isRightToLeft ? edge - 5 : edge + 5, y: 300), with: nil) != nil)
         }
     }
 
