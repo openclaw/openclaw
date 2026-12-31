@@ -188,7 +188,9 @@ describe("plugins build --json", () => {
         error: {
           type: "cli_error",
           message: expect.stringMatching(
-            /^Control UI build asset index\.js is missing from (dist\/control-ui\/[0-9a-f]+)\. Remove \1 and run openclaw plugins build\.$/,
+            new RegExp(
+              String.raw`^Control UI build asset index\.js is missing from (dist[\\/]control-ui[\\/][0-9a-f]+)\. Remove \1 if it exists, then run openclaw plugins build\.$`,
+            ),
           ),
         },
       },
@@ -241,7 +243,7 @@ describe("plugins build --json", () => {
         pluginId: "feature-json-incomplete",
         error: {
           type: "cli_error",
-          message: `Control UI build asset ${path.basename(assetPath)} is missing from ${path.relative(root, generationDir)}. Remove ${path.relative(root, generationDir)} and run openclaw plugins build.`,
+          message: `Control UI build asset ${path.basename(assetPath)} is missing from ${path.relative(root, generationDir)}. Remove ${path.relative(root, generationDir)} if it exists, then run openclaw plugins build.`,
         },
       },
     ]);

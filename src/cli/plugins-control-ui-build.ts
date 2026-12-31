@@ -121,7 +121,7 @@ export async function buildPluginControlUi(params: {
       const generationDir = path.relative(rootDir, outputDir);
       if (!existing) {
         throw new ControlUiAssetStaleError(
-          `Control UI build asset ${file.name} is missing from ${generationDir}. Remove ${generationDir} and run openclaw plugins build.`,
+          `Control UI build asset ${file.name} is missing from ${generationDir}. Remove ${generationDir} if it exists, then run openclaw plugins build.`,
         );
       }
       if (!existing.equals(Buffer.from(file.contents))) {
