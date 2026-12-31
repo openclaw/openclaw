@@ -10,7 +10,6 @@ import kotlinx.serialization.json.put
 
 private const val TERMINAL_TOOLBAR_BRIDGE = "OpenClawTerminalToolbar"
 
-/** Lets the hosted terminal draw its own bar. The native bar stays until the page reports one. */
 internal class TerminalToolbarBridge(
   val gatewayName: () -> String,
   val onVisibleChange: (Boolean) -> Unit,

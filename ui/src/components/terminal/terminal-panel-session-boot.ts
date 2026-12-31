@@ -46,7 +46,7 @@ export function captureTerminalDeliveryError(
   client: TerminalGatewayClient | null,
   tab: TerminalPanelSessionTab,
   setError: (text: string) => void,
-  action: "input" | "resize" = "input",
+  action: "input" | "reply" | "resize" = "input",
   onInputFailed: (uncertain: boolean) => void = () => {},
 ): (error?: unknown) => void {
   const recoveryScope = client?.recoveryScope;
@@ -61,7 +61,11 @@ export function captureTerminalDeliveryError(
       if (!host.inputs.toolbar) {
         setError(t("terminal.deliveryFailed"));
       } else if (action === "input") {
-        onInputFailed(!(error instanceof TerminalInputPausedError));
+        const refused = error instanceof TerminalInputPausedError;
+        if (refused && host.inputs.gatewayConnected) {
+          setError(t("terminal.inputPaused"));
+        }
+        onInputFailed(!refused);
       }
     }
   };
@@ -118,7 +122,7 @@ export async function bootTerminalPanelSession(params: {
   onExit: (tab: TerminalPanelSessionTab, info: Parameters<TerminalSink["onExit"]>[0]) => void;
   captureDeliveryError: (
     tab: TerminalPanelSessionTab,
-    action: "input" | "resize",
+    action: "input" | "reply" | "resize",
   ) => (error: unknown) => void;
   onSendingInput: (tab: TerminalPanelSessionTab) => () => void;
 }) {
@@ -153,7 +157,7 @@ export async function bootTerminalPanelSession(params: {
     await import("@openclaw/libterminal/browser");
   const defaultColorQueries = createTerminalDefaultColorQueryResponder({
     getColors: terminalDynamicColors,
-    reply: (data) => startupInput.onData(TERMINAL_OUTPUT_ENCODER.encode(data)),
+    reply: startupInput.onReply,
   });
   const createController = (parent: HTMLElement, controllerOptions?: { readOnly?: boolean }) =>
     createIsolatedGhosttyTerminal(
@@ -234,6 +238,9 @@ export async function bootTerminalPanelSession(params: {
             updateTerminalFont(tab.controller, panel.terminalFontFamily);
             if (data) {
               params.onReady(tab);
+            }
+            if (data.length > newlyObservedFrom) {
+              params.onOutput(tab);
             }
           }
         });

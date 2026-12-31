@@ -67,7 +67,7 @@ it("adopts the newest font after asynchronous recovery without another panel ren
     onOutput: vi.fn(),
     onExit: vi.fn(),
     captureDeliveryError: () => () => undefined,
-    onDelivered: vi.fn(),
+    onSendingInput: () => () => undefined,
   });
   boot.tab.status = "live";
   vi.useFakeTimers();

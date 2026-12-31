@@ -341,11 +341,9 @@ describe("Native terminal toolbar", () => {
           ? { ...terminalOpenResult("session-3"), title: "Shell 3", buffer: "", seq: 0 }
           : method === "terminal.list"
             ? {
-                sessions: running.map((id) => ({
-                  ...terminalOpenResult(id),
-                  attached: false,
-                  createdAtMs: 1,
-                })),
+                sessions: running.map((id) =>
+                  Object.assign(terminalOpenResult(id), { attached: false, createdAtMs: 1 }),
+                ),
               }
             : { ok: true },
     );
@@ -377,6 +375,8 @@ describe("Native terminal toolbar", () => {
     expect(toolbar.setVisible).toHaveBeenLastCalledWith(true);
     expect(panel.querySelector(".tp-header")).toBeNull();
     expect(tabs()).toHaveLength(0);
+    const labelledBy = panel.querySelector(".tp-viewport")!.getAttribute("aria-labelledby")!;
+    expect(document.getElementById(labelledBy)?.textContent).toContain("Shell 1");
     button(bar(), "Back").click();
     expect(toolbar.back).toHaveBeenCalledOnce();
     describeHost({ gatewayName: "Studio", keyboardVisible: true });
@@ -389,16 +389,16 @@ describe("Native terminal toolbar", () => {
     await waitForFast(() => expect(tabs()).toHaveLength(2));
     button(bar(), "New terminal session").click();
     await waitForFast(() => expect(tabs()).toHaveLength(3));
-    tabs()[1]!.click();
+    tabs()[0]!.click();
     await waitForFast(() =>
       expect(
         [...bar().querySelectorAll(".tabstrip-tab__close")].map((close) =>
           close.getAttribute("aria-label"),
         ),
-      ).toEqual(["Close terminal session: Shell 2"]),
+      ).toEqual(["Close terminal session: Shell 1"]),
     );
 
-    button(bar(), "Close terminal session: Shell 2").click();
+    button(bar(), "Close terminal session: Shell 1").click();
     await waitForFast(() =>
       expect(document.body.textContent).toContain("This ends the running shell on Studio."),
     );
@@ -407,12 +407,12 @@ describe("Native terminal toolbar", () => {
     expect(closed()).toHaveLength(0);
     expect(nativeBack()).toBe(false);
 
-    button(bar(), "Close terminal session: Shell 2").click();
+    button(bar(), "Close terminal session: Shell 1").click();
     await waitForFast(() => expect(document.querySelector(".confirm-dialog")).not.toBeNull());
     document.querySelector<HTMLButtonElement>(".confirm-dialog .danger")!.click();
     await waitForFast(() => expect(tabs()).toHaveLength(2));
-    expect(closed()).toEqual([["terminal.close", { sessionId: "session-2" }]]);
-    expect(tabs().map((tab) => tab.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+    expect(closed()).toEqual([["terminal.close", { sessionId: "session-1" }]]);
+    expect(tabs().map((tab) => tab.getAttribute("aria-selected"))).toEqual(["true", "false"]);
     panel.remove();
     await waitForFast(() => expect(toolbar.setVisible).toHaveBeenLastCalledWith(false));
 
@@ -546,8 +546,24 @@ it("reconnects a paused shell and warns once about input that may have arrived",
   await waitForFast(() => expect(panel.querySelector(".tp-strip")).toBeNull());
   expect(panel.textContent).toContain("Input may have reached the Gateway.");
   expect(gateway.calls("terminal.input")).toEqual([{ sessionId: "session-1", data: "deploy" }]);
+  document.documentElement.style.setProperty("--bg", "#0e1015");
+  const query = "\u001b]11;?\u0007";
+  gateway.emit("terminal.data", { sessionId: "session-1", seq: query.length, data: query });
+  await waitForFast(() => expect(gateway.calls("terminal.input")).toHaveLength(2));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  expect(panel.querySelector(".tp-toolbar__uncertain")).not.toBeNull();
   type("status");
   await waitForFast(() => expect(panel.querySelector(".tp-toolbar__uncertain")).toBeNull());
+
+  gateway.emit("terminal.data", { sessionId: "session-1", seq: 1000, data: "gap" });
+  type("refused while recovering");
+  await waitForFast(() => expect(panel.textContent).toContain("Terminal input is paused."));
+  await waitForFast(() => {
+    type("ready");
+    expect(panel.textContent).not.toContain("Terminal input is paused.");
+  });
 
   rejectInput = true;
   type("deploy again");

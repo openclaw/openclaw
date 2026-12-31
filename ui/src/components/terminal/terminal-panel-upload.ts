@@ -35,6 +35,7 @@ type TerminalUploadBatch = {
   state: "uploading" | "failed";
   error: string | null;
   retryable: boolean;
+  answered: boolean;
   abortController: AbortController;
 };
 
@@ -120,6 +121,7 @@ export function createTerminalPanelUpload(host: {
       current: currentIndex + 1,
       error: batch.error,
       fileName: batch.files[currentIndex]?.name ?? "",
+      reason: batch.retryable && !batch.answered ? null : batch.error,
       retryable: batch.retryable,
       state: batch.state,
       total,
@@ -161,6 +163,7 @@ export function createTerminalPanelUpload(host: {
       state: "uploading",
       error: null,
       retryable: false,
+      answered: false,
       abortController: new AbortController(),
     };
     activeBatch = batch;
@@ -191,6 +194,7 @@ export function createTerminalPanelUpload(host: {
     batch.state = "failed";
     batch.error = formatUiError(error);
     batch.retryable = retryable;
+    batch.answered = typeof error === "object" && error !== null && "gatewayCode" in error;
     notifyBatch();
   }
 

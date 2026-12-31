@@ -198,7 +198,12 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       onSendingInput: (tab) => {
         const sent = (tab.inputSent ?? 0) + 1;
         updateInput(tab, { inputSent: sent });
-        return () => updateInput(tab, { inputConfirmed: sent, inputUncertain: false });
+        return () => {
+          updateInput(tab, { inputConfirmed: sent, inputUncertain: false });
+          if (state.error?.text === t("terminal.inputPaused")) {
+            api.setError(null);
+          }
+        };
       },
     });
     if (!isTerminalOperationCurrent(operation, options.restore?.batch)) {
@@ -436,7 +441,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     host.publish();
   }
 
-  const captureDeliveryError = (tab: TerminalPanelSessionTab, action: "input" | "resize") =>
+  const captureDeliveryError = (
+    tab: TerminalPanelSessionTab,
+    action: "input" | "reply" | "resize",
+  ) =>
     captureTerminalDeliveryError(
       host,
       state,
@@ -607,8 +615,11 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       closeEmptyPanel();
     },
     switchTo(tabId: string, focus = true): void {
-      updateState({ activeId: tabId });
       const tab = state.tabs.find((entry) => entry.id === tabId);
+      if (!tab) {
+        return;
+      }
+      updateState({ activeId: tabId });
       void focusTerminalSession(tab, host.updateComplete, focus);
     },
   };

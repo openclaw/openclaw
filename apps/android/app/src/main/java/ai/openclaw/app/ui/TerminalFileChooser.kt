@@ -9,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 
-/** Hands Android documents to the hosted terminal. The page stays blocked until every request is answered. */
 internal class TerminalFileChooser {
   var launch: () -> Unit = {}
   private var pending: ValueCallback<Array<Uri>>? = null
