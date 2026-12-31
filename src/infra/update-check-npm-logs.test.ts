@@ -17,7 +17,7 @@ vi.mock("./tmp-openclaw-dir.js", async (importOriginal) => {
   };
 });
 
-it("keeps existing npm debug logs", async () => {
+it("keeps existing logs and writes the failed update lookup to the configured npm log folder", async () => {
   await withTestDir({ prefix: "openclaw-npm-logs-" }, async (dir) => {
     const seeded = [1, 2, 3].map((day) => `2026-12-0${day}T00_00_00_000Z-debug-0.log`);
     await Promise.all(seeded.map((name) => fs.writeFile(path.join(dir, name), "kept")));
@@ -36,7 +36,13 @@ it("keeps existing npm debug logs", async () => {
         expect(result?.stderr).toContain("ECONNREFUSED");
       },
     );
-    expect(await fs.readdir(dir)).toEqual(expect.arrayContaining(seeded));
+    const files = await fs.readdir(dir);
+    expect(files).toEqual(expect.arrayContaining(seeded));
+    const logs = files.filter((name) => name.endsWith(".log") && !seeded.includes(name));
+    const contents = await Promise.all(
+      logs.map((name) => fs.readFile(path.join(dir, name), "utf8")),
+    );
+    expect(contents.join("\n")).toContain("openclaw@latest");
   });
 });
 

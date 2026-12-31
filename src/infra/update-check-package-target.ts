@@ -15,7 +15,7 @@ import { withInstallWorkspace } from "./install-source-utils.js";
 import { tryReadJson } from "./json-files.js";
 import { type NodeNpm, resolveNodeNpm } from "./node-npm.js";
 import { resolveNpmCommand } from "./npm-command.js";
-import { isExactRegistryVersion } from "./npm-registry-spec.js";
+import { isExactRegistryVersion, parseRegistryNpmSpec } from "./npm-registry-spec.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 type NpmPackageTargetStatus = {
@@ -70,7 +70,7 @@ export function createNpmMetadataCommandRunner(
     return undefined;
   }
   const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
-  return withEmptyNpmCache(async (argv, options) => {
+  return withFreshNpmMetadata(async (argv, options) => {
     const command = [...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)];
     const result = await runCommandWithTimeout(command, {
       ...options,
@@ -84,20 +84,21 @@ export function createNpmMetadataCommandRunner(
   });
 }
 
-function withEmptyNpmCache(runCommand: NpmMetadataCommandRunner): NpmMetadataCommandRunner {
-  return (argv, options) =>
-    withInstallWorkspace("openclaw-update-check-", (cache) =>
+function withFreshNpmMetadata(runCommand: NpmMetadataCommandRunner): NpmMetadataCommandRunner {
+  return (argv, options) => {
+    if (
+      argv[1] === "view" &&
+      parseRegistryNpmSpec(argv[2] ?? "")?.selectorKind === "exact-version"
+    ) {
+      return runCommand(argv, options);
+    }
+    return withInstallWorkspace("openclaw-update-check-", (cache) =>
       runCommand(argv, {
         ...options,
-        env: {
-          ...options.env,
-          npm_config_cache: cache,
-          NPM_CONFIG_CACHE: cache,
-          npm_config_logs_dir: cache,
-          NPM_CONFIG_LOGS_DIR: cache,
-        },
+        env: { ...options.env, npm_config_cache: cache, NPM_CONFIG_CACHE: cache },
       }),
     );
+  };
 }
 
 function parseNpmPackageTargetMetadata(
@@ -251,7 +252,7 @@ export async function fetchNpmPackageTargetStatus(params: {
         ...(unpackedSize ? { unpackedSize } : {}),
       };
     }
-    const runCommand = params.runCommand ?? withEmptyNpmCache(runCommandWithTimeout);
+    const runCommand = params.runCommand ?? withFreshNpmMetadata(runCommandWithTimeout);
     const spec = params.spec?.trim() || `openclaw@${params.target.trim() || "latest"}`;
     const res = await runCommand(
       [

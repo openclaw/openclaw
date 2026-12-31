@@ -58,7 +58,7 @@ it("says what to do when the registry cannot be reached", async () => {
     stderr: "",
   });
   await expect(resolveTarget({ kind: "package", channel: "stable" })).rejects.toThrow(
-    /nothing was changed\. Fix the problem below, then run the update again\.\n.*connect refused/s,
+    /No new version was activated\. Fix the problem below, then run the update again\.\n.*connect refused/s,
   );
 });
 

@@ -579,7 +579,10 @@ async function prepareNpmTagLookup(
   const runNpm = chosen ? undefined : createNpmMetadataCommandRunner();
   if (runNpm) {
     const runCommand: typeof runNpm = (argv, runOptions) =>
-      runNpm([...argv, "--fetch-retries=0"], runOptions);
+      runNpm([...argv, "--fetch-retries=0"], {
+        ...runOptions,
+        env: { ...runOptions.env, npm_config_logs_dir: devNull, NPM_CONFIG_LOGS_DIR: devNull },
+      });
     const timeoutMs = options.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
     const startedAt = performance.now();
     const answer = await runCommand(["npm", "config", "get", "registry", "--global"], {
@@ -609,7 +612,7 @@ export function toLookupError(selected: Pick<NpmTagStatus, "error" | "metadata">
   const { error = "No release is available for this channel.", metadata } = selected;
   return new Error(
     selected.error && !metadata?.versionMissing
-      ? `Could not look up the release to install, so nothing was changed. Fix the problem below, then run the update again.\n${error}`
+      ? `Could not look up the release to install. No new version was activated. Fix the problem below, then run the update again.\n${error}`
       : error,
   );
 }
