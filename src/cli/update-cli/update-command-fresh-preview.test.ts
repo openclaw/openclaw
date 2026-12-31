@@ -364,6 +364,7 @@ describe("update command admission with fresh state", () => {
     "compatible",
     "readable floor",
     "missing metadata",
+    "missing entrypoint",
     "unknown launcher",
     "git checkout",
   ])("previews the delegated reader before a compatible package target (%s)", async (reader) => {
@@ -373,6 +374,13 @@ describe("update command admission with fresh state", () => {
     }
     if (reader !== "unknown launcher") {
       await writeLauncher(prefix);
+    }
+    if (reader !== "missing entrypoint") {
+      fs.mkdirSync(path.join(selected, "dist"));
+      fs.writeFileSync(
+        path.join(selected, "dist", "entry.js"),
+        'throw new Error("preview ran the updater");',
+      );
     }
     const state = OPENCLAW_STATE_SCHEMA_VERSION;
     const agent = OPENCLAW_AGENT_SCHEMA_VERSION;

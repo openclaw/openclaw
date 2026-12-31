@@ -12,6 +12,7 @@ import {
 } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isRegularFile } from "../../infra/executable-path.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
@@ -109,7 +110,7 @@ async function previewDelegatedReader(root: string, env: NodeJS.ProcessEnv) {
     return undefined;
   }
   const frontend = await resolveInstalledPackageFrontend(root);
-  if (!frontend) {
+  if (!frontend || !isRegularFile(path.join(frontend.active.releaseRoot, "dist", "entry.js"))) {
     return undefined;
   }
   const manifest = await tryReadJson<{
@@ -138,7 +139,7 @@ async function previewDelegatedReader(root: string, env: NodeJS.ProcessEnv) {
   }
   return {
     reason: "database-schema-preflight",
-    message: `The resident updater ${frontend.selectedVersion} supports state schema ${mismatch.supportedVersion}, but this database requires ${mismatch.readerFloor ?? mismatch.foundVersion}. The launcher runs this updater before the requested target can start.`,
+    message: `The resident updater ${frontend.selectedVersion} supports state schema ${mismatch.supportedVersion}, but this database requires ${mismatch.readerFloor ?? mismatch.foundVersion}. The launcher selects this updater before the requested update can run.`,
   };
 }
 
