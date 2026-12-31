@@ -2033,6 +2033,12 @@ private fun ChatMessageList(
       anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
     }
   val streamingAssistantText = reply?.text
+  val replyPrompt =
+    remember(anchors, reply?.readerKey, reply?.owner) {
+      reply?.let { history.promptForReply(it.readerKey, it.owner?.runId) }
+    }
+  val streamLive = reply === streamingAssistant
+  val replyRunId = reply?.owner?.runId
   val subagentRunning = session?.hasActiveSubagentRun == true
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
@@ -2058,12 +2064,15 @@ private fun ChatMessageList(
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, streamLive, replyPrompt, replyRunId, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
           pendingToolCalls = presentedTools,
           streamingAssistantText = streamingAssistantText,
+          streamLive = streamLive,
+          replyPrompt = replyPrompt,
+          replyRunId = replyRunId,
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
           questions = questions,
@@ -2269,6 +2278,7 @@ private fun ChatMessageList(
                         entryId = null,
                         role = "assistant",
                         live = true,
+                        showLiveLabel = streamLive,
                         content = listOf(ChatMessageContent(text = item.text)),
                         timestampMs = null,
                         onReplyMessage = onReplyMessage,
@@ -2582,6 +2592,7 @@ internal fun ChatBubble(
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
+  showLiveLabel: Boolean = live,
   disclosure: @Composable () -> Unit = {},
 ) {
   val normalizedRole = role.trim().lowercase(Locale.US)
@@ -2595,7 +2606,7 @@ internal fun ChatBubble(
     }
   val caption =
     when {
-      live -> nativeString("OpenClaw · Live")
+      showLiveLabel -> nativeString("OpenClaw · Live")
       normalizedRole == "system" -> nativeString("System")
       peerSenderLabel != null -> peerSenderLabel
       else -> null

@@ -172,6 +172,15 @@ internal fun prepareChatHistory(
   )
 }
 
+internal fun PreparedChatHistory.promptForReply(
+  readerKey: String?,
+  runId: String?,
+): ChatMessage? =
+  rows.asReversed().firstNotNullOfOrNull { row ->
+    val message = (row as? ChatTimelineItem.Message)?.message
+    message?.takeIf { it.role == "user" && (it.id == readerKey || (runId != null && it.runId == runId)) }
+  }
+
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -182,9 +191,12 @@ internal fun PreparedChatHistory.buildTimeline(
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
+  streamLive: Boolean = true,
+  replyPrompt: ChatMessage? = null,
+  replyRunId: String? = null,
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
-  val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
+  val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || (stream != null && streamLive)
   val waitingForSubagents = subagentRunning && !latestTurnLive
   val sourceItems =
     buildList {
@@ -193,9 +205,10 @@ internal fun PreparedChatHistory.buildTimeline(
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
-      if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
+      if (stream != null && streamLive) add(ChatTimelineItem.StreamingAssistant(stream))
       if (pendingRunCount > 0) add(ChatTimelineItem.Thinking)
       if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
+      val historyStart = size
       var rowIndex = rows.lastIndex
       var spanIndex = workSpans.lastIndex
       while (rowIndex >= 0) {
@@ -217,8 +230,11 @@ internal fun PreparedChatHistory.buildTimeline(
           add(rows[rowIndex--])
         }
       }
+      if (stream != null && !streamLive) {
+        add(finishedReplyIndex(historyStart, replyPrompt, replyRunId), ChatTimelineItem.StreamingAssistant(stream))
+      }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  val items = projectToolActivity(sourceItems, pendingToolCalls, retainedRunId = if (stream != null && !streamLive) replyRunId else null)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -247,6 +263,59 @@ internal fun PreparedChatHistory.buildTimeline(
       },
   )
 }
+
+internal fun ChatMessage.isAssistantAnswer(finalText: String? = null): Boolean {
+  if (role != "assistant" || isSyntheticDisplay || isForwardedBoundary() || phase == "commentary") return false
+  if (phase == "final_answer") return true
+  if (content.any { it.toolActivity != null }) return false
+  return !toolUse || (finalText != null && content.singleOrNull()?.text?.trim() == finalText.trim())
+}
+
+private fun List<ChatTimelineItem>.finishedReplyIndex(
+  historyStart: Int,
+  prompt: ChatMessage?,
+  runId: String?,
+): Int {
+  val sendKey = prompt?.idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
+  var endOfTurn = historyStart
+  var fallback = historyStart
+  var unanswered = prompt == null
+  for (index in historyStart until size) {
+    val item = this[index]
+    if (runId != null && item.continuesRun(runId)) return endOfTurn
+    val startsTurn = item.startsTurn()
+    val compaction = item is ChatTimelineItem.SystemDivider && item.kind == SystemDividerKind.Compaction
+    val message = (item as? ChatTimelineItem.Message)?.message
+    if (message?.role == "user") {
+      val sameSend = sendKey != null && message.idempotencyKey?.trim() == sendKey
+      if (unanswered) fallback = index + 1
+      if (message.id == prompt?.id || sameSend) fallback = endOfTurn
+    } else if (message?.isAssistantAnswer() == true || (startsTurn && !compaction)) {
+      unanswered = false
+    }
+    if (startsTurn) endOfTurn = index + 1
+  }
+  return fallback
+}
+
+private fun ChatTimelineItem.continuesRun(runId: String): Boolean =
+  when (this) {
+    is ChatTimelineItem.Message -> {
+      when (message.role) {
+        "user" -> (message.steerTargetRunId ?: message.runId) == runId
+        "assistant" -> !message.isForwardedBoundary() && (message.runId ?: knownRunIds.singleOrNull()) == runId
+        else -> false
+      }
+    }
+
+    is ChatTimelineItem.ToolActivity -> {
+      runId in knownRunIds
+    }
+
+    else -> {
+      false
+    }
+  }
 
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =

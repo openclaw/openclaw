@@ -14,10 +14,122 @@ import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatTimelineTest {
+  @Test
+  fun toolPreambleDoesNotReplaceTheFinishedReply() {
+    val answer = "Take the train."
+    val preamble = textMessage("work", "assistant", "Checking trains.").copy(runId = "a", toolUse = true)
+    assertFalse(preamble.isAssistantAnswer(answer))
+    assertTrue(preamble.copy(phase = "final_answer").isAssistantAnswer(answer))
+    assertFalse(preamble.isAssistantAnswer())
+    assertTrue(preamble.isAssistantAnswer(finalText = "Checking trains."))
+    assertFalse(preamble.copy(phase = "commentary").isAssistantAnswer("Checking trains."))
+  }
+
+  @Test
+  fun restoredReplyStaysWithItsProgressWhenThePromptIsOutsideThePage() {
+    val progress = textMessage("work", "assistant", "Checking trains").copy(phase = "commentary", runId = "run-a")
+    val next = textMessage("b", "user", "Tickets").copy(runId = "run-b")
+
+    fun order(
+      rows: List<ChatMessage>,
+      prompt: ChatMessage? = null,
+    ): List<String> {
+      val history = prepareChatHistory(rows, "agent:main:reader", mainSessionKey = "main")
+      val timeline = history.buildTimeline(1, emptyList(), "Take the train", activeRunId = "run-b", streamLive = false, replyPrompt = prompt, replyRunId = "run-a")
+      return timeline.items.asReversed().map(::chatTimelineItemKey)
+    }
+
+    val expected = listOf("message:work", "stream", "message:b", "thinking")
+    assertEquals(expected, order(listOf(progress, next)))
+    assertEquals(expected, order(listOf(progress, next), prompt = next))
+    val original = textMessage("a", "user", "Route").copy(runId = "run-a")
+    assertEquals(listOf("message:a", "stream", "message:b", "thinking"), order(listOf(original, next)))
+    val page = prepareChatHistory(listOf(next), "agent:main:reader", mainSessionKey = "main")
+    val restoredPrompt = page.promptForReply("run-a", "run-a")
+    assertEquals(null, restoredPrompt)
+    assertEquals(listOf("stream", "message:b", "thinking"), order(listOf(next), restoredPrompt))
+    val old = textMessage("old", "assistant", "Earlier answer")
+    assertEquals(listOf("message:a", "message:old", "stream", "message:b", "thinking"), order(listOf(original.copy(runId = "old"), old, next)))
+    val work = textMessage("lookup", "assistant", "Checking ticket prices").copy(runId = "run-b", toolUse = true)
+    assertEquals(listOf("stream", "message:b", "message:lookup", "thinking"), order(listOf(next, work)))
+    val earlier = listOf(original.copy(runId = "old"), old)
+    val commentary = work.copy(toolUse = false, phase = "commentary")
+    assertEquals(listOf("message:a", "message:old", "stream", "message:b", "message:lookup", "thinking"), order(earlier + next + commentary))
+    assertEquals(listOf("message:b", "message:lookup", "stream", "thinking"), order(listOf(next, work.copy(toolUse = false, phase = "final_answer"))))
+    val divider = textMessage("divider", "system", "Compaction").copy(transcriptMarker = ChatTranscriptMarker("compaction", "saved"))
+    assertEquals(listOf("stream", "message:b", "divider:compaction:saved", "message:lookup", "thinking"), order(listOf(next, divider, work)))
+    assertEquals(listOf("stream", "thinking"), order(emptyList()))
+  }
+
+  @Test
+  fun finishedReplyFollowsItsRunAcrossCompaction() {
+    val prompt = textMessage("a", "user", "Route").copy(runId = "run-a")
+    val divider = textMessage("divider", "system", "Compaction").copy(transcriptMarker = ChatTranscriptMarker("compaction", "saved"))
+    val progress = textMessage("work", "assistant", "Checking trains").copy(phase = "commentary", runId = "run-a")
+    val next = textMessage("b", "user", "Tickets").copy(runId = "run-b")
+
+    fun order(work: ChatMessage): List<String> {
+      val history = prepareChatHistory(listOf(prompt, divider, work, next), "agent:main:reader", mainSessionKey = "main")
+      val timeline = history.buildTimeline(0, emptyList(), "Take the train", streamLive = false, replyPrompt = prompt, replyRunId = "run-a")
+      return timeline.items.asReversed().map(::chatTimelineItemKey)
+    }
+
+    assertEquals(listOf("message:a", "divider:compaction:saved", "message:work", "stream", "message:b"), order(progress))
+    assertEquals(listOf("message:a", "stream", "divider:compaction:saved", "message:work", "message:b"), order(progress.copy(runId = "run-b")))
+    val call = ChatToolActivity("lookup", "read", null, "Timetable", false)
+    val tool = ChatMessage("tool", "toolresult", listOf(ChatMessageContent(type = "toolResult", toolActivity = call)), 1, runId = "run-a")
+    assertEquals(listOf("message:a", "divider:compaction:saved", "tools:divider", "stream", "message:b"), order(tool))
+  }
+
+  @Test
+  fun finishedReplyFollowsSteeringAndItsWorkButPrecedesAnotherRun() {
+    val prompt = textMessage("a", "user", "Route").copy(runId = "run-a")
+    val messages =
+      listOf(
+        prompt,
+        textMessage("work", "assistant", "Checking the timetable").copy(phase = "commentary"),
+        textMessage("steer", "user", "Avoid ferries").copy(steerTargetRunId = "run-a"),
+        textMessage("continued", "assistant", "Checking trains").copy(phase = "commentary"),
+        textMessage("b", "user", "Tickets").copy(runId = "run-b"),
+        textMessage("other", "user", "Two adults").copy(steerTargetRunId = "run-b"),
+      )
+    val history = prepareChatHistory(messages, "agent:main:reader", mainSessionKey = "main")
+    val timeline = history.buildTimeline(1, emptyList(), "Take the train", activeRunId = "run-b", streamLive = false, replyPrompt = prompt, replyRunId = "run-a")
+    assertEquals(
+      listOf("message:a", "message:work", "message:steer", "message:continued", "stream", "message:b", "message:other", "thinking"),
+      timeline.items.asReversed().map(::chatTimelineItemKey),
+    )
+  }
+
+  @Test
+  fun finishedReplyFollowsItsProgressAndPrecedesTheNextTurn() {
+    val messages =
+      listOf(
+        textMessage("a", "user", "Route").copy(idempotencyKey = "send-a"),
+        textMessage("work", "assistant", "Checking the timetable").copy(phase = "commentary"),
+        textMessage("b", "user", "Tickets").copy(entryId = "send-a"),
+        textMessage("c", "user", "Times"),
+      )
+    val history = prepareChatHistory(messages, "agent:main:reader", mainSessionKey = "main")
+    val local = messages.first().copy(id = "optimistic")
+    val timeline = history.buildTimeline(1, emptyList(), "Take the ferry", streamLive = false, replyPrompt = local)
+    assertEquals(
+      listOf("a", "work", "Take the ferry", "b", "c"),
+      timeline.items.asReversed().mapNotNull {
+        when (it) {
+          is ChatTimelineItem.Message -> it.message.id
+          is ChatTimelineItem.StreamingAssistant -> it.text
+          else -> null
+        }
+      },
+    )
+  }
+
   @Test
   fun preparedQuietHistoryKeepsRawDetailsAndUnknownOutcomes() {
     val quiet = ChatToolActivity("wait", "process", "action: poll", "raw result", false)

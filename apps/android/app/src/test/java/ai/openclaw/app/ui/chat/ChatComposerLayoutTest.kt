@@ -1037,6 +1037,225 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun followingReaderKeepsFinishedReplyUntilHistoryArrives() = checkFollowingReply()
+
+  @Test
+  fun finishedReplyReturnsAfterABlankSnapshot() = checkFollowingReply(ReplyOverlap.Blank)
+
+  @Test
+  fun finishedReplySurvivesTheSavedPromptReplacingItsLocalRow() = checkFollowingReply(ReplyOverlap.Prompt)
+
+  @Test
+  fun finishedReplySurvivesAToolPreamble() = checkFollowingReply(ReplyOverlap.ToolPreamble)
+
+  @Test
+  fun savedReplyReplacesPreviewWhileTheFinalReadIsPending() = checkFollowingReply(ReplyOverlap.Saved)
+
+  @Test
+  fun finishedReplyStaysAboveAnAcceptedFollowUpBeforeItStreams() = checkFollowingReply(ReplyOverlap.FollowUp)
+
+  @Test
+  fun finishedReplyLeavesTheHelperWaitVisible() = checkFollowingReply(ReplyOverlap.Helper)
+
+  @Test
+  fun lifecycleEndKeepsReplyUntilFinalHistory() = checkFollowingReply(ReplyOverlap.Lifecycle)
+
+  @Test
+  fun matchingToolPreambleCannotReplaceLongerFinalText() = checkFollowingReply(ReplyOverlap.Matching)
+
+  private enum class ReplyOverlap { None, Lifecycle, Matching, Blank, Prompt, ToolPreamble, Saved, FollowUp, Helper }
+
+  private fun checkFollowingReply(overlap: ReplyOverlap = ReplyOverlap.None) {
+    selectReaderGateway()
+    val prompt = "When is the last ferry?"
+    val reply = "The last ferry leaves at sunset."
+    val saved = "$reply Meet at pier four."
+    val cursor = overlap == ReplyOverlap.Prompt || overlap == ReplyOverlap.ToolPreamble || overlap == ReplyOverlap.Matching
+    val finished = AtomicReference<String?>()
+    val delayed = CompletableDeferred<JsonObject>()
+    val release = CompletableDeferred<Unit>()
+    withReaderHistory(
+      assistantCount = 12,
+      historyReply = { history ->
+        val run = finished.get()
+        if (run == null) {
+          if (cursor) JsonObject(history + ("deltaCursor" to JsonPrimitive("reader-cursor"))) else history
+        } else {
+          val turn =
+            Json.parseToJsonElement(
+              """[{"role":"user","runId":"$run","idempotencyKey":"$run:user","content":"$prompt"},{"role":"assistant","runId":"$run","content":"$saved"}]""",
+            )
+          val snapshot = JsonObject(history + ("messages" to JsonArray(history.getValue("messages").jsonArray + turn.jsonArray.toList())))
+          if (delayed.complete(snapshot)) release.await()
+          snapshot
+        }
+      },
+    ) { model ->
+      fun send(text: String): String {
+        val job = AtomicReference<Job?>()
+        val owner = model.captureChatShareOwner()
+        lateinit var id: String
+        withChatSendRequests(onSendJob = job::set) { requests ->
+          composerEditor().performTextReplacement(text)
+          composeRule.onNodeWithContentDescription(nativeString("Send")).assertIsEnabled().performClick()
+          awaitChatSendSettlement(model, owner, job, requests)
+          val request = requests.single()
+          id = request.getValue("idempotencyKey").jsonPrimitive.content
+        }
+        return id
+      }
+
+      val session = model.chatSessionKey.value
+      val run = send(prompt)
+      val preview = composeRule.onNodeWithText(reply, useUnmergedTree = true)
+      val waiting = composeRule.onNodeWithText(nativeString("Waiting for subagents"))
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 1, reply, reply))
+        if (overlap == ReplyOverlap.Helper) {
+          controller.handleGatewayEvent("sessions.changed", """{"reason":"swarm","session":{"key":"$session","hasActiveSubagentRun":true,"subagentRunState":"active"}}""")
+        }
+      }
+      preview.assertIsDisplayed()
+      waiting.assertDoesNotExist()
+      var seq = 2
+      if (overlap == ReplyOverlap.Lifecycle) {
+        composeRule.runOnIdle {
+          controller.handleGatewayEvent("agent", """{"sessionKey":"$session","runId":"$run","seq":2,"stream":"lifecycle","data":{"phase":"end"}}""")
+        }
+        composeRule.waitForIdle()
+        assertEquals(null, model.chatStreamingAssistant.value)
+        preview.assertIsDisplayed()
+      }
+      if (overlap == ReplyOverlap.Blank) {
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, seq++, "", "")) }
+        preview.assertDoesNotExist()
+      }
+      try {
+        if (cursor) {
+          val local = model.chatMessages.value.single { it.idempotencyKey == "$run:user" }
+          val entryId = if (overlap == ReplyOverlap.Prompt) "saved-prompt" else "preamble"
+          val message =
+            if (overlap == ReplyOverlap.Prompt) {
+              """{"role":"user","idempotencyKey":"$run:user","content":"$prompt","__openclaw":{"id":"$entryId","runId":"$run"}}"""
+            } else {
+              """{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"${if (overlap == ReplyOverlap.Matching) reply else "Checking the timetable."}"}],"__openclaw":{"id":"$entryId","runId":"$run"}}"""
+            }
+          withTranscriptHistory("""{"sessionId":"reader-history","kind":"delta","deltaCursor":"reader-next","messages":[]}""") {
+            composeRule.runOnIdle {
+              controller.handleGatewayEvent("session.message", """{"sessionKey":"$session","agentId":"main","messageId":"$entryId","message":$message}""")
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+              composeRule.runOnIdle { model.chatMessages.value.any { it.entryId == entryId } }
+            }
+          }
+          if (overlap == ReplyOverlap.Prompt) {
+            val canonical = model.chatMessages.value.single { it.idempotencyKey == local.idempotencyKey }
+            assertTrue("The saved prompt replaced the local row", canonical.id != local.id)
+          }
+          if (overlap != ReplyOverlap.Matching) preview.assertIsDisplayed()
+        }
+        composeRule.runOnIdle {
+          finished.set(run)
+          controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, seq, assistantText = if (overlap == ReplyOverlap.Matching) saved else reply))
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+          composeRule.runOnIdle { delayed.isCompleted && model.chatStreamingAssistant.value == null && model.chatRefreshingReplies.value.any { it.run.runId == run } }
+        }
+        composeRule.mainClock.advanceTimeBy(3_000)
+        when (overlap) {
+          ReplyOverlap.Matching -> {
+            composeRule.onNodeWithText(saved, useUnmergedTree = true).assertIsDisplayed()
+          }
+
+          ReplyOverlap.None, ReplyOverlap.Lifecycle, ReplyOverlap.Blank, ReplyOverlap.Prompt, ReplyOverlap.ToolPreamble -> {
+            preview.assertIsDisplayed()
+          }
+
+          ReplyOverlap.Helper -> {
+            waiting.assertIsDisplayed()
+            preview.assertIsDisplayed()
+          }
+
+          ReplyOverlap.FollowUp -> {
+            val next = "Where can I buy tickets?"
+            val nextRun = send(next)
+            composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatSelectedActiveRunPresentation.value.runId == nextRun } }
+            assertEquals(null, model.chatStreamingAssistant.value)
+            preview.assertIsDisplayed()
+            assertReaderMessageVisible("You", next)
+            assertTrue("The first answer must stay above the follow-up", readerMarkerBounds(reply).bottom <= readerMarkerBounds(next, "You").top)
+            composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, nextRun, 1, "", "")) }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+              composeRule.runOnIdle {
+                val update = model.chatStreamingAssistant.value
+                update != null && update.owner?.runId == nextRun && update.text.isBlank()
+              }
+            }
+            preview.assertIsDisplayed()
+            assertTrue("A blank update must not move the first answer", readerMarkerBounds(reply).bottom <= readerMarkerBounds(next, "You").top)
+            val second = "At the ticket office."
+            composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, nextRun, 2, second, second)) }
+            composeRule.onNodeWithText(second, useUnmergedTree = true).assertIsDisplayed()
+            preview.assertDoesNotExist()
+          }
+
+          ReplyOverlap.Saved -> {
+            preview.assertIsDisplayed()
+            receiveSavedReply(model, saved, runBlocking { delayed.await() })
+            composeRule.onNodeWithText(saved, useUnmergedTree = true).assertIsDisplayed()
+            preview.assertDoesNotExist()
+          }
+        }
+        assertTrue("The terminal read is still pending", model.chatRefreshingReplies.value.any { it.run.runId == run })
+      } finally {
+        release.complete(Unit)
+      }
+      composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatRefreshingReplies.value.none { it.run.runId == run } } }
+      composeRule.onNodeWithText(saved, useUnmergedTree = true).assertIsDisplayed()
+      preview.assertDoesNotExist()
+    }
+  }
+
+  private fun receiveSavedReply(
+    model: MainViewModel,
+    saved: String,
+    snapshot: JsonObject,
+  ) {
+    withTranscriptHistory(snapshot.toString()) {
+      val message = snapshot.getValue("messages").jsonArray.last()
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent("session.message", """{"sessionKey":"${model.chatSessionKey.value}","agentId":"main","messageId":"saved","message":$message}""")
+      }
+      composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.role == "assistant" && it.content.any { part -> part.text == saved } } } }
+    }
+  }
+
+  private fun withTranscriptHistory(
+    history: String,
+    assertions: () -> Unit,
+  ) {
+    val original = ReflectionHelpers.getField<(ChatCacheScope?) -> GatewaySession.RequestLease?>(controller, "captureRequestLease")
+    val capture: (ChatCacheScope?) -> GatewaySession.RequestLease? = { scope ->
+      original(scope)?.let { lease ->
+        GatewaySession.RequestLease(endpointStableId = lease.endpointStableId) { method, params, timeout, withEnqueue ->
+          if (method == "chat.history") {
+            withEnqueue {}
+            history
+          } else {
+            lease.request(method, params, timeout, withEnqueue)
+          }
+        }
+      }
+    }
+    try {
+      ReflectionHelpers.setField(controller, "captureRequestLease", capture)
+      assertions()
+    } finally {
+      ReflectionHelpers.setField(controller, "captureRequestLease", original)
+    }
+  }
+
+  @Test
   fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
 
   @Test

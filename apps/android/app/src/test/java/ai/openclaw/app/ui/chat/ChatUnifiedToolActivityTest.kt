@@ -250,6 +250,39 @@ class ChatUnifiedToolActivityTest {
     assertTrue(bridge.update("next-turn", emptyList()).isEmpty())
   }
 
+  @Test fun retainedReplyStaysBetweenItsToolAndTheWaitingIndicator() {
+    val prompt = user.copy(runId = "run")
+    val history = prepareChatHistory(listOf(prompt), "agent:main:reader", "main")
+    val bridge = LiveToolActivityBridge()
+    val live = history.buildTimeline(1, bridge.update(history.toolScope, listOf(first)), "Done", subagentRunning = true)
+    val key = chatTimelineItemKey(live.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single())
+    val retired = bridge.update(history.toolScope, emptyList())
+    val gap = history.buildTimeline(0, retired, "Done", subagentRunning = true, streamLive = false, replyPrompt = prompt, replyRunId = "run")
+    assertEquals(listOf("message:user", key, "stream", "subagent-wait"), gap.items.asReversed().map(::chatTimelineItemKey))
+
+    val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
+    val saved = prepareChatHistory(listOf(prompt, result("read"), answer), "agent:main:reader", "main")
+    val timeline = saved.buildTimeline(0, retired, null, subagentRunning = true)
+    assertEquals(listOf("message:user", key, "message:answer", "subagent-wait"), timeline.items.asReversed().map(::chatTimelineItemKey))
+    val other = history.buildTimeline(1, retired, "Done", activeRunId = "other", streamLive = false, replyPrompt = prompt, replyRunId = "run")
+    assertEquals(listOf("message:user", key, "stream", "thinking"), other.items.asReversed().map(::chatTimelineItemKey))
+  }
+
+  @Test fun successorToolStaysAfterTheRetainedAnswer() {
+    val prompt = user.copy(runId = "run")
+    val history = prepareChatHistory(listOf(prompt), "agent:main:reader", "main")
+    val next = second.copy(runId = "other")
+    val timeline = history.buildTimeline(1, listOf(next), "Done", activeRunId = "other", streamLive = false, replyPrompt = prompt, replyRunId = "run")
+    val tool = timeline.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(listOf("message:user", "stream", chatTimelineItemKey(tool), "thinking"), timeline.items.asReversed().map(::chatTimelineItemKey))
+    val calls = listOf(first.copy(isComplete = true), next)
+    val overlap = history.buildTimeline(1, calls, "Done", activeRunId = "other", streamLive = false, replyPrompt = prompt, replyRunId = "run")
+    val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
+    val saved = this.timeline(listOf(prompt, result("read"), answer), calls)
+    assertEquals(listOf("user", "run:read", "other:exec"), displayOrder(overlap))
+    assertEquals(toolKeys(saved), toolKeys(overlap))
+  }
+
   @Test fun completedWorkDoesNotReappearAsALiveDuplicate() {
     val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
     val rows = timeline(listOf(user, result("read"), answer), listOf(first.copy(isComplete = true)), runs = 0).items

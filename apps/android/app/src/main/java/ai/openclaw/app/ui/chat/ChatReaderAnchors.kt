@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.REPLY_HANDOFF_TIMEOUT_MS
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,8 +32,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
-
-private const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
 
 internal class ChatReaderAnchors(
   val listState: LazyListState?,
@@ -92,21 +91,23 @@ internal class ChatReaderAnchors(
       return stream
     }
     val paused = reading?.takeIf { it.point.row.key == chatTimelineItemKey(ChatTimelineItem.StreamingAssistant(last.text)) }
-    if (paused == null || (stream != null && stream.owner?.owner != owner)) {
+    if (paused == null && stream?.owner?.owner == owner && stream.readerKey == last.readerKey) return stream
+    val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
+    val awaitingHistory = refresh != null && live == null
+    if ((paused == null && !awaitingHistory) || (stream != null && stream.owner?.owner != owner)) {
       SideEffect { held = live }
       return stream
     }
-    val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
     val run = refresh?.run ?: stream?.takeIf { it.readerKey == last.readerKey }?.owner ?: checkNotNull(last.owner)
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
-        item.takeIf { message.role == "assistant" && message.runId == run.runId && !message.isSyntheticDisplay && message.phase != "commentary" }
+        item.takeIf { message.runId == run.runId && message.isAssistantAnswer(refresh?.finalText) }
       }
     if (saved != null) {
       SideEffect {
         held = live
-        if (reading === paused) {
+        if (paused != null && reading === paused) {
           val position = paused.bookmark(saved)
           clearReading()
           pendingReply = position
@@ -120,8 +121,9 @@ internal class ChatReaderAnchors(
         held = null
       }
     }
-    if (last.owner == run) return last
-    val acknowledged = last.copy(owner = run)
+    val text = if (paused == null) refresh?.finalText ?: last.text else last.text
+    if (last.owner == run && text == last.text) return last
+    val acknowledged = last.copy(owner = run, text = text)
     SideEffect { held = acknowledged }
     return acknowledged
   }
