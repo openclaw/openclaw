@@ -342,14 +342,26 @@ with its locked TypeScript 6.0.3. Check the unmodified build against npm first.
 The patch SHA-256 is
 `c0736bab6153d8f02386a00cc4f81007f61df30e7ac7bdfcb6a71da6f2c7fecf`.
 
-Track [upstream support for a native entry and per-responder logging](https://github.com/homebridge/ciao/issues/87).
-Remove the patch and its registration when Ciao supports both, preserves
-rename events across probe retries, and passes
-`extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts`
-without it. Verify shutdown during binding, logger isolation, default pooling,
-a failed broadcast after a conflict, and TXT entries at and above the limit.
-Both the root and Bonjour packages
-bundle Ciao so installed artifacts retain the same behavior as source installs.
+[Ciao 1.4.3-beta.1](https://github.com/homebridge/ciao/pull/90) drops
+`source-map-support` and remembers pending renames across failed probes.
+It still excludes Node 27 and logs to `console`. Once a release covers
+OpenClaw’s Node range, preserves process hooks on import and supports
+[per-responder logging](https://github.com/homebridge/ciao/issues/87),
+Bonjour and its tests can import `@homebridge/ciao` directly.
+
+The beta handles service names and hostnames independently. In
+`extensions/bonjour/src/advertiser.test.ts`, duplicating `Studio` alone
+no longer triggers a hostname change. Give two services on the same
+responder the same hostname but different address records. Fail a probe
+broadcast after the rename. On retry, verify one `hostname-change` event
+and check that the announced `lanHost` TXT value matches the SRV target
+without its final dot.
+
+Remove the patch and its registration only after that suite and
+`extensions/bonjour/src/ciao-runtime.test.ts` pass on the unpatched release.
+Verify shutdown during binding, logger isolation, default pooling and TXT
+entries at and above the limit. Both the root and Bonjour packages bundle
+Ciao so installed artifacts retain the same behavior as source installs.
 
 `proper-lockfile@4.1.2` protects Crabline recorder writes and the CLI ready file.
 The patch uses native `node:fs` and installs exit and signal listeners only while

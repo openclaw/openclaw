@@ -54,6 +54,9 @@ extension OpenClawChatSQLiteTranscriptCache {
                     agentID: normalizedAgentID,
                     messages: records)
             }
+            #if os(iOS)
+            try? await self.discardRecentPage(sessionKey: sessionKey, agentID: agentID, scope: nil)
+            #endif
         } catch {
             cacheLogger.error("gateway transcript cache write failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -115,6 +118,9 @@ extension OpenClawChatSQLiteTranscriptCache {
                     existingRows: rows,
                     insertion: insertion)
             }
+            #if os(iOS)
+            try? await self.discardRecentPage(sessionKey: sessionKey, agentID: agentID, scope: nil)
+            #endif
         } catch {
             cacheLogger.error("gateway transcript cache merge failed: \(error.localizedDescription, privacy: .public)")
         }

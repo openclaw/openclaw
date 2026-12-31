@@ -83,7 +83,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Multiple Gateways
 
-**Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
+**Settings → Gateway** shows the selected Gateway first, with its status and **Reconnect** below the address. Only this Gateway receives device commands. Under **Other Gateways**, tap a name to switch or choose **Keep connected** from its menu for an operator session.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
 - The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
@@ -131,11 +131,11 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
-- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand or down to return. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
+- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. Context is copied on your first send, through the last completed reply; closing unsent creates nothing. Reopening returns to the latest; tap its title to switch. Side chats use normal session permissions and stay in Sessions unless archived. Incognito starts on open, in memory.
 - **Offline outbox**: unsent messages, new chats included, wait above the composer (hold to **Delete**). On reconnect, up to 50 per Gateway send in order. They expire after 48 hours. **Forget** and **Reset Onboarding** clear them.
 - **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
-- **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
+- **Message actions**: hold for **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
 - **Code and diagrams**: tap a long code block or large `mermaid` diagram to open it. Diagrams zoom, and JSON has a tree view.
@@ -162,11 +162,11 @@ Add images via Photos, Camera, Files, paste, sharing, or drag screenshot preview
 
 ### Reactions
 
-Tap the reaction pill to toggle yours, or choose **Add Reaction** from the long-press menu. Controls follow operator scopes and session sharing. See [Reactions](/concepts/multi-user#reactions).
+Hold a saved message. Tap an emoji above it to toggle it, or **+** for more. Tap the pill for names. [Reaction permissions](/concepts/multi-user#reactions).
 
 ## Sessions
 
-The sidebar lists up to 15 recent top-level chats plus pinned chats. Recent transcripts stay readable offline.
+The sidebar lists 15 recent chats plus pins. Eligible chats can preload for offline reading.
 
 Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat after it stops, choose **Chat actions** (•••) → **Archive**.
 
@@ -199,7 +199,7 @@ The sidebar opens these Gateway pages in the embedded Dashboard. They need a con
 | Skill Workshop      | `/skills/workshop`  |
 | Instances           | `/settings/devices` |
 
-If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
+If Desktop, Terminal, or a Dashboard page stalls, wait or tap **Reload**. Plain-text and JSON errors show the HTTP status and a retry button. An upgrade banner means the Gateway doesn't support the iOS app.
 
 ## Share extension
 

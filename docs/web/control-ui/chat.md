@@ -63,7 +63,7 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 | `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                                   |
 | `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                                |
 | `/clear`                          | Clears the conversation.                                                                                                                                                 |
-| `/new`                            | Opens a separate chat, even from the main session, and sends text after it with any files. Confirming **Reset conversation?** resets this chat and keeps your dashboard. |
+| `/new`                            | Opens a new chat, even from the main session. Sends your message with any quote and files. Confirming **Reset conversation?** resets this chat and keeps your dashboard. |
 | `/reset`                          | Resets the current session in place.                                                                                                                                     |
 | `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                           |
 | `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                                          |
@@ -392,11 +392,13 @@ Omit `channel` and `target` to reply to the current conversation.
 
 ## Side chat
 
-Open Side chat with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. Use `/btw` or `/side` to send a question, an image, or both. If sending fails, the main chat keeps your draft and image.
+Open with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. `/btw` and `/side` send questions, quotes, and files. Recordings require main chat.
 
-Side chat copies the agent's current context, through the last completed reply if it is busy, as background for your question. Messages that a compaction or reset dropped [usually stay](/reference/session-management-compaction/schema#forks) in the original chat, which keeps its draft and never sees the side exchange. Select **Show context** to read the copy.
+Skill warning? Choose **Cancel reply** and resend. Failed file sends keep your draft in main chat. Edit rejected text in Side chat if it opened.
 
-Sent side chats stay in the sidebar after closing. Empty ones from wide, non-incognito chats start on first send.
+**Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
+
+Sent chats stay in the sidebar. The latest reopens; switch in its header. Empty ones from wide, non-incognito chats start on first send.
 
 ### Session headline
 

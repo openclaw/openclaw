@@ -18,7 +18,7 @@ const ACKNOWLEDGMENT_REQUIRED_NOTE =
   "A user message arrived during this turn and has no visible reply yet. This call did not end your turn. Send the user a short reply with the message tool, or call sessions_yield again with a brief acknowledgment.";
 
 const EXEC_EXITED_MESSAGE =
-  "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
+  "Your background command already exited. This call did not end your turn. Use the results and continue. If you still need to wait for a child or another command, call sessions_yield again.";
 
 export type SessionsYieldRuntimeClaim =
   | boolean
@@ -118,7 +118,7 @@ const SessionsYieldToolSchema = Type.Object({
   acknowledgment: Type.Optional(
     Type.String({
       description:
-        "Optional brief waiting status shown to the user as your message; put answers in normal assistant text. With waitFor, also the task pause notice. Not an inter-session message.",
+        "Optional brief waiting status shown to the user (never a blocking question); put answers in normal assistant text. With waitFor, also the pause notice. Not an inter-session message.",
     }),
   ),
 });
@@ -147,7 +147,7 @@ export function createSessionsYieldTool(opts?: {
     catalogMode: "direct-only",
     async: false,
     description:
-      "End this turn only to await registered child completions or wake-armed background commands (their exit resumes this session). If nothing can resume you, reply to the user now; this tool will keep your turn open. Return completed work normally. Does not message other sessions." +
+      "End this turn only to await already-started child or wake-armed background-command exits (call in a subsequent tool batch, never alongside exec/sessions_spawn). If nothing can resume you, reply now; this tool keeps your turn open. Return completed work normally. Does not message other sessions." +
       (opts?.orchestrator
         ? ""
         : ' Omit waitFor when yielding for your own children. Set waitFor:"message" only for an active subagent task waiting for its requester, not a new human conversation in a kept child session.') +

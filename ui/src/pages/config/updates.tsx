@@ -852,12 +852,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     if (install.kind === "host") {
       return install.owner?.displayName ?? t("updates.installKind.host");
     }
-    return install.kind === "git"
-      ? t("updates.history.facts.installedOn", {
-          kind: t("updates.installKind.git"),
-          branch: branch(),
-        })
-      : t(`updates.installKind.${install.kind}`);
+    return t(`updates.installKind.${install.kind}`);
   };
 
   return (
