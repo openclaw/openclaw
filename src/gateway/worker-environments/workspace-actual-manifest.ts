@@ -347,7 +347,6 @@ export async function scanActualWorkspaceManifest(
     onEntry: (entry: ActualWorkspaceNode, identity?: string, reusable?: boolean) => void;
     legacyDerivedEligibilitySubset?: LegacyDerivedEligibilitySubset;
     unchangedProbe?: boolean;
-    probeDirectories?: Map<string, string[]>;
     disableParallelHash?: boolean;
     btrfsSnapshot?: boolean;
     loadGitIgnore?: () => Promise<NonNullable<ActualWorkspaceManifestOptions["gitIgnore"]>>;
@@ -623,13 +622,8 @@ export async function scanActualWorkspaceManifest(
     }
     return (await addLeaf(relative, absolute, stats)) ? "included" : "absent";
   };
-  const directoryKey = (stats: BigIntStats) =>
-    workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs)
-      ? workspaceStatIdentity("gateway", stats)
-      : undefined;
   const walk = async (
     relativeDirectory: string,
-    directoryIdentity?: string,
   ): Promise<{ hasDerivedEntry: boolean; included: boolean }> => {
     const absoluteDirectory = relativeDirectory ? absolutePath(relativeDirectory) : root;
     let hasDerivedEntry = false;
@@ -637,9 +631,6 @@ export async function scanActualWorkspaceManifest(
     const batch: string[] = [];
     const scanBatch = async () => {
       const directories: Array<string | undefined> = [];
-      const identities: Array<string | undefined> | undefined = params.probeDirectories
-        ? []
-        : undefined;
       await runScans(0, batch.length, async (index) => {
         const relative = batch[index]!;
         if (await isExcluded(relative)) {
@@ -655,9 +646,6 @@ export async function scanActualWorkspaceManifest(
             });
           }
           directories[index] = relative;
-          if (identities) {
-            identities[index] = directoryKey(stats);
-          }
         } else if (stats.isFile() && (await params.skipFile?.(relative))) {
           hasDerivedEntry = true;
         } else {
@@ -665,12 +653,11 @@ export async function scanActualWorkspaceManifest(
           await addLeaf(relative, absolute, stats);
         }
       });
-      for (let index = 0; index < directories.length; index++) {
-        const relative = directories[index];
+      for (const relative of directories) {
         if (relative === undefined) {
           continue;
         }
-        const child = await walk(relative, identities?.[index]);
+        const child = await walk(relative);
         if (child.included || params.preserveDirectories?.has(relative)) {
           addEntry({ path: relative, type: "directory" });
           hasNonDerivedEntry = true;
@@ -680,24 +667,16 @@ export async function scanActualWorkspaceManifest(
       }
       batch.length = 0;
     };
-    const observed = directoryIdentity
-      ? params.probeDirectories?.get(directoryIdentity)
-      : undefined;
-    const names: string[] | undefined = directoryIdentity && params.unchangedProbe ? [] : undefined;
-    const directory = observed
-      ? undefined
-      : isMainThread
-        ? await fs.opendir(absoluteDirectory)
-        : opendirSync(absoluteDirectory);
+    const directory = isMainThread
+      ? await fs.opendir(absoluteDirectory)
+      : opendirSync(absoluteDirectory);
     try {
-      for (let index = 0; ; index++) {
-        const name = directory
-          ? (isMainThread ? await directory.read() : directory.readSync())?.name
-          : observed![index];
-        if (name === undefined) {
+      for (;;) {
+        const entry = isMainThread ? await directory.read() : directory.readSync();
+        if (!entry) {
           break;
         }
-        names?.push(name);
+        const name = entry.name;
         const relative = relativeDirectory ? `${relativeDirectory}/${name}` : name;
         checkTraversal(relative);
         if (!relativeDirectory && name === ".git") {
@@ -708,14 +687,11 @@ export async function scanActualWorkspaceManifest(
           await scanBatch();
         }
       }
-      if (names && directoryIdentity) {
-        params.probeDirectories?.set(directoryIdentity, names);
-      }
     } finally {
       if (isMainThread) {
-        await directory?.close();
+        await directory.close();
       } else {
-        directory?.closeSync();
+        directory.closeSync();
       }
     }
     if (batch.length) {
@@ -758,7 +734,7 @@ export async function scanActualWorkspaceManifest(
     }
   } else {
     await runScans(0, 1, async () => {
-      await walk("", params.probeDirectories ? directoryKey(await readMetadata(root)) : undefined);
+      await walk("");
     });
   }
   // Directory entries, links and memoized files are already counted. Each

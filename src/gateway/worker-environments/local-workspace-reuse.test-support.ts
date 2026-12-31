@@ -491,6 +491,11 @@ export async function proveWarmWorkspaceProbeConflict(owner: LocalWorkspaceOwner
   await expectText(first.workspaceDir, "source.txt", "newer guest edit\n");
   await expectText(owner.worktree.path, "source.txt", "concurrent host edit\n");
   expect((await readLocalWorkspaceProjection(owner.worktree.id))?.pending_ref).toBeTruthy();
+  await writeText(owner.worktree.path, "source.txt", "original\n");
+  using recovered = await prepareSandboxCheckpointFixture(owner);
+  expect(recovered.workspaceDir).toBe(first.workspaceDir);
+  await expectText(owner.worktree.path, "source.txt", "newer guest edit\n");
+  expect((await readLocalWorkspaceProjection(owner.worktree.id))?.pending_ref).toBeNull();
 }
 
 export async function proveWarmWorkspaceConflictRecovery(owner: LocalWorkspaceOwner) {

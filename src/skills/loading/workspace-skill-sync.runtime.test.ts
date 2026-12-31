@@ -471,6 +471,7 @@ describe("syncWorkspaceSkills", () => {
     "source-deletion",
     "destination-edit",
     "destination-deletion",
+    "destination-case",
     "destination-ignored",
     "symlink",
     "manifest",
@@ -497,6 +498,8 @@ describe("syncWorkspaceSkills", () => {
       await fs.writeFile(targetResource, "edited");
     } else if (change === "destination-deletion") {
       await fs.rm(skillPath(target, "alpha"), { recursive: true });
+    } else if (change === "destination-case") {
+      await fs.rename(skillPath(target, "alpha"), skillPath(target, "Alpha"));
     } else if (change === "destination-ignored") {
       await writeFiles(skillPath(target, "alpha"), { "node_modules/pkg/index.js": "stale" });
     } else if (change === "symlink") {
@@ -542,6 +545,10 @@ describe("syncWorkspaceSkills", () => {
       );
       expect(usage.map((entry) => entry.skillName)).toEqual(["alpha", "beta"]);
       expect(await readText(skillPath(target, "beta", "SKILL.md"))).toContain("beta skill");
+      if (change === "destination-case") {
+        expect(await fs.readdir(skillPath(target))).toContain("alpha");
+        expect(await readText(skillPath(target, "alpha", "SKILL.md"))).toContain("alpha skill");
+      }
       if (change === "source-deletion") {
         expect(await exists(targetResource)).toBe(false);
       } else {
@@ -778,15 +785,12 @@ describe("syncWorkspaceSkills", () => {
         skillsSnapshot: await buildSnapshot(source, { skillFilter, snapshotVersion }),
       });
     await selected(["alpha", "beta"]);
-    const unchanged = skillPath(target, "alpha", "SKILL.md");
-    const before = await fs.stat(unchanged);
+    const preservedMarker = skillPath(target, "alpha", "preserved.txt");
+    await fs.writeFile(preservedMarker, "preserved");
 
     await selected(["alpha", "gamma"]);
-    const after = await fs.stat(unchanged);
-    expect({ ino: after.ino, mtime: after.mtimeMs }).toEqual({
-      ino: before.ino,
-      mtime: before.mtimeMs,
-    });
+    expect(await readText(preservedMarker)).toBe("preserved");
+    expect(await readText(skillPath(target, "alpha", "SKILL.md"))).toContain("alpha skill");
     expect(await exists(skillPath(target, "beta"))).toBe(false);
     expect(await exists(skillPath(target, "gamma", "SKILL.md"))).toBe(true);
   });

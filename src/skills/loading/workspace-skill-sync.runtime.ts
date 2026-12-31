@@ -400,6 +400,9 @@ export async function syncWorkspaceSkills(params: {
         ? cachedUsage.manifest
         : undefined;
     syncedSkillsUsageCache.delete(targetSkillsDir);
+    phases.mark("attempt.setup.sandbox.layout.skills_sync.target_scan");
+    const children = new Set(await fsp.readdir(targetSkillsDir));
+    assertCurrent?.();
     const sourceFingerprints = new Map<string, string>();
     const trees: Record<string, SyncedSkillTreeFingerprint> = {};
     const preservedDestinations = new Set<string>(
@@ -408,6 +411,7 @@ export async function syncWorkspaceSkills(params: {
         : plans.flatMap((plan) => {
             const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;
             return destination &&
+              children.has(destination) &&
               previousManifest.skillRootsFingerprint === skillRootsFingerprint &&
               previousManifest.destinations[plan.identity] === destination &&
               previousManifest.skillsVersion === skillsVersion &&
@@ -434,6 +438,7 @@ export async function syncWorkspaceSkills(params: {
         const destination = path.basename(plan.destinationPath);
         const previousTree = previousFingerprint?.trees[plan.identity];
         if (
+          children.has(destination) &&
           !hasNonAsciiDestination &&
           foldedDestinationCounts.get(destination.toLowerCase()) === 1 &&
           previousFingerprint?.roots === skillRootsFingerprint &&
@@ -455,9 +460,6 @@ export async function syncWorkspaceSkills(params: {
         assertCurrent?.();
       }
     }
-    phases.mark("attempt.setup.sandbox.layout.skills_sync.target_scan");
-    const children = new Set(await fsp.readdir(targetSkillsDir));
-    assertCurrent?.();
     const incrementalDestinations = new Set(
       plans.flatMap((plan) => {
         const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;

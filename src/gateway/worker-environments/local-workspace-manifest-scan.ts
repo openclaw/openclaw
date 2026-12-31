@@ -236,7 +236,6 @@ type CanonicalInventory = {
 
 export type LocalWorkspaceScanReuse = {
   hashes: WorkspaceHashMemo;
-  directories?: Map<string, string[]>;
   inventory?: CanonicalInventory;
 };
 
@@ -716,9 +715,6 @@ export async function executeLocalWorkspaceManifestRead(
   );
   const preparedEntries: LocalWorkspacePreparedEntry[] = [];
   const existingObjects: Array<[string, string]> = [];
-  if (reuse && action.kind === "probe" && !includePaths) {
-    reuse.directories = new Map();
-  }
   const scan = () =>
     scanActualWorkspaceManifest({
       root,
@@ -769,7 +765,6 @@ export async function executeLocalWorkspaceManifestRead(
         return fingerprintScan.reuseFile(entryPath, stats);
       },
       unchangedProbe: action.kind === "probe",
-      probeDirectories: !includePaths && !capture ? reuse?.directories : undefined,
       btrfsSnapshot: capture !== undefined,
       onEntry(node, identity, reusable) {
         seen.add(node.path);
