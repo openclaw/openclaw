@@ -466,6 +466,7 @@ public enum OpenClawChatGatewayPayloadCodec {
             state: "delta",
             message: message,
             errorMessage: nil)
+        event.replace = fields["replace"]?.boolValue
         event.seq = seq
         return event
     }

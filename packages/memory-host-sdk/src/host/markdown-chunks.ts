@@ -86,7 +86,13 @@ export function createMarkdownChunker(
     if (!firstEntry || !lastEntry) {
       return;
     }
-    const text = current.map((entry) => entry.line).join("\n");
+    let text = firstEntry.line;
+    for (let i = 1; i < current.length; i += 1) {
+      const entry = current[i];
+      if (entry) {
+        text += (entry.lineNo === current[i - 1]?.lineNo ? "" : "\n") + entry.line;
+      }
+    }
     const startLine = firstEntry.lineNo;
     const endLine = lastEntry.lineNo;
     onChunk({

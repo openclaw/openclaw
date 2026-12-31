@@ -112,6 +112,7 @@ export async function handleSubagentsInfoAction(
           ? undefined
           : formatExecutionObservation(observation ?? { state: "unknown" });
 
+      const delivery = run.delivery;
       const lines = [
         "ℹ️ Subagent info",
         ...(activity && activity !== status
@@ -133,12 +134,17 @@ export async function handleSubagentsInfoAction(
         progressText ? `Progress: ${progressText}` : undefined,
         taskSummaryText ? `Task summary: ${taskSummaryText}` : undefined,
         outcomeError ? `Task error: ${outcomeError}` : undefined,
-        run.delivery ? `Delivery: ${run.delivery.status}` : undefined,
-        run.delivery?.discardReason
-          ? `Delivery disposition: ${run.delivery.discardReason}`
+        delivery
+          ? `Completion handling: ${delivery.status === "delivered" ? "settled" : delivery.status}`
           : undefined,
-        run.delivery?.discardedAt
-          ? `Delivery retired: ${formatTimestampWithAge(run.delivery.discardedAt)}`
+        delivery?.requesterDelivery?.state === "consumed"
+          ? "Parent input: marked consumed"
+          : delivery?.requesterDelivery?.state === "waiting" && delivery.status !== "discarded"
+            ? "Parent input: waiting"
+            : undefined,
+        delivery?.discardReason ? `Delivery disposition: ${delivery.discardReason}` : undefined,
+        delivery?.discardedAt
+          ? `Delivery retired: ${formatTimestampWithAge(delivery.discardedAt)}`
           : undefined,
       ].filter(Boolean);
 

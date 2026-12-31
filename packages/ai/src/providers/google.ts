@@ -11,7 +11,11 @@ export const { stream: streamGoogle, streamSimple: streamSimpleGoogle } =
     "google-generative-ai",
     (model, options) => {
       const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
-      const optionsHeaders = resolveOpencodeSessionHeaders(model, options);
+      const baseUrl = typeof model.baseUrl === "string" ? model.baseUrl.trim() : "";
+      const optionsHeaders = resolveOpencodeSessionHeaders(
+        { baseUrl, headers: model.headers },
+        options,
+      );
       const httpOptions = buildGoogleHttpOptions(model, optionsHeaders, "generative-ai");
 
       const resolvedApiKey = apiKey

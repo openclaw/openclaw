@@ -55,6 +55,20 @@ function trustedWindowsPlanPathFailure(
   return "path is writable by another user";
 }
 
+export function describeUntrustedPosixPath(
+  stat: Pick<Stats, "mode" | "uid">,
+  kind: "directory" | "file" | "symlink",
+): string | undefined {
+  const uid = process.getuid?.();
+  if (uid === undefined || (stat.uid !== uid && stat.uid !== 0)) {
+    return "path is not owned by the current user or root";
+  }
+  const sticky = kind === "directory" && (stat.mode & 0o1000) !== 0;
+  return kind !== "symlink" && (stat.mode & 0o022) !== 0 && !sticky
+    ? "path is writable by another user"
+    : undefined;
+}
+
 async function readShebangInterpreter(targetPath: string): Promise<string | undefined> {
   const handle = await fs.open(targetPath, "r");
   try {
@@ -126,12 +140,7 @@ async function assertTrustedPathChain(
         allowTrustedInstaller: index > 0 || options.allowWindowsTargetTrustedInstaller === true,
       });
     } else {
-      const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-      if (uid === undefined || (after.uid !== uid && after.uid !== 0)) {
-        failure = "path is not owned by the current user or root";
-      } else if ((after.mode & 0o022) !== 0 && !(directory && (after.mode & 0o1000) !== 0)) {
-        failure = "path is writable by another user";
-      }
+      failure = describeUntrustedPosixPath(after, directory ? "directory" : "file");
     }
     if (failure) {
       throw new Error(`${failure}: ${currentPath}`);

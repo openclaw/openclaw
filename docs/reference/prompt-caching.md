@@ -192,7 +192,7 @@ Caching works by default on Model Studio and DashScope endpoints, with `"short"`
 
 ### OpenAI (direct API)
 
-Caching is automatic on supported models. OpenClaw also sends a `prompt_cache_key` that helps OpenAI find the cached prompt.
+Caching is automatic on supported models. OpenClaw sends a `prompt_cache_key` on direct requests and on GPT Responses routes discovered at the default [ClawRouter](/providers/clawrouter) endpoint. ClawRouter sends the lifetime only when the catalog lists the OpenAI Platform API as the only eligible product. Subscription, mixed, and unannotated routes send only the key. Selecting a lifetime does not enable idle refreshes on ClawRouter.
 
 | `cacheRetention` | Effect                                                                                                   |
 | ---------------- | -------------------------------------------------------------------------------------------------------- |

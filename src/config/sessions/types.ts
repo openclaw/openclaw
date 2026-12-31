@@ -571,6 +571,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
       sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];
     };
     operatorSource?: QueuedOperatorRecoverySource;
+    sourcePolicy?: unknown;
     scope?: string;
   };
   operatorSources?: Record<
