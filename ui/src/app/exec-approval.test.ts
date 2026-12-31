@@ -59,6 +59,41 @@ function createGatewayError(message: string, details?: unknown): Error {
   return err;
 }
 
+it("matches the same login scope from replay and live approval regardless of field order", async () => {
+  const request = vi.fn<RequestFn>().mockResolvedValue({});
+  const scope = {
+    kind: "standing-grant" as const,
+    command: "./report",
+    automation: "Nightly report",
+    expiresInDays: 7,
+  };
+  const shown = createExecApproval({
+    request: {
+      command: scope.command,
+      host: "gateway",
+      warningText: LOGIN_APPROVAL_WARNING,
+      scope,
+    },
+  });
+  const live = parseExecApprovalRequested(shown);
+  if (!live) {
+    throw new Error("Expected a live approval");
+  }
+  for (const change of [{ automation: "Different job" }, { expiresInDays: 14 }]) {
+    const changed = { ...shown, request: { ...shown.request, scope: { ...scope, ...change } } };
+    await expect(resolveApprovalRequest({ request }, live, "allow-once", changed)).rejects.toThrow(
+      "approval changed",
+    );
+  }
+  await resolveApprovalRequest({ request }, live, "allow-once", shown);
+  expect(request).toHaveBeenCalledExactlyOnceWith("approval.resolve", {
+    id: live.id,
+    kind: "exec",
+    decision: "allow-once",
+    reviewedOperation: "dynamic-login",
+  });
+});
+
 it("acknowledges only a complete login disclosure on the affirmative exec action", async () => {
   const request = vi.fn<RequestFn>().mockResolvedValue({});
   const entry = createExecApproval({

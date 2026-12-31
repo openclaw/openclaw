@@ -1,4 +1,5 @@
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import {
   normalizeOptionalString,
   readNonBlankString,
@@ -337,7 +338,7 @@ function loginOffer(approval: ExecApprovalRequest) {
     request.agentId,
     request.cwd,
     request.envKeys ?? [],
-    request.scope,
+    request.scope && stableStringify(request.scope),
   ]);
 }
 
