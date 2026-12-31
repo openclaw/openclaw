@@ -338,7 +338,8 @@ function observeOutputMessageContent(
   chunk: unknown,
   elapsed: number,
   observeTiming: boolean,
-  deferredTools?: ReadonlySet<number>,
+  deferredTools: ReadonlySet<number> | undefined,
+  order: number | undefined,
 ): void {
   if (!isRecord(chunk)) {
     return;
@@ -355,7 +356,7 @@ function observeOutputMessageContent(
       state.firstOutput = earlierOutput(state.firstOutput, {
         elapsed,
         buffered: true,
-        order: getAssistantEventTimes(chunk)?.order,
+        order,
         delivery: state.delivery,
       });
     }
@@ -374,6 +375,32 @@ function observeOutputMessageContent(
   }
 }
 
+function toolPreviewBlock(
+  event: Record<string, unknown>,
+  index: number,
+  captured: NonNullable<ReturnType<typeof getAssistantEventTimes>>["toolPreview"],
+) {
+  if (captured !== undefined) {
+    return isNormalizedToolCall(captured) ? captured : undefined;
+  }
+  const partial = event.type === "toolcall_end" ? undefined : event.partial;
+  const block: unknown =
+    event.type === "toolcall_end"
+      ? event.toolCall
+      : isRecord(partial) && Array.isArray(partial.content)
+        ? partial.content[index]
+        : undefined;
+  return isNormalizedToolCall(block) ? block : undefined;
+}
+
+function confirmedSnapshotAt(timing: ReturnType<typeof getAssistantEventTimes>) {
+  return timing?.snapshotAt !== undefined &&
+    !timing.provisional &&
+    timing.snapshotAt <= timing.first
+    ? timing.snapshotAt
+    : undefined;
+}
+
 function observeToolArrival(
   state: ModelCallObservationState,
   startedAt: number,
@@ -382,14 +409,15 @@ function observeToolArrival(
   timing: ReturnType<typeof getAssistantEventTimes>,
   elapsed: number,
 ) {
+  const acceptance = typeof timing?.pendingOutput === "object" ? timing.pendingOutput : undefined;
   const decision =
-    typeof timing?.pendingOutput === "object"
-      ? timing.pendingOutput
-      : (state.previews ??= new ModelToolPreviews()).observe(value, toolIndex, timing?.toolPreview);
-  const toolSnapshot =
-    timing?.snapshotAt !== undefined && !timing.provisional && timing.snapshotAt <= timing.first
-      ? timing.snapshotAt
-      : undefined;
+    acceptance ??
+    (state.previews ??= new ModelToolPreviews()).observe(
+      value,
+      toolIndex,
+      toolPreviewBlock(value, toolIndex, timing?.toolPreview),
+    );
+  const toolSnapshot = confirmedSnapshotAt(timing);
   const arrival = toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt);
   if (
     decision &&
@@ -401,21 +429,9 @@ function observeToolArrival(
   ) {
     const tools = (state.pendingTools ??= []);
     const previous = tools.at(-1);
-    const implicit = typeof timing?.pendingOutput !== "object";
-    const captured = timing?.toolPreview;
-    const partial =
-      implicit || captured !== undefined || value.type === "toolcall_end"
-        ? undefined
-        : value.partial;
-    const block: unknown =
-      captured !== undefined
-        ? captured
-        : value.type === "toolcall_end"
-          ? value.toolCall
-          : isRecord(partial) && Array.isArray(partial.content)
-            ? partial.content[toolIndex]
-            : undefined;
-    const identity = !implicit && isNormalizedToolCall(block) ? block : undefined;
+    const identity = acceptance
+      ? toolPreviewBlock(value, toolIndex, timing?.toolPreview)
+      : undefined;
     const candidate = {
       acceptance: decision,
       elapsed: arrival,
@@ -425,7 +441,7 @@ function observeToolArrival(
         toolSnapshot !== undefined || value.type !== "toolcall_delta" || value.buffered === true,
       snapshotsSeen: timing?.snapshotsSeen,
       contentIndex: toolIndex,
-      implicit,
+      implicit: acceptance === undefined,
       id: identity?.id,
       name: identity?.name,
     };
@@ -445,11 +461,10 @@ function observeToolArrival(
   }
 }
 
-function observeModelResponse(
+function observeModelResponseChunk(
   state: ModelCallObservationState,
   startedAt: number,
   value: unknown,
-  kind: "chunk" | "result",
   captureByteStats: boolean,
   observeTiming = false,
   deferredTools?: ReadonlySet<number>,
@@ -459,7 +474,6 @@ function observeModelResponse(
   const now = Date.now();
   const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
   const toolIndex =
-    kind === "chunk" &&
     isRecord(value) &&
     typeof value.contentIndex === "number" &&
     (value.type === "toolcall_start" ||
@@ -467,11 +481,9 @@ function observeModelResponse(
       value.type === "toolcall_end")
       ? value.contentIndex
       : undefined;
-  const snapshotAt =
-    timing?.snapshotAt !== undefined && !timing.provisional && timing.snapshotAt <= timing.first
-      ? timing.snapshotAt
-      : undefined;
-  if (kind === "chunk" && !state.terminalEventEmitted) {
+  const snapshotAt = confirmedSnapshotAt(timing);
+  if (!state.terminalEventEmitted) {
+    state.lastProviderActivityAtMs = now;
     if (
       observeTiming &&
       isRecord(value) &&
@@ -506,67 +518,54 @@ function observeModelResponse(
       });
     }
   }
-  if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
-    state.lastProviderActivityAtMs = now;
-  }
   if (!isolated) {
     state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   }
-  if (kind === "chunk") {
-    if (state.previews && isRecord(value) && value.type === "start") {
-      state.previews.reset();
-    }
-    if (toolIndex !== undefined && isRecord(value)) {
-      if (observeTiming) {
-        const parts = timing?.toolArrivals;
-        if (
-          parts?.length &&
-          value.type === "toolcall_delta" &&
-          typeof value.delta === "string" &&
-          parts.at(-1)?.end === value.delta.length
-        ) {
-          for (const part of parts) {
-            observeToolArrival(
-              state,
-              startedAt,
-              toolIndex,
-              {
-                type: value.type,
-                delta: value.delta.slice(part.start, part.end),
-                buffered: part.buffered,
-              },
-              part.timing,
-              Math.max(0, part.timing.first - startedAt),
-            );
-          }
-        } else {
-          observeToolArrival(state, startedAt, toolIndex, value, timing, elapsed);
-        }
-      }
-    } else if (timing?.pendingOutput && isRecord(value)) {
-      const text = value.type === "text_end" ? value.content : value.delta;
-      if (typeof text === "string" && text.trim()) {
-        state.pendingOutput = earlierOutput(state.pendingOutput, {
-          elapsed,
-          buffered: true,
-          order: timing?.order,
-          delivery: state.delivery,
-        });
-      }
-    } else if (!isolated || !isRecord(value) || (value.type !== "done" && value.type !== "error")) {
-      observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools);
-    }
-  } else {
-    observeModelCallTerminalMessage(state, value, observeTiming);
-    if (state.contentCapture?.outputMessages && state.outputMessages === undefined) {
-      state.outputMessages = [cloneDiagnosticContentValue(value)];
-    }
+  if (state.previews && isRecord(value) && value.type === "start") {
+    state.previews.reset();
   }
-  if (!isolated && captureByteStats && (kind === "chunk" || state.responseStreamBytes === 0)) {
-    const bytes = kind === "chunk" ? responseStreamChunkByteLength(value) : jsonLength(value, true);
-    if (bytes !== undefined) {
-      state.responseStreamBytes += bytes;
+  if (toolIndex !== undefined && isRecord(value)) {
+    if (observeTiming) {
+      const parts = timing?.toolArrivals;
+      if (
+        parts?.length &&
+        value.type === "toolcall_delta" &&
+        typeof value.delta === "string" &&
+        parts.at(-1)?.end === value.delta.length
+      ) {
+        for (const part of parts) {
+          observeToolArrival(
+            state,
+            startedAt,
+            toolIndex,
+            {
+              type: value.type,
+              delta: value.delta.slice(part.start, part.end),
+              buffered: part.buffered,
+            },
+            part.timing,
+            Math.max(0, part.timing.first - startedAt),
+          );
+        }
+      } else {
+        observeToolArrival(state, startedAt, toolIndex, value, timing, elapsed);
+      }
     }
+  } else if (timing?.pendingOutput && isRecord(value)) {
+    const text = value.type === "text_end" ? value.content : value.delta;
+    if (typeof text === "string" && text.trim()) {
+      state.pendingOutput = earlierOutput(state.pendingOutput, {
+        elapsed,
+        buffered: true,
+        order: timing?.order,
+        delivery: state.delivery,
+      });
+    }
+  } else if (!isolated || !isRecord(value) || (value.type !== "done" && value.type !== "error")) {
+    observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools, timing?.order);
+  }
+  if (!isolated && captureByteStats) {
+    state.responseStreamBytes += responseStreamChunkByteLength(value) ?? 0;
   }
   return elapsed;
 }
@@ -681,11 +680,10 @@ export function createModelObserver(params: {
       const blank = typeof text === "string" && !/\S/u.test(text);
       const timing =
         !blank && isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
-      const elapsed = observeModelResponse(
+      const elapsed = observeModelResponseChunk(
         state,
         startedAt,
         chunk,
-        "chunk",
         params.captureByteStats,
         observeTiming,
         request.deferredToolIndices,
@@ -729,14 +727,19 @@ export function createModelObserver(params: {
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
       const observeTiming = request.observeOutputTiming === true;
-      const elapsed = observeModelResponse(
-        state,
-        startedAt,
-        result,
-        "result",
-        params.captureByteStats,
-        observeTiming,
-      );
+      const now = Date.now();
+      const elapsed = Math.max(0, now - startedAt);
+      if (!state.terminalEventEmitted && state.terminalReason === undefined) {
+        state.lastProviderActivityAtMs = now;
+      }
+      state.timeToFirstByteMs ??= elapsed;
+      observeModelCallTerminalMessage(state, result, observeTiming);
+      if (state.contentCapture?.outputMessages && state.outputMessages === undefined) {
+        state.outputMessages = [cloneDiagnosticContentValue(result)];
+      }
+      if (params.captureByteStats && state.responseStreamBytes === 0) {
+        state.responseStreamBytes = jsonLength(result, true) ?? 0;
+      }
       const output = modelCallResultOutput(result, undefined, observeTiming);
       state.resultObserved = true;
       if (observeTiming) {

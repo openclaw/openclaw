@@ -1496,13 +1496,17 @@ extension OpenClawChatViewModel {
             syncThinkingLevelOptions()
             if openChatKey == nil {
                 self.hasWholeRoster = true
-                persistSessionsToCache(organized, agentID: session.deliveryAgentID)
             }
             self.readySessionMetadataGeneration = metadataGeneration
             self.syncSessionReactions()
             if self.healthOK {
                 reconcilePendingOutboxBranchScopes()
             }
+            await self.saveFetchedSessions(
+                organized,
+                isWholeRoster: openChatKey == nil,
+                isCutOff: res.hasMore == true && limit ?? .max < Self.sessionListFetchLimit,
+                session: session)
             return
         }
     }
@@ -1679,6 +1683,7 @@ extension OpenClawChatViewModel {
         self.historyCutsTranscript = false
         self.resetOlderHistory()
         self.resetSessionReactions()
+        self.sessionPresence.resetChat()
         self.invalidateComposerCapabilities()
         self.modelSelectionID = Self.defaultModelSelectionID
         self.modelAvailabilityIsSessionScoped = false

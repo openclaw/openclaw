@@ -772,7 +772,9 @@ export function createDiagnosticsOtelService(
             },
             resolveTraceContext(traceContext, purpose) {
               const dispatch =
-                purpose === "postgres" ? dispatchSpans.liveContext(traceContext) : undefined;
+                purpose === "postgres" || purpose === "node"
+                  ? dispatchSpans.liveContext(traceContext)
+                  : undefined;
               const retained =
                 purpose === "postgres" && !dispatch
                   ? dispatchSpans.parentContext(traceContext)

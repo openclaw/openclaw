@@ -218,6 +218,64 @@ it("keeps mixed files, links and unrelated events, retaining only live quotation
   expect(await detect()).toBeNull();
 });
 
+it.runIf(process.platform !== "win32").each([
+  ["memory", "outside"],
+  ["memory", "inside"],
+  ["memory/.dreams", "outside"],
+  ["memory/.dreams", "inside"],
+])(
+  "leaves retired state alone while %s links to a folder %s the workspace",
+  async (linked, target) => {
+    const { rootDir, workspaceDir } = fixture;
+    const shared = path.join(target === "inside" ? workspaceDir : rootDir, "shared");
+    const recall = path.join(
+      shared,
+      linked === "memory" ? ".dreams" : "",
+      "short-term-recall.json",
+    );
+    await fs.mkdir(path.dirname(recall), { recursive: true });
+    await fs.writeFile(recall, '{"version":1,"entries":{}}');
+    const link = path.join(workspaceDir, linked);
+    await fs.rm(link, { recursive: true, force: true });
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(shared, link);
+    const claim = {
+      key: "memory:claim:0123456789ab",
+      path: "memory/.dreams/session-corpus/2026-06-01.txt",
+    };
+    await put(state.SHORT_TERM_RECALL_NAMESPACE, claim.key, claim);
+
+    await expect(migration.collectBackupResources?.(input())).resolves.toEqual([]);
+    await expect(migration.detectLegacyState(input())).resolves.toBeNull();
+    await expect(migration.migrateLegacyState(input())).resolves.toMatchObject({
+      changes: [],
+      warnings: [],
+    });
+    await expect(fs.readFile(recall, "utf8")).resolves.toBe('{"version":1,"entries":{}}');
+    expect(await rows(state.SHORT_TERM_RECALL_NAMESPACE)).toMatchObject([{ value: claim }]);
+
+    await fs.rm(link);
+    await fs.mkdir(link);
+    await migrate();
+    expect(await rows(state.SHORT_TERM_RECALL_NAMESPACE)).toEqual([]);
+  },
+);
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "refuses an ordinary memory folder it has no permission to search",
+  async () => {
+    const memory = path.join(fixture.workspaceDir, "memory");
+    await fs.mkdir(path.join(memory, ".dreams"), { recursive: true });
+    await fs.chmod(memory, 0o600);
+    try {
+      await expect(migration.collectBackupResources?.(input())).rejects.toThrow();
+      await expect(migration.detectLegacyState(input())).rejects.toThrow();
+    } finally {
+      await fs.chmod(memory, 0o700);
+    }
+  },
+);
+
 it("refuses changed files and retries unfinished retirement without an archive", async () => {
   const legacy = filename("daily-ingestion.json");
   await fs.writeFile(legacy, '{"version":1,"files":{}}');
