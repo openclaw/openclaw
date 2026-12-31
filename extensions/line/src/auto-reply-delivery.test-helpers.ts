@@ -12,7 +12,7 @@ export type LineAutoReplyDeps = Pick<typeof send, "replyMessageLine" | "pushMess
   createLocationMessage: typeof templates.createLocationMessage;
   buildTemplateMessageFromPayload: typeof templates.buildTemplateMessageFromPayload;
   processLineMessage: typeof markdown.processLineMessage;
-  chunkMarkdownText: typeof replyRuntime.chunkMarkdownText;
+  chunkText: typeof replyRuntime.chunkText;
   buildMediaMessage: typeof media.buildLineMediaMessage;
 };
 
@@ -32,7 +32,6 @@ export const baseDeliveryParams = {
   replyToken: "token",
   replyTokenUsed: false,
   accountId: "acc",
-  textLimit: 5000,
 };
 
 export const createFlexMessage: LineAutoReplyDeps["createFlexMessage"] = (altText, contents) => ({
@@ -64,7 +63,7 @@ export function createDeps(overrides?: Partial<LineAutoReplyDeps>) {
   const deps: LineAutoReplyDeps = {
     buildTemplateMessageFromPayload: () => null,
     processLineMessage: (text) => (text ? [{ type: "text", text }] : []),
-    chunkMarkdownText: (text) => [text],
+    chunkText: (text) => [text],
     replyMessageLine,
     pushMessagesLine,
     createFlexMessage,
@@ -73,14 +72,12 @@ export function createDeps(overrides?: Partial<LineAutoReplyDeps>) {
     ...overrides,
   };
 
-  // Capture per-case implementations before installing spies so real-renderer
-  // overrides retain the original function instead of calling their own spy.
   moduleMocks.push(
     vi
       .spyOn(templates, "buildTemplateMessageFromPayload")
       .mockImplementation(deps.buildTemplateMessageFromPayload),
     vi.spyOn(markdown, "processLineMessage").mockImplementation(deps.processLineMessage),
-    vi.spyOn(replyRuntime, "chunkMarkdownText").mockImplementation(deps.chunkMarkdownText),
+    vi.spyOn(replyRuntime, "chunkText").mockImplementation(deps.chunkText),
     vi.spyOn(send, "replyMessageLine").mockImplementation(deps.replyMessageLine),
     vi.spyOn(send, "pushMessagesLine").mockImplementation(deps.pushMessagesLine),
     vi.spyOn(templates, "createFlexMessage").mockImplementation(deps.createFlexMessage),

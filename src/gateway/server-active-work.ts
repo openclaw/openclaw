@@ -1,12 +1,11 @@
-// Adapts controller-owned sources and terminal state to the shared activity inspector.
 import { getActiveCronJobCount } from "../cron/active-jobs.js";
 import { getSuspensionVisibleCronTaskRunCount } from "../cron/service/active-run-cancellation.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import {
+  forEachRpcSource,
   getRpcSourceIdentity,
   isRpcSourceQueued,
-  listRpcSourceEntries,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
@@ -30,42 +29,57 @@ export function createGatewayServerActiveWorkInspectors(
   },
 ): Partial<GatewayActiveWorkInspectors> {
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
-  const entries = () => listRpcSourceEntries().filter(([, entry]) => matchesGateway(entry.input));
-  const holders = (matches: (entry: RpcSourceRef) => boolean) =>
-    entries()
-      .filter(([, entry]) => matches(entry))
-      .map(([runId, entry]) => `run=${runId} session=${getRpcSourceIdentity(entry).sessionKey}`);
+  const visitMatching = (
+    matches: (entry: RpcSourceRef) => boolean,
+    visit: (entry: RpcSourceRef, runId: string) => void,
+  ) => {
+    forEachRpcSource((entry, runId) => {
+      if (matches(entry) && matchesGateway(entry.input)) {
+        visit(entry, runId);
+      }
+    });
+  };
+  const count = (matches: (entry: RpcSourceRef) => boolean) => {
+    let total = 0;
+    visitMatching(matches, () => total++);
+    return total;
+  };
+  const holders = (matches: (entry: RpcSourceRef) => boolean) => {
+    const names: string[] = [];
+    visitMatching(matches, (entry, runId) => {
+      names.push(`run=${runId} session=${getRpcSourceIdentity(entry).sessionKey}`);
+    });
+    return names;
+  };
   return {
     getCronRuns: () =>
       Math.max(getActiveCronJobCount(), getSuspensionVisibleCronTaskRunCount()) +
       (context.cron.getSuspensionBlockerCount?.() ?? 0),
-    getChatRuns: () => entries().filter(([, entry]) => isActiveChatRun(entry)).length,
+    getChatRuns: () => count(isActiveChatRun),
     getChatRunHolders: () => holders(isActiveChatRun),
-    getQueuedTurns: () => entries().filter(([, entry]) => isRpcSourceQueued(entry)).length,
-    getTerminalPersistence: () =>
-      entries().filter(([, entry]) => hasTerminalPersistence(entry)).length,
+    getQueuedTurns: () => count(isRpcSourceQueued),
+    getTerminalPersistence: () => count(hasTerminalPersistence),
     getTerminalPersistenceHolders: () => holders(hasTerminalPersistence),
     getTerminalPersistenceDiagnostics: () => {
-      const pending = entries().filter(([, entry]) => hasTerminalPersistence(entry));
       const now = Date.now();
       let oldestAgeMs: number | null = 0;
-      for (const [, entry] of pending) {
+      const runIds: string[] = [];
+      visitMatching(hasTerminalPersistence, (entry, runId) => {
+        if (runIds.length < 8) {
+          runIds.push(
+            redactSensitiveText(runId, { mode: "tools" })
+              .replace(/\p{Cc}/gu, " ")
+              .slice(0, 256),
+          );
+        }
         const observedAt = entry.adapter.projectSessionTerminalObservedAt;
         if (observedAt === undefined) {
           oldestAgeMs = null;
-          break;
+        } else if (oldestAgeMs !== null) {
+          oldestAgeMs = Math.max(oldestAgeMs, now - observedAt);
         }
-        oldestAgeMs = Math.max(oldestAgeMs, now - observedAt);
-      }
-      return {
-        oldestAgeMs,
-        // Run IDs already correlate Gateway logs; omit session keys and redact before truncation.
-        runIds: pending.slice(0, 8).map(([runId]) =>
-          redactSensitiveText(runId, { mode: "tools" })
-            .replace(/\p{Cc}/gu, " ")
-            .slice(0, 256),
-        ),
-      };
+      });
+      return { oldestAgeMs, runIds };
     },
     getTerminalSessions: () => context.terminalSessions?.size ?? 0,
   };

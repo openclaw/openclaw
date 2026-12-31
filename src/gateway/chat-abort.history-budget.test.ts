@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cliNativeReplyKey } from "../agents/cli-runner/assistant-identity.js";
 import type { TranscriptPreambleSource } from "../config/sessions/transcript-tool-preamble.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import type { RpcSourceAdapter, RpcSourceRef } from "../sessions/session-controller.rpc-sources.js";
@@ -9,8 +10,9 @@ import {
 } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { boundInFlightRunSnapshotForChatHistory } from "./chat-history-budget.js";
-import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
-import { resolveInFlightRunSnapshot } from "./chat-inflight-snapshot.runtime.js";
+import { projectInFlightRunSnapshot, type InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
+import { selectInFlightRun } from "./chat-inflight-snapshot.runtime.js";
+import { nativeReplySource } from "./chat-native-reply.js";
 import { SerializedJsonArray } from "./serialized-json.js";
 import {
   readChatRunProgressEvents,
@@ -63,6 +65,76 @@ it.each([2, 50])("keeps the newest %i progress events with bounded serialization
   expect(serializedBytes).toBeLessThan(inputBytes * 3);
 });
 
+it("does not ask for a smaller page when only a native reply receipt is left out", () => {
+  const native = { cliSessionId: "cli", externalId: "reply" };
+  const messages = [
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "Amber marks the first swatch." }],
+      __openclaw: { importedFrom: "claude-cli", ...native },
+    },
+  ];
+  const text = "Amber marks the first swatch.";
+  const snapshot: InFlightRunSnapshot = {
+    runId: "run-native",
+    text,
+    events: [],
+    [nativeReplySource]: new Map([
+      [native.externalId, { key: cliNativeReplyKey(native), end: text.length }],
+    ]),
+  };
+  const budget = (extra: number, onBudgetMiss = vi.fn()) => ({
+    result: boundInFlightRunSnapshotForChatHistory({
+      snapshot,
+      messages,
+      maxBytes: jsonUtf8Bytes(messages) + extra,
+      onBudgetMiss,
+    }),
+    onBudgetMiss,
+  });
+  expect(budget(4096).result).toMatchObject({ text: "", textFromMessage: 0 });
+  const minimum = { runId: "run-native", text: "", events: [] };
+  const packed = budget(jsonUtf8Bytes(minimum));
+  expect(packed.result).toEqual(minimum);
+  expect(packed.onBudgetMiss).not.toHaveBeenCalled();
+});
+
+it("keeps one background wake marker when a reload drops older progress", () => {
+  const event = (seq: number, stream: string, data: Record<string, unknown>) => ({
+    runId: "run-wake",
+    seq,
+    stream,
+    ts: seq,
+    data,
+  });
+  const wake = { phase: "start", continuation: { source: "restart" } };
+  let progress: ReturnType<typeof updateChatRunProgressSnapshot>;
+  for (const seq of [1, 2]) {
+    progress = updateChatRunProgressSnapshot(progress, event(seq, "lifecycle", wake));
+  }
+  for (let seq = 3; seq <= 63; seq++) {
+    progress = updateChatRunProgressSnapshot(
+      progress,
+      event(seq, "tool", {
+        phase: "result",
+        name: "read",
+        toolCallId: `tool-${seq}`,
+        result: "ok",
+      }),
+    );
+  }
+  const events = readChatRunProgressEvents(progress) ?? [];
+  expect(events).toHaveLength(50);
+  expect(events.slice(0, 2)).toMatchObject([{ seq: 2, data: wake }, { seq: 15 }]);
+
+  const snapshot = { runId: "run-wake", text: "x".repeat(200_000), events };
+  const expected = { ...snapshot, text: "", events: [events[0], ...events.slice(-2)] };
+  const maxBytes = 2 + jsonUtf8Bytes(expected);
+  expect(boundInFlightRunSnapshotForChatHistory({ snapshot, messages: [], maxBytes })).toEqual(
+    expected,
+  );
+});
+
 it.each(["", " The tool returned amber."])(
   "refers only the evicted pre-tool prefix to its delivered native row (suffix: %j)",
   (suffix) => {
@@ -98,7 +170,7 @@ it.each(["", " The tool returned amber."])(
       const projected = boundInFlightRunSnapshotForChatHistory({
         snapshot: source,
         messages: encoded,
-        getMessagesBytes: () => encoded.byteLength,
+        messagesBytes: encoded.byteLength,
         maxBytes: encoded.byteLength + jsonUtf8Bytes(explicit),
       });
       if (expectOpaque) {
@@ -107,15 +179,23 @@ it.each(["", " The tool returned amber."])(
       return projected;
     };
     expect(budget(full)).toEqual({ ...explicit, text: suffix, textFromMessage: 1 });
+    const compressed = { ...explicit, text: suffix, textFromMessage: 1, textThroughEventSeq: 7 };
+    expect(
+      boundInFlightRunSnapshotForChatHistory({
+        snapshot: { ...snapshot, textThroughEventSeq: 7 },
+        messages: full,
+        maxBytes: jsonUtf8Bytes(full) + jsonUtf8Bytes(compressed),
+      }),
+    ).toEqual(compressed);
     let source: TranscriptPreambleSource | undefined;
     const minimum = { runId, text: "", events: [] };
     const packed = boundInFlightRunSnapshotForChatHistory({
       snapshot,
       messages: full,
       maxBytes: jsonUtf8Bytes(full) + jsonUtf8Bytes(minimum),
-      onPreambleBudgetMiss(bytes, proof) {
+      onBudgetMiss(bytes, proof) {
         expect(bytes).toBe(jsonUtf8Bytes({ ...minimum, textFromMessage: 1 }));
-        source = proof;
+        source = proof === "wake" ? undefined : proof;
       },
     });
     expect(packed).toEqual(minimum);
@@ -181,7 +261,7 @@ it.each(["", " The tool returned amber."])(
   },
 );
 
-describe("resolveInFlightRunSnapshot", async () => {
+describe("in-flight run selection and snapshot", async () => {
   const inFlightEntry = async (
     sessionKey: string,
     opts?: {
@@ -215,13 +295,11 @@ describe("resolveInFlightRunSnapshot", async () => {
     );
     await claimRpcSourceForTest(source);
     if (opts?.aborted) {
-      requestRpcSourceCancellation(source);
+      requestRpcSourceCancellation(source, undefined);
     }
     return source;
   };
 
-  // Most cases request with requestedKey === canonicalKey; default canonical to
-  // the requested key unless a case exercises the requested/canonical split.
   const resolveSnap = (p: {
     sources: Map<string, RpcSourceRef>;
     buffers?: Record<string, string>;
@@ -240,8 +318,7 @@ describe("resolveInFlightRunSnapshot", async () => {
     for (const [runId, plan] of Object.entries(p.plans ?? {})) {
       chatRunState.getOrCreate(runId).planSnapshot = plan;
     }
-    return resolveInFlightRunSnapshot({
-      chatRunState,
+    const selected = selectInFlightRun({
       storePath:
         p.storePath ??
         p.sources.values().next().value?.input.target?.storeScope ??
@@ -251,6 +328,7 @@ describe("resolveInFlightRunSnapshot", async () => {
       agentId: p.agentId,
       defaultAgentId: p.defaultAgentId,
     });
+    return selected && projectInFlightRunSnapshot({ chatRunState, ...selected });
   };
   const snap = (p: Parameters<typeof resolveSnap>[0]) => {
     const result = resolveSnap(p);
@@ -278,18 +356,19 @@ describe("resolveInFlightRunSnapshot", async () => {
       stream: "run_status",
       data: { phase: "preparing_worktree_base" },
     });
-    const resolve = () =>
-      resolveInFlightRunSnapshot({
-        chatRunState,
+    const resolve = () => {
+      const selected = selectInFlightRun({
         storePath,
         requestedSessionKey: sessionKey,
         canonicalSessionKey: sessionKey,
       });
+      return selected && projectInFlightRunSnapshot({ chatRunState, ...selected });
+    };
     expect(resolve()).toMatchObject({
       runId,
       events: [{ data: { phase: "preparing_worktree_base" } }],
     });
-    requestRpcSourceCancellation(source);
+    requestRpcSourceCancellation(source, undefined);
     expect(resolve()).toBeUndefined();
   });
 

@@ -1,5 +1,5 @@
 import "./subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { installSpawnAuthorityFixture } from "./subagent-spawn.authority.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -188,7 +188,6 @@ it.each(["on-miss", "off"] as const)(
     if (!result.ok) {
       throw new Error(result.result.error);
     }
-    // Release the request's unlaunched admission; this boundary proof never dispatches a model.
     result.resolved.admissionReservation?.release();
     const authority = result.resolved.gateway.operatorAuthority!;
     expect(authority.participationCeiling).toMatchObject({

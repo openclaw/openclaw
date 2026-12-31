@@ -34,7 +34,7 @@ import * as gitLock from "./git-lock.js";
 import { lockState } from "./git-lock.js";
 import * as registryRead from "./registry-read.js";
 import { claimWorktreeRemovalRow, releaseWorktreeRunLeaseRow } from "./registry.js";
-import { prepareWorktreeRunEndClose } from "./run-end-lifecycle.js";
+import { prepareWorktreeRunEndClose, withWorktreeRunEnd } from "./run-end-lifecycle.js";
 import { releaseWorktreeRunLeaseRowAsync } from "./run-lease-store.js";
 import * as runLeaseStore from "./run-lease-store.js";
 import { admitWorktreeRunLeaseInDatabase } from "./run-lease-store.kernel.js";
@@ -119,7 +119,6 @@ describe("worktree run lease", () => {
   }
 
   it("shares concurrent runs with SQL-free admission and refcounted Git custody", async () => {
-    // A running Gateway already has an ordered cleanup group before its first worktree turn.
     const unregister = registerProcessExitCleanup(() => {});
     const exitListeners = process.listenerCount("exit");
     let parent: Awaited<ReturnType<typeof acquireWorktreeRunLease>> | undefined;
@@ -166,6 +165,40 @@ describe("worktree run lease", () => {
     await lease.release();
     expect(live()).toBe(false);
   });
+
+  it.each(["unlocked", "externally locked"] as const)(
+    "settles the old run after restoring an %s checkout",
+    async (restoredLock) => {
+      const lease = await acquire();
+      try {
+        await expectCustody(true);
+        await git(repo, "worktree", "remove", "--force", "--force", created.path);
+        await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+        const restored = await service.restore({ id: created.id });
+        expect(restored).toMatchObject({ id: created.id, path: created.path });
+        if (restoredLock === "externally locked") {
+          await git(repo, "worktree", "lock", "--reason", "operator backup", restored.path);
+        }
+
+        await expect(lease.release()).resolves.toBeUndefined();
+        expect(live()).toBe(false);
+        if (restoredLock === "externally locked") {
+          expect(await lock()).toEqual({ kind: "foreign", reason: "operator backup" });
+          await git(repo, "worktree", "unlock", restored.path);
+        }
+
+        const next = await acquire();
+        try {
+          await expectCustody(true);
+        } finally {
+          await next.release();
+        }
+        await expectCustody(false);
+      } finally {
+        await lease.release().catch(() => runLeaseTesting.resetForTest());
+      }
+    },
+  );
 
   it("releases received work's run lease before shutdown closes plugin state admission", async () => {
     const host = new LegacyPluginSdkResourceHost();
@@ -223,7 +256,6 @@ describe("worktree run lease", () => {
     } finally {
       release.resolve();
       await outcome;
-      // A baseline failure retains real custody; release it outside the retired plugin frame.
       await runLeaseTesting.drainPendingCleanupsForTest();
       await runEnd.drain().catch(() => {});
       await host.close();
@@ -281,7 +313,6 @@ describe("worktree run lease", () => {
                     admitting
                       ? {
                           settled: retained.settled.then((native) => {
-                            // Keep the real write; fault only delivery and its settlement evidence.
                             accepted.resolve(native);
                             return reported.promise;
                           }),
@@ -359,7 +390,6 @@ describe("worktree run lease", () => {
         }
         if (settlement === "unknown") {
           await incumbent.release().catch(() => {});
-          // The real native write settled; discard only this fixture's injected uncertainty.
           runLeaseTesting.resetForTest();
         } else {
           await incumbent.release().catch(() => {});
@@ -510,6 +540,184 @@ describe("worktree run lease", () => {
     await expectCustody(false);
   });
 
+  it.each(["same", "different"])(
+    "admits another worktree in the %s database without waiting for unrelated cleanup",
+    async (database) => {
+      const lease = await acquire();
+      const unlock = gitLock.unlockWorktree;
+      let failUnlock = true;
+      failUnlockWhile(() => failUnlock);
+      await expect(lease.release()).rejects.toThrow("cleanup did not settle");
+      failUnlock = false;
+
+      const otherEnv =
+        database === "same" ? env : { ...env, OPENCLAW_STATE_DIR: path.join(root, "other-state") };
+      const other = await new ManagedWorktreeService({ env: otherEnv }).create({
+        repoRoot: repo,
+        name: "other-state-run",
+        baseRef: "HEAD",
+        ownerKind: "session",
+        ownerId: "agent:main:other-state-run",
+      });
+      const cleanupStarted = createDeferred();
+      const unblockCleanup = createDeferred();
+      vi.spyOn(gitLock, "unlockWorktree").mockImplementation(async (record) => {
+        if (record.path === created.path) {
+          cleanupStarted.resolve();
+          await unblockCleanup.promise;
+        }
+        await unlock(record);
+      });
+      const admissionStarted = createDeferred();
+      const admit = runLeaseStore.admitWorktreeRunLeaseRowAsync;
+      vi.spyOn(runLeaseStore, "admitWorktreeRunLeaseRowAsync").mockImplementation((...args) => {
+        if (args[1].worktreeId === other.id) {
+          admissionStarted.resolve();
+        }
+        return admit(...args);
+      });
+      const next = acquireWorktreeRunLease(other.id, { env: otherEnv });
+      let nextLease: Awaited<typeof next> | undefined;
+      try {
+        const first = await Promise.race([
+          admissionStarted.promise.then(() => "admitted"),
+          cleanupStarted.promise.then(() => "unrelated cleanup"),
+        ]);
+        expect(first).toBe("admitted");
+        nextLease = await next;
+        expect(hasLiveWorktreeRunLease(otherEnv, other.id)).toBe(true);
+      } finally {
+        unblockCleanup.resolve();
+        nextLease ??= await next;
+        await nextLease.release();
+        await runLeaseTesting.drainPendingCleanupsForTest();
+      }
+      expect(await lock()).toEqual({ kind: "none" });
+    },
+  );
+
+  it.each(["same", "different"])(
+    "joins serialized retries on the cleanup owner before closing the %s database",
+    async (database) => {
+      const otherEnv =
+        database === "same" ? env : { ...env, OPENCLAW_STATE_DIR: path.join(root, "other-state") };
+      const other = await new ManagedWorktreeService({ env: otherEnv }).create({
+        repoRoot: repo,
+        name: "other-cleanup-owner",
+        baseRef: "HEAD",
+        ownerKind: "session",
+        ownerId: "agent:main:other-cleanup-owner",
+      });
+      const lease = await acquire();
+      let failing = true;
+      let active = 0;
+      let peak = 0;
+      let otherAdmitted = false;
+      const unblock = createDeferred();
+      const release = runLeaseStore.releaseWorktreeRunLeaseRowAsync;
+      vi.spyOn(runLeaseStore, "releaseWorktreeRunLeaseRowAsync").mockImplementation(
+        async (...args) => {
+          if (args[1] !== created.id) {
+            return release(...args);
+          }
+          if (failing) {
+            throw new Error("Synthetic temporary release refusal");
+          }
+          active += 1;
+          peak = Math.max(peak, active);
+          try {
+            return await release(...args);
+          } finally {
+            active -= 1;
+          }
+        },
+      );
+      const admit = runLeaseStore.admitWorktreeRunLeaseRowAsync;
+      vi.spyOn(runLeaseStore, "admitWorktreeRunLeaseRowAsync").mockImplementation((...args) => {
+        if (args[1].worktreeId === other.id) {
+          otherAdmitted = true;
+        }
+        return admit(...args);
+      });
+      const unlock = gitLock.unlockWorktree;
+      vi.spyOn(gitLock, "unlockWorktree").mockImplementation(async (record, options) => {
+        if (record.path === created.path && otherAdmitted) {
+          await unblock.promise;
+        }
+        await unlock(record, options);
+      });
+      await expect(lease.release()).rejects.toThrow("cleanup did not settle");
+      failing = false;
+      const acquisitions = Array.from({ length: 3 }, () =>
+        acquireWorktreeRunLease(other.id, { env: otherEnv }),
+      );
+      try {
+        const leases = await Promise.all(acquisitions);
+        await Promise.all(leases.map((entry) => entry.release()));
+        const closing = prepareWorktreeRunEndClose();
+        closing.beginClose();
+        const outcome = closing.drain().then(
+          () => "closed",
+          () => "unsettled",
+        );
+        unblock.resolve();
+        expect(await outcome).toBe("closed");
+        expect(peak).toBe(1);
+        await expectCustody(false);
+      } finally {
+        unblock.resolve();
+        for (const result of await Promise.allSettled(acquisitions)) {
+          if (result.status === "fulfilled") {
+            await result.value.release();
+          }
+        }
+        const cleanupOwner = prepareWorktreeRunEndClose();
+        await runLeaseTesting.drainPendingCleanupsForTest();
+        cleanupOwner.beginClose();
+        await cleanupOwner.drain();
+      }
+    },
+  );
+
+  it("retries unrelated cleanup when accepted work reaches admission after close begins", async () => {
+    const other = await service.create({
+      repoRoot: repo,
+      name: "accepted-before-close",
+      baseRef: "HEAD",
+      ownerKind: "session",
+      ownerId: "agent:main:accepted-before-close",
+    });
+    const lease = await acquire();
+    let failing = true;
+    failUnlockWhile(() => failing);
+    await expect(lease.release()).rejects.toThrow("cleanup did not settle");
+    failing = false;
+    const started = createDeferred();
+    const resume = createDeferred();
+    const accepted = withWorktreeRunEnd(env, async () => {
+      started.resolve();
+      await resume.promise;
+      const next = await acquireWorktreeRunLease(other.id, { env });
+      await next.release();
+    });
+    await started.promise;
+    const closing = prepareWorktreeRunEndClose();
+    closing.beginClose();
+    try {
+      resume.resolve();
+      await accepted;
+      await expect(closing.drain()).resolves.toBeUndefined();
+      await expectCustody(false);
+    } finally {
+      resume.resolve();
+      await accepted;
+      const cleanupOwner = prepareWorktreeRunEndClose();
+      await runLeaseTesting.drainPendingCleanupsForTest();
+      cleanupOwner.beginClose();
+      await cleanupOwner.drain();
+    }
+  });
+
   it.each(["retryable", "unknown"] as const)(
     "retains %s release custody during lifecycle cleanup",
     async (kind) => {
@@ -559,7 +767,6 @@ describe("worktree run lease", () => {
           await successor.drain();
         }
       } finally {
-        // An uncertain release must never be replayed by fixture teardown.
         if (unknown) {
           runLeaseTesting.resetForTest();
         }

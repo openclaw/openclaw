@@ -1,4 +1,3 @@
-// ClickClack tests cover websocket constructor options.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { webSocketCtorCalls, MockWebSocket } = vi.hoisted(() => {

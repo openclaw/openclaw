@@ -13,6 +13,7 @@ import {
   prepareSessionStoreReaderCandidates,
   withSessionStoreTarget,
 } from "./session-store-target-runtime.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import type { SessionEntry } from "./types.js";
 
@@ -33,7 +34,6 @@ async function withProviderReviewDatabase<T>(
   assertCallerCurrent();
   const env = cloneEnvWithPlatformSemantics(target.env ?? process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
-  // Normalize the logical key without consulting a custom store's native registry.
   const logical = resolveSqliteScope({ ...target, storePath: undefined, env });
   const storePath =
     logical.path ?? target.storePath ?? resolveOpenClawAgentSqlitePath(toDatabaseOptions(logical));
@@ -62,6 +62,7 @@ export async function readSessionProviderReview(
           snapshotFields: [],
           env: options.env ?? {},
         }),
+      sessionStoreLane,
     );
     await owner.revalidateTarget();
     owner.assertCurrent();
@@ -72,7 +73,6 @@ export async function readSessionProviderReview(
   });
 }
 
-/** A review clear can consume only the exact refusal the human acknowledged. */
 export async function compareSessionProviderReview(
   target: SessionProviderReviewTarget,
   params: {

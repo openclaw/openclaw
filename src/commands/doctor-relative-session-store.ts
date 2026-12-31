@@ -41,6 +41,7 @@ import {
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { backupDoctorSqliteDatabases } from "./doctor-migration-backup.js";
 import { resolveRelativeSessionStoreMigrationTargets } from "./doctor-relative-session-store-paths.js";
 import { readRelativeStorePreservationState } from "./doctor-relative-session-store-preservation.js";
@@ -225,11 +226,21 @@ function sourceFingerprint(
   );
 }
 
-/** Offline repair retires the old selector only after backed-up, verified same-owner copies. */
+export function checkRelativeSessionStoresPending(params: {
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+  registeredDatabases?: readonly { agentId: string; path: string }[];
+}): DoctorMaintenancePending {
+  return discoverStoreMoves(params.cfg, params.env, params.registeredDatabases ?? []).length > 0
+    ? "work"
+    : "none";
+}
+
 export async function repairRelativeSessionStores(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   registeredDatabases?: readonly { agentId: string; path: string }[];
+  integrityCheck?: "quick" | "full";
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const changes: string[] = [];
   const warnings: string[] = [];
@@ -283,6 +294,7 @@ export async function repairRelativeSessionStores(params: {
               mode: "import",
               agent: source.databaseAgentId,
               store: legacyStorePath,
+              integrityCheck: params.integrityCheck,
             },
             authority,
           );

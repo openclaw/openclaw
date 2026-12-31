@@ -4,7 +4,6 @@ import type { McpToolGrant } from "./exec-approvals.types.js";
 
 export type { McpToolGrant } from "./exec-approvals.types.js";
 
-/** Snapshot exact-agent grants at thread/registration preparation, never on tool calls. */
 export async function loadMcpToolGrants(
   agentId: string,
   options?: Pick<OpenClawStateDatabaseOptions, "path" | "env">,

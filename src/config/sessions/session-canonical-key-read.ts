@@ -8,7 +8,6 @@ import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db
 import { readAgentDatabaseSchemaVersion } from "../../state/openclaw-agent-db-schema-read.js";
 import { readStoredCanonicalSessionMainKey } from "./session-canonical-key.js";
 
-/** Checks the startup contract without joining the writable database lifecycle. */
 export function isCanonicalSqliteSessionMainKeyCurrent(
   options: OpenClawAgentDatabaseOptions,
   mainKey: string | undefined,

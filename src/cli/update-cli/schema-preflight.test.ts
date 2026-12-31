@@ -112,14 +112,11 @@ describe("target-release database schema preflight", () => {
     closeOpenClawAgentDatabasesForTest();
     closeOpenClawStateDatabaseForTest();
     const { DatabaseSync } = requireNodeSqlite();
-    // Capture before opening the writer: closing another main-file descriptor
-    // in its process would release the writer's POSIX locks.
     const databaseBefore = fs.readFileSync(agentPath);
     const agent = new DatabaseSync(agentPath);
     try {
       agent.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
       agent.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-      // Keep the committed schema change in WAL while the connection remains open.
       agent.exec(`PRAGMA user_version = ${version};`);
       const walBefore = fs.readFileSync(`${agentPath}-wal`);
       expect(databaseBefore.readUInt32BE(60)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);
@@ -175,8 +172,6 @@ describe("target-release database schema preflight", () => {
       const { DatabaseSync } = requireNodeSqlite();
       const state = new DatabaseSync(statePath);
       state.exec("PRAGMA user_version = 9;");
-      // Keep an absolute locator: relative registry entries inherit each root's
-      // spelling and would be excluded by both contexts' lexical imports rule.
       state
         .prepare("UPDATE agent_databases SET path = ? WHERE agent_id = 'external'")
         .run(registeredPath);
@@ -217,11 +212,9 @@ describe("target-release database schema preflight", () => {
     fs.writeFileSync(agentPath, "damaged v2026.7.1-2 agent store\n");
     const stateBefore = fs.readFileSync(statePath);
 
-    const result = await checkTargetDatabaseSchemasForContexts(
-      // Published v2026.8.1 supports state schema 15 and agent schema 19.
-      { state: 15, agent: 19 },
-      [{ config, env }],
-    );
+    const result = await checkTargetDatabaseSchemasForContexts({ state: 15, agent: 19 }, [
+      { config, env },
+    ]);
 
     expect(result.incompatible).toEqual([]);
     expect(result.indeterminate).toEqual([
@@ -261,12 +254,9 @@ describe("target-release database schema preflight", () => {
       bytes: fs.readFileSync(pathname),
       mtimeNs: fs.statSync(pathname, { bigint: true }).mtimeNs,
     }));
-    const result = await checkTargetDatabaseSchemasForContexts(
-      // v2026.7.1-2 supports state/agent schema 1. The reported upgrade to
-      // v2026.8.1 advances them to state 15 and agent 19.
-      { state: 1, agent: 1 },
-      [{ config, env }],
-    );
+    const result = await checkTargetDatabaseSchemasForContexts({ state: 1, agent: 1 }, [
+      { config, env },
+    ]);
 
     const incompatibleAgentPaths = result.incompatible
       .filter((database) => database.kind === "agent")
@@ -374,7 +364,6 @@ describe("planned legacy configuration admission", () => {
           reason: "invalid-config",
           message: expect.stringMatching(/gateway\.bind:[\s\S]*openclaw doctor --fix/),
         });
-        // Exercise the real caller admission forwarding, without inspecting a live service.
         const { contexts } = await withEnvAsync({ OPENCLAW_CONFIG_PATH: configPath }, () =>
           inspectUpdateDatabaseContexts({
             roots: [],
@@ -444,6 +433,58 @@ describe("planned migration managed profile isolation", () => {
       expect(current.legacyConfigPlan).toBeUndefined();
       expect(fs.readFileSync(configPath, "utf8")).toBe(replacement);
       expect(fs.existsSync(resolveOpenClawStateSqlitePath(env))).toBe(false);
+    });
+  });
+
+  it("formats the service config refusal with the service profile when the caller profile differs", async () => {
+    await withTempHome(async (home) => {
+      await withEnvAsync(
+        { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1", OPENCLAW_PROFILE: "ops" },
+        async () => {
+          const callerPath = await writeOpenClawConfig(home, {
+            gateway: { mode: "local", bind: "loopback" },
+          });
+          const servicePath = path.join(home, ".openclaw-work", "openclaw.json");
+          fs.mkdirSync(path.dirname(servicePath), { recursive: true });
+          writeFixtureJsonSync(servicePath, {
+            gateway: { mode: "local", bind: "loopback", port: "invalid" },
+          });
+          const serviceEnv = {
+            ...process.env,
+            OPENCLAW_PROFILE: "work",
+            OPENCLAW_CONFIG_PATH: servicePath,
+          };
+          const originalEnv = { ...process.env };
+          const inspected = captureOwnedManagedUpdatePreflightContext({
+            processEnv: {
+              ...process.env,
+              OPENCLAW_PROFILE: "ops",
+              OPENCLAW_CONFIG_PATH: callerPath,
+            },
+            stopState: {
+              stopped: false,
+              inspected: true,
+              runtimeInspected: true,
+              running: true,
+              serviceEnv,
+              serviceDefinitionEnv: serviceEnv,
+              serviceUpdateVerdict: {
+                kind: "owned",
+                root: "/synthetic/openclaw",
+                fingerprint: "owned",
+                refreshDefinition: false,
+              },
+            },
+          });
+          await expect(inspected).rejects.toMatchObject({
+            reason: "invalid-config",
+            message: expect.stringContaining(servicePath),
+            nextAction: expect.stringContaining("`openclaw --profile work doctor --fix`"),
+          });
+          await expect(inspected).rejects.not.toThrow("--profile ops");
+          expect({ ...process.env }).toEqual(originalEnv);
+        },
+      );
     });
   });
 

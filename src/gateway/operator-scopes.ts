@@ -40,7 +40,6 @@ export function hasGatewayAdminScope(
   return client?.connect?.scopes?.includes(ADMIN_SCOPE) ?? false;
 }
 
-/** Narrows untrusted auth-token scope entries to the gateway's closed scope set. */
 export function isOperatorScope(value: unknown): value is OperatorScope {
   return typeof value === "string" && KNOWN_OPERATOR_SCOPES.has(value);
 }
@@ -54,8 +53,7 @@ export function normalizeOperatorScopeList(
   return [...new Set(scopes.filter(isOperatorScope))];
 }
 
-/** Authenticated UI administration is separate from browser identity and local execution. */
-export function resolveGatewayUiAdminSource(
+export function isGatewayUiAdmin(
   client:
     | {
         connect: { scopes?: readonly string[]; client: { id?: string; mode?: string } };
@@ -63,15 +61,11 @@ export function resolveGatewayUiAdminSource(
       }
     | null
     | undefined,
-): "control-ui-admin" | "native-app-admin" | undefined {
-  if (!hasGatewayAdminScope(client)) {
-    return undefined;
-  }
-  if (client?.internal?.controlUiAdmin === true) {
-    return "control-ui-admin";
-  }
-  return client?.internal?.authenticatedOperator === true &&
-    isNativeAppUiClient(client.connect.client)
-    ? "native-app-admin"
-    : undefined;
+): boolean {
+  return (
+    hasGatewayAdminScope(client) &&
+    (client?.internal?.controlUiAdmin === true ||
+      (client?.internal?.authenticatedOperator === true &&
+        isNativeAppUiClient(client.connect.client)))
+  );
 }

@@ -32,7 +32,8 @@ import {
   prepareProjectedSessionSharing,
   SessionMutationAuthorizationChangedError,
 } from "../session-sharing.js";
-import { handleChatSend } from "./chat-send-handler.js";
+import { sessionSuggestionQueueMode } from "../session-suggestion-queue-mode.js";
+import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { respondError } from "./response.js";
 import {
@@ -208,7 +209,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         },
       );
       if (!actorFacts) {
-        while (projection.needsMembershipPreparation()) {
+        if (projection.needsMembershipPreparation()) {
           await projection.prepareMembership();
         }
       }
@@ -238,6 +239,10 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         const sharing = prepareProjectedSessionSharing({
           cfg: policy,
           client,
+          memberAccess: (value, id) =>
+            actorFacts
+              ? actorFacts.readCurrent().memberAccess[id]
+              : projection.memberAccess(value.storePath, value.storeKey, id),
           isMember: (value, id) =>
             actorFacts
               ? actorFacts.readCurrent().membership.has(id)
@@ -287,6 +292,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
       client,
       context,
       req,
+      takeSessionInterventionDecision,
       isWebchatConnect,
       signal,
       sessionMutationAuthorization,
@@ -296,8 +302,8 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         return;
       }
       const resolution = params.resolution;
-      const dispatching = resolution === "send" || resolution === "queue";
-      if (dispatching && !client) {
+      const queueMode = sessionSuggestionQueueMode(resolution);
+      if (queueMode && !client) {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
@@ -384,7 +390,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
             return false;
           }
         };
-        if (dispatching && client) {
+        if (queueMode && client) {
           const dispatchSuggestion = async (): Promise<
             { ok: true } | { ok: false; error: Parameters<RespondFn>[2] }
           > => {
@@ -395,22 +401,19 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               agentId: target.agentId,
               sessionId: expectedSessionId,
               message: suggestion.text,
-              queueMode: resolution === "queue" ? ("followup" as const) : ("steer" as const),
+              queueMode,
               idempotencyKey: `session-suggestion:${suggestion.id}`,
             };
             const captureResponse: RespondFn = (...args) => {
               response = args;
             };
-            const label = suggestion.authorLabel ?? suggestion.authorId;
             const chatClient: GatewayClient = {
               ...client,
               internal: {
                 ...client.internal,
-                syntheticClient: true,
-                senderAttribution: {
+                suggestedBy: {
                   id: suggestion.authorId,
-                  identity: { type: "profile", id: suggestion.authorId },
-                  name: `Suggested by ${label}`,
+                  ...(suggestion.authorLabel ? { name: suggestion.authorLabel } : {}),
                 },
               },
             };
@@ -475,7 +478,6 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               chatAuthorization?.assertCurrent();
             } catch (error) {
               releaseChatAuthorization?.();
-              // No chat invocation occurred, so the caller can release its exact claim.
               if (error instanceof SessionMutationAuthorizationChangedError) {
                 return { ok: false, error: error.error };
               }
@@ -496,13 +498,14 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               };
             }
             try {
-              await handleChatSend({
+              await handleDirectExternalChatSend({
                 req: { ...req, method: "chat.send", params: chatParams },
                 params: chatParams,
                 client: chatClient,
                 isWebchatConnect,
                 respond: captureResponse,
                 sessionMutationAuthorization: chatAuthorization,
+                takeSessionInterventionDecision,
                 sessionMutationCommitGuard: assertRequestCurrent,
                 context,
               });
@@ -517,6 +520,8 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           } catch (error) {
             respondSuggestionDispatchError(respond, error);
             return;
+          } finally {
+            takeSessionInterventionDecision?.()?.();
           }
           if (!dispatched.ok) {
             if (!(await releaseClaim())) {
@@ -532,7 +537,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           }
         }
         const finalizeResult = await mutation.run({
-          ...(dispatching
+          ...(queueMode
             ? { kind: "settle" as const }
             : { kind: "start" as const, action: resolution }),
           mutate: async (scope, assertCurrent) => {
@@ -543,7 +548,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
                 token: claim.token,
                 state: resolution === "dismiss" ? "dismissed" : "accepted",
                 expectedSessionId,
-                ...(!dispatching ? { expectedEntry } : {}),
+                ...(!queueMode ? { expectedEntry } : {}),
               },
               assertCurrent,
             );
@@ -555,9 +560,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           },
         });
         if (!finalizeResult.ok) {
-          // No input custody was transferred for edit/dismiss. Release only this
-          // definite rejection; an unknown worker outcome must retain the claim.
-          if (!dispatching && !(await releaseClaim())) {
+          if (!queueMode && !(await releaseClaim())) {
             return;
           }
           respond(false, undefined, finalizeResult.error);

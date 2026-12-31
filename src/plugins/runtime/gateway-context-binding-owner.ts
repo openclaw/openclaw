@@ -1,6 +1,5 @@
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 
-// Source-transformed plugins and native chunks must recognize the same private owner brand.
 const { gatewayContextBindingOwnerKey, GatewayContextBindingOwner } = resolveGlobalSingleton(
   Symbol.for("openclaw.gatewayContextBindingOwner"),
   () => {
@@ -36,7 +35,6 @@ export function getGatewayContextBindingSlot(owner: object): object | undefined 
   return GatewayContextBindingOwner.read(slot, owner);
 }
 
-/** Reserve exact-owner storage before admission freezes the public context. */
 export function prepareGatewayContextBindingOwner<T extends object>(owner: T): T {
   if (!getGatewayContextBindingSlot(owner)) {
     Object.defineProperty(owner, gatewayContextBindingOwnerKey, {

@@ -14,11 +14,15 @@ const failedResponse = (error: { message: string; code?: string }) =>
   normalizeFailure({ response: { id: "resp_failed", status: "failed", error } }, failedEventModel);
 const privateText = "synthetic private prompt and tool result";
 const ciphertext = "opaque-private-ciphertext";
-const compaction = { type: "compaction", id: "cmp-private-id", encrypted_content: ciphertext };
+const encryptedReasoning = {
+  type: "reasoning",
+  id: "rs-private-id",
+  encrypted_content: ciphertext,
+};
 function expectRedacted(value: string) {
   expect(value).not.toContain(privateText);
   expect(value).not.toContain(ciphertext);
-  expect(value).not.toContain(compaction.id);
+  expect(value).not.toContain(encryptedReasoning.id);
 }
 
 function observeTransportWarning(error: unknown, requestSignal?: AbortSignal): string {
@@ -57,7 +61,7 @@ it.each(["summary", "tools", "full-redacted"])(
         { type: "message", role: "user", content: privateText },
         { type: "function_call", name: "exec", arguments: privateText },
         { type: "function_call_output", output: privateText },
-        compaction,
+        encryptedReasoning,
       ],
       tools: [
         { type: "function", name: "exec", description: privateText },
@@ -67,10 +71,8 @@ it.each(["summary", "tools", "full-redacted"])(
       ],
     });
     expectRedacted(summary);
-    expect(summary).toMatch(/compactionIdHashes=[a-f0-9]{64}/u);
-    expect(summary).toMatch(/compactionPayloadHashes=[a-f0-9]{64}/u);
     const failure = normalizeFailure(
-      { response: { error_details: { text: privateText, input: [compaction] } } },
+      { response: { error_details: { text: privateText, input: [encryptedReasoning] } } },
       failedEventModel,
     );
     expect(failure.observation?.failureFieldNames).toEqual(["error_details"]);
@@ -135,11 +137,6 @@ it.each([
   expect(JSON.stringify(diagnostic)).not.toContain("private");
 });
 
-it("reports an empty replay set for non-array input", () => {
-  expect(summarizePayload({ input: "hello" })).toContain(
-    "compactionItems=0 compactionIdHashes=none compactionPayloadHashes=none compactionInputIndexes=none",
-  );
-});
 it.each(["server_error", undefined])("preserves %s for failover (#117609)", (code) => {
   const summary = failedResponse({ code, message: "provider failed" });
   const expected = {

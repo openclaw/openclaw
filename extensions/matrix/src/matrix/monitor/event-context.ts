@@ -7,6 +7,7 @@ import { formatMatrixMessageText, resolveMatrixReplacementContent } from "../med
 import { formatPollAsText, isPollStartType, parsePollStart } from "../poll-types.js";
 import type { MatrixClient } from "../sdk.js";
 import { setBoundedMap } from "./bounded-cache.js";
+import { resolveMatrixCurrentContent } from "./handler-helpers.js";
 import type { MatrixRawEvent } from "./types.js";
 
 function summarizeMatrixMessageContextEvent(event: MatrixRawEvent): string | undefined {
@@ -17,7 +18,9 @@ function summarizeMatrixMessageContextEvent(event: MatrixRawEvent): string | und
     }
   }
 
-  const content = resolveMatrixReplacementContent(event) ?? event.content;
+  const content = resolveMatrixCurrentContent(
+    resolveMatrixReplacementContent(event) ?? event.content,
+  );
   return formatMatrixMessageText({
     body: readStringValue(content.body),
     filename: readStringValue(content.filename),
@@ -47,7 +50,6 @@ export function createMatrixEventContextResolver(params: {
     const cacheKey = `${input.roomId}:${input.eventId}`;
     const cached = cache.get(cacheKey);
     if (cached) {
-      // Replies use LRU; thread roots retain their original FIFO lifetime.
       if (!isThread) {
         cache.delete(cacheKey);
         cache.set(cacheKey, cached);
@@ -63,8 +65,6 @@ export function createMatrixEventContextResolver(params: {
         );
         return null;
       });
-    // Thread senders also prove mention-policy ownership; mismatched roots cannot supply it.
-    // Failed lookups stay uncached so later references retry the homeserver.
     if (
       !event ||
       (isThread &&

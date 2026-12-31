@@ -7,10 +7,8 @@ import {
   type LocalWorkspaceManifestRecord,
 } from "./local-workspace-manifest-tree.js";
 
-/** A directory's sibling treap is one immutable content-addressed pack. */
 type LocalWorkspaceTreePack = {
   treeRef: string;
-  /** Transport-only predecessor; the writer persists the complete resulting pack. */
   baseTreeRef?: string;
   records: LocalWorkspaceManifestRecord[];
   children: string[];
@@ -47,7 +45,6 @@ export function localWorkspaceDigestReference(bytes: Uint8Array): string {
   return `sha256:${Buffer.from(bytes).toString("hex")}`;
 }
 
-/** Advance a scan's tree and send only records absent from its persisted predecessor packs. */
 export function prepareLocalWorkspaceTreeUpdate(
   records: Map<string, LocalWorkspaceManifestRecord>,
   changes: readonly LocalWorkspaceManifestChange[],
@@ -56,7 +53,6 @@ export function prepareLocalWorkspaceTreeUpdate(
 ): Uint8Array[] {
   const basePacks = new Map<string | null, string>();
   if (previousTreeRoot) {
-    // The accepted root retains these immutable packs through checkpoint acceptance.
     basePacks.set(null, previousTreeRoot);
     for (const entryPath of ["", ...paths]) {
       const children = records.get(entryPath)?.children;
@@ -93,13 +89,11 @@ function encodeLocalWorkspaceTreePacks(
       }
     }
   } else {
-    // Removed records can promote an unchanged child to the containing pack root.
     for (const entryPath of selected) {
       if (entryPath === "") {
         continue;
       }
       const parent = entryPath.slice(0, Math.max(0, entryPath.lastIndexOf("/")));
-      // Descendant deletions can also remove their containing directory.
       const children = records.get(parent)?.children;
       if (children != null) {
         roots.add(children);
@@ -156,7 +150,6 @@ export function prepareLocalWorkspaceTreePacks(
 }
 
 export function prepareLocalWorkspaceSourcePathSet(raw: string) {
-  // Array order is part of the admitted document; equal documents share bytes.
   const digest = `sha256:${createHash("sha256").update(raw).digest("hex")}`;
   return { digest, compressed: zstdCompressSync(Buffer.from(raw)) };
 }

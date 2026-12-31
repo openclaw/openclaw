@@ -5,9 +5,8 @@ import type {
   UsageSummary,
 } from "./provider-usage.types.js";
 
-// Compact reset times for chat/status lines; long windows fall back to a date.
 function formatResetRemaining(targetMs?: number): string | null {
-  if (!targetMs) {
+  if (!targetMs || !Number.isFinite(targetMs) || Number.isNaN(new Date(targetMs).getTime())) {
     return null;
   }
   const diffMs = targetMs - Date.now();

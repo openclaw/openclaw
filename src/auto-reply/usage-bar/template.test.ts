@@ -68,7 +68,7 @@ it("bounds invalid-template warnings by LRU path and reloads corrected JSON", ()
     writeTemplate("{ not json", join(directory, `${i}.json`)),
   );
   paths.slice(0, 256).forEach(loadUsageBarTemplate);
-  expectWarningCount(paths[0]!, 256); // Keep the oldest key hot before overflowing.
+  expectWarningCount(paths[0]!, 256);
   expectWarningCount(paths[256]!, 257);
   expectWarningCount(paths[0]!, 257);
   expectWarningCount(paths[1]!, 258);

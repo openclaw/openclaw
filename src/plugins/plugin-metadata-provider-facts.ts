@@ -39,30 +39,6 @@ export function normalizePluginProviderBaseUrl(value: string): string | undefine
   return normalizeOptionalLowercaseString(url.toString().replace(/\/+$/, ""));
 }
 
-function hostMatchesSuffix(host: string, suffix: string): boolean {
-  if (!suffix) {
-    return false;
-  }
-  return suffix.startsWith(".") || suffix.startsWith("-")
-    ? host.endsWith(suffix)
-    : host === suffix || host.endsWith(`.${suffix}`);
-}
-
-/** Matches endpoint facts normalized by their metadata or catalog preparation owner. */
-export function matchesPluginProviderEndpoint(
-  endpoint: PluginManifestProviderEndpoint,
-  params: {
-    host: string;
-    normalizedBaseUrl?: string;
-  },
-): boolean {
-  return (
-    (endpoint.hosts ?? []).includes(params.host) ||
-    (endpoint.hostSuffixes ?? []).some((suffix) => hostMatchesSuffix(params.host, suffix)) ||
-    Boolean(params.normalizedBaseUrl && endpoint.baseUrls?.includes(params.normalizedBaseUrl))
-  );
-}
-
 export function prepareProviderEndpoints(
   value: readonly PluginManifestProviderEndpoint[] | undefined,
 ): PluginManifestProviderEndpoint[] {
@@ -84,7 +60,6 @@ export function prepareProviderEndpoints(
   return endpoints;
 }
 
-/** Prepares package alias candidates without capturing current workspace trust. */
 export function buildPluginMetadataProviderAuthAliases(plugins: readonly PluginManifestRecord[]) {
   const aliases = new Map<string, PluginProviderAuthAliasCandidate[]>();
   let order = 0;
@@ -129,25 +104,6 @@ export function buildPluginMetadataProviderFacts(
   plugins: readonly PluginManifestRecord[],
   enabledPluginIds?: ReadonlySet<string>,
 ) {
-  /**
-   * Provider endpoint metadata for officially externalized provider plugins.
-   *
-   * Endpoint classification (SSRF, attribution, payload-compat policy) keys off
-   * base URLs and must keep working when the owning plugin is not installed:
-   * dist packages exclude externalized plugins, so their manifests are invisible
-   * to bundled discovery. Only the repo-bundled catalog JSON feeds this table;
-   * hosted marketplace feeds must never influence endpoint classification.
-   * Keep this JSON separate from official-external-plugin-catalog.ts so provider
-   * transports do not pull the ClawHub install/marketplace module graph.
-   */
-  /**
-   * Lists manifest-shaped catalog metadata blocks that declare provider endpoints.
-   *
-   * The catalog mirrors manifests faithfully, including endpoint classes core
-   * does not (yet) recognize (e.g. deepinfra-native, gmi-native). The endpoint
-   * reader filters unknown classes exactly as it does for installed manifests,
-   * so they stay inert instead of complicating the mirror contract.
-   */
   const providerEndpoints = [
     ...plugins,
     ...officialExternalProviderCatalog.entries.flatMap((entry) => {
@@ -165,9 +121,26 @@ export function buildPluginMetadataProviderFacts(
     ]),
   );
   const providerAuthContributions: PluginProviderAuthContribution[] = [];
+  const providerNames = new Map<string, string>();
   const providersManagingOwnAvailability = new Set<string>();
   const selectedProviders = new Set<string>();
   for (const plugin of plugins) {
+    const declared = new Set(
+      [
+        ...plugin.providers,
+        ...plugin.cliBackends,
+        ...Object.keys(plugin.modelCatalog?.providers ?? {}),
+        ...(plugin.contracts?.decisionProviders ?? []),
+        ...(plugin.contracts?.mediaUnderstandingProviders ?? []),
+        ...(plugin.contracts?.realtimeTranscriptionProviders ?? []),
+      ].map(normalizeProviderId),
+    );
+    for (const [rawProvider, name] of Object.entries(plugin.providerNames ?? {})) {
+      const provider = normalizeProviderId(rawProvider);
+      if (declared.has(provider) && !providerNames.has(provider)) {
+        providerNames.set(provider, name);
+      }
+    }
     if (enabledPluginIds?.has(plugin.id)) {
       for (const rawProvider of plugin.providers) {
         const provider = normalizeProviderId(rawProvider);
@@ -180,7 +153,6 @@ export function buildPluginMetadataProviderFacts(
         }
       }
     }
-    // Package declarations are stable; readers still decide eligibility against current config.
     const envProviders = (plugin.setup?.providers ?? []).filter(
       (provider) => provider.envVars?.length,
     );
@@ -204,6 +176,7 @@ export function buildPluginMetadataProviderFacts(
     providerEndpoints,
     providerRequests,
     providerAuthContributions,
+    providerNames,
     providersManagingOwnAvailability,
     modelIdNormalizationPolicies: collectManifestModelIdNormalizationPolicies(plugins),
     providerAuthAliases: buildPluginMetadataProviderAuthAliases(plugins),

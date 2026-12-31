@@ -3,8 +3,6 @@ import { createMemorySearchDeadlineError, isMemorySearchDeadlineError } from "./
 
 describe("memory search deadline error provenance", () => {
   it("cannot be branded by copying the marker off the abort reason", () => {
-    // Providers receive the deadline as signal.reason, so a copied property
-    // cannot establish that a provider failure came from the deadline owner.
     const deadline = createMemorySearchDeadlineError("memory search timed out");
     const forged = new Error("openai-compatible embeddings query failed");
     for (const key of Object.getOwnPropertySymbols(deadline)) {

@@ -2,7 +2,11 @@ import type {
   UpdateAvailable,
   UpdateScheduleState,
 } from "../../packages/gateway-protocol/src/index.js";
+import { VERSION } from "../version.js";
+import type { InstallOwner } from "./install-owner.js";
 import type { UpdateCampaignController } from "./update-campaign.js";
+import { resolveEffectiveUpdateChannel, type UpdateChannel } from "./update-channels.js";
+import type { UpdateCheckResult } from "./update-check.js";
 
 export type { UpdateAvailable } from "../../packages/gateway-protocol/src/index.js";
 
@@ -15,6 +19,43 @@ export function getUpdateAvailable(): UpdateAvailable | null {
 
 export function getUpdateSchedule(): UpdateScheduleState | null {
   return updateScheduleCache;
+}
+
+export function hostUpdateSchedule(configChannel: UpdateChannel | null, owner?: InstallOwner) {
+  return {
+    channel: resolveEffectiveUpdateChannel({
+      configChannel,
+      installKind: "host",
+      currentVersion: VERSION,
+    }).channel,
+    autoEnabled: false,
+    install: { kind: "host", ...(owner ? { owner } : {}) },
+  } satisfies UpdateScheduleState;
+}
+
+export function resolveHostUpdateSchedule(
+  channel: UpdateChannel | null,
+  status?: UpdateCheckResult,
+) {
+  if (status) {
+    return status.installKind === "host"
+      ? hostUpdateSchedule(channel, status.installOwner)
+      : undefined;
+  }
+  const install = updateScheduleCache?.install;
+  return install?.kind === "host" ? hostUpdateSchedule(channel, install.owner) : undefined;
+}
+
+export function seedHostUpdateSchedule(
+  channel: UpdateChannel | null,
+  owner: InstallOwner | null,
+): void {
+  if (owner) {
+    updateAvailableCache = null;
+    updateScheduleCache = hostUpdateSchedule(channel, owner);
+  } else if (updateScheduleCache?.install?.kind === "host") {
+    updateScheduleCache = null;
+  }
 }
 
 export function withoutUpdateCampaign(schedule: UpdateScheduleState): UpdateScheduleState {
@@ -77,7 +118,6 @@ export function retireUpdateTarget(
     onUpdateScheduleChange?: (schedule: UpdateScheduleState) => void;
   },
 ): void {
-  // Retire first so clear() cannot republish its old target; always cancel on publication failure.
   try {
     setUpdateAvailableCache({
       next: null,

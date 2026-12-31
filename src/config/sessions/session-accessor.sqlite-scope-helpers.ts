@@ -1,5 +1,3 @@
-// Shared query and logical-identity helpers do not resolve or open physical stores.
-import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   normalizeAgentId,
@@ -9,6 +7,7 @@ import {
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type SessionSqliteDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -19,7 +18,6 @@ type SessionSqliteDatabase = Pick<
   | "conversations"
   | "heartbeat_outcomes"
   | "session_conversations"
-  | "session_goal_operations"
   | "session_members"
   | "session_nodes"
   | "session_participants"
@@ -63,10 +61,9 @@ export type ResolvedTranscriptReadScope = ResolvedSqliteReadScope & {
 };
 
 export function getSessionKysely(database: EngineConnection) {
-  return getNodeSqliteKysely<SessionSqliteDatabase>(database);
+  return getTranscriptKysely<SessionSqliteDatabase>(database);
 }
 
-/** Logical qualification is independent of the thread that resolves the physical store. */
 export function resolveSqliteSessionKey(sessionKey: string, agentId: string): string {
   const normalizedSessionKey = normalizeStoreSessionKey(sessionKey);
   return !normalizedSessionKey ||

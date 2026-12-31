@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as execHandoff from "../../agents/bash-tools.exec-approval-followup-state.js";
 import {
   createAgentRunDirectAbortError,
@@ -7,6 +8,13 @@ import {
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import * as recoverySource from "../operator-run-recovery-source.js";
+import {
+  gatewayConnect,
+  gatewayProfile,
+  operatorRecoverySnapshotFixture,
+} from "../server/client-fixtures.test-support.js";
+import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnContext } from "./types.js";
 
@@ -48,7 +56,7 @@ vi.mock(
 
 type TurnParams = Parameters<typeof prepareAgentRunUserTurn>[0];
 const sessionEntry: SessionEntry = { sessionId: "admitted-session", updatedAt: 1 };
-function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams> = {}) {
+function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams>) {
   const message = "user input";
   const runId = `${entry.sessionId}-run`;
   return prepareAgentRunUserTurn({
@@ -62,6 +70,7 @@ function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams> = {}) {
     activeSessionAgentId: "main",
     cfg: {},
     client: null,
+    senderIsOwner: false,
     images: [],
     offloadedRefs: [],
     suppressVisibleSessionEffects: false,
@@ -108,6 +117,77 @@ beforeEach(() => {
     };
   });
   loadEntry(sessionEntry);
+});
+
+it.each([
+  "own",
+  "synthetic",
+  "sessions_send",
+  "subagent",
+  "internal",
+  "attachments",
+  "cwd",
+  "extraSystemPrompt",
+  "deliver",
+  "replyChannel",
+  "reset follow-up",
+])("only saves an ordinary sender's recoverable agent request: %s", async (kind) => {
+  const profileId = "cli-sender";
+  const scopes = ["operator.write"];
+  const authority = createTestOperatorAuthority({
+    profileId,
+    scopes,
+    recoverySnapshot: operatorRecoverySnapshotFixture(profileId, "grant", {
+      scopes: ["operator.admin"],
+    }),
+  });
+  await prepareTurn(sessionEntry, {
+    client: {
+      authenticatedUserProfile: gatewayProfile(profileId),
+      connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
+      internal: kind === "synthetic" ? { syntheticClient: true } : { authenticatedOperator: true },
+    },
+    admittedOperatorAuthority: authority,
+    inputProvenance:
+      kind === "sessions_send" || kind === "subagent"
+        ? { kind: "inter_session", sourceTool: kind === "subagent" ? "subagent_announce" : kind }
+        : undefined,
+    ...(kind === "reset follow-up" ? { effectiveTranscriptInputText: "/reset the counter" } : {}),
+    request: {
+      message: kind === "reset follow-up" ? "/new /reset the counter" : "user input",
+      idempotencyKey: "admitted-session-run",
+      deliver: kind === "deliver",
+      ...(kind === "replyChannel" ? { replyChannel: "telegram" } : {}),
+      ...(kind === "internal" ? { internalEvents: [] } : {}),
+      ...(kind === "own" ? { lane: "custom", model: "test-override" } : {}),
+      ...(kind === "attachments" ? { attachments: [] } : {}),
+      ...(kind === "cwd" ? { cwd: "/workspace/project" } : {}),
+      ...(kind === "extraSystemPrompt" ? { extraSystemPrompt: "Use short replies." } : {}),
+    },
+  });
+  const options = mocks.stageSessionPendingInput.mock.calls[0]![1];
+  if (kind === "own") {
+    expect(options.recoverySource).toMatchObject({
+      kind: "gateway",
+      snapshot: { profileId, scopes },
+    });
+    expect(options.recoverySource.agentRequest).toEqual({
+      idempotencyKey: "admitted-session-run",
+      deliver: false,
+      lane: "custom",
+      model: "test-override",
+    });
+  } else if (kind === "reset follow-up") {
+    expect(options.recoverySource).toHaveProperty(
+      "agentRequest.idempotencyKey",
+      "admitted-session-run",
+    );
+  } else if (kind === "sessions_send") {
+    expect(options.recoverySource).toMatchObject({ kind: "gateway" });
+    expect(options.recoverySource).not.toHaveProperty("agentRequest");
+  } else {
+    expect(options.recoverySource).toBeUndefined();
+  }
 });
 
 it.each([undefined, "replacement-session"])(
@@ -211,7 +291,7 @@ it.each([
         }
         if (stopReason) {
           abort.abort(
-            stopReason === "user-stop" ? createAgentRunDirectAbortError(true) : undefined,
+            stopReason === "user-stop" ? createAgentRunDirectAbortError("user-stop") : undefined,
           );
         }
         throw failure;
@@ -250,3 +330,59 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["a peer request", "agent:main:requester", true],
+  ["a self-send", "agent:main:worker-child", false],
+])("records whether %s returns its reply to the source session", async (_case, source, records) => {
+  const recipient = { agentId: "main", sessionKey: source };
+  await withSessionSendDelivery(
+    {
+      delivery: {
+        version: 1,
+        runId: "admitted-session-run",
+        source: { ...recipient, sessionId: "source-session" },
+        target: {
+          agentId: "main",
+          sessionKey: "agent:main:worker-child",
+          sessionId: "admitted-session",
+        },
+        sandboxed: false,
+        message: "Check the release notes draft.",
+      },
+    },
+    () => prepareTurn(sessionEntry, {}),
+  );
+  expect(mocks.persistedMessages).toHaveLength(1);
+  expect(mocks.persistedMessages[0]).toEqual(
+    records
+      ? expect.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: recipient }),
+        })
+      : expect.not.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: expect.anything() }),
+        }),
+  );
+});
+
+it.each([
+  ["keeps", "sessions_send", false],
+  ["does not keep", "message with run: true", true],
+])("%s the sender's access with input from %s", async (_outcome, _tool, deliver) => {
+  const source = {
+    kind: "channel-owner",
+    sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+  } as const;
+  using capture = vi
+    .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
+    .mockReturnValue(source);
+  await prepareTurn(sessionEntry, {
+    resolvedSessionKey: "agent:main:person",
+    request: { message: "user input", idempotencyKey: "admitted-session-run", deliver },
+    inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+  });
+  expect(capture).toHaveBeenCalledTimes(deliver ? 0 : 1);
+  expect(mocks.stageSessionPendingInput.mock.calls[0]?.[1].recoverySource).toEqual(
+    deliver ? undefined : source,
+  );
+});

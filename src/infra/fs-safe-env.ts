@@ -16,8 +16,6 @@ type NativeModeFallback = {
   previous: string | undefined;
   existed: boolean;
 };
-// This records only a derived env slot. Config/dotenv owners retain authority over
-// the original inputs, and their snapshots must not adopt the derived value.
 const fallbacks = new WeakMap<object, NativeModeFallback>();
 let warned = false;
 
@@ -31,7 +29,6 @@ function currentFallback(env: NodeJS.ProcessEnv): NativeModeFallback | undefined
   return fallback && env[fallback.key] === fallback.value ? fallback : undefined;
 }
 
-/** Read the operator/config inputs without promoting a derived native fallback. */
 export function fsSafeEnvInput(env: Readonly<NodeJS.ProcessEnv>): Readonly<NodeJS.ProcessEnv> {
   const fallback = currentFallback(env);
   if (!fallback) {
@@ -44,7 +41,6 @@ export function fsSafeEnvInput(env: Readonly<NodeJS.ProcessEnv>): Readonly<NodeJ
   return input;
 }
 
-/** Retire our unchanged projection before an environment owner writes real inputs. */
 export function clearFsSafeEnvFallback(env: NodeJS.ProcessEnv): void {
   const fallback = currentFallback(env);
   fallbacks.delete(resolveEnvironmentKey(env));
@@ -58,7 +54,6 @@ export function clearFsSafeEnvFallback(env: NodeJS.ProcessEnv): void {
   }
 }
 
-/** Preserve OpenClaw's retired Python mode env contract below both native names. */
 export function normalizeFsSafeNativeEnv(env: NodeJS.ProcessEnv = process.env): void {
   clearFsSafeEnvFallback(env);
   const configured = legacyKeys.filter((key) => env[key] !== undefined);
@@ -75,15 +70,11 @@ export function normalizeFsSafeNativeEnv(env: NodeJS.ProcessEnv = process.env): 
   if (nativeModeIsValid(env.FS_SAFE_NATIVE_MODE) || nativeModeIsValid(env[nativeModeKey])) {
     return;
   }
-  // fs-safe's retired bridge chose the first defined legacy name, even if blank
-  // or invalid. Keep its raw bytes so config ownership and rollback stay exact.
   const value = legacyModeKeys.map((key) => env[key]).find((entry) => entry !== undefined);
   if (value === undefined) {
     return;
   }
   const keys = Object.keys(env);
-  // Only use a differently cased slot when this object actually aliases it.
-  // Windows Worker environments and plain objects remain case-sensitive.
   const key =
     !keys.includes(nativeModeKey) && Object.hasOwn(env, nativeModeKey)
       ? (keys.find((candidate) => candidate.toUpperCase() === nativeModeKey) ?? nativeModeKey)

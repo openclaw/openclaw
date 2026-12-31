@@ -25,7 +25,6 @@ import {
   normalizeSqliteSchemaShapeSql,
 } from "./sqlite-schema-shape.test-support.js";
 
-// Exact schema-35 source from 2e72690d0acbde9c1d8e274a0531938807102c65, not reversed candidate DDL.
 const legacySchema = readFileSync(
   new URL("../../test/fixtures/sqlite/openclaw-state-schema-v35.sql", import.meta.url),
   "utf8",
@@ -264,7 +263,6 @@ it("migrates structured installed records without rewriting user strings or opaq
   expect(() => assertExistingOpenClawStateRuntimeSchema(read, f.pathname)).not.toThrow();
 });
 
-// Keep Template-specific additive repair coverage beside its versioned cutover.
 it("repairs same-version Template bootstrap columns with a missing index through its admitted path", async () => {
   const options = { env: { OPENCLAW_STATE_DIR: dirs.make("template-additive-repair-") } };
   const sourcePath = openOpenClawStateDatabase({
@@ -273,7 +271,6 @@ it("repairs same-version Template bootstrap columns with a missing index through
   await closeOpenClawStateDatabaseAsync();
   const pathname = resolveOpenClawStateSqlitePath(options.env);
   mkdirSync(path.dirname(pathname), { recursive: true });
-  // Match the original fixture's fresh physical identity, without stale source admissions.
   copyFileSync(sourcePath, pathname);
   {
     using shippedSchema = new DatabaseSync(pathname);

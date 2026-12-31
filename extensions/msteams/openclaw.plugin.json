@@ -13,6 +13,9 @@
   },
   "name": "Microsoft Teams",
   "description": "OpenClaw Microsoft Teams channel plugin for bot conversations.",
+  "homepage": "https://www.microsoft.com/en-us/microsoft-teams/group-chat-software",
+  "privacyPolicyUrl": "https://www.microsoft.com/en-us/privacy/privacystatement",
+  "termsOfServiceUrl": "https://learn.microsoft.com/en-us/legal/microsoft-apis/terms-of-use",
   "activation": {
     "onStartup": false
   },

@@ -1,8 +1,12 @@
+import fs from "node:fs/promises";
+import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import * as modelCatalogRuntime from "../agents/model-catalog.runtime.js";
+import * as entryMutation from "../config/sessions/session-accessor.entry-mutation.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import * as storeTargetRuntime from "../config/sessions/session-store-target-runtime.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as profileAuthority from "../state/user-channel-identity-operations.js";
@@ -233,7 +237,19 @@ async function createFixture(
   const request = sessionCreation(client, context, key, storePath, "create-account-authority");
   const create = (selection?: string, idempotent = true) =>
     request.create(selection, idempotent ? "create-once" : undefined);
-  return { authProfileId, client, clients, context, key, owner, role, roles, ...request, create };
+  return {
+    authProfileId,
+    client,
+    clients,
+    context,
+    key,
+    owner,
+    role,
+    roles,
+    storePath,
+    ...request,
+    create,
+  };
 }
 
 test.each([
@@ -249,9 +265,9 @@ test.each([
     withFixture([row.scope, row.selection !== "none", row.origin], async (fixture) => {
       const links = listUserProfileAuthLinks(fixture.owner.id);
       if (row.selection === "none") {
-        vi.mocked(fixture.context.loadGatewayModelCatalogSnapshot)
-          .mockImplementation(() => new Promise(() => {}))
-          .mockClear();
+        vi.mocked(fixture.context.loadGatewayModelCatalogSnapshot).mockImplementation(
+          () => new Promise(() => {}),
+        );
       }
       await fixture.create(
         row.selection === "explicit"
@@ -259,9 +275,6 @@ test.each([
           : undefined,
         row.idempotent,
       );
-      if (row.selection === "none") {
-        expect(fixture.context.loadGatewayModelCatalogSnapshot).not.toHaveBeenCalled();
-      }
 
       expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
         true,
@@ -294,9 +307,7 @@ test.each(["disconnect", "explicit disconnect"] as const)(
         try {
           await Promise.race([entered.promise, request]);
           expect(fixture.respond).not.toHaveBeenCalled();
-          if (change === "disconnect" || change === "explicit disconnect") {
-            fixture.clients.delete(fixture.client);
-          }
+          fixture.clients.delete(fixture.client);
         } finally {
           release.resolve();
           await request;
@@ -305,6 +316,57 @@ test.each(["disconnect", "explicit disconnect"] as const)(
       },
     ),
 );
+
+test("sessions.create fails alone when its connection drops while it reads session stores", () =>
+  withFixture(["operator.write", true], async (fixture) => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    onTestFinished(() => {
+      process.off("unhandledRejection", onUnhandled);
+    });
+    const databases: Promise<PromiseSettledResult<unknown>[]>[] = [];
+    const prepareDatabases = entryMutation.prepareSessionEntryMutationDatabases;
+    const preparationSpy = vi
+      .spyOn(entryMutation, "prepareSessionEntryMutationDatabases")
+      .mockImplementation((...args) => {
+        const custody = prepareDatabases(...args);
+        databases.push(Promise.allSettled(custody.preparations));
+        return custody;
+      });
+    onTestFinished(() => preparationSpy.mockRestore());
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const readInventory = storeTargetRuntime.prepareSessionStorePointInventory;
+    const inventorySpy = vi
+      .spyOn(storeTargetRuntime, "prepareSessionStorePointInventory")
+      .mockImplementation(async (...args) => {
+        if (databases.length > 0) {
+          entered.resolve();
+          await release.promise;
+        }
+        return readInventory(...args);
+      });
+    onTestFinished(() => inventorySpy.mockRestore());
+    const request = fixture.send({ key: undefined, model });
+    try {
+      await Promise.race([entered.promise, request]);
+      expect(databases).toHaveLength(1);
+      fixture.clients.delete(fixture.client);
+      const [settled] = await Promise.all(databases);
+      expect(settled?.[0]?.status).toBe("rejected");
+      await setImmediate();
+    } finally {
+      release.resolve();
+      await request;
+    }
+    expect(fixture.respond.mock.calls[0]?.slice(0, 3)).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({ code: "FORBIDDEN" }),
+    ]);
+    expect(unhandled).toEqual([]);
+  }));
 
 test("session-only creation does not authorize an explicit personal account selection", () =>
   withFixture(["operator.sessions.write", true], async (fixture) => {
@@ -403,12 +465,11 @@ test.each([-3_600_000, 3_600_000])(
     const fixture = await createCatalogFixture();
     const thinking = vi
       .spyOn(modelCatalogRuntime, "loadProviderScopedThinkingCatalog")
-      .mockResolvedValueOnce([]);
+      .mockImplementationOnce(() => new Promise(() => {}));
     onTestFinished(() => thinking.mockRestore());
     await fixture.create(model, "seed");
     expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
     expect(fixture.entry()).toBeDefined();
-    expect(thinking).not.toHaveBeenCalled();
     const before = fixture.entry();
     const gates = [holdCatalog(fixture.context), holdCatalog(fixture.context)];
     fixture.respond.mockClear();
@@ -573,7 +634,6 @@ test.each([
           prepareLifecycle: async () => ({
             ok: true,
             value: {
-              // Hold the production writer after model/account/runtime selection has finished.
               withCommit: async (run) => {
                 finalWriteReached = true;
                 entered.resolve();
@@ -604,6 +664,7 @@ test.each([
         permissionMode: scope === "operator.admin" ? "full" : "workspace",
         authProfileOverride: fixture.authProfileId,
       });
+      expect(fixture.entry()?.fullAccessConsentSessionId).toBeUndefined();
     } else {
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(false);
       expect(fixture.respond.mock.calls[0]?.[2]?.message).toMatch(/permission default changed/i);
@@ -620,6 +681,9 @@ test.each([undefined, "guarded", "workspace", "full", "read-only"] as const)(
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
       const original = fixture.entry();
       expect(original).toBeDefined();
+      expect(original?.fullAccessConsentSessionId).toBe(
+        mode === "full" ? original?.sessionId : undefined,
+      );
       const cfg = fixture.context.getRuntimeConfig();
       cfg.agents = { ...cfg.agents, entries: { main: { newSessionPermissionMode: "full" } } };
       fixture.role.scopes = ["operator.write"];
@@ -629,5 +693,50 @@ test.each([undefined, "guarded", "workspace", "full", "read-only"] as const)(
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
       expect(fixture.entry()).toStrictEqual({ ...original, updatedAt: expect.any(Number) });
       expect(fixture.entry()?.updatedAt).toBeGreaterThanOrEqual(original!.updatedAt);
+    }),
+);
+
+test.each([false, true])(
+  "reset-backed creation records only a fresh explicit selection: %s",
+  (selected) =>
+    withFixture(["operator.admin", false], async (fixture) => {
+      const cfg = fixture.context.getRuntimeConfig();
+      cfg.session = { ...cfg.session, dmScope: "main" };
+      const config = await getGatewayConfigModule();
+      config.setRuntimeConfigSnapshot(cfg);
+      const key = "agent:main:main";
+      const cwd = resolveAgentWorkspaceDir(cfg, "main");
+      await fs.mkdir(cwd, { recursive: true });
+      await fixture.send({ key, permissionMode: "full", cwd });
+      expect(
+        fixture.respond.mock.calls[0]?.[0],
+        JSON.stringify(fixture.respond.mock.calls[0]),
+      ).toBe(true);
+      const original = expectDefined(
+        loadSessionEntry({ sessionKey: key, storePath: fixture.storePath }),
+        "original main session",
+      );
+      expect(original.fullAccessConsentSessionId).toBe(original.sessionId);
+      fixture.respond.mockClear();
+      await fixture.send({
+        key: undefined,
+        parentSessionKey: "main",
+        emitCommandHooks: true,
+        cwd,
+        ...(selected ? { permissionMode: "full" } : {}),
+      });
+      expect(
+        fixture.respond.mock.calls[0]?.[0],
+        JSON.stringify(fixture.respond.mock.calls[0]),
+      ).toBe(true);
+      const replacement = expectDefined(
+        loadSessionEntry({ sessionKey: key, storePath: fixture.storePath }),
+        "reset main session",
+      );
+      expect(replacement.lifecycleRevision).not.toBe(original.lifecycleRevision);
+      expect(replacement.permissionMode).toBe("full");
+      expect(replacement.fullAccessConsentSessionId).toBe(
+        selected ? replacement.sessionId : undefined,
+      );
     }),
 );

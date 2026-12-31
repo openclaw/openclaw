@@ -24,7 +24,6 @@ function makeFetch(replies: Reply[], calls?: string[]) {
     if (!entry) {
       throw new Error(`unexpected url: ${url} model=${String(rawBody?.model ?? "")}`);
     }
-    // Copy byte fixtures into an ArrayBuffer-backed view accepted by BodyInit.
     const body =
       entry[3] instanceof Uint8Array ? new Uint8Array(entry[3]) : JSON.stringify(entry[3] ?? {});
     return new Response(body, {
@@ -56,8 +55,27 @@ describe("detectZaiEndpoint", () => {
         expect(detected).toMatchObject({ endpoint: expected[0], modelId: expected[1] });
       }
     }
-    await check(undefined, ["global", "glm-5.2"], ["global", "glm-5.2", 200]);
-    await check(undefined, ["cn", "glm-5.2"], ["global", "glm-5.2", 404], ["cn", "glm-5.2", 200]);
+    await check(
+      undefined,
+      ["coding-global", "glm-5.4"],
+      ["coding-global", "glm-5.4", 200],
+      ["global", "glm-5.2", 200],
+    );
+    await check(
+      undefined,
+      ["global", "glm-5.2"],
+      ["coding-global", "glm-5.4", 403, { error: { code: "1220" } }],
+      ["coding-cn", "glm-5.4", 403, { error: { code: "1220" } }],
+      ["global", "glm-5.2", 200],
+    );
+    await check(
+      undefined,
+      ["cn", "glm-5.2"],
+      ["coding-global", "glm-5.4", 403, { error: { code: "1220" } }],
+      ["coding-cn", "glm-5.4", 403, { error: { code: "1220" } }],
+      ["global", "glm-5.2", 404],
+      ["cn", "glm-5.2", 200],
+    );
     await check("coding-global", ["coding-global", "glm-5.4"], ["coding-global", "glm-5.4", 200]);
     await check(
       "coding-global",
@@ -81,15 +99,31 @@ describe("detectZaiEndpoint", () => {
     await check(
       undefined,
       null,
-      ["global", "glm-5.2", 401],
-      ["cn", "glm-5.2", 401],
       ["coding-global", "glm-5.4", 401],
       ["coding-cn", "glm-5.4", 401],
+      ["global", "glm-5.2", 401],
+      ["cn", "glm-5.2", 401],
     );
   });
 
+  it("prefers an available Coding Plan GLM-5.1 over GLM-4.7 across regions", async () => {
+    const unavailable = { error: { code: "1211" } };
+    await expect(
+      detect({
+        fetchFn: makeFetch([
+          ["coding-global", "glm-5.4", 400, unavailable],
+          ["coding-cn", "glm-5.4", 400, unavailable],
+          ["global", "glm-5.2", 401],
+          ["cn", "glm-5.2", 401],
+          ["coding-global", "glm-5.1", 400, unavailable],
+          ["coding-global", "glm-4.7", 200],
+          ["coding-cn", "glm-5.1", 200],
+        ]),
+      }),
+    ).resolves.toMatchObject({ endpoint: "coding-cn", modelId: "glm-5.1" });
+  });
+
   it("rejects sub-cap error bodies that are not valid UTF-8 instead of classifying substituted text", async () => {
-    // Invalid UTF-8 must not turn into a trusted error code via replacement characters.
     const corrupt = new TextEncoder().encode('{"code":1211,"msg":"X"}');
     corrupt[corrupt.indexOf(88)] = 0xff;
     const calls: string[] = [];

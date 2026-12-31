@@ -1,6 +1,13 @@
 import { createEffect, createMemo, createSignal, onSettled, type Accessor } from "solid-js";
+import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import { recordAvatarImageError, retainAvatarImageUrl } from "../../lib/identity-avatar-loader.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { createMediaQuery } from "../../lib/reactive/platform.ts";
+
+export function createClawAvatarSource() {
+  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)", "current");
+  return () => inferControlUiPublicAssetPath(reducedMotion() ? "favicon-still.svg" : "favicon.svg");
+}
 
 type IdentityAvatarImageProps = {
   view: { imageUrl: string | Promise<string | null> | null };
@@ -17,7 +24,6 @@ type ImageOutcome = {
   state: "pending" | "loaded" | "failed";
 };
 
-/** Known image URLs paint over their fallback without waiting for a decode event. */
 export function createIdentityAvatarPresentation(
   view: Accessor<IdentityAvatarImageProps["view"] & { pending: boolean }>,
 ) {
@@ -46,7 +52,6 @@ export function createIdentityAvatarPresentation(
   };
 }
 
-/** The existing loader owns image resources; this binding owns DOM state and events. */
 export function IdentityAvatarImage(props: IdentityAvatarImageProps) {
   let image: HTMLImageElement;
   let release: (() => void) | undefined;
@@ -60,7 +65,6 @@ export function IdentityAvatarImage(props: IdentityAvatarImageProps) {
     state("failed");
     props.onImageError?.();
   };
-  // Keep the pending resource opaque: returning its Promise would make this an async memo.
   const source = createMemo(() => ({ result: props.view.imageUrl }), {
     equals: (previous, next) => previous.result === next.result,
   });
@@ -94,7 +98,6 @@ export function IdentityAvatarImage(props: IdentityAvatarImageProps) {
       active = false;
     };
   });
-  // Retired image nodes can still emit errors after a replacement owns the avatar.
   onSettled(() => {
     const cleanup = [() => release?.(), listen(image, "load", load), listen(image, "error", error)];
     return () => cleanup.forEach((stop) => stop());

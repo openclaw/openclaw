@@ -1,15 +1,14 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { note } from "../../packages/terminal-core/src/note.js";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
+import { getTranscriptKysely } from "../config/sessions/transcript-v2-reads.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-} from "../infra/kysely-sync.js";
+import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import {
   listExistingAgentDatabaseTargets,
   resolveTargetSqliteOptions,
@@ -39,9 +38,11 @@ import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js"
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 import {
   deleteRepairJournal,
+  listSessionKeyColumns,
   readReservedIncognitoKeyRepairState,
-  rewriteSharedStateSessionKeys,
+  renameSessionKeyColumn,
   type ReservedKeyRename,
+  rewriteSharedStateSessionKeys,
   writeRepairJournal,
 } from "./doctor-session-incognito-key-repair-state.js";
 import { rewriteDoctorSessionEntries } from "./doctor/shared/session-entry-rewrite.js";
@@ -50,6 +51,12 @@ export type ReservedIncognitoKeyRepairReport = {
   found: number;
   repaired: number;
 };
+
+const UNRENAMED_TABLES = new Set([
+  "session_canonical_validation_pending",
+  "session_goal_operations",
+  "session_transcript_archives",
+]);
 
 class ReservedIncognitoSessionKeyRepairError extends DoctorStateMigrationRefusalError {
   readonly code = "RESERVED_INCOGNITO_SESSION_KEYS";
@@ -94,6 +101,13 @@ export async function repairReservedIncognitoSessionKeys(params: {
     (database) => readReservedIncognitoKeyRepairState(database.db),
     { env: params.env },
   );
+  const damaged = sharedState?.damagedTuiSessions ?? [];
+  if (damaged.length > 0) {
+    note(
+      `- ${damaged.length} saved chat ${damaged.length === 1 ? "reference is damaged and was" : "references are damaged and were"} left unchanged: ${damaged.map(sanitizeForLog).join(", ")}.`,
+      "Session SQLite",
+    );
+  }
   const journalRenames = sharedState?.renames ?? [];
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
@@ -124,7 +138,6 @@ export async function repairReservedIncognitoSessionKeys(params: {
   for (const rename of journalRenames) {
     pendingKeys.add(rename.from);
   }
-  // Refuse before opening a writer: a partial shared rename or journal is not a PG repair.
   if (pendingKeys.size > 0 && hasPostgresAgent) {
     throw new ReservedIncognitoSessionKeyRepairError();
   }
@@ -169,7 +182,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
         {
           operationLabel: "doctor.rename-reserved-incognito-session-keys",
           repairAdmission: {
-            integrityCheck: params.integrityCheck ?? "quick",
+            integrityCheck: params.integrityCheck,
             integrityTables: [
               "session_windows",
               "session_nodes",
@@ -185,7 +198,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
       );
       rewriteDoctorSessionEntries({
         scope: { agentId: target.agentId, env: params.env, storePath: target.storePath },
-        integrityCheck: params.integrityCheck ?? "quick",
+        integrityCheck: params.integrityCheck,
         sessionKeys: await listSessionEntryKeysReadOnly({
           agentId: target.agentId,
           env: params.env,
@@ -237,12 +250,16 @@ function applyReservedIncognitoKeyRenameColumns(
   if (renames.length === 0) {
     return;
   }
-  // Board widget foreign keys are immediate; defer them so every key-bearing row renames atomically.
+  const columns = [
+    ...listSessionKeyColumns(database.db).filter(({ table }) => !UNRENAMED_TABLES.has(table)),
+    { table: "session_nodes", column: "spawned_by" },
+    { table: "session_windows", column: "spawned_by" },
+  ];
   database.db.exec("PRAGMA defer_foreign_keys = ON;"); // sqlite-allow-raw -- transaction-local FK deferral.
   for (const rename of renames) {
     const affected = executeSqliteQuerySync(
       database.db,
-      getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+      getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
         .selectFrom("session_nodes")
         .select("session_key")
         .where((eb) =>
@@ -254,7 +271,9 @@ function applyReservedIncognitoKeyRenameColumns(
           ]),
         ),
     ).rows;
-    updateSessionKeyColumns(database.db, rename);
+    for (const column of columns) {
+      renameSessionKeyColumn(database.db, column, new Map([[rename.from, rename.to]]));
+    }
     for (const sessionKey of new Set([rename.to, ...affected.map((row) => row.session_key)])) {
       publishSessionEntryCacheInvalidation(database, { sessionKey });
     }
@@ -274,7 +293,7 @@ export function listReservedIncognitoKeys(database: EngineConnection): string[] 
 }
 
 function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database);
   const hasSnapshots = tableExists(database, "session_entry_snapshots");
   const keys = new Set<string>();
   const collectColumns = (query: Compilable<Record<string, string | null>>) => {
@@ -311,39 +330,12 @@ function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
       if (isRecord(entry)) {
         collectSessionEntryKeyFields(attachSessionEntrySnapshots(entry, row), keys);
       }
-    } catch {
-      // Canonical rows are valid JSON; a malformed row is reported by the existing integrity pass.
-    }
+    } catch {}
   }
   collectColumns(db.selectFrom("board_tabs").select("session_key"));
   collectColumns(db.selectFrom("board_widgets").select("session_key"));
   collectColumns(db.selectFrom("heartbeat_outcomes").select(["session_key", "run_session_key"]));
   return keys;
-}
-
-function updateSessionKeyColumns(database: EngineConnection, rename: ReservedKeyRename): void {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
-  for (const [table, column] of [
-    ["session_windows", "session_key"],
-    ["session_windows", "parent_session_key"],
-    ["session_windows", "spawned_by"],
-    ["session_nodes", "session_key"],
-    ["session_entry_snapshots", "session_key"],
-    ["session_nodes", "parent_session_key"],
-    ["session_nodes", "spawned_by"],
-    ["session_nodes", "fork_source_session_key"],
-    ["conversation_deliveries", "source_session_key"],
-    ["session_members", "session_key"],
-    ["board_tabs", "session_key"],
-    ["board_widgets", "session_key"],
-    ["heartbeat_outcomes", "session_key"],
-    ["heartbeat_outcomes", "run_session_key"],
-  ] as const) {
-    executeSqliteQuerySync(
-      database,
-      db.updateTable(table).set(column, rename.to).where(column, "=", rename.from),
-    );
-  }
 }
 
 function rewriteSessionEntryKeyFields<T>(value: T, renames: ReadonlyMap<string, string>): T {

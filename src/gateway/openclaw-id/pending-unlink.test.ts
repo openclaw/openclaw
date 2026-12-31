@@ -10,7 +10,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// One pending unlink and a sender over it; `answers` are Discovery's responses in order.
 async function setup(answers: Array<() => Response>) {
   const signer = await generateEd25519Signer();
   const statement = await signStatement(
@@ -74,7 +73,6 @@ it("keeps an unlink Discovery could not take and sends it again after the backof
   await sender.start();
   expect(fetchImpl).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1_000);
-  // Request signing uses WebCrypto, which settles outside the fake clock.
   await vi.waitFor(() => expect(pending()).toBeUndefined());
   expect(fetchImpl).toHaveBeenCalledTimes(2);
   sender.stop();
@@ -126,7 +124,6 @@ it("sends a newly committed unlink at once, without waiting on an older stalled 
   try {
     await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
     await enqueue();
-    // The older unlink's request is still open; the new one is sent and settled regardless.
     await sender.flush(pending()![1]!.statement);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(pending()?.map((entry) => entry.statement.body.claw_id)).toEqual(["a".repeat(32)]);

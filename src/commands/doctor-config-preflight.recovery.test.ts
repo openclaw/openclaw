@@ -7,10 +7,24 @@ import {
 } from "../config/io.health-state.js";
 import { createConfigIO } from "../config/io.js";
 import { createConfigHealthFingerprint } from "../config/io.observe-state.js";
+import {
+  readDeferredPluginMigrations,
+  recordDeferredPluginMigrations,
+} from "../infra/deferred-plugin-migrations.js";
+import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
+import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
+import { writeArtifacts } from "../plugins/public-surface.test-support.js";
+import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { runDoctorConfigPreflight } from "./doctor-config-preflight.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import type { DoctorConfigPreflightOptions } from "./doctor/shared/config-migration-result.js";
+
+const note = vi.hoisted(() => vi.fn());
+vi.mock("../../packages/terminal-core/src/note.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../packages/terminal-core/src/note.js")>()),
+  note,
+}));
 
 const repairOptions = {
   observe: false,
@@ -37,6 +51,107 @@ async function expectClobbered(configPath: string, original?: string) {
     await expectFiles({ [path.join(stateDir, files[0]!)]: original });
   }
 }
+
+it.for(["valid-truncation", "invalid-live-config"] as const)(
+  "recovers a cold deferred plugin backup after %s",
+  async (input, { configPath, home }) => {
+    await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () => {
+      const pluginRoot = path.join(home, ".openclaw", "extensions", "codex");
+      writeArtifacts(pluginRoot, {
+        "package.json": {
+          name: "@openclaw/codex",
+          version: "2026.11.12",
+          type: "module",
+          openclaw: { extensions: ["./index.mjs"] },
+        },
+        "index.mjs": "export default { register() {} };",
+        "openclaw.plugin.json": {
+          id: "codex",
+          configSchema: { type: "object" },
+          doctorContract: { configRepair: true },
+        },
+        "doctor-contract-api.mjs": `
+          export function normalizeCompatibilityConfig({ cfg }) {
+            const config = structuredClone(cfg);
+            const settings = config.plugins.entries.codex.config;
+            if (settings.legacyFixture !== undefined) {
+              settings.currentFixture = settings.legacyFixture;
+              delete settings.legacyFixture;
+              return { config, changes: ["Moved legacy fixture input"] };
+            }
+            return { config: cfg, changes: [] };
+          }`,
+      });
+      const protectedInput = { legacyFixture: "keep until the owner migrates" };
+      const healthyConfig = {
+        gateway: {
+          mode: "local",
+          trustedProxies: Array.from({ length: 80 }, (_, index) => `192.0.2.${index}`),
+        },
+        plugins: {
+          load: { paths: [pluginRoot] },
+          entries: { codex: { enabled: true, config: protectedInput } },
+        },
+      };
+      const healthy = JSON.stringify(healthyConfig);
+      await fs.writeFile(configPath, healthy);
+      await fs.writeFile(`${configPath}.bak`, healthy);
+      await fs.writeFile(`${configPath}.last-good`, healthy);
+      const fingerprint = createConfigHealthFingerprint({
+        raw: healthy,
+        parsed: healthyConfig,
+        stat: await fs.stat(configPath),
+      });
+      patchConfigHealthEntryToStore(
+        { env: process.env, homedir: () => home, logger: { warn() {} } },
+        configPath,
+        { lastKnownGood: fingerprint, lastPromotedGood: fingerprint },
+      );
+      await seedInstalledPluginIndex({
+        codex: {
+          source: "npm",
+          spec: "@openclaw/codex@2026.11.12",
+          resolvedName: "@openclaw/codex",
+          resolvedVersion: "2026.11.12",
+          installPath: pluginRoot,
+        },
+      });
+      await recordDeferredPluginMigrations({
+        pending: [
+          {
+            pluginId: "codex",
+            reason: "Retained plugin-owned input awaits migration",
+            command: "openclaw doctor --fix",
+            requiresStateMigration: true,
+            configPaths: [["plugins", "entries", "codex", "config"]],
+          },
+        ],
+      });
+      const live = JSON.stringify({
+        gateway:
+          input === "valid-truncation" ? { port: 19202 } : { mode: "local", port: "invalid" },
+      });
+      await fs.writeFile(configPath, live);
+      await using cache = createPluginCache();
+      const result = await withPluginCache(cache, () =>
+        withPluginGenerationSourceCustody(() => runDoctorConfigPreflight(repairOptions)),
+      ).catch(async (error: unknown) => {
+        await expectFiles({
+          [configPath]: live,
+          [`${configPath}.bak`]: healthy,
+          [`${configPath}.last-good`]: healthy,
+        });
+        await expectClobbered(configPath);
+        throw error;
+      });
+      expect(result.snapshot.valid).toBe(true);
+      expect(result.snapshot.sourceConfig.plugins?.entries?.codex?.config).toEqual(protectedInput);
+      expect(readDeferredPluginMigrations()).toContainEqual(
+        expect.objectContaining({ pluginId: "codex", requiresStateMigration: true }),
+      );
+    });
+  },
+);
 
 it.for([
   "intact-backup",
@@ -81,7 +196,7 @@ it.for([
     if (candidate !== "last-good-only") {
       await fs.writeFile(`${configPath}.bak`, expected);
     }
-    const truncated = '{"gateway":{"mode":"local","port":19202}}\n';
+    const truncated = '{"gateway":{"port":19202}}\n';
     await fs.writeFile(configPath, truncated);
     const observed = await io.readConfigFileSnapshot();
     expect(observed.valid).toBe(true);
@@ -92,7 +207,6 @@ it.for([
     }).entries?.[configPath];
     expect(entry?.lastObservedSuspiciousSignature).toContain(`${observed.hash}:size-drop-`);
 
-    // Observation deduplication still governs passive recovery and startup previews.
     expect(await io.prepareConfigRecovery(observed)).toBeNull();
     await io.readConfigFileSnapshot({ recoverSuspicious: true });
     await expectFiles({ [configPath]: truncated });
@@ -102,9 +216,10 @@ it.for([
     const edits: { port: number; trustedProxies?: string[] }[] =
       candidate === "observed-repeated-truncation"
         ? [
-            // Put the stamped backup and the final edit on opposite sides of the size threshold
-            // with enough margin for both stable and prerelease writer metadata.
-            { port: 19203, trustedProxies: ["198.51.100.1", "198.51.100.2", "198.51.100.3"] },
+            {
+              port: 19203,
+              trustedProxies: Array.from({ length: 7 }, (_, index) => `198.51.100.${index + 1}`),
+            },
             { port: 19204, trustedProxies: undefined },
           ]
         : candidate === "repeated-edited-truncation"
@@ -120,7 +235,6 @@ it.for([
         { baseSnapshot: before },
       );
       rejected = await fs.readFile(configPath, "utf8");
-      // Later metadata-stamped predecessors can hide the original size reduction.
       await expectFiles({ [`${configPath}.bak`]: predecessor });
       if (gatewayEdit.trustedProxies) {
         expect(Buffer.byteLength(rejected)).toBeGreaterThanOrEqual(sizeDropThreshold);
@@ -133,10 +247,11 @@ it.for([
       expect(
         readConfigHealthStateFromStore({ env: process.env, homedir: () => home, logger: console })
           .entries?.[configPath]?.lastObservedSuspiciousSignature,
-      ).toBe(`${reread.hash}:size-drop-vs-last-good:${baselineBytes}->${rejectedBytes}`);
+      ).toBe(
+        `${reread.hash}:size-drop-vs-last-good:${baselineBytes}->${rejectedBytes},gateway-mode-missing-vs-last-good`,
+      );
     }
     if (candidate === "newer-backup") {
-      // The health owner witnessed this newer backup before the loss was inherited.
       await fs.writeFile(`${configPath}.bak`, expected);
     }
     await runDoctorConfigPreflight({ ...repairOptions, repairPrefixedConfig: false });
@@ -178,7 +293,6 @@ it.for(["healthy-reseed", "tampered-promotion", "intentional-reduction"] as cons
         { baseSnapshot: baseline, allowConfigSizeDrop: true },
       );
       original = await fs.readFile(configPath, "utf8");
-      // Leave only the older promotion: a healthy accepted reduction is not loss.
       await fs.unlink(`${configPath}.bak`);
     } else {
       if (scenario === "tampered-promotion") {
@@ -331,7 +445,6 @@ it("recovers roster ownership and the legacy default after runtime recovery refu
     parsed: JSON.parse(backup),
     stat: await fs.stat(lastGoodPath),
   });
-  // This promotion predates canonical rosters; runtime recovery must not normalize the backup.
   patchConfigHealthEntryToStore(
     { env: process.env, homedir: () => home, logger: { warn() {} } },
     configPath,
@@ -434,3 +547,176 @@ it.for([
     );
   },
 );
+
+const agentEntries = (...ids: string[]) => ({
+  ownership: "explicit" as const,
+  defaults: { systemAgent: { agentId: "main" } },
+  entries: Object.fromEntries(ids.map((id) => [id, {}])),
+});
+const editedAgents = Array.from({ length: 30 }, (_, index) => `agent-${index}`);
+
+it.for(
+  [
+    { edit: "agents removed and one added", config: { agents: agentEntries("main", "hand") } },
+    { edit: "agents only removed", config: { agents: agentEntries("main") } },
+    { edit: "only a changed gateway left", config: { gateway: { mode: "local", port: 19203 } } },
+    { edit: "only the older gateway left", config: { gateway: { mode: "local", port: 19201 } } },
+    {
+      edit: "only the older gateway left and the newest copy missing",
+      config: { gateway: { mode: "local", port: 19201 } },
+      newestMissing: true,
+    },
+    { edit: "only an unchanged gateway left", config: {} },
+    { edit: "gateway mode missing", config: { gateway: { port: 19202 } }, restored: true },
+  ].flatMap((row) => (["load", "loadAsync", "doctor"] as const).map((route) => ({ row, route }))),
+)("$route after an external edit: $row.edit", async ({ row, route }, { configPath }) => {
+  const { config, restored = false, newestMissing = false } = row;
+  const warn = vi.fn();
+  const io = createConfigIO({ configPath, logger: { warn, error: vi.fn() } });
+  const full = {
+    gateway: { mode: "local" as const, port: 19202 },
+    agents: agentEntries("main", ...editedAgents),
+    plugins: { enabled: false },
+  };
+  const older = { ...full, gateway: { ...full.gateway, port: 19201 } };
+  await fs.writeFile(configPath, JSON.stringify(older));
+  await io.writeConfigFile(older, { baseSnapshot: await io.readConfigFileSnapshot() });
+  await io.writeConfigFile(
+    { ...full, update: { channel: "beta" } },
+    { baseSnapshot: await io.readConfigFileSnapshot() },
+  );
+  expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+    true,
+  );
+  const newest = await fs.readFile(configPath, "utf8");
+  const backup = await fs.readFile(`${configPath}.bak`, "utf8");
+  expect(backup).not.toBe(newest);
+
+  const edited = `${JSON.stringify({ gateway: { mode: "local" }, ...config }, null, 2)}\n`;
+  await fs.writeFile(configPath, edited);
+  if (newestMissing) {
+    await fs.rm(`${configPath}.last-good`);
+  }
+  if (route === "load") {
+    io.loadConfig();
+  } else if (route === "loadAsync") {
+    await io.loadConfigAsync();
+  } else {
+    await runDoctorConfigPreflight(repairOptions);
+  }
+
+  await expectFiles({
+    [configPath]: restored ? (route === "doctor" ? newest : backup) : edited,
+    ...(newestMissing ? {} : { [`${configPath}.last-good`]: newest }),
+  });
+  await expectClobbered(configPath, restored ? edited : undefined);
+  if (!restored) {
+    const snapshot = await io.readConfigFileSnapshot();
+    expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(false);
+    expect(warn.mock.calls.flat().join("\n")).toContain("Your config shrank from ");
+  }
+});
+
+it.for(["intact", "missing", "changed"] as const)(
+  "accepts a smaller edited file only once it is copied over the good copy: %s copy",
+  async (goodCopyState, { configPath }) => {
+    note.mockClear();
+    const io = createConfigIO({ configPath, logger: { warn: vi.fn(), error: vi.fn() } });
+    const full = {
+      gateway: { mode: "local" as const },
+      agents: agentEntries("main", ...editedAgents),
+    };
+    await fs.writeFile(configPath, JSON.stringify(full));
+    const start = async () =>
+      await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot());
+    const doctor = async (repairPrefixedConfig: boolean) => {
+      note.mockClear();
+      await runDoctorConfigPreflight({
+        ...repairOptions,
+        repairPrefixedConfig,
+        invocationPurpose: "doctor",
+      });
+      return note.mock.calls.map(([message]) => String(message)).join("\n");
+    };
+    expect(await start()).toBe(true);
+    const before = (await fs.stat(configPath)).size;
+
+    const small = '{"gateway":{"mode":"local"}}\n';
+    await fs.writeFile(configPath, small);
+    const goodCopy = `${configPath}.last-good`;
+    if (goodCopyState === "missing") {
+      await fs.rm(goodCopy);
+    } else if (goodCopyState === "changed") {
+      await fs.writeFile(goodCopy, JSON.stringify({ ...full, agents: agentEntries("main") }));
+    }
+    const shrank = `Your config shrank from ${before} to ${small.length} bytes: ${configPath}.`;
+    for (const repair of [false, true]) {
+      expect(await start()).toBe(false);
+      const notice = await doctor(repair);
+      expect(notice).toContain(shrank);
+      expect(notice.includes(`Compare it with ${goodCopy}.`)).toBe(goodCopyState !== "missing");
+      await expectFiles({ [configPath]: small });
+    }
+    if (goodCopyState !== "intact") {
+      await fs.rm(configPath);
+      expect(await doctor(false)).not.toContain("Your config");
+      return;
+    }
+
+    await fs.copyFile(configPath, goodCopy);
+    expect(await start()).toBe(true);
+    expect(await start()).toBe(true);
+    expect(await doctor(false)).not.toContain("Your config");
+    expect(await doctor(true)).not.toContain("Your config");
+    await expectFiles({ [configPath]: small });
+  },
+);
+
+it.for([
+  {
+    edit: "a missing gateway mode",
+    config: { gateway: { port: 19202 } },
+    copy: ".last-good",
+    recorded: true,
+  },
+  {
+    edit: "a missing gateway mode without recorded history",
+    config: { gateway: {} },
+    copy: ".last-good",
+    agents: ["main"],
+  },
+  { edit: "no recorded history", config: { gateway: { mode: "local" } }, copy: ".last-good" },
+  { edit: "only a backup left", config: { gateway: { mode: "local" } }, copy: ".bak" },
+])("names the copy to compare after $edit", async (row, { configPath }) => {
+  const { config, copy, recorded = false, agents = ["main", ...editedAgents] } = row;
+  note.mockClear();
+  const io = createConfigIO({ configPath, logger: { warn: vi.fn(), error: vi.fn() } });
+  const healthy = JSON.stringify({
+    gateway: { mode: "local" },
+    agents: agentEntries(...agents),
+  });
+  if (!recorded) {
+    await fs.writeFile(`${configPath}.bak`, healthy);
+  } else {
+    await fs.writeFile(configPath, healthy);
+    expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+      true,
+    );
+  }
+  const goodCopy = `${configPath}${copy}`;
+  await fs.writeFile(goodCopy, healthy);
+  const small = JSON.stringify(config);
+  await fs.writeFile(configPath, small);
+  expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+    false,
+  );
+  await runDoctorConfigPreflight({
+    ...repairOptions,
+    repairPrefixedConfig: false,
+    invocationPurpose: "doctor",
+  });
+  expect(note.mock.calls.map(([message]) => String(message)).join("\n")).toContain(
+    `Your config shrank from ${healthy.length} to ${small.length} bytes: ${configPath}. Compare it with ${goodCopy}.`,
+  );
+  await expectFiles({ [configPath]: small, [goodCopy]: healthy });
+});

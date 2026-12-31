@@ -1,7 +1,11 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
+import { compareSessionProviderReview } from "../../config/sessions/provider-review-store.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntry,
@@ -24,6 +28,7 @@ import {
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
+import { resolvePendingInputEndCause } from "../../sessions/user-turn-transcript-processing.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import { admitTestReplyTurn, createSessionStore } from "./reply-turn-admission.test-support.js";
 
@@ -134,6 +139,26 @@ it("rejects a reply when an archive commits before admission", async () => {
     message: `Session "${sessionKey}" is archived. Restore it before starting new work.`,
   });
 });
+it("admits only an authorized reset into a chat paused on provider review", async () => {
+  const storePath = store();
+  await compareSessionProviderReview(
+    { storePath, sessionKey, sessionId },
+    {
+      expectedReview: undefined,
+      nextReview: {
+        id: "review-1",
+        sessionId,
+        runId: "refused-run",
+        provider: "openai",
+        model: "gpt-test",
+        runtimeId: "openclaw",
+      },
+      assertCurrent: () => {},
+    },
+  );
+  await expect(admitStored(storePath)).rejects.toMatchObject({ reason: "provider_review" });
+  owned(await admitStored(storePath, { resetTriggered: true })).complete();
+});
 it("rejects a reply when deletion commits before admission", async () => {
   const storePath = store();
   const release = await holdMutation(storePath, () =>
@@ -164,9 +189,18 @@ it("skips an aborted reply waiting behind a lifecycle mutation", async () => {
   await release();
   await expect(admission.promise).resolves.toEqual({ status: "skipped", reason: "aborted" });
 });
-it.for([false, true])(
-  "adopts a reservation and preserves restart=%s",
-  async (restart, { signal }) => {
+it.for([
+  { cause: "user", reason: undefined, restart: false },
+  { cause: "restart", reason: createAgentRunRestartAbortError(), restart: true },
+  {
+    cause: "reset",
+    reason: Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+    restart: true,
+  },
+  { cause: "direct-reset", reason: createAgentRunDirectAbortError("reset"), restart: false },
+])(
+  "adopts a reservation and preserves the $cause interruption",
+  async ({ cause, reason, restart }, { signal }) => {
     const storePath = store();
     const reservation = operation({ sessionKey: sourceKey, sessionId: "source-session" });
     expect(owned(await adopt(storePath, reservation))).toBe(reservation);
@@ -182,7 +216,7 @@ it.for([false, true])(
       async () => {
         mutationRan = true;
       },
-      restart ? createAgentRunRestartAbortError() : undefined,
+      reason,
     );
     try {
       await withinTest(aborted.promise, signal);
@@ -190,6 +224,9 @@ it.for([false, true])(
         kind: "aborted",
         code: restart ? "aborted_for_restart" : "aborted_by_user",
       });
+      if (cause === "reset" || cause === "direct-reset") {
+        expect(resolvePendingInputEndCause(reservation.abortSignal)).toBe("reset");
+      }
       expect(mutationRan).toBe(false);
     } finally {
       reservation.complete();

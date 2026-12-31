@@ -4,13 +4,15 @@ import { performance } from "node:perf_hooks";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { loadPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../../agents/model-runtime-choice.test-support.js";
+import * as preparedCatalog from "../../agents/prepared-model-catalog.js";
 import {
   markPreparedModelRuntimeSnapshotsStale,
   rejectPendingPreparedModelRuntimeReplacement,
 } from "../../agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
+import * as runtimeChoice from "../../auto-reply/reply/model-runtime-normalization.js";
 import { setRuntimeConfigSnapshot, type OpenClawConfig } from "../../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -26,6 +28,8 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
@@ -169,6 +173,240 @@ function seedEntry(sessionKey: string, agentId = "main", entry: Partial<SessionE
   );
 }
 
+test.each(["fixture", "ollama"] as const)(
+  "session model selection distinguishes refusals from the %s owner without private details",
+  (providerId) =>
+    inState(async () => {
+      const key = "agent:main:refused-model";
+      await seedEntry(key);
+      const before = readEntry(key);
+      const cfg: OpenClawConfig = {
+        agents: { defaults: { model: "fixture/original" } },
+        models: {
+          providers: {
+            fixture: {
+              baseUrl: "https://fixture.invalid/v1",
+              api: providerId === "fixture" ? "openai-responses" : "ollama",
+              models: [],
+            },
+          },
+        },
+      };
+      const pluginRegistry = createEmptyPluginRegistry();
+      if (providerId === "ollama") {
+        pluginRegistry.providers.push({
+          pluginId: "unrelated",
+          source: "fixture",
+          provider: { id: "unrelated", label: "Unrelated", auth: [], hookAliases: ["ollama"] },
+        });
+      }
+      pluginRegistry.providers.push({
+        pluginId: providerId,
+        source: "fixture",
+        provider: {
+          id: providerId,
+          label: "Fixture",
+          auth: [],
+          async prepareDynamicModel({ modelId }) {
+            throw Object.assign(new Error("private provider details"), {
+              ...(modelId === "cancelled" ? { name: "AbortError" } : {}),
+              code: modelId === "cancelled" ? "busy" : modelId,
+            });
+          },
+          classifyFailoverReason: ({ code, provider }) =>
+            provider !== providerId
+              ? undefined
+              : code === "busy"
+                ? "route_unavailable"
+                : code === "missing"
+                  ? "model_not_found"
+                  : undefined,
+        },
+      });
+      const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+        pluginRegistry,
+        modelCatalog: { entries: [], routeVariants: [] },
+        metadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [
+            { id: providerId, providers: [providerId] },
+            ...(providerId === "ollama" ? [{ id: "unrelated", providers: ["unrelated"] }] : []),
+          ],
+        }),
+      });
+      using _ = vi
+        .spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot")
+        .mockReturnValue(owner);
+      const patch = patchRequest(patchContext(async () => [], cfg));
+      for (const [id, expected] of [
+        [
+          "busy",
+          {
+            code: "UNAVAILABLE",
+            retryable: true,
+            message:
+              "The provider cannot serve this model right now. Try again later or choose another model.",
+          },
+        ],
+        [
+          "missing",
+          {
+            code: "INVALID_REQUEST",
+            message: "The provider does not offer this model. Choose another model.",
+          },
+        ],
+        ["unexpected", unexpectedFailure],
+        ["cancelled", unexpectedFailure],
+      ] as const) {
+        const respond = vi.fn();
+        await patch({ key, model: `fixture/${id}`, agentRuntime: "openclaw" }, respond);
+        expectFailure(respond, expected);
+        expect(readEntry(key)).toEqual(before);
+      }
+    })(),
+);
+
+test.each(["default", "disconnect"] as const)(
+  "sessions.patch releases a stalled runtime choice before discovery finishes (%s)",
+  (stop) =>
+    inState(async (state) => {
+      const key = "agent:main:runtime-deadline";
+      const store = state.statePath("choice", "{agentId}", "store.sqlite");
+      const context = await modelContext(state, store);
+      const load = context.loadGatewayModelCatalogSnapshot;
+      context.loadGatewayModelCatalogSnapshot = (params) => {
+        vi.advanceTimersByTime(1_000);
+        return load(params);
+      };
+      const entered = createDeferredCore();
+      const resume = createDeferredCore();
+      const prepare = runtimeChoice.prepareModelSelectionRuntime;
+      let discovery: ReturnType<typeof prepare> | undefined;
+      const choice = vi
+        .spyOn(runtimeChoice, "prepareModelSelectionRuntime")
+        .mockImplementationOnce((params) => {
+          discovery = prepare(params).then(async (result) => {
+            entered.resolve();
+            await resume.promise;
+            return result;
+          });
+          return discovery;
+        });
+      const connection = new AbortController();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const request = startSessionMutationRequest(
+        "sessions.patch",
+        { key, model: "openai/gpt-5.6-sol" },
+        {
+          context,
+          client: { ...createSessionMutationTestClient(), connectionSignal: connection.signal },
+        },
+      );
+      try {
+        await Promise.race([entered.promise, request.running]);
+        expect(choice).toHaveBeenCalledOnce();
+        if (stop === "disconnect") {
+          connection.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(20_000 - 1_000 - 1);
+          expect(request.respond).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        await vi.waitFor(() => expect(request.respond).toHaveBeenCalledOnce());
+        await request.running;
+        expectFailure(
+          request.respond,
+          expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        );
+        const successor = vi.fn();
+        await patchRequest(context)({ key, color: "purple" }, successor);
+        expectSuccess(successor);
+      } finally {
+        vi.useRealTimers();
+        resume.resolve();
+        await Promise.all([request.running, discovery]);
+        choice.mockRestore();
+      }
+      expect(request.respond).toHaveBeenCalledOnce();
+      const entry = readEntry(key, "main", state.statePath("choice", "main", "store.sqlite"));
+      expect(entry?.color).toBe("purple");
+      expect(entry?.modelOverride).toBeUndefined();
+    })(),
+);
+
+test(
+  "a published model patch commits without refreshing the thinking catalog",
+  inState(async (state) => {
+    const store = state.statePath("published", "{agentId}", "store.sqlite");
+    const context = await modelContext(state, store);
+    const catalog = await import("../../agents/model-catalog.runtime.js");
+    const refresh = vi.spyOn(catalog, "loadProviderScopedThinkingCatalog");
+    const key = "agent:main:published";
+    const respond = vi.fn();
+    try {
+      await patchRequest(context)({ key, model: "openai/gpt-5.6-sol" }, respond);
+      expect(respond.mock.calls[0]?.[0]).toBe(true);
+      expect(refresh).not.toHaveBeenCalled();
+      const storePath = state.statePath("published", "main", "store.sqlite");
+      expect(readEntry(key, "main", storePath)?.modelOverride).toBe("gpt-5.6-sol");
+    } finally {
+      refresh.mockRestore();
+    }
+  }),
+);
+
+test(
+  "patchMany can save a later model in the same store after one runtime choice times out",
+  inState(async (state) => {
+    const store = state.statePath("bulk-choice", "{agentId}", "store.sqlite");
+    const context = await modelContext(state, store);
+    const first = "agent:main:slow-choice";
+    const second = "agent:main:ready-choice";
+    const entered = createDeferredCore();
+    const resume = createDeferredCore();
+    const prepare = runtimeChoice.prepareModelSelectionRuntime;
+    let discovery: ReturnType<typeof prepare> | undefined;
+    const choice = vi
+      .spyOn(runtimeChoice, "prepareModelSelectionRuntime")
+      .mockImplementationOnce((params) => {
+        discovery = prepare(params).then(async (result) => {
+          entered.resolve();
+          await resume.promise;
+          return result;
+        });
+        return discovery;
+      });
+    const respond = vi.fn();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pending = patchRequest(context, "sessions.patchMany")(
+      { targets: [{ key: first }, { key: second }], patch: { model: "openai/gpt-5.6-sol" } },
+      respond,
+    );
+    try {
+      await Promise.race([entered.promise, pending]);
+      expect(choice).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
+      await pending;
+      expectBatch(respond, [
+        {
+          key: first,
+          ok: false,
+          error: expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        },
+        { key: second, ok: true },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      resume.resolve();
+      await Promise.all([pending, discovery]);
+      choice.mockRestore();
+    }
+    const storePath = state.statePath("bulk-choice", "main", "store.sqlite");
+    expect(readEntry(first, "main", storePath)?.modelOverride).toBeUndefined();
+    expect(readEntry(second, "main", storePath)?.modelOverride).toBe("gpt-5.6-sol");
+  }),
+);
+
 test.each(["sessions.patch", "sessions.patchMany"] as const)(
   "%s bounds a stalled catalog without committing and permits retry",
   (method) =>
@@ -184,7 +422,7 @@ test.each(["sessions.patch", "sessions.patchMany"] as const)(
       const { entered, catalog, load } = pausedCatalog();
       const context = patchContext(load);
       const respond = vi.fn();
-      const patch = { thinkingLevel: "low", pinned: true };
+      const patch = { thinkingLevel: "low", color: "purple" };
       const params =
         method === "sessions.patchMany" ? { targets, patch } : { ...targets[0], ...patch };
       const invoke = () => patchRequest(context, method)(params, respond);
@@ -221,7 +459,7 @@ test.each(["sessions.patch", "sessions.patchMany"] as const)(
       await invoke();
       expect(respond.mock.calls[0]?.[0]).toBe(true);
       for (const entry of entries()) {
-        expect(entry).toMatchObject({ thinkingLevel: "low", pinnedAt: expect.any(Number) });
+        expect(entry).toMatchObject({ thinkingLevel: "low", color: "purple" });
       }
     })(),
 );
@@ -244,8 +482,7 @@ test(
         agentId: "main",
         getConfig: () => ({}),
         loadPublishedPreparedModelCatalogOwnerSnapshot: (params) => {
-          const pending = loadPublishedPreparedModelCatalogOwnerSnapshot(params);
-          // The real owner captures the replacement gate synchronously before returning.
+          const pending = preparedCatalog.loadPublishedPreparedModelCatalogOwnerSnapshot(params);
           entered.resolve();
           return pending;
         },
@@ -275,15 +512,14 @@ test(
       await Promise.race([entered.promise, catalogPatch]);
       expect(catalogResponse).not.toHaveBeenCalled();
       successorPatch = runWithDiagnosticTraceContext(successorTrace, () =>
-        patch({ key: catalogKey, pinned: true }, successorResponse),
+        patch({ key: catalogKey, color: "purple" }, successorResponse),
       );
-      metadataPatch = patch({ key: metadataKey, pinned: true }, metadataResponse);
-      // Join independent work before advancing the diagnostic clock or releasing the catalog.
+      metadataPatch = patch({ key: metadataKey, color: "purple" }, metadataResponse);
       await metadataPatch;
       expectSuccess(metadataResponse);
       expect(catalogResponse).not.toHaveBeenCalled();
       expect(successorResponse).not.toHaveBeenCalled();
-      expect(readEntry(catalogKey)?.pinnedAt).toBeUndefined();
+      expect(readEntry(catalogKey)?.color).toBeUndefined();
       expect(loadGatewayModelCatalog).toHaveBeenCalledOnce();
     } finally {
       diagnosticClock += 1_500;
@@ -298,14 +534,13 @@ test(
     expectFailure(catalogResponse, unexpectedFailure);
     expect(readEntry(catalogKey)?.contextWindow).toBeUndefined();
     expectSuccess(successorResponse);
-    expect(readEntry(catalogKey)?.pinnedAt).toEqual(expect.any(Number));
-    expect(readEntry(metadataKey)?.pinnedAt).toEqual(expect.any(Number));
+    expect(readEntry(catalogKey)?.color).toBe("purple");
+    expect(readEntry(metadataKey)?.color).toBe("purple");
     expect(records.find((record) => record.traceId === catalogTrace.traceId)?.message).toContain(
       "catalog=1500ms",
     );
-    // The successor may wait in preflight or lifecycle admission before the catalog is released.
     expect(records.find((record) => record.traceId === successorTrace.traceId)?.message).toContain(
-      "slow session patch 1500ms method=sessions.patch targets=1 fields=pinned",
+      "slow session patch 1500ms method=sessions.patch targets=1 fields=color",
     );
   }),
 );
@@ -437,7 +672,10 @@ test(
     let metadataPatch: Promise<void> | void = undefined;
     try {
       await Promise.race([entered.promise, batch]);
-      metadataPatch = patchRequest(context)({ key: metadataKey, pinned: true }, metadataResponse);
+      metadataPatch = patchRequest(context)(
+        { key: metadataKey, color: "purple" },
+        metadataResponse,
+      );
       await metadataPatch;
       expectSuccess(metadataResponse);
       expect(respond).not.toHaveBeenCalled();
@@ -459,7 +697,7 @@ test(
     for (const [index, { key }] of targets.entries()) {
       expect(readEntry(key, index === 0 ? "main" : "secondary")?.contextWindow).toBe("extended");
     }
-    expect(readEntry(metadataKey)?.pinnedAt).toEqual(expect.any(Number));
+    expect(readEntry(metadataKey)?.color).toBe("purple");
   }),
 );
 
@@ -501,8 +739,6 @@ test(
   inState(async () => {
     const member = await ensureCanonicalUserProfileForEmail("member@example.com");
     const sessionKey = "agent:main:commit-bound-authorization";
-    // A write-scoped model reset revalidates the retained context window. Admin scope would
-    // bypass the session-instance authorization this request must exercise.
     await seedEntry(sessionKey, "main", {
       sessionId: "session-shared",
       visibility: "shared",
@@ -592,7 +828,6 @@ test(
     const response = vi.fn();
     const params = { targets, patch: { model: "openai/gpt-5.6-sol" } };
     await expect(fs.stat(physicalFile)).rejects.toMatchObject({ code: "ENOENT" });
-    // The existing direct method harness uses null only for a trusted internal caller.
     const batch = patchRequest(context, "sessions.patchMany");
     await batch(params, response);
     const outcomes = targets.map((target) => ({ ...target, ok: true }));
@@ -615,7 +850,7 @@ test(
     const currentResponse = vi.fn();
     const currentParams = {
       targets: instances,
-      patch: { model: "openai/gpt-5.6-sol", pinned: true },
+      patch: { model: "openai/gpt-5.6-sol", color: "purple" },
     };
     await batch(currentParams, currentResponse);
     expectBatch(currentResponse, outcomes);
@@ -624,7 +859,7 @@ test(
         sessionId: expectedSessionId,
         providerOverride: "openai",
         modelOverride: "gpt-5.6-sol",
-        pinnedAt: expect.any(Number),
+        color: "purple",
       });
     }
   }, false),

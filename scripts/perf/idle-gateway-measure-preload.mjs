@@ -1,4 +1,3 @@
-// Benchmark-only instrumentation; never loaded by a normal Gateway.
 import { createHook } from "node:async_hooks";
 import fs, { readFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -97,7 +96,6 @@ if (censusDirectory) {
     const key = `${category(file)}:${stream.readableHighWaterMark}:${source}`;
     const counts = (census.streams[key] ??= { created: 0, reads: 0, requestedBytes: 0 });
     counts.created++;
-    // Observe Node's stream allocation boundary without changing the requested size.
     // oxlint-disable-next-line no-underscore-dangle
     const read = stream._read;
     // oxlint-disable-next-line no-underscore-dangle
@@ -158,7 +156,6 @@ workers.Worker = class extends NativeWorker {
     const execArgv = options.execArgv ?? process.execArgv;
     super(filename, {
       ...options,
-      // Some owners deliberately filter worker environments; retain our private channel.
       env:
         options.env && typeof options.env === "object"
           ? {
@@ -250,7 +247,6 @@ function snapshot() {
     memory: process.memoryUsage(),
     allocatedBytes,
     allocationCounterSupported: typeof allocatedBytes === "number",
-    // Loop iterations/events are a wakeup proxy, not a count of OS wakeup syscalls.
     uv: performance.nodeTiming.uvMetricsInfo,
     timers: Array.from(counts.values(), ({ source, callbacks, cpuUs }) => ({
       source,
@@ -259,7 +255,6 @@ function snapshot() {
     })),
   };
 }
-// Node BroadcastChannel has no target-origin parameter.
 const broadcast = (message) => {
   // oxlint-disable-next-line unicorn/require-post-message-target-origin
   bus.postMessage(message);

@@ -8,7 +8,10 @@ import {
   applySessionEntryCanonicalReplacements,
   type SessionEntryCanonicalReplacement,
 } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
+import type { SessionMetadataField } from "../../config/sessions/session-accessor.sqlite-replacement-types.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
+import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { adoptPersistedSessionSnapshot } from "../../config/sessions/session-snapshot-merge.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { parseSessionLabel } from "../../sessions/session-label.js";
@@ -17,6 +20,7 @@ import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.j
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import type { SessionPatchCatalogResult } from "./sessions-patch-catalog-preparation.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
+import { unexpectedPatchError } from "./sessions-patch-errors.js";
 import type {
   MutationOutcome,
   GroupAdmissionResult,
@@ -25,7 +29,6 @@ import type {
 } from "./sessions-patch-types.js";
 import type { SessionMutationAuthorization } from "./types.js";
 
-/** Select the canonical replacement and report no-op status selections without touching activity. */
 export function prepareSessionPatchReplacement(params: {
   existingEntry: SessionEntry | undefined;
   projectedEntry: SessionEntry;
@@ -73,7 +76,6 @@ export function prepareSessionPatchReplacement(params: {
       accessChanged:
         params.primaryKey !== params.canonicalKey ||
         previousSessionKeys.length > 0 ||
-        // Revisionless mutations retain conservative access invalidation.
         !params.existingEntry?.lifecycleRevision?.trim() ||
         hasSessionReadAccessChanged(params.existingEntry, params.projectedEntry),
       entry: params.labelOwners.replaceEntry(
@@ -93,12 +95,17 @@ const FIELD_PATCH_KEYS = new Set([
   "expectedMarkedUnreadAt",
   "unread",
   "fastMode",
+  "icon",
+  "color",
 ]);
 
-function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
+function sessionPatchFields(targets: readonly PreparedPatchTarget[], returnBaseline: boolean) {
   const patch = targets[0]!.fullPatch;
   if (
-    (patch.unread === undefined && patch.fastMode === undefined) ||
+    (patch.unread === undefined &&
+      patch.fastMode === undefined &&
+      patch.icon === undefined &&
+      patch.color === undefined) ||
     targets.some(
       (target) =>
         !target.initialEntry?.sessionId ||
@@ -112,12 +119,16 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
   ) {
     return undefined;
   }
-  const fields: Array<keyof SessionEntry> = ["pinnedAt", "snoozedUntil", "snoozedAt"];
+  const fields: SessionMetadataField[] = ["pinnedAt", "snoozedUntil", "snoozedAt"];
   const guardFields: Array<keyof SessionEntry> = [
     "pluginOwnerId",
+    "visibility",
+    "owner",
+    "createdActor",
     "spawnedBy",
     "parentSessionKey",
     "sidebarRoot",
+    "$sidebarParentKey",
     "archivedAt",
     ...fields,
   ];
@@ -128,23 +139,20 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
     }
     guardFields.push("markedUnreadAt");
   }
-  if (patch.fastMode !== undefined) {
-    fields.push("fastMode");
+  for (const field of ["fastMode", "icon", "color"] as const) {
+    if (patch[field] !== undefined) {
+      fields.push(field);
+    }
   }
-  return {
-    fields,
-    guardFields,
-    // A stale conditional acknowledgment returns its read snapshot without committing.
-    snapshotFields: targets.some(
-      (target) =>
-        target.fullPatch.unread === false && target.fullPatch.expectedMarkedUnreadAt !== undefined,
-    )
-      ? (["sessionDiffBaseline"] as const)
-      : undefined,
-  };
+  let conditionalAckKeys: Set<string> | undefined;
+  for (const { fullPatch, canonicalKey } of targets) {
+    if (fullPatch.unread === false && fullPatch.expectedMarkedUnreadAt !== undefined) {
+      (conditionalAckKeys ??= new Set()).add(canonicalKey);
+    }
+  }
+  return { fields, guardFields, returnBaseline, conditionalAckKeys };
 }
 
-/** Field-only preparation reads committed metadata; replacement preparation retains its writer. */
 export function createSessionPatchGroupWriter(params: {
   store: Omit<
     Parameters<typeof applySessionEntryCanonicalReplacements<GroupAdmissionResult>>[0],
@@ -152,6 +160,7 @@ export function createSessionPatchGroupWriter(params: {
   > & { sessionKeys: string[] };
   followSharingRegistration?: SessionMutationAuthorization["followRegistration"];
   targets: readonly PreparedPatchTarget[];
+  onResponseBaseline?: (json: string | undefined) => void;
   project: (
     entries: SqliteLifecycleTargetSnapshot,
     admission: "admitted" | "detached",
@@ -171,32 +180,53 @@ export function createSessionPatchGroupWriter(params: {
         { agentId: first.targetAgentId, sessionKey: first.canonicalKey },
         change,
       ),
-    fieldPatch: sessionPatchFields(params.targets),
+    fieldPatch: sessionPatchFields(params.targets, Boolean(params.onResponseBaseline)),
     ...(requestedLabel.ok ? { includeLabelOwners: requestedLabel.label } : {}),
   };
   const targetKeys = new Set(store.sessionKeys);
   return async (catalog?: SessionPatchCatalogResult): Promise<GroupAdmissionResult> => {
     params.timing?.mark("snapshot");
     let projected: GroupMutationOperation | undefined;
+    const onCommittedEntries: NonNullable<typeof store.onCommittedEntries> = (
+      entries,
+      patchDiffBaselines,
+    ) => {
+      for (const replacement of projected?.replacements ?? []) {
+        const entry = entries.get(replacement.sessionKey);
+        const receipt = projected?.archiveReceipts?.get(replacement.sessionKey);
+        if (
+          receipt &&
+          entry &&
+          isSameSessionOccurrence(entry, replacement.entry) &&
+          entry.archivedAt !== undefined
+        ) {
+          receipt.outcome.archiveUndoToken = receipt.token;
+        }
+        if (entry && replacement.archiveUndo?.kind === "undo") {
+          replacement.entry.pinnedAt = entry.pinnedAt;
+        }
+        if (entry && store.fieldPatch) {
+          adoptPersistedSessionSnapshot(replacement.entry, entry);
+          params.onResponseBaseline?.(patchDiffBaselines?.get(replacement.sessionKey));
+        }
+        if (!entry && store.fieldPatch && projected?.result.kind === "complete") {
+          const index = params.targets.findIndex(
+            (target) => target.canonicalKey === replacement.sessionKey,
+          );
+          projected.result.outcomes[index] = {
+            ok: false,
+            error: unexpectedPatchError(
+              replacement.sessionKey,
+              new SqliteSessionMutationConflictError("sessions.patch"),
+            ),
+          };
+        }
+      }
+    };
     const admitted = await applySessionEntryCanonicalReplacements<GroupAdmissionResult>({
       ...store,
-      onCommittedEntries: (entries, patchDiffBaselines) => {
-        if (!store.fieldPatch) {
-          return;
-        }
-        for (const replacement of projected?.replacements ?? []) {
-          const entry = entries.get(replacement.sessionKey);
-          if (entry) {
-            adoptPersistedSessionSnapshot(replacement.entry, entry);
-            const baseline = patchDiffBaselines?.get(replacement.sessionKey);
-            if (baseline) {
-              replacement.entry.sessionDiffBaseline = baseline;
-            }
-          }
-        }
-      },
+      onCommittedEntries,
       update: (entries) => {
-        // Archive removal belongs to maintenance; only restore prepares a checkout here.
         const needsExternalPreparation =
           typeof patch.agentRuntime === "string" ||
           typeof patch.model === "string" ||
@@ -206,10 +236,17 @@ export function createSessionPatchGroupWriter(params: {
         if (needsExternalPreparation) {
           return { result: { kind: "detached", snapshot: entries } };
         }
-        // Complete replacements keep admission; field patches validate and merge at commit.
         params.timing?.mark("projection");
         return params.project(entries, "admitted", catalog).then((operation) => {
           projected = operation;
+          if (
+            store.fieldPatch?.conditionalAckKeys?.has(first.canonicalKey) &&
+            !operation.replacements?.length
+          ) {
+            params.onResponseBaseline?.(
+              entries.find(({ sessionKey }) => sessionKey === first.canonicalKey)?.diffBaselineJson,
+            );
+          }
           params.timing?.mark("commit");
           return operation;
         });
@@ -220,13 +257,13 @@ export function createSessionPatchGroupWriter(params: {
     }
     params.timing?.mark("projection");
     const operation = await params.project(admitted.snapshot, "detached", catalog);
+    projected = operation;
     params.timing?.mark("commit");
     return operation.replacements?.length
       ? await applySessionEntryCanonicalReplacements({
           ...store,
+          onCommittedEntries,
           update: (entries) => {
-            // External preparation owns detached rows, not permission to
-            // overwrite a changed target, alias, or requested-label owner.
             assertLifecycleTargetSnapshotUnchanged(admitted.snapshot, entries, "session patch");
             return operation;
           },

@@ -15,7 +15,6 @@ const baseUrl = z
     "Expected HTTPS (or literal loopback HTTP) without credentials, query, or placeholders",
   );
 
-/** Trusted local startup configuration, never a turn-wire configuration surface. */
 export const NativeRuntimeModelSchema = z.strictObject({
   provider,
   id: NativeRuntimeIdentifier,
@@ -31,6 +30,7 @@ export const NativeRuntimeModelSchema = z.strictObject({
     output: z.number().finite().nonnegative(),
     cacheRead: z.number().finite().nonnegative(),
     cacheWrite: z.number().finite().nonnegative(),
+    unpriced: z.array(z.enum(["input", "output", "cacheRead", "cacheWrite"])).optional(),
   }),
   input: z
     .array(z.enum(["text", "image"]))
@@ -39,7 +39,6 @@ export const NativeRuntimeModelSchema = z.strictObject({
   headers: z.record(z.string(), z.string()).optional(),
 });
 
-/** Canonical node models and exact workspace projected into one trusted worker child. */
 export const NativeRuntimeConfigSchema = z.strictObject({
   models: z
     .array(NativeRuntimeModelSchema)

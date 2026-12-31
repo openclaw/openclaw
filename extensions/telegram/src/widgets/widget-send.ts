@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { findGraphemeChunkEnd, truncateCodePoints } from "openclaw/plugin-sdk/text-utility-runtime";
 import { isTelegramMessageNotModifiedError } from "../network-errors.js";
 import { withTelegramApiContext } from "../send-context.js";
 import type { TelegramSendResult } from "../send-message-types.js";
@@ -32,12 +33,12 @@ export async function sendTelegramWidget(params: {
       opts: {},
       thread: {},
     });
-    const caption = Array.from(params.title).slice(0, TELEGRAM_WIDGET_CAPTION_MAX_CHARS).join("");
+    const end = truncateCodePoints(params.title, TELEGRAM_WIDGET_CAPTION_MAX_CHARS).length;
+    const caption = params.title.slice(0, findGraphemeChunkEnd(params.title, 0, end, end, false));
     const request: TelegramSendWidgetParams = {
       chat_id: prepared.chatId,
       html: params.source,
       caption,
-      // Every widget may query; the query router decides which taps reach the agent.
       allow_queries: true,
       ...(params.state ? { chat_data: params.state } : {}),
       ...prepared.threadParams,
@@ -83,7 +84,6 @@ export async function editTelegramWidgetState(params: {
 }): Promise<void> {
   await withTelegramApiContext(params, async (context) => {
     try {
-      // An empty string clears the state; Telegram leaves edits silent (no "edited" mark).
       await telegramWidgetApi(context.api).editMessageWidgetData({
         chat_id: params.chatId,
         message_id: params.messageId,

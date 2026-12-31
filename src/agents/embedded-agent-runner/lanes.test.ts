@@ -1,11 +1,10 @@
-// Coverage for global command lane normalization.
-
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { getCommandLaneDiagnostics } from "../../process/command-lane-diagnostics.js";
 import {
   enqueueCommandInLane,
   getCommandLaneSnapshot,
+  holdQueuedSubagentCommand,
   listCommandLaneTotals,
   setCommandLaneConcurrency,
 } from "../../process/command-queue.js";
@@ -39,6 +38,8 @@ it("normalizes global lanes and isolates nested cron admission (#44805)", () => 
     ["  ", CommandLane.Main],
     ["  cron  ", CommandLane.CronNested],
     ["cron-nested", CommandLane.CronNested],
+    ["talk", CommandLane.Talk],
+    ["voice", CommandLane.Talk],
     ["background:core:review", "background:core:review"],
     [" custom ", "custom"],
     [" subagent ", "subagent:agent:main:parent", sessionContext("child", " agent:main:parent ")],
@@ -136,6 +137,33 @@ describe("subagent session concurrency", () => {
       await Promise.all(children);
     }
     expect(started).toEqual(["a1", "a2", "b1", "a3", "a4"]);
+  });
+
+  it("holds only the selected child until a declined stop releases it", async () => {
+    const parent = "agent:main:parent";
+    const lane = subagentLane("a", parent);
+    setCommandLaneConcurrency(lane, 0);
+    const started: string[] = [];
+    const run = (runId: string, requesterSessionKey = parent) =>
+      enqueueCommandInLane(
+        subagentLane("a", requesterSessionKey),
+        async () => {
+          started.push(runId);
+        },
+        { taskIdentity: { taskKind: "agent", runId, sessionKey: "a", requesterSessionKey } },
+      );
+    const queued = run("held");
+    const release = holdQueuedSubagentCommand("held", "a", parent);
+    setCommandLaneConcurrency(lane, 1);
+    try {
+      await run("other", "agent:main:other");
+      await run("next");
+      expect(started).toEqual(["other", "next"]);
+    } finally {
+      release?.();
+      await queued;
+    }
+    expect(started).toEqual(["other", "next", "held"]);
   });
 
   it("lets a child await its own child when its parent's only slot is occupied", async () => {

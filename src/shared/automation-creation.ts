@@ -10,7 +10,6 @@ export type AutomationCreationPlan = {
   planId: string;
   slots: AutomationCreationSlot[];
 };
-/** Positions are public, one-based references into this exact declaration, never arrival order. */
 export function automationSlotAtPosition(plan: AutomationCreationPlan, position: unknown) {
   const ordinal = position === undefined && plan.slots.length === 1 ? 1 : position;
   return typeof ordinal === "number" && Number.isInteger(ordinal) && ordinal >= 1
@@ -33,7 +32,6 @@ function identity(value: unknown): value is string {
   );
 }
 
-/** The plan fixes cardinality and order. Only a persisted scheduler ID can resolve a slot as created. */
 export function readAutomationCreationEvent(value: unknown): AutomationCreationEvent | undefined {
   const raw = asOptionalRecord(value);
   if (!raw || !identity(raw.planId)) {

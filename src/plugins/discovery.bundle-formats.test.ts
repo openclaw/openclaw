@@ -3,14 +3,9 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { discoverOpenClawPlugins } from "./discovery.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
-import {
-  cleanupTrackedTempDirs,
-  makeTrackedTempDir,
-  mkdirSafeDir,
-} from "./test-helpers/fs-fixtures.js";
+import { mkdirSafeDir, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-afterEach(() => cleanupTrackedTempDirs(tempDirs));
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-bundle-formats");
 
 it.each([
   [
@@ -34,7 +29,7 @@ it.each([
 ] as const)(
   "discovers %s bundles from their metadata and default layout",
   (format, id, marker, directory, manifest) => {
-    const root = makeTrackedTempDir("openclaw-bundle-formats", tempDirs);
+    const root = makePluginDir();
     const bundleDir = path.join(root, "extensions", id);
     const markerPath = path.join(bundleDir, marker);
     mkdirSafeDir(path.dirname(markerPath));

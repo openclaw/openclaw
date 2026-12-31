@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
 import {
@@ -9,7 +9,6 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.runtime.js";
 import { upsertSessionEntryCore } from "./session-accessor.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
-import { retainSessionParticipation } from "./session-participation-source.js";
 import * as sharingWorker from "./session-sharing-store.js";
 import {
   addSessionMember,
@@ -17,9 +16,14 @@ import {
   setSessionMemberAccess,
 } from "./session-sharing-store.native.js";
 
-it.each(["native", "worker"] as const)(
-  "%s retires persisted and live participant custody only on commit before re-invite",
-  async (writer) => {
+it.each([
+  ["native", false],
+  ["worker", false],
+  ["native", true],
+  ["worker", true],
+] as const)(
+  "%s retires persisted participant custody only on commit before re-invite (alias=%s)",
+  async (writer, mergedAlias) => {
     await withOpenClawTestState({ layout: "state-only" }, async ({ env }) => {
       await captureRuntimeConfigAsyncReader()();
       const scope = { agentId: "main", env, sessionKey: "agent:main:participation" };
@@ -34,7 +38,9 @@ it.each(["native", "worker"] as const)(
         { ...scope, sessionKey: childKey },
         { sessionId: "child", updatedAt: 1 },
       );
-      addSessionMember(scope, { identityId: "participant", addedBy: "creator", access: "send" });
+      const identityId = mergedAlias ? "merged-away" : "participant";
+      const revokedProfileId = mergedAlias ? "participant" : undefined;
+      addSessionMember(scope, { identityId, addedBy: "creator", access: "send" });
       const seed = (suffix: string) =>
         runOpenClawAgentWriteTransaction((database) => {
           const db = getSessionKysely(database.db);
@@ -115,54 +121,51 @@ it.each(["native", "worker"] as const)(
         );
       for (const operation of ["downgrade", "remove"] as const) {
         seed(operation);
-        const current = retainSessionParticipation({
-          ...scope,
-          profileId: "participant",
-          sessionId: "current",
-        });
-        const previous = retainSessionParticipation({
-          ...scope,
-          profileId: "participant",
-          sessionId: "old",
-        });
-        onTestFinished(current.release);
-        onTestFinished(previous.release);
+        const beforeRollback = read();
         expect(() =>
           runOpenClawAgentWriteTransaction(() => {
             if (operation === "downgrade") {
-              setSessionMemberAccess(scope, { identityId: "participant", access: "read" });
+              setSessionMemberAccess(scope, { identityId, access: "read", revokedProfileId });
             } else {
-              removeSessionMember(scope, "participant");
+              removeSessionMember(
+                scope,
+                identityId,
+                undefined,
+                undefined,
+                undefined,
+                revokedProfileId,
+              );
             }
-            expect(current.signal.aborted).toBe(false);
             throw new Error("rollback reduction");
           }, scope),
         ).toThrow("rollback reduction");
-        expect(current.signal.aborted).toBe(false);
+        expect(read()).toEqual(beforeRollback);
         if (operation === "downgrade") {
           await (
             writer === "worker" ? sharingWorker.setSessionMemberAccess : setSessionMemberAccess
-          )(scope, { identityId: "participant", access: "read" });
-        } else {
-          await (writer === "worker" ? sharingWorker.removeSessionMember : removeSessionMember)(
+          )(scope, { identityId, access: "read", revokedProfileId });
+        } else if (writer === "worker") {
+          await sharingWorker.removeSessionMember(
             scope,
-            "participant",
+            identityId,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            revokedProfileId,
           );
+        } else {
+          removeSessionMember(scope, identityId, undefined, undefined, undefined, revokedProfileId);
         }
-        expect(current.signal.aborted).toBe(true);
-        expect(previous.signal.aborted).toBe(false);
         if (operation === "downgrade") {
-          setSessionMemberAccess(scope, { identityId: "participant", access: "send" });
+          setSessionMemberAccess(scope, { identityId, access: "send" });
         } else {
           addSessionMember(scope, {
-            identityId: "participant",
+            identityId,
             addedBy: "creator",
             access: "send",
           });
         }
-        expect(current.signal.aborted).toBe(true);
-        current.release();
-        previous.release();
         await closeOpenClawAgentDatabasesAsync();
         for (const row of read()) {
           const retired =

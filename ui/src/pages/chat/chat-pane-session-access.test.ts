@@ -2,12 +2,14 @@
 
 import { flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createModalDialogTestFixture,
   submitInputDialog,
@@ -103,8 +105,8 @@ async function createHeaderDraftPane(row: GatewaySessionRow) {
     key: row.key,
     entry: { sessionId: row.sessionId ?? "current-session" },
   });
-  const groupsPut = vi.spyOn(fixture.sessions, "groupsPut").mockResolvedValue("completed");
-  return { ...fixture, patch, groupsPut };
+  const groupsCreate = vi.spyOn(fixture.sessions, "groupsCreate").mockResolvedValue("completed");
+  return { ...fixture, patch, groupsCreate };
 }
 
 describe("chat pane session access", () => {
@@ -193,7 +195,7 @@ describe("chat pane session access", () => {
     async (change) => {
       const modal = createModalDialogTestFixture();
       const row = sessionRow({ sessionId: "current-session", sharingRole: "owner" });
-      const { pane, patch, groupsPut } = await createHeaderDraftPane(row);
+      const { pane, patch, groupsCreate } = await createHeaderDraftPane(row);
       const connected = {
         ...pane.context.gateway.snapshot,
         selfUser: { id: "alice", name: "Alice" },
@@ -217,13 +219,13 @@ describe("chat pane session access", () => {
         input
           .closest("form")
           ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-        expect(groupsPut).not.toHaveBeenCalled();
+        expect(groupsCreate).not.toHaveBeenCalled();
         expect(patch).not.toHaveBeenCalled();
 
         pane.applyGatewaySnapshot(connected);
         await submitInputDialog("Unsent group");
         await completion;
-        expect(groupsPut).toHaveBeenCalledWith(["Unsent group"]);
+        expect(groupsCreate).toHaveBeenCalledWith("Unsent group");
         expect(patch).toHaveBeenCalledWith(
           row.key,
           { category: "Unsent group" },
@@ -379,4 +381,45 @@ describe("chat pane session access", () => {
       ).toBe(false),
     );
   });
+});
+
+it.each(["FORBIDDEN", "UNAVAILABLE"])(
+  "classifies %s server failures from header rename and restore",
+  async (code) => {
+    const { pane, state, patch } = createPatchPane();
+    pane.context.gateway.snapshot.hello = hello();
+    const failure = new GatewayRequestError({ code, message: "Mutation rejected" });
+    patch.mockRejectedValue(failure);
+    const row = sessionRow({ sessionId: "session-a", sharingRole: "owner" });
+    state.sessionsResult = sessionsResult([row], 0);
+    pane.beginHeaderRename(row);
+    pane.headerPresentation.renameValue = "A new title";
+    pane.commitHeaderRename();
+    await vi.waitFor(() => expect(state.lastError).toBe("Mutation rejected"));
+    expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? undefined : failure);
+    state.lastError = null;
+    await pane.restoreArchivedSession(state.sessionKey, "session-a");
+    expect(state.lastError).toBe("Mutation rejected");
+    expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? undefined : failure);
+  },
+);
+
+it.each([
+  [undefined, "label already in use: A new title"],
+  [
+    { code: "ARCHIVED_SESSION_LABEL_IN_USE" },
+    "An archived session uses this name. Look in Sessions → Archived.",
+  ],
+])("shows the label conflict in the chat header (%j)", async (details, message) => {
+  const { pane, state, patch } = createPatchPane();
+  pane.context.gateway.snapshot.hello = hello();
+  patch.mockRejectedValue(
+    gatewayRequestError("INVALID_REQUEST", "label already in use: A new title", { details }),
+  );
+  const row = sessionRow({ sessionId: "session-a", sharingRole: "owner" });
+  state.sessionsResult = sessionsResult([row], 0);
+  pane.beginHeaderRename(row);
+  pane.headerPresentation.renameValue = "A new title";
+  pane.commitHeaderRename();
+  await vi.waitFor(() => expect(state.chatError).toBe(message));
 });

@@ -122,6 +122,20 @@ describe("memory-lancedb provider runtime", () => {
     },
   );
 
+  test("finds a memory behind a full window of reply retries", async () => {
+    const { db, seed, open } = createHarness();
+    for (let index = 0; index < 11; index++) {
+      await seed(
+        `[System] Your previous reply was not delivered to the conversation because you did not call message(action=send). Your reply text was:\n\n"I'll remember tea ${index}.\n\nOk?"\n\nPlease deliver this reply now by calling message(action=send). Do not add any extra commentary; just deliver the original reply.`,
+      );
+    }
+    const own = await seed("[System] I prefer tea.", "alpha", [0.9, 0.1]);
+    const provider = await open();
+    const { hits } = await provider.search({ query: "tea", maxResults: 1 });
+    expect(hits.map(({ excerpt }) => excerpt)).toEqual([own.text]);
+    await expect(db.search("alpha", [1, 0], 20, 0)).resolves.toHaveLength(12);
+  });
+
   test.each<Authority>([
     { kind: "session", sessionKey: "s", sandboxed: false },
     {

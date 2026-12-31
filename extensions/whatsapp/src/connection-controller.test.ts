@@ -409,7 +409,6 @@ describe("WhatsAppConnectionController", () => {
       expect(credsSaved).toBe(true);
       expect(result).toEqual({ outcome: "connected", restarted: false, sock: harness.initialSock });
       expect(readWebAuthExistsForDecisionMock).toHaveBeenCalledWith(authDir);
-      // A fresh read of the same auth dir is what a restarted/rebuilt container does.
       await expect(actualAuthStore.webAuthExists(authDir)).resolves.toBe(true);
     } finally {
       await fs.rm(authDir, { recursive: true, force: true });
@@ -715,7 +714,6 @@ describe("WhatsAppConnectionController", () => {
         onWatchdogTimeout: () => timeouts.push("timeout"),
       });
       if (beforeMs) {
-        // Keep transport healthy while checking the app-silence boundary.
         await vi.advanceTimersByTimeAsync(beforeMs);
         expect(timeouts).toHaveLength(0);
       }

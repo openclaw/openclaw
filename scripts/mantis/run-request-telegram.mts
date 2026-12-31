@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Trusted host controller; candidate gets no broker, TDLib, capture or host socket.
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
@@ -22,6 +21,11 @@ import { acquireQaLease } from "../../.agents/skills/telegram-e2e-userbot/script
 import { restoreTelegramTestCredential } from "../../.agents/skills/telegram-e2e-userbot/scripts/telegram-test-credential.mjs";
 import { createTelegramFailureDiagnostic } from "./request-proof.ts";
 import { normalizeTelegramCapture } from "./telegram-capture.ts";
+import {
+  probeTelegramRuntime,
+  spawnTelegramRecorder,
+  telegramProofChild,
+} from "./telegram-proof-child.mts";
 import { startTelegramProofIngress } from "./telegram-proof-ingress.mts";
 import { parseTelegramProofPlan, type TelegramProofPlan } from "./telegram-proof-plan.ts";
 import {
@@ -188,24 +192,14 @@ async function preflight(candidate: string, image: string) {
     await podman(["rm", "--force", "--ignore", validationName]);
     await rm(temp, { recursive: true, force: true });
   }
-  const probe = await execute(
-    "python3",
-    ["scripts/mantis/telegram-driver-preflight.py", path.join(skill, "user-driver.py")],
-    {
-      timeout: 30_000,
-      maxBuffer: 65536,
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: process.env.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR,
-      },
-    },
-  );
-  const tdlib = probe.stdout.trim();
+  const probe = await probeTelegramRuntime(skill);
+  const { path: tdlib, version: tdlibVersion } = z
+    .object({ path: z.string().min(1), version: z.string().min(1) })
+    .parse(JSON.parse(probe.stdout));
   await access(tdlib);
   const imageTag = proofImageTag(info.Id);
   await podman(["tag", info.Id, imageTag]);
-  return { imageId: info.Id, imageTag, tdlib, storageEnvironment };
+  return { imageId: info.Id, imageTag, tdlib, tdlibVersion, storageEnvironment };
 }
 const args = process.argv.slice(2);
 if (args[0] === "--preflight") {
@@ -241,8 +235,6 @@ async function run() {
     );
   }
   const identity = telegramProofIdentitySchema.parse({
-    // The consumer binds the request to its source comment and target snapshot.
-    // Recomputing it from PR/head would lose that identity and collapse new requests.
     request_id: process.env.REQUEST_ID,
     plan_sha256: process.env.PLAN_SHA256,
     repository: {
@@ -311,8 +303,6 @@ async function run() {
   const authorityFile = path.join(privateRoot, "review-deadline");
   authorityState.file = authorityFile;
   await writeFile(authorityFile, String(reviewDeadline), { mode: 0o600 });
-  // Keep lease recovery records separate from credential material. On uncertain
-  // candidate deletion they remain available to the trusted cleanup operator.
   const boxRoot = await mkdtemp(path.join(path.dirname(output), ".telegram-crabbox-"));
   await chmod(boxRoot, 0o700);
   const salt = randomBytes(32),
@@ -406,7 +396,6 @@ async function run() {
         deadline.abort();
       }
     }
-    // Independently inspect physical deletion even if CLI bookkeeping failed.
     await box([
       "stop",
       "--provider",
@@ -433,7 +422,6 @@ async function run() {
     if (networks.length !== 1 || (networks[0].internal ?? networks[0].Internal) !== true) {
       throw new Error("Candidate network is not internal");
     }
-    // First broker call is after exact runtime and driver preparation.
     stage = "lease-acquisition";
     lease = await acquireQaLease({
       kind: "telegram-test-userbot",
@@ -448,22 +436,25 @@ async function run() {
       PATH: process.env.PATH,
       HOME: privateRoot,
       TELEGRAM_PROOF_AUTHORITY_FILE: authorityFile,
-      TELEGRAM_PROOF_PARENT_PID: String(process.pid),
       ...credential.driverEnv,
       TELEGRAM_USER_DRIVER_TDLIB_PATH: ready.tdlib,
     };
     stage = "leased-identity-validation";
     const status = await execute(
-      "python3",
-      [path.join(skill, "user-driver.py"), "status", "--json"],
-      { env: driverEnv, timeout: 120_000, maxBuffer: 65536, signal: aborted.signal },
+      ...telegramProofChild("python3", [path.join(skill, "user-driver.py"), "status", "--json"], {
+        env: driverEnv,
+        timeout: 120_000,
+        maxBuffer: 65536,
+        signal: aborted.signal,
+      }),
     );
     const user = z
       .object({
         ok: z.literal(true),
         authorized: z.literal(true),
         testDc: z.literal(true),
-        tdlibVersion: z.literal("1.8.67"),
+        // The workflow's trusted skill owns TDLib. The PR image supplies the Gateway.
+        tdlibVersion: z.literal(ready.tdlibVersion),
         user: z.object({ id: z.number().int().safe().positive() }),
       })
       .parse(JSON.parse(status.stdout));
@@ -526,18 +517,13 @@ async function run() {
         "/bridge.sock",
       ])
     ).trim();
-    // Capture the identity before startup can fail after creating the container.
     await podman(["start", bridgeId]);
     const config = telegramCandidateConfig(alias, credential.testerUserId, plan);
     const configPath = path.join(privateRoot, "candidate-config.json");
     await writeFile(configPath, JSON.stringify(config), { mode: 0o644 });
-    // The controller's private umask must not make this alias-only config root-only.
     await chmod(configPath, 0o644);
     boxAttempted = true;
     quiescent = false;
-    // Podman normalizes Config.Image to a canonical tag; Crabbox validates that
-    // field literally. Bind a private tag to the immutable image before creation,
-    // then verify the created container's immutable image before Gateway startup.
     assertPodmanProofStorage();
     const tagged = proofImageInspectionSchema.parse(
       JSON.parse(await podman(["image", "inspect", ready.imageTag])),
@@ -671,14 +657,9 @@ async function run() {
     ensureActive();
     ingress.armScenario();
     stage = "selected-test-server-scenario";
-    recorder = spawn(
-      "python3",
+    recorder = spawnTelegramRecorder(
+      skill,
       [
-        path.join(skill, "user-record.py"),
-        "--proof-parent-pid",
-        String(process.pid),
-        "--proof-deadline-unix-ms",
-        String(Date.now() + plan.maxDurationMs + 30_000),
         "--scenario",
         scenario,
         "--ready-file",
@@ -693,7 +674,9 @@ async function run() {
         "--output",
         summary,
       ],
-      { env: driverEnv, stdio: ["ignore", "pipe", "pipe"], signal: aborted.signal },
+      Date.now() + plan.maxDurationMs + 30_000,
+      driverEnv,
+      aborted.signal,
     );
     let logBytes = 0;
     const chunks: Buffer[] = [];
@@ -799,9 +782,7 @@ async function run() {
     if (!quiescent) {
       try {
         await stopSut();
-      } catch {
-        /* Keep the lease unreleased below; never infer quiescence from a failed command. */
-      }
+      } catch {}
     }
     const ingressClosed = await attempt(async () => {
       await ingress?.close();
@@ -830,8 +811,6 @@ async function run() {
       }
     } else if (lease) {
       const acquired = lease;
-      // Ingress and TDLib own revocation. An uncertain teardown never frees
-      // an identity early; the unchanged broker's existing TTL reclaims it.
       await attempt(() => acquired.abandon());
     }
     process.off("SIGTERM", abort);

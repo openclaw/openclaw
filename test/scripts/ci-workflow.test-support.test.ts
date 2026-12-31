@@ -9,7 +9,6 @@ import {
   testNodeExecPath,
 } from "./ci-workflow.test-support.js";
 
-// Keep the native call in a configurable Vitest namespace.
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<
     typeof import("node:child_process") & { default: typeof import("node:child_process") }
@@ -22,7 +21,6 @@ const temporary = useAutoCleanupTempDirTracker(afterEach);
 
 describe("workflow fixture child deadline", () => {
   it("completes here-string input and redirected heredoc output handoff", () => {
-    // Stay below Bash's tempfile threshold so the pipe-backed path is exercised.
     const input = "x".repeat(4 * 1024);
     const result = runWorkflowShellScript(
       [

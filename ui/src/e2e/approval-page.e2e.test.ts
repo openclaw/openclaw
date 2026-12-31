@@ -135,7 +135,6 @@ async function closeRecordedSurface(surface: ApprovalSurface, targetName: string
     return;
   }
   await video.saveAs(path.join(suite.artifactDir, targetName));
-  // Remove raw footage only after the retained named copy succeeds.
   await video.delete();
   await rm(surface.rawVideoDir, { force: true, recursive: true });
 }
@@ -152,7 +151,11 @@ async function visitApproval({ page }: ApprovalSurface, url = approvalUrl("")) {
 }
 
 async function expectLoadedApproval({ page, gateway }: ApprovalSurface): Promise<void> {
-  expect((await gateway.waitForRequest("approval.get")).params).toEqual({ id: APPROVAL_ID });
+  expect((await gateway.waitForRequest("approval.get")).params).toEqual({
+    id: APPROVAL_ID,
+    includeParticipation: true,
+    includeReviewEvidence: true,
+  });
   await expectStandaloneApprovalPage(page);
 }
 
@@ -367,6 +370,29 @@ suite.define(() => {
     }
   });
 
+  it("keeps the watcher name visible in the phone heading and warning", async () => {
+    const name = "warehouse_inventory_weekly_summary_distribution_center_west";
+    const surface = await createSurface({
+      pending: {
+        ...pendingApproval(""),
+        presentation: {
+          kind: "exec",
+          commandText: "Inventory report updates",
+          warningText: `Create persistent stream "${name}"?`,
+          streamProposal: { jobId: "inventory", operation: "add", name },
+          allowedDecisions: ["allow-once", "deny"],
+        },
+      },
+    });
+    await visitApproval(surface);
+    const { page } = surface;
+    await page.getByRole("heading", { name: `Watcher approval: ${name}` }).waitFor();
+    await page.getByRole("note").filter({ hasText: name }).waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const card = page.locator(".approval-page__card");
+    expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  });
+
   it("renders plugin identity as chips with severity in the status badge", async () => {
     const pending = pendingPluginApproval("");
     const surface = await createSurface({ pending, viewport: DESKTOP_VIEWPORT });
@@ -519,6 +545,12 @@ suite.define(() => {
     await surface.page.getByRole("heading", { name: "Couldn’t load approval" }).waitFor();
     await expectStandaloneApprovalPage(surface.page);
     await expectNoDecisionButtons(surface.page);
+    const status = surface.page.locator('.approval-page [role="alert"]');
+    const link = status.getByRole("link", { name: "Open OpenClaw" });
+    expect(await link.getAttribute("href")).toBe("/chat");
+    const heading = await layoutBox(status.locator("h1"));
+    expect(heading.width).toBeGreaterThanOrEqual(MOBILE_VIEWPORT.width - 48);
+    expect((await layoutBox(link)).y).toBeGreaterThan(heading.y + heading.height);
     expect(surface.pageErrors).toEqual([]);
   });
 

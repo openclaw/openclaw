@@ -23,9 +23,9 @@ export function normalizeDeclarativeLabel(
 export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
   return {
     pluginCommand: job.pluginCommand,
+    lifetime: job.lifetime,
     schedule: job.schedule,
     streamSandbox: job.streamSandbox,
-    streamOperatorSource: job.streamOperatorSource,
     pacing: job.pacing,
     activeHours: job.activeHours,
     idleOnly: job.idleOnly,
@@ -36,7 +36,6 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     toolsAllowProvenance: job.toolsAllowProvenance,
     toolsAllowExecTarget: job.toolsAllowExecTarget,
     runtimeAuthority: job.runtimeAuthority,
-    operatorSource: job.operatorSource,
     runtimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired,
     delivery: job.delivery,
     displayName: job.displayName,

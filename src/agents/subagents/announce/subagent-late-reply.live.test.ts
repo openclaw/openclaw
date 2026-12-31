@@ -9,7 +9,6 @@ import {
   gateTask,
   history,
   runWithLiveSubagentGateway,
-  until,
 } from "./subagent-challenges.live.test-support.js";
 
 const enabled = isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_SUBAGENT_STRESS);
@@ -18,10 +17,11 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("OpenAI requested child completion", () => {
   it(
     "delivers a requested late child result once with a visible parent answer",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { additionalTools: ["sessions_send"] },
-        async ({ gateway, gates, start, record, waitForFinal }) => {
+        async ({ until, gateway, gates, start, record, waitForFinal }) => {
           const id = randomUUID().replaceAll("-", "");
           const parentKey = `agent:main:live-late-result:${id}`;
           const readyMarker = `READY_${id}`;

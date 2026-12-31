@@ -84,7 +84,6 @@ export function createDirectChatSessionStoreFixture(
     prepare: persistentStore.prepare,
     dispose: persistentStore.dispose,
     open(this: void, options?: ChatSessionDirectoryOptions) {
-      // Filesystem and alternate-owner cases retain their own physical store.
       const sessionDir = options?.fresh
         ? freshDirectories.make("openclaw-gw-")
         : persistentStore.directory();
@@ -127,7 +126,6 @@ export function createMainChatSessionStoreFixture(settleGatewayFixture: () => Pr
         });
         return await run(dir);
       } finally {
-        // Dispatch can outlive its RPC; keep its store selected until retained work settles.
         await settleGatewayFixture();
         if (options?.freshStore) {
           await removeChatTestDirectory(dir);
@@ -158,6 +156,5 @@ export async function writeMainChatSessionTranscript(
     { ...scope, sessionKey: opts?.sessionKey ?? "agent:main:main" },
     transcriptEvents,
   );
-  // Large transcripts rebuild asynchronously; converge before history reads.
   await waitForSessionTranscriptProjection(scope);
 }

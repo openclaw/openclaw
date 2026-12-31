@@ -10,6 +10,7 @@ export type MemoryReloadState = {
   adapters: Set<MemoryEmbeddingProviderAdapter>;
 };
 export type MemoryManagerLifecycle = {
+  gatewaySignal?: AbortSignal;
   reload?: MemoryReloadState;
   prepare?: (reload: MemoryReloadState) => ReloadHandle["drain"];
 };
@@ -19,8 +20,6 @@ const lifecycleStore = createPluginRuntimeStore<MemoryManagerLifecycle>({
   errorMessage: "Memory manager lifecycle is not initialized",
 });
 
-// Process-wide: a replacement instance loads its own module graph but must see
-// which agents its predecessor watched. A Gateway restart starts cold again.
 const liveIndexing = resolveGlobalSingleton(
   Symbol.for("openclaw.memoryCore.liveIndexing"),
   () => new Set<string>(),
@@ -30,12 +29,10 @@ const liveIndexing = resolveGlobalSingleton(
   "close-and-restart",
 );
 
-/** Records that a watched index manager ran in this process. */
 export function markMemoryIndexingLive(agentId: string): void {
   liveIndexing.add(agentId);
 }
 
-/** Removed agents lose their demand; untouched roster additions stay lazy. */
 export function retainMemoryIndexingAgents(configuredAgentIds: readonly string[]): string[] {
   const configured = new Set(configuredAgentIds);
   for (const agentId of liveIndexing) {
@@ -61,7 +58,6 @@ export function getMemoryManagerLifecycle(): MemoryManagerLifecycle {
   return lifecycle;
 }
 
-/** Pause new acquisition while the plugin owner replaces its adapters. */
 export function prepareMemoryManagerReload(
   change: ReloadChange,
   lifecycle = getMemoryManagerLifecycle(),

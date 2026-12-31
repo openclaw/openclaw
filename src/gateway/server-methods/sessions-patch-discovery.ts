@@ -3,13 +3,16 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { invalidSessionRequest } from "../session-request-error.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
-import type { MutationTarget } from "./sessions-patch-types.js";
+import type { ExecuteSessionPatchMutationsParams } from "./sessions-patch-types.js";
 
-/** Resolve each patch target once and reject aliases targeting the same logical session. */
 export async function discoverSessionPatchTargets(
   cfg: OpenClawConfig,
-  targets: readonly MutationTarget[],
+  {
+    targets,
+    deferredSelfSnooze,
+  }: Pick<ExecuteSessionPatchMutationsParams, "targets" | "deferredSelfSnooze">,
 ) {
+  const pointRead: true | undefined = targets.length === 1 ? true : undefined;
   const prepared = await Promise.all(
     targets.map(async (input) => {
       const key = input.key.trim();
@@ -23,6 +26,8 @@ export async function discoverSessionPatchTargets(
               cfg,
               key,
               agentId: requestedAgent.agentId,
+              pointRead,
+              reuseAdmittedStore: pointRead,
             })
           : undefined,
       };
@@ -32,6 +37,14 @@ export async function discoverSessionPatchTargets(
   for (const { key, resolved } of prepared) {
     if (!resolved) {
       continue;
+    }
+    if (
+      deferredSelfSnooze &&
+      (deferredSelfSnooze.agentId !== resolved.agentId ||
+        deferredSelfSnooze.sessionKey !== resolved.canonicalKey ||
+        deferredSelfSnooze.storePath !== resolved.readSource?.path)
+    ) {
+      return invalidSessionRequest("The chat selected for self-snooze is unavailable.");
     }
     const logicalId = `${resolved.storePath}\0${resolved.canonicalKey ?? key}`;
     if (logicalTargets.has(logicalId)) {

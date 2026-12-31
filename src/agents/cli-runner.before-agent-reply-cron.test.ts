@@ -1,4 +1,3 @@
-/** Tests cron before_agent_reply gating at the CLI runner entrypoint. */
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -8,12 +7,18 @@ import {
   withAgentRunLifecycleGeneration,
 } from "../infra/agent-events.js";
 import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../infra/agent-run-registry.js";
+import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { captureGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { withBeforeAgentReplyObserver } from "../plugins/before-agent-reply.js";
 import { readClaimingHookAdmission } from "../plugins/hook-claim-admission.js";
@@ -77,10 +82,10 @@ vi.mock("./cli-runner/execute.runtime.js", () => ({
   executePreparedCliRun: executeMock,
 }));
 
-vi.mock("./cli-runner/cli-live-session-registry.js", () => ({
+vi.mock("./cli-runner/cli-live-session-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cli-runner/cli-live-session-registry.js")>()),
   closeCliLiveSession: closeSessionMock,
   getCliLiveSessionGeneration: vi.fn(() => undefined),
-  hasCliLiveSession: vi.fn(() => false),
   acceptsCliLiveSession: vi.fn(() => false),
 }));
 
@@ -350,6 +355,46 @@ describe("runCliAgent before_agent_reply seam", () => {
     },
   );
 
+  it("links a restarted Claude CLI harness and captures its own span for the next restart", async () => {
+    const runId = "cli-resume";
+    const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+    registerAgentRunContext(runId, { restartTraceparent });
+    onTestFinished(() => clearAgentRunContext(runId));
+    let harnessSpanId: string | undefined;
+    let link: string | undefined;
+    onTestFinished(
+      onTrustedInternalDiagnosticEvent(
+        (event, _metadata, data) => {
+          if (event.type === "harness.run.started" && event.runId === runId) {
+            harnessSpanId = event.trace?.spanId;
+            link = data.restartTraceparent;
+          }
+        },
+        { include: ["harness.run.started"] },
+      ),
+    );
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext(trace) {
+          return harnessSpanId && trace.spanId === harnessSpanId
+            ? {
+                traceId: "b".repeat(32),
+                spanId: "2".repeat(16),
+                traceFlags: "01",
+                exportEligible: true,
+              }
+            : undefined;
+        },
+      }),
+    );
+    executeMock.mockResolvedValueOnce({ text: "ok" });
+    await runCliAgent({ provider: "claude-cli", runId, trigger: "event" });
+    expect(link).toBe(restartTraceparent);
+    expect(getAgentRunContext(runId)?.harnessTraceparent).toBe(
+      "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01",
+    );
+  });
+
   it("attributes terminal run and harness spans to the resolved execution owner", async () => {
     const runId = "run-owner-attribution";
     const events: DiagnosticEventPayload[] = [];
@@ -512,9 +557,15 @@ describe("runCliAgent before_agent_reply seam", () => {
       decision: { outcome: "block", reason: "test policy", message: "Blocked by policy." },
     });
 
-    await expect(runCliAgent({ userTurnTranscriptRecorder: recorder })).resolves.toMatchObject({
-      meta: { livenessState: "blocked" },
-    });
+    const handedOff = vi.fn();
+    const beforePrompt = async () => {
+      await Promise.resolve();
+      handedOff();
+    };
+    await expect(
+      runCliAgent({ userTurnTranscriptRecorder: recorder, beforePrompt }),
+    ).resolves.toMatchObject({ meta: { livenessState: "blocked" } });
+    expect(handedOff).toHaveBeenCalledBefore(beforeRunMock);
 
     expect(executeMock).not.toHaveBeenCalled();
     expect(authFailureMock).not.toHaveBeenCalled();
@@ -635,7 +686,6 @@ describe("runCliAgent before_agent_reply seam", () => {
       const syntheticTurnLog = logInfoSpy.mock.calls
         .map(([message]) => message)
         .find((message) => message.startsWith("cli synthetic turn:"));
-      // Synthetic turn logs prove the branch without leaking hook reply text.
       expect(syntheticTurnLog).toContain("provider=codex-cli");
       expect(syntheticTurnLog).toContain("model=<synthetic>");
       expect(syntheticTurnLog).toContain("requestedModel=gpt-5.5");

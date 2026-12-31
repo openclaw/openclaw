@@ -10,6 +10,7 @@ import type { ChatHeaderSharingSnapshot } from "../chat-header-viewers-snapshot.
 import type { ChatMobilePeopleMentions } from "../chat-mobile-people-mentions.ts";
 import type { ChatMobilePeople } from "../chat-mobile-people.ts";
 import type { PaneHeaderPresence, PaneSubagentStop } from "../chat-pane-header-view.tsx";
+import type { SideChatSwitcher } from "../side-chats.ts";
 import type { ChatDetailsViewProps } from "./chat-details.tsx";
 import type { ChatDashboardMenu, ChatPaneLayoutMenuProps } from "./chat-header-panel-actions.tsx";
 import type { ChatPanePlacement } from "./chat-pane-placement.tsx";
@@ -28,7 +29,6 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   mergedChrome: boolean;
   navDrawerOpen?: boolean;
   gatewayStatus?: GatewayStatusProps | null;
-  savedConversation?: boolean;
   title: string;
   agent?: AgentIdentity & { name: string };
   titlePending?: boolean;
@@ -45,12 +45,12 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   renameValue: string;
   workspaceRoot: string | null;
   workspaceLabel: string | null;
-  /** Gateway-resolved project icon for the chip; absent keeps the folder glyph. */
   workspaceIcon: WorkspaceIconSource | null;
   parentSession: {
     key: string;
     title: string;
   } | null;
+  sideChats?: SideChatSwitcher;
   branch: string | null;
   branches: SessionBranch[];
   branchSwitchDisabledReason: string | null;
@@ -62,7 +62,6 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   dashboardWidgetMenu?: Parameters<typeof ChatDashboardMenu>[0]["widgetMenu"];
   setDashboardControls?: (action: Element | undefined) => void;
   panelActionDestinations?: { main: boolean; side: boolean };
-  /** The surrounding desktop frame supplies the Panels toggle. */
   externalPanelsToggle?: boolean;
   detailsControl?: ChatDetailsViewProps;
   onOpenDetails?: (source: HTMLElement) => void;
@@ -82,6 +81,16 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   onMobilePlacementStop?: (machineName?: string) => Promise<void>;
   onMobilePlacementMove?: (presentation: SessionPlacementPresentation) => Promise<void>;
   placementControl?: Parameters<typeof ChatPanePlacement>[0];
+  sessionMenuView?: Pick<
+    HTMLElementTagNameMap["openclaw-chat-header-session-menu"],
+    | "session"
+    | "onboarding"
+    | "preferencesBrowserOnly"
+    | "settings"
+    | "bubbleModeEnabled"
+    | "mainKey"
+    | "onSettingsChange"
+  >;
   sessionMenuAction?: Omit<
     HTMLElementTagNameMap["openclaw-chat-header-session-menu"],
     keyof HTMLElement | "updateComplete" | "openMenu" | "readTrigger"
@@ -95,6 +104,7 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   onOpenParentSession: (sessionKey: string) => void;
   onOpenAgentSettings?: (agentId: string) => void;
   onBranchSelect: (leafEntryId: string) => void;
+  onVersionsOpenChange?: (open: boolean, close?: () => void) => void;
 };
 
 export type ChatPaneHeaderPresentation = {

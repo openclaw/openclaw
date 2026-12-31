@@ -9,13 +9,19 @@ import {
   type UsersChannelIdentityResult,
 } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
-import { resolveChannelConfigRecord } from "../../config/channel-config-activation.js";
+import {
+  resolveChannelConfigActivationFacts,
+  resolveChannelConfigRecord,
+} from "../../config/channel-config-activation.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
 import {
   changeCanonicalUserChannelIdentity,
   listCanonicalUserChannelIdentities,
 } from "../../state/user-channel-identity-operations.js";
+import { cancelChannelLinkCode, issueChannelLinkCode } from "../channel-link-codes.js";
+import { readChannelNotificationUnreachableReason } from "../channel-notification-reachability.js";
+import { resolveLinkedRoleDmAccess } from "../channel-operator-authority.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -26,8 +32,6 @@ type Pending = {
   result: UsersChannelIdentityResult;
   close: () => void;
 };
-// One pending proof per own profile/channel/account, including across browser tabs.
-// Proofs are intentionally ephemeral; restart or lost initiating access requires a new sign-in.
 const pending = new Map<string, Pending>();
 const TIMEOUT_MS = 5 * 60_000;
 function cancel(key: string) {
@@ -47,42 +51,90 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
           throw new Error("Sign in with your own profile to link a channel account.");
         }
         const { params, context, client } = options;
-        // An unconfigured channel must not load its bundled runtime just to report status.
-        const resolvePlugin = () =>
-          resolveChannelPluginRegistration(params.channelId, {
-            loadedOnly:
-              resolveChannelConfigRecord(context.getRuntimeConfig(), params.channelId) === null,
+        const resolveChannelPlugin = (channelId: string) =>
+          resolveChannelPluginRegistration(channelId, {
+            loadedOnly: resolveChannelConfigRecord(context.getRuntimeConfig(), channelId) === null,
           })?.plugin;
-        const plugin = resolvePlugin();
         const links = await listCanonicalUserChannelIdentities(action.owner);
         action.assertCurrent();
         if (params.action === "status") {
-          const ids = new Set([
-            ...(plugin?.config.listAccountIds(context.getRuntimeConfig()) ?? []),
-            ...links
-              .filter((link) => link.identity.channelId === params.channelId)
-              .map((link) => link.identity.accountId),
-          ]);
+          const linksByChannel = new Map<string, Map<string, typeof links>>();
+          for (const link of links) {
+            const { channelId, accountId } = link.identity;
+            if (params.channelId && params.channelId !== channelId) {
+              continue;
+            }
+            let byAccount = linksByChannel.get(channelId);
+            if (!byAccount) {
+              byAccount = new Map();
+              linksByChannel.set(channelId, byAccount);
+            }
+            const group = byAccount.get(accountId);
+            if (group) {
+              group.push(link);
+            } else {
+              byAccount.set(accountId, [link]);
+            }
+          }
+          const channelIds = params.channelId
+            ? [params.channelId]
+            : [
+                ...new Set([
+                  ...resolveChannelConfigActivationFacts(context.getRuntimeConfig()),
+                  ...linksByChannel.keys(),
+                ]),
+              ];
           const accounts = await Promise.all(
-            [...ids].map(async (accountId) => ({
-              accountId,
-              available: Boolean(
-                await plugin?.identityLink?.prepare(context.getRuntimeConfig(), accountId),
-              ),
-              senderIds: links
-                .filter(
-                  (link) =>
-                    link.identity.channelId === params.channelId &&
-                    link.identity.accountId === accountId,
-                )
-                .map((link) => link.identity.senderId),
-            })),
+            channelIds.map(async (channelId) => {
+              const channelPlugin = resolveChannelPlugin(channelId);
+              const byAccount = linksByChannel.get(channelId);
+              const ids = new Set([
+                ...(channelPlugin?.config.listAccountIds(context.getRuntimeConfig()) ?? []),
+                ...(byAccount?.keys() ?? []),
+              ]);
+              return await Promise.all(
+                [...ids].map(async (accountId) => {
+                  const linked = byAccount?.get(accountId) ?? [];
+                  const unreachable = linked.flatMap(({ identity }) => {
+                    const reason = readChannelNotificationUnreachableReason(
+                      context.getRuntimeConfig(),
+                      identity,
+                    );
+                    return reason ? [{ senderId: identity.senderId, reason }] : [];
+                  });
+                  return {
+                    channelId,
+                    label: channelPlugin?.meta.label || channelId,
+                    accountId,
+                    available: Boolean(
+                      await channelPlugin?.identityLink?.prepare(
+                        context.getRuntimeConfig(),
+                        accountId,
+                      ),
+                    ),
+                    senderIds: linked.map((link) => link.identity.senderId),
+                    roleDmAccess: linked[0]
+                      ? await resolveLinkedRoleDmAccess(
+                          context.getRuntimeConfig(),
+                          linked[0].identity,
+                        )
+                      : undefined,
+                    unreachable: unreachable.length > 0 ? unreachable : undefined,
+                  };
+                }),
+              );
+            }),
           );
           action.assertCurrent();
-          options.respond(true, { status: "ready", accounts } satisfies UsersChannelIdentityResult);
+          options.respond(true, {
+            status: "ready",
+            accounts: accounts.flat(),
+          } satisfies UsersChannelIdentityResult);
           return;
         }
         const { channelId, accountId } = params;
+        const resolvePlugin = () => resolveChannelPlugin(channelId);
+        const plugin = resolvePlugin();
         const key = JSON.stringify([action.owner, channelId, accountId]);
         if (params.action === "poll" || params.action === "cancel") {
           const flow = pending.get(key);
@@ -102,6 +154,7 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
         );
         if (params.action === "disconnect") {
           cancel(key);
+          cancelChannelLinkCode({ profileId: action.owner, channelId, accountId });
           for (const link of linked) {
             await changeCanonicalUserChannelIdentity("unlink", action.owner, link.identity, {
               assertCurrent: action.assertCurrent,
@@ -112,6 +165,17 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
         }
         if (linked.length) {
           throw new Error("Disconnect your linked account before connecting another one.");
+        }
+        if (params.action === "code") {
+          if (!plugin?.config.listAccountIds(context.getRuntimeConfig()).includes(accountId)) {
+            throw new Error("This channel account is not configured on this Gateway.");
+          }
+          const issued = issueChannelLinkCode({ profileId: action.owner, channelId, accountId });
+          options.respond(true, {
+            status: "pending",
+            ...issued,
+          } satisfies UsersChannelIdentityResult);
+          return;
         }
         const adapter = await plugin?.identityLink?.prepare(context.getRuntimeConfig(), accountId);
         action.assertCurrent();
@@ -173,7 +237,6 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
             },
           })
           .then(async ({ code }) => {
-            // The OAuth callback is new work: admit it before exchanging its proof.
             const callbackAction = await preparePersonalProfileAction(
               options,
               "operator.sessions.read",
