@@ -3,6 +3,7 @@ import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as rewrite from "../../config/sessions/session-message-rewrite.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
@@ -189,7 +190,7 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each([false, true, "terminal"] as const)(
+  it.each([false, true, "terminal", "later", "unheld"] as const)(
     "does not save output suppressed by a final source send on restart (note: %s)",
     async (note) => {
       const reason = createAgentRunRestartAbortError();
@@ -209,13 +210,36 @@ describe("CLI execution cancellation", () => {
       const append = vi
         .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
         .mockResolvedValue({ ok: true, target, messageId: "saved" });
+      const bind = vi.spyOn(rewrite, "bindCliDeliveryMirrorCheckpoint").mockResolvedValue(false);
       const interrupt = vi.fn(async () => {});
       configurePlugin(
         context,
         async function* (execution) {
           execution.registerTurnInterrupt?.({ interrupt });
           yield { type: "system", subtype: "init", session_id: "sdk-session" };
-          if (note) {
+          if (note === "later" || note === "unheld") {
+            for (const [id, text] of [
+              ["first", "Delivered."],
+              ["middle", "Checking."],
+              ["last", "Delivered."],
+            ] as const) {
+              yield claudeMessageStart(id);
+              yield claudeTextDelta(text);
+              yield {
+                type: "assistant",
+                uuid: id,
+                message: {
+                  id,
+                  role: "assistant",
+                  stop_reason: null,
+                  content: [{ type: "text", text }],
+                },
+              };
+              if (note !== "unheld" || id !== "last") {
+                yield { type: "result", result: text, openclaw_interim_result: true };
+              }
+            }
+          } else if (note) {
             yield claudeMessageStart("note");
             yield claudeTextDelta("Checking.");
           }
@@ -294,6 +318,16 @@ describe("CLI execution cancellation", () => {
         reason,
       );
       expect(interrupt).toHaveBeenCalledWith("source_reply");
+      if (note === "later" || note === "unheld") {
+        expect(append.mock.calls.map(([row]) => row.message)).toMatchObject([
+          { content: [{ text: "Delivered." }], __openclaw: { externalId: "first" } },
+          { content: [{ text: "Checking." }], __openclaw: { externalId: "middle" } },
+        ]);
+        expect(bind.mock.calls.map((call) => call[3])).toMatchObject([
+          { cliCoveredExternalIds: ["last"] },
+        ]);
+        return;
+      }
       expect(append.mock.calls.map(([row]) => row.message)).toMatchObject(
         note
           ? [

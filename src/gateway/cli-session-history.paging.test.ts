@@ -217,8 +217,9 @@ it.each(["legacy", "recorded"] as const)(
   },
 );
 
-it.each(["clipped", "mixed"] as const)("reconciles native restart content: %s", async (kind) => {
-  const mixed = kind === "mixed";
+const restartContents = ["clipped", "mixed", "between"] as const;
+it.each(restartContents)("reconciles native restart content: %s", async (kind) => {
+  const mixed = kind !== "clipped";
   await withPagingHistory("cli-clipped", async (fixture) => {
     const frame = {
       type: "assistant",
@@ -233,6 +234,7 @@ it.each(["clipped", "mixed"] as const)("reconciles native restart content: %s", 
           ? [
               { type: "text", text: "Reading the file." },
               { type: "tool_use", id: "read-1", name: "Read", input: { file_path: "notes.txt" } },
+              ...(kind === "between" ? [{ type: "text", text: "Ready." }] : []),
             ]
           : [{ type: "text", text: 'Safe.\n<invoke name="Read">' }],
       },
@@ -268,7 +270,9 @@ it.each(["clipped", "mixed"] as const)("reconciles native restart content: %s", 
         { toolCallId: "read-1", name: "Read" },
       ]);
       expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual(
-        ["Reading the file.", undefined],
+        kind === "between"
+          ? ["Reading the file.", undefined, "Ready."]
+          : ["Reading the file.", undefined],
       );
       expect(page.messages[1]).toMatchObject({
         content: [expect.objectContaining({ id: "read-1", name: "Read" })],

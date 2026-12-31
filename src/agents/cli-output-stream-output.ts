@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
 import type {
@@ -7,7 +8,11 @@ import type {
   CliReplySegment,
 } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
-import { isGeminiStreamJsonDialect, supportsCliJsonlToolEvents } from "./cli-output-records.js";
+import {
+  isClaudeToolUseBlockType,
+  isGeminiStreamJsonDialect,
+  supportsCliJsonlToolEvents,
+} from "./cli-output-records.js";
 import { withCliRawFinalText } from "./cli-output-results.js";
 
 export const CLI_STREAM_JSON_MISSING_RESULT_ERROR =
@@ -44,7 +49,33 @@ function interruptedProtocolStart(text: string): number | undefined {
   return undefined;
 }
 
-type ObservedRange = CliReplyRange & { detached?: true; noteMessageId?: string };
+type ObservedRange = CliReplyRange & { detached?: true; noteMessageId?: string; sourceId?: string };
+
+function nativeToolParts(content: unknown) {
+  if (!Array.isArray(content)) {
+    return [];
+  }
+  const parts: string[] = [];
+  let text = "";
+  for (const block of content) {
+    if (!isRecord(block)) {
+      continue;
+    }
+    if (isClaudeToolUseBlockType(block.type)) {
+      if (text.trim()) {
+        parts.push(claudeVisibleText(text));
+      }
+      text = "";
+    } else if (block.type === "text" && typeof block.text === "string") {
+      text += block.text;
+    }
+  }
+  if (parts.length && text.trim()) {
+    parts.push(claudeVisibleText(text));
+    return parts;
+  }
+  return [];
+}
 
 function* paragraphStarts(text: string) {
   for (const separator of text.matchAll(/(?:\r?\n){2,}/gu)) {
@@ -303,13 +334,67 @@ export function createClaudeReplyRanges() {
   };
   return {
     boundary,
+    toolResult(resultId: string) {
+      const last = ranges.at(-1) ?? settled.at(-1)?.ranges.at(-1);
+      if (last) {
+        last.deliveryResultId = resultId;
+      }
+    },
     record(
       stream: string,
       text: string,
       externalId: string,
       messageId?: string,
       tainted?: boolean,
+      content?: unknown,
     ) {
+      const parts = nativeToolParts(content);
+      if (parts.length && !rejectedSuffix) {
+        const end = stream.trimEnd().length;
+        const start = end - text.length;
+        if (start >= cursor && stream.slice(start, end) === text) {
+          flush(stream.slice(0, start), "pending", tainted);
+        }
+        const notes = parts.length - 1;
+        const existing = ranges.slice(-notes);
+        const streamed =
+          existing.length === notes &&
+          existing.every(
+            (range, i) =>
+              range.kind === "commentary" &&
+              !range.externalId &&
+              !range.sourceId &&
+              (!range.noteMessageId || range.noteMessageId === messageId) &&
+              range.text === parts[i],
+          );
+        if (streamed) {
+          ranges.splice(-notes);
+          firstRange = Math.min(firstRange, ranges.length);
+        }
+        for (const [index, part] of parts.entries()) {
+          const cut = interruptedProtocolStart(part);
+          const valid = part.slice(0, cut).trimEnd();
+          if (valid) {
+            ranges.push({
+              kind: index < notes ? "commentary" : "pending",
+              start: 0,
+              end: valid.length,
+              text: valid,
+              detached: true,
+              sourceId: externalId,
+              ...(index === 0 && { coveredExternalIds: [externalId] }),
+              timestamp: Date.now(),
+              tainted,
+            });
+          }
+          if (cut !== undefined) {
+            rejectedSuffix = true;
+            break;
+          }
+        }
+        cursor = stream.length;
+        return;
+      }
       const end = stream.trimEnd().length;
       const start = end - text.length;
       const covered = start >= cursor && stream.slice(start, end) === text;
@@ -353,7 +438,9 @@ export function createClaudeReplyRanges() {
       });
     },
     discard(externalId: string) {
-      ranges = ranges.filter((range) => range.externalId !== externalId);
+      ranges = ranges.filter(
+        (range) => range.externalId !== externalId && range.sourceId !== externalId,
+      );
     },
     reject(end: number) {
       ranges = ranges.filter((range) => range.detached || range.end <= end - origin);

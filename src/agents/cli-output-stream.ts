@@ -656,6 +656,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         nativeId,
         currentClaudeMessageId,
         params.turnTaint?.observed,
+        assistant?.content,
       );
     }
     if (trackMissingText && nativeSource && currentClaudeMessageText) {
@@ -723,7 +724,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         tracker: toolTracker,
         onToolUseStart,
         onToolInputDelta: params.onToolInputDelta,
-        onToolResult: params.onToolResult,
+        onToolResult: (tool) => {
+          if (!tool.isError && tool.nativeCheckpoint) {
+            restart?.toolResult(tool.nativeCheckpoint.resultId);
+          }
+          params.onToolResult?.(tool);
+        },
       });
     }
     if (geminiStreamJson) {

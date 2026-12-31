@@ -58,6 +58,7 @@ export type CliReplyRange = {
   text: string;
   externalId?: string;
   coveredExternalIds?: string[];
+  deliveryResultId?: string;
   timestamp: number;
   tainted?: boolean;
 };

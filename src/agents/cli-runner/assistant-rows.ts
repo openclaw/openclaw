@@ -81,10 +81,23 @@ export function resolveCliRestartRows(
       maxLength = Math.max(maxLength, text.length);
     }
   }
+  const checkpoint = output.sourceReplyCheckpoint;
+  const delivered =
+    checkpoint &&
+    output.restartSegments?.find((segment) =>
+      segment.ranges.some((range) => range.deliveryResultId === checkpoint.resultId),
+    );
+  let atDelivery = false;
   const consume = (text: string) => {
     const value = text.trim();
     const matches = receipts.get(value);
-    const receipt = matches?.shift();
+    if (!matches) {
+      return undefined;
+    }
+    const at = matches.findIndex(
+      (receipt) => !delivered || atDelivery || receipt.idempotencyKey !== checkpoint?.mirrorKey,
+    );
+    const receipt = at >= 0 ? matches.splice(at, 1)[0] : undefined;
     if (matches?.length === 0) {
       receipts.delete(value);
     }
@@ -132,7 +145,6 @@ export function resolveCliRestartRows(
       const lastId = ids.at(-1);
       const last = lastId && replies.get(lastId);
       if (last) {
-        const checkpoint = output.sourceReplyCheckpoint;
         rows.push({
           position: String(start),
           text: "",
@@ -175,6 +187,7 @@ export function resolveCliRestartRows(
   };
   let deliveredHeld: number | undefined;
   for (const [index, segment] of output.restartSegments.entries()) {
+    atDelivery = segment === delivered || delivered?.heldIndex === index;
     const answer = heldAnswers.get(index);
     if (answer && matchReceipt(answer)) {
       deliveredHeld = index;
@@ -182,7 +195,8 @@ export function resolveCliRestartRows(
     if (
       segment.heldIndex !== undefined
         ? segment.heldIndex === deliveredHeld
-        : segment.ranges.some((range) => range.kind !== "commentary") && matchReceipt(segment)
+        : (atDelivery || segment.ranges.some((range) => range.kind !== "commentary")) &&
+          matchReceipt(segment)
     ) {
       continue;
     }

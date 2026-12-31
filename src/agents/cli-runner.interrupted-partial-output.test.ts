@@ -127,7 +127,33 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     record(fence, "code"),
     claudeTextDelta("\n" + example),
   ];
+  const preamble = nativeNote(note);
+  const spanning = [
+    claudeMessageStart("note"),
+    claudeTextDelta(note),
+    ...tool.slice(0, 2),
+    claudeTextDelta("Ready."),
+    {
+      ...preamble,
+      message: {
+        ...preamble.message,
+        stop_reason: null,
+        content: [...preamble.message.content, { type: "text", text: "Ready." }],
+      },
+    },
+  ];
   it.each([
+    {
+      name: "a single native record spanning a tool",
+      frames: spanning,
+      expected: [note, "Ready."],
+    },
+    {
+      name: "a single native record spanning a tool with live notes",
+      frames: spanning,
+      live: note,
+      expected: [note, "Ready."],
+    },
     {
       name: "a mixed note and answer delivered together",
       frames: [...narration, ...done],
@@ -652,6 +678,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       expect(new Set(calls.map((row) => row.idempotencyKey)).size).toBe(expected.length);
       for (const [i, text] of expected.entries()) {
         if (text === note || (i === 0 && (commentary || live))) {
+          expect(calls[i]?.message).toMatchObject({ endTurn: false, excludeFromContext: true });
           expect(calls[i]?.message.content).toMatchObject([
             { textSignature: expect.stringContaining('"phase":"commentary"') },
           ]);
