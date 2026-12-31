@@ -716,7 +716,7 @@ export default Object.assign(defineToolPlugin({ id: ${JSON.stringify(id)}, name:
       runPluginsPackCommand({ root: rootDir }),
       (error: unknown) =>
         error instanceof Error &&
-        /Control UI build asset .* is missing from .*\. Remove .* if it exists, then run openclaw plugins build\./.test(
+        /Control UI build asset .* is missing from .*\. Remove .* if it exists, then run openclaw plugins build --root .*/.test(
           error.message,
         ),
     );

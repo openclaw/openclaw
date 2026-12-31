@@ -46,6 +46,7 @@ export async function buildPluginControlUi(params: {
   source: string;
   check?: boolean;
   platform?: NodeJS.Platform;
+  rebuildEntry?: string;
 }): Promise<PluginManifestControlUi> {
   const rootDir = await fs.realpath(params.rootDir);
   let authored: unknown;
@@ -118,15 +119,17 @@ export async function buildPluginControlUi(params: {
           }
           throw error;
         });
-      const generationDir = path.relative(rootDir, outputDir);
+      const generationPath = path.join(rootDir, path.relative(rootDir, outputDir));
+      const entryFlag = params.rebuildEntry ? ` --entry ${params.rebuildEntry}` : "";
+      const rebuildCommand = `openclaw plugins build --root ${rootDir}${entryFlag}`;
       if (!existing) {
         throw new ControlUiAssetStaleError(
-          `Control UI build asset ${file.name} is missing from ${generationDir}. Remove ${generationDir} if it exists, then run openclaw plugins build.`,
+          `Control UI build asset ${file.name} is missing from ${generationPath}. Remove ${generationPath} if it exists, then run ${rebuildCommand}.`,
         );
       }
       if (!existing.equals(Buffer.from(file.contents))) {
         throw new ControlUiAssetStaleError(
-          `Control UI build asset ${file.name} differs from the expected generation. Remove ${generationDir} and run openclaw plugins build.`,
+          `Control UI build asset ${file.name} differs from the expected generation. Remove ${generationPath} and run ${rebuildCommand}.`,
         );
       }
     }

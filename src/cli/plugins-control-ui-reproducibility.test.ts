@@ -85,6 +85,6 @@ it("keeps checkout and dependency-store paths out of asset identity without merg
   });
   await fs.appendFile(path.join(second.rootDir, changed.entry), "\n// corrupted generation");
   await expect(buildPluginControlUi({ ...second, check: true })).rejects.toThrow(
-    /Remove .* and run openclaw plugins build/,
+    /Remove .* and run openclaw plugins build --root /,
   );
 });

@@ -351,7 +351,7 @@ export { flush };
     ).toEqual(["literal dependency", "glob dependency"]);
     await write(project.rootDir, project.source, 'export const message = "second";');
     await expect(buildPluginControlUi({ ...project, check: true })).rejects.toThrow(
-      /Control UI build asset .* is missing from .*\. Remove .* if it exists, then run openclaw plugins build\./,
+      /Control UI build asset .* is missing from .*\. Remove .* if it exists, then run openclaw plugins build --root .*/,
     );
     const next = await buildPluginControlUi(project);
     expect(next.entry).not.toBe(first.entry);

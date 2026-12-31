@@ -174,6 +174,7 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
         rootDir,
         source: browserSource,
         check: opts.check,
+        rebuildEntry: opts.entry,
       });
     } catch (error) {
       if (opts.json && error instanceof ControlUiAssetStaleError) {
@@ -204,6 +205,19 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
         rejectHardlinks: false,
       }),
     );
+    if (browserSource && !currentControlUi.ok) {
+      const message = currentControlUi.error;
+      if (opts.json) {
+        defaultRuntime.writeJson({
+          ok: false,
+          check: true,
+          error: { type: "cli_error", message },
+        });
+      } else {
+        defaultRuntime.error(message);
+      }
+      return defaultRuntime.exit(1, opts.json ? { resetStream: process.stderr } : undefined);
+    }
     if (
       (browserSource &&
         (!currentControlUi.ok ||

@@ -189,7 +189,7 @@ describe("plugins build --json", () => {
           type: "cli_error",
           message: expect.stringMatching(
             new RegExp(
-              String.raw`^Control UI build asset index\.js is missing from (dist[\\/]control-ui[\\/][0-9a-f]+)\. Remove \1 if it exists, then run openclaw plugins build\.$`,
+              String.raw`^Control UI build asset index\.js is missing from (.*[\\/]dist[\\/]control-ui[\\/][0-9a-f]+)\. Remove \1 if it exists, then run openclaw plugins build --root (.*)\.$`,
             ),
           ),
         },
@@ -243,12 +243,100 @@ describe("plugins build --json", () => {
         pluginId: "feature-json-incomplete",
         error: {
           type: "cli_error",
-          message: `Control UI build asset ${path.basename(assetPath)} is missing from ${path.relative(root, generationDir)}. Remove ${path.relative(root, generationDir)} if it exists, then run openclaw plugins build.`,
+          message: `Control UI build asset ${path.basename(assetPath)} is missing from ${generationDir}. Remove ${generationDir} if it exists, then run openclaw plugins build --root ${fs.realpathSync(root)}.`,
         },
       },
     ]);
     expect(fs.readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
     expect(fs.readFileSync(path.join(root, "package.json"), "utf8")).toBe(pkgBefore);
+  });
+
+  it("reports an unreadable generated manifest as cli_error without drift fields", async () => {
+    const root = createFeatureProject("feature-json-unreadable");
+    await runPlainBuild(root);
+
+    const generatedManifest = path.join(root, "dist/openclaw.plugin.json");
+    const manifestBefore = fs.readFileSync(path.join(root, "openclaw.plugin.json"), "utf8");
+    const pkgBefore = fs.readFileSync(path.join(root, "package.json"), "utf8");
+    fs.mkdirSync(path.dirname(generatedManifest), { recursive: true });
+    fs.writeFileSync(generatedManifest, manifestBefore);
+    fs.chmodSync(generatedManifest, 0o000);
+    try {
+      const payloads = await captureFailingCheckJson(root);
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]).toMatchObject({
+        ok: false,
+        check: true,
+        error: {
+          type: "cli_error",
+          message: "generated Control UI manifest could not be safely read",
+        },
+      });
+      expect(payloads[0]).not.toHaveProperty("upToDate");
+      expect(fs.readFileSync(path.join(root, "openclaw.plugin.json"), "utf8")).toBe(manifestBefore);
+      expect(fs.readFileSync(path.join(root, "package.json"), "utf8")).toBe(pkgBefore);
+    } finally {
+      fs.chmodSync(generatedManifest, 0o644);
+    }
+  });
+
+  it("scopes recovery to the selected root and custom entry", async () => {
+    const root = createFeatureProject("feature-json-root-scope");
+    await runPlainBuild(root);
+
+    const manifestPath = path.join(root, "openclaw.plugin.json");
+    const manifestBefore = fs.readFileSync(manifestPath, "utf8");
+    const parsedManifest: unknown = JSON.parse(manifestBefore);
+    if (
+      !isRecord(parsedManifest) ||
+      !isRecord(parsedManifest.controlUi) ||
+      typeof parsedManifest.controlUi.entry !== "string"
+    ) {
+      throw new Error("generated manifest lacks controlUi.entry");
+    }
+    const assetPath = path.join(root, parsedManifest.controlUi.entry);
+    const assetsBefore = fs.readFileSync(assetPath);
+    const pkgBefore = fs.readFileSync(path.join(root, "package.json"), "utf8");
+
+    fs.writeFileSync(path.join(root, "browser.ts"), 'export const label = "drifted";');
+
+    const payloads: unknown[] = [];
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => {
+      payloads.push(value);
+    });
+    vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+      throw new ExitError(code);
+    });
+    const program = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+    registerPluginsCli(program);
+    await expect(
+      program.parseAsync(
+        ["plugins", "build", "--root", root, "--entry", "src/index.ts", "--check", "--json"],
+        { from: "user" },
+      ),
+    ).rejects.toThrow("exit 1");
+
+    expect(payloads).toEqual([
+      {
+        ok: false,
+        check: true,
+        upToDate: false,
+        pluginId: "feature-json-root-scope",
+        error: {
+          type: "cli_error",
+          message: expect.stringMatching(
+            new RegExp(
+              String.raw`^Control UI build asset index\.js is missing from (.*[\\/]dist[\\/]control-ui[\\/][0-9a-f]+)\. Remove \1 if it exists, then run openclaw plugins build --root (.*) --entry src/index.ts\.$`,
+            ),
+          ),
+        },
+      },
+    ]);
+    expect(fs.readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
+    expect(fs.readFileSync(path.join(root, "package.json"), "utf8")).toBe(pkgBefore);
+    expect(fs.readFileSync(assetPath)).toEqual(assetsBefore);
   });
 
   it("keeps plain text output unchanged without --json", async () => {
