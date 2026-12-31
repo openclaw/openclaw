@@ -59,8 +59,10 @@ also apply to the built-in system agent, even when every listed agent overrides 
 sandboxed reply can wait for this check, even if it needs no tools or uses a remote backend that prepares files on
 the Gateway. The Gateway waits for active work in previous shared sandboxes, then stops them, including
 shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace files stay in place.
-For Podman, select the original connection before the Gateway can stop a sandbox or disable
-automatic restart. Subsequent turns use a new sandbox for tools. A text-only reply can finish
+For Podman, select the original connection first. If you enabled automatic restart, Podman 5.1
+or later is required to stop and retain the sandbox. On older versions, stop the Gateway,
+save any needed files, and run `openclaw sandbox recreate --runtime <name>`.
+Subsequent turns use a new sandbox for tools. A text-only reply can finish
 before the new sandbox starts. The stopped containers remain available through their original
 engine until ordinary sandbox pruning removes them. Save any files
 you need from their writable layers before pruning. If they already qualify, save them before
@@ -101,7 +103,7 @@ configuration before upgrading. If a registered Podman sandbox is missing, resto
 account and complete storage configuration before recovery. For a previous shared local Podman
 runtime still missing there, confirm the graph-root path from
 `podman info --format '{{.Store.GraphRoot}}'` with `--original-podman-store <path>` on the named
-recovery command. If the runtime is present, restart the Gateway to stop and retain it. If the connection
+recovery command. If the runtime is present and can be retained, restart the Gateway. If the connection
 changed, follow the [Podman connection recovery steps](/gateway/sandboxing/podman-backend#changing-connections-and-upgrading-existing-sandboxes).
 Use separate, nonoverlapping directories for managed sandboxes and agent workspaces, including
 the default workspace selected by `agents.defaults.workspace` or `OPENCLAW_WORKSPACE_DIR`

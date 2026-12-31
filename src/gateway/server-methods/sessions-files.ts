@@ -32,7 +32,10 @@ import {
   deviceFolderRelativePath,
   liveWorkspaceAssetPath,
 } from "../control-ui-assistant-media-device-folder.js";
-import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import {
+  SessionFileWorkspaceChangedError,
+  SessionMutationAuthorizationChangedError,
+} from "../session-mutation-authorization-error.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
@@ -642,6 +645,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
       if (!agentId) {
         return;
       }
+      let reportedOutcome = false;
       return withSessionFileRoot(
         { sessionKey: params.key, agentId, getRuntimeConfig: context.getRuntimeConfig },
         context.getRuntimeConfig(),
@@ -649,6 +653,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           const assertCurrent = () => {
             assertSourceCurrent();
             authority.assertCurrent();
+            options.sessionMutationAuthorization?.assertCurrent();
           };
           if (rejectDeviceFolderFileChanges(loaded.entry, respond)) {
             return;
@@ -696,10 +701,23 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           const command = resolveOpenPathCommand(workspaceRoot);
           await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, authority.administrator);
           assertCurrent();
+          let failure: { error: unknown } | undefined;
           try {
             await execOpenPath(command);
           } catch (error) {
-            assertCurrent();
+            failure = { error };
+          }
+          try {
+            assertSourceCurrent();
+            authority.assertLifetimeCurrent();
+            options.sessionMutationAuthorization?.assertCurrent();
+          } catch {
+            respond(true, { ok: !failure });
+            reportedOutcome = true;
+            return;
+          }
+          if (failure) {
+            const { error } = failure;
             const errorMessage = formatOpenPathError(error);
             const detailedError = isHeadlessOpenPathError(error, command)
               ? `Cannot open path in headless environment. Path: ${workspaceRoot}. This environment appears to lack a graphical or terminal browser handler.`
@@ -708,12 +726,16 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
               `sessions.files.reveal failed path=${sanitizePathForLog(workspaceRoot)}: ${errorMessage}`,
             );
             respond(true, { ok: false, path: workspaceRoot, error: detailedError });
-            return;
+          } else {
+            respond(true, { ok: true, path: workspaceRoot });
           }
-          assertCurrent();
-          respond(true, { ok: true, path: workspaceRoot });
+          reportedOutcome = true;
         },
-      );
+      ).catch((error: unknown) => {
+        if (!reportedOutcome || !(error instanceof SessionFileWorkspaceChangedError)) {
+          throw error;
+        }
+      });
     },
   ),
 };

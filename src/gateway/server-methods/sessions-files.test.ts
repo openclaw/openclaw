@@ -26,6 +26,7 @@ import {
   readSqliteShmPosixLocks,
 } from "../../infra/sqlite-posix-locks.test-support.js";
 import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
@@ -816,36 +817,56 @@ describe("sessions.files RPC handlers", () => {
     });
   });
 
-  it("refuses workspace reveal when the admitted request loses access before opening", async () => {
-    await expect(
-      files.request("reveal", {}, undefined, {
-        sessionMutationCommitGuard: () => {
-          throw sessionMutationForbiddenError("Request lost access");
-        },
-      }),
-    ).rejects.toMatchObject({ error: { code: "FORBIDDEN", message: "Request lost access" } });
-    expect(hoisted.execOpenPath).not.toHaveBeenCalled();
-  });
+  it.each(["request", "session"] as const)(
+    "refuses workspace reveal when %s access is lost before opening",
+    async (change) => {
+      const assertCurrent = () => {
+        throw sessionMutationForbiddenError("Request lost access");
+      };
+      await expect(
+        files.request("reveal", {}, undefined, {
+          ...(change === "request" ? { sessionMutationCommitGuard: assertCurrent } : {}),
+          ...(change === "session"
+            ? {
+                sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent },
+              }
+            : {}),
+        }),
+      ).rejects.toMatchObject({ error: { code: "FORBIDDEN", message: "Request lost access" } });
+      expect(hoisted.execOpenPath).not.toHaveBeenCalled();
+    },
+  );
 
-  it.each([true, false])(
-    "withholds the reveal path after access loss while opening (success=%s)",
-    async (success) => {
+  it.each([
+    ["request", true],
+    ["request", false],
+    ["session", true],
+    ["workspace", true],
+  ] as const)(
+    "reports the opener outcome without the path after %s access changes (success=%s)",
+    async (change, success) => {
       let active = true;
       hoisted.execOpenPath.mockImplementationOnce(async () => {
         active = false;
+        if (change === "workspace") {
+          sessionChanges.emit({ sessionKey, agentId: "main" });
+        }
         if (!success) {
           throw new Error("opener failed");
         }
       });
-      await expect(
-        files.request("reveal", {}, undefined, {
-          sessionMutationCommitGuard: () => {
-            if (!active) {
-              throw sessionMutationForbiddenError("Request lost access");
-            }
-          },
-        }),
-      ).rejects.toMatchObject({ error: { code: "FORBIDDEN", message: "Request lost access" } });
+      const assertCurrent = () => {
+        if (!active) {
+          throw sessionMutationForbiddenError("Request lost access");
+        }
+      };
+      const payload = await files.ok("reveal", {}, undefined, {
+        ...(change === "request" ? { sessionMutationCommitGuard: assertCurrent } : {}),
+        ...(change === "session"
+          ? { sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent } }
+          : {}),
+      });
+      expect(payload).toEqual({ ok: success });
       expect(hoisted.execOpenPath).toHaveBeenCalledOnce();
     },
   );
