@@ -26,7 +26,8 @@ async function readPatch(contents: string, options: Omit<ConfigPatchOptions, "fi
 }
 
 describe("readConfigPatchOperations", () => {
-  it.each(["malformed", "Unicode", "abort", "pre-aborted"])("reads stdin: %s", async (mode) => {
+  const modes = ["malformed", "Unicode", "abort", "pre-aborted", "blank file"];
+  it.each(modes)("reads stdin: %s", async (mode) => {
     const original = Object.getOwnPropertyDescriptor(process, "stdin");
     const scope = new AsyncWorkScope();
     const name = "中文 😀 \uFFFD";
@@ -40,6 +41,13 @@ describe("readConfigPatchOperations", () => {
     }
     Object.defineProperty(process, "stdin", { configurable: true, value: stdin });
     try {
+      if (mode === "blank file") {
+        await expect(readConfigPatchOperations({ stdin: true, file: "   " })).rejects.toThrow(
+          "--file must not be empty",
+        );
+        expect(stdin.readableDidRead).toBe(false);
+        return;
+      }
       const result = scope.run(() => readConfigPatchOperations({ stdin: true }));
       if (mode === "Unicode") {
         await expect(result).resolves.toMatchObject([{ setPath: ["name"], value: name }]);

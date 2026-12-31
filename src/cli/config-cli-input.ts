@@ -435,6 +435,11 @@ export async function readConfigPatchOperations(
   opts: ConfigPatchOptions,
 ): Promise<ConfigSetOperation[]> {
   const file = readNonBlankString(opts.file);
+  if (opts.file !== undefined && !file) {
+    throw configPatchModeError(
+      "--file must not be empty. Provide a path or omit --file to use --stdin.",
+    );
+  }
   const stdin = Boolean(opts.stdin);
   if (Boolean(file) === stdin) {
     throw configPatchModeError("provide exactly one of --file <path> or --stdin.");
