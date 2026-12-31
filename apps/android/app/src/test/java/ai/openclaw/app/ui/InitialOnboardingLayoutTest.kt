@@ -658,7 +658,9 @@ class InitialOnboardingLayoutTest {
         }
       }
       advanceScreen()
-      composeRule.onNodeWithText("Use computer").performScrollTo().assertIsDisplayed()
+      composeRule.mainClock.autoAdvance = true
+      composeRule.onNodeWithText("Use computer").assertIsDisplayed()
+      composeRule.mainClock.autoAdvance = false
 
       gateway.holdNodeLists(afterApproval = true)
       composeRule.onNodeWithText("Allow node access").assertIsEnabled().performClick()

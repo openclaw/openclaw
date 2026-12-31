@@ -15,9 +15,13 @@ import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -83,9 +87,15 @@ internal fun NodeAccessRequestScreen(
     )
     NodeCapabilityPanel(action)
     if (action.errorText != null) {
+      // A long feature list would otherwise leave the failure below the fold, as if nothing happened.
+      val requester = remember { BringIntoViewRequester() }
+      LaunchedEffect(action.errorText) {
+        withFrameNanos {}
+        requester.bringIntoView()
+      }
       ClawStatusStrip(
         text = nativeString("Couldn’t request access from \$gatewayName", gatewayName),
-        modifier = SettingsMargin(top = 4.dp, bottom = 4.dp).then(Modifier.padding(horizontal = 8.dp)),
+        modifier = SettingsMargin(top = 4.dp, bottom = 4.dp).then(Modifier.bringIntoViewRequester(requester).padding(horizontal = 8.dp)),
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
         status = ClawStatus.Danger,
         actionLabel = nativeString("Use computer"),
