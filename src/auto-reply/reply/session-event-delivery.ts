@@ -68,7 +68,6 @@ export function createSessionEventReplyDelivery(params: {
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
   onDelivered?: () => void;
-  onUndeliveredAnswer?: (payload: ReplyPayload) => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
@@ -242,9 +241,6 @@ export function createSessionEventReplyDelivery(params: {
       }
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
-        if (terminalAnswer) {
-          params.onUndeliveredAnswer?.(payload);
-        }
         if (!params.options.scheduledAutomation) {
           throw new Error(result.error ?? "Session event delivery failed");
         }

@@ -143,6 +143,7 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
         accountId: ctx.accountId,
         to: ctx.to,
         text: ctx.text,
+        sessionKey: ctx.sessionKey,
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       });
       return {

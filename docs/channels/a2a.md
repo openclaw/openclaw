@@ -96,7 +96,9 @@ Omit `message.taskId`; continuing an existing task is not supported. If supplied
 
 To return immediately while the agent continues working, add `"configuration": { "returnImmediately": true }` alongside `"message"` in `params`. The task reports `TASK_STATE_WORKING`. Requests that exceed `replyTimeoutMs` return the same working task and keep running.
 
-If another turn is active in the same context, the new task waits behind it. Keep polling `GetTask` with the original task ID to get the reply. This also works while the agent waits for subagents. For a peer without a configured `url`, it also works while the agent waits for one background command; with a `url`, that answer is sent to the URL as a new message.
+If another turn is active in the same context, the new task waits behind it. Keep polling `GetTask` with the original task ID to get the reply. This also works while the agent waits for subagents.
+
+For a peer without a configured `url`, a task that started its own turn also gets the answer that follows a background command. The task stores that answer as the outbound send prepares it, after `message_sending` hooks and the send policy. It stays `TASK_STATE_WORKING` until that answer arrives, and fails if the resumed run fails or is stopped. A new message in the same context ends the wait with the reply sent before the command finished. Tasks that wait behind another turn get that earlier reply. With a `url`, the answer goes to the URL as a new message.
 
 Older clients can use `message/send` as an alias for `SendMessage`.
 

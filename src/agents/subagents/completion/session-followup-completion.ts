@@ -264,22 +264,17 @@ export class SessionFollowupCompletion<
       throw new Error("Followup terminal execution was replaced.");
     }
     if (reply.status === "ok" && reply.yielded) {
-      const heldForSource = this.request.holdsCommandWait?.() === true;
       const command =
         !this.cohort &&
-        (("requesterSessionKey" in this.request &&
-          this.request.requesterSessionKey === this.request.targetSessionKey) ||
-          heldForSource) &&
+        "requesterSessionKey" in this.request &&
+        this.request.requesterSessionKey === this.request.targetSessionKey &&
         waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal);
       if (command) {
         void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
           logInfo(
             `followup: yielded run ${runId} resolved (${completed ? "command result adopted" : this.signal.aborted ? "aborted" : "commands ended without resuming"}).`,
           );
-          if (heldForSource && this.ownsExecution(runId)) {
-            const { preparedReply } = this.execution;
-            this.result.resolve({ status: "ok", yielded: true, preparedReply });
-          } else if (this.ownsExecution(runId)) {
+          if (this.ownsExecution(runId)) {
             this.result.resolve(
               completed
                 ? { status: "ok", terminalReply: { disposition: "silent" } }

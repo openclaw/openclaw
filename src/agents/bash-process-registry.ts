@@ -486,11 +486,6 @@ export function listOwnedYieldWaits(runId: string): ProcessSession[] {
   );
 }
 
-export function isSoleYieldCommand(runId: string): boolean {
-  const [session, ...others] = yieldWaiters.get(runId)?.keys() ?? [];
-  return others.length === 0 && !session?.independentService && session?.resumeOwnerRunId === runId;
-}
-
 export function onYieldWaitReleased(
   session: ProcessSession,
   listener: (adopted: boolean) => void,

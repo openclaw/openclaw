@@ -5,6 +5,11 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
+import {
+  holdA2aCommandWait,
+  releaseA2aCommandWait,
+  reportA2aCommandWaitError,
+} from "./command-wait.js";
 import { filterA2aReplyPayload } from "./reply-payload.js";
 import type { A2aTaskStore } from "./task-store.js";
 import type { ResolvedA2aChannelAccount } from "./types.js";
@@ -69,6 +74,8 @@ export async function dispatchA2aInbound(params: {
     return;
   }
 
+  await releaseA2aCommandWait(route.sessionKey);
+
   const timestamp = Date.now();
   const target = `a2a:${params.peerName}`;
   const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({
@@ -126,7 +133,6 @@ export async function dispatchA2aInbound(params: {
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
-  let waitingText: string | undefined;
   const finishRun = async (completion: RunCompletion) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
@@ -138,16 +144,12 @@ export async function dispatchA2aInbound(params: {
     batch,
   ) => {
     if (batch.completion.kind !== "progress") {
-      const unanswered =
-        batch.completion.kind === "completed" && batch.completion.stopReason === "yielded";
-      const payloads = unanswered && waitingText ? [{ text: waitingText }] : batch.payloads;
-      run.finals.push(...payloads);
-      await settle(payloads, batch.completion);
+      run.finals.push(...batch.payloads);
+      await settle(batch.payloads, batch.completion);
       await finishRun(batch.completion);
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
-  deliverQueuedReply.holdsCommandWait = !params.account.config.peers?.[params.peerName]?.url;
   deliverQueuedReply.onYielded = () => {
     completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
@@ -160,6 +162,9 @@ export async function dispatchA2aInbound(params: {
     activeRuns.set(route.sessionKey, run);
   }
   let queuedAsFollowup = false;
+  let runId: string | undefined;
+  let waitingReply: { text: string | undefined } | undefined;
+  const canWait = !params.account.config.peers?.[params.peerName]?.url;
   let runStarted = false;
   let runFailed = false;
   let runCompleted = false;
@@ -172,11 +177,13 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (info.kind === "final" && completionRetained) {
-            waitingText ??= payload.text;
-          } else if (info.kind === "final") {
+          if (info.kind === "final" && !completionRetained) {
             run.finals.push(payload);
-            await params.store.complete(params.taskId, payload.text);
+            if (canWait && runId) {
+              waitingReply ??= { text: payload.text };
+            } else {
+              await params.store.complete(params.taskId, payload.text);
+            }
           }
         },
         onError: (error) => {
@@ -194,8 +201,9 @@ export async function dispatchA2aInbound(params: {
           : {}),
         sourceReplyDeliveryMode: "automatic",
         onQueuedFollowupReplyBatch: deliverQueuedReply,
-        onPreparedAgentRunStart: () => {
+        onPreparedAgentRunStart: (start) => {
           runStarted = true;
+          runId = start.runId;
           activeRuns.set(route.sessionKey, run);
         },
         onAgentRunTerminalOutcome: (outcome) => {
@@ -236,12 +244,25 @@ export async function dispatchA2aInbound(params: {
       }
     } else if (dispatch.dispatchResult.deferredToActiveRun === "followup") {
       queuedAsFollowup = true;
-      deliverQueuedReply.holdsCommandWait = false;
       if (!runStarted && activeRuns.get(route.sessionKey) === run) {
         activeRuns.delete(route.sessionKey);
       }
     } else if (!dispatch.dispatchResult.deferredToActiveRun) {
-      await params.store.complete(params.taskId, undefined);
+      if (canWait && runId && !runFailed && run.steered.length === 0) {
+        void holdA2aCommandWait({
+          sessionKey: route.sessionKey,
+          runId,
+          task: {
+            store: params.store,
+            taskId: params.taskId,
+            peerName: params.peerName,
+            accountId: params.account.accountId,
+            waitingText: waitingReply?.text,
+          },
+        }).catch(reportA2aCommandWaitError);
+      } else {
+        await params.store.complete(params.taskId, waitingReply?.text);
+      }
     }
   } catch (error) {
     if (!completionRetained) {

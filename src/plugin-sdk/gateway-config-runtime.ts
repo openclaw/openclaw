@@ -33,3 +33,12 @@ export async function resolveAuthenticatedLocalGatewayTargetV1(): Promise<{
     url: status.gateway.probeUrl,
   };
 }
+
+export async function waitForCommandResumeV1(
+  runId: string,
+  sessionKey: string,
+  signal: AbortSignal,
+): Promise<{ awaited: false } | { awaited: true; runId?: string }> {
+  const { waitForCommandResume } = await import("../gateway/agent-turn/command-resume.js");
+  return await waitForCommandResume(runId, sessionKey, signal);
+}
