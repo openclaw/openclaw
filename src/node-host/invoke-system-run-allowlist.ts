@@ -1,4 +1,6 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isTrustedSystemExecutable } from "../infra/exec-approvals-allowlist.js";
 import {
   analyzeArgvCommand,
   evaluateExecAllowlist,
@@ -108,7 +110,7 @@ export async function evaluateSystemRunAllowlist(params: {
   };
 }
 
-export function resolvePlannedAllowlistArgv(params: {
+export async function resolvePlannedAllowlistArgv(params: {
   security: ExecSecurity;
   shellCommand: string | null;
   policy: {
@@ -118,7 +120,7 @@ export function resolvePlannedAllowlistArgv(params: {
   };
   segments: ExecCommandSegment[];
   segmentSatisfiedBy: ExecSegmentSatisfiedBy[];
-}): string[] | undefined | null {
+}): Promise<string[] | undefined | null> {
   if (
     params.security !== "allowlist" ||
     params.policy.approvedByAsk ||
@@ -142,9 +144,13 @@ export function resolvePlannedAllowlistArgv(params: {
   const execution = segment.resolution?.execution;
   if (
     execution?.resolvedPath &&
-    selectSystemRunShell(segment.argv)?.startup &&
-    plannedAllowlistArgv.length === segment.argv.length
+    plannedAllowlistArgv.length === segment.argv.length &&
+    path.basename(execution.resolvedPath) !== path.basename(plannedAllowlistArgv[0] ?? "") &&
+    selectSystemRunShell(segment.argv)?.startup
   ) {
+    if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution))) {
+      return null;
+    }
     plannedAllowlistArgv[0] = execution.resolvedPath;
   }
   const launch = segment.resolution?.shellLaunch;

@@ -1490,6 +1490,94 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "keeps a login script from using a grant for the starting directory",
+    async () => {
+      const cwd = fixtureDir("script-startup-");
+      const script = path.join(cwd, "job.sh");
+      fs.writeFileSync(script, "/bin/cat note.txt\n");
+      const invoke = (command: string[]) => {
+        const rule = {
+          pattern: fs.realpathSync("/bin/bash"),
+          argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+        };
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
+        );
+        return runLocal({ command, cwd, security: "allowlist" });
+      };
+      const login = ["/bin/bash", "--login", script];
+      const direct = await invoke(login);
+      expect(direct.runCommand).not.toHaveBeenCalled();
+      expectError(direct.sendInvokeResult, "approved directory");
+      const nested = await runLocal({
+        command: ["/bin/sh", "-c", login.join(" ")],
+        cwd,
+        security: "allowlist",
+      });
+      expect(nested.runCommand).not.toHaveBeenCalled();
+      expectError(nested.sendInvokeResult, "approved directory");
+      expect(await prepareCwd(login, cwd)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("approved directory"),
+      });
+      expect((await invoke(["/bin/bash", "-l", script])).runCommand).not.toHaveBeenCalled();
+      expect(
+        (await invoke(["/bin/bash", "--noprofile", "--login", script])).runCommand,
+      ).toHaveBeenCalledOnce();
+      requireApprovalPlan(await prepareCwd(["/bin/bash", script], cwd));
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "requires the approved shell mode for direct login aliases",
+    async () => {
+      const cwd = fixtureDir("login-alias-");
+      const alias = path.join(cwd, "sh");
+      fs.symlinkSync("/bin/bash", alias);
+      const rule = {
+        pattern: fs.realpathSync("/bin/bash"),
+        argPattern: "^-lc /usr/bin/printf OK$",
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
+      );
+      const invoke = (shell: string) =>
+        runLocal({ command: [shell, "-lc", "/usr/bin/printf OK"], cwd, security: "allowlist" });
+      expect((await invoke(alias)).runCommand).not.toHaveBeenCalled();
+      expect((await invoke("/bin/bash")).runCommand).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.runIf(process.platform === "darwin")(
+    "keeps toolchain selection separate from ordinary Mac program lookup",
+    async () => {
+      const cwd = fixtureDir("developer-tool-");
+      const bin = fixtureDir("path-tools-");
+      const clang = executable(bin, "clang");
+      vi.stubEnv("PATH", bin + ":/usr/bin:/bin");
+      const invoke = (payload: string) =>
+        runMac({
+          command: ["/bin/bash", "-c", payload],
+          rawCommand: payload,
+          cwd,
+          approved: true,
+          runViaResponse: macSuccess(),
+        });
+      const ambiguous = await invoke("xcrun clang --version");
+      expect(ambiguous.requestExecHost).not.toHaveBeenCalled();
+      expectError(ambiguous.sendInvokeResult, "xcrun --find");
+      for (const [payload, expected] of [
+        ["xcrun --find clang", "/usr/bin/xcrun --find clang"],
+        ["xcrun /usr/bin/clang --version", "/usr/bin/xcrun /usr/bin/clang --version"],
+        ["clang --version", `${clang} --version`],
+      ] as const) {
+        const run = await invoke(payload);
+        expect(readMacCall(run.requestExecHost).request.command[2]).toBe(expected);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "keeps a direct login grant in its approved directory without raw text",
     async () => {
       const home = fixtureDir("direct-home-");

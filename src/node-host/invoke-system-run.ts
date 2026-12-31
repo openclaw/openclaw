@@ -674,7 +674,7 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny(APPROVAL_CWD_DRIFT_DENIED_MESSAGE);
   }
 
-  const plannedAllowlistArgv = resolvePlannedAllowlistArgv({
+  const plannedAllowlistArgv = await resolvePlannedAllowlistArgv({
     security,
     shellCommand: parsed.shellPayload,
     policy,

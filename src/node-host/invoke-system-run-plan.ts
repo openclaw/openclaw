@@ -57,6 +57,7 @@ import {
   sanitizeSystemRunEnvOverrides,
 } from "../infra/host-env-security.js";
 import {
+  hasPosixLoginStartupBeforeScript,
   isPowerShellInlineFileCommandFlag,
   resolvePowerShellFileOperand,
   resolvePowerShellInlineCommandMatch,
@@ -372,7 +373,7 @@ async function resolvePayloadInvocation(
   );
   const { builtin, exec } = selected;
   if (selected.unbound || (delegated && builtin === null)) {
-    return { launchers: [], unbound: true };
+    return { launchers: [], unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   if (builtin) {
     return { launchers: [], builtin, program: selected.argv[0] };
@@ -388,7 +389,7 @@ async function resolvePayloadInvocation(
   while (plan.blockedWrapper === "env") {
     const { prelude, changesLookup, uncertainCwd } = inspectEnvInvocation(plan.argv);
     if (uncertainCwd || prelude?.splitArgv) {
-      return { launchers, unbound: true };
+      return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
     if (!prelude) {
       break;
@@ -412,20 +413,40 @@ async function resolvePayloadInvocation(
     ((launchers.length >= changedAt && !path.isAbsolute(token)) ||
       launchers.slice(changedAt).some(({ rawExecutable }) => !path.isAbsolute(rawExecutable)))
   ) {
-    return { launchers, unbound: true };
+    return { launchers, unbound: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  if (
+    delegated &&
+    launchers.some((launcher) => {
+      const dispatch = unwrapKnownDispatchWrapperInvocation(launcher.argv);
+      return (
+        dispatch.kind === "unwrapped" &&
+        dispatch.wrapper === "xcrun" &&
+        !path.isAbsolute(dispatch.argv[0] ?? "")
+      );
+    })
+  ) {
+    return {
+      launchers,
+      unbound:
+        "SYSTEM_RUN_DENIED: The Mac app can select a different tool through xcrun. Run xcrun --find with the tool name on the Mac, then use the absolute path it returns.",
+    };
   }
   if (plan.blockedWrapper && launchers.at(-1)?.argv.length !== plan.argv.length) {
     launchers.push(await resolveExternalLauncher(plan.argv, lookup));
   } else if (!plan.blockedWrapper) {
     const primary = await resolveExternalLauncher(plan.argv, lookup);
-    const shell = isPosixScriptShell(token) && selectSystemRunShell(plan.argv);
-    if (!shell) {
+    if (!isPosixScriptShell(token)) {
       return { launchers, primary };
     }
-    launchers.push(primary);
+    const shell = selectSystemRunShell(plan.argv);
     const startup =
-      shell.startup ||
+      (shell ? shell.startup : hasPosixLoginStartupBeforeScript(plan.argv)) ||
       (exec?.argv.length === plan.argv.length && (exec.login || exec.argv0?.startsWith("-")));
+    if (!shell) {
+      return { launchers, primary, startup };
+    }
+    launchers.push(primary);
     return { launchers, inner: primary, startup, changedLookup: changedAt !== undefined };
   }
   return { launchers };
@@ -465,14 +486,22 @@ export async function resolveSystemRunFiles(params: {
   }
   const selection = selectSystemRunShell(params.argv);
   const transport = selection?.shell;
-  if (!transport && !operand.snapshot) {
-    return operand;
-  }
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   const shell = transport ?? unwrapped.argv;
   const name = shell[0] ?? "";
-  if (!transport && !isPosixScriptShell(name)) {
-    return operand;
+  if (!transport) {
+    if (!isPosixScriptShell(name)) {
+      return operand;
+    }
+    if (
+      (params.bindOperand || params.reviewed || params.cwdBoundSegments?.size) &&
+      hasPosixLoginStartupBeforeScript(shell)
+    ) {
+      return { ok: false, message: LOGIN_CWD_DENIED };
+    }
+    if (!operand.snapshot) {
+      return operand;
+    }
   }
   if (POWERSHELL_WRAPPERS.has(normalizeExecutableToken(name))) {
     const { valueTokenIndex } = resolvePowerShellInlineCommandMatch(shell);
@@ -560,7 +589,7 @@ export async function resolveSystemRunFiles(params: {
         Boolean(params.delegated),
       );
       if (unbound || (params.delegated && primary && !primary.resolvedPath)) {
-        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+        return { ok: false, message: unbound ?? APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
       delegatedBuiltin ||= Boolean(params.delegated && builtin);
       unguardedLogin ||= Boolean(startup);
@@ -575,7 +604,7 @@ export async function resolveSystemRunFiles(params: {
         });
       }
       owner.changedDirectory ||= changesShellDirectory(segment);
-      if (startup && scoped) {
+      if (startup && (scoped || (!inner && (params.bindOperand || params.reviewed)))) {
         return { ok: false, message: LOGIN_CWD_DENIED };
       }
       if (loginPath) {
