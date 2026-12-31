@@ -132,7 +132,7 @@ internal fun ShellDestination(
             viewModel = viewModel,
             page = hosted,
             onBack = nav::back,
-            onOpenChat = { nav.selectTab(Tab.Chat) },
+            onOpenChat = { nav.openDetailTab(Tab.Chat) },
           )
         }
       }
