@@ -57,7 +57,7 @@ export function hasUnresolvedDiscordChannelName(
   return Object.keys(channels).some(
     (key) =>
       key !== "*" &&
-      !/^\d+$/.test(key) &&
+      !/^\d{17,}$/.test(key) &&
       !bindings.some((binding) => binding.channelKey === key && channels[binding.channelId]),
   );
 }

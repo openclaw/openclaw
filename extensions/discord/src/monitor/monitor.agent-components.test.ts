@@ -313,7 +313,7 @@ it.each([
         ...context(),
         cfg,
         discordConfig: cfg.channels?.discord,
-        guildEntries: { "145": { channels: { "*": {}, focus: {} } } },
+        guildEntries: { "145": { channels: { "*": {} } } },
       },
     });
 
@@ -404,15 +404,21 @@ it.each([
     expected: deny.tools,
   },
   {
+    name: "the deny of a parent channel named with digits",
+    guild: { ...allow, channels: { "*": {}, "2024": deny } },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "2024" }),
+    expected: deny.tools,
+  },
+  {
     name: "the server's rules without channel names in the settings",
-    guild: { ...deny, channels: { "*": {}, "9999": allow } },
+    guild: { ...deny, channels: { "*": {}, "135000000000009999": allow } },
     fetchChannel: missing,
     expected: deny.tools,
     requests: 0,
   },
   {
     name: "the server's rules when every channel name has an ID",
-    guild: { ...deny, channels: { "*": {}, "444": allow, garden: allow } },
+    guild: { ...deny, channels: { "*": {}, "135000000000000444": allow, garden: allow } },
     fetchChannel: missing,
     expected: deny.tools,
     requests: 0,
@@ -433,7 +439,7 @@ it.each([
   },
 ])("applies $name to a button in a thread", async ({ requests = 1, ...row }) => {
   setDiscordPolicyBindings("default", [
-    { guildKey: "145", channelKey: "garden", channelId: "444" },
+    { guildKey: "145", channelKey: "garden", channelId: "135000000000000444" },
   ]);
   const fetchChannel = vi.fn(row.fetchChannel ?? lobby);
   const { payload, policy } = await tapInThread({
