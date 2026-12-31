@@ -33,6 +33,7 @@ struct ChatToolRowLabel<Label: View>: View {
     let detail: String?
     let marksFailure: Bool
     @ViewBuilder let label: Label
+    @Environment(\.layoutDirection) private var layoutDirection
     private var iconColumn = ChatTranscriptIconColumn()
     @ScaledMetric(relativeTo: .body) private var bodySize = OpenClawChatTypography.transcriptBodySize
 
@@ -92,9 +93,10 @@ struct ChatToolRowLabel<Label: View>: View {
                 self.label
                     .fixedSize(horizontal: false, vertical: true)
                 if let disclosure {
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.system(size: self.bodySize * 0.6, weight: .semibold))
-                        .rotationEffect(disclosure)
+                        .rotationEffect(self
+                            .layoutDirection == .rightToLeft ? .degrees(-disclosure.degrees) : disclosure)
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + halfCap }
                         .accessibilityHidden(true)
                 }
