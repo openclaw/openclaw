@@ -85,8 +85,9 @@ export function buildRealtimeVoiceAgentConsultProgressPrompt(text: string): stri
 
 export const TALK_AGENT_CONSULT_ACKNOWLEDGMENT = [
   "If you haven't already, acknowledge the request once in a few words in the person's language.",
-  "Vary the wording naturally. Do not imply that a check or action is underway.",
-  "Wait for the final OpenClaw result before answering.",
+  "Vary the wording naturally. Keep the acknowledgment neutral about any checks or actions.",
+  "Wait for the final OpenClaw result before answering the original request.",
+  "If an update answers the person's latest follow-up, speak only that answer as soon as it arrives.",
 ].join(" ");
 
 function consultWorkingResponse(message: string) {

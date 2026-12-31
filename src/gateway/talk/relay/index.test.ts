@@ -97,8 +97,12 @@ const RELAY_GENERIC_ERROR = "Realtime provider error.";
 const WORKING_RESULT = {
   status: "working",
   tool: "openclaw_agent_consult",
-  message:
-    "If you haven't already, acknowledge the request once in a few words in the person's language. Vary the wording naturally. Do not imply that a check or action is underway. Wait for the final OpenClaw result before answering.",
+  message: [
+    "If you haven't already, acknowledge the request once in a few words in the person's language.",
+    "Vary the wording naturally. Keep the acknowledgment neutral about any checks or actions.",
+    "Wait for the final OpenClaw result before answering the original request.",
+    "If an update answers the person's latest follow-up, speak only that answer as soon as it arrives.",
+  ].join(" "),
 };
 const CANCELLED_RESULT = {
   status: "cancelled",
@@ -1800,6 +1804,22 @@ describe("talk realtime gateway relay", () => {
       },
     );
 
+    it("delivers a follow-up during a forced consult before the original answer is available", async () => {
+      const fixture = await createSteered("forced");
+      await fixture.checking();
+      expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(WORKING_RESULT.message);
+      await fixture.finishSpeaking();
+      fixture.followUp();
+      fixture.reply("forty-two");
+      await fixture.finishSpeaking();
+      expect(fixture.spoken.slice(1)).toEqual(["forty-two"]);
+
+      await fixture.finalAnswer();
+      await fixture.finishSpeaking();
+      expect(fixture.spoken.slice(1)).toEqual(["forty-two", "Original done"]);
+      expect(fixture.cutOff).toEqual([]);
+    });
+
     it.each(["online", "reconnecting", "refused"] as const)(
       "speaks each answer in full and in order (%s)",
       async (mode) => {
@@ -1889,6 +1909,14 @@ describe("talk realtime gateway relay", () => {
         const finalText = suppression ? "Detail. ".repeat(250) + "Original done" : "Original done";
         fixture.followUp();
         fixture.reply("forty-two");
+        await vi.advanceTimersByTimeAsync(0);
+        if (!suppression) {
+          expect(fixture.bridge.submitToolResult).toHaveBeenLastCalledWith(
+            "native",
+            { result: "forty-two", instruction: expect.stringContaining("latest question") },
+            { willContinue: true },
+          );
+        }
         await fixture.finalAnswer(finalText);
         await fixture.finishSpeaking();
         await fixture.finishSpeaking();
