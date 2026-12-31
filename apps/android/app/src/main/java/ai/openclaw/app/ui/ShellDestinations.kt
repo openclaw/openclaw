@@ -6,6 +6,7 @@ import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.window.layout.DisplayFeature
 
 @Composable
@@ -20,6 +21,7 @@ internal fun ShellDestination(
   onOpenSidebar: () -> Unit,
   onOpenCommand: () -> Unit,
 ) {
+  val pageStates = rememberSaveableStateHolder()
   val exits =
     remember(nav) {
       HostedPageExits(
@@ -69,12 +71,22 @@ internal fun ShellDestination(
       }
 
       Tab.Sessions -> {
-        SessionsScreen(
-          viewModel = viewModel,
-          showSidebarButton = showSidebarButton,
-          onOpenSidebar = onOpenSidebar,
-          onOpenChat = { nav.selectTab(Tab.Chat) },
-        )
+        pageStates.SaveableStateProvider(Tab.Sessions.name) {
+          SessionsScreen(
+            viewModel = viewModel,
+            filter = nav.sessionFilter,
+            onFilterChange = { nav.sessionFilter = it },
+            showSidebarButton = showSidebarButton,
+            onOpenSidebar = onOpenSidebar,
+            onOpenChat = { nav.openDetailTab(Tab.Chat) },
+            onNewChat = {
+              viewModel.startNewChat(worktree = false)
+              nav.openDetailTab(Tab.Chat)
+            },
+            onOpenSearch = onOpenCommand,
+            onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+          )
+        }
       }
 
       Tab.Files -> {

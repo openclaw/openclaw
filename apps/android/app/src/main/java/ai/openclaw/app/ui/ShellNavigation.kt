@@ -18,6 +18,7 @@ internal class ShellNavigation(
   dashboardSessionKey: String = "main",
   dashboardPage: DashboardPage? = null,
   dashboardPageFromIndex: Boolean = false,
+  sessionFilter: SessionFilter = SessionFilter.Recent,
 ) {
   var activeTab by mutableStateOf(activeTab)
     private set
@@ -25,6 +26,7 @@ internal class ShellNavigation(
     private set
   var dashboardSessionKey by mutableStateOf(dashboardSessionKey)
     private set
+  var sessionFilter by mutableStateOf(sessionFilter)
 
   /** The hosted page on [Tab.DashboardPages], or null for the list of pages. */
   var dashboardPage by mutableStateOf(dashboardPage)
@@ -43,6 +45,7 @@ internal class ShellNavigation(
   /** Tab-bar-style switch: Back from the selected tab returns to Overview. */
   fun selectTab(tab: Tab) {
     if (tab == Tab.Settings) settingsRoute = SettingsRoute.Home
+    if (tab == Tab.Sessions) sessionFilter = SessionFilter.Recent
     settingsParents = emptyList()
     dashboardPage = null
     returnTab = null
@@ -126,6 +129,7 @@ internal class ShellNavigation(
             nav.dashboardPage?.let { "dashboardPage=${it.path}" },
             nav.dashboardPage?.let { "dashboardPageTitle=${it.title}" },
             "dashboardPageFromIndex".takeIf { nav.dashboardPageFromIndex },
+            "sessions=${nav.sessionFilter.name}".takeIf { nav.sessionFilter != SessionFilter.Recent },
           )
         },
         restore = { saved ->
@@ -137,6 +141,7 @@ internal class ShellNavigation(
             dashboardSessionKey = saved.getOrNull(4) ?: "main",
             dashboardPage = saved.named("dashboardPage")?.let { DashboardPage(it, saved.named("dashboardPageTitle").orEmpty()) },
             dashboardPageFromIndex = "dashboardPageFromIndex" in saved.drop(5),
+            sessionFilter = saved.named("sessions")?.let { name -> SessionFilter.entries.firstOrNull { it.name == name } } ?: SessionFilter.Recent,
           )
         },
       )

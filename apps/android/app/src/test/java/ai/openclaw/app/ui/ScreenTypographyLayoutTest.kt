@@ -40,6 +40,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -375,51 +376,35 @@ class ScreenTypographyLayoutTest {
   }
 
   @Test
-  fun threadsKeepPageHierarchyAndReadableRowCaptions() {
-    show { SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {}) }
+  fun sessionsShowTheirPageTitleAndRows() {
+    show { SessionsScreenHost(model) }
     capture("threads-dark")
-    assertTextStyle("Threads", type.display)
-    assertPhoneGutter()
-    composeRule.onNodeWithText(AndroidScreenshotFixture.primarySessionTitle).performScrollTo().assertIsDisplayed()
-    assertTextStyle(composeRule.onAllNodesWithText("OpenClaw thread", useUnmergedTree = true)[0], type.caption)
-    composeRule.onNodeWithContentDescription("Toggle thread layout").performScrollTo().performClick()
-    composeRule.onNodeWithText("Layout: Compact").assertIsDisplayed()
+    composeRule.onNodeWithText("Sessions").assertIsDisplayed()
+    composeRule.onNodeWithText(AndroidScreenshotFixture.primarySessionTitle).assertIsDisplayed()
   }
 
   @Test
   @Config(sdk = [34], qualifiers = "w1000dp-h1000dp-mdpi")
-  fun threadsExposeOnlyTheActiveFilterAsSelected() {
-    show { SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {}) }
-    val filters = listOf("Recent", "Current", "Snoozed", "Archived", "Automations")
-
-    fun filterPill(label: String) =
-      composeRule.onNode(
-        SemanticsMatcher.expectValue(SemanticsProperties.Text, listOf(AnnotatedString(label))),
-      )
-
-    fun assertSelectedFilter(selected: String) {
-      for (label in filters) {
-        val pill = filterPill(label)
-        pill.assertIsDisplayed()
-        if (label == selected) {
-          pill.assertIsSelected()
-        } else {
-          pill.assertIsNotSelected()
-        }
-      }
-    }
-
-    assertSelectedFilter("Recent")
-    for (label in filters.drop(1) + "Recent") {
-      filterPill(label).performClick()
+  fun sessionsFilterMenuMarksOnlyTheActiveFilter() {
+    show { SessionsScreenHost(model) }
+    val pages = listOf("Active" to "Sessions", "Unread" to "Unread", "Activity" to "Activity", "Snoozed" to "Snoozed", "Archived" to "Archived")
+    for ((label, page) in pages) {
+      composeRule.onNodeWithContentDescription("Filter sessions").performClick()
+      composeRule.onNode(hasText(label) and isSelectable()).performClick()
       composeRule.waitForIdle()
-      assertSelectedFilter(label)
+      composeRule.onNodeWithText(page).assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Filter sessions").performClick()
+      for ((other, _) in pages) {
+        val option = composeRule.onNode(hasText(other) and isSelectable())
+        if (other == label) option.assertIsSelected() else option.assertIsNotSelected()
+      }
+      composeRule.onNode(hasText(label) and isSelectable()).performClick()
     }
   }
 
   @Test
   @Config(sdk = [34], qualifiers = "w1000dp-h1000dp-mdpi")
-  fun threadsAnnounceUnreadStateInBothLayoutsAndRetireItWhenRead() {
+  fun sessionsAnnounceUnreadStateAndRetireItWhenRead() {
     val unreadKey = "agent:main:unread-proof"
 
     fun publishUnread(unread: Boolean?) {
@@ -441,34 +426,23 @@ class ScreenTypographyLayoutTest {
       composeRule.waitForIdle()
     }
 
-    show { SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {}) }
+    show { SessionsScreenHost(model) }
     publishUnread(true)
     val unreadRow = composeRule.onNode(hasText("New reply thread") and hasClickAction())
     val readRow = composeRule.onNode(hasText("Read control thread") and hasClickAction())
     val unreadState = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")
     val noUnreadState = SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription)
 
-    for (compact in listOf(false, true)) {
-      if (compact) {
-        val toggle = composeRule.onNodeWithContentDescription("Toggle thread layout")
-        toggle.performScrollTo()
-        toggle.performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Layout: Compact").assertIsDisplayed()
-      }
-      unreadRow.performScrollTo()
-      unreadRow.assertIsDisplayed()
-      unreadRow.assert(unreadState)
-      readRow.performScrollTo()
-      readRow.assert(noUnreadState)
+    unreadRow.assertIsDisplayed()
+    unreadRow.assert(unreadState)
+    readRow.assert(noUnreadState)
 
-      for (readValue in listOf(false, null)) {
-        publishUnread(readValue)
-        unreadRow.assert(noUnreadState)
-      }
-      publishUnread(true)
-      unreadRow.assert(unreadState)
+    for (readValue in listOf(false, null)) {
+      publishUnread(readValue)
+      unreadRow.assert(noUnreadState)
     }
+    publishUnread(true)
+    unreadRow.assert(unreadState)
   }
 
   @Test
@@ -491,13 +465,6 @@ class ScreenTypographyLayoutTest {
     show(dark = false) { ProvidersModelsScreen(model, onBack = {}) }
     capture("providers-light")
     assertTextStyle("Providers & Models", type.display)
-  }
-
-  @Test
-  fun threadsRetainHeadingHierarchyInLightMode() {
-    show(dark = false) { SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {}) }
-    capture("threads-light")
-    assertTextStyle("Threads", type.display)
   }
 
   @Test

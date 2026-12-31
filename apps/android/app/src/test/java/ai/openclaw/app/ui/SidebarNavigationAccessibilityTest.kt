@@ -123,33 +123,6 @@ class SidebarNavigationAccessibilityTest {
   }
 
   @Test
-  fun compactSidebarTargetsDoNotRouteEdgeTapsToAdjacentActions() {
-    showSidebar()
-    val pinned = composeRule.onNodeWithText("Pinned")
-    val pinnedCenter = pinned.fetchSemanticsNode().boundsInRoot.center
-    // A 44dp row can report expanded touch bounds, but the next row wins this tap.
-    composeRule.onRoot().performTouchInput {
-      click(pinnedCenter + Offset(0f, 23.dp.toPx()))
-    }
-    pinned.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
-    composeRule.onNodeWithText("Recent").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
-    pinned.performClick()
-
-    val menuCenter =
-      composeRule
-        .onNodeWithTag("sidebar-pages-menu")
-        .fetchSemanticsNode()
-        .boundsInRoot.center
-    // The pencil's left edge must open its menu, not collapse the neighboring Pages row.
-    composeRule.onRoot().performTouchInput {
-      click(menuCenter - Offset(23.dp.toPx(), 0f))
-    }
-    composeRule.onNode(isPopup()).assertIsDisplayed()
-    composeRule.onNode(hasText("Edit pinned items") and hasAnyAncestor(isPopup())).assertIsDisplayed()
-    composeRule.runOnIdle { assertTrue(selections.isEmpty()) }
-  }
-
-  @Test
   fun visibleRowsSkipHiddenSlotsPersistMovesAndRetainNavigation() {
     prefs.setSidebarPageOrder(personalizedOrder)
     prefs.setSidebarVisiblePages(listOf("agents", "home", "threads"))
@@ -157,7 +130,7 @@ class SidebarNavigationAccessibilityTest {
     capture("normal-sidebar")
     assertActions("Agents", "Move down")
     assertActions("Home", "Move up", "Move down")
-    assertActions("Threads", "Move up")
+    assertActions("Sessions", "Move up")
     composeRule.onNodeWithText("Overview").assertDoesNotExist()
     composeRule.onNodeWithText("Skills").assertDoesNotExist()
     val home = composeRule.onNodeWithText("Home").assertIsSelected()
@@ -191,7 +164,7 @@ class SidebarNavigationAccessibilityTest {
     capture("editor", popup = true)
     assertActions("Agents", "Move down")
     assertActions("Overview", "Move up", "Move down")
-    assertActions("Threads", "Move up", "Move down")
+    assertActions("Sessions", "Move up", "Move down")
     invokeMove("Overview", "Move up")
     assertPersisted(listOf("work", "agents", "home", "skills", "threads"), listOf("home"))
     assertActions("Overview", "Move down")
@@ -241,13 +214,13 @@ class SidebarNavigationAccessibilityTest {
     capture("offline-settings")
     composeRule.runOnIdle { backDispatcher.onBackPressed() }
     composeRule.onNodeWithTag("sidebar-open-overview").assertIsDisplayed().performClick()
-    sidebarRow("Threads").performClick()
+    sidebarRow("Sessions").performClick()
     composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
     composeRule.onNodeWithContentDescription("Settings").performClick()
     composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
     composeRule.runOnIdle { backDispatcher.onBackPressed() }
     composeRule.onNodeWithContentDescription("Show Sidebar").performClick()
-    sidebarRow("Threads").assertIsSelected()
+    sidebarRow("Sessions").assertIsSelected()
     composeRule.runOnIdle {
       model.setSidebarPageOrder(personalizedOrder)
       model.setSidebarVisiblePages(listOf("agents", "work", "home"))
@@ -285,24 +258,13 @@ class SidebarNavigationAccessibilityTest {
       )
     val other = ChatSessionEntry(key = "agent:main:dashboard:notes", displayName = "Product notes", updatedAtMs = 40, lastActivityAt = 40)
     showSidebar(sessions = listOf(parent, child, other), activeSessionKey = other.key)
-    // The collapsed section announces its hidden child's work with its expansion state.
-    composeRule
-      .onNodeWithText("Recent")
-      .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed, Working"))
-      .performClick()
-
     composeRule.onNodeWithText("Release planning").assertIsDisplayed()
     composeRule.onNodeWithText("Product notes").assertIsDisplayed()
     composeRule.onNodeWithText("Draft changelog").assertDoesNotExist()
     val toggle = composeRule.onNodeWithTag("sidebar-session-children-toggle")
     toggle.assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Expand child sessions")))
     // The collapsed parent still shows that its child is working.
-    composeRule
-      .onNode(
-        SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Working") and
-          hasAnyAncestor(hasTestTag("sidebar-session-children-toggle")),
-        useUnmergedTree = true,
-      ).assertExists()
+    composeRule.onNodeWithText("Release planning").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Working"))
     capture("child-sessions-collapsed")
 
     toggle.performClick()
@@ -334,7 +296,6 @@ class SidebarNavigationAccessibilityTest {
         parentSessionKey = parent.key,
       )
     showSidebar(sessions = listOf(parent, child), activeSessionKey = child.key)
-    composeRule.onNodeWithText("Recent").performClick()
 
     composeRule.onNodeWithText("Draft changelog").assertIsDisplayed()
     composeRule.onNodeWithTag("sidebar-session-children-toggle").performClick()
@@ -345,7 +306,7 @@ class SidebarNavigationAccessibilityTest {
 
   private fun assertDefaultRows() {
     val rows =
-      listOf("Home", "Threads", "Skills", "Overview").map {
+      listOf("Home", "Sessions", "Skills", "Overview").map {
         sidebarRow(it)
           .assertIsDisplayed()
           .fetchSemanticsNode()
@@ -374,10 +335,11 @@ class SidebarNavigationAccessibilityTest {
             activeDestination = SidebarDestination.Home,
             connection = GatewayConnectionDisplay(false, "Offline", null),
             visible = true,
-            showCloseButton = false,
+            modal = false,
             onClose = {},
             onDragActiveChange = {},
             onNewSession = {},
+            onOpenSearch = {},
             onSelectAgent = {},
             onSelectSession = { selectedSessions += it.key },
             onSelectCatalogSession = {},

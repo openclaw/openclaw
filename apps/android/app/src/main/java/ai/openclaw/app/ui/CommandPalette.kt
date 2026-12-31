@@ -88,13 +88,19 @@ internal fun CommandPalette(
       desktopObserveAvailable = desktopObserveAvailable,
       providerSubtitle = providerCommandSubtitle(isConnected, providers, models),
     )
+  val browser = rememberSessionBrowserSearchState(viewModel, sessions, query = normalizedQuery, archived = false)
+  val titleMatches =
+    sessions.filter { session ->
+      val title = sessionPresentationTitle(session) { nativeString("Main chat") }
+      (normalizedQuery.isNotEmpty() || !isActiveMemorySessionKey(session.key)) &&
+        commandSessionMatches(title = title, query = normalizedQuery)
+    }
   val sessionRows =
-    sessions
-      .filter { session ->
-        val title = sessionPresentationTitle(session) { nativeString("Main thread") }
-        (normalizedQuery.isNotEmpty() || !isActiveMemorySessionKey(session.key)) &&
-          commandSessionMatches(title = title, query = normalizedQuery)
-      }.take(5)
+    if (normalizedQuery.isEmpty()) {
+      titleMatches.take(5)
+    } else {
+      (titleMatches + browser.entries).distinctBy { it.key }
+    }
 
   Surface(modifier = Modifier.fillMaxSize(), color = ClawTheme.colors.canvas, contentColor = ClawTheme.colors.text) {
     ClawScaffold(contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 20.dp)) {

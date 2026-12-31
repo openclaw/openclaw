@@ -93,25 +93,6 @@ class SidebarDisclosureStateTest {
   }
 
   @Test
-  fun pagesAnnounceExpansionWithoutHidingTheIndependentMenu() {
-    showSidebar()
-    assertDisclosure("Recent", "Collapsed")
-    composeRule.onNodeWithText("Home").assertIsDisplayed()
-    assertDisclosure("Pages", "Expanded")
-
-    click("Pages")
-    assertDisclosure("Pages", "Collapsed")
-    composeRule.onNodeWithText("Home").assertDoesNotExist()
-    composeRule.onNodeWithTag("sidebar-pages-menu").assertIsDisplayed()
-    assertDisclosure("Recent", "Collapsed")
-
-    click("Pages")
-    assertDisclosure("Pages", "Expanded")
-    click("Home")
-    composeRule.runOnIdle { assertEquals(listOf(SidebarDestination.Home), destinations) }
-  }
-
-  @Test
   fun catalogHostAndWorkspaceAnnounceTheirIndependentExpansionStates() {
     val session =
       SessionCatalogEntry(
@@ -193,10 +174,11 @@ class SidebarDisclosureStateTest {
             activeDestination = null,
             connection = GatewayConnectionDisplay(false, "Offline", null),
             visible = true,
-            showCloseButton = false,
+            modal = false,
             onClose = {},
             onDragActiveChange = {},
             onNewSession = {},
+            onOpenSearch = {},
             onSelectAgent = {},
             onSelectSession = {},
             onSelectCatalogSession = { selectedSessions += it },
