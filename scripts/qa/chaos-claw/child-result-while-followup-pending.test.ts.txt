@@ -4,6 +4,7 @@ import type { ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual as equal } from "node:util";
 import { expect, it, vi } from "vitest";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../packages/agent-core/src/operator-messages.js";
 import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { prepareSystemPrompt } from "../../packages/ai/src/utils/system-prompt-cache-boundary.js";
 import { isRuntimeContextMessage, labelRuntimeContextContent } from "../../packages/llm-core/src/types.js";
@@ -59,7 +60,8 @@ function pair(a: Row[], name: string, cid: string, observe?: (calls: number, out
   if (calls.length === 1 && outs.length === 1 && a.indexOf(calls[0]!) < a.indexOf(outs[0]!))
     return { output: outs[0]!.output, index: a.indexOf(outs[0]!) };
 }
-function authored(body: Row, start: number, peer?: [string, string], observe?: (matches: number) => void): string[] {
+function authored(body: Row, start: number, peer?: [string, string], observe?: (matches: number) => void,
+    inspect?: (kind: string) => void): string[] {
   const a: Row[] = body.input, spy = vi.mocked(buildOpenAIResponsesParams).mock;
   const hits = spy.results.flatMap((r, i) => r.type === "return" && r.value.model === body.model &&
     equal(JSON.parse(JSON.stringify(r.value.input)), a) ? [i] : []);
@@ -78,6 +80,15 @@ function authored(body: Row, start: number, peer?: [string, string], observe?: (
       known(equal(wire, original) || equal(wire, parts(labelRuntimeContextContent(m.content), "text")), "unverified runtime carrier");
       return [];
     }
+    // Only a typed, unaltered stock prompt update can be separated from this turn.
+    // A user quoting the header remains an ordinary authored message.
+    if (inspect && m.operatorMessage?.turnScoped === false && equal(wire, original) &&
+        wire.length === 1 && wire[0]!.startsWith(SYSTEM_PROMPT_UPDATE_HEADER + "\n\n") &&
+        !wire[0]!.includes("Child completion results:") && !wire[0]!.includes("folio-")) {
+      inspect("update"); return [];
+    }
+    if (inspect && (m.operatorMessage || !equal(wire, original) || wire.length !== 1))
+      inspect(m.operatorMessage ? "operator" : !equal(wire, original) ? "wire" : "parts");
     known(!m.operatorMessage && equal(wire, original) && wire.length === 1, "unverified authored framing");
     let s = wire[0]!.replace(/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [\w+:/-]+\][ \t]+/u, "");
     const env = readInterSessionPromptEnvelope(s);
@@ -103,7 +114,7 @@ it("consumes the yielded helper's current result before answering the admitted f
 
   // Sidecar only: null means unobserved. Neither observations nor the grader depend on these fields.
   const diagnostic: Row = Object.fromEntries(("rootSendStarted parentArrived parentModelMatch rootAckSeenAtParentArrival rootPromptMatch spawnIssued spawnPairOrdered spawnReceiptAccepted spawnRegistryMatch spawnContinuationPromptMatch yieldIssued childArrived receiptReadyAtChildArrival childReceiptAvailable childRegistryMatch childBackendMatch childTaskMatch providerArrived beforeCleanup childRegistryFound childRegistryKeyMatch " +
-    "rootTextForm followupTextForm childTextForm rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches rootAck rootAckStatus firstModel parentBackend yieldWait firstStop").split(" ").map(k => [k, null]));
+    "resumeUpdate followupUpdate resumeMismatch followupMismatch markerOnWire rootTextForm followupTextForm childTextForm rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches rootAck rootAckStatus firstModel parentBackend yieldWait firstStop").split(" ").map(k => [k, null]));
   let frozen = false;
   const flush = () => {
     try {
@@ -117,6 +128,10 @@ it("consumes the yielded helper's current result before answering the admitted f
   };
   const check = (k: string, value: boolean) => { record(k, value); return value; };
   const count = (k: string) => (n: number) => record(k, n === 0 ? "zero" : n === 1 ? "one" : "many");
+  const inspectTurn = (which: "resume" | "followup") => (kind: string) => {
+    if (kind === "update") record(which + "Update", true);
+    else record(which + "Mismatch", kind);
+  };
   const reasons = new Map<string, string>([
     ["unrecognized text projection", "text-projection"],
     ["no unique real builder call for this wire input", "builder-not-unique"],
@@ -147,7 +162,7 @@ it("consumes the yielded helper's current result before answering the admitted f
   const question = "What happens next?", answer = "File the folio.";
   const receipt = createDeferred<SpawnReceipt | null>(), childReply = createDeferred<string>(), parentReply = createDeferred<string>();
   let key = "", sid = "", parentModel = "", childRef = "", spawned = false, held = false, closing = false, consumed = false, early = false;
-  let childSid = "", child: SpawnReceipt | undefined, wake: { runId: string; message: string; yieldedLead: string } | undefined, offer: { run: string; current: () => string } | undefined;
+  let childSid = "", child: SpawnReceipt | undefined, wake: { runId: string; message: string; yieldedLead: string } | undefined, offer: { run: string; inspectWire: (challenge: string) => void; current: () => string } | undefined;
   let problem: Error | undefined;
   const active = (k: string, session?: string, observeParent = false) => {
     const op = getSessionControllerOperation(k), sameSession = !session || op?.sessionId === session;
@@ -264,7 +279,7 @@ it("consumes the yielded helper's current result before answering the admitted f
           if (run === follow) {
             const start = a.findLastIndex(x => x.role === "assistant" || x.type === "function_call_output") + 1;
             const beforeResult = !consumed;
-            known(await externalPrompt(authored(b, start, undefined, count("followupBuilder")), question, follow, "followupTextForm"), "unverified complete follow-up question");
+            known(await externalPrompt(authored(b, start, undefined, count("followupBuilder"), inspectTurn("followup")), question, follow, "followupTextForm"), "unverified complete follow-up question");
             early ||= beforeResult; note("answer", { parent: tag(key), run: tag(run), prompt: hash(question), sha: hash(answer), early }); return answer;
           }
           if (run === root && !spawned) { site = "root-prompt-probe"; known(check("rootPromptMatch", await externalPrompt(authored(b, 0, undefined, count("rootBuilder")), ask, root, "rootTextForm")), "unverified initial prompt"); spawned = true;
@@ -281,8 +296,14 @@ it("consumes the yielded helper's current result before answering the admitted f
             child = c; receipt.resolve(c); site = "yield-tool-issue"; const sent = issue(res, "sessions_yield", yid, {}); record("yieldIssued", true); return sent; }
           site = "provider-observation"; capture(); const y = pair(a, "sessions_yield", yid);
           known(child && c.runId === child.runId && c.childSessionKey === child.childSessionKey && y && y.index > sp.index && wake?.runId === run && !offer, "unbound resume");
-          offer = { run, current: () => {
-            const msgs = authored(b, y.index + 1, [c.childSessionKey, "subagent_settle"], count("resumeBuilder"));
+          offer = { run, inspectWire: (challenge: string) => {
+            // Diagnostic only. Never feed the challenge into the result extractor or response.
+            const text = a.slice(y.index + 1).filter(x => x.role === "user")
+              .flatMap(x => Array.isArray(x.content) ? x.content : [])
+              .filter(part => part?.type === "input_text" && typeof part.text === "string");
+            count("markerOnWire")(text.reduce((n, part) => n + part.text.split(challenge).length - 1, 0));
+          }, current: () => {
+            const msgs = authored(b, y.index + 1, [c.childSessionKey, "subagent_settle"], count("resumeBuilder"), inspectTurn("resume"));
             known(msgs.length === 1, "ambiguous current completion"); return msgs[0]!;
           } };
           note("wake", { parent: tag(key), sid: tag(sid), child: tag(c.childSessionKey), childRun: tag(c.runId),
@@ -337,6 +358,7 @@ it("consumes the yielded helper's current result before answering the admitted f
           row:tag(committed.id),...stamp(visible(committed.message))});
         const mid=await history();known(pending(mid) && active(key,sid)===seen.run && wake?.runId===seen.run,"overlap or owner unavailable");
         const heldProof=pendingProof(mid);known(heldProof.noAnswer && heldProof.row===admitted.row,"held source changed");note("overlap",heldProof);
+        seen.inspectWire(marker);
         const current=seen.current(),prepared=wake!.message;
         const heading="Child completion results:",none="(each child result was announced individually in earlier completion events)";
         // This stock notice does not promise another delivery of the result in this wake.

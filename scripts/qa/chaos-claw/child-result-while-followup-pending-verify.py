@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 PROFILE = "child-result-while-followup-pending"
-PARENT = "a9548220f71ac21f3051041b530a74d5593a9233"
+PARENT = "109dabf575e35ccafb88da0552c873b6e500f926"
 PRODUCT = "3b096816dea3710a11b119de3a96edfe5c407aa0"
 TREE = "ecbca4d8e3c08d0fb305e09e367268f89a513270"
 SUITE = "src/gateway/server.child-result-while-followup-pending.product.test.ts"
@@ -27,14 +27,19 @@ SECOND_TRIAL = {"run":"52923528262","head":"a1af21ea17389f3d7299279938aca4393d39
 THIRD_TRIAL = {"run":"52931607340","head":"daf2ae7ce1b68005c4469129de3fa0aa0410945e","attempt":1,"authorization":"163875602903","trial":"163875793860",
                "artifact":"18315139699","sha256":"f202b5393dce5da4c1816d9541b81b4697574737a72e9c9c29d02533406535d8",
                "receiptSha256":"af2e8ed72ed7bd0990f9f9f1f2b02f8a2b5d8ccc7301df74a98ffbf7d10f975e","outcome":"inconclusive"}
-MANAGER_STOP = {"run":"52939037001","head":PARENT,"attempt":1,"failedAuthorization":"163900322456",
+FOURTH_TRIAL = {"run":"52942208630","head":PARENT,"attempt":1,"authorization":"163910950152","trial":"163911162638",
+                "artifact":"18319897892","sha256":"ed68aa990c9055f00bf72b8080e76a3e6a9263e750cde92c67ea0120b5f551a9",
+                "receiptSha256":"2f800cde18368ccc512dbe81be90fe53f03a04528f03dc15453d072c448c0aa5","outcome":"inconclusive"}
+MANAGER_STOP = {"run":"52939037001","head":"a9548220f71ac21f3051041b530a74d5593a9233","attempt":1,"failedAuthorization":"163900322456",
                 "skippedTrial":"163900365608","terminalJobs":20,"skippedJobs":19,"artifactCount":0}
 WINDOW = {"witnessRun":"52905979096","witnessJob":"163791775106","cutoffInclusive":"2026-12-31T01:50:00Z",
           "runs":["52890551071","52894887332","52896783700","52899434068","52900165361","52882095507","52884131985","52886206569"],
           "additionalWitnessRun":"52914704147","additionalWitnessJob":"163820283798","additionalRuns":["52888705763","52905979096","52909640586"],
           "latestWitnessRun":"52931607340","latestWitnessJob":"163875602903","latestRuns":["52914704147","52923528262","52931607340"],
           "pageCutoffInclusive":"2026-12-31T00:47:00Z","olderRunsAtLatestWitness":["52873429278","52876054317","52879634238"],
-          "anonymousReads":50,"notBefore":"2026-12-31T09:44:45Z"}
+          "extensionWitness":"163910950152","extensionStart":"2026-12-30T23:30:00Z",
+          "extensionRuns":["52862523074","52866515432","52869712531","52939037001"],
+          "anonymousReads":50,"notBefore":"2026-12-31T10:46:08Z"}
 
 def need(ok):
     if not ok: raise ValueError("evidence hold")
@@ -134,9 +139,10 @@ def grade(o,passed,failed,result):
 def diagnostic(path):
     # Redacted first observations only. No identifiers, text, exception strings, or grading input.
     d=parse(raw(path,2048))
-    flags=set("rootSendStarted parentArrived parentModelMatch rootAckSeenAtParentArrival rootPromptMatch spawnIssued spawnPairOrdered spawnReceiptAccepted spawnRegistryMatch spawnContinuationPromptMatch yieldIssued childArrived receiptReadyAtChildArrival childReceiptAvailable childRegistryMatch childBackendMatch childTaskMatch providerArrived beforeCleanup childRegistryFound childRegistryKeyMatch".split())
-    counts=set("rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches".split())
+    flags=set("resumeUpdate followupUpdate rootSendStarted parentArrived parentModelMatch rootAckSeenAtParentArrival rootPromptMatch spawnIssued spawnPairOrdered spawnReceiptAccepted spawnRegistryMatch spawnContinuationPromptMatch yieldIssued childArrived receiptReadyAtChildArrival childReceiptAvailable childRegistryMatch childBackendMatch childTaskMatch providerArrived beforeCleanup childRegistryFound childRegistryKeyMatch".split())
+    counts=set("markerOnWire rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches".split())
     enums={
+        "resumeMismatch":"operator wire parts","followupMismatch":"operator wire parts",
         "childTextForm":"producer-unbound header-unbound row-unbound wire-different v4-envelope v4-sender read-unavailable",
         "rootTextForm":"plain not-single row-unbound different stored-sender read-unavailable",
         "followupTextForm":"plain not-single row-unbound different stored-sender read-unavailable",
@@ -155,7 +161,7 @@ def main():
     run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
     need(hexstr(head,40) and head!=PARENT and re.fullmatch(r"[1-9][0-9]{0,19}",run) and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
     result=dict(profile=PROFILE,parent=PARENT,validation=head,product=PRODUCT,tree=TREE,run=run,attempt=1,
-                prior=PRIOR,authorizationStop=STOP,firstTrial=FIRST_TRIAL,secondTrial=SECOND_TRIAL,thirdTrial=THIRD_TRIAL,managerAuthorizationStop=MANAGER_STOP,uniquenessWindow=WINDOW,suite=SUITE,title=TITLE,outcome="inconclusive",boundary="selection")
+                prior=PRIOR,authorizationStop=STOP,firstTrial=FIRST_TRIAL,secondTrial=SECOND_TRIAL,thirdTrial=THIRD_TRIAL,fourthTrial=FOURTH_TRIAL,managerAuthorizationStop=MANAGER_STOP,uniquenessWindow=WINDOW,suite=SUITE,title=TITLE,outcome="inconclusive",boundary="selection")
     try:
         need(raw(root/"out"/"entry",8)==b"1\n")
         try: result["diagnostic"]=diagnostic(root/"out"/"diagnostic.json")
