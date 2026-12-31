@@ -173,6 +173,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.AnnotatedString
@@ -827,7 +828,7 @@ class ChatComposerLayoutTest {
         composeRule.onNodeWithText(nativeString("Copy")).assertDoesNotExist()
       }
       val reading = transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
-      transcript.performTouchInput { swipeUp(startY = height - 10.dp.toPx(), endY = centerY) }
+      transcript.performTouchInput { swipe(Offset(40.dp.toPx(), height - 10.dp.toPx()), Offset(40.dp.toPx(), centerY)) }
       assertTrue(transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() < reading)
       transcript.performTouchInput { swipeDown() }
       readerControl("Chat actions").performClick()
