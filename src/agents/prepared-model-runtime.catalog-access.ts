@@ -1,5 +1,9 @@
 import pLimit from "p-limit";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import {
+  isProviderCatalogSourceAllowed,
+  resolveConfiguredProviderCatalogBaseUrl,
+} from "../plugins/provider-config-owner.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
   augmentPreparedModelCatalogWithAgentHarness,
@@ -690,7 +694,7 @@ export function createPersistentModelCatalogAccess(
         refreshResponses && !options.changedOnly
           ? new Map<string, CustomCatalogTarget>()
           : undefined;
-      const { ownedProviderIds } = resolvePreparedProviderDiscoveryScope({
+      const { discoveryScope } = resolvePreparedProviderDiscoveryScope({
         config: input.config,
         workspaceDir: input.workspaceDir,
         env: input.env,
@@ -698,8 +702,24 @@ export function createPersistentModelCatalogAccess(
         providerDiscoveryProviderIds: candidates,
         customTargets,
       });
+      const pendingIds = new Set(customTargets?.keys());
+      for (const plugin of params.pluginGeneration.pluginMetadataSnapshot.manifestRegistry
+        .plugins) {
+        for (const provider of discoveryScope?.get(plugin.id) ?? []) {
+          if (
+            isProviderCatalogSourceAllowed({
+              provider,
+              config: input.config,
+              plugin,
+              sourceBaseUrl: resolveConfiguredProviderCatalogBaseUrl(input.config, provider),
+            })
+          ) {
+            pendingIds.add(provider);
+          }
+        }
+      }
       attempt.setPending(
-        candidates.filter((id) => ownedProviderIds.has(id) || customTargets?.has(id)),
+        candidates.filter((id) => pendingIds.has(id)),
         "provider",
       );
     }

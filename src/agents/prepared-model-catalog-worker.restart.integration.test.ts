@@ -33,10 +33,22 @@ import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-
 
 const { makeTempDir, readCatalogWorkers, retireAfterTest } = usePreparedCatalogWorkerFixtures();
 
-it.each(["merge", "replace"] as const)(
-  "tracks inline-key discovery outside the default model on restart in %s mode",
-  async (mode) => {
+it.each([
+  { mode: "merge", proxy: false },
+  { mode: "replace", proxy: false },
+  { mode: "merge", proxy: true },
+] as const)(
+  "tracks inline-key discovery outside the default model on restart in $mode mode (proxy: $proxy)",
+  async ({ mode, proxy }) => {
     const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
+    if (proxy) {
+      const manifestPath = path.join(fixture.root, "plugin", "openclaw.plugin.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      manifest.providerEndpoints = [
+        { endpointClass: "fixture", hosts: ["worker-catalog.invalid"] },
+      ];
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    }
     const input = catalogInput(fixture, {
       config: {
         ...fixture.config,
@@ -46,7 +58,9 @@ it.each(["merge", "replace"] as const)(
           providers: {
             [PROVIDER_ID]: {
               api: "openai-completions",
-              baseUrl: "https://worker-catalog.invalid/v1",
+              baseUrl: proxy
+                ? "https://proxy.example.test/v1"
+                : "https://worker-catalog.invalid/v1",
               apiKey: "fixture-key-not-real",
               models: [model("authored")],
             },
@@ -63,8 +77,8 @@ it.each(["merge", "replace"] as const)(
       const discovery = build.snapshot.loadFullModelCatalog!({ ...demand, wait: true });
       const pendingProviders = build.snapshot.modelCatalog.pendingProviders;
       const catalog = await discovery;
-      expect(pendingProviders).toEqual(mode === "merge" ? [PROVIDER_ID] : undefined);
-      if (mode === "merge") {
+      expect(pendingProviders).toEqual(mode === "merge" && !proxy ? [PROVIDER_ID] : undefined);
+      if (mode === "merge" && !proxy) {
         expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
       } else {
         expect(catalog.entries).toContainEqual(
