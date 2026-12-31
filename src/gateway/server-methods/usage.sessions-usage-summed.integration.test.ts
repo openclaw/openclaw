@@ -946,7 +946,16 @@ it("keeps the recorded provider on a selected day beside older retained history"
   });
 });
 
-it.each([false, true, "append", "missed", "limit", "family", "matching-family"] as const)(
+it.each([
+  false,
+  true,
+  "append",
+  "missed",
+  "limit",
+  "family",
+  "matching-family",
+  "missed-family",
+] as const)(
   "recovers merged model identities without replacing session spend (archive or append: %s)",
   async (archive) => {
     await withOpenClawTestState({ label: "usage-merged-model" }, async (state) => {
@@ -997,7 +1006,16 @@ it.each([false, true, "append", "missed", "limit", "family", "matching-family"] 
           ]);
         }
       }
-      if (archive === "family" || archive === "matching-family") {
+      const missUsageWrite = async (append: () => Promise<unknown>) => {
+        db.exec(`CREATE TRIGGER fail_usage BEFORE INSERT ON session_usage_quarters
+          BEGIN SELECT RAISE(ABORT, 'missed append'); END`);
+        try {
+          await append();
+        } finally {
+          db.exec("DROP TRIGGER fail_usage");
+        }
+      };
+      if (archive === "family" || archive === "matching-family" || archive === "missed-family") {
         const matching = archive === "matching-family";
         const current = { ...target, sessionId: "ordinary" };
         await upsertSessionEntryCore(current, {
@@ -1015,22 +1033,44 @@ it.each([false, true, "append", "missed", "limit", "family", "matching-family"] 
         });
         await refreshUsage({ agentId: "main", config, waitForRefresh: true });
         await writeUsage(current, state.workspaceDir, 3, now + 30);
+        const readFamily = () =>
+          readUsage(
+            {
+              agentId: "main",
+              range: "7d",
+              groupBy: "family",
+              projection: "overview",
+              query: "provider:fixture",
+              creatorModel: { provider: "fixture", model: "unknown" },
+            },
+            undefined,
+            config,
+          );
+        if (archive === "missed-family") {
+          const at = now + 40;
+          await missUsageWrite(() =>
+            persistSessionTranscriptTurn(current, {
+              cwd: state.workspaceDir,
+              updateMode: "none",
+              messages: [{ message: { ...usageMessage(5, at), model: "unknown" }, now: at }],
+            }),
+          );
+          const stale = await readFamily();
+          expect(stale.totals.totalTokens).toBe(110);
+          expect(stale.overview?.creatorModelUsage).toBeUndefined();
+          await refreshUsage({ agentId: "main", config, waitForRefresh: true });
+          const repaired = await readFamily();
+          expect(repaired.totals.totalTokens).toBe(115);
+          expect(repaired.overview?.creatorModelUsage?.rows).toEqual([
+            { key: '["unknown"]', tokens: 85 },
+          ]);
+          return;
+        }
         db.exec(
           "UPDATE session_usage_sources SET rollup_facts = json_set(rollup_facts, '$.checkpoint.size', 16777217) WHERE session_id = 'ordinary' AND applied_seq > json_extract(rollup_facts, '$.checkpoint.maxSeq')",
         );
         expect(db.prepare("SELECT changes() AS advanced").get()).toMatchObject({ advanced: 1 });
-        const report = await readUsage(
-          {
-            agentId: "main",
-            range: "7d",
-            groupBy: "family",
-            projection: "overview",
-            query: "provider:fixture",
-            creatorModel: { provider: "fixture", model: "unknown" },
-          },
-          undefined,
-          config,
-        );
+        const report = await readFamily();
         expect(report.sessions).toMatchObject([{ usage: { totalTokens: 110 } }]);
         expect(report.partial).toBeUndefined();
         expect(report.overview?.creatorModelUsage?.rows).toEqual([
@@ -1093,13 +1133,7 @@ it.each([false, true, "append", "missed", "limit", "family", "matching-family"] 
           }
           return;
         }
-        db.exec(`CREATE TRIGGER fail_usage BEFORE INSERT ON session_usage_quarters
-          BEGIN SELECT RAISE(ABORT, 'missed append'); END`);
-        try {
-          await appendMissing(5, now + 30);
-        } finally {
-          db.exec("DROP TRIGGER fail_usage");
-        }
+        await missUsageWrite(() => appendMissing(5, now + 30));
         const source = db
           .prepare(
             "SELECT rollup_key, applied_seq > json_extract(rollup_facts, '$.checkpoint.maxSeq') AS advanced, applied_seq < (SELECT max(seq) FROM transcript_events WHERE session_id = 'legacy-pair') AS behind FROM session_usage_sources WHERE session_id = 'legacy-pair'",

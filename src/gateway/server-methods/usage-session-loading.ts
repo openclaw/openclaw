@@ -138,8 +138,6 @@ export async function loadUsageSessionSummaries(params: {
     dayBucket,
   } = params;
   let cacheStatus: UsageCacheStatus | undefined;
-  const verification = params.verifyCreatorModel;
-  const days = verification?.selectedDays?.length ? new Set(verification.selectedDays) : undefined;
   const usageByEntryIndex: Array<SessionCostSummary | null> = Array.from(
     { length: mergedEntries.length },
     () => null,
@@ -219,9 +217,7 @@ export async function loadUsageSessionSummaries(params: {
               identity,
               params.verifyCreatorModel ? "exact" : "search",
             );
-            if (!verification || summaryModelCount(summary, verification, days).calls > 0) {
-              usage.add(summary);
-            }
+            usage.add(summary);
           }
           if (usage && agentSessions[offset + index + 1]?.entryIndex !== session.entryIndex) {
             usageByEntryIndex[session.entryIndex] = usage.finish();
@@ -241,18 +237,6 @@ type VerificationParams = Omit<
   "entries" | "verifyCreatorModel"
 >;
 
-function summaryModelCount(
-  summary: SessionCostSummary,
-  pair: UsageCreatorModelVerification,
-  days?: ReadonlySet<string>,
-) {
-  return countCreatorModelTokens(
-    (days?.size ? summary.dailyModelUsage : summary.modelUsage) ?? [],
-    pair,
-    days,
-  );
-}
-
 function verifiedModelCount(
   loaded: Awaited<ReturnType<typeof loadUsageSessionSummaries>>,
   index: number,
@@ -264,7 +248,11 @@ function verifiedModelCount(
   if (!summary || loaded.computing[index] || summary.staleSince !== undefined) {
     return undefined;
   }
-  const count = summaryModelCount(summary, pair, days);
+  const count = countCreatorModelTokens(
+    (days?.size ? summary.dailyModelUsage : summary.modelUsage) ?? [],
+    pair,
+    days,
+  );
   return count.possibleTokens === check.possibleTokens && count.calls === check.calls
     ? count
     : undefined;
