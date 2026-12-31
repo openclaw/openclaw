@@ -966,6 +966,12 @@ class NodeRuntime internal constructor(
   val location = LocationCaptureManager(appContext)
   val sms = SmsManager(appContext)
   private val json = Json { ignoreUnknownKeys = true }
+  internal val chatSettings =
+    GatewayChatSettings(json, prefs) {
+      captureGatewayDataScope()?.let { gatewayScope ->
+        GatewayChatSettings.Connection(canEdit = operatorScopesAllowAdmin(_operatorScopes.value)) { method, params -> requestGatewayData(gatewayScope, method, params) }
+      }
+    }
 
   private val voiceWakeManager =
     VoiceWakeManager(
@@ -1854,6 +1860,7 @@ class NodeRuntime internal constructor(
     // Offline edits retain their profile or device-local policy; the expired
     // physical lease still prevents requests and response publication.
     appearancePreferenceRefreshGuard.invalidate()
+    chatSettings.reset()
     _gatewayAgents.value = emptyList()
     resetLegacyMetadataRefresh()
     modelCatalogRefreshGuard.invalidate()
@@ -7030,6 +7037,7 @@ class NodeRuntime internal constructor(
       publishAppearancePreferences(gatewayScope, lease, refreshGeneration) {
         // A profile lookup failure does not invalidate the configured Gateway fallback.
         _gatewayAccentArgb.value = resolveGatewayAccentArgb(config)
+        chatSettings.adopt(config)
         _gatewayMediaBasePath.value =
           connectedEndpoint?.let { endpoint ->
             resolveGatewayMediaBasePath(config, gatewayControlPageBaseUrl(endpoint))
