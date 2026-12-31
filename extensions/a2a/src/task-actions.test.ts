@@ -9,7 +9,10 @@ import { a2aChannelPlugin } from "./channel.js";
 import { a2aMessageActions, describeMessageTool } from "./message-actions.js";
 import { handleA2aTaskAction as handleRead } from "./task-actions.js";
 import {
+  a2aPeerScope,
+  currentReceiptGeneration,
   endSessionTasks,
+  issueTaskReadId,
   prepareTaskSend,
   startTaskReceipts,
   stopTaskReceipts,
@@ -616,10 +619,21 @@ describe("A2A task reads", () => {
     const f = fixture();
     const held = heldAnswers(f);
     const open = await held.send("open", "incarnation-1");
+    const { url, outboundToken } = f.cfg.channels!.a2a!.peers!.alpha!;
+    const peerScope = a2aPeerScope({
+      accountId: "default",
+      peerName: "alpha",
+      url: url!,
+      outboundToken: outboundToken as string,
+    });
     for (let index = 0; index <= 1001; index += 1) {
-      const sent = await held.send(`send-${index}`, `other-${index}`);
-      sent.answer({ id: `task-${index + 10}`, contextId: "ctx-oc-alpha" });
-      await sent.sent;
+      issueTaskReadId({
+        peerScope,
+        taskId: `other-task-${index}`,
+        contextId: "ctx-oc-alpha",
+        owner: { agentId: "main", sessionId: `other-${index}` },
+        generation: currentReceiptGeneration(),
+      });
     }
     open.answer(held.reassigned);
     expect((await open.sent).details).toMatchObject({ readAvailable: false });
