@@ -844,12 +844,12 @@ enum RouteCheck {
 }
 
 #[cfg(target_os = "linux")]
-fn generic_handler(path: &Path) -> std::io::Result<UriDelivery> {
+fn generic_handler(path: &Path, check: RouteCheck) -> std::io::Result<UriDelivery> {
     let mut bytes = Vec::new();
     if !path.metadata()?.is_file() || !read_desktop(path, &mut bytes, 1024 * 1024)? {
         return Err(std::io::Error::other("Incomplete desktop command"));
     }
-    Ok(generic_delivery(&String::from_utf8_lossy(&bytes)))
+    Ok(generic_delivery(&String::from_utf8_lossy(&bytes), check))
 }
 
 #[cfg(target_os = "linux")]
@@ -864,7 +864,7 @@ fn generic_command(
     // overriding another menu, leave an unavailable launcher its place
     // until we can tell whether its command accepts URLs.
     for path in generic_paths(dir, id) {
-        match generic_handler(&path) {
+        match generic_handler(&path, check) {
             Ok(command) => return Ok(Some(command)),
             Err(e) => match e.kind() {
                 ErrorKind::PermissionDenied if check != RouteCheck::Menu => {}
@@ -884,11 +884,14 @@ fn generic_command(
 }
 
 #[cfg(target_os = "linux")]
-fn generic_delivery(entry: &str) -> UriDelivery {
+fn generic_delivery(entry: &str, check: RouteCheck) -> UriDelivery {
     let Some((cmd, support)) = generic_program(entry) else {
         return UriDelivery::Missing;
     };
-    if glib::find_program_in_path(cmd).is_some() {
+    // Another desktop can have a different PATH. A relative command can
+    // receive a URL, but its presence here cannot rule out a lower route.
+    let trust_lookup = check != RouteCheck::Menu || Path::new(cmd).is_absolute();
+    if trust_lookup && glib::find_program_in_path(cmd).is_some() {
         support
     } else if cmd.starts_with('"') || support == UriDelivery::ProgramOnly {
         UriDelivery::Missing
@@ -3142,7 +3145,10 @@ fn register_handler(
             }
             if !record_only {
                 entry.set_string("Desktop Entry", "Exec", &exec);
-                planned.set(Some(generic_delivery(&entry.to_data())));
+                planned.set(Some(generic_delivery(
+                    &entry.to_data(),
+                    RouteCheck::Candidate,
+                )));
             }
             entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
             if let Some(version) = image_version {
@@ -3590,10 +3596,13 @@ mod tests {
             ("%c", UriDelivery::Missing),
         ] {
             let entry = format!("[Desktop Entry]\nExec={offline} {field}");
-            assert_eq!(generic_delivery(&entry), expected);
+            assert_eq!(generic_delivery(&entry, RouteCheck::Selected), expected);
         }
         let quoted = format!("[Desktop Entry]\nExec=\"{offline} image\" %u");
-        assert_eq!(generic_delivery(&quoted), UriDelivery::Missing);
+        assert_eq!(
+            generic_delivery(&quoted, RouteCheck::Selected),
+            UriDelivery::Missing
+        );
         for (args, accepts) in [
             ("", UriDelivery::BothOpeners),
             ("--window", UriDelivery::BothOpeners),
