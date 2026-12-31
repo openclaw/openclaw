@@ -227,36 +227,41 @@ struct ExecCommandResolution {
 
     private static func childIndex(in command: [String], direct: Bool) -> Int? {
         guard let token = command.first else { return nil }
-        switch ExecCommandToken.basenameLower(token) {
-        case "env":
+        let name = ExecCommandToken.basenameLower(token)
+        if name == "env" {
             guard let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(command), !next.usesModifiers else {
                 return nil
             }
             return command.count - next.command.count
-        case "nice" where direct:
-            var index = 1
-            while index < command.count {
-                let option = command[index]
-                if option == "--" {
-                    index += 1
-                    break
-                }
-                if !option.hasPrefix("-") { break }
-                if option == "-n" {
-                    index += 1
-                    guard index < command.count, Int(command[index]) != nil else { return nil }
-                } else {
-                    guard option.wholeMatch(of: #/-(?:n[+-]?)?[0-9]+/#) != nil else { return nil }
+        }
+        guard direct, name == "nice" || name == "sandbox-exec" else { return nil }
+        var index = 1
+        var hasProfile = false
+        while index < command.count, command[index].hasPrefix("-") {
+            let option = command[index]
+            index += 1
+            if option == "--" { break }
+            if name == "sandbox-exec" {
+                guard index < command.count, !command[index].isEmpty else { return nil }
+                switch option {
+                case "-p", "-f":
+                    guard !hasProfile else { return nil }
+                    hasProfile = true
+                case "-D" where command[index].contains("="): break
+                default: return nil
                 }
                 index += 1
+            } else if option == "-n" {
+                guard index < command.count, Int(command[index]) != nil else { return nil }
+                index += 1
+            } else {
+                guard option.wholeMatch(of: #/-(?:n[+-]?)?[0-9]+/#) != nil else { return nil }
             }
-            guard index < command.count, !command[index].isEmpty,
-                  command[index] == command[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            else { return nil }
-            return index
-        default:
-            return nil
         }
+        guard name == "nice" || hasProfile, index < command.count, !command[index].isEmpty,
+              command[index] == command[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return nil }
+        return index
     }
 
     static func resolveAllowAlwaysPatterns(

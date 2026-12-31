@@ -1530,25 +1530,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "lets the Mac app match saved private env arguments before binding the child",
-    async () => {
-      const cwd = fixtureDir("saved-private-env-");
-      const launcher = executable(cwd, "env");
-      const command = [launcher, "printf", "ok"];
-      approvalsStore.saveExecApprovals(
-        policy("allowlist", "off", "deny", { main: { allowlist: [] } }),
-      );
+  it.skipIf(process.platform === "win32").each(["env", "nice"])(
+    "lets the Mac app match reviewed %s arguments before binding the child",
+    async (name) => {
+      const cwd = fixtureDir("reviewed-launcher-");
+      const prefix = name === "env" ? [executable(cwd, name)] : ["/usr/bin/nice", "-n", "1"];
+      const command = [...prefix, "printf", "ok"];
+      const allowlist =
+        name === "env"
+          ? []
+          : [
+              { pattern: "/usr/bin/nice", argPattern: "^-n 1 printf ok$" },
+              { pattern: "/usr/bin/printf" },
+            ];
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
       const repeat = { security: "allowlist", ask: "off", cwd, command } as const;
       await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
-        const saved = await runLocal({
-          ...repeat,
-          ask: "on-miss",
-          approvalDecision: "allow-always",
-        });
-        expectOk(saved.sendInvokeResult);
+        if (name === "env") {
+          const saved = await runLocal({
+            ...repeat,
+            ask: "on-miss",
+            approvalDecision: "allow-always",
+          });
+          expectOk(saved.sendInvokeResult);
+        }
         const local = await runLocal(repeat);
-        expect(runArgv(local.runCommand)).toEqual([launcher, "/usr/bin/printf", "ok"]);
+        expect(runArgv(local.runCommand)).toEqual([...prefix, "/usr/bin/printf", "ok"]);
         const mac = await runMac({ ...repeat, runViaResponse: macSuccess() });
         expectOk(mac.sendInvokeResult, "app-ok");
         expect(readMacCall(mac.requestExecHost).request).toMatchObject({
@@ -1556,7 +1563,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           rawCommand: formatExecCommand(command),
           approvalDecision: null,
         });
-        const changed = await runMac({ ...repeat, command: [launcher, "printf", "other"] });
+        const changed = await runMac({ ...repeat, command: [...prefix, "printf", "other"] });
         expect(changed.requestExecHost).not.toHaveBeenCalled();
         expectError(changed.sendInvokeResult, "allowlist miss");
       });

@@ -746,17 +746,15 @@ async function executeSystemRunPhase(
       return;
     }
     const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
-    const reviewedEnv = dispatch?.every((launcher) => launcher.executableName === "env")
-      ? dispatch.find((launcher) =>
-          phase.allowlistMatches.some(
-            (rule) => rule.argPattern && rule.pattern === launcher.resolvedRealPath,
-          ),
-        )
-      : undefined;
-    const command = reviewedEnv
+    const reviewedLauncher = dispatch?.find((launcher) =>
+      phase.allowlistMatches.some(
+        (rule) => rule.argPattern && rule.resolvedPath === launcher.resolvedRealPath,
+      ),
+    );
+    const command = reviewedLauncher
       ? [
-          ...execArgv.slice(0, execArgv.length - reviewedEnv.argv.length + 1),
-          ...reviewedEnv.argv.slice(1),
+          ...execArgv.slice(0, execArgv.length - reviewedLauncher.argv.length + 1),
+          ...reviewedLauncher.argv.slice(1),
         ]
       : execArgv;
     const execRequest: ExecHostRequest = {

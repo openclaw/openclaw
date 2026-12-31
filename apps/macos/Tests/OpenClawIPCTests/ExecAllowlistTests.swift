@@ -849,22 +849,27 @@ struct ExecAllowlistTests {
         }
     }
 
-    @Test func `direct priority changes require the launcher and child and bind both`() {
-        let nice = "/usr/bin/nice"
+    @Test func `direct launchers require the launcher and child and bind both`() {
         let tool = "/usr/bin/printf"
-        let launcher = ExecAllowlistEntry(pattern: nice)
         let child = ExecAllowlistEntry(pattern: tool)
-        for options in [[], ["-n", "1"], ["-n3", "--"]] {
-            let command = [nice] + options + [tool, "ok"]
+        for prefix in [
+            ["/usr/bin/nice"],
+            ["/usr/bin/nice", "-n", "1"],
+            ["/usr/bin/nice", "-n3", "--"],
+            ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"],
+            ["/usr/bin/sandbox-exec", "-D", "NAME=value", "-f", "job.sb", "--"],
+        ] {
+            let launcher = ExecAllowlistEntry(pattern: prefix[0])
+            let command = prefix + ["printf", "ok"]
             let positions = ExecCommandResolution.resolveForAllowlist(
-                command: command, rawCommand: nil, cwd: "/", env: nil)
+                command: command, rawCommand: nil, cwd: "/", env: ["PATH": "/usr/bin:/bin"])
             for rules in [[launcher], [child]] {
                 #expect(ExecAllowlistMatcher.matchAll(entries: rules, resolutions: positions).isEmpty)
             }
             #expect(ExecAllowlistMatcher.matchAll(entries: [child, launcher], resolutions: positions).count == 2)
             #expect(ExecCommandResolution.bindForAllowlistExecution(
-                command: command, rawCommand: nil, resolutions: positions) == command)
-            #expect(ExecCommandResolution.captureApprovalExecutables(positions).map(\.path) == [nice, tool])
+                command: command, rawCommand: nil, resolutions: positions) == prefix + [tool, "ok"])
+            #expect(ExecCommandResolution.captureApprovalExecutables(positions).map(\.path) == [prefix[0], tool])
         }
     }
 
@@ -884,6 +889,9 @@ struct ExecAllowlistTests {
             ["/usr/bin/nice", "-n", "1"],
             ["/usr/bin/nice", "-n", "bad", "/usr/bin/printf", "ok"],
             ["/usr/bin/nice", "-n", "1", "/bin/sh", "-c", "echo ok"],
+            ["/usr/bin/sandbox-exec", "-p", "/usr/bin/printf"],
+            ["/usr/bin/sandbox-exec", "-D", "NAME=value", "/usr/bin/printf"],
+            ["/usr/bin/sandbox-exec", "-x", "/usr/bin/printf"],
             ["/bin/sh", "./script.sh"],
             ["npx", "some-package"],
         ] {

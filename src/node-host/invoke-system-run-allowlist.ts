@@ -24,7 +24,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
-import { isLiteralWindowsDispatch, isNodeCmdTransport } from "../infra/windows-shell-command.js";
+import { isLiteralWindowsDispatch } from "../infra/windows-shell-command.js";
 import type { RunResult } from "./invoke-types.js";
 
 type SystemRunAllowlistAnalysis = ExecAllowlistAnalysis & {
@@ -141,8 +141,7 @@ export async function resolveSystemRunExecArgv(params: {
     params.shellCommand &&
     segment &&
     params.segments.length === 1 &&
-    isNodeCmdTransport(params.argv, params.shellCommand) &&
-    isLiteralWindowsDispatch(params.shellCommand, segment)
+    isLiteralWindowsDispatch(params.shellCommand, segment, params.argv)
   ) {
     return resolvePlannedSegmentArgv(segment);
   }

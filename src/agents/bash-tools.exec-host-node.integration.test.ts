@@ -1320,16 +1320,22 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("saves and checks a wrapped PowerShell file through the stock cmd transport", async () => {
+it.each(["powershell.exe", "Program Files/PowerShell/7/pwsh.exe"])(
+  "saves and checks a wrapped PowerShell file through the stock cmd transport with %s",
+  checkWrappedPowerShellFile,
+);
+
+async function checkWrappedPowerShellFile(name: string) {
   const cwd = request.workdir;
   const launcher = path.join(cwd, "nice.exe");
-  const receiver = path.join(cwd, "powershell.exe");
+  const receiver = path.join(cwd, name);
+  await fs.mkdir(path.dirname(receiver), { recursive: true });
   const script = path.join(cwd, "report.ps1");
   for (const file of [launcher, receiver, script]) {
     await fs.writeFile(file, "", { mode: 0o700 });
   }
   const argv = [launcher, "-n", "3", receiver, "-NoProfile", "-File", script, "ok"];
-  const command = argv.join(" ");
+  const command = formatExecCommand(argv);
   const invoke = rpc.getMockImplementation();
   if (!invoke) {
     throw new Error("missing node transport fixture");
@@ -1405,7 +1411,7 @@ it("saves and checks a wrapped PowerShell file through the stock cmd transport",
   installed.mockResolvedValue(false);
   await expect(run()).rejects.toThrow(/allowlist|approval/);
   expect(invokeCount).toBe(2);
-});
+}
 
 it.each([true, false])(
   "reuses only complete Windows node wrapper approvals (bare=%s)",

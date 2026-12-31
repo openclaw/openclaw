@@ -94,7 +94,6 @@ import {
   analyzeWindowsShellCommand,
   isDirectWindowsShellPayload,
   isLiteralWindowsDispatch,
-  isNodeCmdTransport,
 } from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
@@ -163,7 +162,7 @@ export function execApprovalRenewalHint(
 
 export type ExecAllowlistEvaluation = {
   allowlistSatisfied: boolean;
-  allowlistMatches: ExecAllowlistEntry[];
+  allowlistMatches: Array<ExecAllowlistEntry & { resolvedPath?: string }>;
   segmentAllowlistEntries: Array<ExecAllowlistEntry | null>;
   segmentSatisfiedBy: ExecSegmentSatisfiedBy[];
 };
@@ -375,8 +374,7 @@ export function matchesWindowsDispatchScript(
     !rule ||
     !segment.resolution?.dispatch ||
     patterns.length !== segment.resolution.dispatch.length + 1 ||
-    !isNodeCmdTransport(transport, segment.raw) ||
-    !isLiteralWindowsDispatch(segment.raw, segment) ||
+    !isLiteralWindowsDispatch(segment.raw, segment, transport) ||
     !path.win32.isAbsolute(receiver[0] ?? "") ||
     hasPowerShellProfileStartupBeforeInlineCommand(receiver)
   ) {

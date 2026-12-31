@@ -314,20 +314,22 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` entries to allow only `python3 safe.py`.
 
-Update nodes before the Gateway and macOS companion. Pause affected jobs to avoid missed runs.
+Pause delegated wrapper jobs. Update nodes first. An older macOS companion
+can deny `nice` from an updated node even with both executables approved.
+Update the Gateway and companion, then resume after the same command runs unattended.
 
 - On macOS/Linux, `openclaw approvals get` marks generated `cwd-argv:v1` rules `renew`
   (`renew on POSIX` for unknown targets).
-- If only the symlink target has approval, verify both paths and review via the wrapped link.
-- In direct Windows PowerShell `-Command` integrations, approving the script alone
-  doesn't cover `nice -n 3`. For installed PowerShell `-File`, approve the absolute `nice` path.
-  For private `pwsh /file`, also approve the `pwsh` executable.
+- If only the symlink target is approved, verify both paths and review the wrapped link.
+- For direct Windows PowerShell `-Command`, script approval alone excludes `nice -n 3`.
+  With installed PowerShell `-File`, approve the absolute `nice` path.
+  With private `pwsh /file`, also approve `pwsh`.
 
-Keep existing grants. Before unattended use, review missing permissions interactively
-(`ask: "on-miss"`). Use the same command, host or node, agent, and working directory.
-Check executable paths and arguments, including empty ones. **Allow once** runs without
-saving permission. **Always allow here** (`allowAlways: true`) runs and binds the command to those
-arguments and directory. Verify unattended runs after restart.
+Keep existing grants. Review missing permissions interactively (`ask: "on-miss"`)
+with the same command, host or node, agent, and working directory.
+Check executable paths and arguments, including empty ones. **Allow once** saves nothing.
+**Always allow here** (`allowAlways: true`) binds those arguments and directory.
+Verify unattended runs after restart.
 
 Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
 Older versions ignore renewed rules and `openclaw doctor --fix` can delete them.

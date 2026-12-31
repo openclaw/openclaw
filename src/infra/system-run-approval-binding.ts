@@ -315,7 +315,7 @@ export async function resolvePreparedFileOperandSnapshot(
   if (process.platform === "win32" && command && isNodeCmdTransport(params.argv, command)) {
     const analysis = await analyzeWindowsShellCommand({ ...params, command });
     const segment = analysis.segments[0];
-    if (segment && isLiteralWindowsDispatch(command, segment)) {
+    if (segment && isLiteralWindowsDispatch(command, segment, params.argv)) {
       const payload = await resolvePreparedFileOperandSnapshot({
         ...params,
         argv: segment.argv,

@@ -123,13 +123,35 @@ export function isDirectWindowsShellPayload(command: string): boolean {
   );
 }
 
-export function isLiteralWindowsDispatch(command: string, segment: ExecCommandSegment): boolean {
-  return Boolean(
-    segment.resolution?.dispatch &&
-    !segment.resolution.policyBlocked &&
-    segment.argv.every((arg) => /^[a-zA-Z0-9_./:\\=-]*$/u.test(arg)) &&
-    formatExecCommand(segment.argv) === command,
-  );
+export function isLiteralWindowsDispatch(
+  command: string,
+  segment: ExecCommandSegment,
+  transport?: string[],
+): boolean {
+  const { argv, resolution } = segment;
+  if (
+    !resolution?.dispatch ||
+    resolution.policyBlocked ||
+    (transport && !isNodeCmdTransport(transport, command)) ||
+    formatExecCommand(argv) !== command
+  ) {
+    return false;
+  }
+  const receiver = resolution.effectiveArgv;
+  return argv.every((arg, index) => {
+    if (/^[a-zA-Z0-9_./:\\=-]*$/u.test(arg)) {
+      return true;
+    }
+    return Boolean(
+      transport &&
+      receiver &&
+      index === argv.length - receiver.length &&
+      arg === receiver[0] &&
+      /^(?:[a-z]:)?[\\/][a-z0-9_.\\/ -]+[\\/]pwsh\.exe$/iu.test(arg) &&
+      receiver[1]?.toLowerCase() === "-noprofile" &&
+      receiver[2]?.toLowerCase() === "-file",
+    );
+  });
 }
 
 export function isNodeCmdTransport(argv: string[], command: string): boolean {
