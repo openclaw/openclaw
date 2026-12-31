@@ -50,6 +50,7 @@ export function readSessionActorBoundedHistory(
           0,
           row.serializedBytes - (omissions.get(node.id)?.savedBytes ?? 0),
         ),
+        omitted_image_bytes: omissions.get(node.id)?.savedBytes,
         prompt_checkpoint:
           isRecord(event) &&
           event.type === "custom" &&

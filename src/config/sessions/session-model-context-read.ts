@@ -84,8 +84,8 @@ export function projectSessionModelContext(
   const pending = collectSessionPendingBackgroundResultRequests(entries);
   const readSizes = (sized: readonly ModelContextRequest[]) => {
     const sizes = readModelEntrySizes(sized);
-    for (const { entry, imageOmission } of sized) {
-      if (imageOmission) {
+    for (const { entry, imageOmission, toolResultOmission } of sized) {
+      if (imageOmission && toolResultOmission === undefined) {
         sizes.set(entry, Math.max(0, sizes.get(entry)! - imageOmission.savedBytes));
       }
     }

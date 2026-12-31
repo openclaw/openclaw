@@ -142,12 +142,16 @@ function readOmittedImageBytes(
 function* withoutOmittedImageBytes<T extends { event_seq: number; serialized_bytes: number }>(
   rows: Iterable<T>,
   omitted: ReadonlyMap<number, number>,
-): Generator<T> {
+): Generator<T & { omitted_image_bytes?: number }> {
   for (const row of rows) {
     const saved = omitted.get(row.event_seq);
     yield saved === undefined
       ? row
-      : { ...row, serialized_bytes: Math.max(0, row.serialized_bytes - saved) };
+      : {
+          ...row,
+          serialized_bytes: Math.max(0, row.serialized_bytes - saved),
+          omitted_image_bytes: saved,
+        };
   }
 }
 

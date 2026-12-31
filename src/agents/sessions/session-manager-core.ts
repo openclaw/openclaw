@@ -21,6 +21,7 @@ import {
   readSessionActorTranscriptStateFromReplica,
 } from "../../config/sessions/session-actor-replica.js";
 import { sessionActorTranscriptExtends } from "../../config/sessions/session-actor-transcript-replica.js";
+import { MAX_LOADED_HISTORY_RATIO } from "../../config/sessions/session-bounded-context-selection.js";
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { hasCompleteSessionTranscriptNavigation } from "../../config/sessions/session-entry-navigation.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
@@ -120,8 +121,6 @@ type CommittedAppendSelection = {
   expectedEntryId: string;
   admittedUserId: string;
 };
-
-const MAX_LOADED_HISTORY_RATIO = 4;
 
 export class SessionManagerCore extends SessionManagerNavigation {
   protected sessionId = "";

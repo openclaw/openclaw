@@ -1037,11 +1037,12 @@ describe("history guard compaction at the request boundary", () => {
         prepared = await prepare();
       }
       expect(prepared.outcome).toBe("sent");
-      expect(prepared.messages.join("\n")).toContain(`T${turn}E`);
-      expect(prepared.messages.join("\n")).toContain("Photo number 0");
-      if (!cut) {
-        expect(prepared.messages.slice(0, earlier.length)).toEqual(earlier);
-      }
+      const sent = prepared.messages.join("\n");
+      expect({
+        newestPhoto: sent.includes(`T${turn}E`),
+        oldestText: sent.includes("Photo number 0"),
+        samePrefix: cut || earlier.every((message, index) => message === prepared.messages[index]),
+      }).toEqual({ newestPhoto: true, oldestText: true, samePrefix: true });
       earlier = prepared.messages;
       await (
         await open(scope, limits)
@@ -1052,11 +1053,29 @@ describe("history guard compaction at the request boundary", () => {
     expect(recordCompaction).toHaveBeenCalledTimes(cutAt.length);
     const turnsBetween = cutAt.slice(1).map((turn, index) => turn - cutAt[index]!);
     expect(Math.min(...turnsBetween)).toBeGreaterThanOrEqual(4);
-    expect(earlier.join("\n")).not.toContain("T0E");
+    expect(earlier.join("\n").includes("T0E")).toBe(false);
     const kept = JSON.stringify((await SessionManager.openAsync(scope)).getEntries());
     expect(Array.from({ length: 24 }, (_, turn) => kept.includes(photo(turn)))).not.toContain(
       false,
     );
+  });
+
+  it("bounds the omitted photos that a reopened chat loads", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const { scope, writer } = await stored();
+    const omissions: Array<{ id: string; savedBytes: number }> = [];
+    for (let turn = 0; turn < 70; turn++) {
+      const id = await writer.appendMessageAsync({
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        timestamp: turn,
+      });
+      omissions.push({ id: id!, savedBytes: 40_000 });
+    }
+    await writer.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, { omissions });
+    const loaded = (await open(scope, limits)).getEntries();
+    expect(loaded.length).toBeGreaterThan(40);
+    expect(Buffer.byteLength(JSON.stringify(loaded))).toBeLessThanOrEqual(limits.maxBytes * 4);
   });
 
   it.each([
