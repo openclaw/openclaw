@@ -229,6 +229,31 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     return backlog?.some((row) => missing.has(row.id)) ?? false;
   };
 
+  const shouldHoldFlush = async (entries: readonly BufferedMessage[]) => {
+    const first = entries[0];
+    const albumId = first?.album?.id;
+    if (!first || !albumId || first.replayId) {
+      return hasUnsettledReplayMembers(entries);
+    }
+    const backlog = await first.turnAdoptionLifecycle?.readLaneBacklog?.();
+    return (
+      backlog?.some(({ payload }) => {
+        const message = asOptionalRecord(
+          asOptionalRecord(asOptionalRecord(payload)?.message)?.message,
+        );
+        if (!message) {
+          return false;
+        }
+        const projection = projectWhatsAppInboundMessage(message);
+        const target = projection[0]?.protocolMessage?.key?.id;
+        return target
+          ? entries.some((item) => item.event.id === target)
+          : extractMediaLink(message, projection, extractMediaKind(projection))?.album?.id ===
+              albumId;
+      }) ?? false
+    );
+  };
+
   const debouncer = createInboundDebouncer<BufferedMessage>({
     debounceMs: options.resolveDebounceMs() ?? 0,
     resolveDebounceMs: (entry, pending) =>
@@ -241,31 +266,10 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     buildKey: (msg) => msg.debounceKey ?? buildKey(msg),
     shouldDebounce: (msg) => Boolean(msg.album || msg.replayId) || shouldDebounce(msg),
     maxWaitMs: (entry) =>
-      entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
-    shouldHoldFlush: async (entries) => {
-      const first = entries[0];
-      const albumId = first?.album?.id;
-      if (!first || !albumId || first.replayId) {
-        return hasUnsettledReplayMembers(entries);
-      }
-      const backlog = await first.turnAdoptionLifecycle?.readLaneBacklog?.();
-      return (
-        backlog?.some(({ payload }) => {
-          const message = asOptionalRecord(
-            asOptionalRecord(asOptionalRecord(payload)?.message)?.message,
-          );
-          if (!message) {
-            return false;
-          }
-          const projection = projectWhatsAppInboundMessage(message);
-          const target = projection[0]?.protocolMessage?.key?.id;
-          return target
-            ? entries.some((item) => item.event.id === target)
-            : extractMediaLink(message, projection, extractMediaKind(projection))?.album?.id ===
-                albumId;
-        }) ?? false
-      );
-    },
+      entry.replayId || entry.album
+        ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs
+        : undefined,
+    shouldHoldFlush,
     onFlush: flushTurns((deliveries, createFlush) => {
       const receipts = deliveries.length > 1 ? deliveries.toSorted(byReceipt) : deliveries;
       const lifecycles = receipts.map((entry) => entry.turnAdoptionLifecycle);
@@ -475,6 +479,23 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           key = albumKey;
           album = original.album;
           break;
+        }
+      }
+    }
+    if (
+      !album &&
+      !input.event.revision &&
+      !input.payload.media &&
+      !input.payload.body.includes("/")
+    ) {
+      for (const [albumKey, batch] of pendingKeys) {
+        if (!batch.albumMembers || batch.senderKey !== senderKey(input)) {
+          continue;
+        }
+        const members = [...batch.albumMembers.values()];
+        const photo = members.find((member) => !member.album?.header);
+        if (photo && buildKey(photo) === key && !(await shouldHoldFlush(members))) {
+          await debouncer.flushKey(albumKey);
         }
       }
     }
