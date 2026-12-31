@@ -15,6 +15,14 @@ import type {
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 
 export { resolveHarnessRecordingReader as resolveCodexRecordingReader } from "../agents/harness/host-private-capabilities.js";
+export async function reconcileCodexMcpOAuthProjection(
+  connection: import("../agents/codex-mcp-config.types.js").LocalCodexMcpConnection,
+  config: unknown,
+) {
+  const { reconcileCodexMcpOAuthProjection: reconcile } =
+    await import("../agents/codex-mcp-oauth.js");
+  return reconcile(connection, config);
+}
 export { pinExecToolTarget, retargetProcessFollowUp };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";

@@ -6,7 +6,10 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
-import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin-sdk/codex-mcp-projection";
+import {
+  buildCodexUserMcpServersThreadConfigPatchForRun,
+  reconcileCodexMcpOAuthProjection,
+} from "openclaw/plugin-sdk/codex-mcp-projection";
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
 import {
   collectCodexSafeDenyRequiredDisabledFeatures,
@@ -713,6 +716,14 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       })
     : undefined;
   const ringZeroClientInstanceId = ringZeroActive ? params.client.getInstanceId() : undefined;
+  if (params.appServer.connectionClass === "local-loopback") {
+    await reconcileCodexMcpOAuthProjection(
+      { signal: params.client.disconnectSignal, sessionId: params.params.sessionId },
+      restrictedToolSurface
+        ? undefined
+        : mergeCodexThreadConfigs(params.config, userMcpServersConfigPatch),
+    );
+  }
   return {
     nativeModelInputTools:
       nativeHooksRequired || modelAdmissionAvailable

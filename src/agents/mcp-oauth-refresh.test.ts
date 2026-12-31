@@ -6,6 +6,8 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import * as leaseAcquisition from "../state/openclaw-state-lease-acquisition.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "./cli-runner/bundle-mcp-codex.js";
+import { reconcileCodexMcpOAuthProjection } from "./codex-mcp-oauth.js";
+import * as mcpHttp from "./mcp-http-fetch.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { readMcpOAuthStore } from "./mcp-oauth-store.js";
@@ -40,12 +42,14 @@ describe("MCP OAuth provider", () => {
 
   it("keeps a native Codex projection bound to one OAuth grant through refresh and rotation", async () => {
     await withTempHome(async () => {
+      using httpFetch = vi.spyOn(mcpHttp, "buildMcpOAuthHttpFetch");
       const calls: Array<[string | undefined, string | undefined, string | undefined]> = [];
       let status = 200;
       const listener = await reserveTestPortListener({
         offsets: [0],
         createListener: () =>
           http.createServer((req, res) => {
+            expect(req.headers["mcp-param-tenant"]).toBe("fixture-tenant");
             calls.push([req.url, req.headers.authorization, req.headers.cookie]);
             req.resume();
             res
@@ -63,7 +67,7 @@ describe("MCP OAuth provider", () => {
         const identity = operatorMcpOAuthIdentity("docs", url);
         const project = async (sessionId = "fixture") => {
           const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-            { mcp: { servers: { docs: { url, auth: "oauth" } } } },
+            { mcp: { servers: { docs: { url, auth: "oauth", sslVerify: false } } } },
             { localCodex: { signal: client.signal, sessionId } },
           );
           const entry = patch?.mcp_servers.docs;
@@ -84,6 +88,7 @@ describe("MCP OAuth provider", () => {
               authorization: credential,
               "content-type": "application/json",
               cookie: "not-upstream",
+              "mcp-param-tenant": "fixture-tenant",
             },
             body: JSON.stringify({
               jsonrpc: "2.0",
@@ -93,6 +98,9 @@ describe("MCP OAuth provider", () => {
             }),
           });
         expect((await send()).headers.get("mcp-session-id")).toBe("fixture");
+        expect(httpFetch).toHaveBeenCalledWith(
+          expect.objectContaining({ maxRedirects: 0, sslVerify: false, resourceUrl: url }),
+        );
         const otherSession = await project("other-session");
         expect(otherSession.endpoint).not.toBe(endpoint);
         expect((await send(otherSession.endpoint, authorization)).status).toBe(403);
@@ -137,9 +145,16 @@ describe("MCP OAuth provider", () => {
         status = 200;
         expect((await send(next.endpoint, next.authorization)).status).toBe(200);
         expect(calls.at(-1)?.[1]).toBe("Bearer replacement");
+        await reconcileCodexMcpOAuthProjection(
+          { signal: client.signal, sessionId: "fixture" },
+          { mcp_servers: {} },
+        );
+        expect((await send(next.endpoint, next.authorization)).ok).toBe(false);
+        const restored = await project();
+        expect(restored.authorization).not.toBe(next.authorization);
         client.abort();
         expect(
-          await send(next.endpoint, next.authorization).then(
+          await send(restored.endpoint, restored.authorization).then(
             (response) => response.ok,
             () => false,
           ),

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import http from "node:http";
 import { pipeline } from "node:stream/promises";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readRequestBodyWithLimit } from "../infra/http-body.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
@@ -20,6 +21,7 @@ import { resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 type Binding = {
+  sessionId: string;
   identity: McpOAuthIdentity;
   config: ResolvedHttpMcpTransportConfig;
   grant: McpConnectionAuthority;
@@ -61,11 +63,8 @@ async function forward(
   for (const name of [
     "accept",
     "content-type",
-    "mcp-protocol-version",
-    "mcp-session-id",
     "last-event-id",
-    "mcp-method",
-    "mcp-name",
+    ...Object.keys(req.headers).filter((headerName) => headerName.startsWith("mcp-")),
   ]) {
     const value = req.headers[name];
     if (typeof value === "string") {
@@ -89,6 +88,9 @@ async function forward(
   headers.set("authorization", "Bearer " + token);
   const send = buildMcpOAuthHttpFetch({
     resourceUrl: config.url,
+    sslVerify: config.sslVerify,
+    clientCert: config.clientCert,
+    clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
     maxRedirects: 0,
     beforeRequest: grant.assertCurrent,
@@ -201,12 +203,47 @@ export async function bindCodexMcpOAuth(
     const token = randomBytes(32).toString("base64url");
     registerSecretValueForRedaction(token);
     previous?.grant.dispose();
-    routes.set(path, { identity, config, grant, token, fingerprint });
+    routes.set(path, {
+      sessionId: connection.sessionId,
+      identity,
+      config,
+      grant,
+      token,
+      fingerprint,
+    });
     retained = true;
     return { url: origin + path, token };
   } finally {
     if (!retained) {
       grant.dispose();
     }
+  }
+}
+
+export async function reconcileCodexMcpOAuthProjection(
+  connection: LocalCodexMcpConnection,
+  config: unknown,
+) {
+  const pending = clients.get(connection.signal);
+  if (!pending) {
+    return;
+  }
+  const { routes, origin } = await pending;
+  const servers = isRecord(config) && isRecord(config.mcp_servers) ? config.mcp_servers : {};
+  for (const [path, binding] of routes) {
+    if (binding.sessionId !== connection.sessionId) {
+      continue;
+    }
+    const server = servers[binding.identity.serverName];
+    if (
+      isRecord(server) &&
+      server.url === origin + path &&
+      isRecord(server.http_headers) &&
+      server.http_headers.Authorization === "Bearer " + binding.token
+    ) {
+      continue;
+    }
+    routes.delete(path);
+    binding.grant.dispose();
   }
 }
