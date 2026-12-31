@@ -178,20 +178,25 @@ export type DurableMessageSendContextParams = DurableMessageBatchSendParams & {
   onSendFailure?: (error: unknown) => Promise<void> | void;
 };
 
+/** Core-only send params: `preserveIdleDeadline` is internal to core delivery, not the Plugin SDK. */
+export type CoreDurableMessageSendContextParams = DurableMessageSendContextParams & {
+  preserveIdleDeadline?: true;
+};
+
 export type DurableMessageSendContext = MessageSendContext<
   ReplyPayload,
   DurableMessageBatchSendResult
 >;
 
 export async function withDurableMessageSendContextCore<T>(
-  params: DurableMessageSendContextParams,
+  params: CoreDurableMessageSendContextParams,
   run: (ctx: DurableMessageSendContext) => Promise<T>,
 ): Promise<T> {
   return await withMessageSendContext(params, run, deliverOutboundPayloadsInternal);
 }
 
 async function withMessageSendContext<T>(
-  params: DurableMessageSendContextParams,
+  params: CoreDurableMessageSendContextParams,
   run: (ctx: DurableMessageSendContext) => Promise<T>,
   deliver: typeof deliverOutboundPayloadsInternal,
   conversationDeliveryTarget?: ConversationDeliveryTarget,
@@ -363,7 +368,7 @@ async function withMessageSendContext<T>(
 }
 
 export async function sendDurableMessageBatchCore(
-  params: DurableMessageSendContextParams,
+  params: CoreDurableMessageSendContextParams,
   conversationDeliveryTarget?: ConversationDeliveryTarget,
   queueContext?: DeliveryQueueStateContext,
   sessionGeneration?: ChatRef,
@@ -384,7 +389,7 @@ export async function sendDurableMessageBatchCore(
 }
 
 export async function sendStructuredDurableMessageBatchCore(
-  input: Omit<DurableMessageSendContextParams, "payloads"> & {
+  input: Omit<CoreDurableMessageSendContextParams, "payloads"> & {
     plan: readonly OutboundPayloadPlan[];
   },
   sessionGeneration?: ChatRef,
@@ -398,7 +403,7 @@ export async function sendStructuredDurableMessageBatchCore(
 }
 
 async function sendMessageBatch(
-  params: DurableMessageSendContextParams,
+  params: CoreDurableMessageSendContextParams,
   deliver: typeof deliverOutboundPayloadsInternal,
   conversationDeliveryTarget?: ConversationDeliveryTarget,
 ): Promise<DurableMessageBatchSendResult> {
