@@ -2,6 +2,7 @@ import {
   type ImageOmission,
   omitMessageImages,
 } from "../../../packages/agent-core/src/harness/session/image-omission.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   isImageMediaFact,
@@ -42,6 +43,7 @@ export function planImageOmissions(
     (entry) =>
       entry.type === "message" &&
       entry.message.role === "assistant" &&
+      !isTranscriptArtifactProvider(entry.message.provider) &&
       entry.message.stopReason !== "error" &&
       entry.message.stopReason !== "aborted",
   );

@@ -10,6 +10,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { isPendingBackgroundResultMessage } from "../../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../../packages/agent-core/src/harness/session/image-omission.js";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
@@ -942,7 +943,7 @@ describe("history guard compaction at the request boundary", () => {
     ]);
   });
 
-  it("leaves room for more images after a compaction for stored size", async () => {
+  it("leaves room for more results after a compaction for stored size", async () => {
     const limits = { maxBytes: 524_288, maxEvents: 1_000 };
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
     const { scope, writer } = await stored();
@@ -961,7 +962,8 @@ describe("history guard compaction at the request boundary", () => {
         toolName: "read",
         isError: false,
         timestamp: 10 + step,
-        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        content: [{ type: "text", text: "Seen." }],
+        details: { capture: "A".repeat(40_000) },
       });
       const f = await fixture({
         history,
@@ -977,6 +979,7 @@ describe("history guard compaction at the request boundary", () => {
       replies = ["summary"];
       await f.prepareRequest(100).catch((error: unknown) => {
         expect(error).toMatchObject({ name: "RequestBoundaryCompactedSignal" });
+        expect(completedCompactions(f.events)).toHaveLength(1);
         compactedAt.push(step);
       });
       f.session.dispose();
@@ -1054,6 +1057,47 @@ describe("history guard compaction at the request boundary", () => {
     expect(Array.from({ length: 24 }, (_, turn) => kept.includes(photo(turn)))).not.toContain(
       false,
     );
+  });
+
+  it.each([
+    ["leaves more photos out while the loaded history stays small", 20, false],
+    ["summarizes when the omitted photos make the loaded history too large", 60, true],
+  ] as const)("%s", async (_name, omittedPhotos, summarizes) => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    const omissions: Array<{ id: string; savedBytes: number }> = [];
+    for (let turn = 0; turn < omittedPhotos + 11; turn++) {
+      const id = await writer.appendMessageAsync({
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        timestamp: turn * 2,
+      });
+      await writer.appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+      if (turn < omittedPhotos) {
+        omissions.push({ id: id!, savedBytes: 40_000 });
+      }
+    }
+    await writer.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, { omissions });
+    await writer.appendMessageAsync({ role: "user", content: "Go on", timestamp: 1_000 });
+    const history = await open(scope, limits);
+    const f = await fixture({
+      history,
+      initialHistoryGuard: true,
+      model: imageModel,
+      contextTokenBudget: 128_000,
+      settingsManager: SettingsManager.inMemory({
+        compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 20_000 },
+        retry: { enabled: false },
+      }),
+    });
+    f.session.agent.state.messages = history.buildSessionContext().messages;
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(completedCompactions(f.events)).toHaveLength(summarizes ? 1 : 0);
+    f.session.dispose();
   });
 
   it("sends unseen images with a later message that has images of its own", async () => {

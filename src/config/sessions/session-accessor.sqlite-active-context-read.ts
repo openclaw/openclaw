@@ -704,14 +704,17 @@ export function createSessionTranscriptActiveContextReader(
         boundaryReserved ? boundary?.seq : undefined,
         [...settings, ...custom],
       );
+    const countLoadedBytes = ({ rows, serializedBytes: bytes }: ReturnType<typeof fit>) =>
+      rows.reduce((total, row) => total + (omittedImageBytes.get(row.seq) ?? 0), bytes);
     let fitted = fit([...customRows, ...olderRows]);
     const tooMany = olderRows.length > MAX_OLDER_CUSTOM_ENTRIES;
     if (
       tooMany ||
-      (olderRows.length > 0 && fitted.serializedBytes > (options.maxMaterializedBytes ?? Infinity))
+      (olderRows.length > 0 &&
+        countLoadedBytes(fitted) > (options.maxMaterializedBytes ?? Infinity))
     ) {
       const reason = tooMany ? "over 10,000 entries" : "over 16 MiB";
-      options.onOlderOmitted?.({ reason, bytes: fitted.serializedBytes });
+      options.onOlderOmitted?.({ reason, bytes: countLoadedBytes(fitted) });
       fitted = fit(customRows);
     }
     const contextSequences = fitted.rows.map((row) => row.seq);
@@ -719,7 +722,7 @@ export function createSessionTranscriptActiveContextReader(
     if (
       materializeEvents &&
       options.maxMaterializedBytes !== undefined &&
-      serializedBytes > options.maxMaterializedBytes
+      countLoadedBytes(fitted) > options.maxMaterializedBytes
     ) {
       throw new SqliteJsonlReadBudgetExceededError(
         "Session transcript exceeds the materialized preparation byte limit",

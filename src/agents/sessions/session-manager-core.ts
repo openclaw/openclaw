@@ -121,6 +121,8 @@ type CommittedAppendSelection = {
   admittedUserId: string;
 };
 
+const MAX_LOADED_HISTORY_RATIO = 4;
+
 export class SessionManagerCore extends SessionManagerNavigation {
   protected sessionId = "";
   protected transcriptVersion: SessionTranscriptContextVersion | undefined;
@@ -809,7 +811,8 @@ export class SessionManagerCore extends SessionManagerNavigation {
 
   /**
    * Earlier images whose omission alone brings the history well under the guard, so the
-   * conversation can go on without a summary.
+   * conversation can go on without a summary. Omitted images are still loaded with the history, so
+   * a conversation that holds too many of them is summarized instead.
    */
   planHistoryGuardImageOmissions(defaultLimits: { maxBytes: number; maxEvents: number }) {
     const { historyDropped } = this.getHistoryGuardPressure(defaultLimits);
@@ -819,11 +822,16 @@ export class SessionManagerCore extends SessionManagerNavigation {
       return undefined;
     }
     const branch = this[sessionManagerReadTranscriptBranch]();
-    return planImageOmissions(
-      branch.slice(this.resolveLiveHistoryStart(branch)),
-      new Set(collectImageOmissions(branch).keys()),
-      stored.bytes - maxBytes * 0.4,
+    const live = branch.slice(this.resolveLiveHistoryStart(branch));
+    const omitted = collectImageOmissions(branch);
+    const omittedBytes = live.reduce(
+      (total, { id }) => total + (omitted.get(id)?.savedBytes ?? 0),
+      0,
     );
+    if (stored.bytes + omittedBytes > maxBytes * MAX_LOADED_HISTORY_RATIO) {
+      return undefined;
+    }
+    return planImageOmissions(live, new Set(omitted.keys()), stored.bytes - maxBytes * 0.4);
   }
 
   /**
