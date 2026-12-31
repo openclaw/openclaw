@@ -100,11 +100,7 @@ describe("registerBrowserCli lazy browser subcommands", () => {
         "timeoutSource",
         parent === undefined ? "inferred" : "explicit",
       );
-      if (parent !== undefined) {
-        expect(call?.[1].timeout).toBe(String(parent + 130_000));
-      } else {
-        expect(Number(call?.[1].timeout)).toBeGreaterThanOrEqual((action ?? 90_000) * 2 + 6_250);
-      }
+      expect(call?.[1].timeout).toBe(String((parent ?? (action ?? 90_000) * 2 + 6_250) + 130_000));
       expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(reply);
     },
   );
@@ -118,11 +114,17 @@ describe("registerBrowserCli lazy browser subcommands", () => {
   );
 
   it.each([
-    [undefined, true],
-    ["30000", false],
+    ["remote default", "wss://gateway.example.test", undefined, undefined, 255_000, false],
+    ["explicit loopback", "ws://127.0.0.1:18789", undefined, undefined, 255_000, false],
+    ["matching proxy allowance", "wss://gateway.example.test", 600_000, undefined, 730_000, true],
+    ["long request override", "wss://gateway.example.test", undefined, 600_000, 730_000, true],
+    ["short request override", "wss://gateway.example.test", 600_000, 30_000, 160_000, false],
   ] as const)(
-    "keeps a remote download within its owning request deadline (--timeout %s)",
-    async (timeout, success) => {
+    "bounds a 270-second download with the %s",
+    async (_label, url, proxy, timeout, watchdog, success) => {
+      if (proxy !== undefined) {
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.proxy.request": proxy }));
+      }
       const reply = { ok: true, download: { path: "fixture.pdf" } };
       gateway.mockImplementationOnce(async (_method, opts) => {
         if (Number(opts.timeout) < 270_000) {
@@ -132,8 +134,8 @@ describe("registerBrowserCli lazy browser subcommands", () => {
       });
       const pending = run(
         [
-          "browser --url wss://gateway.example.test --json",
-          ...(timeout ? ["--timeout " + timeout] : []),
+          "browser --url " + url + " --json",
+          ...(timeout === undefined ? [] : ["--timeout " + timeout]),
           "waitfordownload fixture.pdf",
         ].join(" "),
       );
@@ -143,11 +145,16 @@ describe("registerBrowserCli lazy browser subcommands", () => {
       } else {
         await expect(pending).rejects.toThrow("__exit__:1");
         expect(capture.runtimeErrors).toContainEqual(expect.stringContaining("Gateway timeout"));
+        expect(runtime.writeJson).not.toHaveBeenCalled();
       }
       expect(gateway).toHaveBeenCalledOnce();
-      expect(gateway.mock.calls[0]?.[2]).toMatchObject({
+      const call = gateway.mock.calls[0];
+      expect(call?.[1]).toMatchObject({ url, timeout: String(watchdog) });
+      expect(call?.[2]).toMatchObject({
+        method: "POST",
         path: "/wait/download",
-        timeoutMs: timeout ? 30_000 : 125_000,
+        timeoutMs: timeout ?? 125_000,
+        timeoutSource: timeout === undefined ? "inferred" : "explicit",
       });
     },
   );

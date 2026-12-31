@@ -62,6 +62,12 @@ proxy limit can stop a 90-second evaluation before it finishes. An explicit CLI
 for the action and a separate top-level `timeoutMs` for the request. Driver limits
 such as `plugin.browser.mcp.request` still apply.
 
+The CLI calculates its own wait from local settings, even with `--url`. A longer
+proxy limit on a remote Gateway alone does not extend that wait. For a ten-minute
+request, pass `openclaw browser --timeout 600000 waitfordownload report.pdf` or set
+`plugin.browser.proxy.request` to `600000` on both the CLI and the Gateway. The
+browser node must also allow enough time for the download (`plugin.browser.download`).
+
 ## Choose where the browser runs
 
 | Argument  | Values                                                             |
