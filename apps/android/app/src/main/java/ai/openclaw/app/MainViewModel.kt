@@ -1720,7 +1720,7 @@ class MainViewModel internal constructor(
 
   fun forgetGateway(stableId: String) {
     launchGatewayConfigOperation { isCurrent ->
-      ensureRuntime().forgetGateway(stableId, isCurrent)
+      if (ensureRuntime().forgetGateway(stableId, isCurrent)) ConversationReplyNotifier(nodeApp).retireGateway(stableId.trim())
     }
   }
 

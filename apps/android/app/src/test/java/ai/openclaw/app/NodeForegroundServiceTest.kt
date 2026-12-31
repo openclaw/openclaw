@@ -1190,6 +1190,7 @@ class NodeForegroundServiceTest {
         app.prefs.gatewayRegistry.entries.value
           .any { it.stableId == forgotten.stableId },
       )
+      assertFalse(notificationManager.activeNotifications.any { it.tag == target.notificationTag })
       val beforeConnection = runtime.gatewayConnectionDisplay.value
       val beforeCredentials = app.prefs.loadGatewayCredentials(active.stableId)
       val beforeSession = runtime.chat.sessionKey.value
