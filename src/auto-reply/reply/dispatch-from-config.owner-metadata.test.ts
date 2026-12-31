@@ -16,6 +16,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { MsgContext } from "../templating.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
 import { gatherDispatchRequest } from "./dispatch-from-config.gather.js";
@@ -227,16 +228,29 @@ it.each([
 });
 
 it.each([
-  { default: "deny", rule: "allow" },
-  { default: "allow", rule: "deny" },
+  { default: "deny", rule: "allow", match: { rawKeyPrefix: "agent:work:main" } },
+  { default: "allow", rule: "deny", match: { rawKeyPrefix: "agent:work:main" } },
+  { default: "deny", rule: "allow", match: { channel: "webchat" } },
+  { default: "allow", rule: "deny", match: { channel: "webchat" } },
+  { default: "deny", rule: "allow", match: { chatType: "direct" } },
+  { default: "allow", rule: "deny", match: { chatType: "direct" } },
 ] as const)(
-  "applies a send rule for the routed main chat, also when dispatch starts over: $rule",
+  "applies a send rule to the current message, also when dispatch starts over: $rule $match",
   async (policy) => {
     const cfg = await createOwnerState("dispatch-global-send-rule");
     cfg.session!.sendPolicy = {
       default: policy.default,
-      rules: [{ action: policy.rule, match: { rawKeyPrefix: "agent:work:main" } }],
+      rules: [{ action: policy.rule, match: policy.match }],
     };
+    replaceSessionEntrySync(
+      { agentId: "work", sessionKey: "global" },
+      {
+        sessionId: "work-global",
+        updatedAt: 1,
+        chatType: "group",
+        delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to: "-7" } }),
+      },
+    );
     const ctx = createInbound({ SessionKey: "agent:work:main" });
     using resources = new DisposableStack();
     const dispatcher = createReplyDispatcher({ deliver: async () => undefined });

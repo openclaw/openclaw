@@ -21,8 +21,10 @@ import {
   isIncognitoSessionKey,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
+import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
+import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   isNativeCommandTurn,
   resolveCommandTurnTargetSessionKey,
@@ -98,6 +100,30 @@ export function selectDispatchSession(
     ctx.AgentId = target.agentId;
   }
   return routedSessionKey;
+}
+
+export function resolveDispatchSendPolicy(params: {
+  cfg: OpenClawConfig;
+  ctx: FinalizedMsgContext;
+  stored: { sessionKey?: string; entry?: SessionEntry };
+  sessionKey?: string;
+  channel?: string;
+  fallbackChannel?: string;
+}) {
+  const { cfg, ctx, stored, sessionKey } = params;
+  const storedRoute = sessionKey === (stored.sessionKey ?? sessionKey);
+  return resolveSendPolicy({
+    cfg,
+    entry: stored.entry,
+    sessionKey,
+    channel:
+      params.channel ??
+      (storedRoute ? sessionDeliveryChannel(stored.entry) : undefined) ??
+      params.fallbackChannel ??
+      ctx.Surface ??
+      ctx.Provider,
+    chatType: storedRoute ? stored.entry?.chatType : normalizeChatType(ctx.ChatType),
+  });
 }
 
 export async function resolveSessionStoreLookup(
