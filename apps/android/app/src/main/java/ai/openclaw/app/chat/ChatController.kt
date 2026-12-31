@@ -92,6 +92,7 @@ internal const val SESSION_LIST_FETCH_LIMIT = 200
 internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
 private const val INPUT_CUSTODY_CAPABILITY = "chat-input-custody-v1"
+private const val MAX_RECEIPT_RECHECKS = 5
 internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
@@ -1171,6 +1172,8 @@ class ChatController internal constructor(
   private val outboxFlushRequested = AtomicBoolean(false)
   private val outboxBranchReconcileInFlight = AtomicBoolean(false)
   private val outboxBranchReconcileRequested = AtomicBoolean(false)
+  private val receiptRecheckScheduled = AtomicBoolean(false)
+  private val receiptRechecks = AtomicInteger()
   private val outboxBranchReconcileRetryScheduled = AtomicBoolean(false)
   private val queuedOutboxRechecks = ConcurrentHashMap.newKeySet<String>()
 
@@ -6757,6 +6760,18 @@ class ChatController internal constructor(
     }
   }
 
+  /** A few quick looks for an answer about to land. After that the Gateway's ticks and events wake the queue. */
+  private fun scheduleReceiptRecheck() {
+    val looks = receiptRechecks.get()
+    if (looks >= MAX_RECEIPT_RECHECKS || !receiptRecheckScheduled.compareAndSet(false, true)) return
+    scope.launch {
+      delay(recoveryHistoryRetryDelayMs shl looks)
+      receiptRechecks.compareAndSet(looks, looks + 1)
+      receiptRecheckScheduled.set(false)
+      if (_healthOk.value) requestOutboxFlush()
+    }
+  }
+
   private fun scheduleOutboxBranchReconciliationRetry() {
     if (!outboxBranchReconcileRetryScheduled.compareAndSet(false, true)) return
     scope.launch {
@@ -7003,6 +7018,7 @@ class ChatController internal constructor(
       changed = reconcileDurableSendsAgainstHistory(flushScope.gatewayId, history, branchScope.ownerAgentId) || changed
     }
     if (changed) {
+      receiptRechecks.set(0)
       publishOutbox()
       // A confirmed row may have been the head blocking queued successors in its session;
       // the level-triggered request makes the drain run another pass so released rows send.
@@ -7010,7 +7026,7 @@ class ChatController internal constructor(
     }
     val remaining = runCatching { commandOutbox.load(flushScope.gatewayId) }.getOrDefault(emptyList())
     if (remaining.any { it.status == ChatOutboxStatus.Accepted && it.outboxScope() in waiting && locallyOwnedOutboxRow(it.id) }) {
-      scheduleOutboxBranchReconciliationRetry()
+      scheduleReceiptRecheck()
     }
     return remaining.count { it.status == ChatOutboxStatus.Accepted && !locallyOwnedOutboxRow(it.id) }
   }
@@ -7057,7 +7073,7 @@ class ChatController internal constructor(
       }
       if (settleOnly) continue
       if (row.awaitingReceipt() && (row.id in history.pendingReceiptIds || row.id in history.pendingInputIds || row.id == inFlightRunId)) {
-        scheduleOutboxBranchReconciliationRetry()
+        scheduleReceiptRecheck()
       }
       if (row.status != ChatOutboxStatus.Accepted) continue
       if (locallyOwnedOutboxRow(row.id)) continue
@@ -7155,6 +7171,7 @@ class ChatController internal constructor(
     sentSessionId: String? = null,
   ): Int? =
     runCatchingCancellable {
+      receiptRechecks.set(0)
       commandOutbox.claimForSendingIfAttempt(item.id, item.attemptVersion, retryCount, lastError, dispatchEpoch, sentSessionId)
     }.getOrNull()
 
