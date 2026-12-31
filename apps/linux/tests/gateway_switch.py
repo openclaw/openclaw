@@ -1813,13 +1813,21 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         peer = applications / ".obsolete"
         obsolete.symlink_to(peer.name)
         peer.symlink_to(obsolete.name)
+        # Linux can still open the visible peer through 40 symlinks.
+        # One extra hop must not turn that same directory into an outage.
+        chain = [applications / "old-drive", applications / "peer"]
+        chain.extend(installed / f"hop-{i}" for i in range(39))
+        for link, next_hop in zip(chain, chain[1:] + [drive], strict=True):
+            link.symlink_to(next_hop)
+        if chain[0].is_dir() or not chain[1].samefile(drive):
+            raise RuntimeError("The directory aliases did not straddle the Linux symlink limit")
         menu_entry.rename(away)
         try:
             links.restart_for_registration()
         finally:
             away.rename(menu_entry)
         if cache.read_text() != f"[MIME Cache]\n{mime}={remaining.name};\n":
-            raise RuntimeError("A link loop kept the shared router hidden")
+            raise RuntimeError("A local alias kept the shared router hidden")
         for prefix in ("", "xfce-"):
             os.environ["XDG_MENU_PREFIX"] = prefix
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
@@ -1827,6 +1835,8 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         loop.unlink()
         obsolete.unlink()
         peer.unlink()
+        for link in chain:
+            link.unlink()
         # 1.1.3 stops at the quoted local copy. On 1.2.1 a file-only
         # sibling cannot bypass the name-only command to reach the system.
         (menu_child / quoted.name).rename(quoted)

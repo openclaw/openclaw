@@ -1198,10 +1198,15 @@ fn any_desktop_file(
 }
 
 #[cfg(target_os = "linux")]
-fn local_link_loop(dir: &Path, path: &Path) -> bool {
+fn visible_entry(name: &OsStr) -> bool {
+    // The shell globs for both *.desktop and */ omit dotfiles.
+    !name.as_encoded_bytes().starts_with(b".")
+}
+
+#[cfg(target_os = "linux")]
+fn covered_local_alias(dir: &Path, path: &Path) -> bool {
     // Linux follows at most 40 symlinks per lookup (path_resolution(7)).
-    // A loop or a 41st link among siblings cannot be fixed by reconnecting
-    // an external target. Hidden peers do not get their own directory visit.
+    // A chain of 41 local links cannot reach a directory on a returning drive.
     let mut link = path.to_owned();
     for _ in 0..=40 {
         let Ok(target) = link.read_link() else {
@@ -1214,10 +1219,12 @@ fn local_link_loop(dir: &Path, path: &Path) -> bool {
         if peer.parent() != Some(dir) {
             return false;
         }
-        link.set_file_name(name);
-        if link == path {
+        // A visible sibling gets its own check and may resolve with one
+        // fewer hop. Follow hidden peers only while they stay in this directory.
+        if visible_entry(name) {
             return true;
         }
+        link.set_file_name(name);
     }
     true
 }
@@ -1273,8 +1280,7 @@ fn walk_applications(
                 if count > 4096 {
                     return Ok(true);
                 }
-                // The shell globs for both *.desktop and */ omit dotfiles.
-                if item.file_name().as_encoded_bytes().starts_with(b".") {
+                if !visible_entry(&item.file_name()) {
                     continue;
                 }
                 let path = item.path();
@@ -1285,7 +1291,8 @@ fn walk_applications(
                         {
                             continue;
                         }
-                        if error.raw_os_error() == Some(libc::ELOOP) && local_link_loop(&dir, &path)
+                        if error.raw_os_error() == Some(libc::ELOOP)
+                            && covered_local_alias(&dir, &path)
                         {
                             continue;
                         }
