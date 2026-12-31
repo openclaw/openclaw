@@ -553,7 +553,16 @@ class ChatController internal constructor(
       subscriptionId = "android-chat",
       request = { gatewayId, method, params -> requestGatewayBound(gatewayId, method, params) },
       methodAdvertised = { method -> gatewayAdvertisesMethod(method) },
+      approvalsAllowed = {
+        val access = reactionAccess
+        access.role?.trim() == "operator" &&
+          (access.viewerId != null || access.scopes.any { it == "operator.approvals" || it == "operator.admin" })
+      },
+      onApprovalReplay = { onSessionApprovalReplay(it) },
     )
+
+  /** Receives approvals that were already pending when the open chat was subscribed. */
+  internal var onSessionApprovalReplay: (JsonObject) -> Unit = {}
 
   // Session-list keys are not always agent-qualified. Preserve the row's captured owner so
   // later gateway-default changes cannot retarget history, composer state, or sends.
@@ -8294,6 +8303,7 @@ class ChatController internal constructor(
       reactionAccess = reactionAccess.copy(viewerId = viewerId)
       _reactionViewerId.value = viewerId
     }
+    if (viewerId != null) scope.launch { sessionMessageSubscription.refreshApprovals() }
   }
 
   private fun publishReactionAccess() {

@@ -173,7 +173,7 @@ internal fun ChatInfoScreen(
   )
 
   if (contextOpen) ChatInfoContextSheet(viewModel, resolveChatContextUsage(sessionKey, mainSessionKey, sessions)) { contextOpen = false }
-  if (peopleOpen) ChatPeopleSheet(people, onDismiss = { peopleOpen = false })
+  if (peopleOpen) ChatSharingSheet(viewModel, ChatSharingPage.People, onDismiss = { peopleOpen = false })
   val context = LocalContext.current
   reviewDiff.visible?.let { opening ->
     key(opening) {

@@ -173,7 +173,6 @@ internal fun ChatScreen(
   onOpenChatInfo: (() -> Unit)? = null,
   onOpenAgents: () -> Unit = {},
   onOpenSideChat: (() -> Unit)? = null,
-  onShareChat: (() -> Unit)? = null,
 ) {
   val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
   val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
@@ -446,9 +445,7 @@ internal fun ChatScreen(
   val composerState = remember(viewModel) { viewModel.chatComposerState }
   val inputDrafts = composerState.textDrafts
   val chatPeople by viewModel.chatPeople.collectAsState()
-  var peopleOpen by remember(composerOwner) { mutableStateOf(false) }
   ChatPeoplePresence(viewModel, composerOwner, activeSession?.sessionId, visible = foreground && composerOwnerReady) { inputDrafts[composerOwner] }
-  if (peopleOpen) ChatPeopleSheet(chatPeople, onDismiss = { peopleOpen = false })
   val imagePickerOwnerCheckpoint =
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val filePickerOwnerCheckpoint =
@@ -546,6 +543,7 @@ internal fun ChatScreen(
     onDispose { pickers.forEach { it.dispose() } }
   }
   var detailsExpanded by rememberSaveable { mutableStateOf(false) }
+  var sharingPage by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSharingPage?>(null) }
   var composerFocus by remember(composerOwner, selectionGeneration) { mutableStateOf<ComposerFocus?>(null) }
 
   fun focusComposer(target: ComposerFocus) {
@@ -814,7 +812,7 @@ internal fun ChatScreen(
           chatPeople,
           onClick = {
             dismissDetails()
-            peopleOpen = true
+            sharingPage = ChatSharingPage.People
           },
         )
       },
@@ -832,7 +830,7 @@ internal fun ChatScreen(
             if (browserPresentation != null && composerOwnerReady) {
               add(item("browser", nativeString("Browser"), browserIcon) { viewModel.reopenChatBrowser(composerOwner) })
             }
-            onShareChat?.let { add(item("share", nativeString("Share chat"), shareIcon, action = it)) }
+            if (activeSession != null) add(item("share", nativeString("Share chat"), shareIcon) { sharingPage = ChatSharingPage.Invite })
             addAll(sessionItems)
           }
         },
@@ -1110,6 +1108,7 @@ internal fun ChatScreen(
         )
       }
       ChatWorkspaceNotice(viewModel, activeSession, activeSessionTitle, gatewayConnectionDisplay.isConnected, canWriteSessionSettings) { reviewedConflict = it }
+      if (chatPeople.waitingForOwner) ChatOwnerApprovalNotice()
       ChatTypingLine(chatPeople.typing)
       renameWarnings.forEach { (id, warning) ->
         ComposerWarning(warning) {
@@ -1534,6 +1533,7 @@ internal fun ChatScreen(
       )
     }
   }
+  sharingPage?.let { page -> ChatSharingSheet(viewModel, page, onDismiss = { sharingPage = null }) }
   reviewDiff.visible?.let { opening ->
     key(opening) {
       SessionDiffSheet(
