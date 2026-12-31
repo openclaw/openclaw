@@ -24,7 +24,10 @@ import type { SessionInfo, TuiSessionRow } from "./tui-types.js";
 export type TuiHistoryRequest = Pick<
   ChatHistoryParams,
   "sessionKey" | "agentId" | "limit" | "inputRunIds"
->;
+> & {
+  signal?: AbortSignal;
+  recovery?: boolean;
+};
 
 export type TuiChatAttachment = {
   type: "image";

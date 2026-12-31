@@ -100,6 +100,7 @@ it.each(["agent:research:main", "global"])(
       sessionKey: homeKey,
       agentId: "research",
       limit: 200,
+      signal: expect.any(AbortSignal),
     });
     expect(state).toMatchObject({ currentSessionKey: homeKey, currentSessionId: "legacy-home" });
   },

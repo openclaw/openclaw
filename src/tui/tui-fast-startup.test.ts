@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -73,6 +74,9 @@ vi.mock("./tui-process-terminal.js", async (importOriginal) => ({
     }
   },
 }));
+
+const connectGateway = vi.hoisted(() => vi.fn<() => Promise<TuiBackend>>());
+vi.mock("./gateway-chat.js", () => ({ GatewayChatClient: { connect: connectGateway } }));
 
 import { runTui } from "./tui.js";
 
@@ -215,6 +219,71 @@ describe("runTui progressive non-blocking startup", () => {
     term.emitInput("\u0004");
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
     expect(term.stopped).toBe(true);
+  });
+
+  it("keeps the launch non-send notice visible across recovery and sends the draft only on Return", async () => {
+    const snapshot = createDeferredCore<unknown>();
+    const loadHistory = vi
+      .fn<TuiBackend["loadHistory"]>()
+      .mockRejectedValueOnce(
+        new GatewayClientRequestTimeoutError({
+          method: "chat.history",
+          timeoutMs: 30_000,
+          requestSent: true,
+        }),
+      )
+      .mockImplementationOnce(() => snapshot.promise)
+      .mockResolvedValueOnce({
+        sessionId: "recovered",
+        messages: [
+          { role: "user", content: "draft during recovery" },
+          { role: "assistant", content: "draft received" },
+        ],
+      });
+    const ctrl = createControlledBackend({ loadHistory });
+    connectGateway.mockResolvedValueOnce(ctrl.backend);
+    const session = "agent:main:main";
+    const run = runTui({ config: {}, session, message: "withheld at launch" });
+    await vi.waitFor(() => expect(ctrl.backend.start).toHaveBeenCalledOnce());
+    const term = terminalRef.current!;
+    try {
+      ctrl.resolveAgents();
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => {
+        expect(term.renderedText()).toContain("initial message not sent");
+        expect(term.renderedText()).toContain("session history unavailable");
+      });
+      term.emitInput("draft during recovery");
+      await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
+      const before = term.writes.length;
+      snapshot.resolve({
+        sessionId: "recovered",
+        sessionInfo: { key: session, sessionId: "recovered" },
+        messages: [{ role: "assistant", content: "history recovered" }],
+      });
+      await vi.waitFor(() => {
+        const output = stripVTControlCharacters(term.writes.slice(before).join(""));
+        expect(output).toContain("history recovered");
+        expect(output).toContain("initial message not sent");
+        expect(term.renderedText()).toContain("draft during recovery");
+      });
+      expect(ctrl.sendChat).not.toHaveBeenCalled();
+      term.emitInput("\r");
+      await vi.waitFor(() =>
+        expect(ctrl.sendChat).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionKey: session, message: "draft during recovery" }),
+        ),
+      );
+      await vi.waitFor(() => expect(term.renderedText()).toContain("draft received"));
+      expect(loadHistory).toHaveBeenCalledTimes(3);
+      expect(loadHistory.mock.calls[2]?.[0].recovery).toBeUndefined();
+      expect(ctrl.sendChat).toHaveBeenCalledOnce();
+    } finally {
+      term.emitInput("\u0003");
+      term.emitInput("\u0003");
+      await run;
+    }
   });
 
   it("queues a prompt submitted while connecting/hydrating and sends it once after history loads", async () => {

@@ -407,6 +407,38 @@ describe("GatewayChatClient", () => {
     }
   });
 
+  it("attempts a scheduled history read once without sending recovery controls to the Gateway", async () => {
+    const { request, client } = mockClient();
+    const error = startupError("history unavailable", { method: "chat.history" });
+    request.mockRejectedValueOnce(error);
+    const controller = new AbortController();
+    await expect(
+      client.loadHistory({ sessionKey: "main", signal: controller.signal, recovery: true }),
+    ).rejects.toBe(error);
+    expectRequests(request, [
+      "chat.history",
+      { sessionKey: "main" },
+      { signal: expect.any(AbortSignal) },
+    ]);
+    const signal = request.mock.calls[0]?.[2]?.signal;
+    expect(signal?.aborted).toBe(false);
+    controller.abort();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("stops startup polling when a selected history read is superseded", async () => {
+    vi.useFakeTimers();
+    const { request, client } = mockClient();
+    request.mockRejectedValueOnce(startupError("history unavailable", { method: "chat.history" }));
+    const controller = new AbortController();
+    const result = client.loadHistory({ sessionKey: "main", signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it("retries startup-unavailable history only while the backend is active", async () => {
     vi.useFakeTimers();
 
@@ -467,7 +499,7 @@ describe("GatewayChatClient", () => {
         expect.objectContaining({ ...scope, message: "hello", idempotencyKey: runId }),
         writeOptions,
       ],
-      ["chat.history", { ...scope, limit: 50 }],
+      ["chat.history", { ...scope, limit: 50 }, { signal: expect.any(AbortSignal) }],
       ["chat.abort", { ...scope, runId }],
       ["models.list", { agentId: "work" }],
     );
@@ -495,10 +527,15 @@ describe("GatewayChatClient", () => {
     ).resolves.toMatchObject({ sessionId: "session-1", messages: [full, short] });
     expectRequests(
       request,
-      ["chat.history", { sessionKey: "agent:main:long", limit: 50 }],
+      [
+        "chat.history",
+        { sessionKey: "agent:main:long", limit: 50 },
+        { signal: expect.any(AbortSignal) },
+      ],
       [
         "chat.message.get",
         { sessionKey: "agent:main:long", sessionId: "session-1", messageId: "msg-long" },
+        { signal: expect.any(AbortSignal) },
       ],
     );
   });

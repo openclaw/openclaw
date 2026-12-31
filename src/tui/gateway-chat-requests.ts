@@ -31,6 +31,13 @@ function isRetryableStartupUnavailable(err: unknown): err is GatewayClientReques
   return typeof detailMethod !== "string" || detailMethod === "chat.history";
 }
 
+export function historyRetryAfterMs(err: unknown): number | undefined {
+  if (err instanceof GatewayClientRequestTimeoutError && err.method === "chat.history") {
+    return 0;
+  }
+  return isRetryableStartupUnavailable(err) ? (err.retryAfterMs ?? 0) : undefined;
+}
+
 function resolveStartupRetryDelayMs(err: GatewayClientRequestError): number {
   const retryAfterMs =
     typeof err.retryAfterMs === "number" ? err.retryAfterMs : STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS;
@@ -152,33 +159,38 @@ export class GatewayChatRequests {
     }
   }
 
-  async loadHistory(opts: TuiHistoryRequest) {
-    const history = await this.requestHistory(opts);
+  async loadHistory({ signal: caller, recovery, ...opts }: TuiHistoryRequest) {
+    const signal = caller ? AbortSignal.any([this.signal, caller]) : this.signal;
+    const history = await this.requestHistory(opts, signal, recovery);
     const sessionId = readStringField(asOptionalRecord(history), "sessionId");
     return await loadFullTextForCappedHistory(
       history,
       async (messageId) =>
-        await this.client.request("chat.message.get", {
-          sessionKey: opts.sessionKey,
-          ...(opts.agentId ? { agentId: opts.agentId } : {}),
-          ...(sessionId ? { sessionId } : {}),
-          messageId,
-        }),
-      this.signal,
+        await this.client.request(
+          "chat.message.get",
+          {
+            sessionKey: opts.sessionKey,
+            ...(opts.agentId ? { agentId: opts.agentId } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            messageId,
+          },
+          { signal },
+        ),
+      signal,
     );
   }
 
-  private async requestHistory(opts: TuiHistoryRequest) {
+  private async requestHistory(opts: TuiHistoryRequest, signal: AbortSignal, recovery?: boolean) {
     const deadline = performance.now() + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
     for (;;) {
-      this.signal.throwIfAborted();
+      signal.throwIfAborted();
       try {
-        return await this.client.request("chat.history", opts);
+        return await this.client.request("chat.history", opts, { signal });
       } catch (err) {
-        if (performance.now() >= deadline || !isRetryableStartupUnavailable(err)) {
+        if (recovery || performance.now() >= deadline || !isRetryableStartupUnavailable(err)) {
           throw err;
         }
-        await sleep(resolveStartupRetryDelayMs(err), this.signal);
+        await sleep(resolveStartupRetryDelayMs(err), signal);
       }
     }
   }

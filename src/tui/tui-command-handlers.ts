@@ -175,6 +175,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   };
 
   const autoMessage = opts.message?.trim();
+  const recordInitialFailure =
+    context.addConnectionNotice ?? ((text: string) => chatLog.addSystem(text));
   let launchAfterTransition: (() => Promise<void>) | undefined;
   const sendInitialMessage = async (options?: {
     history?: Promise<TuiHistoryLoadResult>;
@@ -195,7 +197,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         (target && !matchesTuiSessionSelection(state, target)) ||
         resolveMessageAdmission(autoMessage).status === "blocked"
       ) {
-        chatLog.addSystem("initial message not sent — retry it after the session is ready");
+        recordInitialFailure("initial message not sent — retry it after the session is ready");
       } else {
         await sendMessage(autoMessage, opts.initialMessageTimeoutMs, undefined, []);
       }

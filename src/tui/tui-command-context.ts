@@ -10,6 +10,7 @@ import type { TuiOptions, TuiResult, TuiStateAccess } from "./tui-types.js";
 export type CommandHandlerContext = {
   client: TuiBackend;
   chatLog: ChatLog;
+  addConnectionNotice?: (text: string) => void;
   tui: TUI;
   opts: TuiOptions;
   state: TuiStateAccess;

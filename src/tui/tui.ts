@@ -1301,13 +1301,14 @@ async function runConfiguredTui(
     lastActivityStatus = state.activityStatus;
   };
 
+  let historyStatus: string | undefined;
   const setConnectionStatus = (text: string, ttlMs?: number) => {
     state.connectionStatus = sanitizeRenderableLine(text);
     renderStatus();
     stopStatusTimeout();
     if (!exitRequested && ttlMs) {
       state.statusTimeout = setTimeout(() => {
-        state.connectionStatus = state.isConnected ? readyStatus : stoppedStatus;
+        state.connectionStatus = state.isConnected ? (historyStatus ?? readyStatus) : stoppedStatus;
         renderStatus();
       }, ttlMs);
     }
@@ -1461,6 +1462,7 @@ async function runConfiguredTui(
     btw,
     tui,
     opts,
+    localMode: isLocalMode,
     state,
     agentNames,
     initialSessionInput,
@@ -1482,19 +1484,24 @@ async function runConfiguredTui(
       updateHeaderAndEditor();
       updateFooter();
       tui.requestRender();
-      void history?.then(busyQueue.schedule);
       return sendInitialMessage({ history });
     },
-    onHistoryLoaded: () => {
-      if (state.connectionStatus.startsWith("session history unavailable")) {
-        setConnectionStatus(readyStatus, 4000);
+    onHistoryStateChange: (phase) => {
+      const wasBlocked = historyStatus !== undefined;
+      if (phase === "ready") {
+        historyStatus = undefined;
+        restoreConnectionNotices();
+        busyQueue.schedule();
+      } else {
+        historyStatus = {
+          loading: "loading session history",
+          retrying: "session history unavailable — retrying",
+          unavailable: "session history unavailable",
+        }[phase];
       }
-    },
-    onHistoryRetrying: () => {
-      setConnectionStatus("session history unavailable — retrying");
-    },
-    onHistoryRetryFailed: () => {
-      setConnectionStatus("session history unavailable");
+      if (state.isConnected && (wasBlocked || historyStatus)) {
+        setConnectionStatus(historyStatus ?? readyStatus);
+      }
     },
   });
   const {
@@ -1504,16 +1511,20 @@ async function runConfiguredTui(
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory: loadHistorySnapshot,
-    cancelHistoryRetry,
+    cancelHistoryLoad,
     setSession,
     abortActive,
   } = sessionActions;
-  const loadHistory = async (reason?: "reset" | "reconnect" | "toggle-thinking") => {
+  const loadHistory = async (
+    reason?: "reset" | "reconnect" | "toggle-thinking",
+    recovery = false,
+  ) => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
     const result = await loadHistorySnapshot({
       preserveBtw: reason !== "reset" && (screenReader || reason !== undefined),
-      retry: () => loadHistory(reason),
+      recovery,
+      retry: () => loadHistory(reason, true),
     });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
@@ -1522,7 +1533,6 @@ async function runConfiguredTui(
       if (reason === "reconnect" && recoveredRunId && recoveredRunId === state.activeChatRunId) {
         reconnectStreamingWatchdog(result.runOutcome);
       }
-      restoreConnectionNotices();
       tui.requestRender();
     }
     return result;
@@ -2027,6 +2037,7 @@ async function runConfiguredTui(
       return;
     }
     exitRequested = true;
+    cancelHistoryLoad();
     osc5522Clipboard.dispose();
     startupSubmitQueue.cancel();
     btw.clearRunIds();
@@ -2086,6 +2097,7 @@ async function runConfiguredTui(
   } = createCommandHandlers({
     client,
     chatLog,
+    addConnectionNotice,
     tui,
     opts: { ...opts, local: isLocalMode },
     state,
@@ -2455,6 +2467,8 @@ async function runConfiguredTui(
       return;
     }
     const connectedGeneration = ++connectionGeneration;
+    cancelHistoryLoad();
+    historyStatus = undefined;
     const isCurrent = () => isCurrentConnection(connectedGeneration);
     const clearStartupActivity = () => {
       if (state.activityStatus === "starting up") {
@@ -2538,17 +2552,8 @@ async function runConfiguredTui(
       if (reconnected) {
         addConnectionNotice("gateway reconnected after transport loss");
       }
-      if (historyResult && !historyResult.loaded && !state.historyLoaded) {
-        if (
-          !historyResult.superseded ||
-          !state.connectionStatus.startsWith("session history unavailable")
-        ) {
-          setConnectionStatus(
-            historyResult.retrying
-              ? "session history unavailable — retrying"
-              : "session history unavailable",
-          );
-        }
+      if (historyStatus) {
+        setConnectionStatus(historyStatus);
       } else {
         setConnectionStatus(
           isLocalMode ? "local ready" : reconnected ? "gateway reconnected" : "gateway connected",
@@ -2625,7 +2630,8 @@ async function runConfiguredTui(
       chatLog.retireAssistantDisplay(runId, text);
     }
     state.historyLoaded = false;
-    cancelHistoryRetry();
+    cancelHistoryLoad();
+    historyStatus = undefined;
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
     dynamicSlashCommandsInFlightKey = null;

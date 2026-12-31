@@ -9,11 +9,18 @@ export async function readTuiSessionHistory(params: {
   homeSessionKey: string;
   limit: number;
   pendingRunId?: string;
+  signal: AbortSignal;
+  recovery: boolean;
   isCurrent: () => boolean;
 }): Promise<{ history: unknown; legacyHistoryKey?: string } | undefined> {
   const { client, sessionKey, agentId, homeSessionKey, limit, isCurrent } = params;
   const parsed = parseAgentSessionKey(sessionKey);
-  const options = { limit, ...(params.pendingRunId ? { inputRunIds: [params.pendingRunId] } : {}) };
+  const options = {
+    limit,
+    signal: params.signal,
+    ...(params.recovery ? { recovery: true } : {}),
+    ...(params.pendingRunId ? { inputRunIds: [params.pendingRunId] } : {}),
+  };
   let history = await client.loadHistory({
     sessionKey,
     ...(!parsed ? { agentId } : {}),
