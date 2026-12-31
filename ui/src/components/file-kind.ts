@@ -8,6 +8,8 @@ type FileKind =
   | "data"
   | "shell"
   | "image"
+  | "model"
+  | "circuit"
   | "code"
   | "file";
 
@@ -27,6 +29,8 @@ const FILE_EXTENSIONS_BY_KIND: ReadonlyArray<readonly [FileKind, readonly string
     ["cfg", "conf", "ini", "json", "jsonc", "lock", "plist", "proto", "toml", "xml", "yaml", "yml"],
   ],
   ["image", ["avif", "gif", "ico", "jpeg", "jpg", "png", "svg", "webp"]],
+  ["model", ["glb", "obj", "step", "stl", "stp"]],
+  ["circuit", ["kicad_pcb", "kicad_sch"]],
   ["markdown", ["markdown", "md", "mdx"]],
   ["shell", ["bash", "fish", "sh", "zsh"]],
   [
