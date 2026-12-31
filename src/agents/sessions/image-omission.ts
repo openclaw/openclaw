@@ -3,7 +3,7 @@ import {
   type ImageOmission,
   omitMessageImages,
 } from "../../../packages/agent-core/src/harness/session/image-omission.js";
-import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import { isCompletedModelReply } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   isImageMediaFact,
@@ -60,12 +60,7 @@ export function planImageOmissions(
   excessBytes: number,
 ): ImageOmission[] | undefined {
   const seenEnd = entries.findLastIndex(
-    (entry) =>
-      entry.type === "message" &&
-      entry.message.role === "assistant" &&
-      !isTranscriptArtifactProvider(entry.message.provider) &&
-      entry.message.stopReason !== "error" &&
-      entry.message.stopReason !== "aborted",
+    (entry) => entry.type === "message" && isCompletedModelReply(entry.message),
   );
   const omissions: ImageOmission[] = [];
   let remaining = excessBytes;

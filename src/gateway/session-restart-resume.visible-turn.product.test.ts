@@ -2,12 +2,17 @@ import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { loadExactSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { respond } from "./gateway.sessions-send-provenance.provider-test-support.js";
@@ -83,6 +88,34 @@ it(
     withOpenClawTestState(kernelGatewayTestStateOptions("visible-child-twice"), async () => {
       const reached = [createDeferred(), createDeferred()];
       let round = 0;
+      const links: Array<string | undefined> = [];
+      const exported = new Map<string, string>();
+      const traceId = "a".repeat(32);
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          resolveTraceContext(trace, purpose) {
+            const spanId = trace.spanId && exported.get(trace.spanId);
+            return spanId
+              ? { traceId, spanId, traceFlags: "01", exportEligible: purpose === "restart" }
+              : undefined;
+          },
+        }),
+      );
+      onTestFinished(
+        onTrustedInternalDiagnosticEvent(
+          (event, _metadata, data) => {
+            if (
+              event.type === "harness.run.started" &&
+              event.trace?.spanId &&
+              event.sessionKey !== parent
+            ) {
+              links.push(data.restartTraceparent);
+              exported.set(event.trace.spanId, String(links.length).repeat(16));
+            }
+          },
+          { include: ["harness.run.started"] },
+        ),
+      );
       const { fixture, requests } = createTurnFixture(
         "visible-child-twice",
         ({ chat, turn, toolOutput }, response) => {
@@ -126,6 +159,12 @@ it(
             { timeout: 30_000 },
           );
           expect(fixture.errors).toEqual([]);
+          await waitForDiagnosticEventsDrained();
+          expect(links).toEqual([
+            undefined,
+            `00-${traceId}-1111111111111111-01`,
+            `00-${traceId}-2222222222222222-01`,
+          ]);
         },
         () => fixture.close(),
       );
