@@ -72,6 +72,7 @@ function createStartupPhaseTrace(intervalMs = 15_000) {
   const startedAt = performance.now();
   const phases: StartupPhase[] = [];
   let pending: { phase: string; since: number } | undefined;
+  let failed: { phase: string; forMs: number } | undefined;
   let ticker: ReturnType<typeof setInterval> | undefined;
   const stopTicker = () => {
     if (ticker) {
@@ -79,6 +80,10 @@ function createStartupPhaseTrace(intervalMs = 15_000) {
     }
     ticker = undefined;
   };
+  const current = () =>
+    pending
+      ? { phase: pending.phase, forMs: Math.round(performance.now() - pending.since) }
+      : undefined;
   return {
     phase(phase: string) {
       stopTicker();
@@ -95,13 +100,17 @@ function createStartupPhaseTrace(intervalMs = 15_000) {
       }, intervalMs);
       ticker.unref();
     },
-    reportPendingPhase() {
+    markFailed() {
+      failed ??= current();
+    },
+    reportFailedPhase() {
       stopTicker();
+      const failure = failed ?? current();
       console.error("Provider settings startup phases", {
         phases,
         elapsedMs: Math.round(performance.now() - startedAt),
-        pendingPhase: pending?.phase ?? null,
-        pendingForMs: pending ? Math.round(performance.now() - pending.since) : null,
+        failedPhase: failure?.phase ?? null,
+        failedAfterMs: failure?.forMs ?? null,
       });
     },
     stop: stopTicker,
@@ -117,7 +126,8 @@ it(
   ({ signal }) =>
     startupFixture.run(async () => {
       const trace = createStartupPhaseTrace();
-      onTestFailed(() => trace.reportPendingPhase());
+      signal.addEventListener("abort", () => trace.markFailed(), { once: true });
+      onTestFailed(() => trace.reportFailedPhase());
       onTestFinished(() => trace.stop());
       const token = "provider-overlay-startup-token";
       trace.phase("create-isolated-state");
@@ -163,6 +173,9 @@ it(
         const readiness = await fetch(`http://127.0.0.1:${port}/readyz`);
         expect(readiness.status).toBe(200);
         await expect(readiness.json()).resolves.toMatchObject({ ready: true });
+      } catch (error) {
+        trace.markFailed();
+        throw error;
       } finally {
         trace.phase("gateway-close");
         await server?.close({ reason: "provider overlay startup test complete" });
