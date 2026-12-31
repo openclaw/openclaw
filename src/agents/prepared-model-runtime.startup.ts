@@ -55,8 +55,6 @@ export class PreparedModelRuntimeStartup {
       settling,
     );
     if (current && event !== "stage" && this.host.replacement.degraded) {
-      // Grace can start empty. A terminal failure must reject the pending metadata
-      // read with its original error when there is no healthy owner to publish.
       if (!ready.length && (event === "profile-failed" || settling)) {
         return false;
       }

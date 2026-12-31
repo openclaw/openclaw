@@ -32,6 +32,7 @@ import * as gatewayResourceProfile from "../infra/gateway-resource-profile.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import {
+  failsAgentDatabaseReadiness,
   readAgentDatabaseAdmissionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
@@ -200,7 +201,7 @@ async function withDeferredAgents(
   });
 }
 
-it.for(["complete", "shutdown", "shutdown prelude"] as const)(
+it.for(["complete", "timeout", "shutdown", "shutdown prelude"] as const)(
   "keeps deferred admission pending beyond the ordinary model deadline until %s",
   async (outcome, { signal }) => {
     const agentId = "worker";
@@ -252,6 +253,19 @@ it.for(["complete", "shutdown", "shutdown prelude"] as const)(
           expect(
             getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, config())),
           ).toBeDefined();
+        } else if (outcome === "timeout") {
+          await vi.advanceTimersByTimeAsync(480_000);
+          await withinTest(Promise.allSettled(prepared), signal);
+          const refusal = readAgentDatabaseAdmissionRefusal(agentId, { env });
+          expect(refusal?.code).toBe("agent-database-inspection-failed");
+          expect(refusal && failsAgentDatabaseReadiness(config(), refusal)).toBe(true);
+          expect(
+            getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, config())),
+          ).toBeUndefined();
+          expect(getPreparedModelRuntimeStartupStatus()).toEqual({
+            degraded: false,
+            pendingAgents: [],
+          });
         } else {
           cancelPreparedModelRuntimeRefresh();
           await stop();
