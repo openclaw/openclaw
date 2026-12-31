@@ -123,12 +123,10 @@ export function resolveChannelMediaLimit(params: {
     };
   }
   const channelKey = `channels.${channel}.mediaMaxMb`;
-  const declared =
+  const platformBytes =
     params.direction === "outbound"
-      ? resolveChannelPluginRegistration(channel, { loadedOnly: true })?.plugin.capabilities
-          .mediaMaxMb?.outbound
-      : getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb?.inbound;
-  const platformBytes = mbToBytes(typeof declared === "number" ? declared : undefined);
+      ? undefined
+      : mbToBytes(getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb?.inbound);
   if (platformBytes !== undefined) {
     return { ...base, maxBytes: platformBytes, source: "platform", configKey: channelKey };
   }
@@ -176,7 +174,6 @@ export function resolveOutboundMediaMaxBytes(params: {
   const limitMb =
     resolveChannelAccountMediaMaxMb(params) ??
     params.cfg.agents?.defaults?.mediaMaxMb ??
-    (typeof declared === "number" ? declared : undefined) ??
     (channel === "telegram" ? TELEGRAM_DEFAULT_MEDIA_MAX_MB : undefined);
   return typeof limitMb === "number" && Number.isFinite(limitMb) && limitMb > 0
     ? Math.floor(limitMb * MB)

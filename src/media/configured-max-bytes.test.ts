@@ -47,30 +47,26 @@ describe("outbound routed account media limits", () => {
     },
   );
 
-  it.each([16, "media-kind"] as const)(
-    "uses the declared outbound policy %s after overrides",
-    (outbound) => {
-      const plugin = createChannelTestPluginBase({
-        id: "roomchat",
-        capabilities: { chatTypes: ["direct"], mediaMaxMb: { inbound: 1024, outbound } },
-      });
-      setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]),
-      );
-      expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "roomchat" })).toBe(
-        outbound === "media-kind" ? undefined : 16 * MB,
-      );
-      expect(
-        resolveOutboundMediaMaxBytes({
-          cfg: { agents: { defaults: { mediaMaxMb: 8 } } },
-          channel: "roomchat",
-        }),
-      ).toBe(8 * MB);
-      expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" }).maxBytes).toBe(1024 * MB);
-      expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "telegram" })).toBe(100 * MB);
-      expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "discord" })).toBe(5 * MB);
-    },
-  );
+  it("uses the declared media-kind outbound policy after overrides", () => {
+    const plugin = createChannelTestPluginBase({
+      id: "roomchat",
+      capabilities: {
+        chatTypes: ["direct"],
+        mediaMaxMb: { inbound: 1024, outbound: "media-kind" },
+      },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]));
+    expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "roomchat" })).toBeUndefined();
+    expect(
+      resolveOutboundMediaMaxBytes({
+        cfg: { agents: { defaults: { mediaMaxMb: 8 } } },
+        channel: "roomchat",
+      }),
+    ).toBe(8 * MB);
+    expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" }).maxBytes).toBe(1024 * MB);
+    expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "telegram" })).toBe(100 * MB);
+    expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "discord" })).toBe(5 * MB);
+  });
 });
 
 function configWithMediaMaxMb(mediaMaxMb: number): OpenClawConfig {

@@ -240,7 +240,7 @@ With `requireMention: true`, a captionless clip passes the gate when its transcr
 
 ### Inbound attachments
 
-Files download into the media store using the bot token. Failed downloads leave a placeholder; message processing continues.
+Files are downloaded with the bot token into the media store. If a download fails, the message is still processed with a file placeholder.
 
 The per-file cap is the first value set of `channels.slack.accounts.<id>.mediaMaxMb`, `channels.slack.mediaMaxMb`, `agents.defaults.mediaMaxMb`, then Slack's 1 GB file limit.
 
