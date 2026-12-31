@@ -130,7 +130,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
   let tools = new Float64Array(toolCapacity);
   const touchedDays = new TouchedSet();
   const touchedModels = new TouchedSet();
-  const repeated = new Map<number, Set<number>>();
+  const uncertain = new Map<number, Set<number>>();
   let touchedDayModels = new TouchedSet();
   const touchedTools = new TouchedSet();
   const extraTotals = new Float64Array(TOTALS_WIDTH);
@@ -193,11 +193,11 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
     return (missing ??= { days: new Map(), models: new Map() });
   }
 
-  function recordCalls(model: number, day: number, calls: number) {
-    if (calls > 1 && ids.models[model]!.some((id) => id === null || id === "unknown")) {
-      const dates = repeated.get(model) ?? new Set<number>();
+  function recordUncertainty(model: number, day: number, multiple: boolean) {
+    if (multiple && ids.models[model]!.some((id) => id === null || id === "unknown")) {
+      const dates = uncertain.get(model) ?? new Set<number>();
       dates.add(day);
-      repeated.set(model, dates);
+      uncertain.set(model, dates);
     }
   }
 
@@ -219,6 +219,17 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
     const modelIds = readColumn(block, TABLE_OFFSETS[MODELS]! + 1, length, scratch.columns[1]!);
     const owned = readColumn(block, TABLE_OFFSETS[MODELS]! + 3, length, scratch.columns[2]!);
     const calls = readColumn(block, TABLE_OFFSETS[MODELS]! + 2, length, scratch.columns[3]!);
+    const dictionaryUses = block.models.some(
+      ([provider, model]) =>
+        provider === null || model === null || provider === "unknown" || model === "unknown",
+    )
+      ? new Uint32Array(block.models.length)
+      : undefined;
+    if (dictionaryUses) {
+      for (const id of modelIds.subarray(0, length)) {
+        dictionaryUses[id] = dictionaryUses[id]! + 1;
+      }
+    }
     quarterModel.fill(-1, 0, rows);
     quarterModelDay.fill(-1, 0, rows);
     let ownedCount = 0;
@@ -233,7 +244,9 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         key = day * modelCapacity + model;
         touchedModels.add(model);
         touchedDayModels.add(key);
-        recordCalls(model, day, calls[index]!);
+        if (dictionaryUses) {
+          recordUncertainty(model, day, calls[index]! > 1 || dictionaryUses[modelIds[index]!]! > 1);
+        }
       }
       modelSlot[index] = model;
       modelDaySlot[index] = key;
@@ -505,7 +518,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         const id = ids.model(model.provider || null, model.model || null);
         reserve();
         touchedModels.add(id);
-        recordCalls(id, day ?? -1, model.calls);
+        recordUncertainty(id, day ?? -1, model.calls > 1);
         const modelBase = id * MODEL_WIDTH;
         models[modelBase + MODEL_COUNT] = models[modelBase + MODEL_COUNT]! + model.calls;
         for (const [field, column] of TOTAL_COLUMNS.entries()) {
@@ -579,7 +592,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         const id = ids.model(entry.provider ?? null, entry.model ?? null);
         reserve();
         touchedModels.add(id);
-        recordCalls(id, -1, entry.count);
+        recordUncertainty(id, -1, entry.count > 1);
         const base = id * MODEL_WIDTH;
         models[base + MODEL_COUNT] = models[base + MODEL_COUNT]! + entry.count;
         for (const [index, field] of TOTAL_FIELDS.entries()) {
@@ -698,7 +711,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         values[cursor + 1] = batch.intern(name);
         values[cursor + 2] = models[offset + MODEL_COUNT]!;
         values.set(models.subarray(offset, offset + TOTALS_WIDTH), cursor + 3);
-        values[cursor + ROW.MODEL_WIDTH - 1] = repeated.has(model) ? 0 : 1;
+        values[cursor + ROW.MODEL_WIDTH - 1] = uncertain.has(model) ? 1 : 0;
         cursor += ROW.MODEL_WIDTH;
       }
       for (const tool of toolOrder) {
@@ -715,9 +728,11 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         values[cursor + 3] = dayModels[offset]!;
         values[cursor + 4] = dayModels[offset + 1]!;
         values[cursor + 5] = dayModels[offset + 2]!;
-        values[cursor + 6] = repeated.get(key % modelCapacity)?.has(Math.floor(key / modelCapacity))
-          ? 0
-          : 1;
+        values[cursor + 6] = uncertain
+          .get(key % modelCapacity)
+          ?.has(Math.floor(key / modelCapacity))
+          ? 1
+          : 0;
         cursor += ROW.DAY_MODEL_WIDTH;
       }
       if (quarters > 0) {
@@ -754,7 +769,7 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       }
       touchedDays.clear();
       touchedModels.clear();
-      repeated.clear();
+      uncertain.clear();
       touchedDayModels.clear();
       touchedTools.clear();
       ids = createIds();

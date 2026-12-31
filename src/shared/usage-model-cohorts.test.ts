@@ -10,7 +10,15 @@ import {
   type UsageOverviewReportInput,
 } from "../infra/session-cost-usage-overview-report.js";
 import { createUsageOverviewFold } from "../infra/session-cost-usage-quarters-fold.js";
-import { createUsageQuarterRange } from "../infra/session-cost-usage-quarters.js";
+import {
+  createUsageQuarterRange,
+  encodeUsageCostQuarters,
+  decodeUsageCostQuarters,
+} from "../infra/session-cost-usage-quarters.js";
+import {
+  createSessionUsageRollupData,
+  appendSessionUsageRollupContribution,
+} from "../infra/session-cost-usage-rollup.js";
 import { createEmptyCostUsageTotals } from "../infra/session-cost-usage-totals.js";
 import type { SessionCostSummary, UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageCalendar } from "./usage-calendar.js";
@@ -26,6 +34,55 @@ import type { SessionUsageEntry, UsageOverviewOptions } from "./usage-types.js";
 
 const utc: UsageDailyBucket = { mode: "utc-offset", utcOffsetMinutes: 0 };
 const date = "2026-08-01";
+
+it("verifies a shared monthly dictionary label even if only the second quarter is selected", () => {
+  const month = createSessionUsageRollupData();
+  for (const [day, tokens] of [
+    [1, 80],
+    [2, 20],
+  ] as const) {
+    appendSessionUsageRollupContribution(month, {
+      timestamp: Date.UTC(2026, 7, day),
+      provider: "cloud",
+      toolNames: [],
+      toolResultCounts: { total: 0, errors: 0 },
+      usageTotals: { ...createEmptyCostUsageTotals(), input: tokens, totalTokens: tokens },
+    });
+  }
+  const encoded = encodeUsageCostQuarters(date, month);
+  const block = decodeUsageCostQuarters(date, encoded.valueJson, encoded.blob)!;
+  expect(block.models).toEqual([["cloud", null]]);
+  const fold = createUsageOverviewFold(
+    createUsageQuarterRange({ calendar: createUsageCalendar(utc), startMs: Date.UTC(2026, 7, 2) }),
+  );
+  fold.addInstance({ computedAt: 1 });
+  fold.addBlock(block);
+  const builder = createUsageOverviewBatchBuilder();
+  fold.finishInto(builder);
+  const input = {
+    packed: [{ batch: builder.finish(), refreshing: false }],
+    rows: [
+      { key: "example", agentId: "main", creatorKey: "A", usage: null, usageRef: [0, 0] as const },
+    ],
+    dayBucket: utc,
+  };
+  for (const model of [null, "unknown"]) {
+    const outcome = runUsageOverviewTask({
+      kind: "report",
+      input: {
+        ...input,
+        options: { selectedDays: ["2026-08-02"], creatorModel: { provider: "cloud", model } },
+      },
+    });
+    expect(outcome).toMatchObject({
+      kind: "report",
+      value: {
+        creatorModelChecks: [{ key: "example", calls: 1, possibleTokens: 20 }],
+        overview: { creatorModelUsage: { rows: [] } },
+      },
+    });
+  }
+});
 const timestamp = Date.parse(`${date}T12:00:00Z`);
 
 function row(

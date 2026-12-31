@@ -386,6 +386,54 @@ it("keeps legacy report grouping while creator selection counts exact model iden
   }
 });
 
+it.each([false, true])(
+  "keeps complementary missing fields tied to one recorded identity (reversed: %s)",
+  (reversed) => {
+    const records = [
+      { provider: undefined, model: "unknown", count: 1, totals: usage({ totalTokens: 80 }) },
+      { provider: "unknown", model: undefined, count: 1, totals: usage({ totalTokens: 20 }) },
+    ];
+    const modelUsage = reversed ? records.toReversed() : records;
+    const dailyModelUsage = modelUsage.map(({ provider, model, count, totals }) => ({
+      date: "2026-03-12",
+      provider,
+      model,
+      count,
+      tokens: totals.totalTokens,
+      cost: 0,
+    }));
+    const measured = usage({ modelUsage, dailyModelUsage, totalTokens: 100 });
+    const family = createSessionCostSummaryAccumulator({
+      sessionId: "example",
+      sessionFile: "example.jsonl",
+    });
+    family.add(measured);
+    const summary = family.finish();
+    const ordinary = overview([{ key: "example", creatorKey: "A", usage: measured }]);
+    for (const group of [
+      summary.modelUsage,
+      summary.dailyModelUsage,
+      ordinary.aggregates.byModel,
+      ordinary.aggregates.modelDaily,
+    ]) {
+      expect(group).toHaveLength(1);
+      const entry = group?.[0];
+      expect([entry?.provider, entry?.model]).toEqual([
+        modelUsage[0]!.provider,
+        modelUsage[0]!.model,
+      ]);
+    }
+    for (const row of records) {
+      const result = overview([{ key: "example", creatorKey: "A", usage: measured }], {
+        creatorModel: { provider: row.provider ?? null, model: row.model ?? null },
+      });
+      expect(result.overview.creatorModelUsage?.rows).toEqual([
+        { key: "A", tokens: row.totals.totalTokens },
+      ]);
+    }
+  },
+);
+
 it("keeps conclusive filtered counts and queues only ambiguous sessions for verification", () => {
   const rows = Array.from({ length: 2001 }, (_, index) => ({
     key: String(index),

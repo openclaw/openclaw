@@ -448,7 +448,7 @@ function creatorModelUsage(
   const tokensByCreator = new Map<string, number>();
   for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, agentId, key } of rows) {
     const entries = days.size ? usage?.dailyModelUsage : usage?.modelUsage;
-    const count = countCreatorModelTokens(entries ?? [], pair, days, usage?.singleCallGroups);
+    const count = countCreatorModelTokens(entries ?? [], pair, days, usage?.uncertainModels);
     if (count.needsCheck) {
       checks.push({
         creatorKey,

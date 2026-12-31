@@ -126,8 +126,12 @@ export function mergeUsageModelMetadata(
   target: Pick<SessionModelUsage, "provider" | "model">,
   source: Pick<SessionModelUsage, "provider" | "model">,
 ) {
-  target.provider ??= source.provider;
-  target.model ??= source.model;
+  const fields = (row: typeof target) =>
+    Number(row.provider !== undefined) + Number(row.model !== undefined);
+  if (fields(source) > fields(target)) {
+    target.provider = source.provider;
+    target.model = source.model;
+  }
 }
 
 function mergeModelUsage(

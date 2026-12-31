@@ -536,6 +536,7 @@ it.each(["separate", "same", "tie", "repeated"] as const)(
           { key: '["unknown"]', tokens: 100 },
         ]);
         expect(JSON.stringify(selected)).not.toContain("singleCallGroups");
+        expect(JSON.stringify(selected)).not.toContain("uncertainModels");
       }
       for (const query of [undefined, "provider:cloud"]) {
         const ordinary = await readUsage({ ...overview, query }, undefined, config);

@@ -30,7 +30,7 @@ type UsageLocalHours = {
 
 export type UsageOverviewSessionSummary = SessionCostSummary & {
   localHours?: UsageLocalHours;
-  singleCallGroups?: ReadonlySet<SessionModelUsage | SessionDailyModelUsage>;
+  uncertainModels?: ReadonlySet<SessionModelUsage | SessionDailyModelUsage>;
 };
 
 export type SessionUsageEntry = {

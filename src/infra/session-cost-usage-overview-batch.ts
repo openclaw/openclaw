@@ -289,7 +289,7 @@ export function readUsageOverviewBatch(
       cursor += DAY_WIDTH;
     }
     const modelUsage: SessionModelUsage[] = [];
-    let singleCallGroups: Set<SessionModelUsage | SessionDailyModelUsage> | undefined;
+    const uncertainModels = new Set<SessionModelUsage | SessionDailyModelUsage>();
     for (let model = 0; model < modelCount; model += 1) {
       const provider = name(values[cursor]!);
       const modelName = name(values[cursor + 1]!);
@@ -299,12 +299,8 @@ export function readUsageOverviewBatch(
         count: values[cursor + 2]!,
         totals: withMissing(readTotals(values, cursor + 3), row, "m", model),
       });
-      if (
-        values[cursor + 2]! > 1 &&
-        values[cursor + MODEL_WIDTH - 1] === 1 &&
-        (!provider || !modelName || provider === "unknown" || modelName === "unknown")
-      ) {
-        (singleCallGroups ??= new Set()).add(modelUsage.at(-1)!);
+      if (values[cursor + MODEL_WIDTH - 1] === 1) {
+        uncertainModels.add(modelUsage.at(-1)!);
       }
       cursor += MODEL_WIDTH;
     }
@@ -328,12 +324,8 @@ export function readUsageOverviewBatch(
         cost: values[cursor + 4]!,
         count: values[cursor + 5]!,
       });
-      if (
-        values[cursor + 5]! > 1 &&
-        values[cursor + 6] === 1 &&
-        (!provider || !modelName || provider === "unknown" || modelName === "unknown")
-      ) {
-        (singleCallGroups ??= new Set()).add(dailyModelUsage.at(-1)!);
+      if (values[cursor + 6] === 1) {
+        uncertainModels.add(dailyModelUsage.at(-1)!);
       }
       cursor += DAY_MODEL_WIDTH;
     }
@@ -367,7 +359,7 @@ export function readUsageOverviewBatch(
       },
       toolUsage: tools.length ? { totalCalls, uniqueTools: tools.length, tools } : undefined,
       modelUsage: modelUsage.length ? modelUsage : undefined,
-      ...(singleCallGroups ? { singleCallGroups } : {}),
+      uncertainModels,
       latency: latencyCount > 0 ? latency(base + LATENCY) : undefined,
       ...(hours > 0
         ? {

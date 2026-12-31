@@ -12,7 +12,7 @@ export function countCreatorModelTokens(
   entries: readonly (SessionDailyModelUsage | SessionModelUsage)[],
   pair: UsageCreatorModel,
   days?: ReadonlySet<string>,
-  singleCallGroups?: ReadonlySet<SessionModelUsage | SessionDailyModelUsage>,
+  uncertainModels?: ReadonlySet<SessionModelUsage | SessionDailyModelUsage>,
 ) {
   let tokens: number | undefined;
   let possibleTokens = 0;
@@ -35,8 +35,7 @@ export function countCreatorModelTokens(
     possibleTokens += amount;
     calls += entry.count;
     needsCheck ||=
-      entry.count > 1 &&
-      !singleCallGroups?.has(entry) &&
+      (uncertainModels?.has(entry) ?? entry.count > 1) &&
       (ambiguousUsageId(pair.provider) || ambiguousUsageId(pair.model));
     if (matches(pair.provider, provider, false) && matches(pair.model, model, false)) {
       tokens = (tokens ?? 0) + amount;
