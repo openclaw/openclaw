@@ -27,7 +27,7 @@ internal data class SidebarAttention(
   val status: String get() =
     when (first.kind) {
       SidebarAttentionKind.Question -> if (count == 1) nativeString("Waiting for answer") else nativeString("\${count} questions need answers", count)
-      SidebarAttentionKind.Approval -> if (count == 1) nativeString("Waiting for approval") else nativeString("\${count} approvals need review", count)
+      SidebarAttentionKind.Approval -> if (count == 1) nativeString("Needs approval") else nativeString("\${count} approvals need review", count)
     }
   val more: String? get() = (count - 1).takeIf { it > 0 }?.let { nativeString("+\${count} more", it) }
   val label: String get() = listOfNotNull(status, first.preview.takeIf { it.isNotBlank() }, more).joinToString("\n")
