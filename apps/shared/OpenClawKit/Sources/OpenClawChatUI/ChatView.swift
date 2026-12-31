@@ -1567,7 +1567,7 @@ extension OpenClawChatView {
         if isUser {
             row.modifier(ChatPeerRow(placement: inputs.peers[msg.presentationID]))
         } else if isAssistant {
-            ChatMessageMenuSource(source: row, message: actionMessage) {
+            ChatMessageMenuSource(source: row.contentShape(Rectangle()), message: actionMessage) {
                 ChatDeferredContent { self.messageMenuActions(for: actionMessage) }
             }
         } else {
