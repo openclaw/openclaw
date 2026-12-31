@@ -87,14 +87,16 @@ async function withFollowup(
 ) {
   const context = kernel.gatewayRequestContext;
   const cfg = context.getRuntimeConfig();
-  const role = expectDefined(cfg.gateway?.roles?.definitions?.view, "guest role");
+  // A notice to a channel needs operator.write, which the guest role doesn't have.
+  const roleName = requesterOrigin ? "none" : "view";
+  const role = expectDefined(cfg.gateway?.roles?.definitions?.[roleName], "requester role");
   await prepareGatewayReplyRuntimeForTest({ force: true, config: cfg });
   agentCommandMock.mockReset();
   const runId = randomUUID();
   const parent = `agent:main:dashboard:followup-parent-${runId}`;
   const child = `agent:main:dashboard:followup-child-${runId}`;
   const foreign = `agent:main:dashboard:followup-foreign-${runId}`;
-  const client = roleClient("view", `followup-owner-${runId}`);
+  const client = roleClient(roleName, `followup-owner-${runId}`);
   client.connect.scopes = [...role.scopes];
   const profileId = expectDefined(client.authenticatedUserProfile, "original person").profileId;
   for (const [sessionKey, creatorId] of [
