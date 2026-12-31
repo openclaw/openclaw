@@ -193,6 +193,8 @@ async function writeSnapshotRecords(
     }
     const next = new Map(current.map((metadata) => [metadata.sessionKey, metadata]));
     for (const { record, metadata } of records) {
+      metadata.savedAt = Math.max(metadata.savedAt, next.get(record.sessionKey)?.savedAt ?? 0);
+      record.savedAt = metadata.savedAt;
       next.set(record.sessionKey, metadata);
       snapshotStore.put(record);
       metadataStore.put(metadata);
@@ -270,6 +272,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   private cancelScheduledWrite: (() => void) | null = null;
   private writeChain = Promise.resolve();
   private draining: Promise<void> | null = null;
+  private savingInBackground = false;
 
   constructor(private readonly memoryCache?: ChatMessageCache) {}
 
@@ -451,6 +454,23 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     return this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey) ?? null;
   }
 
+  // Eviction drops the oldest savedAt first, so a background save keeps the time of the last open.
+  saveInBackground(save: () => void): void {
+    this.savingInBackground = true;
+    try {
+      save();
+    } finally {
+      this.savingInBackground = false;
+    }
+  }
+
+  hasRoomFor(sessionKey: string): boolean {
+    return (
+      this.readSavedAt(sessionKey) !== null ||
+      [...this.savedAtBySession.values()].filter(Boolean).length < MAX_CACHED_CHAT_SESSIONS
+    );
+  }
+
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return;
@@ -594,7 +614,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     const pending = {
-      savedAt: Date.now(),
+      savedAt: this.savingInBackground ? (this.pending.get(sessionKey)?.savedAt ?? 0) : Date.now(),
       snapshot,
       weight,
     };

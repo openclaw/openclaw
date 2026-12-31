@@ -276,6 +276,60 @@ describe("saved chat refresh", () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { opened: 1, saved: true },
+    { opened: MAX_CACHED_CHAT_SESSIONS, saved: false },
+  ])("keeps $opened opened chats when the saved copies are full", async ({ opened, saved }) => {
+    const openedKeys = Array.from({ length: opened }, (_, index) => `agent:main:opened-${index}`);
+    const backgroundKeys = Array.from(
+      { length: MAX_CACHED_CHAT_SESSIONS - opened },
+      (_, index) => `agent:main:background-${index}`,
+    );
+    for (const key of openedKeys) {
+      writeSnapshotFixture(store, cacheKey(key), historySnapshot(key));
+    }
+    store.saveInBackground(() => {
+      for (const key of backgroundKeys) {
+        writeSnapshotFixture(store, cacheKey(key), historySnapshot(key));
+      }
+    });
+    await store.flush();
+
+    const latest = "agent:main:latest";
+    const request = historyRequest();
+    updatePrefetch(prefetchState(request, [row(latest, NOW)]));
+    await advancePrefetch();
+    await store.flush();
+
+    expect(request).toHaveBeenCalledTimes(saved ? 1 : 0);
+    expect((await store.read(cacheKey(latest))) !== null).toBe(saved);
+    for (const key of openedKeys) {
+      expect(await store.read(cacheKey(key))).not.toBeNull();
+    }
+  });
+
+  it("refreshes only the newest chats when the browser asks to save data", async () => {
+    Object.defineProperty(navigator, "connection", {
+      configurable: true,
+      value: { saveData: true },
+    });
+    try {
+      const request = historyRequest();
+      const rows = Array.from({ length: 8 }, (_, index) =>
+        row(`agent:main:recent-${index}`, NOW - index),
+      );
+      updatePrefetch(prefetchState(request, rows));
+      for (let index = 0; index < rows.length; index += 1) {
+        await advancePrefetch();
+      }
+      expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(
+        rows.slice(0, 4).map(({ key }) => key),
+      );
+    } finally {
+      Reflect.deleteProperty(navigator, "connection");
+    }
+  });
+
   it.each(["presented alias", "fresh snapshot", "full presented cache"])(
     "does not refresh a chat covered by %s",
     async (owner) => {

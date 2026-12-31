@@ -2,6 +2,7 @@ import { onCleanup } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { isMobileNavLayout } from "../../app/mobile-nav-layout.ts";
 import {
   loadStoredSidebarSessionsShowCron,
   loadStoredSidebarSessionsShowSystem,
@@ -25,6 +26,7 @@ import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 const SESSION_WARM_INTENT_DELAY_MS = 75;
 const SESSION_REFRESH_DELAY_MS = 1_000;
+const CONSTRAINED_REFRESH_SESSIONS = 5;
 
 type ChatSnapshotKeyHost = Parameters<typeof resolveChatSnapshotKey>[0];
 
@@ -65,6 +67,13 @@ type SessionPrefetchCycle = {
   snapshot: SessionPrefetchSnapshot;
   candidate?: SessionPrefetchCandidate;
 };
+
+function refreshLimit(): number {
+  const { connection } = navigator as Navigator & { connection?: { saveData?: boolean } };
+  return connection?.saveData || isMobileNavLayout()
+    ? CONSTRAINED_REFRESH_SESSIONS
+    : MAX_CACHED_CHAT_SESSIONS;
+}
 
 function sidebarRows(rows: readonly GatewaySessionRow[]): GatewaySessionRow[] {
   return filterVisibleSessionRows(rows, {
@@ -263,7 +272,7 @@ class SessionPrefetcher {
           !openKeys.has(snapshotKey) && isPersistableChatSnapshotKey(snapshotKey),
       )
       .toSorted((left, right) => right.activityAt - left.activityAt)
-      .slice(0, Math.max(0, MAX_CACHED_CHAT_SESSIONS - openKeys.size));
+      .slice(0, Math.max(0, refreshLimit() - openKeys.size));
     const recentKeys = new Set(recent.map(({ snapshotKey }) => snapshotKey));
     for (const snapshotKey of this.settledActivity.keys()) {
       if (!recentKeys.has(snapshotKey)) {

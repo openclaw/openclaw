@@ -202,6 +202,24 @@ suite.define(() => {
       await expect.poll(reads).toBe(2);
       const [, refresh] = await gateway.getRequests("chat.history", target);
       expect(refresh!.params).toMatchObject({ cursor: "saved-cursor" });
+      const openedAt = () =>
+        page.evaluate(async (sessionKey) => {
+          const result = <T>(request: IDBRequest<T>) =>
+            new Promise<T>((resolve, reject) => {
+              request.addEventListener("success", () => resolve(request.result));
+              request.addEventListener("error", () => reject(request.error));
+            });
+          const database = await result(indexedDB.open("openclaw-chat-snapshots"));
+          try {
+            const records: { sessionKey: string; savedAt: number }[] = await result(
+              database.transaction("snapshotMetadata").objectStore("snapshotMetadata").getAll(),
+            );
+            return records.find((record) => record.sessionKey.includes(sessionKey))?.savedAt;
+          } finally {
+            database.close();
+          }
+        }, reportKey);
+      await expect.poll(openedAt).toBe(0);
 
       for (const method of ["chat.history", "chat.startup", "sessions.messages.subscribe"]) {
         await gateway.setMethodDelay(method, "forever");
@@ -215,6 +233,7 @@ suite.define(() => {
         )
         .toEqual(["Saved question", "Saved answer", "New question", "Finished answer"]);
       expect(await reads()).toBe(2);
+      await expect.poll(openedAt).toBeGreaterThan(0);
     });
   });
 });
