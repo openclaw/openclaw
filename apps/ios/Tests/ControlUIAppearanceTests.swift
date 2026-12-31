@@ -15,7 +15,7 @@ struct ControlUIAppearanceTests {
         #expect(selection.fontUI == "geist")
         #expect(selection.fontChat == "lora")
         let definition = try #require(selection.definition)
-        #expect((try JSONSerialization.jsonObject(with: definition) as? [String: Any])?["name"] as? String == "Ocean")
+        #expect(try (JSONSerialization.jsonObject(with: definition) as? [String: Any])?["name"] as? String == "Ocean")
     }
 
     @Test func `profile-less preferences leave typefaces to the theme`() throws {

@@ -279,36 +279,36 @@ struct OpenClawCSSColor: Equatable {
         case "hsl", "hsla":
             guard let h = hue(c[0]), let s = number(c[1], percentScale: 100),
                   let l = number(c[2], percentScale: 100) else { return nil }
-            return hslToRGB(hue: h, saturation: s / 100, lightness: l / 100)
+            return self.hslToRGB(hue: h, saturation: s / 100, lightness: l / 100)
         case "oklab":
             guard let l = number(c[0], percentScale: 1), let a = number(c[1], percentScale: 0.4),
                   let b = number(c[2], percentScale: 0.4) else { return nil }
-            return oklabToSRGB(l: l, a: a, b: b)
+            return self.oklabToSRGB(l: l, a: a, b: b)
         case "oklch":
             guard let l = number(c[0], percentScale: 1), let chroma = number(c[1], percentScale: 0.4),
                   let h = hue(c[2]) else { return nil }
             let radians = h * .pi / 180
-            return oklabToSRGB(l: l, a: chroma * cos(radians), b: chroma * sin(radians))
+            return self.oklabToSRGB(l: l, a: chroma * cos(radians), b: chroma * sin(radians))
         case "lab":
             guard let l = number(c[0], percentScale: 100), let a = number(c[1], percentScale: 125),
                   let b = number(c[2], percentScale: 125) else { return nil }
-            return labToSRGB(l: l, a: a, b: b)
+            return self.labToSRGB(l: l, a: a, b: b)
         case "lch":
             guard let l = number(c[0], percentScale: 100), let chroma = number(c[1], percentScale: 150),
                   let h = hue(c[2]) else { return nil }
             let radians = h * .pi / 180
-            return labToSRGB(l: l, a: chroma * cos(radians), b: chroma * sin(radians))
+            return self.labToSRGB(l: l, a: chroma * cos(radians), b: chroma * sin(radians))
         case "srgb", "srgb-linear", "display-p3", "xyz", "xyz-d50", "xyz-d65":
             guard let x = number(c[0], percentScale: 1), let y = number(c[1], percentScale: 1),
                   let z = number(c[2], percentScale: 1) else { return nil }
             switch space {
             case "srgb": return (x, y, z)
-            case "srgb-linear": return (gamma(x), gamma(y), gamma(z))
+            case "srgb-linear": return (self.gamma(x), self.gamma(y), self.gamma(z))
             case "display-p3":
-                let xyz = multiply(displayP3ToXYZ, (linear(x), linear(y), linear(z)))
-                return xyzD65ToSRGB(xyz)
-            case "xyz-d50": return xyzD65ToSRGB(multiply(d50ToD65, (x, y, z)))
-            default: return xyzD65ToSRGB((x, y, z))
+                let xyz = self.multiply(self.displayP3ToXYZ, (self.linear(x), self.linear(y), self.linear(z)))
+                return self.xyzD65ToSRGB(xyz)
+            case "xyz-d50": return self.xyzD65ToSRGB(self.multiply(self.d50ToD65, (x, y, z)))
+            default: return self.xyzD65ToSRGB((x, y, z))
             }
         default:
             return nil
@@ -347,12 +347,12 @@ struct OpenClawCSSColor: Equatable {
             pow(l + 0.3963377774 * a + 0.2158037573 * b, 3),
             pow(l - 0.1055613458 * a - 0.0638541728 * b, 3),
             pow(l - 0.0894841775 * a - 1.2914855480 * b, 3))
-        let linearRGB = multiply([
+        let linearRGB = self.multiply([
             [4.0767416621, -3.3077115913, 0.2309699292],
             [-1.2684380046, 2.6097574011, -0.3413193965],
             [-0.0041960863, -0.7034186147, 1.7076147010],
         ], lms)
-        return (gamma(linearRGB.0), gamma(linearRGB.1), gamma(linearRGB.2))
+        return (self.gamma(linearRGB.0), self.gamma(linearRGB.1), self.gamma(linearRGB.2))
     }
 
     private static func labToSRGB(l: Double, a: Double, b: Double) -> (Double, Double, Double) {
@@ -362,16 +362,16 @@ struct OpenClawCSSColor: Equatable {
         let yr = l > kappa * epsilon ? pow(fy, 3) : l / kappa
         let zr = pow(fz, 3) > epsilon ? pow(fz, 3) : (116 * fz - 16) / kappa
         let d50 = (xr * 0.3457 / 0.3585, yr, zr * (1 - 0.3457 - 0.3585) / 0.3585)
-        return xyzD65ToSRGB(multiply(d50ToD65, d50))
+        return self.xyzD65ToSRGB(self.multiply(self.d50ToD65, d50))
     }
 
     private static func xyzD65ToSRGB(_ xyz: (Double, Double, Double)) -> (Double, Double, Double) {
-        let rgb = multiply([
+        let rgb = self.multiply([
             [3.2409699419045226, -1.537383177570094, -0.4986107602930034],
             [-0.9692436362808796, 1.8759675015077202, 0.04155505740717559],
             [0.05563007969699366, -0.20397695888897652, 1.0569715142428786],
         ], xyz)
-        return (gamma(rgb.0), gamma(rgb.1), gamma(rgb.2))
+        return (self.gamma(rgb.0), self.gamma(rgb.1), self.gamma(rgb.2))
     }
 
     private static let d50ToD65: [[Double]] = [

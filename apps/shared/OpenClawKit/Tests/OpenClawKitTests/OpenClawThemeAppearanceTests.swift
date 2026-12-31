@@ -1,6 +1,6 @@
 import Foundation
-@testable import OpenClawKit
 import Testing
+@testable import OpenClawKit
 
 struct OpenClawThemeAppearanceTests {
     @Test func `claw keeps the native palette and faces`() {
@@ -17,7 +17,7 @@ struct OpenClawThemeAppearanceTests {
         #expect(appearance.typography.chatDisplay == .redHatDisplay)
     }
 
-    @Test func `built-in themes use their palette and default faces`() throws {
+    @Test func `built-in themes use their palette and default faces`() {
         let appearance = OpenClawAppearance.resolve(themeID: "dash", definition: nil, fontUI: nil, fontChat: nil)
         #expect(appearance.palette == OpenClawThemePalette.builtins["dash"])
         #expect(appearance.typography.uiBody == OpenClawTypeface.dmSans.face)

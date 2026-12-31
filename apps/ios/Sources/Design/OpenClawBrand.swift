@@ -90,7 +90,7 @@ enum OpenClawBrand {
     static let uiInfo = adaptiveUIColor(light: (29, 78, 216), dark: (96, 165, 250))
 
     static var accent: Color {
-        Color(uiColor: Self.uiAccent)
+        Color(uiColor: uiAccent)
     }
 
     /// The app's default tint is primary ink, so a system button, toolbar item, alert action, link, list label or
@@ -112,7 +112,7 @@ enum OpenClawBrand {
     }
 
     static var accentFill: Color {
-        Color(uiColor: Self.uiAccentFill)
+        Color(uiColor: uiAccentFill)
     }
 
     /// Content drawn on `accentFill`.
@@ -121,11 +121,11 @@ enum OpenClawBrand {
     }
 
     static var canvas: Color {
-        Color(uiColor: Self.uiVoid)
+        Color(uiColor: uiVoid)
     }
 
     static var surfaceRaised: Color {
-        Color(uiColor: Self.uiObsidian)
+        Color(uiColor: uiObsidian)
     }
 
     static var surfaceMuted: Color {
@@ -153,7 +153,7 @@ enum OpenClawBrand {
     }
 
     static var textSecondary: Color {
-        Color(uiColor: Self.uiTextSecondary)
+        Color(uiColor: uiTextSecondary)
     }
 
     static var textTertiary: Color {
