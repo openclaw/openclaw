@@ -63,7 +63,7 @@ export async function revealOriginalMessage(
   loadOlder: () => Promise<boolean>,
 ) {
   const transcript = route?.searchParams.get("transcript");
-  const current = (followPassage = false) => {
+  const current = () => {
     if (
       !ownsNavigation() ||
       (route && (!pane.active || !pane.presented || pane.routeMessageId !== messageId))
@@ -75,7 +75,7 @@ export async function revealOriginalMessage(
     }
     const next = new URL(window.location.href);
     if (
-      (!followPassage && next.hash !== route.hash) ||
+      next.hash !== route.hash ||
       next.searchParams.get("message") !== messageId ||
       next.searchParams.get("transcript") !== transcript
     ) {
@@ -93,7 +93,16 @@ export async function revealOriginalMessage(
     route.href = next.href;
     return true;
   };
-  const currentPassage = () => current(true);
+  const currentPassage = () => {
+    if (
+      route &&
+      (window.location.hash.startsWith("#hit=") ||
+        (route.hash.startsWith("#hit=") && !window.location.hash))
+    ) {
+      route.hash = window.location.hash;
+    }
+    return current();
+  };
   if (!currentPassage() || (route && route.searchParams.get("message") !== messageId)) {
     return;
   }

@@ -398,10 +398,6 @@ suite.define(() => {
               match,
               response: { __mockError: { code: "UNAVAILABLE", message: "History unavailable." } },
             },
-            {
-              match: anchor,
-              response: { messages: [archived], sessionId: previousId, sessionInfo: row },
-            },
             { response: tail },
           ],
         },
@@ -415,16 +411,30 @@ suite.define(() => {
     expect(route.searchParams.get("message")).toBe(anchor.messageId);
     expect(route.searchParams.get("transcript")).toBe(sessionId);
     expect(route.hash).toBe("#hit=entry");
+    const after = await gw.deferNext("chat.history", anchor);
     await page.evaluate((transcript) => {
       const destination = new URL(location.href);
       destination.searchParams.set("transcript", transcript);
       history.pushState(null, "", destination);
       window.dispatchEvent(new PopStateEvent("popstate"));
     }, previousId);
+    await gw.waitForRequest("chat.history", { match: anchor, after });
+    await page.evaluate(() => history.replaceState(history.state, "", "#hit=entry&line=9"));
+    const first = {
+      ...selected,
+      content: "The first estimate was $240.",
+      openclawStreamFallback: { source: "segment", itemId: "estimate", startLine: 3, endLine: 8 },
+    };
+    await gw.resolveDeferred(
+      "chat.history",
+      { messages: [first, archived], sessionId: previousId, sessionInfo: row },
+      { match: anchor },
+    );
     await page
       .locator(".sidebar-markdown-reader")
       .getByText(archived.content, { exact: true })
       .waitFor({ timeout: 5_000 });
+    expect(await page.locator(".sidebar-markdown-reader").getByText(first.content).count()).toBe(0);
     expect(
       await page.locator(".chat-thread").getByText(archived.content, { exact: true }).count(),
     ).toBe(0);
