@@ -302,14 +302,14 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
   );
 
   it.each([
-    { state: "running", joins: true },
-    { state: "finished", joins: false },
-  ])("lets the parent claim a $state unannounced turn: $joins", async ({ state, joins }) => {
-    const child = runningRun(`unannounced-${state}`, {
+    { turn: "running", joins: true },
+    { turn: "finished", joins: false },
+  ])("lets the parent claim a $turn unannounced turn: $joins", async ({ turn, joins }) => {
+    const child = runningRun(`unannounced-${turn}`, {
       expectsCompletionMessage: false,
       completion: { required: false },
       delivery: { status: "not_required" },
-      ...(state === "finished"
+      ...(turn === "finished"
         ? { execution: { status: "terminal", startedAt: 1, endedAt: 2, outcome: { status: "ok" } } }
         : {}),
     });
