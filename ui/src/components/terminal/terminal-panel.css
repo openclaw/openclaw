@@ -576,6 +576,35 @@ openclaw-terminal-panel {
     border-radius: 50%;
     background: var(--ok);
   }
+  .tp-toolbar__light.is-unread {
+    background: var(--accent);
+    outline: 2px solid var(--accent-subtle);
+    outline-offset: 1px;
+  }
+  .tp-toolbar__count {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+    height: 48px;
+    padding: 0;
+    border: 0;
+    border-radius: 24px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+  .tp-toolbar__count > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tp-toolbar__count > .oc-material-icon {
+    flex: none;
+    color: var(--muted);
+  }
   .tp-toolbar .tabstrip {
     --tp-rail-start: 0px;
     --tp-rail-end: 0px;
@@ -763,6 +792,25 @@ openclaw-terminal-panel {
   .tp-sheet__row > .oc-material-icon {
     flex: none;
     color: var(--muted);
+  }
+  .tp-sheet__session {
+    min-height: 68px;
+  }
+  .tp-sheet__session[aria-current="true"] {
+    background: var(--accent-subtle);
+  }
+  .tp-sheet__session > span {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .tp-sheet__session small {
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 1.4;
   }
   .tp--toolbar .tp-host {
     padding: 12px 18px 18px;

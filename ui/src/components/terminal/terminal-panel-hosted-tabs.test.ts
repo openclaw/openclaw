@@ -401,6 +401,48 @@ describe("Native terminal toolbar", () => {
   });
 });
 
+it("keeps folder names stable and marks output until the session is visited", async () => {
+  createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
+  let sequence = 0;
+  const gateway = eventGateway((method) =>
+    method === "terminal.open"
+      ? { ...terminalOpenResult(`session-${++sequence}`), cwd: "/work/Launch notes" }
+      : method === "terminal.list"
+        ? { sessions: [] }
+        : { ok: true },
+  );
+  const toolbar = { back: vi.fn(), setVisible: vi.fn(), onHost: () => () => {} };
+  const panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar },
+    false,
+  );
+  const bar = () => panel.querySelector<HTMLElement>(".tp-toolbar")!;
+  const tabs = () =>
+    [...bar().querySelectorAll<HTMLElement>('[role="tab"]')].map((tab) => [
+      tab.querySelector(".tabstrip-tab__label")!.textContent,
+      tab.querySelector(".tabstrip-tab__status")!.textContent,
+    ]);
+  await waitForFast(() => expect(bar().textContent).toContain("Launch notes"));
+  for (const count of [2, 3]) {
+    button(bar(), "New terminal session").click();
+    await waitForFast(() => expect(tabs()).toHaveLength(count));
+  }
+  await waitForFast(() => expect(tabs()[2]).toEqual(["Launch notes · 3", "Running"]));
+  gateway.emit("terminal.data", { sessionId: "session-2", seq: 4, data: "done" });
+  await waitForFast(() => expect(tabs()[1]).toEqual(["Launch notes · 2", "New output"]));
+  gateway.emit("terminal.exit", { sessionId: "session-1", exitCode: 0, reason: "process_exit" });
+  await waitForFast(() =>
+    expect(tabs()).toEqual([
+      ["Launch notes · 2", "New output"],
+      ["Launch notes · 3", "Running"],
+    ]),
+  );
+  bar().querySelector<HTMLElement>('[role="tab"]')!.click();
+  await waitForFast(() => expect(tabs()[0]).toEqual(["Launch notes · 2", "Running"]));
+  panel.remove();
+});
+
 describe("OpenClawTerminalPanel accessibility", () => {
   beforeEach(() => {
     vi.useFakeTimers();

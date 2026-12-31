@@ -397,7 +397,7 @@ export function createTerminalPanel(
         (element.toolbar !== undefined || (element.mobile && !tab.agentOwned))
       ) {
         let confirmed: boolean;
-        const name = owner.hostedTabs.find((entry) => entry.id === id)?.label ?? "";
+        const name = tab.folderName ?? tab.shellName ?? "";
         const request = new AbortController();
         closing = request;
         try {
