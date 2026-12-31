@@ -42,6 +42,7 @@ const sandbox = vi.hoisted(() => ({
       typeof import("../agents/sandbox/context.js").resolveSandboxContextForPersistentExecution
     >(),
   started: vi.fn<() => void>(),
+  crash: () => {},
 }));
 
 // mock-isolation: The fixture supplies sandbox identity without provisioning a real container.
@@ -58,6 +59,7 @@ vi.mock("../agents/sandbox/persistent-exec.js", async (importOriginal) => {
     assertLaunch?.();
     sandbox.started();
     const exited = Promise.withResolvers<Awaited<ReturnType<Awaited<ReturnType<Start>>["wait"]>>>();
+    sandbox.crash = () => exited.resolve(exitResult({ exitCode: 1 }));
     return {
       activity: { resultSettled: false, lastOutputAtMs: 0 },
       runId: "sandbox-stream",
@@ -185,7 +187,7 @@ async function withAutomations(
     now: () => number;
     restart: (whileDown: () => unknown) => Promise<void>;
     reconcile: () => Promise<void>;
-    saveStopped: (id: string, streamError: string) => Promise<void>;
+    saveStopped: (id: string, streamError: string, failures?: number) => Promise<void>;
     pass: (steps: number) => Promise<void>;
     until: (check: () => unknown) => Promise<void>;
   }) => Promise<void>,
@@ -332,22 +334,28 @@ async function withAutomations(
             await cron.start();
           },
           reconcile: () => service.reconcileStreamWatchers(),
-          saveStopped: async (id, streamError) => {
-            const { schedule, state: saved } = expectDefined(
-              await cron.readJob(id),
-              "saved stream",
-            );
+          saveStopped: async (id, streamError, failures = 0) => {
+            const {
+              schedule,
+              streamSandbox,
+              state: saved,
+            } = expectDefined(await cron.readJob(id), "saved stream");
             if (schedule.kind !== "stream" || !(cron instanceof CronService)) {
               throw new Error("expected a stream in the real service");
             }
             const source = {
-              scheduleKey: cronStreamScheduleKey(schedule),
+              scheduleKey: cronStreamScheduleKey(schedule, streamSandbox),
               identity: expectDefined(saved.streamSourceIdentity, "source identity"),
             };
             await cron.recordExternalFailure(
               id,
               streamError,
-              { streamStatus: "error", streamError, streamRestartExhausted: true },
+              {
+                streamStatus: "error",
+                streamError,
+                streamConsecutiveFailures: failures,
+                streamRestartExhausted: true,
+              },
               source,
             );
             await cron.updateExternalState(id, source.scheduleKey, source.identity, {
@@ -540,14 +548,15 @@ const withStoppedStream = (
   run: (
     fixture: Parameters<Parameters<typeof withAutomations>[0]>[0] & { id: string },
   ) => Promise<void>,
+  kind: "stream" | "sandbox stream" = "stream",
 ) =>
   withAutomations(async (fixture) => {
     const { add, marker, read, until } = fixture;
-    const id = await add(definition("stream", marker));
+    const id = await add(definition(kind, marker));
     await until(async () => expect((await read(id)).state.streamStatus).toBe("running"));
     await until(() => expect(existsSync(marker)).toBe(true));
     await run({ ...fixture, id });
-  });
+  }, kind === "sandbox stream");
 
 const expectRunningWithoutFailure = (state: CronStoredJob["state"]) => {
   expect(state.streamStatus).toBe("running");
@@ -695,6 +704,124 @@ it.each(ownerStops)(
         }
       },
     );
+  },
+);
+
+const startFailed = "stream source failed to start: Error: ";
+const sandboxStops = [
+  {
+    cause: "role-denies",
+    saved: `${startFailed}OpenClaw did not run this automation. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.`,
+  },
+  {
+    cause: "agent-not-in-role",
+    saved: `${startFailed}OpenClaw did not start a session for agent "main". Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.`,
+  },
+] as const;
+
+it.each(sandboxStops)(
+  "a sandbox stream stopped earlier by $cause runs after a restart and retries a crash",
+  { timeout: 60_000 },
+  async ({ saved }) => {
+    await withStoppedStream(async ({ id, marker, read, restart, saveStopped, until }) => {
+      await restart(async () => {
+        rmSync(marker);
+        await saveStopped(id, saved, 5);
+      });
+      await vi.waitFor(async () => expectRunningWithoutFailure((await read(id)).state), 15_000);
+      expect(existsSync(marker)).toBe(true);
+      expect(observed.alerts).toHaveLength(0);
+
+      const starts = sandbox.started.mock.calls.length;
+      sandbox.crash();
+      await vi.waitFor(async () => {
+        const { state } = await read(id);
+        expect(state.streamError).toContain("stream source exited");
+        expect(state.streamConsecutiveFailures).toBe(1);
+        expect(state.streamRestartExhausted).toBeUndefined();
+      }, 15_000);
+      await until(() => expect(sandbox.started.mock.calls.length).toBeGreaterThan(starts));
+      await until(async () => expect((await read(id)).state.streamStatus).toBe("running"));
+      expect(observed.alerts).toHaveLength(0);
+    }, "sandbox stream");
+  },
+);
+
+it.each(sandboxStops)(
+  "a sandbox stream stopped earlier waits during $cause after a restart",
+  { timeout: 60_000 },
+  async ({ cause, saved }) => {
+    await withStoppedStream(
+      async ({ id, marker, allow, read, reconcile, restart, saveStopped, until }) => {
+        await restart(async () => {
+          rmSync(marker);
+          await saveStopped(id, saved, 5);
+          allow(cause);
+        });
+        await until(async () => expect(waitingCause(await read(id))).toBe(cause));
+        await reconcile();
+        const checks = observed.checks;
+        await until(() => expect(observed.checks).toBeGreaterThanOrEqual(checks + 6));
+        expect((await read(id)).state.streamRestartExhausted).toBeUndefined();
+        expect(existsSync(marker)).toBe(false);
+        expect(observed.alerts).toHaveLength(0);
+
+        allow("allowed");
+        await until(() => expect(existsSync(marker)).toBe(true));
+        await until(async () => expectRunningWithoutFailure((await read(id)).state));
+        expect(observed.alerts).toHaveLength(0);
+      },
+      "sandbox stream",
+    );
+  },
+);
+
+it.each(sandboxStops)(
+  "a sandbox stream stopped earlier by $cause stays off when a person turned it off",
+  { timeout: 60_000 },
+  async ({ saved }) => {
+    await withStoppedStream(
+      async ({ id, marker, pass, pause, read, reconcile, restart, saveStopped }) => {
+        await pause(id);
+        await restart(async () => {
+          rmSync(marker);
+          await saveStopped(id, saved, 5);
+        });
+        await pass(10);
+        await reconcile();
+        expect((await read(id)).enabled).toBe(false);
+        expect(existsSync(marker)).toBe(false);
+        expect(observed.starts).toBe(0);
+        expect(observed.alerts).toHaveLength(0);
+      },
+      "sandbox stream",
+    );
+  },
+);
+
+it.each([
+  `${startFailed}spawn watch-source ENOENT`,
+  `${startFailed}${operatorRefusalText("access-ended")}`,
+])(
+  "a sandbox stream that could not start for another reason stays stopped: %s",
+  { timeout: 60_000 },
+  async (streamError) => {
+    await withStoppedStream(async ({ id, marker, pass, read, reconcile, restart, saveStopped }) => {
+      await restart(async () => {
+        rmSync(marker);
+        await saveStopped(id, streamError, 5);
+      });
+      await pass(10);
+      await reconcile();
+      expect((await read(id)).state).toMatchObject({
+        streamError,
+        streamConsecutiveFailures: 5,
+        streamRestartExhausted: true,
+      });
+      expect(existsSync(marker)).toBe(false);
+      expect(observed.starts).toBe(0);
+      expect(observed.alerts).toHaveLength(0);
+    }, "sandbox stream");
   },
 );
 
