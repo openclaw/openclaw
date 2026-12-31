@@ -403,15 +403,30 @@ export function isSessionProfileDependentMethod(method: string): boolean {
   return SESSION_TARGET_POLICY_BY_METHOD.has(method) || method === "sessions.patchMany";
 }
 
-export function isAgentRunStartMethod(method: string, requestParams: unknown): boolean {
-  return (
+export function resolveSessionRunAccess(
+  method: string,
+  requestParams: unknown,
+): "start" | "receipt" | undefined {
+  if (
+    method === "sessions.subagentRecovery" &&
+    isRecord(requestParams) &&
+    requestParams.action === "inspect" &&
+    hasNonEmptyString(requestParams.operation) &&
+    isRecord(requestParams.target)
+  ) {
+    return "receipt";
+  }
+  if (
     SESSION_TARGET_POLICY_BY_METHOD.get(method)?.runStart === true ||
     (method === "sessions.goal.update" &&
       typeof requestParams === "object" &&
       requestParams !== null &&
       "action" in requestParams &&
       requestParams.action === "resume")
-  );
+  ) {
+    return "start";
+  }
+  return undefined;
 }
 
 export function sessionMutationPatch(method: string, requestParams: unknown) {
