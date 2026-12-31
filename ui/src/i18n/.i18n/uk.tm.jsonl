@@ -13855,7 +13855,6 @@
 ["updates.history.errorOutput","Error output","Вивід помилок","2026-12-04T22:53:00.306Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Повернення до попередньої версії","2026-12-07T10:19:49.840Z"]
 ["updates.history.facts.installedAs","Installed as","Встановлено як","2026-12-07T10:19:49.840Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} на гілці {branch}","2026-12-07T10:19:49.840Z"]
 ["updates.history.facts.typical","Typical update","Типове оновлення","2026-12-07T10:19:49.840Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Шлюз недоступний приблизно {downtime}","2026-12-07T14:39:05.167Z"]
 ["updates.history.facts.typicalValue","About {total}","Приблизно {total}","2026-12-07T10:19:49.840Z"]
