@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -66,6 +67,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -431,7 +433,7 @@ class RootScreenFoldTest {
         resize(width)
         search.assertTextEquals("Appearance").assertIsFocused()
         assertEquals(editorId, search.fetchSemanticsNode().id)
-        composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
+        composeRule.onAllNodesWithTag("sidebar-permanent").assertCountEquals(if (width >= 840.dp) 1 else 0)
       }
       composeRule.onNodeWithContentDescription("Close search").performClick()
       composeRule.onNodeWithTag("sidebar-search").assertIsDisplayed()
