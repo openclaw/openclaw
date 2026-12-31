@@ -258,6 +258,7 @@
     {"surface":"flag","key":"wait --timeout-ms","unit":"ms","fallback":"runtime-dependent","locations":["extensions/browser/src/cli/browser-cli-actions-input/register.ts:434"]},
     {"surface":"flag","key":"waitfordownload --timeout-ms","unit":"ms","fallback":"runtime-dependent","locations":["extensions/browser/src/cli/browser-cli-actions-input/register.ts:328"]},
     {"surface":"flag","key":"wizard --timeout","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/cli/update-cli.ts:559"]},
+    {"surface":"operation","key":"agent.cli-session-slot","unit":"ms","fallback":10000,"locations":["src/agents/cli-runner/cli-live-session-registry.ts:313"]},
     {"surface":"operation","key":"cli-state-read","unit":"ms","fallback":5000,"locations":["src/state/artifact-preserving-state-reads.ts:56"]},
     {"surface":"operation","key":"code-mode.steered-command","unit":"ms","fallback":3000,"locations":["src/agents/code-mode-execution-budget.ts:68"]},
     {"surface":"operation","key":"control-ui.idle-socket","unit":"ms","fallback":33000,"locations":["src/gateway/control-ui-bootstrap.ts:124"]},
