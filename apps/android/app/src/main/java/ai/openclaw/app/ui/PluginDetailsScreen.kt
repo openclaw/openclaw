@@ -386,7 +386,7 @@ internal fun ChatPluginScreen(
           inventoryLoaded = state.inventory != null,
           inventoryFailed = unread,
           connection = connection,
-          unconfirmed = install != null,
+          unconfirmed = install != null && receipt == null,
           gatewayName = gatewayName,
           adminAccess = adminAccess,
           onRefresh = { if (catalogId == null) viewModel.refreshPlugins() else viewModel.loadPluginListing(catalogId) },
