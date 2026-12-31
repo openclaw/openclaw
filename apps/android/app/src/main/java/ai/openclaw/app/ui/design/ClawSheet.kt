@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.design
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.AppModalBottomSheet
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +29,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 
-/** Bottom sheet with the shared handle, title, scrolling body and optional pinned actions. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ClawSheet(
@@ -42,7 +42,6 @@ internal fun ClawSheet(
   ClawSheet(title, onDismissRequest, rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier, onBack, footer, content)
 }
 
-/** For callers that animate or restore the sheet themselves. */
 @ExperimentalMaterial3Api
 @Composable
 internal fun ClawSheet(
@@ -63,6 +62,7 @@ internal fun ClawSheet(
     shape = RoundedCornerShape(topStart = ClawTheme.radii.sheet, topEnd = ClawTheme.radii.sheet),
     dragHandle = { ClawSheetHandle() },
   ) {
+    onBack?.let { BackHandler(onBack = it) }
     ClawSheetHeader(title, onClose = onDismissRequest, onBack = onBack)
     Column(
       Modifier
@@ -101,7 +101,6 @@ internal fun ClawSheetHeader(
   }
 }
 
-/** Actions pinned below a page or sheet body, aligned to the end. */
 @Composable
 internal fun ClawFooter(
   modifier: Modifier = Modifier,

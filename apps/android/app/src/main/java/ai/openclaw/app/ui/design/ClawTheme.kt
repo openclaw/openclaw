@@ -62,18 +62,13 @@ internal data class ClawColors(
   val codeBg: Color,
   val codeText: Color = text,
   val codeBorder: Color = border,
-  /** Text, secondary text and icons drawn over [accentSoft] or [userMessageSurface]. */
   val selectedText: Color = text,
   val selectedTextMuted: Color = textMuted,
   val selectedAccent: Color = accent,
-  /** Hairline that keeps a [primary] fill visible when it is close to the surface behind it. */
   val primaryEdge: Color = Color.Transparent,
-  /** Fill and content of a destructive button. [danger] is the readable text and icon color. */
   val dangerFill: Color = danger,
   val onDangerFill: Color = primaryText,
-  /** Outline of a control that floats over the page, such as the composer or a pill. */
   val hairline: Color = border,
-  /** Quiet fill for code, tables and diagrams inside a reply. */
   val block: Color = surface,
 )
 
@@ -323,7 +318,6 @@ private fun contrast(
   return maxOf(a, b) / minOf(a, b)
 }
 
-/** Moves [color] toward white on dark surfaces, or black on light ones, only as far as text needs on every surface. */
 private fun readableOn(
   surfaces: List<Color>,
   dark: Boolean,

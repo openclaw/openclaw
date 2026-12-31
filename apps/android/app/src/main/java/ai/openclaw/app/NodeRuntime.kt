@@ -1210,8 +1210,6 @@ class NodeRuntime internal constructor(
   private val _gatewayUpdateAvailable = MutableStateFlow<GatewayUpdateAvailableSummary?>(null)
   val gatewayUpdateAvailable: StateFlow<GatewayUpdateAvailableSummary?> = _gatewayUpdateAvailable.asStateFlow()
 
-  private val _gatewayAccentArgb = MutableStateFlow<Long?>(null)
-  val gatewayAccentArgb: StateFlow<Long?> = _gatewayAccentArgb.asStateFlow()
   private val _gatewayMediaBasePath = MutableStateFlow<String?>(null)
   val gatewayMediaBasePath: StateFlow<String?> = _gatewayMediaBasePath.asStateFlow()
 
@@ -5942,7 +5940,7 @@ class NodeRuntime internal constructor(
       pendingVoiceWakeChat.value = null
       if (retireRunState) {
         selectedChatAgentId = null
-        _gatewayAccentArgb.value = null
+        prefs.setGatewayAccentArgb(null)
       }
       clearOperatorGatewayState(retirePendingCronRuns = true)
     }
@@ -7036,7 +7034,7 @@ class NodeRuntime internal constructor(
       val config = root?.get("config").asObjectOrNull()
       publishAppearancePreferences(gatewayScope, lease, refreshGeneration) {
         // A profile lookup failure does not invalidate the configured Gateway fallback.
-        _gatewayAccentArgb.value = resolveGatewayAccentArgb(config)
+        prefs.setGatewayAccentArgb(resolveGatewayAccentArgb(config))
         chatSettings.adopt(config)
         _gatewayMediaBasePath.value =
           connectedEndpoint?.let { endpoint ->

@@ -3,8 +3,8 @@ package ai.openclaw.app.ui.design
 import ai.openclaw.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -31,7 +32,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Groups related rows on one flat surface. Spacing and labels separate groups, not outlines. */
 @Composable
 internal fun ClawPanel(
   modifier: Modifier = Modifier,
@@ -52,7 +52,6 @@ internal fun ClawPanel(
   }
 }
 
-/** Names what is missing or failed and offers the next step. Use [ClawStatus.Danger] for a failed load. */
 @Composable
 internal fun ClawEmptyState(
   title: String,
@@ -114,10 +113,6 @@ internal fun ClawSpinner(
   )
 }
 
-/**
- * One-line connection or delivery status with its recovery beside it. Omit [icon] to show progress.
- * An [inline] strip sits inside a reply and is only as wide as its content.
- */
 @Composable
 internal fun ClawStatusStrip(
   text: String,
@@ -134,10 +129,13 @@ internal fun ClawStatusStrip(
     color = ClawTheme.colors.surface,
     contentColor = ClawTheme.colors.text,
   ) {
-    Row(
+    val stacked = actionLabel != null && LocalDensity.current.fontScale >= LARGE_FONT_SCALE
+    FlowRow(
       modifier = Modifier.heightIn(min = ClawTheme.spacing.touchTarget).padding(start = 12.dp, end = if (actionLabel == null) 12.dp else 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+      verticalArrangement = Arrangement.Center,
+      itemVerticalAlignment = Alignment.CenterVertically,
+      maxItemsInEachRow = if (stacked) 2 else Int.MAX_VALUE,
     ) {
       if (icon == null) {
         ClawSpinner(contentDescription = null)

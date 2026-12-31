@@ -54,6 +54,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.LayoutModifier
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -67,6 +73,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -108,7 +115,6 @@ internal fun ClawScaffold(
   }
 }
 
-/** Names a group of rows without competing with the rows themselves. */
 @Composable
 internal fun ClawSectionLabel(
   title: String,
@@ -133,7 +139,6 @@ internal fun ClawSectionLabel(
 private val buttonPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
 private const val DISABLED_ALPHA = 0.5f
 
-/** Shows keyboard and switch-access focus inside the control, so neighbors and clips never hide it. */
 @Composable
 internal fun Modifier.clawFocusRing(
   interactionSource: InteractionSource,
@@ -188,7 +193,6 @@ private fun ClawButton(
   }
 }
 
-/** The one action that moves the task forward. */
 @Composable
 internal fun ClawPrimaryButton(
   text: String,
@@ -215,7 +219,6 @@ internal fun ClawPrimaryButton(
   )
 }
 
-/** A tonal action beside or instead of the primary one. */
 @Composable
 internal fun ClawSecondaryButton(
   text: String,
@@ -229,7 +232,6 @@ internal fun ClawSecondaryButton(
   ClawButton(text, onClick, modifier, enabled, icon, loading, ClawTheme.colors.accentSoft, ClawTheme.colors.selectedText, contentPadding)
 }
 
-/** A quiet action such as Cancel, Retry or View all. */
 @Composable
 internal fun ClawTextButton(
   text: String,
@@ -243,7 +245,6 @@ internal fun ClawTextButton(
   ClawButton(text, onClick, modifier, enabled, icon, loading = false, Color.Transparent, color, contentPadding)
 }
 
-/** An icon on a compact disc, for actions that float over content. */
 @Composable
 internal fun ClawIconButton(
   icon: ImageVector,
@@ -281,7 +282,6 @@ internal fun ClawPlainIconButton(
   }
 }
 
-/** The filled 36 dp action of a composer or player: [neutral] for Stop, the theme color otherwise. */
 @Composable
 internal fun ClawActionButton(
   icon: ImageVector,
@@ -319,7 +319,6 @@ internal fun ClawActionButton(
   }
 }
 
-/** The hit area and ripple fill [ClawSpacing.touchTarget] while the painted shape stays small. */
 @Composable
 private fun ClawIconTouchTarget(
   onClick: () -> Unit,
@@ -411,7 +410,6 @@ internal fun ClawStatusPill(
   }
 }
 
-/** A 36 dp chip inside a full touch target. Without [onClick] it is a plain label of the same shape. */
 @Composable
 internal fun ClawPill(
   text: String,
@@ -454,7 +452,6 @@ internal fun ClawPill(
   }
 }
 
-/** Material's switch in the selected theme. Pass a null handler when the whole row toggles. */
 @Composable
 internal fun ClawSwitch(
   checked: Boolean,
@@ -576,6 +573,21 @@ internal fun ClawIconBadge(
   }
 }
 
+private data object BreakableText : LayoutModifier {
+  override fun MeasureScope.measure(
+    measurable: Measurable,
+    constraints: Constraints,
+  ): MeasureResult {
+    val placeable = measurable.measure(constraints)
+    return layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+  }
+
+  override fun IntrinsicMeasureScope.minIntrinsicWidth(
+    measurable: IntrinsicMeasurable,
+    height: Int,
+  ): Int = minOf(measurable.minIntrinsicWidth(height), 120.sp.roundToPx())
+}
+
 /** Keeps labels together and flows controls below when their intrinsic widths cannot fit. */
 @Composable
 internal fun ClawListItem(
@@ -611,7 +623,7 @@ internal fun ClawListItem(
       horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       leading?.invoke()
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Column(modifier = Modifier.weight(1f).then(BreakableText), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
           text = title,
           style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold),
@@ -634,10 +646,6 @@ internal fun ClawListItem(
   }
 }
 
-/**
- * A row placed directly on a page or sheet. Rows inside a [ClawPanel] use [ClawListItem].
- * Sheets pass a 16 dp [horizontalPadding].
- */
 @Composable
 internal fun ClawRow(
   title: String,
@@ -690,7 +698,6 @@ internal fun ClawRow(
   }
 }
 
-/** The muted leading icon of a row, in the 24 dp column that keeps row titles aligned. */
 @Composable
 internal fun ClawRowIcon(
   icon: ImageVector,
@@ -702,7 +709,6 @@ internal fun ClawRowIcon(
   }
 }
 
-/** The value at the end of a row. */
 @Composable
 internal fun ClawRowValue(
   text: String,
@@ -750,7 +756,8 @@ internal fun <T> ClawSegmentedControl(
         val optionWidth = labelWidth + with(density) { 27.dp.roundToPx() }
         minOf(limit, (constraints.maxWidth / optionWidth).coerceAtLeast(1))
       }
-    val rows = segmentedControlRows(options, rowLimit)
+    val stacked = density.fontScale >= LARGE_FONT_SCALE && maxWidth < 540.dp
+    val rows = segmentedControlRows(options, if (stacked) 1 else rowLimit)
     Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
       rows.forEach { rowOptions ->
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -774,6 +781,7 @@ internal fun <T> ClawSegmentedControl(
             ) {
               Text(
                 text = optionLabel(option),
+                modifier = Modifier.fillMaxWidth(),
                 style = ClawTheme.type.label,
                 color = if (active) ClawTheme.colors.selectedText else ClawTheme.colors.text,
                 textAlign = TextAlign.Center,
@@ -792,7 +800,7 @@ private fun segmentShape(
   last: Boolean,
   stacked: Boolean,
 ): RoundedCornerShape {
-  val round = 26.dp
+  val round = if (stacked) 28.dp else 26.dp
   val inner = if (stacked) 12.dp else 8.dp
   val start = if (active || (first && !stacked)) round else inner
   val end = if (active || (last && !stacked)) round else inner

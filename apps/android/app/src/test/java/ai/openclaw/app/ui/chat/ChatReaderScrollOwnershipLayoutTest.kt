@@ -757,7 +757,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     shortViewport: Boolean = false,
   ) {
     var viewportHeight by mutableStateOf(480.dp)
-    showReader(initialStreamingLines = 8, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
+    showReader(initialStreamingLines = if (shortViewport) 6 else 5, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
     composeRule.waitForIdle()
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
     val clip = transcript.fetchSemanticsNode().boundsInRoot

@@ -22,22 +22,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.core.view.WindowCompat
-import kotlinx.coroutines.flow.StateFlow
 
 internal val LocalResolvedAppearanceIsDark = staticCompositionLocalOf { false }
 
-/** Applies the saved theme, or the Gateway accent when this phone has none, to an app window. */
 @Composable
 internal fun OpenClawAppTheme(
   prefs: SecurePrefs,
-  gatewayAccentArgb: StateFlow<Long?>?,
   content: @Composable () -> Unit,
 ) {
   val themeMode by prefs.appearanceThemeMode.collectAsState()
   val textScale by prefs.appearanceTextScale.collectAsState()
   val themeFamily by prefs.appearanceThemeFamily.collectAsState()
   val savedAccent by prefs.appearanceAccentArgb.collectAsState()
-  val gatewayAccent = gatewayAccentArgb?.collectAsState()?.value
+  val gatewayAccent by prefs.gatewayAccentArgb.collectAsState()
   OpenClawTheme(
     themeMode = themeMode,
     textScale = textScale,

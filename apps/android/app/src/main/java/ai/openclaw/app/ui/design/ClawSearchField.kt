@@ -31,7 +31,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** Page search. Inside a sheet, pass [ClawColors.surfacePressed] as [containerColor]. */
 @Composable
 internal fun ClawSearchField(
   value: String,

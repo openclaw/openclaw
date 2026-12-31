@@ -68,7 +68,7 @@ class MainActivity : AppCompatActivity() {
       if (currentViewModel == null) {
         OpenClawSystemBarAppearance(lightAppearance = !isSystemInDarkTheme())
       } else {
-        OpenClawAppTheme((application as NodeApp).prefs, currentViewModel.gatewayAccentArgb) {
+        OpenClawAppTheme((application as NodeApp).prefs) {
           RootScreen(viewModel = currentViewModel)
         }
       }
