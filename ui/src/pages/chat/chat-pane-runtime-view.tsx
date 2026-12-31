@@ -103,7 +103,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
   let pendingCommit: Deferred<boolean> | undefined;
   const uncovered = createDeferredCore();
   runtime.finishConstruction = () => uncovered.resolve();
-  const pauseConstruction = () => Promise.race([yieldChatTask(), uncovered.promise]);
   let previousFocusComposer: boolean | undefined;
   let focusPending = false;
 
@@ -220,6 +219,8 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     );
     const bootComposer = bootComposerElement();
     const covered = runtime.element.closest("[data-switching]") !== null;
+    const pauseConstruction = () =>
+      covered ? Promise.race([yieldChatTask(), uncovered.promise]) : yieldChatTask();
     const splitConstruction =
       covered ||
       (!initialCachedSession &&
