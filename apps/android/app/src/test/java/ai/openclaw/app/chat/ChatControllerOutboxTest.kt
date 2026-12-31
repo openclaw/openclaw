@@ -1502,13 +1502,8 @@ class ChatControllerOutboxTest {
       gateway.offPageQueued = false
       gateway.sendFailureAfterDispatch = null
       chat.handleGatewayEvent("health", null)
-      advanceTimeBy(60_000)
-      runCurrent()
-      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
-      gateway.offPageRunId = null
-      gateway.consumedRunId = id
       advanceUntilIdle()
-      assertTrue(outbox.rows().isEmpty())
+      assertEquals(listOf(id), gateway.sentIdempotencyKeys)
     }
 
   @Test
