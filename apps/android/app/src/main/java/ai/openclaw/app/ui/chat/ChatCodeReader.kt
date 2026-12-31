@@ -343,41 +343,43 @@ internal fun ChatCodeLines(
   val style = ClawTheme.type.mono.copy(fontWeight = FontWeight.Normal, lineHeight = CODE_LINE_HEIGHT)
   val numberWidth = if (onPick == null) 48.dp else 52.dp
   val sideways = rememberScrollState()
-  BoxWithConstraints(modifier) {
-    val viewport = maxWidth
-    val widest =
-      if (wrap) {
-        viewport
-      } else {
-        val measurer = rememberTextMeasurer()
-        val longest = remember(rows) { rows.maxByOrNull { it.range.last - it.range.first }?.let { display.substring(it.range) }.orEmpty() }
-        val textWidth = with(LocalDensity.current) { remember(longest, style) { measurer.measure(longest, style, softWrap = false).size.width }.toDp() }
-        max(viewport, numberWidth + textWidth + 36.dp)
-      }
-    SelectionContainer(if (wrap) Modifier else Modifier.fadeHiddenEdges(sideways).horizontalScroll(sideways)) {
-      LazyColumn(Modifier.width(widest).fillMaxHeight(), contentPadding = contentPadding) {
-        items(rows.size) { index ->
-          val row = rows[index]
-          val chosen = picked != null && row.line in picked
-          Row(
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .background(ClawTheme.colors.codeBg)
-                .padding(top = if (index == 0) 4.dp else 0.dp, bottom = if (index == rows.lastIndex) 12.dp else 0.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (chosen) ClawTheme.colors.accentSoft else ClawTheme.colors.codeBg),
-            verticalAlignment = if (onPick == null) Alignment.Top else Alignment.CenterVertically,
-          ) {
-            DisableSelection { LineNumber(row, chosen, onPick, Modifier.width(numberWidth).align(Alignment.Top)) }
-            val end = (row.range.last + 1).coerceAtMost(highlighted.length)
-            Text(
-              text = highlighted.subSequence(row.range.first.coerceAtMost(end), end),
-              modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 3.dp),
-              style = style,
-              color = ClawTheme.colors.codeText,
-              softWrap = wrap,
-            )
+  LeftToRight {
+    BoxWithConstraints(modifier) {
+      val viewport = maxWidth
+      val widest =
+        if (wrap) {
+          viewport
+        } else {
+          val measurer = rememberTextMeasurer()
+          val longest = remember(rows) { rows.maxByOrNull { it.range.last - it.range.first }?.let { display.substring(it.range) }.orEmpty() }
+          val textWidth = with(LocalDensity.current) { remember(longest, style) { measurer.measure(longest, style, softWrap = false).size.width }.toDp() }
+          max(viewport, numberWidth + textWidth + 36.dp)
+        }
+      SelectionContainer(if (wrap) Modifier else Modifier.fadeHiddenEdges(sideways).horizontalScroll(sideways)) {
+        LazyColumn(Modifier.width(widest).fillMaxHeight(), contentPadding = contentPadding) {
+          items(rows.size) { index ->
+            val row = rows[index]
+            val chosen = picked != null && row.line in picked
+            Row(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .background(ClawTheme.colors.codeBg)
+                  .padding(top = if (index == 0) 4.dp else 0.dp, bottom = if (index == rows.lastIndex) 12.dp else 0.dp)
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(if (chosen) ClawTheme.colors.accentSoft else ClawTheme.colors.codeBg),
+              verticalAlignment = if (onPick == null) Alignment.Top else Alignment.CenterVertically,
+            ) {
+              DisableSelection { LineNumber(row, chosen, onPick, Modifier.width(numberWidth).align(Alignment.Top)) }
+              val end = (row.range.last + 1).coerceAtMost(highlighted.length)
+              Text(
+                text = highlighted.subSequence(row.range.first.coerceAtMost(end), end),
+                modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 3.dp),
+                style = style,
+                color = ClawTheme.colors.codeText,
+                softWrap = wrap,
+              )
+            }
           }
         }
       }
