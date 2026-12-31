@@ -1,7 +1,10 @@
 import type { Browser, BrowserContext, CDPSession, Dialog, Frame, Page } from "playwright-core";
-import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
+import type {
+  BrowserDownloadCandidate,
+  BrowserDownloadResult,
+  PendingBrowserDownload,
+} from "./download-types.js";
 import type { BrowserEngineId } from "./engines/types.js";
-import type { PendingBrowserDownload } from "./pw-download-capture.js";
 
 export type BrowserConsoleMessage = {
   type: string;

@@ -6,7 +6,11 @@ import { fileExists, sanitizeUntrustedFileName } from "openclaw/plugin-sdk/secur
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal, withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CDPSession, Download, Page } from "playwright-core";
-import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
+import type {
+  BrowserDownloadCandidate,
+  BrowserDownloadResult,
+  PendingBrowserDownload,
+} from "./download-types.js";
 import { writeExternalFileWithinOutputRoot } from "./output-files.js";
 import { DEFAULT_DOWNLOAD_DIR } from "./paths.js";
 import { browserSidePath, isSandboxBrowser } from "./pw-session-cdp-transport.js";
@@ -24,13 +28,6 @@ export function canReadDownloadAgain(download: Download): boolean {
 
 type BrowserDownloadCaptureState = {
   downloadWaiterDepth: number;
-};
-
-export type PendingBrowserDownload = {
-  download: Download;
-  browserPath: () => Promise<string>;
-  saved: Promise<BrowserDownloadResult>;
-  claimed?: boolean;
 };
 
 type BrowserDownloadPage = {
