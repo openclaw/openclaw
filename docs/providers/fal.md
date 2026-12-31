@@ -78,6 +78,10 @@ Edits with reference images have per-model limits:
 Size and shape limits:
 
 - **Flux edits** reject `size`, `aspectRatio`, and `resolution`.
+- **GPT Image 2 edits** combine an explicit `resolution` and `aspectRatio` into
+  nearby dimensions within [fal’s size limits](https://fal.ai/learn/devs/gpt-image-2-5-vs-gpt-image-2)
+  (checked 2026-12-31). Resolution tiers are hints, not exact pixel dimensions.
+  Choosing only an aspect ratio keeps the usual preset sizing.
 - **Nano Banana 2** also accepts `4:1`, `1:4`, `8:1`, and `1:8`. For
   `fal-ai/nano-banana-2` and its `/edit` endpoint, `size` selects the closest native
   aspect ratio rather than a pixel-size preset: `1080x1350` selects `4:5`. An

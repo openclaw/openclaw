@@ -568,38 +568,50 @@ describe("fal image-generation provider", () => {
   );
 
   it.each([
-    { model: "openai/gpt-image-2", resolution: undefined, imageSize: "landscape_16_9" },
-    {
-      model: "openai/gpt-image-2",
-      resolution: "1K" as const,
-      imageSize: { width: 1024, height: 576 },
-    },
-    {
-      model: "openai/gpt-image-2",
-      resolution: "2K" as const,
-      imageSize: { width: 2048, height: 1152 },
-    },
-    {
-      model: "openai/gpt-image-2/edit",
-      resolution: "2K" as const,
-      imageSize: { width: 2048, height: 1152 },
-    },
-  ])(
-    "routes 10 $model references with $resolution resolution",
-    async ({ model, resolution, imageSize }) => {
+    ["openai/gpt-image-2", "16:9", undefined, undefined, "landscape_16_9"],
+    ["openai/gpt-image-2", "16:9", "1K", undefined, { width: 1088, height: 608 }],
+    ["openai/gpt-image-2", "16:9", "2K", "1K", { width: 2048, height: 1152 }],
+    ["openai/gpt-image-2/edit", "16:9", "2K", undefined, { width: 2048, height: 1152 }],
+    ["openai/gpt-image-2", "16:9", undefined, "2K", "landscape_16_9"],
+    ["openai/gpt-image-2", undefined, undefined, "2K", { width: 2048, height: 2048 }],
+    ["openai/gpt-image-2", "16:9", "4K", undefined, { width: 3840, height: 2160 }],
+    ["openai/gpt-image-2", "3:2", "2K", undefined, { width: 2048, height: 1360 }],
+    ["openai/gpt-image-2", "1:1", "4K", undefined, { width: 2880, height: 2880 }],
+  ] as const)(
+    "routes 10 %s references with ratio %s, resolution %s, and inferred resolution %s",
+    async (model, aspectRatio, resolution, inferredResolution, imageSize) => {
       const inputImages = Array.from({ length: 10 }, (_, index) =>
         sourceImage(`ref-${index}`, index % 2 ? "image/jpeg" : "image/png"),
       );
-      await expectImageRequest(
-        { model, aspectRatio: "16:9", resolution, inputImages },
-        "https://fal.run/openai/gpt-image-2/edit",
+      fetchWithSsrFGuardMock
+        .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
+        .mockResolvedValueOnce(
+          releasedImage(Buffer.from(encodePngRgba(Buffer.alloc(4 * 4 * 4, 255), 4, 4))),
+        );
+      await generateImage(
         {
+          cfg: {},
+          modelOverride: `fal/${model}`,
+          prompt: defaultRequest.prompt,
+          aspectRatio,
+          resolution,
+          inferredResolution,
+          inputImages,
+        },
+        { getProvider: () => provider, listProviders: () => [provider] },
+      );
+      expectFalJsonPost({
+        url: "https://fal.run/openai/gpt-image-2/edit",
+        body: {
+          prompt: defaultRequest.prompt,
+          num_images: 1,
+          output_format: "png",
           image_size: imageSize,
           image_urls: inputImages.map(
             (image) => `data:${image.mimeType};base64,${image.buffer.toString("base64")}`,
           ),
         },
-      );
+      });
     },
   );
 

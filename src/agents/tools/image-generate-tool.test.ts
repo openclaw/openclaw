@@ -368,6 +368,7 @@ function createFalEditProvider(params?: {
   omitMaxInputImages?: boolean;
   models?: string[];
   supportsAspectRatio?: boolean;
+  supportsInferredResolutionWithAspectRatio?: boolean;
   aspectRatios?: string[];
   resolutionsByModel?: Record<string, ("1K" | "2K" | "4K")[]>;
 }) {
@@ -394,6 +395,8 @@ function createFalEditProvider(params?: {
         supportsSize: true,
         supportsAspectRatio: params?.supportsAspectRatio ?? false,
         supportsResolution: true,
+        supportsInferredResolutionWithAspectRatio:
+          params?.supportsInferredResolutionWithAspectRatio,
       },
       ...(params?.aspectRatios || params?.resolutionsByModel
         ? {
@@ -1565,6 +1568,49 @@ describe("createImageGenerateTool", () => {
     ]);
     expect(JSON.stringify(resultDetails(result))).not.toContain("cmVmZXJlbmNl");
   });
+
+  it.each([undefined, false])(
+    "keys edits by effective resolution (inference with aspect ratio: %s)",
+    async (supportsInferredResolutionWithAspectRatio) => {
+      const model = "openai/gpt-image-2";
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+        createFalEditProvider({
+          defaultModel: model,
+          models: [model],
+          supportsAspectRatio: true,
+          supportsInferredResolutionWithAspectRatio,
+        }),
+      ]);
+      vi.stubEnv("FAL_KEY", "fal-test");
+      mockReferenceImage("reference", "image/png", { width: 1920, height: 1080 });
+      const tool = createToolWithPrimaryImageModel(`fal/${model}`, {
+        workspaceDir: process.cwd(),
+        agentSessionKey: "agent:main:main",
+      });
+      const taskStatus = await import("../media-generation-task-status.js");
+      const lookup = vi
+        .spyOn(taskStatus, "findDuplicateGuardImageGenerationTaskForSession")
+        .mockRejectedValue(new Error("stop at duplicate lookup"));
+      try {
+        const input = {
+          prompt: "Edit the reference",
+          image: "./fixtures/reference.png",
+          aspectRatio: "16:9",
+        };
+        for (const params of [input, { ...input, resolution: "2K" }]) {
+          await expect(tool.execute("edit-resolution", params)).rejects.toThrow(
+            "stop at duplicate lookup",
+          );
+        }
+        expect(lookup).toHaveBeenCalledTimes(2);
+        const [inferred, explicit] = lookup.mock.calls.map(([, query]) => query?.requestKey);
+        expect(inferred).toMatch(/^[a-f0-9]{64}$/u);
+        expect(explicit === inferred).toBe(supportsInferredResolutionWithAspectRatio !== false);
+      } finally {
+        lookup.mockRestore();
+      }
+    },
+  );
 
   it("passes inferred resolution separately when fallbacks have different capabilities", async () => {
     const fallbackModel = "google/nano-banana-2-lite";

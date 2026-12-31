@@ -514,6 +514,7 @@ export function createImageGenerateTool(
             const resolution =
               explicitResolution ??
               (modeCaps?.supportsResolution === false ||
+              (aspectRatio && modeCaps?.supportsInferredResolutionWithAspectRatio === false) ||
               (selectedModelId &&
                 selectedCapabilities?.geometry?.resolutionsByModel?.[selectedModelId]?.length === 0)
                 ? undefined
