@@ -1113,6 +1113,7 @@ it.each([
 it.skipIf(process.platform === "win32").each([
   { app: true, prefix: "/usr/bin/nice -n 1" },
   { app: false, prefix: "/usr/bin/nice -n 1" },
+  { app: false, prefix: "/usr/bin/../bin/nice -n 1" },
   { app: true, prefix: "/usr/bin/env" },
   { app: false, prefix: "/usr/bin/env" },
 ])(

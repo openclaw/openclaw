@@ -771,7 +771,7 @@ struct ExecAllowlistTests {
         #expect(!ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: "/", env: [:]))
     }
 
-    @Test func `private env and sh require both grants and retain the selected launcher`() throws {
+    @Test func `private launchers require both grants and retain the selected invocation`() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
             .resolvingSymlinksInPath()
@@ -779,14 +779,16 @@ struct ExecAllowlistTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let tool = "/usr/bin/printf"
         let child = ExecAllowlistEntry(pattern: tool)
-        for name in ["env", "sh"] {
+        for name in ["env", "sh", "nice"] {
             let launcher = root.appendingPathComponent(name)
             let target = root.appendingPathComponent("launcher-\(name)")
             try Self.makeExecutable(at: target)
             try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: target)
-            let command = name == "env"
-                ? [launcher.path, "--", "/usr/bin/env", tool, "ok"]
-                : [launcher.path, "-c", "\(tool) ok"]
+            let command = switch name {
+            case "env": [launcher.path, "--", "/usr/bin/env", tool, "ok"]
+            case "nice": [launcher.path, "-n", "1", tool, "ok"]
+            default: [launcher.path, "-c", "\(tool) ok"]
+            }
             let resolutions = ExecCommandResolution.resolveForAllowlist(
                 command: command, rawCommand: nil, cwd: root.path, env: nil)
             let wrapper = ExecAllowlistEntry(pattern: target.path)
@@ -847,7 +849,26 @@ struct ExecAllowlistTests {
         }
     }
 
-    @Test func `shell comments and dispatch wrappers cannot receive reusable binding`() {
+    @Test func `direct priority changes require the launcher and child and bind both`() {
+        let nice = "/usr/bin/nice"
+        let tool = "/usr/bin/printf"
+        let launcher = ExecAllowlistEntry(pattern: nice)
+        let child = ExecAllowlistEntry(pattern: tool)
+        for options in [[], ["-n", "1"], ["-n3", "--"]] {
+            let command = [nice] + options + [tool, "ok"]
+            let positions = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: "/", env: nil)
+            for rules in [[launcher], [child]] {
+                #expect(ExecAllowlistMatcher.matchAll(entries: rules, resolutions: positions).isEmpty)
+            }
+            #expect(ExecAllowlistMatcher.matchAll(entries: [child, launcher], resolutions: positions).count == 2)
+            #expect(ExecCommandResolution.bindForAllowlistExecution(
+                command: command, rawCommand: nil, resolutions: positions) == command)
+            #expect(ExecCommandResolution.captureApprovalExecutables(positions).map(\.path) == [nice, tool])
+        }
+    }
+
+    @Test func `shell comments and unbound dispatch wrappers cannot receive reusable binding`() {
         let commented = ["/bin/sh", "-c", "/bin/rm /tmp/safe # /tmp/protected"]
         let commentedResolutions = ExecCommandResolution.resolveForAllowlist(
             command: commented,
@@ -860,7 +881,9 @@ struct ExecAllowlistTests {
             resolutions: commentedResolutions) == nil)
 
         for command in [
-            ["/usr/bin/nice", "/usr/bin/printf", "ok"],
+            ["/usr/bin/nice", "-n", "1"],
+            ["/usr/bin/nice", "-n", "bad", "/usr/bin/printf", "ok"],
+            ["/usr/bin/nice", "-n", "1", "/bin/sh", "-c", "echo ok"],
             ["/bin/sh", "./script.sh"],
             ["npx", "some-package"],
         ] {

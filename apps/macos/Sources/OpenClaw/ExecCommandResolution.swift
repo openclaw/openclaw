@@ -132,6 +132,7 @@ struct ExecCommandResolution {
     let cwd: String?
     let argv: [String]?
     var transparentLaunchers: [ExecCommandResolution] = []
+    private var childIndex: Int?
     var retainsInvocation = false
     var aliasPath: String? {
         self.retainsInvocation && self.resolvedPath != self.resolvedRealPath ? self.resolvedPath : nil
@@ -195,10 +196,16 @@ struct ExecCommandResolution {
             var transparent: [ExecCommandResolution] = []
             var retained = resolutions.first?.retainsInvocation == true
             for _ in 0..<ExecEnvInvocationUnwrapper.maxWrapperDepth {
-                guard current.first.map(ExecCommandToken.basenameLower) == "env",
-                      let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(current), !next.usesModifiers,
+                guard let index = self.childIndex(in: current, direct: !shell.isWrapper),
                       var launcher = self.resolveInvocation(current, cwd: cwd, env: env)
                 else { break }
+                let name = ExecCommandToken.basenameLower(launcher.rawExecutable)
+                if let target = launcher.resolvedRealPath.map(ExecCommandToken.basenameLower),
+                   target != name, self.isUnsafeReusableName(target)
+                {
+                    break
+                }
+                launcher.childIndex = index
                 retained = true
                 launcher.retainsInvocation = true
                 if launcher.resolvedRealPath == "/usr/bin/env" {
@@ -208,7 +215,7 @@ struct ExecCommandResolution {
                     transparent = []
                     resolutions.append(launcher)
                 }
-                current = next.command
+                current = Array(current[index...])
             }
             guard var resolution = self.resolveInvocation(current, cwd: cwd, env: env) else { return [] }
             resolution.transparentLaunchers = transparent
@@ -216,6 +223,40 @@ struct ExecCommandResolution {
             resolutions.append(resolution)
         }
         return resolutions
+    }
+
+    private static func childIndex(in command: [String], direct: Bool) -> Int? {
+        guard let token = command.first else { return nil }
+        switch ExecCommandToken.basenameLower(token) {
+        case "env":
+            guard let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(command), !next.usesModifiers else {
+                return nil
+            }
+            return command.count - next.command.count
+        case "nice" where direct:
+            var index = 1
+            while index < command.count {
+                let option = command[index]
+                if option == "--" {
+                    index += 1
+                    break
+                }
+                if !option.hasPrefix("-") { break }
+                if option == "-n" {
+                    index += 1
+                    guard index < command.count, Int(command[index]) != nil else { return nil }
+                } else {
+                    guard option.wholeMatch(of: #/-(?:n[+-]?)?[0-9]+/#) != nil else { return nil }
+                }
+                index += 1
+            }
+            guard index < command.count, !command[index].isEmpty,
+                  command[index] == command[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            else { return nil }
+            return index
+        default:
+            return nil
+        }
     }
 
     static func resolveAllowAlwaysPatterns(
@@ -293,10 +334,7 @@ struct ExecCommandResolution {
                 guard resolutions.count == 2, source == command, argv.first == child else { return nil }
                 return [executable] + source.dropFirst()
             }
-            guard ExecCommandToken.basenameLower(launcher.rawExecutable) == "env",
-                  let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(source), !next.usesModifiers,
-                  next.command.count >= bound.count
-            else { return nil }
+            guard let index = launcher.childIndex, source.count - index >= bound.count else { return nil }
             bound = [executable] + source.dropFirst().dropLast(bound.count) + bound
         }
         return bound
@@ -378,10 +416,11 @@ struct ExecCommandResolution {
         [resolution.rawExecutable, resolution.resolvedPath, resolution.resolvedRealPath]
             .compactMap(\.self)
             .map(ExecCommandToken.basenameLower)
-            .contains {
-                ExecShellWrapperParser.isShellWrapperExecutable($0) ||
-                    self.unsafeReusableDispatchCarrierNames.contains($0)
-            }
+            .contains(where: self.isUnsafeReusableName)
+    }
+
+    private static func isUnsafeReusableName(_ name: String) -> Bool {
+        ExecShellWrapperParser.isShellWrapperExecutable(name) || self.unsafeReusableDispatchCarrierNames.contains(name)
     }
 
     static func resolve(
