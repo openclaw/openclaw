@@ -18,6 +18,7 @@ import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawSwitch
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,9 +66,9 @@ internal fun ChatConnectorsSheet(
     onBack = { if (connector != null) open = null else onBack() },
   ) {
     if (connector != null) {
-      ConnectorTools(connector, overrides, enabled, (catalog as ChatConnectorCatalog.Ready).toolsLoaded, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onChange = ::change)
+      ConnectorTools(connector, overrides, enabled, (catalog as ChatConnectorCatalog.Ready).toolsLoaded, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onChange = { change(it) })
     } else {
-      ConnectorList(catalog, overrides, enabled, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onOpen = { open = it }, onChange = ::change)
+      ConnectorList(catalog, overrides, enabled, onRetry = { viewModel.refreshChatConnectors(sessionKey) }, onOpen = { open = it }, onChange = { change(it) })
     }
     if (!canChange && catalog is ChatConnectorCatalog.Ready) {
       Text(
@@ -156,7 +157,7 @@ internal fun ConnectorsUnavailable(
 ) {
   ClawStatusStrip(
     nativeString("Connectors unavailable"),
-    modifier,
+    modifier.border(1.dp, ClawTheme.colors.hairline, RoundedCornerShape(ClawTheme.radii.card)),
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_extension),
     actionLabel = nativeString("Retry"),
     onAction = onRetry,
