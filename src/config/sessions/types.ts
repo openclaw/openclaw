@@ -564,6 +564,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   sessionDiffBaselineCapture?: import("./session-diff-baseline-capture.js").SessionDiffBaselineCapture;
   resumeAfterRestart?: {
     sourceRunId?: string;
+    traceparent?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
     memoryImport?: {
