@@ -128,6 +128,9 @@ export async function startCodexAttemptThread(params: {
   sandboxExecServerEnabled: boolean;
   sandbox: CodexSandboxContext;
   contextEngineProjection: CodexContextEngineThreadBootstrapProjection | undefined;
+  startupReplacementPredecessor?: Parameters<
+    typeof startOrResumeThread
+  >[0]["startupReplacementPredecessor"];
   historyBootstrapItems?: Parameters<typeof startOrResumeThread>[0]["historyBootstrapItems"];
   historyDeltaItems?: Parameters<typeof startOrResumeThread>[0]["historyDeltaItems"];
   startupTimeoutMs: number;
@@ -517,6 +520,7 @@ export async function startCodexAttemptThread(params: {
                   startupAbandonController.signal,
                   reserveStartupThread,
                 ),
+                startupReplacementPredecessor: params.startupReplacementPredecessor,
                 onPrewriteHandoffWait: (waiting) => {
                   void emitCodexAppServerEvent(attemptParams, {
                     stream: "run_status",

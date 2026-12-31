@@ -18,9 +18,6 @@ import { isJsonObject, type JsonValue } from "./protocol.js";
 import { canResumeCodexRollout } from "./rollout-file-version.js";
 import {
   assertCodexBindingMayBeReplaced,
-  type CodexBindingAuthority,
-  type CodexAppServerBindingIdentity,
-  type CodexAppServerBindingStore,
   type CodexAppServerThreadBinding,
 } from "./session-binding.js";
 
@@ -266,10 +263,7 @@ function maxDefinedNumber(values: Array<number | undefined>): number | undefined
 
 export async function rotateOversizedCodexAppServerStartupBinding(params: {
   assertCurrent?: () => void;
-  authority?: CodexBindingAuthority;
   binding: CodexAppServerThreadBinding | undefined;
-  bindingStore: CodexAppServerBindingStore;
-  identity: CodexAppServerBindingIdentity;
   agentDir: string;
   codexHome?: string;
   config: EmbeddedRunAttemptParams["config"] | undefined;
@@ -278,6 +272,7 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
   expectedSessionRuntimeOwnership?: EmbeddedRunAttemptParams["expectedSessionRuntimeOwnership"];
 }): Promise<{
   binding: CodexAppServerThreadBinding | undefined;
+  replacementPredecessor?: Pick<CodexAppServerThreadBinding, "threadId" | "clientId">;
   startupContextTokens?: number;
 }> {
   const binding = params.binding;
@@ -287,20 +282,6 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
   if (binding.connectionScope === "supervision") {
     return { binding };
   }
-  const clearBinding = async () => {
-    const cleared = await params.bindingStore.mutate(
-      params.identity,
-      { kind: "clear", threadId: binding.threadId, clientId: binding.clientId },
-      params.assertCurrent,
-      params.authority,
-    );
-    if (!cleared) {
-      throw new Error(
-        "Codex startup binding changed during rotation; retry with its current owner.",
-      );
-    }
-    return { binding: undefined };
-  };
   const rolloutFiles = await listCodexAppServerRolloutFilesForThread(
     params.agentDir,
     binding.threadId,
@@ -330,6 +311,7 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
       "rotating a full native context",
       params.expectedSessionRuntimeOwnership,
     );
+    params.assertCurrent?.();
     embeddedAgentLog.warn(
       "codex app-server native transcript exceeded active token limit; starting a fresh thread",
       {
@@ -341,7 +323,10 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
         projectedTurnTokens: params.projectedTurnTokens,
       },
     );
-    return await clearBinding();
+    return {
+      binding: undefined,
+      replacementPredecessor: { threadId: binding.threadId, clientId: binding.clientId },
+    };
   }
   return {
     binding,

@@ -40,6 +40,7 @@ import {
   prepareCodexThreadResume,
   withCodexThreadLifecycleBinding,
 } from "./thread-lifecycle-adoption.js";
+import { CodexThreadBindingConflictError } from "./thread-lifecycle-errors.js";
 import { resumeExistingCodexThread, startFreshCodexThread } from "./thread-lifecycle-io.js";
 import {
   buildCodexThreadBindingPolicy,
@@ -61,6 +62,7 @@ import {
   throwIfCodexThreadLifecycleAborted,
   tryReuseCodexLiveThread,
 } from "./thread-lifecycle-warm.js";
+import { isSameCodexAppServerThreadOwner } from "./thread-ownership.js";
 import { assertCodexNativeContextFallbackAllowed, assertReviewedThread } from "./thread-policy.js";
 import { splitCodexExtraSystemPrompt } from "./thread-prompt.js";
 import { matchCodexRemoteResumeRuntimeFingerprint } from "./thread-remote-runtime.js";
@@ -87,7 +89,6 @@ export async function startOrResumeThread(
     };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;
     let binding = assertReviewedThread(params.params.providerReviewAcknowledgment, saved);
-    let selectionBinding = binding;
     const assertReplacementAllowed = (operation: string) => {
       if (params.params.providerReviewAcknowledgment) {
         throw new Error(
@@ -97,6 +98,20 @@ export async function startOrResumeThread(
       }
       assertCodexBindingMayBeReplaced(binding, operation, expectedOwnership);
     };
+    const startupPredecessor = input.startupReplacementPredecessor;
+    let replacementPredecessor: CodexAppServerThreadBinding | undefined;
+    if (startupPredecessor) {
+      if (!binding || !isSameCodexAppServerThreadOwner(binding, startupPredecessor)) {
+        throw new CodexThreadBindingConflictError(
+          startupPredecessor.threadId,
+          "staging a full native thread replacement",
+        );
+      }
+      assertReplacementAllowed("rotating a full native context");
+      replacementPredecessor = binding;
+      binding = undefined;
+    }
+    let selectionBinding = binding;
     if (hasCodexNativeToolCatalog(binding)) {
       const nativeCatalog = await loadCodexNativeToolCatalog({
         client: params.client,
@@ -136,7 +151,6 @@ export async function startOrResumeThread(
       webSearchThreadConfigFingerprint,
     } = preflight;
     let retainBackgroundPredecessor = false;
-    let replacementPredecessor: CodexAppServerThreadBinding | undefined;
     const initialBoundThreadId = binding?.threadId;
     const initialBoundClientId = binding?.clientId;
     const initialBoundRestrictedThread = Boolean(binding?.restrictedThreadConfigFingerprint);

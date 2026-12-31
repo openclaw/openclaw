@@ -4,7 +4,6 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   readCodexAppServerBinding,
-  testCodexAppServerBindingStore,
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
 import { rotateOversizedCodexAppServerStartupBinding as rotateStartupBindingImpl } from "./startup-binding.js";
@@ -59,8 +58,6 @@ async function resolveBinding(
 ) {
   return rotateStartupBindingImpl({
     binding: await readCodexAppServerBinding(sessionFile),
-    bindingStore: testCodexAppServerBindingStore,
-    identity: { kind: "session", agentId: "main", sessionId: sessionFile },
     agentDir,
     config: undefined,
     ...overrides,
@@ -72,8 +69,12 @@ async function rotateBinding(overrides: Parameters<typeof resolveBinding>[0] = {
 }
 
 async function expectRotated(overrides: Parameters<typeof resolveBinding>[0] = {}) {
-  expect(await rotateBinding(overrides)).toBeUndefined();
-  await expect(readCodexAppServerBinding(sessionFile)).resolves.toBeUndefined();
+  const before = await readCodexAppServerBinding(sessionFile);
+  expect(await resolveBinding(overrides)).toEqual({
+    binding: undefined,
+    replacementPredecessor: { threadId: before?.threadId, clientId: before?.clientId },
+  });
+  await expect(readCodexAppServerBinding(sessionFile)).resolves.toEqual(before);
 }
 
 afterEach(async () => {
@@ -125,7 +126,7 @@ it.each(["expected", "ordinary", "revoked"])(
       await expect(readCodexAppServerBinding(sessionFile)).resolves.toEqual(before);
     } else {
       await expect(operation).resolves.toBeUndefined();
-      await expect(readCodexAppServerBinding(sessionFile)).resolves.toBeUndefined();
+      await expect(readCodexAppServerBinding(sessionFile)).resolves.toEqual(before);
     }
   },
 );

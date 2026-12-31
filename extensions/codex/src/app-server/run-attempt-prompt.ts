@@ -85,8 +85,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     usesSupervisionConnection,
     mutable,
     isInactiveThreadBootstrapBinding,
-    bindingStore,
-    bindingIdentity,
     agentDir,
     appServer,
     contextSessionKey,
@@ -672,10 +670,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     const hadInactiveThreadBootstrapBinding = isInactiveThreadBootstrapBinding(binding);
     const startupBindingResolution = await rotateOversizedCodexAppServerStartupBinding({
       assertCurrent: connection.assertCurrent,
-      authority: connection.authority,
       binding,
-      bindingStore,
-      identity: bindingIdentity,
       agentDir,
       codexHome: appServer.start.codexHome ?? appServer.start.env?.CODEX_HOME,
       config: params.config,
@@ -687,6 +682,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       }),
     });
     mutable.startupBinding = startupBindingResolution.binding;
+    mutable.startupReplacementPredecessor = startupBindingResolution.replacementPredecessor;
     mutable.startupContextTokens = startupBindingResolution.startupContextTokens;
     if (mutable.startupBinding?.threadId) {
       return;

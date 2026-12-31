@@ -99,6 +99,7 @@ export type CodexStartOrResumeThreadParams = Omit<
   appServerRuntimeFingerprint?: string;
   pluginThreadConfig?: CodexPluginThreadConfigProvider;
   contextEngineProjection?: CodexContextEngineThreadBootstrapProjection;
+  startupReplacementPredecessor?: Pick<CodexAppServerThreadBinding, "threadId" | "clientId">;
   historyBootstrapItems?: JsonValue[] | ((assertCurrent: () => void) => Promise<JsonValue[]>);
   historyDeltaItems?:
     | JsonValue[]

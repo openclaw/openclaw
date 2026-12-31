@@ -527,10 +527,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     const startupBindingBeforeRotation = startupBinding;
     const startupBindingResolution = await rotateOversizedCodexAppServerStartupBinding({
       assertCurrent,
-      authority,
       binding: startupBinding,
-      bindingStore,
-      identity: bindingIdentity,
       agentDir,
       codexHome: appServer.start.codexHome ?? appServer.start.env?.CODEX_HOME,
       config: params.config,
@@ -573,6 +570,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     });
     const mutable = {
       startupBinding,
+      startupReplacementPredecessor: startupBindingResolution.replacementPredecessor,
       startupContextTokens: startupBindingResolution.startupContextTokens,
       pluginAppServer: appServer,
       continuityCalibration: startupBindingBeforeRotation?.continuityCalibration,
