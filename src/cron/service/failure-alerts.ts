@@ -534,7 +534,10 @@ export function retargetFailureDelivery(
   ) {
     const before = previous.failureAlert.mode ?? resolveFailureAlert(state, previous)?.mode;
     const after = next.failureAlert.mode ?? resolveFailureAlert(state, next)?.mode;
-    if (before !== after) {
+    if (
+      before !== after &&
+      (after !== "webhook" || !normalizeHttpWebhookUrl(next.failureAlert.to))
+    ) {
       const failureAlert = { ...alert, to: null };
       next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
       patch = { ...patch, failureAlert };

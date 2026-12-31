@@ -194,7 +194,7 @@ export async function assertValidCronAnnounceDelivery(
       (failureDestination.mode === "announce" || Object.hasOwn(failureDestination, "threadId"))
     ) {
       const inherited = resolveCronFailureValidationRoute(params);
-      if (inherited?.mode === "webhook") {
+      if (inherited && (inherited.mode === "webhook" || !inherited.alternateRoute)) {
         return;
       }
       channel = inherited?.channel;
@@ -216,10 +216,7 @@ export async function assertValidCronFailureAlert(
     return;
   }
   const failureAlert = resolveCronFailureValidationRoute(params);
-  if (
-    !failureAlert ||
-    (!failureAlert.alternateRoute && !failureAlert.channel && !failureAlert.to)
-  ) {
+  if (!failureAlert || !failureAlert.alternateRoute) {
     return;
   }
   if (failureAlert.mode === "webhook") {

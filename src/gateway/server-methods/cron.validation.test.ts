@@ -2141,6 +2141,32 @@ describe("cron method validation", () => {
     expectCronSuccess(respond);
   });
 
+  it.each([
+    ["add", undefined],
+    ["add", nestedAnnouncement],
+    ["update", undefined],
+    ["update", nestedAnnouncement],
+  ] as const)(
+    "keeps the primary last-channel fallback on %s with nested route %j",
+    async (method, failureDestination) => {
+      setRuntimeConfig(telegramSlackConfig());
+      const delivery = {
+        mode: "announce" as const,
+        to: "123",
+        ...(failureDestination ? { failureDestination } : {}),
+      };
+      const { context, respond } =
+        method === "add"
+          ? await invokeCronAdd(agentTurnCronParams({ delivery }))
+          : await invokeCronUpdate(
+              { id: "cron-1", patch: { delivery } },
+              createCronJob({ delivery: { mode: "announce", to: "456" } }),
+            );
+      expect(context.cron[method]).toHaveBeenCalled();
+      expectCronSuccess(respond);
+    },
+  );
+
   it("allows a mode-only failure destination through the creating agent's saved owner conversation", async () => {
     setRuntimeConfig(telegramSlackConfig());
     const sessionKey = "agent:main:conversation";

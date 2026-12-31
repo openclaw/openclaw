@@ -344,6 +344,30 @@ const cases: TopicCase[] = [
     expected: { to: b, threadId: 55 },
   },
   {
+    name: "retain a valid job webhook URL when the new agent selects webhook mode",
+    initial: { agentId: "old", delivery: primary, failureAlert: { to: notify } },
+    config: {
+      agents: {
+        old: { failureAlert: { mode: "announce", channel: "telegram", to: b } },
+        next: { failureAlert: { mode: "webhook", to: "https://example.test/default" } },
+      },
+    },
+    patch: { agentId: "next" },
+    expected: { to: notify },
+  },
+  {
+    name: "retain a valid job webhook URL when the new session agent selects webhook mode",
+    initial: { sessionKey: "agent:old:report", delivery: primary, failureAlert: { to: notify } },
+    config: {
+      agents: {
+        old: { failureAlert: { mode: "announce", channel: "telegram", to: b } },
+        next: { failureAlert: { mode: "webhook", to: "https://example.test/default" } },
+      },
+    },
+    patch: { sessionKey: "agent:next:report" },
+    expected: { to: notify },
+  },
+  {
     name: "inherit the failure chat when a session-agent move changes the job alert transport",
     initial: { sessionKey: "agent:old:report", delivery: primary, failureAlert: { to: notify } },
     config: failureRoutes,
