@@ -1,6 +1,7 @@
 import { findModelCatalogEntry } from "../agents/model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
 
 export function resolveSessionPatchThinkingProfile(params: {
@@ -22,10 +23,21 @@ export function resolveSessionPatchThinkingProfile(params: {
           runtimeId: agentRuntime,
         }).entry
       : undefined;
+  // The run side ignores discovered variants for another endpoint on the configured
+  // transport; sessions.patch must validate thinking levels against the same endpoint.
+  const configuredRouteEntry =
+    selected &&
+    logical &&
+    agentRuntime === "openclaw" &&
+    !modelTransportRoutesMatch(selected, logical)
+      ? (params.catalog?.routeVariants.find((variant) =>
+          modelTransportRoutesMatch(variant, logical),
+        ) ?? logical)
+      : selected;
   return resolveThinkingProfile({
     provider,
     model,
-    catalog: selected ? [selected] : catalog,
+    catalog: configuredRouteEntry ? [configuredRouteEntry] : catalog,
     agentRuntime,
     configuredReasoning: logical?.configuredReasoning ?? logical?.reasoning,
   });
