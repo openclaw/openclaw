@@ -179,13 +179,14 @@ describe("ttsHandlers", () => {
           ),
         },
       ];
+      const primaryReady = inventoryMiss && binding === "missing";
       const cfg: OpenClawConfig = configuredFallback
         ? {
             agents: {
               defaults: {
                 voiceModel: {
                   fallbacks: [
-                    ...(inventoryMiss ? [] : ["openai/openai-speech-model"]),
+                    ...(primaryReady ? [] : ["openai/openai-speech-model"]),
                     "elevenlabs/elevenlabs-speech-model",
                   ],
                 },
@@ -195,7 +196,10 @@ describe("ttsHandlers", () => {
         : {};
       if (binding) {
         cfg.tts = {
-          providers: { elevenlabs: directKey ? { apiKey: "configured-key" } : {} },
+          providers: {
+            ...(primaryReady ? { openai: { apiKey: "primary-key" } } : {}),
+            elevenlabs: directKey ? { apiKey: "configured-key" } : {},
+          },
           personas: {
             narrator: {
               fallbackPolicy: "fail",
@@ -225,7 +229,7 @@ describe("ttsHandlers", () => {
           ? {
               active,
               providers: [
-                providerView("openai", "OpenAI", false),
+                providerView("openai", "OpenAI", primaryReady),
                 providerView("elevenlabs", "ElevenLabs", ready),
               ],
             }
