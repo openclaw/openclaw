@@ -253,7 +253,7 @@ export async function dispatchGroupThread(
     params.replyOptions?.abortSignal,
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
-  const run = await runWithChannelTurnTrace(channel, () =>
+  const runGroup = () =>
     runGroupThread<DispatchFromConfigResult>({
       cfg,
       group,
@@ -299,8 +299,8 @@ export async function dispatchGroupThread(
           withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
         );
       },
-    }),
-  );
+    });
+  const run = await runWithChannelTurnTrace(channel, runGroup);
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>
     run.results.length > 0 && run.results.every(test);
   const metadata = run.results.flatMap((result) => result.sessionMetadataChanges ?? []);
