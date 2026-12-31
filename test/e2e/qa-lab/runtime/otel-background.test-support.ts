@@ -231,6 +231,7 @@ export async function sendOtelChannelReply(
   channel: string,
   phase:
     | "early"
+    | "unreported"
     | "late"
     | "resolver"
     | "sessionless"
@@ -360,7 +361,7 @@ export async function sendOtelChannelReply(
           if (restart?.when === "before") {
             await restart.run();
           }
-          if (phase !== "failed") {
+          if (phase !== "failed" && phase !== "unreported") {
             logMessageProcessed({ channel, sessionKey, outcome: "completed" });
           }
           if (restart?.when === "after") {
@@ -390,6 +391,20 @@ function bufferedContext(channel: string, group: boolean) {
     ChatType: group ? "group" : "direct",
     MessageSid: channel + "-message",
     Body: "Synthetic request",
+  });
+}
+
+export async function rejectPlainDispatchSetup(error: Error) {
+  const { dispatchInboundMessageWithDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  return dispatchInboundMessageWithDispatcher({
+    cfg: {},
+    ctx: bufferedContext("discord", false),
+    dispatcherOptions: {
+      get deliver(): never {
+        throw error;
+      },
+    },
   });
 }
 

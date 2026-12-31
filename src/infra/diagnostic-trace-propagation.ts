@@ -81,7 +81,10 @@ type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBrid
       trace: DiagnosticTraceContext,
       channel: string,
     ) => ((failed: boolean) => void) | undefined;
-    retryChannelTurn?: (trace: DiagnosticTraceContext, state: "waiting" | "cancelled") => void;
+    retryChannelTurn?: (
+      trace: DiagnosticTraceContext,
+      state: "provisional" | "waiting" | "cancelled",
+    ) => void;
   }>;
 
 type DiagnosticTracePropagationState = {
@@ -106,13 +109,29 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 const preparedTurn = new AsyncContext<{
   trace: DiagnosticTraceContext;
   message: object | undefined;
+  retryable?: boolean;
   resume: () => void;
 }>(Symbol.for("openclaw.preparedChannelTurnTrace"));
 
-export function resumeChannelTurnTrace(trace: DiagnosticTraceContext | undefined) {
+export function runRetryableChannelAttempt<T>(attempt: () => Promise<T>): Promise<T> {
+  const turn = preparedTurn.getStore();
+  return turn && turn.trace === getActiveDiagnosticTraceContext()
+    ? preparedTurn.run({ ...turn, retryable: true }, attempt)
+    : attempt();
+}
+
+export function resumeChannelTurnTrace(
+  trace: DiagnosticTraceContext | undefined,
+  processingFailed: boolean,
+) {
   const turn = preparedTurn.getStore();
   if (turn && turn.trace === trace) {
     turn.resume();
+    if (processingFailed && turn.retryable) {
+      try {
+        tracePropagationState.activeBridge?.retryChannelTurn?.(trace, "provisional");
+      } catch {}
+    }
   }
 }
 
@@ -179,9 +198,7 @@ export async function runWithChannelTurnTrace<T>(
     return result;
   } finally {
     try {
-      if (failed) {
-        resume();
-      }
+      resume();
       end?.(failed);
     } catch {}
     end = undefined;

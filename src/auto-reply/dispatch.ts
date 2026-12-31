@@ -420,6 +420,13 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
   params: PlainInboundDispatcherParams,
   messageSending: "legacy" | "projected",
 ): Promise<DispatchInboundResult> {
+  return withInboundTurn(params, () => dispatchPlain(params, messageSending));
+}
+
+async function dispatchPlain(
+  params: PlainInboundDispatcherParams,
+  messageSending: "legacy" | "projected",
+): Promise<DispatchInboundResult> {
   const finalized = finalizeInboundContext(params.ctx);
   const { replyPayloadRunState, replyPayloadBeforeDeliver, beforeDeliver } =
     prepareInboundReplyHooks(finalized, params.replyOptions, params.dispatcherOptions, {
@@ -430,7 +437,7 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
     beforeDeliver,
   });
   markReplyPayloadSendingBeforeDeliverInstalled(dispatcher, replyPayloadBeforeDeliver);
-  return await dispatchInboundMessage({
+  return await dispatchInboundMessageCore({
     ctx: finalized,
     cfg: params.cfg,
     dispatcher,

@@ -52,6 +52,7 @@ import {
   deliverTelegramTestVideo,
   deliverTestPayload,
   dispatchWithoutDiagnostics,
+  rejectPlainDispatchSetup,
   sendOtelCronAnnouncement,
   sendReplyWithDiagnosticsOff,
   startDiagnosticGatewayHttpSpan,
@@ -1237,6 +1238,16 @@ test("distinguishes a failed observer recording from suppressed dispatch", async
   ).toEqual([SpanStatusCode.ERROR, SpanStatusCode.UNSET]);
 });
 
+test("reports plain dispatcher setup rejection without the exception text", async () => {
+  await startOtelService({ traces: true });
+  const failure = new Error("synthetic dispatcher setup failure");
+  await expect(rejectPlainDispatchSetup(failure)).rejects.toBe(failure);
+  const turns = sdk.exporter
+    .getFinishedSpans()
+    .filter((s) => s.name === "openclaw.message.processed");
+  expect(turns.map((s) => s.status)).toEqual([{ code: SpanStatusCode.ERROR }]);
+});
+
 test("respects a buffered dispatch diagnostics opt-out while the exporter is running", async () => {
   await startOtelService({ traces: true });
   await expect(dispatchWithoutDiagnostics()).resolves.toMatchObject({ queuedFinal: false });
@@ -1271,7 +1282,22 @@ test("keeps delivery inside a child run connected to the sending turn", async ()
   expect(new Set(spans.map((s) => s.spanContext().traceId)).size).toBe(1);
 });
 
-test.each(["record", "attempt"] as const)(
+test("resumes an unreported fast reply before delivery after a recording reload", async () => {
+  const { service, ctx } = await startOtelService({ traces: true });
+  await sendOtelChannelReply("discord", "unreported", {
+    when: "record",
+    run: () => service.start(ctx),
+  });
+  const spans = sdk.exporter.getFinishedSpans();
+  const turns = spans.filter((s) => s.name === "openclaw.message.processed");
+  expect(turns).toHaveLength(2);
+  expect(turns[1]?.parentSpanContext?.spanId).toBe(turns[0]?.spanContext().spanId);
+  expect(spans.find((s) => s.name === "openclaw.message.delivery")?.parentSpanContext?.spanId).toBe(
+    turns[1]?.spanContext().spanId,
+  );
+});
+
+test.each(["record", "attempt", "settling"] as const)(
   "resumes a retryable turn when the exporter reloads during %s",
   async (when) => {
     const { service, ctx } = await startOtelService({ traces: true });

@@ -1295,9 +1295,16 @@ function emitDiagnosticEventWithTrust(
   const { hostPluginId, internal = false, privateData } = options;
   if (
     (internal || trusted) &&
-    (enriched.type === "message.processed" || enriched.type === "message.dispatch.started")
+    (enriched.type === "message.processed" ||
+      enriched.type === "message.dispatch.started" ||
+      enriched.type === "message.delivery.started" ||
+      enriched.type === "message.delivery.completed" ||
+      enriched.type === "message.delivery.error")
   ) {
-    resumeChannelTurnTrace(enriched.trace);
+    resumeChannelTurnTrace(
+      enriched.trace,
+      enriched.type === "message.processed" && enriched.outcome === "error",
+    );
   }
   let cronJob: DiagnosticCronJob | undefined;
   if (
