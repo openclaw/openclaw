@@ -96,6 +96,7 @@ internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
 private const val WORKSPACE_START_REQUEST_TIMEOUT_MS = 300_000L
+private const val PROGRESS_CARD_REFRESH_WAIT_MS = 120_000L
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
 private const val CHAT_INPUT_RECEIPT_MAX_RUN_IDS = 50
@@ -732,6 +733,17 @@ class ChatController internal constructor(
   @Volatile private var progressCardScopeKey: String? = null
 
   @Volatile private var progressCardNeedsRetry = false
+
+  private data class ProgressCardRefresh(
+    val key: String,
+    val baseline: Int,
+    val accepted: Boolean = false,
+  )
+
+  private var progressCardRefresh: ProgressCardRefresh? = null
+  private var progressCardRefreshJob: Job? = null
+  private val _progressCardRefreshing = MutableStateFlow(false)
+  val progressCardRefreshing: StateFlow<Boolean> = _progressCardRefreshing.asStateFlow()
 
   private val sessionGroupCatalogSequence = AtomicLong(0L)
   private val sessionGroupCatalogMutable = MutableStateFlow(SessionGroupCatalogSnapshot())
@@ -8329,61 +8341,80 @@ class ChatController internal constructor(
     progressCardFetchGeneration.incrementAndGet()
     progressCardNeedsRetry = false
     if (clearScopeKey) progressCardScopeKey = null
+    finishProgressCardRefresh()
     _progressCard.value = null
   }
+
+  private data class ProgressCardTarget(
+    val sessionKey: String,
+    val agentId: String?,
+    val gatewayScope: ChatCacheScope?,
+    val requestKey: String,
+    val expectedKey: String?,
+  ) {
+    val params =
+      buildMap {
+        put("sessionKey", JsonPrimitive(requestKey))
+        if (requestKey == "global") put("agentId", JsonPrimitive(agentId))
+      }
+  }
+
+  private fun currentProgressCardTarget(): ProgressCardTarget {
+    val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
+    val agentId = resolveAgentIdForSessionKey(sessionKey)
+    val routing = sessionRouting()
+    val keyAgent = resolveAgentIdFromMainSessionKey(sessionKey)
+    val rest = if (keyAgent == null) sessionKey else sessionKey.split(":", limit = 3).last()
+    val isMain = rest == "main" || rest == routing?.mainKey
+    val requestKey =
+      when {
+        sessionKey == "global" || (routing?.mainSessionKey == "global" && isMain) -> "global"
+        agentId != null && !routing?.mainKey.isNullOrBlank() && isMain -> "agent:$agentId:${routing.mainKey}"
+        agentId != null && keyAgent == null -> "agent:$agentId:$sessionKey"
+        else -> sessionKey
+      }
+    val expectedKey = if (requestKey == "global") "agent:$agentId:global" else requestKey.takeIf { routing != null }
+    return ProgressCardTarget(sessionKey, agentId, currentCacheScope(), requestKey, expectedKey)
+  }
+
+  private fun ProgressCardTarget.isSelected(): Boolean =
+    sameOutboxSession(sessionKey, _sessionKey.value) &&
+      agentId == resolveAgentIdForSessionKey(_sessionKey.value) &&
+      gatewayScope == currentCacheScope()
+
+  private fun ProgressCardTarget.isSupported(): Boolean = requestKey != "global" || (agentId != null && gatewayAdvertisesCapability("progress-card-agent-scope-v1") == true)
 
   private fun refreshProgressCard() {
     val generation = progressCardFetchGeneration.incrementAndGet()
     progressCardNeedsRetry = false
     if (gatewayAdvertisesMethod("progressCard.get") == false) return
-    val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
-    val agentId = resolveAgentIdForSessionKey(sessionKey)
-    val gatewayScope = currentCacheScope()
+    val selected = currentProgressCardTarget()
 
-    fun isCurrent(): Boolean =
-      generation == progressCardFetchGeneration.get() &&
-        sameOutboxSession(sessionKey, _sessionKey.value) &&
-        agentId == resolveAgentIdForSessionKey(_sessionKey.value) &&
-        gatewayScope == currentCacheScope()
+    fun isCurrent(): Boolean = generation == progressCardFetchGeneration.get() && selected.isSelected()
     scope.launch {
       if (!isCurrent()) return@launch
       // Hello may arrive while queued. Capability and dispatch must belong to the same socket.
-      val lease = captureRequestLease(gatewayScope) ?: return@launch
+      val lease = captureRequestLease(selected.gatewayScope) ?: return@launch
 
       try {
-        val routing = sessionRouting()
-        val keyAgent = resolveAgentIdFromMainSessionKey(sessionKey)
-        val rest = if (keyAgent == null) sessionKey else sessionKey.split(":", limit = 3).last()
-        val isMain = rest == "main" || rest == routing?.mainKey
-        val requestKey =
-          when {
-            sessionKey == "global" || (routing?.mainSessionKey == "global" && isMain) -> "global"
-            agentId != null && !routing?.mainKey.isNullOrBlank() && isMain -> "agent:$agentId:${routing.mainKey}"
-            agentId != null && keyAgent == null -> "agent:$agentId:$sessionKey"
-            else -> sessionKey
-          }
-        if (requestKey == "global" && (agentId == null || gatewayAdvertisesCapability("progress-card-agent-scope-v1") != true)) {
+        val target = currentProgressCardTarget()
+        if (!target.isSupported()) {
           publishGatewayState(lease, ::isCurrent) {
             if (_errorText.value == null) updateLocalizedErrorText(progressCardUpgradeError)
           }
           return@launch
         }
-        val expectedKey = if (requestKey == "global") "agent:$agentId:global" else requestKey.takeIf { routing != null }
-        val params =
-          buildJsonObject {
-            put("sessionKey", JsonPrimitive(requestKey))
-            if (requestKey == "global") put("agentId", JsonPrimitive(agentId))
-          }
-        val response = lease.request("progressCard.get", params.toString())
+        val response = lease.request("progressCard.get", JsonObject(target.params).toString())
         val parsed = parseChatProgressCardGetResult(json.parseToJsonElement(response))
         if (!isCurrent()) return@launch
         parsed.sessionKey?.let { key ->
-          check(agentId == null || resolveAgentIdFromMainSessionKey(key) == agentId) { "Progress card response belongs to another agent" }
-          check(expectedKey == null || key == expectedKey) { "Progress card response belongs to another session" }
+          check(target.agentId == null || resolveAgentIdFromMainSessionKey(key) == target.agentId) { "Progress card response belongs to another agent" }
+          check(target.expectedKey == null || key == target.expectedKey) { "Progress card response belongs to another session" }
         }
         publishGatewayState(lease, ::isCurrent) {
           parsed.sessionKey?.let { progressCardScopeKey = it }
           _progressCard.value = parsed.card
+          settleProgressCardRefresh()
           if (_errorText.value == progressCardUpgradeError) updateErrorText(null)
         }
       } catch (err: CancellationException) {
@@ -8436,6 +8467,95 @@ class ChatController internal constructor(
   }
 
   fun dismissWorkspaceStart(sessionId: String) = _workspaceStarts.update { it - sessionId }
+
+  private suspend fun requestProgressCardChange(
+    target: ProgressCardTarget,
+    method: String,
+    extra: Pair<String, JsonPrimitive>,
+  ): JsonObject {
+    val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+    if (!target.isSupported()) throw GatewayRequestNotEnqueued("progress card scope unavailable")
+    val response =
+      lease.request(method, JsonObject(target.params + extra).toString()) { enqueue ->
+        synchronized(gatewayScopeApplyLock) {
+          if (!target.isSelected()) throw GatewayRequestNotEnqueued("chat changed")
+          enqueue()
+        }
+      }
+    return json.parseToJsonElement(response).jsonObject
+  }
+
+  fun advertises(method: String): Boolean = gatewayAdvertisesMethod(method) == true
+
+  /** Asks the agent to update the plan. The new card arrives as a change event. */
+  fun requestProgressCardRefresh() {
+    val card = _progressCard.value ?: return
+    val target = currentProgressCardTarget()
+    val (attempt, retry) =
+      synchronized(gatewayScopeApplyLock) {
+        if (_progressCardRefreshing.value) return
+        val previous = progressCardRefresh
+        val next = previous?.copy(accepted = false) ?: ProgressCardRefresh(UUID.randomUUID().toString(), card.revision)
+        progressCardRefresh = next
+        _progressCardRefreshing.value = true
+        next to (previous != null)
+      }
+    // Repeating the key never starts the work twice, and never replays a missed change event.
+    if (retry) refreshProgressCard()
+    progressCardRefreshJob =
+      scope.launch {
+        try {
+          val receipt = requestProgressCardChange(target, "progressCard.refresh", "idempotencyKey" to JsonPrimitive(attempt.key))
+          synchronized(gatewayScopeApplyLock) {
+            if (progressCardRefresh?.key != attempt.key) return@launch
+            progressCardRefresh = attempt.copy(baseline = maxOf(attempt.baseline, receipt["revision"].asLongOrNull()?.toInt() ?: 0), accepted = true)
+            settleProgressCardRefresh()
+          }
+          delay(PROGRESS_CARD_REFRESH_WAIT_MS)
+        } catch (err: CancellationException) {
+          throw err
+        } catch (err: Throwable) {
+          synchronized(gatewayScopeApplyLock) {
+            if (progressCardRefresh?.key != attempt.key) return@launch
+            if (err is GatewayRequestRejected && err.gatewayError.details?.code == "PROGRESS_CARD_REFRESH_TERMINAL") progressCardRefresh = null
+            updateLocalizedErrorText(nativeText("Couldn’t refresh the plan."))
+          }
+        }
+        synchronized(gatewayScopeApplyLock) {
+          if (progressCardRefresh == null || progressCardRefresh?.key == attempt.key) _progressCardRefreshing.value = false
+        }
+      }
+  }
+
+  private fun settleProgressCardRefresh() {
+    val refresh = progressCardRefresh?.takeIf { it.accepted } ?: return
+    if ((_progressCard.value?.revision ?: 0) > refresh.baseline) finishProgressCardRefresh()
+  }
+
+  private fun finishProgressCardRefresh() {
+    progressCardRefresh = null
+    progressCardRefreshJob?.cancel()
+    progressCardRefreshJob = null
+    _progressCardRefreshing.value = false
+  }
+
+  /** Clears the saved plan for everyone in this chat, only if it is still the one on screen. */
+  fun clearSavedProgressCard() {
+    val card = _progressCard.value ?: return
+    val target = currentProgressCardTarget()
+    scope.launch {
+      try {
+        requestProgressCardChange(target, "progressCard.put", "expectedRevision" to JsonPrimitive(card.revision))
+        if (target.isSelected()) refreshProgressCard()
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        synchronized(gatewayScopeApplyLock) {
+          if (target.isSelected()) updateLocalizedErrorText(nativeText("Couldn’t clear the plan."))
+        }
+      }
+    }
+  }
 
   private fun handleProgressCardChanged(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return

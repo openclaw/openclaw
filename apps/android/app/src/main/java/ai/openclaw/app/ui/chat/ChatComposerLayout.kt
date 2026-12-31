@@ -7,7 +7,6 @@ import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatPermissionMode
-import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.VoiceNoteRecorderState
@@ -24,6 +23,7 @@ import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSnackbarAbove
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ProviderBrandIcon
 import ai.openclaw.app.ui.localizedUppercase
@@ -100,6 +100,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -225,9 +226,9 @@ internal fun ChatComposer(
   onDetailsExpandedChange: (Boolean) -> Unit,
   conversationHeader: @Composable (() -> Unit) -> Unit,
   composerNotices: @Composable () -> Unit,
-  progressCard: ChatProgressCard?,
-  progressCardPaused: Boolean,
   workspaceBlocksSend: Boolean,
+  activityPills: @Composable () -> Unit,
+  snackbar: SnackbarHostState,
   focusRequest: ComposerFocus?,
   onFocusHandled: () -> Unit,
   onFocusEnd: () -> Unit,
@@ -302,7 +303,6 @@ internal fun ChatComposer(
       workspaceBlocked = workspaceBlocksSend,
     )
 
-  val attachedProgress = progressCard != null && voiceNoteState !is VoiceNoteRecorderState.Recording && voiceNoteState !is VoiceNoteRecorderState.Preparing
   val auxiliaryContent: @Composable (Dp, Dp) -> Unit = { paneWidth, availableHeight ->
     composerNotices()
     if (shareImportNotice != null) {
@@ -347,9 +347,7 @@ internal fun ChatComposer(
         }
       }
     }
-    progressCard?.let { card ->
-      ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
-    }
+    activityPills()
   }
 
   val inputContent: @Composable RowScope.(Dp) -> Unit = { paneWidth ->
@@ -655,12 +653,13 @@ internal fun ChatComposer(
   }
 
   BoxWithConstraints(Modifier.fillMaxWidth()) {
+    ClawSnackbarAbove(snackbar, maxWidth)
     val paneWidth = maxWidth
     val gutter = 10.dp
     val inputHeightLimit = if (compactHeight) maxHeight else maxOf(minimumChatInputHeight(), maxHeight - ClawTheme.spacing.touchTarget)
     Column(
-      modifier = (if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier),
-      verticalArrangement = Arrangement.spacedBy(if (attachedProgress && !compactHeight && !detailsExpanded) (-18).dp else 4.dp),
+      modifier = if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       if (!compactHeight && !detailsExpanded) {
         BoxWithConstraints(Modifier.weight(1f, fill = false).padding(horizontal = gutter)) {
