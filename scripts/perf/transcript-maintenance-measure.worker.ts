@@ -433,14 +433,7 @@ async function runWorker() {
       return event;
     };
     const expectedDigestFor = (event: ReturnType<typeof storeEvent>) =>
-      storeDigest(
-        new Map([
-          [
-            "key",
-            { json: JSON.stringify(event.data.set.key) },
-          ],
-        ]),
-      );
+      storeDigest(new Map([["key", { json: JSON.stringify(event.data.set.key) }]]));
     const matchesPerPeriod = options.history === "mixed-pairs" ? 2 : 1;
     const period = matchesPerPeriod * 7;
     const customEntries = Array.from({ length: options.events - 1 }, (_, i) =>
