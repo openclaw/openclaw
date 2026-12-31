@@ -576,6 +576,7 @@ export async function handleDirectiveOnly(
     sessionStore[sessionKey] = sessionEntry;
     if (storePath) {
       const persistence = await persistSessionDirectiveSnapshot({
+        agentId: activeAgentId,
         storePath,
         sessionKey,
         initialEntry: initialSessionEntry,

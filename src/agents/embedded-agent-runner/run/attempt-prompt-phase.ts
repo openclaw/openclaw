@@ -62,6 +62,7 @@ import {
   estimateLlmBoundaryTokenPressure,
   resolvePersistedRequestAnchor,
 } from "./preemptive-compaction.js";
+import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
@@ -604,6 +605,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 resolveOutputTokens: sessionRuntime.transport.resolveOutputTokens,
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
+                imageSessionKey: promptImageSessionKey(attempt),
                 projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
                 modelSwitch: preparedStreamRuntime.history.modelSwitch,
                 shortenedHistory:
