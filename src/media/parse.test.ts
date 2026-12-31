@@ -1287,6 +1287,18 @@ describe("explicit Markdown file attachments", () => {
     ).toMatchObject({ text: "Export ready", mediaUrls: ["file:///workspace/export.csv"] });
   });
 
+  it("keeps the same caption when streaming a standalone file link between paragraphs", () => {
+    const url = "file:///workspace/report.md";
+    const input = `Report ready.\n\n[Report](${url})  \n\nEnd of report.\n`;
+    const caption = "Report ready.\n\n\nEnd of report.";
+
+    expect(splitMediaFromOutput(input)).toMatchObject({ text: caption, mediaUrls: [url] });
+    expect(splitMediaFromOutput(input, { preserveTrailingWhitespace: true })).toMatchObject({
+      text: `${caption}\n`,
+      mediaUrls: [url],
+    });
+  });
+
   it("lifts a standalone linked HTML page so the attachment policy decides", () => {
     expect(
       splitMediaFromOutput("Report:\n[report](file:///tmp/openclaw/report.html#summary)").mediaUrls,

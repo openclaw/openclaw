@@ -829,7 +829,7 @@ export function splitMediaOutput(
         pushTextSegment(line);
       } else {
         foundMediaToken = true;
-        if (options.preserveTrailingWhitespace || cleanedLine) {
+        if (cleanedLine.trim()) {
           keepLine(cleanedLine);
         }
       }
