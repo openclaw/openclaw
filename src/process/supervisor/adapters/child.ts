@@ -98,6 +98,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   retainNativeCustody?: true;
   releaseOnRootExit?: true;
   terminateOnHostLoss?: true;
+  allowProcessGroupFallback?: true;
   windowsShell?: true;
   ownedWorker?: true;
   exactEnv?: true;
@@ -212,7 +213,10 @@ export async function createChildAdapter(
       onInputSubmitted: params.onInputSubmitted,
       secretInput: params.secretInput,
       oomScoreWrapperSelected: preparedSpawn.wrapped,
-      allowProcessGroupFallback: !requiresOwner && !params.retainNativeCustody ? true : undefined,
+      allowProcessGroupFallback:
+        params.allowProcessGroupFallback || (!requiresOwner && !params.retainNativeCustody)
+          ? true
+          : undefined,
       abortSignal: params.abortSignal,
       onSpawnCleanup: params.onSpawnCleanup,
       stderrDestination: params.stderrDestination,

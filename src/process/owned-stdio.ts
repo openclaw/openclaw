@@ -35,14 +35,25 @@ export type OwnedStdioProcessOptions = {
   stdoutConsumption?: "awaited";
 };
 
+type CoreOwnedStdioProcessOptions = OwnedStdioProcessOptions & {
+  allowProcessGroupFallback?: true;
+  windowsVerbatimArguments?: boolean;
+};
+
 export function createOwnedStdioProcess(
   params: OwnedStdioProcessOptions & { stdoutConsumption: "awaited" },
 ): Promise<OwnedStdioProcess & AwaitedStdoutConsumer>;
 export function createOwnedStdioProcess(
   params: OwnedStdioProcessOptions,
 ): Promise<OwnedStdioProcess>;
-export async function createOwnedStdioProcess(
+export function createOwnedStdioProcess(
   params: OwnedStdioProcessOptions,
+): Promise<OwnedStdioProcess> {
+  return createCoreOwnedStdioProcess(params);
+}
+
+export async function createCoreOwnedStdioProcess(
+  params: CoreOwnedStdioProcessOptions,
 ): Promise<OwnedStdioProcess> {
   recordUnobservedProcessExecution();
   let startingRelay = process.platform !== "win32";
