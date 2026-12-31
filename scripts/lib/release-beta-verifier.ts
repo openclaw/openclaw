@@ -1791,7 +1791,14 @@ export async function verifyBetaRelease(
     const openclawNpm = await verifyNpmPackage("openclaw", args.version, args.distTag);
     diagnostic.observeNpmPublication({ stage: "coreNpm" });
     const corePackages = collectPublishableCorePackages(rootDir);
+    const checkBetaFloor = args.distTag !== "latest";
     for (const name of ["openclaw", ...corePackages.map((pkg) => pkg.name)]) {
+      if (!checkBetaFloor) {
+        if (name !== "openclaw") {
+          await verifyNpmPackage(name, args.version, args.distTag);
+        }
+        continue;
+      }
       const error = await readNpmBetaFloorError(name, args.version);
       if (error !== undefined) {
         betaFloorErrors.push({ scope: { stage: "coreNpm" }, message: error });
@@ -1802,7 +1809,9 @@ export async function verifyBetaRelease(
     if (!coreBetaFloorFailed) {
       diagnostic.success("coreNpm");
       lines.push(`openclaw npm OK: ${args.version} (${args.distTag})`);
-      lines.push(`core npm beta floors OK: ${corePackages.length}`);
+      if (checkBetaFloor) {
+        lines.push(`core npm beta floors OK: ${corePackages.length}`);
+      }
     }
 
     if (!args.skipPostpublish && !coreBetaFloorFailed) {
@@ -1847,7 +1856,9 @@ export async function verifyBetaRelease(
       const scope: NpmDiagnosticScope = { stage: "pluginNpm", packageName: plugin.packageName };
       if (!deferredAuth) {
         diagnostic.observeNpmPublication(scope);
-        const betaFloorError = await readNpmBetaFloorError(plugin.packageName, args.version);
+        const betaFloorError = checkBetaFloor
+          ? await readNpmBetaFloorError(plugin.packageName, args.version)
+          : undefined;
         if (betaFloorError !== undefined) {
           betaFloorErrors.push({ scope, message: betaFloorError });
           diagnostic.fail(createNpmBetaFloorError([betaFloorError]));

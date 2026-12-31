@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { resolveAssistantTextInput } from "../../gateway/agent-event-assistant-text.js";
@@ -39,6 +41,7 @@ import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
 } from "../../logging/diagnostic-run-activity.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import type {
   CliBackendParseJsonlEvent,
   CliBackendParsedJsonlEvent,
@@ -70,6 +73,7 @@ import {
   wrapPreparedCliRunWithTestAdmission,
 } from "./execute.test-support.js";
 import { createPreparedCliContext } from "./prepared-context.test-support.js";
+import { prepareCliSessionHistoryInput } from "./session-history.js";
 import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 import type { PreparedCliRunContext } from "./types.js";
 const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunImpl);
@@ -406,6 +410,102 @@ it("binds Claude image prompts to the persisted local transcript turn", async ()
   const prompt = spawnInput.input;
   expect(prompt).toContain(hashCliImageTurnEntryId(entryId));
 });
+
+it.each([
+  {
+    limited: true,
+    text: "ask bob\\@example.com about \\@notes.txt and \\@done.txt, a @ b, @! or @.",
+  },
+  { limited: false, text: "ask bob@example.com about @notes.txt and \\@done.txt, a @ b, @! or @." },
+])("sends prompt file references as text when tools are limited: $limited", async (row) => {
+  const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+  if (row.limited) {
+    context.params.cliToolAvailability = { native: [], openClaw: [] };
+  }
+  context.params.prompt = "ask bob@example.com about @notes.txt and \\@done.txt, a @ b, @! or @.";
+  context.preparedBackend.backend.imageArg = "@";
+  context.params.images = [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }];
+  mockOutput(["done"]);
+  await executePreparedCliRun(context);
+  const spawnInput = requireSupervisorSpawnInput();
+  if (!("input" in spawnInput)) {
+    throw new Error("expected direct CLI process input");
+  }
+  expect(spawnInput.input).toContain(row.text);
+  expect(spawnInput.input).toMatch(/(?<!\\)@\S+\.png/);
+});
+
+const forkTempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.each([
+  { savedFile: "available", attached: "1", transport: "file references" },
+  { savedFile: "missing", attached: "none", transport: "file references" },
+  { savedFile: "available", attached: "1", transport: "an input session" },
+  { savedFile: "missing", attached: "none", transport: "an input session" },
+])(
+  "sends recovered fork screenshots and the new attachment to Gemini as $transport when the saved file is $savedFile",
+  async ({ savedFile, attached, transport }) => {
+    const dir = forkTempDirs.make("openclaw gemini-fork-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+    const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+    const current = createSolidPngBuffer(1, 1, { r: 0, g: 200, b: 0 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    if (savedFile === "missing") {
+      await fs.rm(saved.path);
+    }
+    const history = await prepareCliSessionHistoryInput({
+      messages: [
+        {
+          role: "user",
+          content: "What is in this screenshot?",
+          images: [{ kind: "image", url: `media://inbound/${saved.id}`, slot: 0 }],
+        },
+      ],
+      prompt: "Compare it with this one.",
+      workspaceDir: dir,
+    });
+    const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+    context.backendResolved.pluginId = "google";
+    context.workspaceDir = dir;
+    context.preparedBackend.backend.imageArg = "@";
+    context.preparedBackend.backend.imagePathScope = "workspace";
+    context.params.images = [
+      { type: "image", data: current.toString("base64"), mimeType: "image/png" },
+    ];
+    context.openClawHistoryPrompt = history?.openClawHistoryPrompt;
+    context.historyImages = history?.historyImages;
+    let session: { prompt: string; images: readonly { data: string }[] } | undefined;
+    if (transport === "an input session") {
+      context.backendResolved.openInputSession = (input) => {
+        session = input;
+        return undefined;
+      };
+    }
+    mockOutput(["done"]);
+    await executePreparedCliRun(context, undefined, {
+      forkImages: history?.historyImages,
+      ...(history?.historyImages?.length && { promptImages: context.params.images }),
+    });
+    const expectedImages = savedFile === "available" ? [png, current] : [current];
+    if (transport === "an input session") {
+      assert(session);
+      expect(session.prompt).toContain("[Screenshot 1]");
+      expect(session.prompt).toContain(`Attached screenshots in order: ${attached}.`);
+      expect(session.images.map((image) => Buffer.from(image.data, "base64"))).toEqual(
+        expectedImages,
+      );
+    }
+    const spawnInput = requireSupervisorSpawnInput();
+    assert("input" in spawnInput);
+    const prompt = spawnInput.input ?? "";
+    expect(prompt).toContain("[Screenshot 1]");
+    expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
+    const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>
+      file ? [file.replace(/\\(.)/gu, "$1")] : [],
+    );
+    expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(expectedImages);
+  },
+);
 
 it("ignores stdout from a closed owner after a same-id owner replacement", async () => {
   await withDiagnosticsEnabled(async ({ time, owner, hold, run }) => {

@@ -31,7 +31,6 @@ function createOutboundRuntime() {
   const buildTemplate = buildTemplateMessageFromPayload;
   const { runtime, mocks } = createRuntime();
   mocks.buildTemplateMessageFromPayload.mockImplementation(buildTemplate);
-  mocks.resolveTextChunkLimit.mockReturnValue(5000);
   setLineRuntime(runtime);
   return mocks;
 }

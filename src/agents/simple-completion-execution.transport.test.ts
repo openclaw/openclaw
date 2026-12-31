@@ -133,9 +133,17 @@ it.each([
           expect(result.stopReason).toBe("stop");
           expect(result.content).toContainEqual({ type: "text", text: "Custom provider title" });
           await waitForDiagnosticEventsDrained();
-          expect(events.find((event) => event.type === "model.call.completed")).toMatchObject({
-            requestPayloadBytes: Buffer.byteLength(wire, "utf8"),
-          });
+          const call = events.find((event) => event.type === "model.call.completed");
+          expect(call).toMatchObject({ requestPayloadBytes: Buffer.byteLength(wire, "utf8") });
+          if (provider === "anthropic") {
+            expect(call).toMatchObject({
+              timeToFirstTokenMs: expect.any(Number),
+              generationDurationMs: expect.any(Number),
+            });
+          } else {
+            expect(call).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
+            expect(call).not.toHaveProperty("generationDurationMs");
+          }
           expect(
             stringify.mock.calls.filter(([value]) => value?.model === id && value.messages),
           ).toHaveLength(1);
@@ -148,6 +156,59 @@ it.each([
     );
   },
 );
+
+it("measures live delivery for a two-frame OpenAI-compatible title", async () => {
+  const model = makeProviderModelFixture({
+    id: "title",
+    provider: "custom",
+    api: "openai-completions",
+    baseUrl: "https://example.test/v1",
+  });
+  const origin = 1_800_000_000_000;
+  using clock = vi.spyOn(Date, "now").mockReturnValue(origin);
+  const events: DiagnosticEventPayload[] = [];
+  setDiagnosticsEnabledForProcess(true);
+  const stop = onTrustedInternalDiagnosticEvent((event) => events.push(event));
+  const host = getAiTransportHost();
+  try {
+    await withServer(
+      (request, response) => {
+        void readText(request).then(() => {
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(
+            'data: {"id":"title","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Title"},"finish_reason":null}]}\n\n',
+          );
+          response.end(
+            'data: {"id":"title","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          );
+        });
+      },
+      async (url) => {
+        configureAiTransportHost({
+          ...host,
+          buildModelFetch: () => async (_input, init) => {
+            clock.mockReturnValue(origin + 60);
+            return fetch(url + "/chat/completions", init);
+          },
+        });
+        const result = await completeWithPreparedSimpleCompletionModel({
+          model,
+          auth: { apiKey: "synthetic", mode: "api-key", source: "test" },
+          context: { messages: [{ role: "user", content: "Title", timestamp: 1 }] },
+        });
+        expect(result.content).toContainEqual({ type: "text", text: "Title" });
+      },
+    );
+    await waitForDiagnosticEventsDrained();
+    const calls = events.filter((event) => event.type === "model.call.completed");
+    expect(calls).toMatchObject([{ timeToFirstTokenMs: 60, generationDurationMs: 0 }]);
+    expect(calls[0]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+  } finally {
+    stop();
+    resetDiagnosticEventsForTest();
+    configureAiTransportHost(host);
+  }
+});
 
 it("omits the configured tool choice from a tool-free completion on the wire", async () => {
   const model = makeProviderModelFixture({

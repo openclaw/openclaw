@@ -974,6 +974,45 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("holds a queued forward for typed text that already waits with a forward", async () => {
+    const { monitor } = await createMonitor({
+      textFragmentGapMs: 60_000,
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    const timers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      monitor.start();
+      await monitor.admit(textUpdate({ updateId: 1_561, messageId: 1, text: "Typed question" }));
+      await monitor.waitForIdle();
+      await spoolBehindPausedPump({
+        monitor,
+        queue,
+        stateDir,
+        first: forwardedTextUpdate({ updateId: 1_562, messageId: 2, text: "First note" }),
+        second: forwardedTextUpdate({ updateId: 1_563, messageId: 3, text: "Second note" }),
+      });
+      flushHeldQuietWindow(timers, 1_000);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 300);
+      });
+      expect(downstreamTurns).not.toHaveBeenCalled();
+      monitor.start();
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(timers, 1_000);
+      const turn = await dispatched;
+      await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(turn.Body).toContain("Second note");
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
   it.each([
     {
       buffer: "album",
@@ -1233,6 +1272,67 @@ describe("Telegram durable ingress coalescing", () => {
 
     await monitor.stop();
     await telegramTransport.close();
+  });
+
+  function forwardedVoiceUpdate(messageId: number, duration: number) {
+    const ids = { updateId: 300 + messageId, messageId };
+    const { update_id, message } = voiceUpdate(ids);
+    const { forward_origin } = forwardedPhotoUpdate(ids).message;
+    return {
+      update_id,
+      message: { ...message, forward_origin, voice: { ...message.voice, duration } },
+    };
+  }
+
+  it.each([
+    {
+      burst: "text then voice",
+      first: forwardedTextUpdate({ updateId: 301, messageId: 1, text: "First note" }),
+      second: forwardedVoiceUpdate(2, 9),
+      media: [{ path: "/tmp/voice-2.ogg", kind: "audio", durationMs: 9000 }],
+    },
+    {
+      burst: "two voices",
+      first: forwardedVoiceUpdate(1, 9),
+      second: forwardedVoiceUpdate(2, 4),
+      media: [
+        { path: "/tmp/voice-1.ogg", kind: "audio", durationMs: 9000 },
+        { path: "/tmp/voice-2.ogg", kind: "audio", durationMs: 4000 },
+      ],
+    },
+  ])("keeps each voice duration when forwarding $burst", async ({ first, second, media }) => {
+    const fileIds = [first, second].flatMap(({ message }) =>
+      "voice" in message ? [message.voice.file_id] : [],
+    );
+    for (const id of fileIds) {
+      saveRemoteMedia.mockResolvedValueOnce({
+        id,
+        path: `/tmp/${id}.ogg`,
+        size: 4,
+        contentType: "audio/ogg",
+      });
+    }
+    await spool(first, second);
+    const { monitor, bot } = await createMonitor();
+    const requestedFiles: unknown[] = [];
+    bot.api.config.use(async (previous, method, payload, signal) => {
+      if (method === "getFile") {
+        requestedFiles.push(payload);
+      }
+      return await previous(method, payload, signal);
+    });
+    const forwardWindow = holdForwardWindow();
+    try {
+      monitor.start();
+      await monitor.waitForIdle();
+      forwardWindow.flush();
+      await monitor.waitForDeferredClaims();
+      const turn = await awaitSingleDownstreamTurn();
+      expect(requestedFiles).toMatchObject(fileIds.map((file_id) => ({ file_id })));
+      expect(turn.media).toMatchObject(media);
+    } finally {
+      forwardWindow.restore();
+    }
   });
 
   it("delivers a forwarded burst without its attachment when the deferred download fails", async () => {

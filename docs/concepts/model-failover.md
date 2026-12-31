@@ -40,9 +40,11 @@ Some failures skip steps:
 | Output-token limit                                      | Continues once, then shows the unfinished result. For Responses, the limit includes reasoning; set it with `maxTokens`. Raw model runs and `promptMode: "none"` do not continue. |
 | Local worker, transcript, session, or MCP cleanup error | No fallback, because another provider cannot fix it. Check for completed work before trying again.                                                                               |
 
-A fallback is for one turn. The next turn starts with your selected model again, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
+Fallback lasts one turn, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
 
-OpenClaw does not fall back when an action that is not safe to repeat may have started. CLI backends and native runtimes that can only start a new turn are also skipped when a turn must continue from finished tool calls.
+After tools finish, if a usage limit blocks the next step before any output and a fallback remains, OpenClaw can try one more eligible account on the same model first.
+
+Fallbacks reuse finished tool results without repeating actions. OpenClaw stops if an unsafe action may still be running.
 
 ## Automatic cyber-policy escalation
 
@@ -149,7 +151,7 @@ To use a Codex subscription first and an OpenAI API key as backup, list both in 
 
 When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage.
 
-Some providers, such as the [Google AI Ultra plan](/providers/google-ai-ultra-plan), do not switch from plan billing to API-key billing by themselves. A plan limit or sign-in failure stops the turn. To allow the switch, list both accounts in an explicit order such as `auth.order.google`. All Google AI Ultra plan models share one monthly allowance.
+[Google AI Ultra](/providers/google-ai-ultra-plan) models share a monthly allowance on each account. Configure a fallback model to allow account rotation after tools finish. To allow a switch to API-key billing, list both the plan and the key in `auth.order.google`.
 
 ## Cooldowns
 
@@ -207,7 +209,7 @@ OPENCLAW_FALLBACK_SKIP_TTL_MS=60000
 
 Billing failures, such as "insufficient credits" or "credit balance too low", **disable** the credential for ten minutes, and OpenClaw moves to the next profile or provider. Another failure starts a new ten minutes. Revoked keys and deactivated workspaces do the same.
 
-Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait.
+Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait; with no fallback model, the failed reply says how long.
 
 - Billing text counts as billing even with `401` or `403`, including OpenRouter's `403 Key limit exceeded`.
 - A temporary `402` usage or spend limit counts as `rate_limit`, for example `weekly usage limit exhausted`, `daily limit reached, resets tomorrow`, or `organization spending limit exceeded`.
@@ -221,12 +223,12 @@ Before a fallback, OpenClaw retries the same model:
 | -------------------------------------------------- | ------------------------------------------- | ------------------- |
 | Rate limit                                         | 15 (**16 total attempts**)                  | 60 seconds          |
 | Tokens-per-minute (TPM) limit with a safe fallback | 2, within 15 seconds                        |                     |
-| Other temporary failure                            | 8, within 90 seconds                        | 30 seconds          |
+| Other temporary failure                            | 8, within 90 seconds by default             | 30 seconds          |
 | Temporary auth failure                             | One refresh, then the next account or model |                     |
 
 **Waiting for a limit.** The status reads **Waiting for rate limit**. When the provider's wait is longer than `retry.provider.maxRetryDelayMs`, the turn fails at once and shows the model and reset time. Choose another model, or set `agents.defaults.model.fallbacks`.
 
-**Change the retry count.** The session setting `retry.provider.maxRetries` applies to the embedded runtime and local Codex, Copilot, and Muse runs. `0` turns retries off, and rate limits stay capped at 16 attempts. It is not an `openclaw.json` key. `retry.provider.maxRetryDelayMs` and `timeoutMs` apply to the embedded runtime only. See [Retry policy](/concepts/retry).
+**Retry settings.** `retry.provider.maxRetries` in `settings.json` applies to embedded and local Codex, Copilot, and Muse runs. `0` disables retries. Rate limits allow at most 16 attempts. Only the embedded runtime uses `retry.provider.maxRetryWindowMs`, `retry.provider.maxRetryDelayMs`, and `retry.provider.timeoutMs`. See [Retry policy](/concepts/retry#configuration).
 
 **Timeouts.** `agents.defaults.timeoutSeconds` applies to each model separately, so a turn with fallbacks can take longer. Cancelling stops the whole chain. See [Agent timeouts](/concepts/agent-loop#timeouts).
 
@@ -294,21 +296,29 @@ You can change the model during a run with `/model`, `session_status(model=...)`
 
 ### History after a switch
 
-When another model takes over a conversation, OpenClaw sends it a shortened view of a long history. A short history is sent whole. The full transcript stays in the session.
+When another model takes over, it gets the whole history. If that is over its [compaction](/concepts/compaction#when-compaction-runs) limit:
 
-| Key                                                   | Default                                                                                | Meaning                                                                                                  |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window: 64,000 bytes at 200k tokens, 320,000 bytes at 1M | Share of the window to use (`0 < share <= 1`).                                                           |
-| `agents.defaults.contextHandoff.maxBytes`             | Unset                                                                                  | Fixed limit such as `"256kb"`. `0` removes the limit, and with `windowShare` unset turns shortening off. |
-| `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                                        | A lower value shortens the view further.                                                                 |
+- **You switched models:** the previous model summarizes it at your next message, if its cache is warm and OpenClaw still knows the account it used. A restart clears that.
+- **Otherwise:** the new model uses a ready summary, else writes its own.
 
-- The view always includes the current request, the latest compaction summary, the first and latest user messages, the latest reply, and the latest tool call.
-- After a fallback, it includes the tool calls already made for the request, so the new model does not repeat them.
+### Shortened history
+
+Claude CLI, Codex, and ACP agents get a shortened view when starting a native session. Others get it after a switch only with a limit set or automatic compaction off:
+
+| Key                                                   | Default                                                            | Meaning                                            |
+| ----------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
+| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window (64,000 bytes at 200k tokens) | Share of the window (`0 < share <= 1`).            |
+| `agents.defaults.contextHandoff.maxBytes`             | Unset                                                              | Fixed limit such as `"256kb"`. `0` means no limit. |
+| `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                    | A lower value shortens the view further.           |
+
+- The view prioritizes your request, summary, latest exchange and tool call. Embedded chats prefer the active `/goal` over the first message when it fits.
+- Up to a quarter holds your other messages.
+- After fallback, it includes finished tool calls. CLI, Codex and ACP fallbacks cannot continue them and are skipped.
 - Tool results over 4,000 characters are cut to a short note. The model can read the rest with `sessions_history` or `sessions_search`.
 
-The Control UI shows a **Context handoff** divider and, when known, both prompt sizes (for example `182.4k → 24.1k tokens`).
+The Control UI shows a **Context handoff** divider with both prompt sizes, if known.
 
-Claude CLI, Codex, and ACP agents get the same view when they start a new native session. Other CLI backends and custom context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
+Other CLI backends and context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
 
 ## User-visible fallback notices
 

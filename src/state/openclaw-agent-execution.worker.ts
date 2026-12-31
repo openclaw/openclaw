@@ -2,6 +2,7 @@ import type { Transferable } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
+import { withNewTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
@@ -195,6 +196,7 @@ function openAgentDatabaseBackend(
   };
   const withPreparation = <T>(preparation: RequestPreparation | undefined, run: () => T): T => {
     startup = preparation;
+    const execute = () => withNewTranscriptStorage(preparation?.transcriptStorage ?? "v1", run);
     try {
       return preparation?.deletion
         ? withAgentDeletionWorkerCleanup(
@@ -207,9 +209,9 @@ function openAgentDatabaseBackend(
               shared: openShared,
               assertFileCurrent: assertFileIdentity,
             },
-            run,
+            execute,
           )
-        : run();
+        : execute();
     } finally {
       startup = undefined;
     }
@@ -598,8 +600,10 @@ function openAgentDatabaseBackend(
             currentSqliteWorkerOperationAdmission.getStore(),
             "Startup preparation admission",
           );
-          return withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
-            prepareStartupWriter(preparation),
+          return withNewTranscriptStorage(preparation.transcriptStorage, () =>
+            withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
+              prepareStartupWriter(preparation),
+            ),
           );
         }
       }

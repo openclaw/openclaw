@@ -208,6 +208,10 @@ private final class UnreadTestTransport: @unchecked Sendable, ChatTransportStub 
     func setSessions(_ sessions: [OpenClawChatSessionEntry]) async {
         await self.state.setSessions(sessions)
     }
+
+    func failNextHistory() async {
+        await self.state.failNextHistory()
+    }
 }
 
 extension UnreadTestTransportState {
@@ -228,6 +232,10 @@ extension UnreadTestTransportState {
 
     fileprivate func recordUnreadPatchStart() {
         self.unreadPatchStarts += 1
+    }
+
+    fileprivate func failNextHistory() {
+        self.historyFailuresRemaining += 1
     }
 
     fileprivate func consumeHistoryFailure() -> Bool {
@@ -738,6 +746,22 @@ struct ChatViewModelUnreadTests {
         let attempts = await transport.unreadPatchAttempts()
         #expect(attempts.map(\.0) == ["a"])
         #expect(attempts.map(\.1) == [false])
+    }
+
+    @Test(arguments: [(visible: true, arrives: true), (visible: true, arrives: false), (visible: false, arrives: true)])
+    func `a gap marks the chat read only when its missed messages reach a visible chat`(
+        _ gap: (visible: Bool, arrives: Bool)) async throws
+    {
+        let transport = UnreadTestTransport(sessions: [self.entry(key: "a", unread: false)])
+        let viewModel = self.viewModel(sessionKey: "a", transport: transport)
+        viewModel.load()
+        await viewModel.bootstrapTask?.value
+        viewModel.setComposerPresentationActive(gap.visible)
+        await transport.setSessions([self.entry(key: "a", unread: true)])
+        if !gap.arrives { await transport.failNextHistory() }
+
+        await viewModel.handleTransportEvent(.seqGap)?.value
+        #expect(await transport.unreadPatchAttempts().map(\.1) == (gap.visible && gap.arrives ? [false] : []))
     }
 
     @Test func `main alias refresh does not rearm unread clearing`() async throws {

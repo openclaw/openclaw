@@ -257,7 +257,9 @@ it("packs distinct self-update targets without changing the candidate artifact",
     const input = sequence === 0 ? candidate : path.join(root, `future-${sequence - 1}.tgz`);
     const receipt = pack(input, output, sequence);
     if (process.platform === "linux") {
-      expect(fs.readFileSync(output)[8], "gzip XFL must indicate fastest compression").toBe(4);
+      const gzip = fs.readFileSync(output);
+      expect(gzip[8], "gzip XFL must indicate fastest compression").toBe(4);
+      expect(gzip.readUInt32LE(gzip.length - 4) % (256 * 1024), "partial tar record").toBe(0);
     }
     const unpacked = path.join(root, `unpacked-${sequence}`);
     fs.mkdirSync(unpacked);
@@ -386,6 +388,12 @@ if (process.argv[2] === "run") {
     const mount = args.find(arg => arg.endsWith(":/tmp/openclaw-update-first-hop-" + name + ".tgz:ro"));
     if (!mount) return undefined;
     const archive = mount.split(":")[0];
+    if (name === "candidate" || name === "future") {
+      const builds = args.find(arg => arg.endsWith(":/tmp/openclaw-update-first-hop-builds:ro")).split(":")[0];
+      const file = name === "candidate" ? "candidate-build-info.json" : "future-archive.json";
+      const bytes = execFileSync("tar", ["-xzOf", archive, "package/dist/build-info.json"]);
+      if (!fs.readFileSync(path.join(builds, file)).equals(bytes)) throw Error(file);
+    }
     const sha256 = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
     const entries = name === "negative" ? execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\\n") : undefined;
     return { sha256, entries };
@@ -802,6 +810,39 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")("sets first-hop gateway options in one CLI call", () => {
+  const root = tempDirs.make("openclaw-first-hop-config-");
+  const source = fs.readFileSync(
+    "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+    "utf8",
+  );
+  const setup = source.slice(
+    source.indexOf("  openclaw config set"),
+    source.indexOf('  case "$source_version" in'),
+  );
+  const calls = execFileSync(
+    "bash",
+    [
+      "-euc",
+      `exec 3>&1
+    openclaw() { printf '%s\\0' "$@" >&3; }
+    ${setup}`,
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, ARTIFACT_DIR: root, lane: "positive", port: "18793" },
+    },
+  );
+  const args = calls.split("\0").slice(0, -1);
+  expect(args.slice(0, 3)).toEqual(["config", "set", "--batch-json"]);
+  expect(args).toHaveLength(4);
+  expect(JSON.parse(args[3]!)).toEqual([
+    { path: "gateway.mode", value: "local" },
+    { path: "gateway.port", value: 18793 },
+    { path: "gateway.reload.mode", value: "off" },
+  ]);
+});
+
 it.skipIf(process.platform === "win32")(
   "reuses the second hop expectation but rechecks the installed build after refusal",
   () => {
@@ -823,8 +864,16 @@ it.skipIf(process.platform === "win32")(
       mkdir -p package/dist
       echo future >package/dist/build-info.json
       tar -czf future.tgz package
+      CANDIDATE_PACKAGE=candidate.tgz FUTURE_PACKAGE=future.tgz ADMISSION_PROTOCOL=0
       assert_installed_build future.tgz second
+      TARGET_BUILDS=builds ADMISSION_PROTOCOL=1 SCENARIO=source
+      mkdir builds
+      cp second.expected builds/future-archive.json
       tar() { exit 2; }
+      assert_installed_build future.tgz repeated
+      cp second.expected builds/candidate-build-info.json
+      assert_installed_build candidate.tgz candidate
+      if (assert_installed_build negative.tgz alternate); then exit 4; fi
       assert_installed_build future.tgz refused second.expected
       echo changed >package/dist/build-info.json
       if assert_installed_build future.tgz changed second.expected 2>/dev/null; then exit 3; fi

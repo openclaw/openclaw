@@ -67,6 +67,7 @@ function createRuntimeStub(callId = "call-1"): VoiceCallRuntime {
       getActiveCalls: vi.fn(() => [call]),
     } as unknown as VoiceCallRuntime["manager"],
     webhookServer: {
+      getRealtimeHandler: vi.fn(() => null),
       speakRealtime: vi.fn(() => ({ success: false, error: "No active realtime bridge for call" })),
     } as unknown as VoiceCallRuntime["webhookServer"],
     stop: vi.fn(async () => {}),
@@ -222,6 +223,20 @@ it("defaults canonical plugin config to an enabled mock runtime", async () => {
   });
 });
 
+it("restores calls after gateway_start and stops waiting when the service stops first", async () => {
+  const published = setup();
+  await published.service.start(createServiceContext());
+  const publication = vi.mocked(createVoiceCallRuntime).mock.calls[0]?.[0].whenPublished?.();
+  published.gatewayStart();
+  await expect(publication).resolves.toBeUndefined();
+
+  const rejected = setup();
+  await rejected.service.start(createServiceContext());
+  const abandoned = vi.mocked(createVoiceCallRuntime).mock.calls[1]?.[0].whenPublished?.();
+  await rejected.service.stop?.(createServiceContext());
+  await expect(abandoned).rejects.toThrow("no longer running");
+});
+
 it("does not start the webhook runtime for CLI-only plugin loading", async () => {
   vi.stubEnv("OPENCLAW_CLI", "1");
   await setupActive();
@@ -331,17 +346,54 @@ it.each(["single", "list"])("returns redacted %s call status", async (mode) => {
   expect(calls).toEqual([redactedStatus]);
 });
 
-it.each(["gateway", "tool"])("sends DTMF through the %s adapter", async (adapter) => {
+it.each(
+  (["gateway", "tool"] as const).flatMap((adapter) =>
+    (["carrier", "stream", "missing", "failed", "telnyx", "ended"] as const).map((path) => ({
+      adapter,
+      path,
+    })),
+  ),
+)("sends DTMF through $adapter using $path", async ({ adapter, path }) => {
   const params = { callId: "call-1", digits: "ww123#" };
-  if (adapter === "gateway") {
-    expect(await gateway("voicecall.dtmf", params)).toEqual([true, { success: true }]);
-  } else {
-    const tool = await activeTool();
-    expect((await tool.execute("id", { action: "send_dtmf", ...params })).details.success).toBe(
-      true,
-    );
+  runtimeStub.config.realtime.enabled = path !== "carrier";
+  runtimeStub.config.provider = path === "telnyx" ? "telnyx" : "twilio";
+  const sendDtmf = vi.fn(() =>
+    path === "missing"
+      ? undefined
+      : path === "failed"
+        ? Promise.reject(new Error("DTMF outcome unknown; do not retry."))
+        : Promise.resolve(),
+  );
+  vi.spyOn(runtimeStub.webhookServer, "getRealtimeHandler").mockReturnValue({
+    sendDtmf,
+  } as unknown as NonNullable<ReturnType<VoiceCallRuntime["webhookServer"]["getRealtimeHandler"]>>);
+  const carrierSend = vi.spyOn(runtimeStub.manager, "sendDtmf");
+  const failed = path === "failed" || path === "telnyx" || path === "ended";
+  if (path === "ended") {
+    vi.spyOn(runtimeStub.manager, "getCall").mockReturnValue(undefined);
+    carrierSend.mockResolvedValue({ success: false, error: "Call not found" });
   }
-  expect(runtimeStub.manager["sendDtmf"]).toHaveBeenCalledWith("call-1", "ww123#");
+  if (path === "telnyx") {
+    carrierSend.mockResolvedValue({
+      success: false,
+      error: "telnyx does not support outbound DTMF",
+    });
+  }
+  const success =
+    adapter === "gateway"
+      ? (await gateway("voicecall.dtmf", params))[0]
+      : (await (await activeTool()).execute("id", { action: "send_dtmf", ...params })).details
+          .success === true;
+  expect(success).toBe(!failed);
+  if (path === "stream" || path === "failed") {
+    expect(sendDtmf).toHaveBeenCalledWith("call-1", "ww123#");
+    expect(carrierSend).not.toHaveBeenCalled();
+  } else {
+    expect(carrierSend).toHaveBeenCalledWith("call-1", "ww123#");
+    if (path !== "missing") {
+      expect(sendDtmf).not.toHaveBeenCalled();
+    }
+  }
 });
 
 it("does not fall back to one-shot TwiML speak when realtime-only speech is requested", async () => {

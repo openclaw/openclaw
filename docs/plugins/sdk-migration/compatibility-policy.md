@@ -302,7 +302,7 @@ From `openclaw/plugin-sdk/runtime-doctor-migrations`:
 - **`sqliteOnly`:** before a port to PostgreSQL, the host refuses pending work with `openclaw doctor --fix` guidance. When the family already uses PostgreSQL, the host skips the migration.
 - **`collectBackupResources`:** never open a writable store or run the migration. When `requireLocalResources` is true, reject remote or unlisted data. Return an empty list when there are no extra resources; a missing callback gives an `undeclared-migration-resources` warning.
 - **`defineLegacyJsonStateMigration`:** other read errors and invalid JSON become Doctor warnings. The source stays untouched so the operator can fix it and retry.
-- **`defineRetiredPluginStateMigration`:** supply absolute candidate paths or `{ directory, prefix?, suffix }` selections. Doctor names the intermediate release and retained files.
+- **`defineRetiredPluginStateMigration`:** supply absolute candidate paths or `{ directory, prefix?, suffix }` selections. Doctor refuses retained files; Gateway start only warns.
 - **`after-session-repair`:** the context provides `readPluginStateEntriesInKeyRange`, `readSessionIdentityEvidenceBatch`, and, during a repair, `deletePluginStateEntriesIfUnchanged`. Keep rows with unknown or ambiguous ownership.
 - **Cron jobs:** `inspectCronJobs` returns the stored job definitions without creating storage. `repairCronJobs` works only during offline repair. It saves a SQLite backup, applies all changes in one transaction, and reports `changed` and `backupPath`. Keep ambiguous rows. Older hosts can omit both methods.
 

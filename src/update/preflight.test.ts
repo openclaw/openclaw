@@ -7,9 +7,18 @@ import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
 import * as processExec from "../process/exec.js";
 import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { CONTENT_VERSION_KEY } from "../state/openclaw-state-db-schema-version.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
 
@@ -145,15 +154,7 @@ it.each<{
   missing?: boolean;
   inaccessible?: boolean;
   windows?: boolean;
-  advice:
-    | "chown"
-    | "openclaw"
-    | "uid 2000"
-    | "sudo"
-    | "permissions"
-    | "readonly"
-    | "generic"
-    | "original";
+  advice: "chown" | "openclaw" | "uid 2000" | "root" | "readonly" | "generic" | "original";
 }>([
   { label: "root-owned home prefix", owner: 0, advice: "chown" },
   { label: "EPERM home prefix", owner: 0, code: "EPERM", advice: "chown" },
@@ -166,12 +167,12 @@ it.each<{
     unknown: true,
     advice: "uid 2000",
   },
-  { label: "root-owned system prefix", owner: 0, outside: true, advice: "sudo" },
-  { label: "root home", owner: 0, home: "root", advice: "sudo" },
-  { label: "prefix equals home", owner: 0, home: "prefix", advice: "sudo" },
-  { label: "missing home", owner: 0, home: "missing", advice: "sudo" },
-  { label: "already-owned prefix", owner: 1000, advice: "permissions" },
-  { label: "root caller", owner: 0, caller: 0, outside: true, advice: "permissions" },
+  { label: "root-owned system prefix", owner: 0, outside: true, advice: "root" },
+  { label: "root home", owner: 0, home: "root", advice: "root" },
+  { label: "prefix equals home", owner: 0, home: "prefix", advice: "root" },
+  { label: "missing home", owner: 0, home: "missing", advice: "root" },
+  { label: "already-owned prefix", owner: 1000, advice: "generic" },
+  { label: "root caller", owner: 0, caller: 0, outside: true, advice: "generic" },
   { label: "root caller with another owner", owner: 2000, caller: 0, advice: "generic" },
   { label: "read-only mount", owner: 0, code: "EROFS", advice: "readonly" },
   { label: "symlinked home and prefix", owner: 0, symlinks: true, advice: "chown" },
@@ -216,8 +217,10 @@ it.each<{
     if (test.unknown) {
       lookup.mockRejectedValue(new Error("no account"));
     } else {
-      lookup.mockResolvedValue("openclaw");
+      lookup.mockResolvedValue(test.owner === 0 ? "root" : "openclaw");
     }
+    const manual =
+      "Retry the same update from the account that runs OpenClaw, or ask an administrator to give domain\\update user write access.";
     const access = fs.access.bind(fs);
     const error = Object.assign(new Error("permission denied"), { code: test.code ?? "EACCES" });
     vi.spyOn(fs, "access").mockImplementation(async (file, mode) => {
@@ -237,10 +240,9 @@ it.each<{
     });
     const messages = {
       chown: `Files in '${resolved}' are not writable by domain\\update user. Fix ownership with: sudo chown -R 'domain\\update user' '${resolved.replaceAll("'", `'"'"'`)}'. Then retry the update.`,
-      openclaw: `'${resolved}' is owned by openclaw; update as that user, or run sudo openclaw update.`,
-      "uid 2000": `'${resolved}' is owned by uid 2000; update as that user, or run sudo openclaw update.`,
-      sudo: `The installation at '${resolved}' is owned by root. Run: sudo openclaw update`,
-      permissions: `'${resolved}' is owned by you but not writable; check its permissions or read-only filesystem.`,
+      openclaw: `'${resolved}' is owned by openclaw. ${manual}`,
+      "uid 2000": `'${resolved}' is owned by uid 2000. ${manual}`,
+      root: `'${resolved}' is owned by root. ${manual}`,
       readonly: `'${resolved}' is on a read-only filesystem.`,
       generic: `'${resolved}' is not writable; check its permissions or read-only filesystem.`,
       original: "permission denied",
@@ -290,3 +292,95 @@ it.each([
     expect(result).toMatchObject({ ok: false, reason, message: expect.stringContaining(detail) });
   });
 });
+
+const olderState = OPENCLAW_STATE_SCHEMA_VERSION - 1;
+const olderAgent = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
+
+it.each([
+  { name: "both readable", state: olderState, agent: olderAgent, needs: undefined },
+  {
+    name: "state from a newer build, so no agent was checked",
+    state: olderState,
+    stateVersion: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+    agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}.`,
+  },
+  {
+    name: "state readable, but its agent list is not",
+    state: olderState,
+    agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    breakAgentList: true,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "agent too new",
+    state: olderState,
+    agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    needs: `agent schema ${OPENCLAW_AGENT_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "state too new",
+    state: OPENCLAW_STATE_SCHEMA_VERSION,
+    agent: olderAgent,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "agent minimum missing",
+    state: olderState,
+    agent: null,
+    needs: `agent schema ${OPENCLAW_AGENT_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "state minimum missing",
+    state: null,
+    agent: olderAgent,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION}.`,
+  },
+  {
+    name: "state minimum unreadable",
+    state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+    agent: olderAgent,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION}.`,
+  },
+])(
+  "decides an older target by the minimum reader: $name",
+  async ({ state, agent, needs, breakAgentList, stateVersion = OPENCLAW_STATE_SCHEMA_VERSION }) => {
+    await withOpenClawTestState({ label: "older-target" }, async ({ root, env, configPath }) => {
+      await fs.writeFile(configPath, '{"agents":{"entries":{"main":{}}}}');
+      openOpenClawAgentDatabase({ agentId: "main", env })
+        .db.prepare("UPDATE schema_meta SET min_reader = ? WHERE meta_key = 'primary'")
+        .run(agent);
+      const stateDb = openOpenClawStateDatabase({ env }).db;
+      const columns = stateDb.prepare("PRAGMA table_info(config_machine_state)").all();
+      if (!columns.some((column) => (column as { name: string }).name === "min_reader")) {
+        stateDb.exec("ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER");
+      }
+      stateDb
+        .prepare(
+          `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms, min_reader)
+         VALUES (?, ?, 1, ?) ON CONFLICT(state_key) DO UPDATE
+           SET value_json = excluded.value_json, min_reader = excluded.min_reader`,
+        )
+        .run(CONTENT_VERSION_KEY, String(stateVersion), state);
+      stateDb.exec(`PRAGMA user_version = ${stateVersion}`);
+      if (breakAgentList) {
+        stateDb.exec("ALTER TABLE agent_databases RENAME COLUMN path TO broken_path");
+      }
+      closeOpenClawAgentDatabasesForTest();
+      closeOpenClawStateDatabaseForTest();
+      const schemaVersions = { state: olderState, agent: olderAgent };
+      const target = { kind: "package" as const, spec: "openclaw@1", version: "1", schemaVersions };
+      const statfs = async () => ({ bavail: 2_000_000_000, bsize: 1 });
+      const result = await preflight({ runningRoot: root, target, prefix: root, env, statfs });
+      if (needs === undefined) {
+        expect(result).toEqual({ ok: true });
+      } else {
+        expect(result).toMatchObject({
+          ok: false,
+          reason: "database-schema-preflight",
+          message: expect.stringContaining(`a version that supports at least ${needs}`),
+        });
+      }
+    });
+  },
+);

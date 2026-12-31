@@ -1,4 +1,9 @@
 import {
+  keepsLearning,
+  learningProgress,
+  type LearningProgress,
+} from "../../agents/knowledge-scribe-scope.js";
+import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
 } from "../../agents/run-termination.js";
@@ -12,6 +17,7 @@ import {
   isCronActiveJobMarkerCurrent,
 } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
+import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
@@ -469,10 +475,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
     };
     watchdog?.start();
-    const corePromise = executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const learning: LearningProgress | undefined = keepsLearning(job) ? {} : undefined;
+    const execute = () => executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const corePromise = learning ? learningProgress.run(learning, execute) : execute();
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {
       const result = await corePromise;
+      if (learning) {
+        if (hadPotentialSideEffects) {
+          result.hadPotentialSideEffects = true;
+        }
+        settleLearningReport(result, learning);
+      }
       progress.completedCoreResult = result;
       return await deliverPrimaryWebhook(
         state,

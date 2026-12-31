@@ -1,7 +1,11 @@
+import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createSessionProjection } from "../../packages/gateway-client/src/session-projection.js";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { SearchableSelectList } from "./components/searchable-select-list.js";
+import { SelectionCursor } from "./components/selection-cursor.js";
 import { registerTuiCommandForwardingTests } from "./tui-command-forwarding.test-support.js";
 import type {
   LoadHistoryMock,
@@ -152,6 +156,50 @@ describe("tui command handlers", () => {
     pendingRefresh.resolve(true);
     await olderPicker;
     expect(harness.openOverlay).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps model IDs distinct when navigating a narrow screen-reader /models picker", async () => {
+    const h = createHarness({
+      listModels: vi.fn().mockResolvedValue([
+        { provider: "local", id: "team-shared-model-a", name: "Team Shared Model A" },
+        { provider: "local", id: "team-shared-model-b", name: "Team Shared Model B" },
+        { provider: "local", id: "短", name: "東京" },
+      ]),
+    });
+    await h.handleCommand("/models");
+    const picker = firstMockArg(h.openOverlay, "openOverlay");
+    if (!(picker instanceof SearchableSelectList)) {
+      throw new Error("expected a model picker");
+    }
+    picker.screenReaderRows = () => 24;
+    const view = new SelectionCursor(picker);
+    view.focused = true;
+    const rows = (width: number) =>
+      view.render(width).map((row) => stripAnsi(row.replace(CURSOR_MARKER, "|")));
+    expect(rows(32).slice(-3)).toEqual([
+      "  |local/team-shared-model-a, Tea",
+      "  local/team-shared-model-b, Tea",
+      "  local/短, 東京",
+    ]);
+    expect(rows(80)).toContain("  |local/team-shared-model-a, Team Shared Model A");
+    expect(rows(28)).toContain("  |local/team-shared-model-a");
+    expect(rows(26).slice(-3)).toEqual([
+      "  |1. local/team…ed-model-a",
+      "  2. local/team…ed-model-b",
+      "  local/短, 東京",
+    ]);
+    expect(rows(3).slice(-3)).toEqual(["  |1", "  2", "  3"]);
+    expect(rows(15)).toContain("  local/短, 東");
+    expect(rows(13)).toContain("  local/短");
+    view.handleInput("\x1b[B");
+    expect(rows(32)).toContain("  |local/team-shared-model-b, Tea");
+    expect(rows(26)).toContain("  |2. local/team…ed-model-b");
+    view.handleInput("\r");
+    await flushAsyncSelect();
+    expect(h.patchSession).toHaveBeenCalledExactlyOnceWith({
+      key: "agent:main:main",
+      model: "local/team-shared-model-b",
+    });
   });
 
   it("consumes a model selection before its patch finishes", async () => {
@@ -662,15 +710,16 @@ describe("tui command handlers", () => {
       status === "in_flight" ? "/btw continue detached" : "/side finish detached",
     );
     const sent = firstMockArg(h.sendChat, "sendChat") as { runId: string };
-    expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
     expect(h.state).toMatchObject({ activeChatRunId: "run-main", pendingSubmit: null });
     if (status === "in_flight") {
       expect(h.noteLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
-      expect(h.noteLocalBtwRunId).toHaveBeenCalledWith("accepted-btw");
+      expect(h.noteLocalBtwRunId).toHaveBeenCalledWith("accepted-btw", sent.runId);
+      expect(h.forgetLocalBtwRunId).not.toHaveBeenCalled();
       expectUnused(h.noteLocalRunId, h.addUser);
       expect(h.state.sessionProjection).toBeUndefined();
       expect(h.setActivityStatus).not.toHaveBeenCalled();
     } else {
+      expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith(sent.runId);
       expect(h.forgetLocalBtwRunId).toHaveBeenCalledWith("accepted-btw");
     }
     if (status === "error") {
@@ -874,7 +923,7 @@ describe("tui command handlers", () => {
       { ok: true },
       { sessionKey: "global", agentId: "work" },
     );
-    expect(h.loadHistory).toHaveBeenCalledOnce();
+    expect(h.loadHistory).toHaveBeenCalledExactlyOnceWith("reset");
   });
 
   it("preserves the canonical transcript when the selected session reset fails", async () => {
@@ -1005,7 +1054,7 @@ describe("tui command handlers", () => {
     });
     const pending = h.handleCommand("/verbose full");
     await entered.promise;
-    expect(h.loadHistory).toHaveBeenCalledOnce();
+    expect(h.loadHistory).toHaveBeenCalledExactlyOnceWith();
     expectUnused(h.refreshSessionInfo, h.clearTools);
     h.addSystem.mockClear();
     h.state.currentAgentId = "ops";

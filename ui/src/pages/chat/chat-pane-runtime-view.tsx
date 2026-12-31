@@ -135,6 +135,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
 
   onSettled(() => {
     const gateway = runtime.context.gateway;
+    const root = document.documentElement;
+    const joinDetails =
+      runtime.routeFace === "dashboard" ||
+      !root.hasAttribute("data-openclaw-boot-chat") ||
+      root.hasAttribute("data-openclaw-boot-reload");
     const pendingSnapshot = waitForPrewarmedChatSnapshot(
       resolveChatSnapshotKey(
         {
@@ -145,6 +150,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         },
         { sessionKey: runtime.sessionKey },
       ),
+      joinDetails,
     );
     if (!pendingSnapshot && !runtime.context.theme.settings.chatInlineCommands) {
       setReady(true);

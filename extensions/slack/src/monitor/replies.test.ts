@@ -447,6 +447,16 @@ describe("deliverSlackSlashReplies chunking", () => {
     expectPlainChunks(messages, 40_000, tableText(caption));
     expect(messages.every((message) => message.mrkdwn === false)).toBe(true);
   });
+  it("honors a smaller text limit for rejected native tables on the Web API", async () => {
+    rejectNativeBlocks();
+    const caption = "c".repeat(1100);
+    const textLimit = 1000;
+    await deliverSlash([blockReply([nativeTable(caption)])], {
+      textLimit,
+      responseBudget: { respond, remaining: () => undefined },
+    });
+    expectPlainChunks(slashMessages(3, 1), textLimit, tableText(caption));
+  });
   it("keeps 4k native fallback chunks for uncapped Web API delivery", async () => {
     rejectNativeBlocks();
     const caption = "c".repeat(9_000);

@@ -342,6 +342,14 @@ public enum OpenClawChatGatewayPayloadCodec {
         let modelCatalogChanged: Bool?
         let authChanged: Bool?
         let agentId: String?
+        let usageUpdatedAt: Double?
+    }
+
+    private static func metadataChangeEvent(_ payload: MetadataChangedPayload?) -> OpenClawChatTransportEvent? {
+        guard payload?.usageUpdatedAt == nil else { return nil }
+        return payload?.modelSelectionChanged == true ? .modelSelectionChanged : .chatMetadataChanged(
+            modelCatalogChanged: payload?.modelCatalogChanged != false || payload?.authChanged == true,
+            agentID: payload?.agentId)
     }
 
     /// One name registry drives both admission and the exhaustive decoder below.
@@ -394,10 +402,7 @@ public enum OpenClawChatGatewayPayloadCodec {
         case .tick:
             return .tick
         case .chatMetadataChanged:
-            let payload = decode(MetadataChangedPayload.self)
-            return payload?.modelSelectionChanged == true ? .modelSelectionChanged : .chatMetadataChanged(
-                modelCatalogChanged: payload?.modelCatalogChanged != false || payload?.authChanged == true,
-                agentID: payload?.agentId)
+            return self.metadataChangeEvent(decode(MetadataChangedPayload.self))
         case .preferencesChanged:
             return self.preferenceEvent(decode(PreferencesChangedPayload.self))
         case .configChanged:
@@ -473,7 +478,14 @@ public enum OpenClawChatGatewayPayloadCodec {
               let ts = fields["ts"]?.value as? Int,
               let data = fields["data"]?.value as? [String: AnyCodable]
         else { return nil }
-        return OpenClawAgentEventPayload(runId: runID, seq: seq, stream: stream, ts: ts, data: data)
+        return OpenClawAgentEventPayload(
+            runId: runID,
+            seq: seq,
+            stream: stream,
+            ts: ts,
+            data: data,
+            sessionKey: fields["sessionKey"]?.stringValue,
+            agentId: fields["agentId"]?.stringValue)
     }
 
     /// Presence, typing, approvals, and suggestions for shared chats.

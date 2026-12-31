@@ -16,6 +16,7 @@ import type {
   CronRunStatus,
   CronTriggerEvalOutcome,
 } from "../types.js";
+import { retireRenewalAlert } from "./failure-alert-state.js";
 import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
@@ -42,7 +43,19 @@ export function applyTriggerEvaluationState(
   job: CronJob,
   triggerEval: CronTriggerEvalOutcome,
   evaluatedAtMs: number,
+  outcome: "quiet" | "run",
 ): void {
+  // A failed check also reports fired=false. Only a quiet check or a firing
+  // proves the condition recovered, independently of an unresolved agent run.
+  if (outcome === "quiet" || triggerEval.fired) {
+    const incident = job.state.failureAlertIncident;
+    delete incident?.renewalOutcomes?.trigger;
+    // The underlying agent can still be blocked. A late trigger rejection
+    // must not post a reminder after the condition has recovered.
+    if (incident?.renewalAlert?.scope === "trigger") {
+      retireRenewalAlert(job);
+    }
+  }
   job.state.lastTriggerEvalAtMs = evaluatedAtMs;
   job.state.triggerEvalCount = (job.state.triggerEvalCount ?? 0) + 1;
   if (triggerEval.stateChanged) {
@@ -70,7 +83,7 @@ export function applyTriggerRunResult(
   const persistedEval = succeeded
     ? result.triggerEval
     : { ...result.triggerEval, stateChanged: false, state: undefined };
-  applyTriggerEvaluationState(job, persistedEval, result.endedAt);
+  applyTriggerEvaluationState(job, persistedEval, result.endedAt, "run");
   if (opts.ownsOnceDisarm && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
@@ -140,7 +153,10 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "aborted",
     };
   }
-  if (params.errorClassification?.kind === "permanent") {
+  if (
+    params.errorClassification?.kind === "permanent" ||
+    params.errorClassification?.kind === "missing-creator-channel"
+  ) {
     return {
       retryable: false,
       consecutiveErrors: params.consecutiveErrors ?? 0,

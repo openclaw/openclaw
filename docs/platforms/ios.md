@@ -86,7 +86,7 @@ openclaw gateway call node.list --params "{}"
 **Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
-- The sidebar footer's Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
+- The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
 - Demo and screenshot mode hide saved Gateways. Scan a QR code or paste a setup code to connect a real Gateway.
 
 ## Discovery paths
@@ -131,20 +131,20 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
-- **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the agent's current context. Tap **Show context** to read it: after a compaction or reset, usually only messages it kept and later ones. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
-- **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
+- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand or down to return. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
+- **Offline outbox**: unsent messages, new chats included, wait above the composer (hold to **Delete**). On reconnect, up to 50 per Gateway send in order. They expire after 48 hours. **Forget** and **Reset Onboarding** clear them.
 - **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
 - **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
-- **Diagrams**: fenced `mermaid` blocks render as zoomable diagrams. Local source builds generate the renderer during `pnpm ios:gen`; run `pnpm install` from the repository root first.
+- **Code and diagrams**: tap a long code block or large `mermaid` diagram to open it. Diagrams zoom, and JSON has a tree view.
 
 ### Attachments
 
 Hold the microphone and choose **Record Voice Note**. **Send** sends only audio; × discards it. Your draft stays intact. Recording has no time limit. Interruptions or leaving the app stop recording without sending. The note stays available.
 
-Add images from Photos, Camera, Files, paste, or the share sheet. Use **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits apply:
+Add images via Photos, Camera, Files, paste, sharing, or drag screenshot previews into the composer. **+ → File** accepts audio/video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits:
 
 | Limit                                                        | Value                                                  |
 | ------------------------------------------------------------ | ------------------------------------------------------ |
@@ -166,18 +166,18 @@ Tap the reaction pill to toggle yours, or choose **Add Reaction** from the long-
 
 ## Sessions
 
-The sidebar shows up to 15 recent top-level chats plus pins. Recent transcripts are readable offline.
+The sidebar lists 15 recent top-level chats at most, plus pins. Recent transcripts work offline.
 
-**All Sessions…** shows **Active**, **Snoozed**, **Automations**, and **Archived**. Automation-created sessions appear only under **Automations** and in search. Archive the open chat via **Chat actions** (•••) → **Archive**.
+**All Sessions…** offers **Active**, **Snoozed**, **Automations**, and **Archived**. Automation-created sessions appear only in **Automations** and search. Once a chat stops, use **Chat actions** (•••) → **Archive**.
 
-In the **Active** filter, toggle **Group by Project**. The device remembers your choice. Turn it off for manual groups. **Needs you**, **Working**, and **Pinned** stay above projects.
+Under **Active**, toggle **Group by Project**. iOS saves your choice. **Needs you**, **Working**, and **Pinned** stay above projects. Turn grouping off to restore manual groups.
 
 Long-press a session:
 
-- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local if over an hour away), **Tomorrow** (09:00), or **Next week** (Monday 09:00, hidden Sundays). Sessions wake at the deadline, on a real inbound message, when a run completes, or via **Wake session**. Protected main and archived sessions cannot be snoozed. Runs and automations continue.
+- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local if more than an hour away), **Tomorrow** (09:00), or **Next week** (Monday 09:00, hidden on Sundays). Sessions wake at the deadline, on real inbound messages or run completion, or via **Wake session**. Protected main and archived sessions cannot be snoozed. Runs and automations continue.
 - **Color**: red, blue, green, yellow, purple, orange, pink, cyan, or **Default** to clear.
 
-Use sidebar **Automations** to create, edit, pause, run, or delete the selected agent’s tasks. **Open in Dashboard** offers delivery and event trigger options.
+Open sidebar **Automations** to create, edit, pause, run, or delete the selected agent’s scheduled tasks. **Open in Dashboard** offers delivery and event trigger options.
 
 ## Settings
 

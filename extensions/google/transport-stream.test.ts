@@ -1584,6 +1584,7 @@ describe("google transport stream", () => {
       input: expectedInput,
       output: 4,
       cacheRead: 2,
+      reasoningTokens: 1,
       cacheTelemetry: { state: "available" },
       totalTokens: expectedTotal,
       cost: { input: expectedInput / 1_000_000 },
@@ -2198,6 +2199,7 @@ describe("google transport stream", () => {
     expect(onResponse).toHaveBeenCalledTimes(2);
     expect(cancel).toHaveBeenCalledOnce();
     const result = await resultPromise;
+    await vi.runOnlyPendingTimersAsync();
     expect(result.stopReason).toBe("stop");
     expect(result.content).toEqual([{ type: "text", text: "recovered" }]);
   });

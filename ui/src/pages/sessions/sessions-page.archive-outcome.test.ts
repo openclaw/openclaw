@@ -188,6 +188,12 @@ describe("Sessions archive outcome lifetime", () => {
       expect(serverRow).toEqual(
         action === "delete" ? null : expect.objectContaining({ archived: action === "archive" }),
       );
+      if (action === "unarchive") {
+        await waitForSolid(() =>
+          expect(fixture.undo()?.textContent).toContain("Review paused jobs"),
+        );
+        expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+      }
     },
   );
 
