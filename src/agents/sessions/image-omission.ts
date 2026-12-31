@@ -3,7 +3,10 @@ import {
   type ImageOmission,
   omitMessageImages,
 } from "../../../packages/agent-core/src/harness/session/image-omission.js";
-import { isCompletedModelReply } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import {
+  isCompletedModelReply,
+  releasesEarlierImages,
+} from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   isImageMediaFact,
@@ -18,7 +21,33 @@ function readImageFactIndexes(message: AgentMessage): number[] | undefined {
 }
 
 export function withoutImages(message: AgentMessage, id?: string): AgentMessage {
-  return omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) });
+  return "content" in message &&
+    Array.isArray(message.content) &&
+    message.content.some((block) => asOptionalRecord(block)?.type === "image")
+    ? omitMessageImages(message, { id, mediaFactIndexes: readImageFactIndexes(message) })
+    : message;
+}
+
+/**
+ * Messages whose images leave the history before a completed reply. An unknown `firstKeptEntryId`
+ * is the new checkpoint itself, which keeps no messages.
+ */
+export function findUnseenImageMessages(
+  entries: readonly SessionEntry[],
+  firstKeptEntryId: string,
+): string[] {
+  const seenEnd = entries.findLastIndex(
+    (entry) => entry.type === "message" && isCompletedModelReply(entry.message),
+  );
+  const keptStart = entries.findIndex((entry) => entry.id === firstKeptEntryId);
+  return entries.slice(seenEnd + 1, keptStart < 0 ? undefined : keptStart).flatMap((entry) =>
+    entry.type === "message" &&
+    omitMessageImages(entry.message, {
+      mediaFactIndexes: readImageFactIndexes(entry.message),
+    }) !== entry.message
+      ? [entry.id]
+      : [],
+  );
 }
 
 function imageDataLength(block: unknown): number {
@@ -52,15 +81,16 @@ export function measureEntryBytes(entry: SessionEntry | undefined): number {
 
 /**
  * Picks the oldest images to leave out of model requests until `excessBytes` are saved. Images
- * after the last completed reply stay, because the model has not seen them.
+ * after the last completed reply or failed request stay, because the model has not seen them.
  */
 export function planImageOmissions(
   entries: readonly SessionEntry[],
   omitted: ReadonlySet<string>,
   excessBytes: number,
+  measureAttachedImages: (message: AgentMessage) => number = () => 0,
 ): ImageOmission[] | undefined {
   const seenEnd = entries.findLastIndex(
-    (entry) => entry.type === "message" && isCompletedModelReply(entry.message),
+    (entry) => entry.type === "message" && releasesEarlierImages(entry.message),
   );
   const omissions: ImageOmission[] = [];
   let remaining = excessBytes;
@@ -70,7 +100,9 @@ export function planImageOmissions(
     }
     const savedBytes =
       entry.type === "message" && !omitted.has(entry.id) ? countImageBytes(entry.message) : 0;
-    if (entry.type !== "message" || savedBytes === 0) {
+    const attachedBytes =
+      entry.type === "message" && !omitted.has(entry.id) ? measureAttachedImages(entry.message) : 0;
+    if (entry.type !== "message" || savedBytes + attachedBytes === 0) {
       continue;
     }
     const mediaFactIndexes = readImageFactIndexes(entry.message);
@@ -79,7 +111,7 @@ export function planImageOmissions(
       savedBytes,
       ...(mediaFactIndexes ? { mediaFactIndexes } : {}),
     });
-    remaining -= savedBytes;
+    remaining -= savedBytes + attachedBytes;
   }
   return remaining <= 0 && omissions.length > 0 ? omissions : undefined;
 }

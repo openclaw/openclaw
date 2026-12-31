@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
-import { buildCliArgs, resolveSystemPromptUsage } from "./helpers.js";
+import {
+  buildCliArgs,
+  findCliModelAlias,
+  normalizeCliModel,
+  resolveSystemPromptUsage,
+} from "./helpers.js";
 
 const always: CliBackendConfig = {
   command: "claude",
@@ -73,4 +78,23 @@ it.each([
   },
 ])("rejects unsupported resume: $error", ({ backend, resumeAt, error }) => {
   expect(() => args({ backend, forkResume: true, resumeAt })).toThrow(error);
+});
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited model aliases for %s",
+  (model) => {
+    const backend: CliBackendConfig = { ...always, modelAliases: { large: "claude-opus-4-7" } };
+    expect(findCliModelAlias(model, backend)).toBeUndefined();
+    expect(normalizeCliModel(model, backend)).toBe(model);
+  },
+);
+
+it.each([
+  { model: "large", alias: "claude-opus-4-7", expected: "claude-opus-4-7" },
+  { model: "LARGE", alias: "claude-opus-4-7", expected: "claude-opus-4-7" },
+  { model: "other", alias: undefined, expected: "other" },
+])("resolves own model aliases for $model", ({ model, alias, expected }) => {
+  const backend: CliBackendConfig = { ...always, modelAliases: { large: "claude-opus-4-7" } };
+  expect(findCliModelAlias(model, backend)).toBe(alias);
+  expect(normalizeCliModel(model, backend)).toBe(expected);
 });

@@ -11,7 +11,7 @@ import {
   type ToolPairingMessageFact,
 } from "../session/tool-pairing-facts.js";
 import { collectToolPairingMessageFact } from "../session/tool-result-pairing.js";
-import { isCompletedModelReply } from "../session/transcript-model.js";
+import { releasesEarlierImages } from "../session/transcript-model.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   formatCompactionUserLabel,
@@ -185,9 +185,7 @@ export function collectCompactionCutEntryFact(
       entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
     hasImageResult:
       message?.role === "toolResult" && message.content.some((block) => block.type === "image"),
-    releasesImages:
-      message?.role === "assistant" &&
-      (message.stopReason === "error" || isCompletedModelReply(message)),
+    releasesImages: message !== undefined && releasesEarlierImages(message),
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }

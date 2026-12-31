@@ -18,7 +18,7 @@ const ACKNOWLEDGMENT_REQUIRED_NOTE =
   "A user message arrived during this turn and has no visible reply yet. This call did not end your turn. Send the user a short reply with the message tool, or call sessions_yield again with a brief acknowledgment.";
 
 const EXEC_EXITED_MESSAGE =
-  "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
+  "Your background command already exited. This call did not end your turn. Use the results and continue. If you still need to wait for a child or another command, call sessions_yield again.";
 
 export type SessionsYieldRuntimeClaim =
   | boolean

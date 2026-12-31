@@ -390,7 +390,7 @@ export async function executePluginOwnedProcess(params: {
       });
       watchdog?.reset();
     } else {
-      releaseCapacityWait?.();
+      releaseCapacityWait?.(run.abortSignal?.aborted ? "abandoned" : "admitted");
       releaseCapacityWait = undefined;
       slotWait?.close();
       slotWait = undefined;
