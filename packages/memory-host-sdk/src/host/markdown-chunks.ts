@@ -75,6 +75,7 @@ export function createMarkdownChunker(
 ) {
   const maxChars = Math.max(32, chunking.tokens * CHARS_PER_TOKEN_ESTIMATE);
   const overlapChars = Math.max(0, chunking.overlap * CHARS_PER_TOKEN_ESTIMATE);
+  const continuationChars = Math.max(1, maxChars - overlapChars);
 
   let current: Array<{ line: string; lineNo: number }> = [];
   let currentChars = 0;
@@ -159,18 +160,20 @@ export function createMarkdownChunker(
             pendingLine = line.slice(start);
             break;
           }
-          const coarse = truncateUtf16Safe(line.slice(start), maxChars);
+          let budget = current.at(-1)?.lineNo === lineNo ? continuationChars : maxChars;
+          const coarse = truncateUtf16Safe(line.slice(start), budget);
           const coarseChars = estimateStringChars(coarse);
-          if (coarseChars > maxChars) {
+          if (coarseChars > budget) {
             let partStart = 0;
             let partEnd = 0;
             let partChars = 0;
             for (const character of coarse) {
               const chars = estimateStringChars(character);
-              if (partChars + chars > maxChars) {
+              if (partChars + chars > budget) {
                 appendSegment(coarse.slice(partStart, partEnd), lineNo, partChars);
                 partStart = partEnd;
                 partChars = 0;
+                budget = continuationChars;
               }
               partEnd += character.length;
               partChars += chars;
