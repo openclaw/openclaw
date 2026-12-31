@@ -71,7 +71,9 @@ function automationResultText(message: AgentMessage & { role: "assistant" }): Te
 }
 
 /** The user-role record for a command's or script's output row; undefined for any other row. */
-export function projectAutomationRecordMessage(message: AgentMessage): AgentMessage | undefined {
+export function projectAutomationRecordMessage(
+  message: AgentMessage,
+): Extract<AgentMessage, { role: "user" }> | undefined {
   if (message?.role !== "assistant" || !isOpenClawAutomationResultMessage(message)) {
     return undefined;
   }
