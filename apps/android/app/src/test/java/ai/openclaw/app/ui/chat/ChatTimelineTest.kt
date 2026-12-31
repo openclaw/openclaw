@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatAgentActivity
 import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatDiffStat
+import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageProvenance
@@ -577,6 +578,35 @@ class ChatTimelineTest {
     val replying = rows(stream = "The first line", complete = true)
     assertEquals(listOf("stream", "tools:user-1", "message:user-1"), replying.map(::chatTimelineItemKey))
     assertEquals(false, (replying[1] as ChatTimelineItem.ToolActivity).live)
+  }
+
+  @Test
+  fun hiddenWorkLeavesProgressAndUnansweredFailures() {
+    fun row(
+      id: String,
+      role: String,
+      content: ChatMessageContent,
+      phase: String? = null,
+    ) = ChatMessage(id = id, role = role, content = listOf(content), timestampMs = null, phase = phase)
+    val failed = ChatToolActivity("check", "exec", "run checks", "exit 1", true)
+    val asked = textMessage(id = "asked", role = "user", text = "check it")
+    val note = row("note", "assistant", ChatMessageContent(type = "text", text = "Looking"), phase = "commentary")
+    val call = row("call", "assistant", ChatMessageContent(type = "toolResult", toolActivity = failed))
+    val reply = textMessage(id = "reply", role = "assistant", text = "One check failed.")
+    val quiet = ChatDisplayOptions(showToolCalls = false, keepCommentary = false)
+
+    fun keys(
+      messages: List<ChatMessage>,
+      session: String = "agent:main:main",
+      runs: Int = 0,
+    ) = prepareChatHistory(messages, session, mainSessionKey = "agent:main:main").buildTimeline(runs, emptyList(), null, display = quiet).items.map(::chatTimelineItemKey)
+
+    listOf("agent:main:main", "agent:main:telegram:direct:1").forEach { session ->
+      assertEquals(listOf("message:reply", "message:asked"), keys(listOf(asked, note, call, reply), session))
+    }
+    assertEquals(listOf("tools:asked", "message:note", "message:asked"), keys(listOf(asked, note, call)))
+    val finished = call.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = failed.copy(isError = false))))
+    assertEquals(listOf("thinking", "message:asked"), keys(listOf(asked, finished), runs = 1))
   }
 
   @Test

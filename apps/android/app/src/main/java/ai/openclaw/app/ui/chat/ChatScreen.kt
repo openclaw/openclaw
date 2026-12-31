@@ -178,6 +178,7 @@ internal fun ChatScreen(
   val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
   val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
   val messages by viewModel.chatMessages.collectAsState()
+  val displayOptions by viewModel.chatDisplayOptions.collectAsState()
   val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
@@ -992,6 +993,7 @@ internal fun ChatScreen(
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
     messages = remember(messages, steeringMessages) { withoutSteeringCopies(messages, steeringMessages) },
+    display = displayOptions,
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
