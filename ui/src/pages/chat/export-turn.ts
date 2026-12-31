@@ -1,4 +1,4 @@
-import MarkdownIt from "markdown-it";
+import MarkdownIt, { type Env } from "markdown-it";
 import { defaultTreeAdapter, parse, serialize, type DefaultTreeAdapterTypes } from "parse5";
 import { renderCommonMarkHtml } from "../../../../packages/markdown-core/src/commonmark-html.js";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -22,36 +22,79 @@ const hasBlockMarker = (text: string) => /```|~~~|</u.test(text);
 const joinParts = (parts: string[]) => parts.join("\n\n");
 const lineEnd = (text: string) => `${text}\n`.split(lineBreak).length - 1;
 
-export function closeMarkdownTurn(parts: string[]): string {
-  let done: string[] = [];
-  let rest = parts;
+export function closeMarkdownTurns(turns: string[][]): string[] {
+  const linkNames = new Map(turns.flatMap((parts) => definedLinkNames(joinParts(parts))));
+  return turns.map((parts) => closeMarkdownTurn(parts, linkNames));
+}
+
+const bracketed = (text: string) =>
+  [...text.matchAll(/\[((?:\\.|[^[\]\\]){1,999})\](:?)/gsu)].map(([, name = "", colon]) => ({
+    name,
+    key: htmlReader.utils.normalizeReference(name),
+    beforeColon: Boolean(colon),
+  }));
+
+function definedLinkNames(text: string): [string, string][] {
+  if (!text.includes("]:")) {
+    return [];
+  }
+  const environment: Env = {};
+  htmlReader.parse(asGitHubReads(text), environment);
+  const defined = new Set(Object.keys(environment.references ?? {}));
+  return bracketed(text)
+    .filter(({ key, beforeColon }) => beforeColon && defined.has(key))
+    .map(({ key, name }) => [key, name]);
+}
+
+function definitionsUsedIn(text: string, linkNames: Map<string, string>): string[] {
+  if (!linkNames.size) {
+    return [];
+  }
+  const used = new Set(bracketed(text).flatMap(({ key }) => linkNames.get(key) ?? []));
+  return used.size ? [[...used].map((name) => `[${name}]: #`).join("\n")] : [];
+}
+
+function closeMarkdownTurn(parts: string[], linkNames: Map<string, string>): string {
   if (!parts.some(hasBlockMarker)) {
     return joinParts(parts);
   }
+  const definitions = definitionsUsedIn(joinParts(parts), linkNames);
+  const turnStart = joinParts([...definitions, ""]).length;
+  let done = definitions;
+  let rest = parts;
   for (let repairs = 0; repairs < maxRepairs; repairs++) {
     const boundary = rest.length > 1 ? findOpenBoundary(done, rest) : rest.length;
     if (boundary === rest.length) {
-      return closeMarkdown(joinParts([...done, ...rest]));
+      return closeMarkdown(joinParts([...done, ...rest])).slice(turnStart);
     }
     const text = joinParts([...done, ...rest.slice(0, boundary)]);
     rest = rest.slice(boundary);
     const fenced = closeOpenFence(text, plainReader);
     done = [laterPartsLeaveOpen(fenced, rest) ? closeMarkdown(text) : fenced];
   }
-  return joinParts([...done, ...rest.map(closeMarkdown)]);
+  const closed = rest.map((part) => closeMarkdownTurn([part], linkNames));
+  return closeMarkdown(joinParts([...done, ...closed])).slice(turnStart);
 }
 
 function findOpenBoundary(done: string[], rest: string[]): number {
   const turn = joinParts([...done, ...rest]);
   const pagesAtEnd = openElements(turn);
-  const fences = unclosedFences(turn);
   let line = done.length ? lineEnd(joinParts(done)) + 1 : 0;
   const partEnds = rest.map((part) => {
     line += lineEnd(part) + 1;
     return line - 1;
   });
-  const fenced = partEnds.slice(0, -1).findIndex((end) => fences.some(crosses(end)));
-  let last = fenced < 0 ? rest.length : fenced + 1;
+  let last = rest.length;
+  let index = 0;
+  for (const { start, end } of unclosedFences(turn)) {
+    while ((partEnds[index] ?? Infinity) <= start) {
+      index++;
+    }
+    if (index < rest.length - 1 && (partEnds[index] ?? Infinity) < end) {
+      last = index + 1;
+      break;
+    }
+  }
   let first = pagesAtEnd.some((page) => page.tags.length) ? 1 : last;
   while (first < last) {
     const middle = Math.floor((first + last) / 2);
@@ -67,9 +110,10 @@ function findOpenBoundary(done: string[], rest: string[]): number {
 
 function laterPartsLeaveOpen(text: string, later: string[]): boolean {
   const turn = joinParts([text, ...later]);
+  const line = lineEnd(text);
   return (
     staysOpen(openElements(text), openElements(turn)) ||
-    unclosedFences(turn).some(crosses(lineEnd(text)))
+    unclosedFences(turn).some(({ start, end }) => start < line && end > line)
   );
 }
 
@@ -104,11 +148,15 @@ function asGitHubReads(text: string): string {
   const tokens = htmlReader.parse(text, {});
   let htmlEnd = 0;
   let quotes = 0;
+  let tableEnd = -1;
   for (const [index, { type, level, map, content }] of tokens.entries()) {
     quotes += Number(type === "blockquote_open") - Number(type === "blockquote_close");
     const [start, end] = map ?? [0, 0];
     if (type === "table_open" && start > 0) {
-      lines[start - 1] = lines[start - 1]?.replace(/\]:/gu, "]") ?? "";
+      for (let line = start - 1; line > tableEnd && lines[line]?.trim(); line--) {
+        lines[line] = lines[line]?.replaceAll("]:", "]") ?? "";
+      }
+      tableEnd = end;
     }
     const afterContainer =
       /(?:list|blockquote)_close$/u.test(tokens[index - 2]?.type ?? "") && lines[start - 1]?.trim();
@@ -161,9 +209,6 @@ function openElements(text: string): OpenPage[] {
       return { tags, position: blocks.length };
     });
 }
-
-const crosses = (line: number) => (fence: { start: number; end: number }) =>
-  fence.start < line && fence.end > line;
 
 function unclosedFences(text: string, reader = htmlReader) {
   return reader.parse(`${text}\n\n##\n`, {}).flatMap(({ type, map, content, markup }) => {

@@ -487,8 +487,8 @@ it.each([
   },
   {
     name: "a link name before a table",
-    text: "[x]: /url\na | b\n--- | ---\n\n![<details>][x]",
-    gitHub: "\\[x]: /url\na | b\n--- | ---\n\n![<details>][x]",
+    text: "[x]: /url\n[y]: /url\na | b\n--- | ---\n\n![<details>][x]",
+    gitHub: "\\[x]: /url\n[y]: /url\na | b\n--- | ---\n\n![<details>][x]",
   },
 ])("closes a tag only GitHub leaves open after $name", ({ text, gitHub }) => {
   const markdown = exportTurns([[text], ["Next turn"]]);
@@ -499,6 +499,18 @@ it.each([
   ).body;
   expect(page.lastElementChild?.outerHTML).toBe("<p>Next turn</p>");
   expect(page.lastElementChild?.previousElementSibling?.outerHTML).toBe("<h2>Speaker 2</h2>");
+});
+
+it("keeps links and images whose definition is in another message", () => {
+  const turns = [
+    ["![<details>][badge]"],
+    ["[badge]: /badge.png\n\n[Mixed  Case]: /mixed"],
+    ["Seen.", "![<details>][mixed case]"],
+  ];
+  expect(exportTurns(turns)).toBe(turnsAsSaved(turns));
+  expect(exportTurns([["![<details>][badge]"], ["```md\n[badge]: /badge.png\n```"]])).toBe(
+    turnsAsSaved([["![<details>][badge]\n\n</details>"], ["```md\n[badge]: /badge.png\n```"]]),
+  );
 });
 
 it.each([
@@ -524,6 +536,15 @@ it.each([
       "```ts\nconst x = 1;",
       ...Array.from({ length: count }, () => "Line one<br>line two"),
       "```",
+    ],
+    exact: true,
+  },
+  {
+    name: "quoted fence",
+    parts: (count: number) => [
+      "Intro",
+      ...Array.from({ length: count }, () => "> ```js\n> const x = 1;"),
+      "Done.",
     ],
     exact: true,
   },

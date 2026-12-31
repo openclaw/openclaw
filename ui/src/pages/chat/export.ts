@@ -11,7 +11,7 @@ import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { removePrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { resolveMessageSenderLabel } from "../../lib/chat/sender-label.ts";
 import { downloadTextFile } from "../../lib/download.ts";
-import { closeMarkdownTurn } from "./export-turn.ts";
+import { closeMarkdownTurns } from "./export-turn.ts";
 
 export type ChatExportResult = "downloaded" | "empty";
 
@@ -38,7 +38,7 @@ export function exportChatMarkdown(messages: unknown[], assistantName: string): 
 
 export function buildChatMarkdown(messages: unknown[], assistantName: string): string | null {
   const history = visibleChatHistoryMessages(messages.map(removePrivateChatDisplay));
-  const turns: string[] = [];
+  const turns: string[][] = [];
   const seen = new Set<string>();
   for (const [index, msg] of history.entries()) {
     const role = chatMarkdownRole(msg);
@@ -62,7 +62,9 @@ export function buildChatMarkdown(messages: unknown[], assistantName: string): s
         ? (resolveMessageSenderLabel(msg) ?? t("chat.messages.unattributedSender"))
         : (resolveMessageSenderLabel(msg) ?? assistantName);
     const ts = timestampMsToIsoString(asOptionalRecord(msg)?.timestamp) ?? "";
-    turns.push(closeMarkdownTurn([`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts]));
+    turns.push([`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts]);
   }
-  return turns.length > 0 ? `# Chat with ${assistantName}\n\n${turns.join("\n\n")}\n` : null;
+  return turns.length > 0
+    ? `# Chat with ${assistantName}\n\n${closeMarkdownTurns(turns).join("\n\n")}\n`
+    : null;
 }
