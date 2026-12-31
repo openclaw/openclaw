@@ -1,5 +1,5 @@
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { extractErrorCode, formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
@@ -10,9 +10,14 @@ import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "./restart-health.constants.js
 import type { gatherDaemonStatus } from "./status.gather.js";
 import type { DaemonStatusOptions } from "./types.js";
 
-function failDaemonStatus(opts: DaemonStatusOptions, message: string): void {
+function failDaemonStatus(opts: DaemonStatusOptions, message: string, error?: unknown): void {
   if (opts.json) {
-    defaultRuntime.writeJson(formatCliJsonFailure(message));
+    const failure = formatCliJsonFailure(message);
+    const code = extractErrorCode(error);
+    if (code === "STATE_DATABASE_OFFLINE_MAINTENANCE") {
+      failure.error.code = code;
+    }
+    defaultRuntime.writeJson(failure);
   } else {
     defaultRuntime.error(colorize(isRich(), theme.error, message));
   }
@@ -103,7 +108,7 @@ export async function runDaemonStatus(opts: DaemonStatusOptions) {
     ) {
       return;
     }
-    failDaemonStatus(opts, `Gateway status failed: ${formatErrorMessage(err)}`);
+    failDaemonStatus(opts, `Gateway status failed: ${formatErrorMessage(err)}`, err);
     return;
   }
 
