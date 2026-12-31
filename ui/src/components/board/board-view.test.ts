@@ -686,7 +686,19 @@ describe("openclaw-board-view", () => {
     expect(applyOps).not.toHaveBeenCalled();
 
     await requestDelete();
+    await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).not.toBeNull());
+    const back = new Event("openclaw:native-file-back", { cancelable: true });
+    window.dispatchEvent(back);
+    expect(back.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).toBeNull());
+    expect(applyOps).not.toHaveBeenCalled();
+
+    await requestDelete();
     view.activeTabId = "ops";
+    view.snapshot = {
+      ...initial,
+      widgets: initial.widgets.map((widget) => ({ ...widget, instanceId: "refreshed" })),
+    };
     await answerDelete("Delete widget");
     await vi.waitFor(() =>
       expect(applyOps).toHaveBeenCalledExactlyOnceWith([{ kind: "widget_remove", name: "alpha" }]),

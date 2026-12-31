@@ -340,11 +340,8 @@ private fun rememberDashboardDownload(): DashboardDownload {
   val picker =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       val pending = file ?: return@rememberLauncherForActivityResult
-      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
-      if (uri == null) {
-        file = null
-        return@rememberLauncherForActivityResult
-      }
+      file = null
+      val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK } ?: return@rememberLauncherForActivityResult
       scope.launch {
         try {
           withContext(Dispatchers.IO) {
@@ -352,12 +349,14 @@ private fun rememberDashboardDownload(): DashboardDownload {
               it.write(pending.data, pending.offset, pending.data.size - pending.offset)
             }
           }
-          file = null
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (_: Exception) {
           Log.w("OpenClaw", "Could not write the Dashboard download")
-          failed = true
+          if (file == null) {
+            file = pending
+            failed = true
+          }
         }
       }
     }
