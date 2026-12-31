@@ -68,10 +68,16 @@ function query(db: EngineConnection) {
   return getNodeSqliteKysely<CronRunReceiptDatabase>(db);
 }
 
-function loadJobs(db: EngineConnection, storeKey: string) {
-  const jobs = loadedCronStoreFromRows(
-    loadCronRows(db, storeKey, undefined, { includeGrantDefinitionProjection: true }),
-  ).store.jobs;
+function loadJobs(db: EngineConnection, storeKey: string, receiptJobIds?: ReadonlySet<string>) {
+  const read = (jobIds?: ReadonlySet<string>) =>
+    loadedCronStoreFromRows(
+      loadCronRows(db, storeKey, jobIds, { includeGrantDefinitionProjection: true }),
+    ).store.jobs;
+  const selected = read(receiptJobIds);
+  const needsStoreWideCheckCount =
+    receiptJobIds &&
+    selected.some((job) => job.trigger !== undefined && job.state.queuedAtMs !== undefined);
+  const jobs = needsStoreWideCheckCount ? read() : selected;
   const { repairJobIds } = loadCronRuntimeAuthorities({ db, storeKey, jobs });
   if (repairJobIds.length > 0) {
     repairCronRuntimeAuthorityRows({ db, storeKey, jobs, jobIds: repairJobIds });
@@ -361,12 +367,7 @@ export function drainCronQueueInWorker(
         requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
       }
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
-      const result = drainCronQueueInDatabase(
-        db,
-        input,
-        loadJobs(db, input.storeKey),
-        receiptSchema,
-      );
+      const result = drainCronQueueInDatabase(db, input, receiptSchema);
       if (hasEvents) {
         requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
       }
@@ -380,12 +381,11 @@ export function drainCronQueueInWorker(
 function drainCronQueueInDatabase(
   db: EngineConnection,
   input: CronRunQueueOperations["cron.drainQueue"]["input"],
-  jobs: Map<string, CronStoredJob>,
   receiptSchema: CronRunReceiptWriteSchema,
+  batchJobs?: Map<string, CronStoredJob>,
   freshReceipts?: Set<string>,
 ): CronRunQueueOperations["cron.drainQueue"]["output"] {
   const contexts = new Map(input.requests.map((request) => [request.receiptId, request]));
-  const jobOrder = new Map([...jobs.keys()].map((jobId, index) => [jobId, index]));
   const rows = executeSqliteQuerySync(
     db,
     query(db)
@@ -403,6 +403,8 @@ function drainCronQueueInDatabase(
       .orderBy("started_at_ms")
       .orderBy("job_id"),
   ).rows;
+  const jobs = batchJobs ?? loadJobs(db, input.storeKey, new Set(rows.map((row) => row.job_id)));
+  const jobOrder = new Map([...jobs.keys()].map((jobId, index) => [jobId, index]));
   const cancelled = rows
     .filter((row) => row.status === "skipped")
     .map((row) => ({
@@ -632,8 +634,8 @@ export function requestAndDrainCronRunsInWorker(
       const drained = drainCronQueueInDatabase(
         db,
         { ...input, ...queue },
-        jobs,
         receiptSchema,
+        jobs,
         new Set(requested.accepted.map(({ runReceipt }) => runReceipt.receiptId)),
       );
       for (const { job } of requested.accepted) {
