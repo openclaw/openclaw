@@ -61,6 +61,7 @@ import { resolveCurrentSshMachine } from "./bash-tools.exec-host-node-policy.js"
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import { markProcessOutput } from "./bash-tools.process-output.js";
 import { resolveNodeExecTimeouts } from "./exec-tool-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import type { ExecMachine } from "./ssh-machine-credentials.js";
@@ -369,28 +370,24 @@ export async function dispatchNodeSystemRun(params: {
     : !success && exitCode !== null && exitCode !== 0
       ? `(Command exited with code ${exitCode})`
       : "";
-  const output = [stdout, stderr, errorText, outcomeNote].filter(Boolean).join("\n");
+  const commandOutput = [stdout, stderr, errorText].filter(Boolean).join("\n");
+  const output = [commandOutput, outcomeNote].filter(Boolean).join("\n");
   const label = params.target.machine
     ? `Execution host: SSH machine ${params.target.machine.name}\nCommand output:`
     : `Node: ${params.target.nodeId}`;
-  return {
-    content: [
-      {
-        type: "text",
-        text: `${label}\n${renderExecUpdateText({ tailText: output, warnings })}`,
-      },
-    ],
-    details: {
-      status: success ? "completed" : "failed",
-      exitCode,
-      durationMs: Date.now() - startedAt,
-      aggregated: output,
-      nodeId: params.target.nodeId,
-      ...(timedOut ? { timedOut: true } : {}),
-      cwd: params.request.workdir,
-      ...(warnings.length ? { warningText: warnings.join("\n") } : {}),
-    } satisfies ExecToolDetails,
-  };
+  const text = `${label}\n${renderExecUpdateText({ tailText: output, warnings })}`;
+  const details = {
+    status: success ? "completed" : "failed",
+    exitCode,
+    durationMs: Date.now() - startedAt,
+    aggregated: output,
+    nodeId: params.target.nodeId,
+    ...(timedOut ? { timedOut: true } : {}),
+    cwd: params.request.workdir,
+    ...(warnings.length ? { warningText: warnings.join("\n") } : {}),
+  } satisfies ExecToolDetails;
+  markProcessOutput(details, text, text.slice(0, text.length - output.length), commandOutput);
+  return { content: [{ type: "text", text }], details };
 }
 
 export async function prepareNodeSystemRun(params: {

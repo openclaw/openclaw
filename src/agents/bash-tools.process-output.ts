@@ -24,12 +24,13 @@ export function markProcessOutput(
   text: string,
   prefix: string,
   output: string,
+  recovery = "",
 ): void {
   if (output && text.startsWith(prefix + output)) {
     processOutput.set(details, {
       prefix,
       output,
-      suffix: text.slice(prefix.length + output.length),
+      suffix: recovery + text.slice(prefix.length + output.length),
     });
   } else {
     // A poll or log with no command output contains only process guidance.

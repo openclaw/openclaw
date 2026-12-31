@@ -75,6 +75,7 @@ import {
 } from "./bash-tools.exec-target.js";
 import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
+import { readProcessOutput } from "./bash-tools.process-output.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
@@ -859,7 +860,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           toolResult.details.host = host;
           const output = toolResult.content[0];
           if (output?.type === "text") {
-            output.text = `Execution host: local (Gateway). No saved SSH machine was used.\n${output.text}`;
+            const notice = "Execution host: local (Gateway). No saved SSH machine was used.\n";
+            output.text = notice + output.text;
+            const segment = readProcessOutput(toolResult.details);
+            if (segment) {
+              segment.prefix = notice + segment.prefix;
+            }
           }
         }
         return finish(toolResult, run.session);

@@ -30,6 +30,7 @@ import {
 } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import { listAgentToolResultMiddlewareRegistrations } from "../plugins/agent-tool-result-middleware.js";
+import { findExternalContentFrames, wrapExternalContent } from "../security/external-content.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
   MCP_LOOPBACK_SERVER_NAME,
@@ -235,6 +236,20 @@ export async function handleMcpJsonRpc(params: {
         return toolError(presentToolError({ ...errorSource, text: diagnostic }));
       }
       const details = readToolResultDetails(result);
+      if (
+        result !== raw &&
+        details?.middlewareError !== true &&
+        raw.content.some(
+          (part) => part.type === "text" && findExternalContentFrames(part.text).length > 0,
+        )
+      ) {
+        const source = toolName === "web_fetch" || toolName === "web_search" ? toolName : "unknown";
+        for (const part of content) {
+          if (part.type === "text") {
+            part.text = wrapExternalContent(part.text, { source });
+          }
+        }
+      }
       if (segment && result !== raw) {
         const first = content[0];
         const last = content.at(-1);

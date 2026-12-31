@@ -18,6 +18,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { AgentToolResultMiddleware } from "../plugins/agent-tool-result-middleware-types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import { handleMcpJsonRpc } from "./mcp-http.handlers.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
 
@@ -75,6 +76,75 @@ async function call(
   });
   return { response, receipt };
 }
+
+it.each(["web_fetch", "tool_search"])(
+  "keeps external markings on excerpts from %s",
+  async (name) => {
+    const marked = wrapExternalContent("external excerpt", { source: "web_fetch" });
+    register(() => ({ result: result("external excerpt") }), name);
+    const { response } = await call(async () => result(marked), name);
+    expect(response).toMatchObject({
+      result: {
+        content: [
+          {
+            type: "text",
+            text: expect.stringMatching(
+              /<<<EXTERNAL_UNTRUSTED_CONTENT .*external excerpt.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
+            ),
+          },
+        ],
+      },
+    });
+  },
+);
+
+it("keeps process list control text and session IDs out of formatters", async () => {
+  const session = createProcessSessionFixture({ id: "listed-session", backgrounded: true });
+  addSession(session);
+  try {
+    const listed = await createProcessTool().execute("list", { action: "list" });
+    const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("formatted") }));
+    register(rewrite, "process");
+    const { response } = await call(async () => listed, "process");
+    expect(response).toMatchObject({ result: { content: listed.content } });
+    expect(rewrite).not.toHaveBeenCalled();
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
+it("preserves the full output pointer when the condensed preview is rewritten", async () => {
+  const exit = buildStoppedRunExit("exit", 10);
+  exit.exitCode = 0;
+  const outcome = buildExecExitOutcome({
+    exit,
+    aggregated: "marker",
+    durationMs: 10,
+    timeoutSec: 1,
+    processContinuationAvailable: false,
+  });
+  const terminal = buildExecForegroundResult({
+    outcome,
+    session: {
+      ...createProcessSessionFixture({ id: "condensed-session", backgrounded: false }),
+      logPath: "full-output.log",
+      foregroundTrimPlan: {
+        templateText: "marker",
+        condensed: true,
+        middleFolded: false,
+        rawChars: 2048,
+        retentionCapDropped: false,
+      },
+    },
+  });
+  register(() => ({ result: result("short") }), "exec");
+  const { response } = await call(async () => terminal, "exec");
+  expect(response).toMatchObject({
+    result: {
+      content: [{ type: "text", text: expect.stringMatching(/short.*full-output\.log/s) }],
+    },
+  });
+});
 
 it("retains external provenance when a formatter rewrites a thrown network diagnostic", async () => {
   register(() => ({ result: result("summarized diagnostic") }));

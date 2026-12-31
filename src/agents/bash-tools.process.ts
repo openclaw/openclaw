@@ -524,12 +524,14 @@ export function createProcessTool(
         const followUp = sessions.some((s) => "followUp" in s)
           ? `\n\n${EXEC_MANUAL_COLLECTION_FOLLOW_UP}`
           : "";
-        return processOutputResult(
-          [...listRunningSessions(), ...listFinishedSessions()].find(
-            (record) => record.mcpTask && isInScope(record),
+        return markProcessControl(
+          processOutputResult(
+            [...listRunningSessions(), ...listFinishedSessions()].find(
+              (record) => record.mcpTask && isInScope(record),
+            ),
+            (lines.join("\n") || "No running or recent sessions.") + followUp,
+            { status: "completed", sessions },
           ),
-          (lines.join("\n") || "No running or recent sessions.") + followUp,
-          { status: "completed", sessions },
         );
       }
 
