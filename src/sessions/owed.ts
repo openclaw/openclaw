@@ -36,7 +36,7 @@ export type Owed = {
 
 type OwedTarget = Pick<Owed, "id" | "to">;
 
-async function openOwed(item: OwedTarget, trackCompletion = false) {
+async function prepareOwedStore(item: OwedTarget) {
   const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
   if (!entry) {
     return undefined;
@@ -45,21 +45,34 @@ async function openOwed(item: OwedTarget, trackCompletion = false) {
     { ...item.to, sessionId: entry.sessionId },
     () => {},
   );
+  return { store, sessionId: entry.sessionId };
+}
+
+async function readOwedSnapshot(
+  store: Awaited<ReturnType<typeof preparePendingInputStore>>,
+  sessionId: string,
+  idempotencyKey: string,
+  trackCompletion = false,
+) {
+  const identity = { sessionKey: store.sessionKey, sessionId, idempotencyKey };
+  const snapshot = await store.read({ ...identity, kind: "stage", trackCompletion });
+  if (snapshot.kind !== "stage" || !snapshot.current) {
+    throw new Error("Owed result lost its chat");
+  }
+  const row = snapshot.existing;
+  const pending = row?.state === "queued" && row.consumed_event_id == null ? row : undefined;
+  return { store, identity, snapshot, pending };
+}
+
+async function openOwed(item: OwedTarget, trackCompletion = false) {
+  const prepared = await prepareOwedStore(item);
+  if (!prepared) {
+    return undefined;
+  }
   try {
-    const identity = {
-      sessionKey: store.sessionKey,
-      sessionId: entry.sessionId,
-      idempotencyKey: item.id,
-    };
-    const snapshot = await store.read({ ...identity, kind: "stage", trackCompletion });
-    if (snapshot.kind !== "stage" || !snapshot.current) {
-      throw new Error("Owed result lost its chat");
-    }
-    const row = snapshot.existing;
-    const pending = row?.state === "queued" && row.consumed_event_id == null ? row : undefined;
-    return { store, identity, snapshot, pending };
+    return await readOwedSnapshot(prepared.store, prepared.sessionId, item.id, trackCompletion);
   } catch (error) {
-    await store.release();
+    await prepared.store.release();
     throw error;
   }
 }
@@ -223,26 +236,14 @@ async function withUnusedInput(
   item: OwedTarget,
   run?: (opened: OpenOwed) => Promise<void>,
 ): Promise<boolean> {
-  const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
-  if (!entry) {
+  const prepared = await prepareOwedStore(item);
+  if (!prepared) {
     return false;
   }
-  const store = await preparePendingInputStore(
-    { ...item.to, sessionId: entry.sessionId },
-    () => {},
-  );
   try {
-    return await store.withAdmission(async () => {
-      const identity = {
-        sessionKey: store.sessionKey,
-        sessionId: entry.sessionId,
-        idempotencyKey: item.id,
-      };
-      const snapshot = await store.read({ ...identity, kind: "stage", trackCompletion: true });
-      if (snapshot.kind !== "stage" || !snapshot.current) {
-        throw new Error("Owed result lost its chat");
-      }
-      const { existing, previous, committed } = snapshot;
+    return await prepared.store.withAdmission(async () => {
+      const opened = await readOwedSnapshot(prepared.store, prepared.sessionId, item.id, true);
+      const { existing, previous, committed } = opened.snapshot;
       if (
         committed ||
         existing?.consumed_event_id != null ||
@@ -251,13 +252,11 @@ async function withUnusedInput(
       ) {
         return false;
       }
-      const pending =
-        existing?.state === "queued" && existing.consumed_event_id == null ? existing : undefined;
-      await run?.({ store, identity, snapshot, pending });
+      await run?.(opened);
       return true;
     }, true);
   } finally {
-    await store.release();
+    await prepared.store.release();
   }
 }
 
