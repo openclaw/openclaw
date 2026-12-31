@@ -53,9 +53,10 @@ and live-authority gates.
 
 ## Release cadence
 
-Normally publish beta, validate, then promote stable. Core and every published
-official npm plugin must have `beta` at least as new as `latest`; preserve a newer
-beta. Prereleases precede their same-base final. Final versions normally require stable
+Normally publish beta, validate, then promote stable. After stable publication, manually raise
+missing or older core and official plugin `beta` tags to each package's `latest`;
+preserve newer betas. This follow-up does not gate stable verification or closeout.
+Prereleases precede their same-base final. Final versions normally require stable
 validation even when first published to beta.
 
 ## Release validation

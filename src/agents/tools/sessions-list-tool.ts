@@ -1,4 +1,5 @@
 import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { Type } from "typebox";
@@ -146,7 +147,7 @@ export function createSessionsListTool(opts?: {
   gatewayBacked?: boolean;
   requireSessionReadOwner?: boolean;
 }): AnyAgentTool {
-  return {
+  const tool: AnyAgentTool = {
     label: "Sessions",
     name: "sessions_list",
     displaySummary: SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
@@ -791,4 +792,24 @@ export function createSessionsListTool(opts?: {
       );
     }),
   };
+  if (opts?.compact) {
+    const readPage = tool.execute;
+    tool.execute = async (id, args, signal, ...rest) => {
+      let result = await readPage(id, args, signal, ...rest);
+      for (;;) {
+        const page = asNonArrayRecord(result.details);
+        if (page?.batchInventory !== true || typeof page.nextOffset !== "number") {
+          return result;
+        }
+        signal?.throwIfAborted();
+        result = await readPage(
+          id,
+          { ...asNonArrayRecord(args), offset: page.nextOffset },
+          signal,
+          ...rest,
+        );
+      }
+    };
+  }
+  return tool;
 }
