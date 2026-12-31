@@ -325,20 +325,7 @@ Avoid `daytona sandbox pause`. After a resume, model requests can fail with
 `SELF_SIGNED_CERT_IN_CHAIN` until you restart the Gateway.
 
 Deleting the sandbox removes all its data, including backups stored in it. To keep your data, first
-create a [backup](/install/backups) in the sandbox SSH session:
-
-```bash
-openclaw backup create --output ~/openclaw-backup.tar.gz --verify
-```
-
-Then copy it from your local terminal to your computer. Store it safely, because it contains
-credentials:
-
-```bash
-daytona sandbox cp openclaw:/root/openclaw-backup.tar.gz .
-```
-
-Delete the sandbox:
+[create a new backup](/install/backups) and copy it to your computer with `daytona sandbox cp`.
 
 ```bash
 daytona sandbox delete openclaw
@@ -358,12 +345,12 @@ daytona secret delete ANTHROPIC_API_KEY
 This table is for sandboxes from CLI 2.x. For CLI 0.x, get a new preview URL and allow it as shown in
 [Older Daytona sandboxes](#older-daytona-sandboxes).
 
-| Message                                | Fix                                                                                                            |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `sandbox not running`                  | [Start the sandbox and the Gateway](#stop-and-resume-the-sandbox).                                             |
-| `bad gateway`                          | [Check the Gateway](#gateway-port-not-reachable). If it listens only on loopback, set `gateway.bind` to `lan`. |
-| `Proxy client attribution is required` | Set `gateway.trustedProxies` as shown in [Allow the preview URL origin](#allow-the-preview-url-origin).        |
-| **Page address not allowed**           | Set `gateway.publicOrigin` to the URL that `daytona sandbox port expose openclaw 18789` prints.                |
+| Message                                | Fix                                                                                                                                                                                                      |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox not running`                  | [Start the sandbox and the Gateway](#stop-and-resume-the-sandbox).                                                                                                                                       |
+| `bad gateway`                          | [Check the Gateway](#gateway-port-not-reachable). If it listens only on loopback, set `gateway.bind` to `lan`.                                                                                           |
+| `Proxy client attribution is required` | Set `gateway.trustedProxies` as shown in [Allow the preview URL origin](#allow-the-preview-url-origin).                                                                                                  |
+| **Page address not allowed**           | Set `gateway.publicOrigin` to the URL that `daytona sandbox port expose openclaw 18789` prints. If `gateway.controlUi.allowedOrigins` is set, also add the URL to that list, without the trailing slash. |
 
 ### Sandbox auto-stopped
 
