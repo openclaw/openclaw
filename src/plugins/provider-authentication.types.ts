@@ -53,6 +53,7 @@ export type ProviderAuthResult = {
     };
   };
   defaultModel?: string;
+  setupError?: string;
   agentRuntimeId?: string;
   notes?: string[];
   replaceDefaultModels?: boolean;

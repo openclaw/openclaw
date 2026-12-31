@@ -46,6 +46,7 @@ type ApplyProviderAuthChoiceParams = {
   runtime: RuntimeEnv;
   agentDir?: string;
   setDefaultModel: boolean;
+  selectSetupModel?: boolean;
   preserveExistingDefaultModel?: boolean;
   agentId?: string;
   workspaceDir?: string;
@@ -169,6 +170,7 @@ async function prepareProviderPluginAuthMethod(
 ): Promise<{
   config: OpenClawConfig;
   defaultModel?: string;
+  setupError?: string;
   authProfiles: ProviderAuthResult["profiles"];
   persistAuthProfiles: (profiles?: ProviderAuthResult["profiles"]) => Promise<void>;
 }> {
@@ -229,6 +231,7 @@ async function prepareProviderPluginAuthMethod(
   return {
     config: nextConfig,
     ...(defaultModel ? { defaultModel } : {}),
+    setupError: result.setupError,
     authProfiles: result.profiles,
     persistAuthProfiles,
   };
@@ -421,7 +424,7 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
     const { resolved } = prepared;
 
     const applied = await prepareProviderPluginAuthMethod({
-      selectSetupModel: true,
+      selectSetupModel: params.selectSetupModel,
       config: nextConfig,
       providerId: resolved.provider.id,
       env: params.env,
@@ -444,6 +447,15 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
       opts: params.opts,
     });
 
+    if (applied.setupError) {
+      return await consume(
+        preparedWithoutAuthProfiles({
+          config: entryConfig,
+          retrySelection: true,
+          installError: applied.setupError,
+        }),
+      );
+    }
     const consumeAuthenticated = (result: ApplyProviderAuthChoiceResult) =>
       consume(
         {

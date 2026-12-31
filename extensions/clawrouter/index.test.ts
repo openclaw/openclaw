@@ -510,6 +510,11 @@ describe("ClawRouter plugin", () => {
       expect((await method.run(login)).profiles).toHaveLength(1);
     }
     expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockRejectedValueOnce(new Error("offline"));
+    expect(await method.run({ ...ctx, selectSetupModel: true })).toMatchObject({
+      profiles: [],
+      setupError: expect.stringContaining("retry"),
+    });
     const result = await method.run({ ...ctx, selectSetupModel: true });
     expect(result.defaultModel).toBe("clawrouter/openai/gpt-5.5");
   });
