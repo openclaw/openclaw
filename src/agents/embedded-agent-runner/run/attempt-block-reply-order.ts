@@ -5,6 +5,7 @@ import type { SandboxContext } from "../../sandbox/types.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type BlockReplyCallbacks = Pick<EmbeddedRunAttemptParams, "onBlockReply" | "onBlockReplyFlush">;
+type BlockReplyInput = BlockReplyCallbacks & Pick<EmbeddedRunAttemptParams, "config">;
 
 type ReplySandbox = Pick<SandboxContext, "containerWorkdir" | "workspaceDir" | "workspaceSync">;
 
@@ -20,12 +21,15 @@ function isWorkspaceFile(source: string, sandbox: ReplySandbox): boolean {
   );
 }
 
-/** Holds a reply with a file until the project folder has it, and keeps later replies behind it. */
+/**
+ * Holds a reply with a file until the project folder has it, and keeps later replies behind it.
+ * If the copy fails, the reply takes its files from the sandbox.
+ */
 export function orderBlockReplies(
-  callbacks: BlockReplyCallbacks,
+  attempt: BlockReplyInput,
   sandbox: ReplySandbox | null | undefined,
 ): BlockReplyCallbacks {
-  const { onBlockReply, onBlockReplyFlush } = callbacks;
+  const { config, onBlockReply, onBlockReplyFlush } = attempt;
   if (!onBlockReply || !sandbox?.workspaceSync) {
     return { onBlockReply, onBlockReplyFlush };
   }
@@ -51,16 +55,16 @@ export function orderBlockReplies(
               ? payload
               : await workspaceSync.settle().then(
                   () => payload,
-                  async (error: unknown) => {
-                    const { applyPreparedReplyMedia, createReplyMediaFailure } =
+                  async () => {
+                    const { applyPreparedReplyMedia, createReplyMediaSourcePreparer } =
                       await import("../../../auto-reply/reply/reply-media-paths.js");
-                    return applyPreparedReplyMedia(
-                      payload,
-                      files.map((source, index) => ({
-                        source,
-                        outcome: { failure: createReplyMediaFailure(source, index, error) },
-                      })),
-                    );
+                    const prepareFromSandbox = createReplyMediaSourcePreparer({
+                      cfg: config ?? {},
+                      workspaceDir: sandbox.workspaceDir,
+                      sandboxRoot: sandbox.workspaceDir,
+                      sandboxContainerWorkdir: sandbox.containerWorkdir,
+                    });
+                    return applyPreparedReplyMedia(payload, await prepareFromSandbox(files));
                   },
                 );
           delivery = onBlockReply(reply, context);

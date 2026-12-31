@@ -218,6 +218,9 @@ it("classifies timeouts, unknown outcomes, cancellations, and exec states accura
 
 it("waits for sandbox changes only before tools that read the project folder", async () => {
   const order: string[] = [];
+  let settle = async () => {
+    order.push("copied");
+  };
   const run = async (name: string) => {
     const tool: AnyAgentTool = {
       name,
@@ -232,9 +235,7 @@ it("waits for sandbox changes only before tools that read the project folder", a
     await wrapToolWithBeforeToolCallHook(
       tool,
       {
-        settleSandboxWorkspace: async () => {
-          order.push("copied");
-        },
+        settleSandboxWorkspace: () => settle(),
       },
       { emitDiagnostics: false },
     ).execute(`call-${name}`, {});
@@ -243,6 +244,13 @@ it("waits for sandbox changes only before tools that read the project folder", a
   await run("edit");
   await run("ls");
   await run("message");
+  await run("subagents");
   await run("sessions_spawn");
-  expect(order).toEqual(["exec", "edit", "ls", "message", "copied", "sessions_spawn"]);
+  expect(order).toEqual(["exec", "edit", "ls", "message", "subagents", "copied", "sessions_spawn"]);
+  settle = async () => {
+    throw new Error("copy refused");
+  };
+  await run("subagents");
+  await expect(run("sessions_spawn")).rejects.toThrow("copy refused");
+  expect(order.at(-1)).toBe("subagents");
 });

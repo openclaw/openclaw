@@ -90,7 +90,7 @@ import {
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
 import { rebindHeldParticipationTool } from "./participation-access-hold.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
-import { SANDBOX_FILE_TOOLS } from "./sandbox/constants.js";
+import { TOOLS_WITHOUT_PROJECT_FOLDER } from "./sandbox/constants.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
 import { prepareToolAttempt } from "./tool-attempt-events.js";
 import {
@@ -126,7 +126,7 @@ export async function prepareBeforeToolCallExecutionParams(params: {
   if (
     params.ctx?.settleSandboxWorkspace &&
     !isCodeModeControlTool(params.tool) &&
-    !SANDBOX_FILE_TOOLS.has(normalizeToolPolicyName(params.tool.name || "tool"))
+    !TOOLS_WITHOUT_PROJECT_FOLDER.has(normalizeToolPolicyName(params.tool.name || "tool"))
   ) {
     await params.ctx.settleSandboxWorkspace();
     params.signal?.throwIfAborted();

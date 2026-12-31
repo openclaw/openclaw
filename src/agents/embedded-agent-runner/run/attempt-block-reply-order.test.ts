@@ -1,5 +1,9 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { withEnvAsync } from "../../../test-utils/env.js";
+import { withTempDir } from "../../../test-utils/temp-dir.js";
 import { orderBlockReplies } from "./attempt-block-reply-order.js";
 
 const sandboxWith = (settle: () => Promise<void>) => ({
@@ -36,22 +40,35 @@ it("keeps replies and the flush behind a reply that waits for its file", async (
   expect(order.at(-1)).toBe("later");
 });
 
-it("drops only the workspace files when they cannot be copied", async () => {
-  const onBlockReply = vi.fn();
-  const kept = ["https://example.com/a.png", "/state/media/voice.ogg"];
-  await orderBlockReplies(
-    { onBlockReply },
-    sandboxWith(async () => {
-      throw new Error("copy refused");
-    }),
-  ).onBlockReply!({
-    text: "Report",
-    mediaUrls: [kept[0]!, "/workspace/report.md", kept[1]!, "notes.txt"],
+it("sends the sandbox files when the project folder cannot be updated", async () => {
+  await withTempDir("openclaw-block-reply-", async (root) => {
+    const workspaceDir = path.join(root, "copy");
+    await fs.mkdir(workspaceDir);
+    await fs.writeFile(path.join(workspaceDir, "report.md"), "newest report");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: path.join(root, "state") }, async () => {
+      const onBlockReply = vi.fn();
+      const image = "https://example.com/a.png";
+      await orderBlockReplies(
+        { onBlockReply },
+        {
+          ...sandboxWith(async () => {
+            throw new Error("copy refused");
+          }),
+          workspaceDir,
+        },
+      ).onBlockReply!({
+        text: "Report",
+        mediaUrls: [image, "/workspace/report.md", "missing.md"],
+      });
+      expect(onBlockReply).toHaveBeenCalledOnce();
+      const payload = onBlockReply.mock.calls[0]![0];
+      expect(payload.mediaUrls).toHaveLength(2);
+      expect(payload.mediaUrls[0]).toBe(image);
+      expect(await fs.readFile(payload.mediaUrls[1], "utf8")).toBe("newest report");
+      expect(payload.text).toMatch(/^Report\n[^]*missing\.md/u);
+      expect(payload.text).not.toContain("report.md");
+    });
   });
-  expect(onBlockReply).toHaveBeenCalledOnce();
-  const payload = onBlockReply.mock.calls[0]![0];
-  expect(payload.mediaUrls).toEqual(kept);
-  expect(payload.text).toMatch(/^Report\n[^]*report\.md[^]*Delivery failed/u);
 });
 
 it("does not hold replies without workspace files", () => {
