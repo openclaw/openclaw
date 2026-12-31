@@ -4,7 +4,9 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
+import { formatSqliteReadOnlyInspectionFailure } from "./sqlite-error-diagnostics.js";
 import * as sqliteCopy from "./sqlite-file-copy.js";
+import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import {
   removeTempDirectory,
   removeTempDirectoryAsync,
@@ -14,6 +16,10 @@ import {
   prepareSqliteReadOnlyLocationInProcess,
   prepareSqliteReadOnlyLocationSyncInProcess,
 } from "./sqlite-readonly-location.js";
+import {
+  createSqliteReadOnlyWorkerFailure,
+  readSqliteReadOnlyWorkerValue,
+} from "./sqlite-readonly-worker-protocol.js";
 import {
   isSqliteSnapshotCapacityError,
   SqliteSnapshotCapacityError,
@@ -244,10 +250,47 @@ it("retains both ownership and cleanup failures when allocation cannot finish", 
   expect(fs.readdirSync(root)).toEqual([]);
   expect(failure).toBeInstanceOf(AggregateError);
   expect(failure).toMatchObject({
-    errors: [expect.any(SqliteSnapshotCapacityError), denied],
+    errors: [expect.any(SqliteSnapshotCapacityError), expect.objectContaining({ cause: denied })],
     cause: { cause: full },
   });
   expect(isSqliteSnapshotCapacityError(failure)).toBe(false);
+  const reply = createSqliteReadOnlyWorkerFailure(
+    failure,
+    formatSqliteReadOnlyInspectionFailure(failure),
+  );
+  expect(reply.cleanup?.messages).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/ownership file full.*free disk space/),
+      expect.stringContaining(directory),
+      expect.stringContaining("EACCES"),
+    ]),
+  );
+  let decoded: unknown;
+  try {
+    readSqliteReadOnlyWorkerValue(
+      {
+        kind: "launched",
+        stdout: JSON.stringify(reply),
+        stderr: "",
+        status: 1,
+        failure: "exited with code 1",
+      },
+      "sync",
+    );
+  } catch (error) {
+    decoded = error;
+  }
+  expect(decoded).toBeInstanceOf(SqliteSnapshotCleanupError);
+  expect(decoded).toMatchObject({
+    cause: {
+      errors: expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.stringMatching(/ownership file full.*free disk space/),
+        }),
+        expect.objectContaining({ message: expect.stringMatching(/cleanup denied.*EACCES/) }),
+      ]),
+    },
+  });
 });
 
 it("keeps a failed copy blocking when snapshot cleanup also fails", async () => {
