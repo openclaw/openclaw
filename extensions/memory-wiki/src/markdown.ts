@@ -175,7 +175,7 @@ export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
       allowAlias(slug + ".md");
     }
   }
-  return { folded, aliasFallbacks };
+  return { folded, aliasFallbacks, ambiguous };
 }
 
 export function wikiLinkLookupKeys(
@@ -193,13 +193,17 @@ export function wikiLinkLookupKeys(
   const hasQuery = target.includes("?");
   const foldedLiteral = normalizeLowercaseStringOrEmpty(literal);
   if (hasQuery && folded.has(foldedLiteral)) {
-    const alias =
-      aliasFallbacks.has(foldedLiteral) && !filenames.has(literal)
-        ? literalAliases.has(foldedLiteral)
-          ? literal
-          : normalizeWikiAlias(literal)
-        : "";
-    return { path: literal, alias, slug: "" };
+    if (filenames.has(literal) || literal.includes("/")) {
+      return { path: literal, alias: "", slug: "" };
+    }
+    const stem = normalizeWikiAlias(literal);
+    const alias = literalAliases.has(foldedLiteral) ? literal : stem;
+    const literalMatch = literalAliases.has(normalizeLowercaseStringOrEmpty(alias));
+    return {
+      path: literal,
+      alias: literalMatch && !aliasFallbacks.has(foldedLiteral) ? "" : alias,
+      slug: stem ? slugifyWikiSegment(stem) : "",
+    };
   }
   const pathPart = (target.split("?")[0] ?? "").trim();
   const filename = hasQuery ? normalizeWikiFilename(pathPart) : literal;

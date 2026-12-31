@@ -269,6 +269,16 @@ describe("lintMemoryWikiVault", () => {
     expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
     expect(await read("entities/Plan.md")).not.toContain("Indexer");
     expect(await read("concepts/plan.md")).not.toContain("Indexer");
+
+    await page("syntheses/spec.md", {
+      pageType: "synthesis",
+      id: "synthesis.spec",
+      title: "Plan.",
+    });
+    const withTitle = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(withTitle, "sources/indexer.md")).not.toContain("broken-wikilink");
+    expect(await read("syntheses/spec.md")).toContain("Indexer");
+    expect(await read("concepts/plan.md")).not.toContain("Indexer");
   });
 
   it("keeps a distinct title slug when two unrelated files have the same basename", async () => {
@@ -300,7 +310,9 @@ describe("lintMemoryWikiVault", () => {
     expect(await read("concepts/alpha-database.md")).not.toContain("Indexer");
   });
 
-  it.skipIf(process.platform === "win32").each(["./Roadmap? v2", "./Roadmap? v2.md"])(
+  it
+    .skipIf(process.platform === "win32")
+    .each(["./Roadmap? v2", "./Roadmap? v2.md", "Roadmap?V2#Next"])(
     "does not redirect %s to a shorter filename when a title also matches",
     async (link) => {
       const { config, page, read } = await createLintVault();
@@ -309,7 +321,8 @@ describe("lintMemoryWikiVault", () => {
         id: "entity.overview",
         title: "Overview",
       });
-      await page("entities/Roadmap? V2.md", {
+      const file = link.includes("#") ? "entities/roadmap?v2.md" : "entities/Roadmap? V2.md";
+      await page(file, {
         pageType: "entity",
         id: "entity.next",
         title: "Archive",
@@ -326,6 +339,7 @@ describe("lintMemoryWikiVault", () => {
       );
       const result = await lintMemoryWikiVault(config);
       expect(await read("entities/Roadmap.md")).not.toContain("Indexer");
+      expect(await read(file)).not.toContain("Indexer");
       expect(await read("entities/milestone.md")).toContain("Indexer");
       expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
     },
