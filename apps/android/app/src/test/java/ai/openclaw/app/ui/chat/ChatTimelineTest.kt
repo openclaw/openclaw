@@ -313,7 +313,7 @@ class ChatTimelineTest {
         "message:assistant-1",
         "system-notice:13:4",
         "system-notice:12:3",
-        "system-notice:11:2",
+        "divider:gateway-restart:11:2",
         "system-notice:10:1",
         "message:user-1",
       ),
@@ -324,7 +324,6 @@ class ChatTimelineTest {
       listOf(
         "System · restart recovery" to
           "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
-        "System · gateway restarted" to "Gateway restarted during update.",
         "System" to "Keep the raw fallback copy.",
         "System" to "Exact matching matters.",
       ),
@@ -364,13 +363,12 @@ class ChatTimelineTest {
     assertEquals(
       listOf(
         "message:assistant-1",
-        "system-notice:11:2",
+        "divider:gateway-restart:11:2",
         "message:user-1",
       ),
       timeline.items.map(::chatTimelineItemKey),
     )
-    val notices = timeline.items.filterIsInstance<ChatTimelineItem.SystemNotice>()
-    assertEquals(listOf("System · gateway restarted" to "Gateway restarted during update."), notices.map { it.label to it.body })
+    assertEquals("Gateway restarted", timeline.items.filterIsInstance<ChatTimelineItem.SystemDivider>().single().label)
   }
 
   @Test
