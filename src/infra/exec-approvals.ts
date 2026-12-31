@@ -1,20 +1,11 @@
-import {
-  resolveExecApprovalsDisplayPath,
-  resolveExecApprovalsSocketPath,
-} from "./exec-approvals-config.js";
+import { resolveExecApprovalsDisplayPath } from "./exec-approvals-config.js";
 import type { ExecApprovalsDefaultOverrides } from "./exec-approvals-contracts.js";
-import type {
-  ExecApprovalsFile,
-  ExecApprovalsResolved,
-  ExecApprovalsSnapshot,
-} from "./exec-approvals-core.js";
+import type { ExecApprovalsResolved, ExecApprovalsSnapshot } from "./exec-approvals-core.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
-import { readExecApprovalsSocket } from "./exec-approvals-socket.js";
 import {
   ensureExecApprovalsSnapshot,
-  loadExecApprovalsReadOnlyAsync,
+  loadCurrentExecApprovalsPolicy,
 } from "./exec-approvals-store.js";
-import { expandHomePrefix } from "./home-dir.js";
 
 export * from "./exec-approvals-analysis.js";
 export * from "./exec-approvals-allowlist.js";
@@ -56,55 +47,21 @@ export function redactExecApprovals(
   };
 }
 
-function shapeResolvedExecApprovals(params: {
-  file: ExecApprovalsFile;
-  filePath: string;
-  agentId?: string;
-  overrides?: ExecApprovalsDefaultOverrides;
-  socket: "none" | "persisted";
-}): ExecApprovalsResolved {
-  const defaultSocketPath = resolveExecApprovalsSocketPath();
-  return resolveExecApprovalsFromFileInternal({
-    file: params.file,
-    agentId: params.agentId,
-    overrides: params.overrides,
-    path: params.filePath,
-    socketPath:
-      params.socket === "persisted"
-        ? expandHomePrefix(params.file.socket?.path ?? defaultSocketPath)
-        : defaultSocketPath,
-    token: params.socket === "persisted" ? (params.file.socket?.token ?? "") : "",
-  });
-}
-
 export async function resolveExecApprovalsLocked(
   agentId?: string,
   overrides?: ExecApprovalsDefaultOverrides,
 ): Promise<ExecApprovalsResolved> {
-  const filePath = resolveExecApprovalsDisplayPath();
-  if (!overrides?.requireSocket) {
-    const file = await loadExecApprovalsReadOnlyAsync();
-    const resolved = shapeResolvedExecApprovals({
-      file,
-      filePath,
-      agentId,
-      overrides,
-      socket: "none",
-    });
-    if (
-      (resolved.agent.security === "full" || resolved.agent.security === "deny") &&
-      resolved.agent.ask === "off" &&
-      !(await readExecApprovalsSocket())?.socket_token?.trim()
-    ) {
-      return resolved;
-    }
-  }
-  return shapeResolvedExecApprovals({
-    file: (await ensureExecApprovalsSnapshot()).file,
-    filePath: resolveExecApprovalsDisplayPath(),
+  const path = resolveExecApprovalsDisplayPath();
+  const file = overrides?.requireSocket
+    ? (await ensureExecApprovalsSnapshot()).file
+    : await loadCurrentExecApprovalsPolicy();
+  return resolveExecApprovalsFromFileInternal({
+    file,
     agentId,
     overrides,
-    socket: "persisted",
+    path,
+    socketPath: file.socket?.path,
+    token: file.socket?.token,
   });
 }
 

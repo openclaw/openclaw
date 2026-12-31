@@ -50,7 +50,7 @@ export type ChatHost = ToolStreamHost &
     chatFollowUpMode?: ControlUiFollowUpMode;
     openSessionCompanion?: (
       question: string,
-      images?: ChatAttachment[],
+      attachments?: ChatAttachment[],
     ) => Promise<boolean> | boolean;
     dispatchClientPresentation?: (action: CommandClientPresentationAction) => Promise<boolean>;
   };

@@ -1,6 +1,12 @@
 package ai.openclaw.app.ui.design
 
 import ai.openclaw.app.R
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -9,8 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -18,7 +24,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
@@ -106,12 +115,29 @@ internal fun ClawSpinner(
   strokeWidth: Dp = 2.5.dp,
   color: Color = ClawTheme.colors.accent,
 ) {
-  CircularProgressIndicator(
-    modifier = if (contentDescription == null) modifier.size(size) else modifier.size(size).semantics { this.contentDescription = contentDescription },
-    color = color,
-    strokeWidth = strokeWidth,
-    trackColor = Color.Transparent,
-  )
+  val rotation =
+    rememberInfiniteTransition().animateFloat(
+      initialValue = 0f,
+      targetValue = 360f,
+      animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing)),
+    )
+  Canvas(
+    modifier
+      .size(size)
+      .progressSemantics()
+      .then(if (contentDescription == null) Modifier else Modifier.semantics { this.contentDescription = contentDescription }),
+  ) {
+    val stroke = strokeWidth.toPx()
+    drawArc(
+      color = color,
+      startAngle = rotation.value + 45f,
+      sweepAngle = 270f,
+      useCenter = false,
+      topLeft = Offset(stroke / 2, stroke / 2),
+      size = Size(this.size.width - stroke, this.size.height - stroke),
+      style = Stroke(stroke),
+    )
+  }
 }
 
 @Composable
