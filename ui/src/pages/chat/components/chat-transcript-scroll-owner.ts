@@ -190,6 +190,7 @@ export class TranscriptScrollOwner {
       ownTranscriptScrolls.delete(this.#element);
     }
     this.#element = null;
+    this.#written = null;
     this.#setMarks([]);
     this.#control = null;
     this.#growth.forget();
@@ -580,7 +581,7 @@ export class TranscriptScrollOwner {
     const moving = this.#movingFrame || this.moving;
     if (this.#resizeBox() || interacting || (moving && !this.touching)) {
       this.schedule();
-    } else if (!this.#frame && !this.gliding && !this.#restPublished) {
+    } else if (!this.#frame && !this.gliding && this.#written === null && !this.#restPublished) {
       this.#restPublished = true;
       this.#publishRest();
     }

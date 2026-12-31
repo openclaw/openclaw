@@ -471,9 +471,9 @@ it("goes straight down to the latest message while a reply grows", async () => {
   expect(thread.scrollHeight).toBeGreaterThan(thread.clientHeight);
 });
 
-it.each([false, true])(
-  "waits for a smooth jump to finish or stop before resting (cancel: %s)",
-  async (cancel) => {
+it.each(["finish", "cancel", "jump to latest"])(
+  "waits for a smooth jump to finish or stop before resting (%s)",
+  async (action) => {
     const { host, thread, wheel, distance } = await mount();
     const rests: boolean[] = [];
     let jumping = false;
@@ -487,20 +487,24 @@ it.each([false, true])(
           rests.push(host.transcript.isProgrammaticScroll);
         } else if (jumping && event.programmatic && !moved) {
           moved = true;
-          if (cancel) {
+          if (action === "cancel") {
             host.transcript.cancelScroll();
+          } else if (action === "jump to latest") {
+            host.transcript.scrollToEnd({ behavior: "auto" });
           }
         }
       }),
     );
-    await wheel(-400, 3);
+    await wheel(action === "jump to latest" ? -80 : -1_200);
     await expect.poll(() => rests.length).toBeGreaterThan(0);
     rests.length = 0;
     jumping = true;
     host.transcript.scrollToEnd({ behavior: "smooth" });
-    await expect.poll(() => rests).toEqual([false]);
+    await expect.poll(() => rests.length).toBeGreaterThan(0);
+    await frames(2);
+    expect(rests).toEqual([false]);
     expect(moved).toBe(true);
-    if (cancel) {
+    if (action === "cancel") {
       expect(distance()).toBeGreaterThan(0);
     } else {
       expect(distance()).toBe(0);
