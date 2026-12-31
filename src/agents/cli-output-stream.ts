@@ -5,7 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { CliBackendParsedJsonlEvent } from "../plugins/cli-backend.types.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { projectClaudeProgressUpdates } from "./cli-output-claude-content.js";
+import { projectClaudeProgressUpdates, readLoneText } from "./cli-output-claude-content.js";
 import type {
   CliJsonlStreamingParserOptions,
   CliOutput,
@@ -72,6 +72,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let pendingClaudeText = "";
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
+  const shownNotes = new Set<unknown>();
   let pendingNativeText: string | undefined;
   const nativeReplies = createClaudeNativeReplies(
     params,
@@ -203,6 +204,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
     currentClaudeMessageText = "";
+    shownNotes.clear();
   };
 
   const finalStreamedMessageText = () =>
@@ -596,13 +598,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       });
     }
 
-    const isCompletedNote = assistant && parsed !== record;
-    const delta = parseClaudeCliStreamingDelta({
-      backend,
-      providerId,
-      parsed,
-      previousText: isCompletedNote ? "" : currentClaudeMessageText,
-    });
+    const note = parsed === record ? undefined : readLoneText(assistant?.content);
+    const noteKey = parsed.uuid ?? note;
+    const previousText = currentClaudeMessageText;
+    let delta = parseClaudeCliStreamingDelta({ backend, providerId, parsed, previousText });
+    if (note) {
+      delta = shownNotes.has(noteKey) ? null : note;
+      shownNotes.add(noteKey);
+    }
     if (delta) {
       currentClaudeMessageText += delta;
       if (claudeStreamJson) {

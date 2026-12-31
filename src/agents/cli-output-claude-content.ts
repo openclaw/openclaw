@@ -45,6 +45,12 @@ export function projectClaudeProgressUpdates<T extends Record<string, unknown>>(
   return changed ? { ...record, message: { ...message, content } } : record;
 }
 
+export function readLoneText(content: unknown): string | undefined {
+  const blocks: unknown[] = Array.isArray(content) ? content : [];
+  const texts = blocks.flatMap((b) => (isRecord(b) && b.type === "text" && b.text ? [b.text] : []));
+  return texts.length === 1 && typeof texts[0] === "string" ? texts[0] : undefined;
+}
+
 export function readClaudeReplyContent(content: unknown) {
   if (typeof content === "string") {
     return { text: content, thinking: false, supported: true };

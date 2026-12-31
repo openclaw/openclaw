@@ -166,6 +166,56 @@ describe("cli session history", () => {
     ]);
   });
 
+  it.each([
+    { name: "a local reply with the saved row's identity", externalId: "row", replyId: "local" },
+    { name: "a local reply with its live identity", externalId: "live-row", replyId: "row" },
+  ])("shows a note once beside $name", async ({ externalId, replyId }) => {
+    const text = "Checking the backup.";
+    const timestamp = Date.parse("2026-12-23T10:00:00.000Z");
+    const row = {
+      type: "assistant",
+      uuid: "row",
+      timestamp: new Date(timestamp + 2).toISOString(),
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text },
+          { type: "thinking", thinking: "Videos included.", signature: "Eg0KC0IJbmFycmF0aW9u" },
+          { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+        ],
+      },
+    };
+    const { messages: imported } = await readImportedHistory([
+      claudeUser("question", { uuid: "ask", timestamp: new Date(timestamp).toISOString() }),
+      row,
+    ]);
+    const cliSessionId = asOptionalRecord(readRecord(imported[0])["__openclaw"])?.cliSessionId;
+    const local = {
+      role: "assistant",
+      content: [{ type: "text", text }],
+      timestamp: timestamp + 2,
+      idempotencyKey: "cli-assistant:turn",
+      __openclaw: {
+        id: "local",
+        importedFrom: "claude-cli",
+        externalId,
+        cliSessionId,
+      },
+    };
+    const read = () => merge([user("question", timestamp), local], imported).map(readRecord);
+    const shown = read().flatMap(({ content, __openclaw }) =>
+      (Array.isArray(content) ? content : [])
+        .filter((block) => block.type === "text")
+        .map((block) => [asOptionalRecord(__openclaw)?.id, block.text]),
+    );
+
+    expect(shown.filter(([, value]) => value !== "question")).toEqual([
+      [replyId, text],
+      ["row:1", "Videos included."],
+    ]);
+    expect(read()).toEqual(read());
+  });
+
   it("omits isMeta rows and records internal Claude context provenance", async () => {
     const notification =
       "<task-notification>\n<task-id>task-1</task-id>\n<status>completed</status>\n<summary>Background review finished.</summary>\n</task-notification>";

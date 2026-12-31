@@ -532,6 +532,65 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     });
 
     it.each([
+      {
+        name: "a snapshot that adds a note to streamed text",
+        rows: [
+          ["one", "text", "note"],
+          ["one", "text", "note"],
+        ],
+        shown: ["Checking.", " First."],
+      },
+      {
+        name: "snapshots that grow by a note",
+        rows: [
+          ["one", "text"],
+          ["two", "text", "note"],
+          ["three", "text", "note", "second"],
+        ],
+        shown: ["Checking.", " First.", " Second."],
+      },
+      {
+        name: "rows that hold only a note",
+        rows: [
+          ["one", "note"],
+          ["one", "note"],
+          ["two", "second"],
+          ["three", "note"],
+        ],
+        shown: ["Checking.", " First.", " Second.", " First."],
+      },
+      {
+        name: "a note of a response fetched without streaming",
+        rows: [["one", "note"]],
+        stopReason: "tool_use",
+        shown: ["Checking.", " First."],
+      },
+    ])("sends only unseen text for $name", ({ rows, stopReason = null, shown }) => {
+      const blocks: Record<string, unknown> = {
+        text: { type: "text", text: "Checking." },
+        note: thought(" First.", narration),
+        second: thought(" Second.", narration),
+      };
+      const { assistant, parser } = createClaudeTaggedReasoningHarness();
+      finishCliFrames(
+        parser,
+        claudeMessageStart("msg-1"),
+        claudeBlockStart({ type: "text", text: "" }, 0),
+        claudeTextDelta("Checking.", 0),
+        ...rows.map(([uuid, ...kinds]) => ({
+          type: "assistant",
+          uuid,
+          message: {
+            id: "msg-1",
+            stop_reason: stopReason,
+            content: kinds.map((kind) => blocks[kind]),
+          },
+        })),
+      );
+      expect(assistant.map(({ delta }) => delta)).toEqual(shown);
+    });
+
+    it.each([
       { name: "summarized display", labels: { thinking_display: "summarized" } },
       { name: "no display label", labels: {} },
       { name: "an unknown display", labels: { thinking_display: "updates-v2" } },
