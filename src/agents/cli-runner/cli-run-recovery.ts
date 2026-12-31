@@ -9,7 +9,7 @@ import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
 import { runCliCleanup } from "./cleanup.js";
 import { isCliReusedProcessAuthFailure } from "./exit-error.js";
-import { createCliForkHistoryError } from "./history-boundary.js";
+import { CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import {
   loadCliSessionPromptContext,
@@ -200,7 +200,7 @@ export async function runCliRecovery<TAttempt>(params: {
         let retryTimeoutMs = remainingBudget();
         if (!forkResume && (restoreFork || (context.freshForkRetry && !resumeRefused))) {
           if (runParams.cliForkHistorySource && !context.cliHistoryAdmission?.replaysHistory) {
-            throw createCliForkHistoryError({ cause: err });
+            throw new Error(CLI_FORK_HISTORY_REFUSAL, { cause: err });
           }
           const deadline = buildTimeoutAbortSignal({
             timeoutMs: retryTimeoutMs,

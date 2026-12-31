@@ -12,8 +12,10 @@ import {
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js";
+import { CLI_FORK_HISTORY_REFUSAL } from "./cli-runner/history-boundary.js";
 import { resolveCliBackendForDispatch } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
 import { getActiveEmbeddedRunPrompt } from "./embedded-agent-runner/runs.js";
+import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type { AgentHarnessPreparedModelProvider } from "./harness/selection-decision.js";
@@ -240,6 +242,13 @@ export async function runSessionSideFork(
         };
       },
     }).catch((error: unknown) => {
+      if (sideQuestion && error instanceof Error && error.message === CLI_FORK_HISTORY_REFUSAL) {
+        throw new AgentHarnessPreflightError(error.message, {
+          cause: error,
+          userMessage:
+            "Your current Claude account cannot use this chat's earlier messages. Start a new chat and share the messages you need. Learn more: https://docs.openclaw.ai/gateway/cli-backends#history-account-boundaries",
+        });
+      }
       if (sideQuestion && error instanceof SessionForkContextLimitError) {
         throw new SideQuestionUnavailableError(
           "context-limit",

@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isKnownCliHistoryBoundary,
-  readCliHistoryBoundary,
+  forkCliHistoryBoundary,
 } from "../../config/sessions/cli-history-boundary.js";
 import {
   getCliSessionBinding,
@@ -167,7 +167,9 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
               : {}),
         })
       : params.authProfileId;
-  const nativeHistoryOwner = readCliHistoryBoundary(policySessionEntry);
+  const nativeHistoryOwner = policySessionEntry
+    ? forkCliHistoryBoundary(policySessionEntry, policySessionEntry.sessionId)
+    : undefined;
   if (
     params.selectedCliBackend &&
     nativeFork &&

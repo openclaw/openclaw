@@ -78,7 +78,11 @@ import {
   resolveCliBackendConfig,
 } from "../cli-backends.js";
 import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
-import { hashCliSessionText, resolveCliSessionReuse } from "../cli-session.js";
+import {
+  hashCliSessionText,
+  resolveCliSessionAuthMismatch,
+  resolveCliSessionReuse,
+} from "../cli-session.js";
 import {
   claudeCliSessionTranscriptHasContent,
   claudeCliSessionTranscriptHasOrphanedToolUse,
@@ -149,7 +153,7 @@ import {
   unsupportedIsolatedCompletionError,
 } from "./execution-target.js";
 import { isClaudeCliBackendId } from "./helpers.js";
-import { admitCliHistoryAccount, createCliForkHistoryError } from "./history-boundary.js";
+import { admitCliHistoryAccount, CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import { prepareCliLoopbackBundleMcp } from "./loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
@@ -1578,8 +1582,21 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
-    if (forkSource && !cliHistoryAdmission?.replaysHistory) {
-      throw createCliForkHistoryError();
+    const verifiedNativeFork =
+      params.controlOperation === "fork" &&
+      reusableCliSessionId &&
+      effectiveAuthProfileId &&
+      authEpoch &&
+      params.cliSessionBinding?.authEpoch &&
+      params.cliSessionBinding.authEpochVersion === CLI_AUTH_EPOCH_VERSION &&
+      !resolveCliSessionAuthMismatch({
+        binding: params.cliSessionBinding,
+        authProfileId: effectiveAuthProfileId,
+        authEpoch,
+        authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+      });
+    if (forkSource && !cliHistoryAdmission?.replaysHistory && !verifiedNativeFork) {
+      throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
     const rawTranscriptReseedReason = !(params.sessionManager || cliHistoryAdmission?.target)
       ? "auth-unknown"

@@ -1,7 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   isKnownCliHistoryBoundary,
-  readCliHistoryBoundary,
   type CliHistoryBoundary,
 } from "../../config/sessions/cli-history-boundary.js";
 import {
@@ -18,21 +17,12 @@ import {
   resolveNativeCliLoginOwner,
 } from "../cli-credentials.js";
 import { readLiveCliForkRequester, type LiveCliForkRequester } from "../cli-fork-requester.js";
-import { AgentHarnessPreflightError } from "../harness/errors.js";
 import { resolveCliChildEnv } from "./execution-env.js";
 import { resolveCliExecutionTarget } from "./execution-target.js";
 import type { PreparedCliRunContext } from "./types.js";
 
-export function createCliForkHistoryError(options?: ErrorOptions) {
-  return new AgentHarnessPreflightError(
-    "The current Claude account cannot read the selected conversation. Ask the user to share the needed message or attachment in a new conversation.",
-    {
-      ...options,
-      userMessage:
-        "Your current Claude account cannot use this chat's earlier messages. Start a new chat and share the messages you need. Learn more: https://docs.openclaw.ai/gateway/cli-backends#history-account-boundaries",
-    },
-  );
-}
+export const CLI_FORK_HISTORY_REFUSAL =
+  "The current Claude account cannot read the selected conversation. Ask the user to share the needed message or attachment in a new conversation.";
 
 export type CliHistoryAdmission = {
   replaysHistory: boolean;
@@ -47,7 +37,8 @@ function cliHistoryAccountDecision(
   entry: Pick<SessionEntryWithForkRequesterInput, "sessionId" | "cliHistoryBoundary">,
   accountFingerprint: string | undefined,
 ) {
-  const stored = readCliHistoryBoundary(entry);
+  const stored =
+    entry.cliHistoryBoundary?.sessionId === entry.sessionId ? entry.cliHistoryBoundary : undefined;
   const known = isKnownCliHistoryBoundary(stored);
   const replaysHistory = !stored || (known && stored.authFingerprint === accountFingerprint);
   const next: CliHistoryBoundary | undefined =

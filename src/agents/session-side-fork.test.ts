@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { CLI_FORK_HISTORY_REFUSAL } from "./cli-runner/history-boundary.js";
 
 const sessionKey = "agent:main:dashboard:btw-in-progress";
 const inProgressPrompt = "Run the migration and report the row count.";
@@ -272,6 +273,17 @@ describe("runSessionSideFork", () => {
     await expect(failure).resolves.toMatchObject({
       message: "The side question produced no answer. Try asking again.",
     });
+  });
+  it("explains an account refusal only for side questions", async () => {
+    const error = new Error(CLI_FORK_HISTORY_REFUSAL);
+    forkLatestTurn.mockRejectedValue(error);
+    await expect(sideQuestion()).rejects.toMatchObject({
+      cause: error,
+      userMessage: expect.stringContaining("Start a new chat"),
+    });
+    await expect(
+      sideQuestion({}, { owner: "plugin:reviewer", prompt: "Review the work." }),
+    ).rejects.toBe(error);
   });
   it("decides CLI eligibility with the session's selected auth profile", async () => {
     activePrompt.mockReturnValue(undefined);
