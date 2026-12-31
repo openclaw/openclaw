@@ -2145,7 +2145,7 @@ class NodeRuntime internal constructor(
               else -> true
             }
           },
-          gatewayAdvertisesCapability = { _ -> true },
+          gatewayAdvertisesCapability = { it != "chat-input-custody-v1" },
         )
       }
     }.also {
