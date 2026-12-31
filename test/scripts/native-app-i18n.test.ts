@@ -753,7 +753,7 @@ describe("native app i18n inventory", () => {
               entry,
               (site) =>
                 site.path ===
-                "apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt",
+                "apps/android/app/src/main/java/ai/openclaw/app/ui/AppearanceSettingsScreen.kt",
             ),
         )
         .map((entry) => entry.source),
