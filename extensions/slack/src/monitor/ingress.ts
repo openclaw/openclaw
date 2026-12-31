@@ -342,13 +342,24 @@ export function createSlackDurableIngress(
               const routed = createDeferred<boolean>();
               const buffer = { key: debounceKey, routed: routed.promise, failed: false };
               bufferedMessages.set(laneKey, buffer);
-              releaseBuffer = (ready) => {
-                releaseBuffer = undefined;
+              const settleBuffer = (ready: boolean) => {
                 buffer.failed = !ready;
                 if (ready && bufferedMessages.get(laneKey) === buffer) {
                   bufferedMessages.delete(laneKey);
                 }
                 routed.resolve(ready);
+              };
+              releaseBuffer = (ready) => {
+                releaseBuffer = undefined;
+                if (
+                  !ready &&
+                  extractErrorCode(lifecycle.abortSignal.reason) === "superseded" &&
+                  predecessor?.key === debounceKey
+                ) {
+                  void predecessor.routed.then(settleBuffer);
+                } else {
+                  settleBuffer(ready);
+                }
               };
               return { laneKey, lifecycle: routedLifecycle };
             }

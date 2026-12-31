@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createTestInboundDebounceFlush } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -376,6 +377,11 @@ describe("createSlackMessageHandler", () => {
       await withDurableDms(async ({ flush, receive, receiveDm, queue }) => {
         const queued: PreparedSlackMessage[] = [];
         const texts = ["first", "middle", "last"];
+        const missingFile = { id: "F12345678", name: "missing.pdf", mimetype: "application/pdf" };
+        const rendered = [
+          "first\n[Slack file: missing.pdf (application/pdf, fileId: F12345678) unavailable (no private download URL)]\n\n[slack attachment unavailable]",
+          ...texts.slice(1),
+        ];
         const timestamps = ["1.0", "1.1", "1.2"];
         prepareMock.mockImplementation(prepareTextBatch);
         dispatchMock.mockImplementation(async (prepared) => {
@@ -384,7 +390,10 @@ describe("createSlackMessageHandler", () => {
         });
         try {
           for (const [index, text] of texts.entries()) {
-            await receiveDm(text, timestamps[index]!, { text });
+            await receiveDm(text, timestamps[index]!, {
+              text,
+              ...(index === 0 ? { attachments: [{ is_share: true, files: [missingFile] }] } : {}),
+            });
           }
           await flush(...timestamps);
           await vi.waitFor(() => expect(queued).toHaveLength(1));
@@ -420,7 +429,7 @@ describe("createSlackMessageHandler", () => {
             await turnLifecycle.onAdopted();
             delivered.push(body);
           }
-          const survivors = texts.filter((_, index) => deleted !== "all" && index !== deleted);
+          const survivors = rendered.filter((_, index) => deleted !== "all" && index !== deleted);
           expect(delivered).toEqual([...(survivors.length ? [survivors.join("\n")] : []), "later"]);
           expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
         } finally {
@@ -560,6 +569,52 @@ describe("createSlackMessageHandler", () => {
       });
     },
   );
+
+  it("keeps a buffered survivor ahead of a later immediate thread", async () => {
+    await withDurableDms(async ({ flush, waitForBuffered, ingress, receive, receiveDm, queue }) => {
+      const delivered: string[] = [];
+      prepareMock.mockImplementation(async (params) => {
+        assert(params);
+        return {
+          ctxPayload: { BodyForAgent: params.message.text },
+          route: { sessionKey: "shared" },
+        };
+      });
+      dispatchMock.mockImplementation(async (turn) => {
+        await turn.turnAdoptionLifecycle?.onAdopted();
+        delivered.push(turn.ctxPayload.BodyForAgent!);
+      });
+      await receiveDm("first", "3.0");
+      await receiveDm("last", "3.1");
+      await waitForBuffered("3.0", "3.1");
+      const notification = createReceiverEvent("delete-buffered-last");
+      notification.body.event = {
+        type: "message",
+        subtype: "message_deleted",
+        channel: "D_TEST",
+        deleted_ts: "3.1",
+      };
+      await receive(notification);
+      await vi.waitFor(async () =>
+        expect((await queue.listClaims()).some((row) => row.id === "last")).toBe(false),
+      );
+      await receiveDm("later", "4.0", { thread_ts: "2.0", files: [{ id: "F23456789" }] });
+      await vi.waitFor(async () =>
+        expect(
+          delivered.includes("later") ||
+            [...(await queue.listClaims()), ...(await queue.listPending())].some(
+              (row) => row.id === "later",
+            ),
+        ).toBe(true),
+      );
+      await nextTurn();
+      expect(delivered).toEqual([]);
+      await flush("3.0", "3.1");
+      await ingress.waitForIdle();
+      expect(delivered).toEqual(["first", "later"]);
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
 
   it.each(["D", "C"])("retries message batches before migrations (%s)", async (prefix) => {
     const now = Date.now.bind(Date);
