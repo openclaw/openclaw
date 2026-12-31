@@ -119,7 +119,10 @@ it.each([
 it.each([
   ["agent", "--agent must not be blank"],
   ["store", "--store must not be blank"],
-])("rejects blank encoded %s before session lookup", async (field, message) => {
+  ["workspace", "--workspace must not be blank"],
+  ["output", "--output must not be blank"],
+])("rejects blank %s before session lookup", async (field, message) => {
+  await expectTrajectoryFailure({ [field]: "" }, message);
   await expectTrajectoryFailure(
     { requestJsonBase64: encode({ sessionKey, [field]: "   " }) },
     message,

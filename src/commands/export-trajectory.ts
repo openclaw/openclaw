@@ -55,9 +55,7 @@ function decodeExportTrajectoryRequest(encoded: string): Partial<ExportTrajector
   const opts: Partial<ExportTrajectoryCommandOptions> = {};
   for (const key of ["sessionKey", "output", "store", "agent", "workspace"] as const) {
     const value =
-      key === "store" || key === "agent"
-        ? readStringValue(decoded[key])
-        : readNonBlankString(decoded[key]);
+      key === "sessionKey" ? readNonBlankString(decoded[key]) : readStringValue(decoded[key]);
     if (value !== undefined) {
       opts[key] = value;
     }
@@ -85,13 +83,13 @@ export async function exportTrajectoryCommand(
       `--session-key is required. Run ${formatCliCommand("openclaw sessions")} to choose a session.`,
     );
   }
+  for (const field of ["agent", "store", "workspace", "output"] as const) {
+    const value = resolvedOpts[field];
+    if (value !== undefined && !value.trim()) {
+      throwExpectedCliError(`--${field} must not be blank`);
+    }
+  }
   const requestedAgent = resolvedOpts.agent?.trim();
-  if (resolvedOpts.agent !== undefined && !requestedAgent) {
-    throwExpectedCliError("--agent must not be blank");
-  }
-  if (resolvedOpts.store !== undefined && !resolvedOpts.store.trim()) {
-    throwExpectedCliError("--store must not be blank");
-  }
   let targetAgentId: string;
   const readConfig = captureRuntimeConfigAsyncReader();
   try {
@@ -165,7 +163,7 @@ export async function exportTrajectoryCommand(
       throw prepared.diagnostic ?? new Error(prepared.error);
     }
     const baseDir = path.join(workspaceDir, relativeBase);
-    const raw = readNonBlankString(resolvedOpts.output);
+    const raw = resolvedOpts.output;
     let outputDir: string;
     if (!raw) {
       const defaultDir = resolveDefaultTrajectoryExportDir({ workspaceDir, sessionId });
