@@ -114,6 +114,13 @@ person's work separate.
 | Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                             |
 | A message from another bot account                                           | Queues as a separate turn.                                                                   |
 
+Setting the option to `false` separates distinct requester identities, not
+browsers: Control UI connections without a personal sign-in use the
+[shared owner profile](/concepts/user-model#the-shared-owner-profile) and can
+still steer each other's turns. On a Gateway without a login, a proxied connection
+needs `operator.admin` to steer. With the option `false`, proxied and direct
+connections there also stay separate from each other.
+
 OpenClaw does not judge whether two messages from the same person are about the
 same topic. Use `/followup <message>` for an unrelated request.
 

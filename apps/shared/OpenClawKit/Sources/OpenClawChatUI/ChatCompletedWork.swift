@@ -133,7 +133,7 @@ extension ChatTranscriptRow {
                         parts,
                         finished: false,
                         liveToolRunIDs: liveToolRunIDs,
-                        narratedRunID: narratedRunID,
+                        narratedRunID: index == turns.count - 1 ? narratedRunID : nil,
                         untaggedRunID: untaggedRunID,
                         onNarratedStretch: onNarratedStretch)
                 }

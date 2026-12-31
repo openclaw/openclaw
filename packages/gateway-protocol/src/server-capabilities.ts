@@ -10,6 +10,7 @@ export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 export const GATEWAY_SERVER_CAPS = {
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
+  CHAT_IMAGE_UPLOAD: "chat-image-upload-v1",
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_REQUIRE_IDLE,
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
@@ -38,6 +39,7 @@ export const GATEWAY_SERVER_CAPS = {
   MODEL_CATALOG_REVISION: "model-catalog-revision",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   NODE_PERMISSION_ERRORS: "node-permission-errors",
+  NODE_INVOKE_TRACEPARENT: "node-invoke-traceparent-v1",
   NODE_HOST_STATS_DETAILS: "node-host-stats-details-v1",
   NODE_WORKER_BUNDLE_PREFETCH: "node-worker-bundle-prefetch-v1",
   NODE_WORKER_BUNDLE_RETENTION: "node-worker-bundle-retention-v1",

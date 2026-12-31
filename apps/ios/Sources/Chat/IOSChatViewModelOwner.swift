@@ -197,11 +197,18 @@ final class IOSChatViewModelOwner {
                 appModel?.focusChatSession(sessionKey)
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
+        viewModel.recentPageForSelection = { [weak appModel] key in
+            appModel?.liveRecentPage(for: key, ownerID: ownerID)
+        }
+        viewModel.confirmedRecentPage = { [weak appModel] key in
+            await appModel?.confirmedRecentPage(for: key, ownerID: ownerID)
+        }
         if let previousPresentation {
             viewModel.inheritNewChatDraft(from: previousPresentation)
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
+        viewModel.agentPresentation = appModel.chatAgentPresentation()
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         self.viewModel = viewModel

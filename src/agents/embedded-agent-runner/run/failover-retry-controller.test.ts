@@ -504,7 +504,10 @@ it.each([-90_000, 0, 90_000])(
     await checkRetry({ ...retry, failoverEligible: false });
     expect(sleep).toHaveBeenLastCalledWith(4_000, undefined);
 
-    controller.observeAttempt({ hasSuccessfulModelResponse: true });
+    controller.observeAttempt({
+      hasSuccessfulModelResponse: true,
+      providerRetryMaxWindowMs: 180_000,
+    });
     await checkRetry({ ...retry, retryAfterMs: 10_000 });
     await checkRetry({ ...retry, retryAfterMs: 10_000 }, false);
     expect(sleep).toHaveBeenCalledTimes(4);
@@ -576,6 +579,7 @@ it("does not truncate a provider wait to fit the remaining outage window", async
 
 it.each([
   ["default", true, {}, {}, {}, false],
+  ["longer retry window", true, {}, { providerRetryMaxWindowMs: 240_000 }, {}, false],
   ["larger budget", true, { timeoutMs: 360_000 }, {}, {}, true],
   ["explicit retries", true, {}, { providerRetryMaxRetries: 8 }, {}, true],
   ["explicit request timeout", true, {}, { providerRequestTimeoutExplicit: true }, {}, true],
@@ -601,6 +605,34 @@ it.each([
     expect(sleep).toHaveBeenCalledTimes(again ? 2 : 1);
   },
 );
+
+it.each([
+  [undefined, 3],
+  [60_000, 2],
+  [120_000, 4],
+] as const)("bounds overload backoff by the %s ms retry window", async (windowMs, count) => {
+  await useRealSleep();
+  controller = createRetryController({ runParams: { timeoutMs: 300_000 } });
+  const retry = {
+    reason: "overloaded",
+    retryDelaysMs: [30_000, 30_000, 30_000, 30_000, 30_000],
+  } as const;
+  for (let i = 0; i <= count; i++) {
+    controller.observeAttempt({ providerRetryMaxWindowMs: windowMs });
+    const pending = controller.maybeRetryTransient(retry);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(pending).resolves.toBe(i < count);
+  }
+  expect(controller.transientRetryCount).toBe(count);
+});
+
+it("leaves both ordinary and scheduled rate limits on their existing windows", async () => {
+  controller.observeAttempt({ providerRetryMaxWindowMs: 1 });
+  await checkRetry({ reason: "rate_limit", retryAfterMs: 10_000 });
+  await checkRetry({ reason: "rate_limit", retryDelaysMs: [10_000, 10_000] });
+  controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
+  await checkRetry({ reason: "rate_limit", retryDelaysMs: [10_000, 10_000, 100_000] }, false);
+});
 
 it("bounds transient retries across reasons and honors Retry-After", async () => {
   const advanceTime = clock();
@@ -709,6 +741,38 @@ it.each([
     }
   },
 );
+
+it.each([
+  { fallbackConfigured: false, retryAfterMs: 120_000 },
+  { fallbackConfigured: true, retryAfterMs: 120_000 },
+  { fallbackConfigured: false, retryAfterMs: 1_000, retryDelaysMs: [120_000] },
+  { fallbackConfigured: true, retryAfterMs: 1_000, retryDelaysMs: [120_000] },
+])(
+  "keeps over-cap provider waits inside the original window: %o",
+  async ({ fallbackConfigured, ...timing }) => {
+    controller = createRetryController({ fallbackConfigured, runParams: { timeoutMs: 600_000 } });
+    controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
+    const overload = { reason: "overloaded", ...timing } as const;
+    await checkRetry({ ...overload, maxRetryDelayMs: 60_000 }, false);
+    expectNoRetry();
+    expect(log.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("120s exceeds retry.provider.maxRetryDelayMs=60000"),
+    );
+    await checkRetry({ ...overload, maxRetryDelayMs: 120_000 });
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(120_000, undefined);
+  },
+);
+
+it("identifies the fallback reserve when an over-cap wait fits the original window", async () => {
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runParams: { timeoutMs: 110_000 },
+  });
+  controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
+  await checkRetry({ reason: "overloaded", retryAfterMs: 70_000, maxRetryDelayMs: 60_000 }, false);
+  expect(log.warn).toHaveBeenLastCalledWith(expect.stringContaining("time reserved for fallback"));
+  expectNoRetry();
+});
 
 it("honors consecutive provider-stated overload waits up to the retry budget without exhausting the outage window", async () => {
   const advanceTime = clock();

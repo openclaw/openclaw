@@ -212,6 +212,11 @@ skips text that looks like transport metadata or prompt injection. It requires
 `memory_store` to be allowed for that turn. A message is not captured twice while
 it stays in the conversation.
 
+Older versions could save OpenClaw's own "Your previous reply was not delivered"
+instructions as memories. Recall and Knowledge imports skip a row that still has
+the instruction's full wording. Skipped rows stay in the database, and
+`openclaw ltm list` still shows them.
+
 Every memory belongs to one agent, and other agents cannot read or delete it. An
 agent with memory search disabled (`memory.search.enabled: false`) gets no memory
 tools, automatic recall, or capture.

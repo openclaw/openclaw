@@ -487,7 +487,12 @@ describe("worker-owned startup recovery", () => {
     });
     const { storePath } = await recoveryStore([entry]);
     const state = makeCronRecoveryState(logger, storePath, now);
-    await update(state, entry.id, { ownerProfileId: "recipient" });
+    await update(
+      state,
+      entry.id,
+      { ownerProfileId: "recipient" },
+      { saver: { profileId: "recipient" } },
+    );
 
     try {
       await start(state);
@@ -976,6 +981,28 @@ describe("worker-owned startup recovery", () => {
     await store.recover();
     expect(await store.history()).toEqual(beforeHistory);
   });
+
+  it.each(["temporary", "lasting"] as const)(
+    "preserves the recorded next check of a %s one-shot",
+    async (lifetime) => {
+      const entry = job("continue", {
+        schedule: { kind: "at", at: new Date(now).toISOString() },
+        lifetime,
+        deleteAfterRun: false,
+      });
+      const store = await recoveryStore([entry]);
+      const receipt = await activateManual(store, entry);
+      await record(store, receipt, {
+        status: "ok",
+        delivered: true,
+        deliveryStatus: "delivered",
+        nextRunAtMs: now + 60000,
+      });
+      const outcome = await store.recover();
+      expect(outcome.jobs[0]).toMatchObject({ enabled: true, state: { nextRunAtMs: now + 60000 } });
+      expect(outcome.jobs[0]?.state.retiredAtMs).toBeUndefined();
+    },
+  );
 
   it("restores a recorded result and primary delivery before one-shot deletion", async () => {
     const entry = job("complete", {

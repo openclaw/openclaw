@@ -21,7 +21,9 @@ import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetProducingRunModel,
+  readSessionEventTargetTurnSender,
   readSessionEventTargetRuntimePolicySessionKey,
+  renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -267,7 +269,7 @@ describe("restored process exit after a restart", () => {
       const source = { kind: "gateway", snapshot } as const;
       const admitted = await execNotify.captureOwedRequesterTarget(
         chatRef(exec.target),
-        source,
+        { operatorSource: source },
         exec.context,
         () => {},
       );
@@ -286,7 +288,7 @@ describe("restored process exit after a restart", () => {
       });
       const live = await execNotify.captureOwedRequesterTarget(
         chatRef(exec.target),
-        source,
+        { operatorSource: source },
         exec.context,
         () => {},
         held,
@@ -300,6 +302,8 @@ describe("restored process exit after a restart", () => {
         originStartGrant,
         scopes,
       });
+      const limited = { ...live.target, toolsAllow: ["read"] };
+      expect(renewSessionEventTargetForHost(limited, live.target).toolsAllow).toEqual(["read"]);
       live.release();
       expect(await exitAfterRestart(exec, source)).toEqual([
         { profileId: requester.id, owner: false },
@@ -371,7 +375,12 @@ describe("restored process exit after a restart", () => {
         createdActor: { type: "human", source: "profile", id: requester.id },
       });
       await expect(
-        execNotify.captureOwedRequesterTarget(chatRef(unrelated), source, exec.context, () => {}),
+        execNotify.captureOwedRequesterTarget(
+          chatRef(unrelated),
+          { operatorSource: source },
+          exec.context,
+          () => {},
+        ),
       ).rejects.toThrow();
       await setSessionMemberAccess(exec.target, { identityId: requester.id, access: "read" });
       for (const [destination, permission] of [
@@ -382,7 +391,7 @@ describe("restored process exit after a restart", () => {
         await expect(
           execNotify.captureOwedRequesterTarget(
             chatRef(destination),
-            source,
+            { operatorSource: source },
             exec.context,
             () => {},
             permission,
@@ -490,7 +499,12 @@ describe("restored process exit after a restart", () => {
       });
       const source = captureQueuedOperatorRecoverySource(exec.sourceAuthority);
       await expect(
-        execNotify.captureOwedRequesterTarget(chatRef(exec.target), source, exec.context, () => {}),
+        execNotify.captureOwedRequesterTarget(
+          chatRef(exec.target),
+          { operatorSource: source },
+          exec.context,
+          () => {},
+        ),
       ).rejects.toMatchObject({ refusal: "role-denies" });
       expect(await exitAfterRestart(exec, source)).toEqual([]);
       const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
@@ -513,13 +527,17 @@ describe("configured channel owner's saved work after a restart", () => {
       captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => ownerConfig });
     const source = captureQueuedOperatorRecoverySource(authority);
     expect(source).toEqual({ kind: "channel-owner", sender: owner });
-    const oweExec = (id: string, operatorSource?: QueuedOperatorRecoverySource) =>
+    const oweExec = (
+      id: string,
+      operatorSource?: QueuedOperatorRecoverySource,
+      saved: { sourceRunId?: string; sourcePolicy?: unknown } = {},
+    ) =>
       owedResults.owe({
         id,
         to: chatRef(exec.target),
         kind: "exec",
         text: `Exec completed (${id}, code 0)`,
-        ...(operatorSource ? { originFacts: { operatorSource } } : {}),
+        ...(operatorSource ? { originFacts: { operatorSource, ...saved } } : {}),
       });
     const replay = async () => {
       const wakes = await wakesDuring(() => scan(exec));
@@ -587,6 +605,101 @@ describe("configured channel owner's saved work after a restart", () => {
         ["exec:first", "exec:retry", "exec:last"].map(text),
       );
     }));
+
+  const anna = { senderId: owner.senderId, senderName: "Anna" };
+  const bob = { senderId: owner.senderId, senderName: "Bob" };
+  const inGroup = { ...anna, chatType: "group", groupId: "ops", groupSpace: "server" };
+  const inDirect = { ...anna, chatType: "direct", conversationId: "111" };
+  it.each([
+    { name: "saved before the limit was kept", saved: [undefined], turns: [{ senderId: "111" }] },
+    {
+      name: "the same limit",
+      saved: [{ toolsAllow: ["read"] }, { toolsAllow: ["read"] }],
+      turns: [{ tools: ["read"], senderId: "111" }],
+    },
+    {
+      name: "different limits",
+      saved: [{ toolsAllow: ["read"] }, { toolsAllow: ["exec"] }],
+      turns: [
+        { tools: ["read"], senderId: "111" },
+        { tools: ["exec"], senderId: "111" },
+      ],
+    },
+    { name: "Anna, then Bob", saved: [{ sender: anna }, { sender: bob }], turns: [anna, bob] },
+    { name: "Bob, then Anna", saved: [{ sender: bob }, { sender: anna }], turns: [bob, anna] },
+    {
+      name: "a known and an unknown sender",
+      saved: [{ sender: anna }, undefined],
+      turns: [anna, { senderId: "111" }],
+    },
+    {
+      name: "a sender in a direct chat",
+      saved: [{ sender: { ...anna, chatType: "direct", conversationId: "111" } }],
+      turns: [{ ...anna, chatType: "direct", conversationId: "111" }],
+    },
+    {
+      name: "a group, then a direct chat",
+      saved: [{ sender: inGroup }, { sender: inDirect }],
+      turns: [inGroup, inDirect],
+    },
+    {
+      name: "a direct chat, then a group",
+      saved: [{ sender: inDirect }, { sender: inGroup }],
+      turns: [inDirect, inGroup],
+    },
+    {
+      name: "a chat whose permission mode was cleared",
+      saved: [{ settings: { permissionMode: "guarded" } }],
+      turns: [{ senderId: "111" }],
+    },
+    {
+      name: "a read-only chat whose permission mode was cleared",
+      saved: [{ settings: { permissionMode: "read-only" } }],
+      turns: [{ mode: "read-only", senderId: "111" }],
+    },
+    {
+      name: "a chat that got a permission mode",
+      saved: [{ settings: {} }],
+      current: "guarded",
+      turns: [{ mode: "guarded", senderId: "111" }],
+    },
+    {
+      name: "a limit that cannot be read",
+      saved: [{ toolsAllow: 7, sender: anna }],
+      turns: [{ tools: [], senderId: "111" }],
+    },
+    {
+      name: "a sender the sign-in contradicts",
+      saved: [{ toolsAllow: ["read"], sender: { senderId: "222" } }],
+      turns: [{ tools: [], senderId: "111" }],
+    },
+  ])("gives each turn only its own saved limit and sender: $name", ({ saved, current, turns }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      for (const [index, sourcePolicy] of saved.entries()) {
+        await oweExec(`exec:${index}`, source, { sourceRunId: "one-run", sourcePolicy });
+      }
+      if (current) {
+        await patchSessionEntryCore(exec.target, () => ({ permissionMode: "guarded" }), {});
+      }
+      const wakes = await wakesDuring(() => scan(exec));
+      expect(
+        wakes.map(({ target }) => ({
+          mode: target?.settings?.permissionMode,
+          tools: target?.toolsAllow,
+          sender: target && readSessionEventTargetTurnSender(target),
+          savedAgain: execNotify.captureExecSource(target).sourcePolicy?.sender,
+        })),
+      ).toEqual(
+        turns.map(
+          ({ mode, tools, ...facts }: { mode?: string; tools?: string[]; senderId: string }) => {
+            const sender = { messageProvider: "discord", accountId: "default", ...facts };
+            return { mode, tools, sender, savedAgain: sender };
+          },
+        ),
+      );
+    }),
+  );
 
   async function prepareSavedInputs(stateDir: string, inputs: string[]) {
     const { exec, source, oweExec } = await ownerFixture(stateDir);

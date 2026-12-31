@@ -72,6 +72,7 @@ import {
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { preparePrivateChatAudience } from "./automations-prompt.js";
+import { resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { resolveContextTokensForModel } from "./context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
@@ -150,6 +151,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   runId: string;
   owner: string;
   model: SessionForkModel;
+  modelRef?: ModelRef;
   workspaceDir: string;
   requester?: SessionForkRequester;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
@@ -1084,6 +1086,7 @@ async function runSessionForkInner(
       ...(cacheRead || params.sideForkHistory ? { disableCompactionRecovery: true } : {}),
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
+        modelRef: params.modelRef,
         ...(recentHistory
           ? { recentHistory: true as const }
           : {
@@ -1310,6 +1313,10 @@ export async function forkSessionLatestTurn<T>(
     assertOperatorModelAllowed(input.operatorAuthority, fallbackModel);
   }
   const model = fallbackModel ?? selectedModel;
+  const canonical = (provider = "") =>
+    resolveCliRuntimeCanonicalProvider({ runtime: provider, config: cfg }) ?? provider;
+  const sameModel = !override && !fallbackModel && sessionModel?.model === model.model;
+  const sameProvider = canonical(sessionModel?.provider) === canonical(model.provider);
   let admitted: SubagentForkedTurnSource | undefined;
   let readOnly: boolean | undefined;
   const value = await input.run(() =>
@@ -1338,6 +1345,7 @@ export async function forkSessionLatestTurn<T>(
         concurrentOwner: input.concurrentOwner,
         toolRefusalNote: input.toolRefusalNote,
         model,
+        modelRef: sameModel && sameProvider ? sessionModel : undefined,
         workspaceDir: prepared.workspaceDir,
         requester,
         runtimePluginToolGrant: input.runtimePluginToolGrant,

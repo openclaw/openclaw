@@ -39,6 +39,10 @@ function randomNonZeroHex(bytes: number, initial = randomBytes(bytes).toString("
 }
 
 const traceContext = new AsyncContext<DiagnosticTraceContext>(DIAGNOSTIC_TRACE_SCOPE_STATE_KEY);
+const spanParent = new AsyncContext<{
+  caller: DiagnosticTraceContext;
+  parent: DiagnosticTraceContext;
+}>(Symbol.for("openclaw.diagnosticSpanParent"));
 
 export function isValidDiagnosticTraceId(value: unknown): value is string {
   return typeof value === "string" && TRACE_ID_RE.test(value) && isNonZeroHex(value);
@@ -195,7 +199,7 @@ export function createChildDiagnosticTraceContext(
 export function createDiagnosticTraceContextFromActiveScope(
   input: Omit<DiagnosticTraceContextInput, "traceId" | "traceparent"> = {},
 ): DiagnosticTraceContext {
-  const active = getActiveDiagnosticTraceContext();
+  const active = getDiagnosticTraceParent();
   if (!active) {
     return createDiagnosticTraceContext(input);
   }
@@ -220,6 +224,38 @@ export function freezeDiagnosticTraceContext(
 
 export function getActiveDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
   return traceContext.getStore();
+}
+
+export function getDiagnosticTraceParent(): DiagnosticTraceContext | undefined {
+  const active = getActiveDiagnosticTraceContext();
+  const scoped = spanParent.getStore();
+  return scoped && scoped.caller === active ? scoped.parent : active;
+}
+
+export function runWithDiagnosticSpanParent<T>(
+  parent: DiagnosticTraceContext,
+  traceFlags: string,
+  run: () => T,
+  logScope: "caller" | "operation" = "caller",
+): T {
+  const caller = logScope === "caller" ? getActiveDiagnosticTraceContext() : undefined;
+  const effective = withSpanOrigin(
+    Object.freeze({ ...parent, traceFlags }),
+    isLocalDiagnosticSpan(parent),
+  );
+  return caller
+    ? spanParent.run({ caller, parent: effective }, run)
+    : runWithAsyncStore(traceContext, effective, run);
+}
+
+export function runWithChildDiagnosticTraceContext<T>(
+  parent: DiagnosticTraceContext | undefined,
+  callback: () => T,
+): T {
+  return runWithDiagnosticTraceContext(
+    parent && createChildDiagnosticTraceContext(parent),
+    callback,
+  );
 }
 
 export function runWithDiagnosticTraceContext<T>(

@@ -443,6 +443,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       mode: GATEWAY_CLIENT_MODES.NODE,
       role: "node",
       scopes: [],
+      nodeInvokeTraceparent: true,
       caps: preparedRuntime.manifest.caps,
       commands: preparedRuntime.manifest.commands,
       computerUse: preparedRuntime.manifest.computerUse,

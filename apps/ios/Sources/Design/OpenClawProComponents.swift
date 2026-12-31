@@ -500,28 +500,6 @@ struct OpenClawAdaptiveHeaderRow<Leading: View, Accessory: View>: View {
     }
 }
 
-/// Shared switch indicator replacing the 3 duplicated capsule toggles.
-/// Native Toggle only hits the switch edge on iOS 26; this full-width button approach
-/// gives the whole row a tap target.
-struct OpenClawToggleIndicator: View {
-    let isOn: Bool
-
-    var body: some View {
-        // The native switch's footprint (63x28 on iOS 26), so a Settings row with this indicator
-        // is as tall as one with a system Toggle.
-        Capsule()
-            .fill(self.isOn ? OpenClawBrand.switchOn : Color.secondary.opacity(0.35))
-            .frame(width: 63, height: 28)
-            .overlay(alignment: self.isOn ? .trailing : .leading) {
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 24, height: 24)
-                    .padding(2)
-                    .shadow(color: Color.black.opacity(0.14), radius: 1, x: 0, y: 1)
-            }
-    }
-}
-
 enum OpenClawStatusTone {
     case ok
     case warn
