@@ -2316,14 +2316,16 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         #expect(await store.loadCommands().isEmpty)
     }
 
-    @Test func `interrupted sends fail closed once`() async throws {
+    @Test func `interrupted sends wait for their receipt`() async throws {
         #expect(await store.enqueueCommand(outboxCommand(id: "interrupted", text: "maybe sent")))
         #expect(await store.claimNextCommand()?.status == .sending)
         #expect(await store.recoverInterruptedSends())
         let recovered = try #require(await store.loadCommands().first)
-        #expect(recovered.status == .failed)
+        #expect(recovered.status == .queued)
         #expect(recovered.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+        #expect(recovered.attemptVersion == 2)
         #expect(await store.recoverInterruptedSends())
+        #expect(await store.loadCommands().first?.attemptVersion == 2)
     }
 
     @Test func `retired facade cannot recover a replacement facades sends`() async {
@@ -2415,22 +2417,29 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         self.databases.watchMessages
     }
 
-    private func context(gatewayID: String = "gw-a") async throws -> OpenClawWatchChatDeliveryContext {
+    private func context(
+        gatewayID: String = "gw-a",
+        deliverySessionKey: String = "agent:main:main") async throws -> OpenClawWatchChatDeliveryContext
+    {
         try await self.journal.importLegacy(.init(messages: [], recentMessageIDs: []), nowMs: self.now)
         let identity = try #require(OpenClawChatSessionRoutingIdentity(contract: "per-sender|main|main"))
         await databases.store(gatewayID: gatewayID).storeSessionRoutingIdentity(identity)
         let route = try #require(try await journal.route(gatewayStableID: gatewayID))
         return try OpenClawWatchChatDeliveryContext(
             gatewayStableID: gatewayID, routeGeneration: #require(route.owner.routeGeneration),
-            agentId: "main", sessionKey: "main", deliverySessionKey: "agent:main:main",
+            agentId: "main", sessionKey: "main", deliverySessionKey: deliverySessionKey,
             sessionRoutingContract: route.routingIdentity.contract)
     }
 
-    private func command(id: String = "watch-command", text: String = "hello", gatewayID: String = "gw-a") async throws
-        -> OpenClawWatchChatDeliveryCommand
+    private func command(
+        id: String = "watch-command",
+        text: String = "hello",
+        gatewayID: String = "gw-a",
+        deliverySessionKey: String = "agent:main:main") async throws -> OpenClawWatchChatDeliveryCommand
     {
         try await OpenClawWatchChatDeliveryCommand(
-            context: self.context(gatewayID: gatewayID), commandId: id, submittedAtMs: self.now,
+            context: self.context(gatewayID: gatewayID, deliverySessionKey: deliverySessionKey), commandId: id,
+            submittedAtMs: self.now,
             body: .chat(text: text))
     }
 
@@ -2543,6 +2552,32 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         try await reopened.watchMessages.recoverInterruptedWork(nowMs: self.now)
         #expect(try await reopened.watchMessages.entries().first(where: { $0.commandId == another.commandId })?
             .phase == .sending)
+    }
+
+    @Test(arguments: ["\u{1}!?? Really?", "!!!", "![chart](https://example.com/a.png)"])
+    func `recovery sends ordinary text that starts with an exclamation mark again`(text: String) async throws {
+        let input = try await command(text: text)
+        _ = try await self.claim(input)
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        try await reopened.watchMessages.recoverInterruptedWork(nowMs: self.now)
+        let entry = try await reopened.watchMessages.resumableEntry(id: input.commandId, context: input.context)
+        #expect(entry?.phase == .sending)
+        #expect(try await reopened.watchMessages.pendingReceipts().isEmpty)
+    }
+
+    @Test(arguments: [(" ! date", "agent:main:main"), ("!!ls", "agent:main:main"), ("hello", "agent:main:acp:one")])
+    func `recovery asks about a message that can't be sent again`(text: String, sessionKey: String) async throws {
+        let input = try await command(text: text, deliverySessionKey: sessionKey)
+        _ = try await self.claim(input)
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        try await reopened.watchMessages.recoverInterruptedWork(nowMs: self.now)
+        let outcome = try await reopened.watchMessages.pendingReceipts().first?.receipt?.terminal?.outcome
+        guard case .uncertain = outcome else {
+            Issue.record("The Watch must be asked without waiting for a connection")
+            return
+        }
     }
 
     @Test func `sending again fences the earlier attempt without becoming unsent`() async throws {

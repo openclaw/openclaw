@@ -60,9 +60,10 @@ function resolveDiscordChannelNameKey(
   return channelEntries[`#${channelSlug}`] ? `#${channelSlug}` : undefined;
 }
 
-function resolveDiscordPolicyScope(params: ChannelGroupContext): {
+export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   tree: ScopeTree;
   path: string[];
+  channelKey?: string;
 } {
   const guilds =
     (params.accountId
@@ -98,6 +99,7 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   return {
     tree: { scopes: { guild, ...(channel ? { channel } : {}) } },
     path: channel ? ["guild", "channel"] : ["guild"],
+    channelKey,
   };
 }
 
