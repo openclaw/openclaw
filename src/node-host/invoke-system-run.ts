@@ -33,7 +33,7 @@ import {
   type ExecApprovalUsageAuthorization,
   type SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
-import { planExecAuthorization } from "../infra/exec-authorization-plan.js";
+import { planExecAuthorization, planShellAuthorization } from "../infra/exec-authorization-plan.js";
 import { resolveUnpinnedAutoApprovalEligibility } from "../infra/exec-auto-approval-eligibility.js";
 import {
   EXEC_AUTO_REVIEW_DENIAL_GUIDANCE,
@@ -63,6 +63,7 @@ import {
 } from "../infra/host-env-security.js";
 import { buildExecRoutingEnv, SUBAGENT_EXEC_ENV_VAR } from "../infra/openclaw-exec-env.js";
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
+import { extractShellWrapperInlineCommand } from "../infra/shell-wrapper-resolution.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   prepareSystemRunExecutableIdentityBinding,
@@ -704,7 +705,7 @@ async function revalidateSystemRunApprovedPathBindings(
       phase.approvalSource !== undefined ||
       phase.security === "allowlist");
   if (!bindOperand && phase.security !== "allowlist" && !phase.policy.approvedByAsk) {
-    return { snapshot: null, receiver: undefined };
+    return { snapshot: null, receivers: undefined };
   }
   const files = await resolveSystemRunFiles({
     argv: phase.argv,
@@ -712,6 +713,7 @@ async function revalidateSystemRunApprovedPathBindings(
     shellCommand: phase.shellPayload,
     env: phase.env,
     bindOperand,
+    authorizationPlan: phase.authorizationPlan,
   });
   if (!files.ok) {
     return phase.deny(files.message);
@@ -734,6 +736,23 @@ async function revalidateSystemRunApprovedPathBindings(
     );
   }
   return files;
+}
+
+async function resolveRenderedWrapperArgv(phase: SystemRunPolicyPhase, execArgv: string[]) {
+  const command = extractShellWrapperInlineCommand(execArgv);
+  if (!command) {
+    return undefined;
+  }
+  const rendered = await planShellAuthorization({
+    command,
+    shellArgv: resolveShellWrapperTransportArgv(execArgv) ?? execArgv,
+    env: phase.env,
+    cwd: phase.cwd,
+  });
+  const candidate = rendered.groups[0]?.candidates[0];
+  return candidate?.transport.kind === "shell-wrapper"
+    ? candidate.transport.wrapperArgv
+    : candidate?.sourceSegment.argv;
 }
 
 async function executeSystemRunPhase(
@@ -759,39 +778,48 @@ async function executeSystemRunPhase(
     await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
     return;
   }
-  let requiredReceiverKey: string | undefined;
+  const requiredReceiverKeys: string[] = [];
   if (
-    files.receiver &&
+    files.receivers?.length &&
     phase.shellPayload !== null &&
     (phase.approvalGrantSource === "auto-review" ||
       (phase.security === "allowlist" && !phase.policy.approvedByAsk))
   ) {
-    const { execution, argvIndex } = files.receiver;
-    const match = matchAllowlist(
-      phase.approvals.allowlist.filter(
-        (entry) =>
-          entry.pattern === execution.resolvedRealPath &&
-          path.basename(entry.pattern) === path.basename(execution.rawExecutable) &&
-          !phase.segmentAllowlistEntries.some(
-            (child) => child?.pattern === entry.pattern && child.argPattern === entry.argPattern,
-          ),
-      ),
-      execution,
-      execArgv.slice(argvIndex),
-      process.platform,
-      phase.cwd,
-    );
-    if (!match) {
-      await phase.deny(
-        "SYSTEM_RUN_DENIED: allowlist miss for the shell invocation. Use the approved shell name and arguments or review the command once.",
-        "allowlist-miss",
+    for (const { execution, argvIndex } of files.receivers) {
+      const argv =
+        execArgv === phase.argv
+          ? execution.argv
+          : argvIndex === null
+            ? await resolveRenderedWrapperArgv(phase, execArgv)
+            : execArgv.slice(argvIndex);
+      if (!argv || argv[0] !== execution.rawExecutable) {
+        await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
+        return;
+      }
+      const match = matchAllowlist(
+        phase.approvals.allowlist.filter(
+          (entry) =>
+            entry.pattern === execution.resolvedRealPath &&
+            path.basename(entry.pattern) === path.basename(execution.rawExecutable) &&
+            !phase.segmentAllowlistEntries.some(
+              (child) => child?.pattern === entry.pattern && child.argPattern === entry.argPattern,
+            ),
+        ),
+        execution,
+        argv,
+        process.platform,
+        phase.cwd,
       );
-      return;
-    }
-    const receiverMatch = { ...match, resolvedPath: execution.resolvedRealPath };
-    phase.allowlistMatches.push(receiverMatch);
-    if (phase.durableApprovalRequirement === "exact-command") {
-      requiredReceiverKey = buildAllowlistEntryMatchKey(match);
+      if (!match) {
+        await phase.deny(
+          "SYSTEM_RUN_DENIED: allowlist miss for the shell invocation. Use the approved shell name and arguments or review the command once.",
+          "allowlist-miss",
+        );
+        return;
+      }
+      const receiverMatch = { ...match, resolvedPath: execution.resolvedRealPath };
+      phase.allowlistMatches.push(receiverMatch);
+      requiredReceiverKeys.push(buildAllowlistEntryMatchKey(match));
     }
   }
 
@@ -932,7 +960,7 @@ async function executeSystemRunPhase(
     ...(delayedAuthorization ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
     requireAutoAllowSkills: phase.segmentSatisfiedBy.includes("skills"),
     requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
-    requiredReceiverKey,
+    ...(requiredReceiverKeys.length ? { requiredReceiverKeys } : {}),
     requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
   };
 

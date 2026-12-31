@@ -82,20 +82,25 @@ export function assertCurrentUsageAuthorization(params: {
   if (authorizationSecurity !== "allowlist") {
     return;
   }
+  if (
+    params.authorization.requiredReceiverKeys?.some(
+      (key) =>
+        !current.allowlist.some(
+          (entry) =>
+            buildAllowlistEntryMatchKey(entry) === key &&
+            !requiresExecApprovalRenewal(entry) &&
+            classifyExecAllowlistScope(entry) !== "inactive",
+        ),
+    )
+  ) {
+    throw new Error("Exec approval changed before execution");
+  }
   if (params.authorization.requireExactCommandApproval) {
-    const { requiredReceiverKey } = params.authorization;
     if (
       !hasExactCommandDurableExecApproval({
         allowlist: current.allowlist,
         commandText: params.command,
-      }) ||
-      (requiredReceiverKey !== undefined &&
-        !current.allowlist.some(
-          (entry) =>
-            buildAllowlistEntryMatchKey(entry) === requiredReceiverKey &&
-            !requiresExecApprovalRenewal(entry) &&
-            classifyExecAllowlistScope(entry) !== "inactive",
-        ))
+      })
     ) {
       throw new Error("Exec approval changed before execution");
     }
@@ -128,6 +133,7 @@ function applyRecordedAllowlistMetadata(params: {
   command: string;
   resolvedPath?: string;
   matches: ExecAuthorizationCommitInput["matches"];
+  authorization: ExecApprovalUsageAuthorization;
 }): ExecApprovalsFile | null {
   const { keys } = params;
   if (keys.size === 0) {
@@ -152,7 +158,13 @@ function applyRecordedAllowlistMetadata(params: {
     }
     let entryChanged = false;
     const nextAllowlist = existing.allowlist.map((entry) => {
-      if (requiresExecApprovalRenewal(entry) || !keys.has(buildAllowlistEntryMatchKey(entry))) {
+      const matchKey = buildAllowlistEntryMatchKey(entry);
+      if (
+        !keys.has(matchKey) ||
+        requiresExecApprovalRenewal(entry) ||
+        (params.authorization.requiredReceiverKeys?.includes(matchKey) &&
+          classifyExecAllowlistScope(entry) === "inactive")
+      ) {
         return entry;
       }
       changed = true;
@@ -161,8 +173,7 @@ function applyRecordedAllowlistMetadata(params: {
         id: entry.id ?? crypto.randomUUID(),
         lastUsedAt: Date.now(),
         lastUsedCommand: isGeneratedHashedArgPattern(entry.argPattern) ? undefined : params.command,
-        lastResolvedPath:
-          matchedPaths.get(buildAllowlistEntryMatchKey(entry)) ?? params.resolvedPath,
+        lastResolvedPath: matchedPaths.get(matchKey) ?? params.resolvedPath,
       });
     });
     if (entryChanged) {

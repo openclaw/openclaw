@@ -11,8 +11,11 @@ import type {
 } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
+  planShellAuthorization,
+  type ExecAuthorizationPlan,
+} from "../infra/exec-authorization-plan.js";
+import {
   buildCwdBoundHashedArgPattern,
-  type ExecutableResolution,
   isInstalledGitExecutable,
   isPosixScriptShell,
   isShellApplet,
@@ -30,6 +33,7 @@ import {
   normalizeExecutableToken,
   POWERSHELL_WRAPPERS,
   resolveShellWrapperTransportArgv,
+  unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
 } from "../infra/exec-wrapper-resolution.js";
 import {
@@ -223,19 +227,25 @@ export async function hardenApprovedExecutionPaths(params: {
   return { ...hardened, argv };
 }
 
+type SystemRunReceiver = {
+  execution: Awaited<ReturnType<typeof resolveExternalLauncher>>;
+  argvIndex: number | null;
+};
+
 export async function resolveSystemRunFiles(params: {
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
   bindOperand: boolean;
+  authorizationPlan?: ExecAuthorizationPlan;
 }): Promise<
   | SystemRunBindingFailure
   | {
       ok: true;
       snapshot: SystemRunApprovalFileOperand | null;
-      shellBound?: true;
-      receiver?: { execution: ExecutableResolution; argvIndex: number };
+      shellBound?: boolean;
+      receivers?: SystemRunReceiver[];
     }
 > {
   const operand = params.bindOperand
@@ -273,44 +283,77 @@ export async function resolveSystemRunFiles(params: {
       return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
   }
-  const execution = await resolveExternalLauncher(params.argv.slice(argvIndex), {
-    cwd: params.cwd,
-    env: params.env,
-    shellCommand: false,
-  });
-  const { rawExecutable, resolvedPath, resolvedRealPath } = execution;
-  if (
-    !resolvedPath ||
-    !resolvedRealPath ||
-    (await isAmbiguousShellScriptPath(rawExecutable, params.cwd))
-  ) {
-    return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  const launches: { argv: string[]; index: number | null }[] = [];
+  for (let index = 0; index < argvIndex;) {
+    const argv = params.argv.slice(index);
+    const prefix = unwrapKnownDispatchWrapperInvocation(argv);
+    if (prefix.kind !== "unwrapped" || prefix.argv.length >= argv.length) {
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+    launches.push({ argv, index });
+    index += argv.length - prefix.argv.length;
   }
-  const installed = await isTrustedSystemExecutable(rawExecutable, execution);
-  const trusted =
-    (installed ||
+  launches.push({ argv: params.argv.slice(argvIndex), index: argvIndex });
+  if (params.shellCommand && isPosixScriptShell(name)) {
+    const plan =
+      params.authorizationPlan ??
+      (await planShellAuthorization({
+        command: params.shellCommand,
+        shellArgv: shell,
+        env: params.env,
+        cwd: params.cwd,
+      }));
+    const nested = plan.groups[0]?.candidates[0]?.transport;
+    if (nested?.kind === "shell-wrapper") {
+      launches.push({ argv: nested.wrapperArgv, index: null });
+    }
+  }
+  const receivers: SystemRunReceiver[] = [];
+  let snapshot = operand.snapshot;
+  for (const { argv, index } of launches) {
+    const execution = await resolveExternalLauncher(argv, {
+      cwd: params.cwd,
+      env: params.env,
+      shellCommand: index === null,
+    });
+    const { rawExecutable, resolvedPath, resolvedRealPath } = execution;
+    if (
+      !resolvedPath ||
+      !resolvedRealPath ||
+      (await isAmbiguousShellScriptPath(rawExecutable, params.cwd))
+    ) {
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+    const installed = await isTrustedSystemExecutable(rawExecutable, execution);
+    const trusted =
+      installed ||
       (resolvedPath !== resolvedRealPath &&
-        (await isTrustedSystemExecutable(rawExecutable, execution, true)))) &&
-    !hasPosixShellCodeLoadingOption(shell, normalizeExecutableToken(name));
-  const receiver = trusted ? undefined : { execution, argvIndex };
-  if (installed && path.isAbsolute(rawExecutable)) {
-    return { ...operand, receiver };
-  }
-  const file = await snapshotFileOperandAtPath({ argvIndex, filePath: resolvedRealPath });
-  if (!file.ok) {
-    return file;
-  }
-  return {
-    ok: true as const,
-    shellBound: true,
-    receiver,
-    snapshot: {
-      ...(operand.snapshot ?? file.snapshot),
+        (await isTrustedSystemExecutable(rawExecutable, execution, true)));
+    const invocation = index === argvIndex ? shell : argv;
+    if (
+      !trusted ||
+      hasPosixShellCodeLoadingOption(invocation, normalizeExecutableToken(invocation[0] ?? ""))
+    ) {
+      receivers.push({ execution, argvIndex: index });
+    }
+    if (installed && path.isAbsolute(rawExecutable)) {
+      continue;
+    }
+    const file = await snapshotFileOperandAtPath({
+      argvIndex: index ?? argvIndex,
+      filePath: resolvedRealPath,
+    });
+    if (!file.ok) {
+      return file;
+    }
+    snapshot = {
+      ...(snapshot ?? file.snapshot),
       sha256: sha256Hex(
-        JSON.stringify([params.argv, params.cwd, resolvedPath, file.snapshot, operand.snapshot]),
+        JSON.stringify([params.argv, params.cwd, resolvedPath, file.snapshot, snapshot]),
       ),
-    },
-  };
+    };
+  }
+  return { ok: true, receivers, snapshot, shellBound: snapshot !== operand.snapshot };
 }
 
 export async function buildSystemRunApprovalPlan(

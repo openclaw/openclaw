@@ -430,6 +430,13 @@ describe("hardenApprovedExecutionPaths", () => {
           requireSuccess(hardened);
           expect(hardened.argv).toEqual(argv[0] === "poccmd" ? [pinned, "SAFE"] : argv);
         }
+        expect(
+          await buildSystemRunApprovalPlan({
+            command: ["./env", "sh", "-c", "echo SAFE"],
+            cwd: tmp,
+          }),
+        ).toMatchObject({ ok: false, message: expect.stringContaining("shell launcher") });
+        fs.symlinkSync("/usr/bin/env", path.join(tmp, "env"));
         for (const [argv, expectedArgv, commandText, commandPreview] of [
           [
             ["env", "sh", "-c", "echo SAFE"],
