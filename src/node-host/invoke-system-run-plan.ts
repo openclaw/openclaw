@@ -728,7 +728,7 @@ export async function resolveSystemRunFiles(params: {
           !relativeProgram &&
           ((!context.dynamicArguments &&
             builtin &&
-            ["echo", "printf", "print", "string"].includes(builtinName)) ||
+            ["echo", "printf", "print", "string", "help"].includes(builtinName)) ||
             (primary?.resolvedPath &&
               (!context.dynamicArguments ||
                 ["echo", "printf"].includes(path.basename(primary.resolvedPath))) &&

@@ -1099,7 +1099,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           ok: false,
           message: expect.stringContaining("approved directory"),
         });
-        const env = executable(cwd, "env");
+        const env = executable(fixtureDir("lock-bin-"), "env");
+        vi.stubEnv("PATH", [path.dirname(env), "/usr/bin", "/bin"].join(path.delimiter));
         const check = (payload: string) => prepareCwd(["/bin/sh", "-c", payload], cwd);
         requireApprovalPlan(
           await check(`/usr/bin/flock -w 1 job.lock '${env}' /bin/cat /dev/null`),
@@ -1108,8 +1109,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           await check(`'${env}' /usr/bin/flock -w 1 job.lock /bin/cat /dev/null`),
         ).toMatchObject({
           ok: false,
+          message: expect.stringContaining("cannot safely bind"),
+        });
+        expect(await check("env /usr/bin/flock -w 1 job.lock /bin/cat /dev/null")).toMatchObject({
+          ok: false,
           message: expect.stringContaining("approved directory"),
         });
+        requireApprovalPlan(
+          await check("env /usr/bin/flock -w 1 /tmp/job.lock /bin/cat /dev/null"),
+        );
       }
     },
   );
@@ -1128,9 +1136,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
       );
-      for (const command of [login, ["/bin/sh", "-c", `/bin/bash -lc '${script}'`]]) {
+      const nested = ["/bin/sh", "-c", `/bin/bash -lc '${script}'`];
+      for (const [command, expected] of [
+        [login, [rule.pattern, "-lc", script]],
+        [nested, nested],
+      ] as const) {
         const invoke = (dir: string) => runLocal({ command, cwd: dir, security: "allowlist" });
-        expect(runArgv((await invoke(cwd)).runCommand)).toEqual(command);
+        expect(runArgv((await invoke(cwd)).runCommand)).toEqual(expected);
         expect((await invoke(path.dirname(cwd))).runCommand).not.toHaveBeenCalled();
       }
     },
