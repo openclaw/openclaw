@@ -17,7 +17,7 @@ auth, and config; StepFun-specific values are below.
 | Auth env var    | `STEPFUN_API_KEY` (both providers)                                                                             |
 | Direct CLI flag | `--stepfun-api-key <key>`                                                                                      |
 | API             | OpenAI-compatible (`openai-completions`)                                                                       |
-| Default models  | `stepfun/step-3.5-flash`, `stepfun-plan/step-3.5-flash`                                                        |
+| Default models  | `stepfun/step-5`, `stepfun-plan/step-5`                                                                        |
 
 <Warning>
 Standard and Step Plan are **separate providers** with different endpoints and
@@ -42,18 +42,22 @@ One setup run configures both `stepfun` and `stepfun-plan` for the same region.
 
 ## Built-in catalog
 
-| Model ref                          | Context | Max output | Input       | Cost in/out/cache read (USD per 1M) | Notes                   |
-| ---------------------------------- | ------- | ---------- | ----------- | ----------------------------------- | ----------------------- |
-| `stepfun/step-3.5-flash`           | 262,144 | 65,536     | text        | 0.10 / 0.30 / 0.02                  | Default standard model  |
-| `stepfun/step-3.7-flash`           | 262,144 | 262,144    | text, image | 0.20 / 1.15 / 0.04                  |                         |
-| `stepfun-plan/step-3.5-flash`      | 262,144 | 65,536     | text        | 0                                   | Default Step Plan model |
-| `stepfun-plan/step-3.7-flash`      | 262,144 | 262,144    | text, image | 0                                   |                         |
-| `stepfun-plan/step-3.5-flash-2603` | 262,144 | 65,536     | text        | 0                                   | Step Plan only          |
+| Model ref                          | Context   | Max output | Input       | Cost in/out/cache read (USD per 1M) | Notes                     |
+| ---------------------------------- | --------- | ---------- | ----------- | ----------------------------------- | ------------------------- |
+| `stepfun/step-5`                   | 1,048,576 | 65,536     | text, image | 1 / 2.70 / 0.10                     | Default standard model    |
+| `stepfun/step-5-preview`           | 1,048,576 | 65,536     | text, image | 1 / 2.70 / 0.10                     | Earlier Step 5 preview id |
+| `stepfun/step-3.7-flash`           | 262,144   | 262,144    | text, image | 0.20 / 1.15 / 0.04                  |                           |
+| `stepfun/step-3.5-flash`           | 262,144   | 65,536     | text        | 0.10 / 0.30 / 0.02                  |                           |
+| `stepfun-plan/step-5`              | 1,048,576 | 65,536     | text, image | 0                                   | Default Step Plan model   |
+| `stepfun-plan/step-5-preview`      | 1,048,576 | 65,536     | text, image | 0                                   | Earlier Step 5 preview id |
+| `stepfun-plan/step-3.7-flash`      | 262,144   | 262,144    | text, image | 0                                   |                           |
+| `stepfun-plan/step-3.5-flash`      | 262,144   | 65,536     | text        | 0                                   |                           |
+| `stepfun-plan/step-3.5-flash-2603` | 262,144   | 65,536     | text        | 0                                   | Step Plan only            |
 
 All models are reasoning models. OpenClaw does not send video to StepFun models.
 
-Step 3.7 supports `low`, `medium`, and `high` reasoning effort. It cannot turn
-reasoning off: `off` and `minimal` map to `low`, and `xhigh` and `max` map to
-`high`.
+`step-5` also supports `xhigh` and `max` reasoning effort; `step-5-preview` and Step
+3.7 support `low`, `medium`, and `high`. None of them can turn reasoning off:
+`off` and `minimal` map to `low`.
 
 See [StepFun Platform](https://platform.stepfun.com) for keys and API docs.
