@@ -232,6 +232,7 @@ suite.define(() => {
           host.onEvent("fixture.enable", () => {
             const unregister = host.ui.registerFilePreviewRenderer({id:"json", extensions:["json"], mount(container, {name, bytes, reportError}) {
               const output = document.createElement("output");
+              output.style.cssText = "display:block;height:100%;width:100%";
               output.textContent = name + " · " + JSON.parse(new TextDecoder().decode(bytes)).kind;
               container.append(output);
               const stop = host.onEvent("fixture.fail", () => reportError(new Error("fixture failed")));
@@ -269,6 +270,9 @@ suite.define(() => {
       expect(reads).toBe(0);
       await gateway.emitGatewayEvent("fixture.enable", {});
       await preview.waitFor();
+      const frame = thread.locator(".chat-attachment-plugin-preview__frame");
+      expect((await preview.boundingBox())?.height).toBeGreaterThan(0);
+      expect((await preview.boundingBox())?.height).toBe((await frame.boundingBox())?.height);
       await capture("active");
       expect(reads).toBe(1);
       await gateway.emitGatewayEvent("fixture.disable", {});
@@ -278,6 +282,7 @@ suite.define(() => {
       await preview.waitFor();
       await gateway.emitGatewayEvent("fixture.fail", {});
       await preview.waitFor({ state: "detached" });
+      expect((await frame.boundingBox())?.height).toBe(0);
       await capture("failed");
       expect(reads).toBe(2);
     });

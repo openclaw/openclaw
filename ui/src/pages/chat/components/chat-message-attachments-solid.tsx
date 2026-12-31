@@ -589,11 +589,13 @@ function AttachmentContent(
         {(selected) => (
           <div class="chat-attachment-plugin-preview">
             {card()}
-            <FilePluginPreview
-              renderer={selected()}
-              name={attachment().label}
-              source={pluginSource()}
-            />
+            <div class="chat-attachment-plugin-preview__frame">
+              <FilePluginPreview
+                renderer={selected()}
+                name={attachment().label}
+                source={pluginSource()}
+              />
+            </div>
           </div>
         )}
       </Match>
