@@ -163,6 +163,8 @@ you need them.
 Results share a 20,000-character budget;
 cut output sets `truncated: true`.
 
+`results` and `answer` details also carry a client-only `externalContent` stamp for released mobile apps; the model and Code Mode don't see it. It is removed in the first mobile release that previews unstamped results.
+
 If a provider signs in through a model auth profile (for example Grok through xAI OAuth) and the
 sign-in expires, send `/login <id>` from a private chat or Control UI session, or run
 `openclaw models auth login --provider <id>`.

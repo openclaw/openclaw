@@ -45,9 +45,10 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 | `truncated`, `length`, `rawLength`   | Whether content was cut, the returned length and the length before truncation. |
 | `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.     |
 | `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                   |
+| `externalContent`                    | Client-only source-preview stamp for released mobile apps. Removed in the first mobile release that previews unstamped results. |
 
 The model does not see `extractor`, `length`, `rawLength`, `fetchedAt`, and `tookMs`.
-Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limit.
+Hooks and Code Mode do. Only clients see `externalContent`. `text`, `title`, and `warning` share the `maxChars` limit.
 
 ## How it works
 
