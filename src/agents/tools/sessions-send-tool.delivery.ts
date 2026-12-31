@@ -586,14 +586,13 @@ export async function trySessionsSendActiveRunDelivery(
                   const { canonicalKey: sessionKey, ...store } = params.sessionStoreTarget;
                   const receiver = { ...store, sessionKey, sessionId: activeRunSessionId };
                   if (await stored.promise) {
+                    if (!restarted) {
+                      release();
+                      await activeOperation.ownerSettlement;
+                    }
                     recorder.relinquishPendingInput?.();
                     await recorder.waitForPendingInputSettlement?.();
-                    if (restarted) {
-                      return;
-                    }
-                    release();
-                    await activeOperation.ownerSettlement;
-                    if (await deliverUnreadSend(context, receiver, params.runId)) {
+                    if (restarted || (await deliverUnreadSend(context, receiver, params.runId))) {
                       return;
                     }
                   }
